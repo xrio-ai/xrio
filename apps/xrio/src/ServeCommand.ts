@@ -242,7 +242,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
     const kept = folder === undefined ? Option.none() : yield* KeyFile.read(folder).pipe(Effect.option)
     if (Option.isSome(kept) && isKeyFilesKey(given.value, kept.value)) return yield* refuseSetting(serverKeyIsKeyFiles)
   }
-  if (Option.isNone(settings.browser)) return yield* refuseSetting(nameTheBrowser)
+  if (Option.isNone(settings.browser)) return yield* refuseSetting(nameTheBrowser(reads.browser.channel))
   // An Engine that serves keeps running, so it is the one that installs what its release check finds (`autoUpdate`).
   const base = yield* engineOptionsFor(settings, settings.browser.value).pipe(
     Effect.flatMap((options) => withAutoUpdate(options, reads)),
@@ -300,7 +300,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
       // `autoUpdate` installs. An Engine whose browser a setting names installs nothing, and may run a build other
       // than the default, so it gives none. None either where the Persona library cannot be read, since no build is
       // then one this release runs.
-      const defaultFile = defaultBuildFile(reads)
+      const defaultFile = Option.filter(defaultBuildFile(reads), () => reads.browser.channel !== "next")
       const runnable = Option.isSome(defaultFile)
         ? yield* SessionPool.runnableBuilds().pipe(Effect.option)
         : Option.none()

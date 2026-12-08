@@ -11,8 +11,9 @@ import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { macExecutable } from "@xrio-dev/engine/test/ReleaseFiles"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
-import { Duration, Effect, Exit, Fiber, FileSystem, Option, Result, Schema, Sink, Stdio } from "effect"
+import { Duration, Effect, Exit, Fiber, FileSystem, Option, Result, Schedule, Schema, Sink, Stdio } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import {
   chmodSync,
   existsSync,
@@ -35,11 +36,12 @@ import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { sayDatabaseStep } from "../src/BrowserCommand.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
 import { storageLine } from "../src/EngineLines.ts"
-import { databaseNotFetched, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
+import { databaseNotFetched, engineNotRunning, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
 import * as LocationDatabaseFetch from "../src/LocationDatabaseFetch.ts"
 import * as LocationDatabaseStep from "../src/LocationDatabaseStep.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
 import type * as PinnedBuild from "../src/PinnedBuild.ts"
+import * as RunningEngine from "../src/RunningEngine.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import {
@@ -2091,10 +2093,10 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
       const none = yield* xrio(args, { connection, env: { XRIO_BROWSER_PATH: undefined } })
       assert.strictEqual(none.code, usageError, none.stderr)
       assert.strictEqual(none.stdout, "")
-      assert.strictEqual(none.stderr, `xrio: invalid_request: ${nameTheBrowser}\n`)
+      assert.strictEqual(none.stderr, `xrio: invalid_request: ${nameTheBrowser()}\n`)
       const noneJson = yield* xrio([...args, "--json"], { connection, env: { XRIO_BROWSER_PATH: undefined } })
       assert.strictEqual(noneJson.code, usageError, noneJson.stderr)
-      assert.strictEqual(readError(noneJson.stdout.trim()).error.message, nameTheBrowser)
+      assert.strictEqual(readError(noneJson.stdout.trim()).error.message, nameTheBrowser())
 
       const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
       const installed = yield* update(list)
@@ -2185,6 +2187,21 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
           + `one folder down: run xrio browser apparmor-profile --browser '${directory}/${library}/bin/chrome' for a `
           + "profile of its own."
       )
+      const archive = { build: pinnedBuild, sha256: "a".repeat(64) }
+      const nightlyDefault = BrowserBuilds.currentName(releaseRuns, platform, { version: library, ...archive })
+      assert.isDefined(nightlyDefault)
+      const recorded = { channel: "next", version: library, executable: "bin/chrome", ...archive }
+      yield* fileSystem.writeFileString(join(directory, library, ".xrio-installed.json"), JSON.stringify(recorded))
+      yield* fileSystem.writeFileString(join(directory, nightlyDefault), JSON.stringify(recorded))
+      const nightly = yield* pinOf(library, { [platform]: archive }, undefined, "next")
+      const different = yield* pinOf(library, { [platform]: { ...archive, sha256: "b".repeat(64) } }, undefined, "next")
+      const nightlyProfile = yield* xrio(args, { connection, env, pinFile: nightly })
+      const mismatchedProfile = yield* xrio(args, { connection, env, pinFile: different })
+      assert.strictEqual(nightlyProfile.code, 0, nightlyProfile.stderr)
+      assert.include(nightlyProfile.stdout, "is not covered, since its browser does not resolve to chrome")
+      assert.strictEqual(mismatchedProfile.code, 0, mismatchedProfile.stderr)
+      assert.notInclude(mismatchedProfile.stdout, "is not covered, since")
+      yield* fileSystem.remove(join(directory, library, ".xrio-installed.json"))
       // Its browser at the top of its folder, as the packing tool lays it out: covered, so not named.
       yield* fileSystem.rename(`${directory}/${library}/bin/chrome`, `${directory}/${library}/chrome`)
       yield* fileSystem.writeFileString(
@@ -2327,14 +2344,15 @@ const rebuiltBuild = "2".repeat(16)
 const pinOf = (
   version: string,
   downloads: Record<string, { readonly build: string; readonly sha256: string }>,
-  locationDatabase?: PinnedBuild.PinnedDatabase
+  locationDatabase?: PinnedBuild.PinnedDatabase,
+  channel?: "next"
 ) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const file = `${yield* fileSystem.makeTempDirectoryScoped()}/pinned-build.json`
     yield* fileSystem.writeFileString(
       file,
-      JSON.stringify({ version, downloads, ...(locationDatabase === undefined ? {} : { locationDatabase }) })
+      JSON.stringify({ version, channel, downloads, locationDatabase })
     )
     return file
   })
@@ -3214,6 +3232,360 @@ const pinnedInstalledLine = (directory: string, version: string) =>
 /** The line `xrio browser install` says where the pinned build `version` is the default in `directory` already. */
 const pinnedAlreadyLine = (directory: string, version: string) =>
   `Xrio Browser ${version}, the build this release pins, is installed already, at ${directory}/${version}/chrome\n`
+
+describe.skipIf(process.platform === "win32")("nightly browser install", () => {
+  it.effect("installs the signed nightly pin beside the stable default and location database", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const stable = databaseOf()
+      const nightly = databaseOf(buildEpoch + day)
+      const archive = yield* archiveOf(library)
+      const rebuilt = yield* rebuildOf(library)
+      const { directory, file, home, update } = yield* databaseSetUp
+      const { list: stableList, asked: stableAsked } = yield* releases([
+        { version: newest, archive: yield* archiveOf(newest), channel: "next", build: rebuiltBuild },
+        { version: library, archive, build: pinnedBuild, database: { packed: stable.packed } }
+      ])
+      const updated = yield* update(stableList)
+      assert.strictEqual(updated.code, 0, updated.stderr)
+      assert.deepStrictEqual(stableAsked, ["/releases.json", `/${library}.tar.gz`, "/dbip-city-lite.mmdb.gz"])
+      const current = yield* fileSystem.readFileString(join(directory, defaultFile))
+
+      const { asked, list } = yield* releases(
+        [{
+          version: library,
+          archive: rebuilt,
+          channel: "next",
+          build: rebuiltBuild,
+          database: { packed: nightly.packed, buildEpoch: buildEpoch + day }
+        }],
+        signedList,
+        { "/release-list.next.json": "/releases.json" }
+      )
+      const nightlyList = new URL("release-list.next.json", list).href
+      const downloads = { [platform]: { build: rebuiltBuild, sha256: sha256(rebuilt) } }
+      const stablePin = yield* pinOf(library, downloads, pinnedDatabaseOf(nightly.packed, buildEpoch + day))
+      const redirectedStable = yield* installAt(home, directory, nightlyList, stablePin)
+      assert.strictEqual(redirectedStable.code, notInstalled, redirectedStable.stderr)
+      assert.include(redirectedStable.stderr, "a redirect, which a release list may not answer")
+      assert.deepStrictEqual(asked, ["/release-list.next.json"])
+      asked.length = 0
+      const refused = yield* installAt(home, directory, list, stablePin)
+      assert.strictEqual(refused.code, notInstalled, refused.stderr)
+      assert.deepStrictEqual(asked, ["/releases.json"])
+      asked.length = 0
+
+      const pin = yield* pinOf(library, downloads, pinnedDatabaseOf(nightly.packed, buildEpoch + day), "next")
+      const ran = yield* installAt(home, directory, nightlyList, pin)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      const nightlyFile = join(dirname(file), "dbip-city-lite-next.mmdb")
+      assert.include(ran.stdout, nightlyFile)
+      assert.deepStrictEqual(yield* fileSystem.readFile(nightlyFile), new Uint8Array(nightly.bytes))
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(stable.bytes))
+      assert.strictEqual(yield* fileSystem.readFileString(join(directory, defaultFile)), current)
+      assert.deepStrictEqual(asked, [
+        "/release-list.next.json",
+        "/releases.json",
+        `/${library}.tar.gz`,
+        "/dbip-city-lite.mmdb.gz"
+      ])
+
+      const run = (args: ReadonlyArray<string>, pinFile?: string) =>
+        xrio([...args, "--browser-directory", directory], {
+          env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: undefined },
+          place: { workingDirectory: home, platform: process.platform, home },
+          ...(pinFile === undefined ? {} : { pinFile })
+        })
+      const stablePath = yield* run(["browser", "path"])
+      const nightlyPath = yield* run(["browser", "path"], pin)
+      assert.strictEqual(stablePath.stdout, `${join(directory, library, "chrome")}\n`)
+      assert.strictEqual(nightlyPath.code, 0, nightlyPath.stderr)
+      const executable = nightlyPath.stdout.trimEnd()
+      assert.notStrictEqual(executable, stablePath.stdout.trimEnd())
+      assert.strictEqual(yield* fileSystem.readFileString(executable), `${browserScript(library)}// rebuilt\n`)
+
+      const stableWithoutList = yield* installAt(home, directory, undefined, stablePin)
+      assert.strictEqual(stableWithoutList.code, usageError, stableWithoutList.stderr)
+      assert.strictEqual(yield* fileSystem.readFileString(join(directory, defaultFile)), current)
+      const stableSettings = yield* run(["config", "show"])
+      const nightlySettings = yield* run(["config", "show"], pin)
+      assert.match(stableSettings.stdout, /^locationDatabase +default +"[^"]+\/dbip-city-lite\.mmdb"$/mu)
+      assert.match(nightlySettings.stdout, /^locationDatabase +default +"[^"]+\/dbip-city-lite-next\.mmdb"$/mu)
+
+      const withoutList = yield* installAt(home, directory, undefined, pin)
+      assert.strictEqual(withoutList.code, usageError, withoutList.stderr)
+      const again = yield* installAt(home, directory, nightlyList, pin)
+      assert.strictEqual(again.code, 0, again.stderr)
+      assert.include(again.stdout, "is installed already")
+      assert.deepStrictEqual(asked, [
+        "/release-list.next.json",
+        "/releases.json",
+        `/${library}.tar.gz`,
+        "/dbip-city-lite.mmdb.gz",
+        "/release-list.next.json",
+        "/releases.json"
+      ])
+
+      const unreadablePin = yield* pinOf(library, downloads, undefined, "next")
+      yield* fileSystem.writeFileString(unreadablePin, "{")
+      const corrupted = yield* run(["browser", "path"], unreadablePin)
+      assert.strictEqual(corrupted.code, usageError, corrupted.stderr)
+      assert.include(corrupted.stderr, "is no pin of a build")
+      assert.strictEqual(corrupted.stdout, "")
+      const status = yield* run(["status"], unreadablePin)
+      assert.strictEqual(status.code, engineNotRunning, status.stderr)
+      assert.include(status.stdout + status.stderr, "No Engine runs on")
+
+      const anotherPin = yield* pinOf(
+        library,
+        { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+        undefined,
+        "next"
+      )
+      const fromAnotherPackage = yield* run(["browser", "path"], anotherPin)
+      assert.strictEqual(fromAnotherPackage.code, usageError, fromAnotherPackage.stderr)
+      assert.include(fromAnotherPackage.stderr, "xrio browser install --release-list <signed-nightly-list-url>")
+      assert.strictEqual(fromAnotherPackage.stdout, "")
+
+      const newer = databaseOf(buildEpoch + 2 * day)
+      const { list: updateList } = yield* releases([{
+        version: later,
+        archive: yield* archiveOf(later),
+        database: { packed: newer.packed, buildEpoch: buildEpoch + 2 * day }
+      }])
+      const configured = join(home, "newer-nightly")
+      yield* fileSystem.writeFileString(configured, browserScript(newest), { mode: 0o755 })
+      const updatedByNightly = yield* run(
+        ["browser", "update", "--release-list", updateList, "--browser", configured],
+        pin
+      )
+      assert.strictEqual(updatedByNightly.code, 0, updatedByNightly.stderr)
+      assert.include(updatedByNightly.stdout, "Made it the stable default")
+      assert.include(updatedByNightly.stdout, "xrio browser install --release-list <signed-nightly-list-url>")
+      assert.notInclude(updatedByNightly.stdout, "xrio runs it from the next Engine")
+      assert.strictEqual((yield* run(["browser", "path"], pin)).stdout, nightlyPath.stdout)
+      assert.strictEqual((yield* run(["browser", "path"])).stdout, `${join(directory, later, "chrome")}\n`)
+      assert.deepStrictEqual(yield* fileSystem.readFile(nightlyFile), new Uint8Array(nightly.bytes))
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(newer.bytes))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live(
+    "keeps each installed nightly available and rejects a running Engine from a different pin",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { home, directory, file } = yield* databaseSetUp
+        const location = join(home, "own.mmdb")
+        yield* fileSystem.writeFile(location, databaseOf().bytes)
+        const archive = yield* archiveOf(library)
+        const stable = yield* releases([{ version: library, archive }])
+        const { listUrl, runnable, usable } = yield* usableOf(stable.list, library)
+        yield* BrowserBuilds.install(directory, library, usable, listUrl, runnable, { madeDefaultBy: "autoUpdate" })
+        assert.isTrue(Option.isSome(yield* BrowserBuilds.lastAutoUpdate(directory, runnable)))
+
+        const first = yield* releases([{ version: library, archive, build: pinnedBuild, channel: "next" }])
+        const firstPin = yield* pinOf(
+          library,
+          { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+          undefined,
+          "next"
+        )
+        const rebuild = yield* rebuildOf(library)
+        const second = yield* releases([{ version: library, archive: rebuild, build: rebuiltBuild, channel: "next" }])
+        const secondPin = yield* pinOf(
+          library,
+          { [platform]: { build: rebuiltBuild, sha256: sha256(rebuild) } },
+          undefined,
+          "next"
+        )
+        const updated = yield* releases([
+          { version: newest, archive: yield* archiveOf(newest), channel: "next" },
+          { version: later, archive: yield* archiveOf(later) }
+        ])
+        const run = (pinFile: string, args: ReadonlyArray<string>) =>
+          xrio(args, {
+            env: {
+              XRIO_BROWSER_PATH: undefined,
+              XRIO_BROWSER_DIRECTORY: directory,
+              XRIO_LOCATION_DATABASE: location,
+              XRIO_STATE_DIRECTORY: join(home, "state"),
+              XRIO_RELEASE_CHECK: "true",
+              XRIO_RELEASE_LIST: updated.list,
+              XRIO_AUTO_UPDATE: "true"
+            },
+            place: { workingDirectory: home, platform: process.platform, home },
+            pinFile,
+            connection: RunningEngine.connection
+          })
+        const installedFirst = yield* run(firstPin, ["browser", "install", "--release-list", first.list])
+        assert.strictEqual(installedFirst.code, 0, installedFirst.stderr)
+        const firstPath = yield* run(firstPin, ["browser", "path"])
+        const engine = yield* Effect.forkChild(run(firstPin, ["serve", "--port", "0"]))
+        const status = yield* run(firstPin, ["status"]).pipe(
+          Effect.flatMap((ran) =>
+            ran.stdout.includes(`newer security build of Xrio Browser, ${later}`)
+              ? Effect.succeed(ran)
+              : Effect.fail(ran.stdout)
+          ),
+          Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 120 })
+        )
+        assert.notInclude(status.stdout, "autoUpdate")
+        assert.notInclude(status.stdout, newest)
+        assert.deepStrictEqual(updated.asked, ["/releases.json"])
+        assert.isFalse(yield* fileSystem.exists(file))
+        const before = yield* run(firstPin, ["job", "show", randomUUID()])
+        assert.include(before.stderr, "not_found")
+
+        const installedSecond = yield* run(secondPin, ["browser", "install", "--release-list", second.list])
+        assert.strictEqual(installedSecond.code, 0, installedSecond.stderr)
+        const secondPath = yield* run(secondPin, ["browser", "path"])
+        assert.strictEqual(secondPath.code, 0, secondPath.stderr)
+        assert.notStrictEqual(secondPath.stdout, firstPath.stdout)
+        const refused = yield* run(secondPin, ["job", "show", randomUUID()])
+        assert.include(refused.stderr, "runs with other settings")
+        assert.include(refused.stderr, "browser")
+        assert.strictEqual((yield* run(firstPin, ["browser", "path"])).stdout, firstPath.stdout)
+        yield* Fiber.interrupt(engine)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 30_000 }
+  )
+
+  it.effect("refuses a packaged nightly without its pin with or without a stable default", () =>
+    Effect.gen(function*() {
+      const { home, directory, update } = yield* databaseSetUp
+      const pathFor = (packageVersion?: string) =>
+        xrio(["browser", "path", "--browser-directory", directory], {
+          env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: undefined },
+          place: { workingDirectory: home, platform: process.platform, home },
+          ...(packageVersion === undefined ? {} : { packageVersion })
+        })
+      const assertMissing = Effect.gen(function*() {
+        const ran = yield* pathFor("0.1.1-next.20261208")
+        assert.strictEqual(ran.code, usageError, ran.stderr)
+        assert.include(ran.stderr, "missing its pinned browser")
+        assert.include(ran.stderr, "xrio browser install --release-list <signed-nightly-list-url>")
+        assert.strictEqual(ran.stdout, "")
+      })
+      yield* assertMissing
+
+      const archive = yield* archiveOf(library)
+      const { list } = yield* releases([{ version: library, archive }])
+      const updated = yield* update(list, "--location-database", join(home, "owned.mmdb"))
+      assert.strictEqual(updated.code, 0, updated.stderr)
+      yield* assertMissing
+      const checkout = yield* pathFor()
+      assert.strictEqual(checkout.code, 0, checkout.stderr)
+      assert.strictEqual(checkout.stdout, `${join(directory, library, "chrome")}\n`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("directs a nightly user to repair its database and identifies a missing stable update", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(library)
+      const { packed } = databaseOf()
+      const pin = yield* pinOf(
+        library,
+        { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+        pinnedDatabaseOf(packed),
+        "next"
+      )
+      const fileSystem = yield* FileSystem.FileSystem
+      const { home, directory, file } = yield* databaseSetUp
+      const { list } = yield* releases([{
+        version: library,
+        archive,
+        build: pinnedBuild,
+        channel: "next",
+        database: { packed }
+      }])
+      const installed = yield* installAt(home, directory, list, pin)
+      assert.strictEqual(installed.code, 0, installed.stderr)
+      yield* fileSystem.remove(join(dirname(file), "dbip-city-lite-next.mmdb"))
+
+      const run = (args: ReadonlyArray<string>) =>
+        xrio([...args, "--browser-directory", directory], {
+          env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: undefined },
+          place: { workingDirectory: home, platform: process.platform, home },
+          packageVersion: "0.1.1-next.20261208",
+          pinFile: pin
+        })
+      const empty = yield* releases([])
+      const update = yield* run(["browser", "update", "--release-list", empty.list])
+      const stable = yield* releases([{ version: later, archive: yield* archiveOf(later), database: { packed } }])
+      const updated = yield* run(["browser", "update", "--release-list", stable.list])
+      assert.strictEqual(updated.code, 0, updated.stderr)
+      assert.isTrue(yield* fileSystem.exists(file))
+      const serve = yield* run(["serve", "--port", "0"])
+      const command = "xrio browser install --release-list <signed-nightly-list-url>"
+      assert.strictEqual(update.code, notUpdated, update.stderr)
+      assert.include(update.stderr, "No stable default of Xrio Browser is installed")
+      assert.include(update.stderr, command)
+      assert.notStrictEqual(serve.code, 0, serve.stderr)
+      assert.include(serve.stderr, "No location database")
+      assert.include(serve.stderr, command)
+      assert.notInclude(serve.stderr, "xrio browser update")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("requires a trusted signed list with the pinned next build before downloading anything", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { home, directory, file } = yield* databaseSetUp
+      const archive = yield* archiveOf(library)
+      const pin = yield* pinOf(
+        library,
+        { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+        undefined,
+        "next"
+      )
+      const fresh = yield* xrio(["serve", "--port", "0", "--browser-directory", directory], {
+        env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined },
+        place: { workingDirectory: home, platform: process.platform, home },
+        pinFile: pin
+      })
+      assert.notStrictEqual(fresh.code, 0, fresh.stderr)
+      assert.include(fresh.stderr, "xrio browser install --release-list <signed-nightly-list-url>")
+
+      const missing = yield* installAt(home, directory, undefined, pin)
+      assert.strictEqual(missing.code, usageError, missing.stderr)
+      assert.include(missing.stderr, "--release-list")
+
+      for (
+        const [channel, sign, reason] of [
+          ["next", (text: string) => text, "it is no signed release list"],
+          ["next", (text: string) => signedList(text, [makeTestKey()]), "signed by no key"],
+          [undefined, signedList, "next"]
+        ] as const
+      ) {
+        const { asked, list } = yield* releases(
+          [{
+            version: library,
+            archive,
+            build: pinnedBuild,
+            ...(channel === undefined ? {} : { channel })
+          }],
+          sign,
+          { "/release-list.next.json": "/releases.json" }
+        )
+        const ran = yield* installAt(home, directory, new URL("release-list.next.json", list).href, pin)
+        assert.strictEqual(ran.code, notInstalled, ran.stderr)
+        assert.include(ran.stderr, reason)
+        assert.deepStrictEqual(asked, ["/release-list.next.json", "/releases.json"])
+      }
+      const refused = yield* releases([], signedList, { "/hop0": "http://127.0.0.1:1/list" })
+      const refusedHop = yield* installAt(home, directory, new URL("hop0", refused.list).href, pin)
+      assert.strictEqual(refusedHop.code, notInstalled)
+      assert.include(refusedHop.stderr, "it redirected to a URL that cannot be used")
+      assert.deepStrictEqual(refused.asked, ["/hop0"])
+
+      const hops = ["/hop0", "/hop1", "/hop2", "/hop3", "/hop4", "/hop5"]
+      const loop = yield* releases([], signedList, Object.fromEntries(hops.map((path, i) => [path, `/hop${i + 1}`])))
+      const sixth = yield* installAt(home, directory, new URL("hop0", loop.list).href, pin)
+      assert.strictEqual(sixth.code, notInstalled)
+      assert.include(sixth.stderr, "it redirected more than 5 times")
+      assert.deepStrictEqual(loop.asked, hops)
+      assert.isFalse(yield* fileSystem.exists(directory))
+      assert.isFalse(yield* fileSystem.exists(file))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
 
 // Not on Windows, as the install's own cases are not: the stand-in builds are scripts that start by their `#!` line, which
 // Windows does not read, so none runs there as a browser.

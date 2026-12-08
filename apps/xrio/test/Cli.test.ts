@@ -2573,6 +2573,7 @@ describe("xrio fetch's messages of what it was given", () => {
           + "browser update or autoUpdate fetches for a newer build it installs, at xrio/dbip-city-lite.mmdb"
       )
       assert.include(help.stdout, "on Windows; or any other of your own, under its own terms; a relative path")
+      assert.include(help.stdout, "Nightly packages use dbip-city-lite-next.mmdb beside the stable default")
     }))
 
   it.effect("takes a MaxMind DB file with city records other than DB-IP's as its location database", () =>
