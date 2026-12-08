@@ -206,7 +206,7 @@ describe("a command whose Engine runs with other settings", () => {
           env: { XRIO_BROWSER_PATH: undefined }
         })
         assert.strictEqual(ran.code, exitCodes.invalid_request, `${command[0]}: ${ran.stderr}`)
-        assert.include(ran.stderr, nameTheBrowser(), command[0])
+        assert.include(ran.stderr, nameTheBrowser, command[0])
         assert.notInclude(ran.stderr, "still runs", command[0])
       }
     }))

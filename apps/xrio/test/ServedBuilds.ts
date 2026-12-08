@@ -274,8 +274,6 @@ interface Served {
   readonly sha256?: string
   /** Whether the list marks it a security build: true by default. */
   readonly security?: boolean
-  /** The channel of a nightly build. Stable builds omit it. */
-  readonly channel?: "next"
   /** Run as its archive is asked for, before the server answers. */
   readonly asked?: () => void
   /** Sends the archive's first half and then nothing, holding the answer open. */
@@ -319,7 +317,6 @@ export const listText = (builds: ReadonlyArray<Served>) =>
     builds: builds.map((served) => ({
       version: served.version,
       security: served.security ?? true,
-      channel: served.channel,
       downloads: {
         [served.platform ?? platform]: {
           url: served.url ?? fileOf(served),
@@ -359,24 +356,14 @@ const send = (res: ServerResponse, body: Buffer, stalls: boolean | undefined) =>
  * is the list of `builds` (`listText`), with each path it was asked for.
  * The list is signed by the tests' key, which the tests' runs of `xrio`
  * trust; `signed` gives what is served in its place, at each request.
- * `redirects` lets a test serve the list as a redirected release asset.
  */
-export const releases = (
-  builds: ReadonlyArray<Served>,
-  signed: (text: string) => string = signedList,
-  redirects: Readonly<Record<string, string>> = {}
-) =>
+export const releases = (builds: ReadonlyArray<Served>, signed: (text: string) => string = signedList) =>
   Effect.acquireRelease(
     Effect.callback<{ readonly list: string; readonly asked: Array<string>; readonly close: () => void }>((resume) => {
       const asked: Array<string> = []
       const server = createServer((req, res) => {
-        const path = req.url ?? ""
-        asked.push(path)
-        if (Object.hasOwn(redirects, path)) {
-          res.writeHead(302, { location: redirects[path] }).end()
-          return
-        }
-        if (path === "/releases.json") {
+        asked.push(req.url ?? "")
+        if (req.url === "/releases.json") {
           res.writeHead(200, { "content-type": "application/json" })
           res.end(signed(listText(builds)))
           return

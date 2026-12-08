@@ -183,7 +183,7 @@ FAKE_RELEASE=$(release) ASSETS=$(digest_of "$(release "sha256:$sha256" '{"name":
   "at the start: the files of $tag are not those checked: one was removed, added or replaced since" \
   "a file removed since the check"
 nothing_written "a file removed since the check"
-for later in gone "$(release "sha256:$sha256" "" draft=true)" \
+for later in gone "$(release "sha256:$sha256" "" draft=true)" "$(release "sha256:$sha256" "" prerelease=true)" \
   "$(release "sha256:$sha256" '{"name": "xrio-browser-150.0.7800.12-linux-x64.tar.xz", "id": 9}')"; do
   FAKE_RELEASE_LATER=$later FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused_with_token "right before the branch is moved" \
     "a release withdrawn or changed during the write of a later list: $later" "$at"

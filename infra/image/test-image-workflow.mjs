@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds image.yml to these rules, each shown failing on copies of the
 // workflow edited to break it:
-// 1. it starts on a stable or dated nightly package tag, matched as GitHub matches a tag's
+// 1. it starts on a tag v<version> alone, matched as GitHub matches a tag's
 //    pattern, on a maintainer's request, and on a release being published;
 // 2. the workflow gives no permission, and each job names only those it
 //    needs, with no environment;
 // 3. take runs on our own runner, and never on a release; tag runs on a
 //    GitHub-hosted runner, only on a release of a v tag while the repository
 //    is public, and the push jobs after it, on GitHub-hosted runners, only
-//    for a package tag with the matching prerelease flag, and only while the repository is
+//    for a tag it read as v<version>, and only while the repository is
 //    public;
 // 4. every action is pinned by its commit, and every checkout keeps the
 //    job's token out of Git's settings;
@@ -25,8 +25,8 @@
 // 7. one run at a time for an image, none in progress cancelled;
 // 8. every step runs under bash with pipefail, and none chooses another
 //    shell, so that a check that fails inside a pipeline fails its step;
-// 9. each push job advances latest or next only when tag-run.sh found its
-//    release the newest of its channel, in a registry group that every
+// 9. each push job pushes latest only when tag-run.sh found its release the
+//    newest stable one, in a concurrency group of its registry's that every
 //    version shares, registry-<job>, which no run's group, image-<name>, can
 //    be, none in progress cancelled; and docker-hub runs after ghcr and
 //    pushes only the archive ghcr pushed.
@@ -64,8 +64,10 @@ const patternOf = (glob) => {
   return new RegExp(`^${source}$`, "u")
 }
 
-const startingTags = ["v0.1.0", "v12.30.456", "v0.1.1-next.20261208"]
+const startingTags = ["v0.1.0", "v12.30.456"]
+const retiredPackagePattern = "v[0-9]+.[0-9]+.[0-9]+-next." + "[0-9]".repeat(8)
 const otherTags = [
+  "v0.1.1-next.20261208",
   "v0.1",
   "v0.1.0-rc.1",
   "v0.1.0.1",
@@ -84,31 +86,6 @@ const usesAction = (action) => (step) => (step.uses ?? "").startsWith(`${action}
 const tagCondition =
   "github.event_name == 'release' && github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'v')"
 /** Where a push job runs: a tag that tag read as v<version>, while the repository is public. */
-const tagCasesPass = (script) => {
-  if (!script) return false
-  const cases = [
-    ["v0.1.0", "false", "0.1.0"],
-    ["v0.1.0", "true", ""],
-    ["v0.1.1-next.20261208", "true", "0.1.1-next.20261208"],
-    ["v0.1.1-next.20261208", "false", ""],
-    ["v0.1.1-next.2026120", "true", ""],
-    ["v0.1.1-rc.1", "true", ""]
-  ]
-  const work = mkdtempSync(join(tmpdir(), "image-release-tag-"))
-  const output = join(work, "output")
-  try {
-    return cases.every(([TAG, PRERELEASE, version]) => {
-      writeFileSync(output, "")
-      const result = spawnSync("bash", ["-e", "-c", script], {
-        env: { TAG, PRERELEASE, GITHUB_OUTPUT: output },
-        encoding: "utf8"
-      })
-      return result.status === 0 && readFileSync(output, "utf8") === (version === "" ? "" : `version=${version}\n`)
-    })
-  } finally {
-    rmSync(work, { recursive: true, force: true })
-  }
-}
 const pushCondition = "github.event.repository.visibility == 'public' && needs.tag.outputs.version != ''"
 
 /** Each rule's problems with the workflow `source`, as lines. */
@@ -161,13 +138,10 @@ const rules = {
     const read = stepNamed(tag, "Read the tag")
     if (
       tag?.outputs?.version !== "${{ steps.read.outputs.version }}" || read?.id !== "read" ||
-      !same(read?.env, {
-        TAG: "${{ github.event.release.tag_name }}",
-        PRERELEASE: "${{ github.event.release.prerelease }}"
-      }) ||
-      !tagCasesPass(read?.run)
+      read?.env?.PRERELEASE !== "${{ github.event.release.prerelease }}" ||
+      !(read?.run ?? "").includes("if [[ $PRERELEASE == false && $TAG =~ ^v([0-9]+\\.[0-9]+\\.[0-9]+)$ ]]; then\n")
     ) {
-      problems.push("where: tag does not require a package release tag with the matching prerelease flag")
+      problems.push("where: tag does not give a version for a stable v<version> release alone")
     }
     if (!same(ghcr?.needs, "tag")) problems.push(`where: ghcr needs ${JSON.stringify(ghcr?.needs)}`)
     if (take?.if !== "github.event_name == 'push' || github.event_name == 'workflow_dispatch'") {
@@ -238,13 +212,6 @@ const rules = {
     )
     const keep = indexOf(take, usesAction("actions/upload-artifact"))
     if (check < 0 || keep < 0 || check > keep) problems.push("order: take keeps an archive it has not checked")
-    const main = stepNamed(take, "Check the nightly tag is on main")
-    if (
-      take?.steps?.[0]?.with?.["fetch-depth"] !==
-        "${{ github.event_name == 'push' && contains(github.ref_name, '-next.') && '0' || '1' }}"
-      || take?.steps?.[1] !== main || main?.if !== "github.event_name == 'push' && contains(github.ref_name, '-next.')"
-      || main?.run !== "git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main"
-    ) problems.push("order: take must check nightly tags are on main before checking their images")
     if (take?.steps?.[keep]?.if !== "github.event_name == 'push' || github.event.repository.private == true") {
       problems.push(`order: take keeps its artifact if ${take?.steps?.[keep]?.if}`)
     }
@@ -306,7 +273,7 @@ const rules = {
           "push_source \"$source\" \"$VERSION-source\" \"$source_digest\"\nskopeo copy \"$image\" \"docker://$REGISTRY:$VERSION\""
         ) ||
         !run.includes(
-          "if push_source \"$source\" \"$ALIAS-source\" \"$source_digest\" &&\n  skopeo copy \"$image\" \"docker://$REGISTRY:$ALIAS\"; then"
+          "if push_source \"$source\" latest-source \"$source_digest\" &&\n  skopeo copy \"$image\" \"docker://$REGISTRY:latest\"; then"
         )
       ) {
         problems.push("order: " + name + " pushes an image tag before it verifies that tag's source")
@@ -354,17 +321,10 @@ const rules = {
       const push = stepNamed(job, "Push the image")
       const run = push?.run ?? ""
       if (
-        push?.env?.ALIAS !== "${{ steps.run.outputs.alias }}" ||
-        !run.includes([
-          "case \"$ALIAS\" in",
-          "  \"\") exit 0 ;;",
-          "  latest) [[ $VERSION != *-next.* ]] || exit 1 ;;",
-          "  next) [[ $VERSION == *-next.* ]] || exit 1 ;;",
-          "  *) exit 1 ;;",
-          "esac"
-        ].join("\n")) ||
-        !run.includes("skopeo copy \"$image\" \"docker://$REGISTRY:$VERSION\"\ncase \"$ALIAS\" in") ||
-        run.includes("skopeo copy \"$image\" \"docker://$REGISTRY:latest\"")
+        push?.env?.LATEST !== "${{ steps.run.outputs.latest }}" ||
+        !run.includes("skopeo copy \"$image\" \"docker://$REGISTRY:$VERSION\"\nif [[ $LATEST != true ]]; then") ||
+        run.indexOf("skopeo copy \"$image\" \"docker://$REGISTRY:latest\"") <
+          run.indexOf("if [[ $LATEST != true ]]; then")
       ) {
         problems.push(`registries: ${name} pushes latest whatever the newest release is`)
       }
@@ -413,9 +373,9 @@ const replace = (from, to, count = 1) => (source) => {
 /** @type {Array<[rule: string, what: string, edit: (source: string) => string]>} */
 const edits = [
   [
-    "order",
-    "a nightly image taken from outside main",
-    replace("run: git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main", "run: true")
+    "trigger",
+    "take on retired package tags",
+    replace("    tags:\n", `    tags:\n      - "${retiredPackagePattern}"\n`)
   ],
   ["trigger", "a tag pattern that takes any v tag", replace("\"v[0-9]+.[0-9]+.[0-9]+\"", "\"v*\"")],
   ["trigger", "a pattern without its last number", replace("\"v[0-9]+.[0-9]+.[0-9]+\"", "\"v[0-9]+.[0-9]+\"")],
@@ -481,9 +441,14 @@ const edits = [
     "where",
     "tag gives any v tag's version",
     replace(
-      "[[ $PRERELEASE == true && $TAG =~ ^v([0-9]+\\.[0-9]+\\.[0-9]+-next\\.[0-9]{8})$ ]]",
-      "[[ $PRERELEASE == true && $TAG =~ ^v(.+)$ ]]"
+      "if [[ $PRERELEASE == false && $TAG =~ ^v([0-9]+\\.[0-9]+\\.[0-9]+)$ ]]; then",
+      "if [[ $PRERELEASE == false && $TAG =~ ^v(.+)$ ]]; then"
     )
+  ],
+  [
+    "where",
+    "tag accepts a prerelease with a stable version",
+    replace("$PRERELEASE == false && ", "")
   ],
   [
     "where",
@@ -626,7 +591,7 @@ const edits = [
   [
     "order",
     "the latest image lacks a matching source tag",
-    replace("if push_source \"$source\" \"$ALIAS-source\"", "if push_source \"$source\" \"$VERSION-source\"")
+    replace("if push_source \"$source\" latest-source", "if push_source \"$source\" \"$VERSION-source\"")
   ],
   [
     "order",
@@ -686,7 +651,7 @@ const edits = [
   [
     "registries",
     "latest pushed whatever the newest release",
-    replace("latest) [[ $VERSION != *-next.* ]] || exit 1 ;;", "latest) : ;;")
+    replace("if [[ $LATEST != true ]]; then", "if false; then")
   ],
   [
     "registries",
@@ -786,7 +751,7 @@ if (command === "list-tags") {
 } else if (command === "copy") {
   const [from, to] = args.slice(-2)
   const tag = to.split(":").at(-1)
-  if (tag === "latest" && process.env.FIXTURE_LATEST_AFTER_COPY !== undefined) {
+  if (tag === "latest") {
     tags.latest = process.env.FIXTURE_LATEST_AFTER_COPY
     registry.promotionFailed = true
     save()
@@ -808,6 +773,7 @@ if (command === "list-tags") {
       { mode: 0o755 }
     )
     const cases = [
+      { latest: "old image", failedReads: 0, readbacks: 0, restored: true, inconclusive: false, promote: false },
       { latest: "old image", failedReads: 0, readbacks: 1, restored: true, inconclusive: false },
       { latest: "new image", failedReads: 0, readbacks: 1, restored: false, inconclusive: false },
       { latest: "old image", failedReads: 1, readbacks: 2, restored: true, inconclusive: false },
@@ -817,29 +783,7 @@ if (command === "list-tags") {
     ]
     for (const name of ["ghcr", "docker-hub"]) {
       const step = stepNamed(parse(text).jobs[name], "Push the image")
-      // A successful nightly push sets the dated and next tags in both
-      // registries while preserving the existing stable image and source.
-      const version = "0.2.0-next.20261208"
-      rmSync(join(work, "source-oci"), { recursive: true, force: true })
-      writeFileSync(state, JSON.stringify({ tags: initial }))
-      const nightly = spawnSync("bash", ["-e", "-o", "pipefail", "-c", step.run], {
-        env: {
-          PATH: work + ":" + process.env.PATH,
-          FIXTURE_TAGS: state,
-          ALIAS: "next",
-          VERSION: version,
-          REGISTRY: step.env.REGISTRY,
-          RUNNER_TEMP: work
-        },
-        encoding: "utf8"
-      })
-      const { tags: nightlyTags } = JSON.parse(readFileSync(state, "utf8"))
-      if (
-        nightly.status !== 0 || nightlyTags.next !== "new image" || nightlyTags[version] !== nightlyTags.next
-        || !nightlyTags["next-source"] || nightlyTags[version + "-source"] !== nightlyTags["next-source"]
-        || nightlyTags.latest !== initial.latest || nightlyTags["latest-source"] !== initial["latest-source"]
-      ) failures.push(`${name} did not preserve stable tags on the nightly push: ${nightly.stderr}`)
-      for (const { latest, failedReads, readbacks, restored, inconclusive } of cases) {
+      for (const { latest, failedReads, readbacks, restored, inconclusive, promote = true } of cases) {
         rmSync(join(work, "source-oci"), { recursive: true, force: true })
         writeFileSync(state, JSON.stringify({ tags: initial, promotionFailed: false, readbacks: 0 }))
         const run = spawnSync("bash", ["-e", "-o", "pipefail", "-c", step.run], {
@@ -849,7 +793,7 @@ if (command === "list-tags") {
             FIXTURE_TAGS: state,
             FIXTURE_LATEST_AFTER_COPY: latest,
             FIXTURE_FAILED_READS: String(failedReads),
-            ALIAS: "latest",
+            LATEST: String(promote),
             VERSION: "0.2.0",
             REGISTRY: step.env.REGISTRY,
             RUNNER_TEMP: work
@@ -862,12 +806,13 @@ if (command === "list-tags") {
         const expectedSource = restored ? initial["latest-source"] : source
         const diagnosed = run.stdout.includes("Could not confirm the registry's latest image digest after promotion.")
         if (
-          run.status !== 1 || registry.readbacks !== readbacks || diagnosed !== inconclusive
+          run.status !== (promote ? 1 : 0) || registry.promotionFailed !== promote ||
+          registry.readbacks !== readbacks || diagnosed !== inconclusive
           || tags.latest !== latest || tags["latest-source"] !== expectedSource
           || tags["0.2.0"] !== "new image" || !source?.includes("application/vnd.oci.image.manifest.v1+json")
         ) {
           failures.push(
-            name + " did not preserve the matching latest tags on a failed promotion"
+            name + " did not preserve the expected image and source tags"
               + " (latest after copy: " + latest + ", failed reads: " + failedReads + "): "
               + JSON.stringify(registry) + "\n" + run.stdout + run.stderr
           )

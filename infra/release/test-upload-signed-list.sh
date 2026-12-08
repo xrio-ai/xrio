@@ -90,13 +90,12 @@ grep -qF 'of browser-150.0.7800.12: https://github.com/o/r/releases/tag/untagged
   fail "The draft's address was not printed"
 FAKE_TAG_ANNOTATED=1 FAKE_RELEASE=$(release) passes "an annotated tag"
 
-nightly_tag=$tag-next.20261207
-nightly_release=$(tag=$nightly_tag release "sha256:$sha256" "" prerelease=true)
-nightly_release=${nightly_release/release-list.unsigned.json/release-list.next.unsigned.json}
-tag=$nightly_tag FAKE_RELEASE=$nightly_release passes "the signed nightly list goes to the nightly draft"
-[[ $(<"$work/log/uploaded") == release-list.next.json ]] || fail "The signed nightly list used the stable asset name"
-tag=$nightly_tag FAKE_RELEASE=${nightly_release/\"prerelease\":true/\"prerelease\":false} \
-  upload_refused "is not a draft" "a nightly draft whose prerelease flag was removed"
+tag=v0.1.0 FAKE_RELEASE=$(tag=v0.1.0 release) \
+  upload_refused "v0.1.0 is not a browser release tag" "a package tag"
+[[ ! -e $work/log/calls ]] || fail "The package tag reached GitHub"
+tag=$tag-typo FAKE_RELEASE=$(tag=$tag-typo release) \
+  upload_refused "is not a browser release tag" "a malformed browser tag"
+[[ ! -e $work/log/calls ]] || fail "The malformed tag reached GitHub"
 
 # A list that carries another text than the run's, or no text.
 FAKE_RELEASE=$(release "sha256:$other") upload_refused "carries a text whose SHA-256 is $sha256, not $other" \
@@ -137,7 +136,7 @@ token_kept "a failed upload"
 TOKEN='' refused_args "$here/upload-signed-list.sh" "GITHUB_TOKEN is not set" "no token" o/r "$tag" "$commit" 7 "$sha256" "$list"
 refused_args "$here/upload-signed-list.sh" "usage:" "five arguments" o/r "$tag" "$commit" "$sha256" "$list"
 refused_args "$here/upload-signed-list.sh" "is not <owner>/<name>" "a repository with no owner" o "$tag" "$commit" 7 "$sha256" "$list"
-refused_args "$here/upload-signed-list.sh" "is not of letters, digits, dots, dashes and underscores" "a tag with a slash" \
+refused_args "$here/upload-signed-list.sh" "is not a browser release tag" "a tag with a slash" \
   o/r "a/b" "$commit" 7 "$sha256" "$list"
 refused_args "$here/upload-signed-list.sh" "is not a commit's full SHA-1" "a short commit" o/r "$tag" cccc 7 "$sha256" "$list"
 refused_args "$here/upload-signed-list.sh" "is not a release's id" "a draft named by its tag" o/r "$tag" "$commit" "$tag" "$sha256" "$list"

@@ -57,14 +57,12 @@ page() { # <file> <first> <count> <bytes> [<release as JSON>...]
     console.log("[" + lines.join(",") + "]")
   ' >"$file"
 }
-run() { # [<earlier release, as "<tag> <list id>">] [<another file>...]
-  local predecessor=${1:-}
-  if (($#)); then shift; fi
+run() { # [<earlier release, as "<tag> <list id>">]
   rm -rf "$work/log"
   mkdir "$work/log"
   PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
-    bash "$here/upload-draft.sh" o/r "$tag" "$commit" "$predecessor" "$work/notes.md" \
-    "$work/files/xrio-browser-150.0.7800.12-linux-x64.tar.xz" "$work/files/SHA256SUMS" "$@" >"$work/stdout" 2>"$work/stderr"
+    bash "$here/upload-draft.sh" o/r "$tag" "$commit" "${1:-}" "$work/notes.md" \
+    "$work/files/xrio-browser-150.0.7800.12-linux-x64.tar.xz" "$work/files/SHA256SUMS" >"$work/stdout" 2>"$work/stderr"
 }
 no_draft() { [[ ! -e $work/log/request ]] || fail "A draft was asked for: $1"; }
 
@@ -86,30 +84,19 @@ cmp -s "$work/expected" "$work/log/uploaded" || fail "The files were not uploade
 grep -qF 'publishes: https://github.com/o/r/releases/tag/untagged-1' "$work/stderr" || fail "The draft's address was not printed"
 [[ $(<"$work/stdout") == 7 ]] || fail "The draft's id was not printed alone on standard output"
 
-printf '{}' >"$work/files/release-list.unsigned.json"
-nightly=$tag-next.20261207
-stable_draft='{"id":6,"tag_name":"browser-150.0.7800.11","draft":true,"assets":[]}'
-tag=$nightly FAKE_RELEASES="[$stable_draft]" FAKE_PRERELEASE=true \
-  passes "a nightly draft beside a stable draft" "" "$work/files/release-list.unsigned.json"
-node -e '
-  const { draft, prerelease } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
-  if (draft !== true || prerelease !== true) process.exit(1)
-' "$work/log/request" || fail "The draft was not requested as a prerelease"
-grep -qxF release-list.next.unsigned.json "$work/log/uploaded" || fail "The nightly list used the stable asset name"
-tag=${nightly%.*}.20261239 refused "is not a browser release tag" "an impossible nightly date"
-no_draft "an impossible nightly date"
-tag=$nightly refused "not marked as a prerelease" "GitHub returned a stable draft for a nightly tag"
-[[ ! -e $work/log/uploaded ]] || fail "Files were uploaded to a nightly draft that was not marked as a prerelease"
-mistyped_stable_draft='{"id":6,"tag_name":"brower-150.0.7800.11","draft":true,"assets":[{"name":"release-list.json"}]}'
-FAKE_RELEASES="[$mistyped_stable_draft]" refused "brower-150.0.7800.11 has a draft release not yet published or removed" \
-  "a stable draft retagged with a mistyped prefix"
-no_draft "a stable draft retagged with a mistyped prefix"
-stable_with_nightly_asset='{"id":6,"tag_name":"browser-150.0.7800.11","draft":true,"prerelease":false,"assets":[{"name":"release-list.next.unsigned.json"}]}'
-FAKE_RELEASES="[$stable_with_nightly_asset]" refused "browser-150.0.7800.11 has a draft release not yet published or removed" \
-  "a stable draft carrying only a nightly unsigned list"
-no_draft "a stable draft carrying only a nightly unsigned list"
-tag=$nightly FAKE_RELEASES="[$stable_with_nightly_asset]" FAKE_PRERELEASE=true \
-  passes "a nightly draft beside a stable draft with a stray nightly list"
+mistyped_draft='{"id":6,"tag_name":"brower-150.0.7800.11","draft":true,"assets":[{"name":"release-list.json"}]}'
+FAKE_RELEASES="[$mistyped_draft]" refused "brower-150.0.7800.11 has a draft release not yet published or removed" \
+  "a browser draft retagged with a mistyped prefix"
+no_draft "a browser draft retagged with a mistyped prefix"
+
+tag=v0.1.0 refused "v0.1.0 is not a browser release tag" "a package tag"
+no_draft "a package tag"
+tag=$tag-typo refused "is not a browser release tag" "a malformed browser tag"
+no_draft "a malformed browser tag"
+legacy_draft='{"id":6,"tag_name":"browser-150.0.7800.11-next.20261208","draft":true,"prerelease":true,"assets":[]}'
+FAKE_RELEASES="[$legacy_draft]" passes "a stable draft alongside a retired prerelease draft"
+retagged_legacy_draft='{"id":6,"tag_name":"browser-150.0.7800.11-typo","name":"browser-150.0.7800.11-next.20261208","draft":true,"prerelease":true,"assets":[]}'
+FAKE_RELEASES="[$retagged_legacy_draft]" passes "a stable draft alongside a retired prerelease draft identified by its title"
 
 # An annotated tag is read through its object, and through each where it
 # names another annotated tag, up to eight tag objects; nine are refused.

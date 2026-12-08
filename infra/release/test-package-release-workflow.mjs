@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds package-release.yml to the rules its header gives:
-// 1. it starts on the push of a stable or dated nightly package tag and on
+// 1. it starts on the push of a tag v<version> alone, three numbers, and on
 //    no other event, a pull request's among them;
 // 2. permissions are scoped per job. The package and image checks both
 //    need the verified pin, and the draft needs both checks;
@@ -57,10 +57,7 @@ const expectedSteps = {
       },
       run: [
         "bash infra/release/check-package-tag.sh \"$TAG\" \"$GITHUB_SHA\" \"$VISIBILITY\"",
-        "source infra/release/package-tag.sh",
-        "read_package_tag \"$TAG\"",
-        "tags=$(bash infra/release/same-inputs.sh \"$GITHUB_SHA\" ${nightly_date:+\"$nightly_date\"})",
-        "echo \"nightly-date=$nightly_date\" >>\"$GITHUB_OUTPUT\"",
+        "tags=$(bash infra/release/same-inputs.sh \"$GITHUB_SHA\")",
         "{ echo \"tags<<TAGS\"; echo \"$tags\"; echo TAGS; } >>\"$GITHUB_OUTPUT\""
       ].join("\n")
     }
@@ -72,11 +69,10 @@ const expectedSteps = {
       env: {
         GITHUB_TOKEN: "${{ github.token }}",
         TAGS: "${{ needs.browser-inputs.outputs.tags }}",
-        NIGHTLY_DATE: "${{ needs.browser-inputs.outputs.nightly-date }}",
         VISIBILITY: "${{ github.event.repository.visibility }}"
       },
       run: [
-        "tag=$(bash infra/release/pin-release.sh \"$GITHUB_REPOSITORY\" \"$VISIBILITY\" \"$RUNNER_TEMP/pin\" ${NIGHTLY_DATE:+\"$NIGHTLY_DATE\"} <<<\"$TAGS\")",
+        "tag=$(bash infra/release/pin-release.sh \"$GITHUB_REPOSITORY\" \"$VISIBILITY\" \"$RUNNER_TEMP/pin\" <<<\"$TAGS\")",
         "echo \"::notice::The release pins the build of $tag.\"",
         "{ echo \"sums<<SHA256SUMS\"; (cd \"$RUNNER_TEMP/pin\" && sha256sum -- *); echo SHA256SUMS; } >>\"$GITHUB_OUTPUT\""
       ].join("\n")
@@ -162,9 +158,8 @@ const expectedSteps = {
       },
       run: [
         "[[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ && $SOURCE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1",
-        "source infra/release/package-tag.sh",
-        "read_package_tag \"$TAG\"",
-        "source_name=\"xrio-image-$npm_version-source.tar.xz\"",
+        "[[ $TAG =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || exit 1",
+        "source_name=\"xrio-image-${TAG#v}-source.tar.xz\"",
         "source_archive=\"$RUNNER_TEMP/image/$source_name\"",
         "mv -- \"$RUNNER_TEMP/image/xrio-image-source.tar.xz\" \"$source_archive\"",
         "printf '%s  %s\\n' \"$SOURCE_SHA256\" \"$source_archive\" | sha256sum --check --strict -",
@@ -199,10 +194,7 @@ const expectedJobs = {
     "runs-on": "ubuntu-24.04",
     "minutes": 10,
     "permissions": { contents: "read" },
-    "outputs": {
-      tags: "${{ steps.same.outputs.tags }}",
-      "nightly-date": "${{ steps.same.outputs.nightly-date }}"
-    }
+    "outputs": { tags: "${{ steps.same.outputs.tags }}" }
   },
   "pin": {
     "needs": "browser-inputs",
@@ -280,10 +272,8 @@ const problems = (text) => {
   const stepsOf = (name) => (Array.isArray(jobs[name]?.steps) ? jobs[name].steps : [])
 
   // 1. A tag's push alone.
-  const stableTag = "v[0-9]+.[0-9]+.[0-9]+"
-  const nightlyTag = stableTag + "-next." + "[0-9]".repeat(8)
-  if (!same(workflow.on, { push: { tags: [stableTag, nightlyTag] } })) {
-    found.push("1: it starts on events other than a stable or nightly package tag push")
+  if (!same(workflow.on, { push: { tags: ["v[0-9]+.[0-9]+.[0-9]+"] } })) {
+    found.push("1: it starts on another event than the push of a tag v<version>")
   }
 
   // 2. No permission but each job's own, each job after the one before it.
@@ -473,8 +463,6 @@ const edits = [
   ["6", " --source xrio-image-source.tar.xz", ""],
   ["6", "bash infra/release/check-image-source-asset.sh", "true infra/release/check-image-source-asset.sh"],
   ["6", " --wait-for-artifact 1200", ""],
-  ["6", " ${nightly_date:+\"$nightly_date\"}", ""],
-  ["6", " ${NIGHTLY_DATE:+\"$NIGHTLY_DATE\"}", ""],
   ["4", "          artifact-ids: ${{ steps.take.outputs.artifact }}\n", ""],
   ["6", "--workspace \"$GITHUB_WORKSPACE\"", "apps/xrio/CHANGELOG.md"],
   ["7", "  cancel-in-progress: false", "  cancel-in-progress: true"],

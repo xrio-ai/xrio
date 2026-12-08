@@ -30,7 +30,6 @@ import { Place, type Whereabouts } from "../src/ConfigFile.ts"
 import { EngineConnection, EngineNotReached } from "../src/EngineConnection.ts"
 import { FfiHost, NodeVersion } from "../src/NodeRelease.ts"
 import { PinFile } from "../src/PinnedBuild.ts"
-import { PackageVersion } from "../src/Version.ts"
 import { onFileSystem } from "./FileSystemChange.ts"
 
 /** What `xrio` wrote, and the code it would have exited with. */
@@ -67,8 +66,6 @@ interface XrioOptions {
    * pin a developer's package build wrote.
    */
   readonly pinFile?: string
-  /** The package version the CLI uses to select the browser pin. */
-  readonly packageVersion?: string
   /** The Node version `xrio` checks as it starts, such as `24.22.0`; the running Node's if left out. */
   readonly nodeVersion?: string
   /** Whether `xrio` takes itself to run on Windows, and how it loads `node:ffi` there; the running Node's if left out. */
@@ -274,9 +271,6 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
           : Effect.provideService(Terminal.Terminal, options.terminal),
         Effect.provideService(StdoutIsTerminal, options.stdoutIsTerminal ?? true),
         Effect.provideService(PinFile, options.pinFile ?? noPin),
-        options.packageVersion === undefined
-          ? (effect) => effect
-          : Effect.provideService(PackageVersion, options.packageVersion),
         options.nodeVersion === undefined
           ? (effect) => effect
           : Effect.provideService(NodeVersion, options.nodeVersion),

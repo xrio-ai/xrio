@@ -35,8 +35,7 @@ import { stringsOf } from "./fixtures/workflow-values.mjs"
 const path = fileURLToPath(new URL("../../.github/workflows/release-list.yml", import.meta.url))
 const source = readFileSync(path, "utf8")
 const checkIf =
-  "github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'browser-')"
-  + " && !contains(github.event.release.tag_name, '-next.')"
+  "github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'browser-') && github.event.release.prerelease == false"
 const outputs = ["outcome", "sha256", "branch", "release", "tag", "commit", "assets"]
 const checkRun = [
   "bash infra/release/check-published-list.sh \"$GITHUB_REPOSITORY\" \"$RELEASE\" \"$TAG\" \"$GITHUB_SHA\" \\",
@@ -198,7 +197,7 @@ const edits = [
   ["2", "\n  write:\n", "\n  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo\n  write:\n"],
   ["3", "    if: github.event.repository.visibility == 'public' && ", "    if: "],
   ["3", " && startsWith(github.event.release.tag_name, 'browser-')", ""],
-  ["3", " && !contains(github.event.release.tag_name, '-next.')", ""],
+  ["3", " && github.event.release.prerelease == false", ""],
   ["3", "    needs: check\n", ""],
   ["3", "    if: needs.check.outputs.outcome == 'write'\n", "    if: always()\n"],
   ["3", "    if: needs.check.outputs.outcome == 'write'\n", ""],

@@ -170,26 +170,14 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
       })
     }))
 
-  it.effect("checks a signed nightly list without updating the stable branch", () =>
+  it.effect("refuses nightly builds anywhere in a stable release list", () =>
     Effect.gen(function*() {
-      const nightly = signed(releaseList({ builds: [{ ...newest, channel: "next" }] }))
-      assert.equal(yield* check({ served: nightly, nightly: true, branch: undefined }), "passed")
-      yield* refuses("A nightly list cannot update the stable release-list branch", { served: nightly, nightly: true })
-      yield* refuses("The nightly release's list contains a stable build", {
-        served: signed(releaseList({ builds: [{ ...newest, channel: "next" }, ...branchList.builds] })),
-        nightly: true,
-        branch: undefined
-      })
-    }))
-
-  it.effect("refuses a nightly build as the newest build in a stable release", () =>
-    refuses("The stable release's list contains a nightly build", {
-      served: signed(releaseList({ builds: [{ ...newest, channel: "next" }, ...branchList.builds] }))
-    }))
-
-  it.effect("refuses a nightly predecessor in a stable release", () =>
-    refuses("The stable release's list contains a nightly build", {
-      served: signed(releaseList({ builds: [newest, { ...newest, channel: "next" }, ...branchList.builds] }))
+      const retired = { ...newest, channel: "next" as const }
+      for (const builds of [[retired, ...branchList.builds], [newest, retired, ...branchList.builds]]) {
+        yield* refuses("The stable release's list contains a nightly build", {
+          served: signed(releaseList({ builds }))
+        })
+      }
     }))
 
   it.effect("refuses a list whose newest build names a file outside the release's own folder", () =>
