@@ -92,3 +92,4 @@ Name-WebGL-cache-partitions-under-Metal.patch
 Draw-each-Session-s-and-window-s-Graphite-apart.patch
 Keep-WebGL-s-copy-libraries-per-BrowserContext.patch
 Keep-Graphite-s-Dawn-cache-in-memory.patch
+Admit-the-codec-library-to-Windows-renderers.patch
