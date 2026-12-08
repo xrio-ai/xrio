@@ -73,8 +73,9 @@ export const launchScreen = { width: 1920, height: 1080 }
  * regression that shows the browser holds without them, as when a user starts
  * it without the Engine.
  *
- * Closing the scope asks the browser to close and kills it if it has not exited
- * after five seconds. With `XRIO_BROWSER_LOG_DIR`, each browser's complete
+ * Closing the scope asks the browser to close and waits for it to exit, for
+ * `browserExitBound`, before it and its child processes are killed; only then
+ * is a temporary user data directory removed. With `XRIO_BROWSER_LOG_DIR`, each browser's complete
  * stderr goes to a `parity-*.log` file there, which the native-assertion checker
  * reads, and before it is killed the browser gets as long as
  * `Browser.keepStderrIn` waits for its processes to close their stderr.
@@ -146,13 +147,17 @@ export const launch = Effect.fn("Launch.launch")(function*(
   const stderr = stderrFile === undefined ? undefined : yield* Browser.keepStderrIn(handle.stderr, stderrFile)
   const connection = yield* Connection.make(yield* PipeTransport.make(handle))
   // Added last, so it runs first: the browser closes itself while the
-  // connection is still open, and is waited for before it would be killed. The
-  // stderr reader then records whether every process closed its end.
+  // connection is still open, and its exit is waited for before it would be
+  // killed. Its exit, not its pipe's close: the pipe closes while the browser
+  // is still writing its profile, and on Windows a killed browser's files
+  // stay open or pending deletion for a time after it ends, so removing the
+  // directory then fails. The stderr reader then records whether every
+  // process closed its end.
   yield* Effect.addFinalizer(() =>
     connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(
       Effect.ignore,
-      Effect.andThen(connection.closed),
-      Effect.timeout(Duration.seconds(5)),
+      Effect.andThen(handle.exitCode),
+      Effect.timeout(browserExitBound),
       Effect.ignore,
       Effect.andThen(stderr === undefined ? Effect.void : stderr.finish)
     )
