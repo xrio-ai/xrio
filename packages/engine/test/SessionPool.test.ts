@@ -655,23 +655,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
     "fails its browser's start within the start's limit where a read of the build's files never answers",
     () =>
       Effect.gen(function*() {
+        const reads = yield* heldReads
         let launched = false
-        // The build's identifier, read before the launch, does not answer until released, as on a share that
-        // stalls, and cannot be interrupted, as a read in Node's threads cannot be.
-        const released = yield* Deferred.make<void>()
-        const error = yield* Effect.flip(startingOn({
-          launch: () => {
-            launched = true
-            return Effect.die("launched")
-          },
-          buildReads: {
-            identifierOf: () => Effect.uninterruptible(Effect.as(Deferred.await(released), undefined)),
-            library: SessionPool.buildLibrary
-          }
+        // The build's identifier, read before the launch, held.
+        yield* Effect.scoped(Effect.gen(function*() {
+          yield* reads.releasedAtEnd
+          const error = yield* Effect.flip(startingOn({
+            launch: () => {
+              launched = true
+              return Effect.die("launched")
+            },
+            buildReads: { identifierOf: () => reads.held(undefined), library: SessionPool.buildLibrary }
+          }))
+          assert.strictEqual(error.message, buildFilesRefused)
+          assert.isFalse(launched, "the browser was launched")
         }))
-        assert.strictEqual(error.message, buildFilesRefused)
-        assert.isFalse(launched, "the browser was launched")
-        yield* Deferred.succeed(released, undefined)
+        yield* reads.allFinished
       }),
     { timeout: 10_000 }
   )
@@ -681,35 +680,64 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
     "fails its browser's start, and closes it, where a read of the build's files after the launch never answers",
     () =>
       Effect.gen(function*() {
-        const browser = yield* makeStandInBrowser(undefined, { xrioBrowser: true })
-        const released = yield* Deferred.make<void>()
-        const held = Effect.uninterruptible(Deferred.await(released))
-        // Each read after the launch in turn: the library, then the identifier read again once it is loaded.
-        for (
-          const reads of [
-            { identifierOf: () => Effect.succeed("build-1"), library: () => Effect.andThen(held, Effect.never) },
-            {
-              identifierOf: (() => {
-                let read = 0
-                return () => (read++ === 0 ? Effect.succeed("build-1") : Effect.as(held, "build-1"))
-              })(),
-              library: () => Effect.succeed([])
-            }
-          ]
-        ) {
-          let closed = false
-          const error = yield* Effect.flip(startingOn({
-            launch: (options) =>
-              Effect.tap(browser.launch(options), () => Effect.addFinalizer(() => Effect.sync(() => (closed = true)))),
-            buildReads: reads
-          }))
-          assert.strictEqual(error.message, buildFilesRefused)
-          assert.isTrue(closed, "the launched browser was not closed")
-        }
-        yield* Deferred.succeed(released, undefined)
-      }).pipe(Effect.scoped),
+        const reads = yield* heldReads
+        yield* Effect.scoped(Effect.gen(function*() {
+          yield* reads.releasedAtEnd
+          const browser = yield* makeStandInBrowser(undefined, { xrioBrowser: true })
+          // Each read after the launch in turn: the library, then the identifier read again once it is loaded.
+          for (
+            const buildReads of [
+              { identifierOf: () => Effect.succeed("build-1"), library: () => reads.held([]) },
+              {
+                identifierOf: (() => {
+                  let read = 0
+                  return () => (read++ === 0 ? Effect.succeed("build-1") : reads.held("build-1"))
+                })(),
+                library: () => Effect.succeed([])
+              }
+            ]
+          ) {
+            let closed = false
+            const error = yield* Effect.flip(startingOn({
+              launch: (options) =>
+                Effect.tap(
+                  browser.launch(options),
+                  () => Effect.addFinalizer(() => Effect.sync(() => (closed = true)))
+                ),
+              buildReads
+            }))
+            assert.strictEqual(error.message, buildFilesRefused)
+            assert.isTrue(closed, "the launched browser was not closed")
+          }
+        }))
+        yield* reads.allFinished
+      }),
     { timeout: 10_000 }
   )
+})
+
+/**
+ * Reads of the build's files that, as on a share that stalls, do not answer
+ * until released, and cannot be interrupted, as a read in Node's threads
+ * cannot be. `held` is such a read, giving `value` once released;
+ * `releasedAtEnd` releases them all as its scope closes, however the case
+ * ends; and `allFinished`, after that, waits up to a second for every read
+ * made to finish, and fails should one not.
+ */
+const heldReads = Effect.map(Deferred.make<void>(), (released) => {
+  const finishes: Array<Deferred.Deferred<void>> = []
+  return {
+    held: <A>(value: A) =>
+      Effect.flatMap(Deferred.make<void>(), (finished) => {
+        finishes.push(finished)
+        return Effect.uninterruptible(Deferred.await(released)).pipe(
+          Effect.as(value),
+          Effect.tap(() => Deferred.succeed(finished, undefined))
+        )
+      }),
+    releasedAtEnd: Effect.addFinalizer(() => Deferred.succeed(released, undefined)),
+    allFinished: Effect.suspend(() => Effect.forEach(finishes, Deferred.await)).pipe(Effect.timeout("1 second"))
+  }
 })
 
 /** The error of a start whose read of the build's files did not answer within `startingOn`'s limit. */
