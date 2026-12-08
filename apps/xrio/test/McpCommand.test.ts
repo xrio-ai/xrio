@@ -150,15 +150,30 @@ describe("xrio mcp's end", () => {
     { timeout: 20_000 }
   )
 
+  it.live(
+    "says every log line on standard error through the console, as a reader takes them, and ends with 0",
+    () =>
+      Effect.gen(function*() {
+        const said = yield* ran([StandardErrorProcess.path, "console"])
+        assert.strictEqual(said.code, 0, said.stderr.slice(-500))
+        const numbers = said.stderr.split("\n").flatMap((line) => /^xrio: (\d+) /u.exec(line)?.[1] ?? [])
+        assert.deepStrictEqual(numbers, Array.from({ length: StandardErrorProcess.lines.count }, (_, at) => `${at}`))
+      }),
+    { timeout: 20_000 }
+  )
+
   it.live.runIf(process.platform === "win32")(
     "goes on to its end, on Windows, once the reader has closed standard error",
     () =>
       Effect.gen(function*() {
-        // Each write to standard error's worker then fails: held, not thrown, and the process ends as it would have.
-        const said = yield* ran([StandardErrorProcess.path], { closed: "stderr" })
-        assert.strictEqual(said.code, 0)
+        // Each write to standard error's worker then fails: held, not thrown, so log lines, which take no failure, go
+        // on to an end with 0; while a line of `xrio`'s own that standard error cannot take ends it with 1, as on
+        // Linux and macOS.
+        const logged = yield* ran([StandardErrorProcess.path, "console"], { closed: "stderr" })
+        const own = yield* ran([StandardErrorProcess.path], { closed: "stderr" })
+        assert.deepStrictEqual([logged.code, own.code], [0, exitCodes.internal])
       }),
-    { timeout: 20_000 }
+    { timeout: 30_000 }
   )
 
   it.live(
