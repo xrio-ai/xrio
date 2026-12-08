@@ -1182,10 +1182,14 @@ const readText = Effect.fn("ThirdPartyNotices.readText")(function*(file: string)
   )
 })
 
-/** The text of the file `file`, by its path from `root`. */
+/**
+ * The text of the file `file`, by its path from `root`, written with `/` on
+ * every system, so that the notices name a file alike wherever the package
+ * is packed.
+ */
 const fileText = Effect.fn("ThirdPartyNotices.fileText")(function*(root: string, file: string) {
   const path = yield* Path.Path
-  return [path.relative(root, file), yield* readText(file)] as const
+  return [path.relative(root, file).split(path.sep).join("/"), yield* readText(file)] as const
 })
 
 /**
