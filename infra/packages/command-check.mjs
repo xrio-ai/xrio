@@ -32,7 +32,12 @@
 //   variable reads it and before anything listens, given the value `maybe`,
 //   which such a serve would refuse there before it asked anything of
 //   Google, it is refused for the state directory alone, with code 3, the
-//   Engine's that does not start.
+//   Engine's that does not start;
+// - `xrio fetch` loads no Widevine module, for the same reason: with a whole
+//   module in the Widevine folder it would read, laid out and recorded as
+//   `xrio browser widevine copy` puts one there, the browser it starts, a
+//   script that keeps the hint file Chromium reads which module to load
+//   from and exits, finds none in its user data directory.
 // Every fetch runs in the command's own process, so that the check leaves
 // no Engine running, and starts the browser, in http mode too.
 // The command runs with this folder as its home and every folder it reads
@@ -44,10 +49,11 @@
 //
 // usage: node command-check.mjs <folder of the install> <package name> <browser>
 import { execFile } from "node:child_process"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { join } from "node:path"
 import { promisify } from "node:util"
+import { writeRecordedModule } from "../../apps/xrio/test/RecordedModule.ts"
 import { layOut, pdfOf } from "../../packages/content/test/Pdfs.ts"
 import { maxMindDb } from "../../packages/engine/test/MaxMindDb.ts"
 
@@ -134,6 +140,27 @@ writeFileSync(locationDatabase, maxMindDb([]))
 const notAFolder = join(folder, "state-that-is-a-file")
 writeFileSync(notAFolder, "")
 
+// A whole module in the Widevine folder in the cache folder, as `xrio browser widevine copy` puts one there, with a
+// stand-in for its library, never Google's module: the one the tests from source show is loaded where the switch is on.
+writeRecordedModule(join(environment.XDG_CACHE_HOME, "xrio", "widevine"), "4.10.2830.0")
+// The folders above the Widevine folder closed to others, as its bound asks, so that only the switch keeps the module
+// from being loaded: the home folder was made at the umask's mode.
+for (const at of [home, environment.XDG_CACHE_HOME]) chmodSync(at, 0o700)
+// A browser that keeps the hint file of the user data directory it is started in, or `none`, and exits.
+const hintKept = join(folder, "widevine-hint")
+const hintBrowser = join(folder, "hint-browser")
+writeFileSync(
+  hintBrowser,
+  [
+    "#!/bin/sh",
+    "for argument; do case $argument in --user-data-dir=*) directory=${argument#--user-data-dir=} ;; esac; done",
+    `cat "$directory/WidevineCdm/latest-component-updated-widevine-cdm" > '${hintKept}' 2>/dev/null`
+    + ` || echo none > '${hintKept}'`,
+    "exit 1"
+  ].join("\n") + "\n",
+  { mode: 0o755 }
+)
+
 let failed = false
 /**
  * The first of `expected` that `stdout` does not hold, each after the one
@@ -210,15 +237,15 @@ const refused = async (name, args, expected, { extra = {}, code = 2, unsaid } = 
   failed = true
 }
 
-/** The arguments of a fetch of `path` from the site in `mode`, with `flags` among them. */
-const fetchIn = (mode, path, flags = []) => [
+/** The arguments of a fetch of `path` from the site in `mode`, with `flags` among them, by `withBrowser`. */
+const fetchIn = (mode, path, flags = [], withBrowser = browser) => [
   "fetch",
   ...flags,
   "--in-process",
   "--mode",
   mode,
   "--browser",
-  browser,
+  withBrowser,
   "--location-database",
   locationDatabase,
   "--allow",
@@ -246,6 +273,23 @@ try {
       unsaid: "XRIO_WIDEVINE_DOWNLOAD"
     }
   )
+  // The browser exits as it starts, so the fetch fails: what it found is what is checked.
+  await promisify(execFile)(executable, fetchIn("headless", "/article", [], hintBrowser), {
+    cwd: folder,
+    env: environment,
+    timeout: 120_000
+  }).catch(() => undefined)
+  const hint = existsSync(hintKept) ? readFileSync(hintKept, "utf8").trim() : undefined
+  if (hint === "none") {
+    process.stdout.write("ok: xrio fetch's browser found no Widevine hint file\n")
+  } else {
+    process.stderr.write(
+      `FAIL: xrio fetch's browser ${
+        hint === undefined ? "never started" : `found a Widevine hint file: ${JSON.stringify(hint)}`
+      }\n`
+    )
+    failed = true
+  }
   await check("xrio fetch of an article, in http mode", fetchIn("http", "/article"), article)
   await check("xrio fetch of a PDF, in http mode", fetchIn("http", "/rivers.pdf"), [
     `# ${heading}`,

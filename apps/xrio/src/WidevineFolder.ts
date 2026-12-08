@@ -219,8 +219,8 @@ const refused = (problem: string) => ({ _tag: "Refused" as const, problem })
  *   and taken only as a real folder of this user's, closed to others
  *   (`folderProblem`).
  *
- * Gives that nearest folder as the system resolves it, and the names of the
- * folders after it. Anything else is refused, any form of it, rather than
+ * Gives that nearest folder as the system resolves it, the names of the
+ * folders after it, and whether the Widevine folder is there. Anything else is refused, any form of it, rather than
  * read further, as is a path the system cannot resolve, or resolves to one
  * that is not UTF-8 (`resolved`).
  */
@@ -243,14 +243,16 @@ const examinedPath = Effect.fn("WidevineFolder.examinedPath")(function*(widevine
   if (Option.isNone(nearest)) return refused("no folder of its path is there")
   const below = parts.slice(above)
   if (below.includes("..")) return refused("its path holds a .. part among the folders still to be made")
+  let present = false
   if (above === parts.length - 1) {
     const entry = yield* entryAt(joinedAsWritten(nearest.value, name))
     const notReal = Option.isSome(entry) ? folderProblem(entry.value) : undefined
     if (notReal !== undefined) return refused(notReal)
+    present = Option.isSome(entry)
   }
   const chain = yield* closedChainProblem(nearest.value)
   if (chain !== undefined) return refused(chain)
-  return { _tag: "Examined" as const, nearest: nearest.value, below }
+  return { _tag: "Examined" as const, nearest: nearest.value, below, present }
 })
 
 /** Why the Widevine folder `widevineFolder` cannot be used, as `problem` says, in words. */
@@ -509,4 +511,74 @@ export const writeFiles = Effect.fn("WidevineFolder.writeFiles")(function*(
       yield* OwnFiles.writeSynced(joinedAsWritten(folder, ...parts), bytes).pipe(Effect.mapError(notWritten))
     }
   }
+})
+
+/** Orders two `Version`s by their four numbers, the newest first. */
+const newestFirst = (left: string, right: string): number => {
+  const [a, b] = [left, right].map((version) => version.split(".").map(Number))
+  for (let at = 0; at < 4; at += 1) {
+    const difference = (b?.[at] ?? 0) - (a?.[at] ?? 0)
+    if (difference !== 0) return difference
+  }
+  return 0
+}
+
+/** A module `found` takes: its version, and its folder, as the system resolves the Widevine folder above it. */
+export interface Found {
+  readonly version: string
+  readonly folder: string
+}
+
+/**
+ * What `found` read in a Widevine folder: the module it takes, if any, and
+ * a warning for each it does not, naming the folder and why, in the order
+ * they were read.
+ */
+export interface Looked {
+  readonly module: Option.Option<Found>
+  readonly warnings: ReadonlyArray<string>
+}
+
+/**
+ * The newest module in `widevineFolder`, read without making or changing
+ * anything, for a browser to load: its path held to the bound `open` holds
+ * it to (`examinedPath`), and each folder in it named as a `Version` checked
+ * as `inPlace` checks one, a real folder of this user's closed to others
+ * that holds a whole module (`checkModule`), from either source, newest
+ * first, until one is. A Widevine folder that is not there gives none and no warning. A
+ * path that fails the bound gives none and its warning; a version's folder
+ * that is not whole gives its warning, and the next is read. A name that is
+ * no version's, as a folder a stopped `putInPlace` left, is passed over,
+ * since no browser is given it. A browser loads whatever library the folder
+ * holds, so none is given that could not be checked.
+ */
+export const found = Effect.fn("WidevineFolder.found")(function*(widevineFolder: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const notLoaded = (folder: string, why: string) => `Google's Widevine module in ${folder} is not loaded: ${why}`
+  const examined = yield* examinedPath(widevineFolder).pipe(
+    Effect.catch((error) => Effect.succeed(refused(error.message)))
+  )
+  if (examined._tag === "Refused") {
+    return { module: Option.none(), warnings: [unusable(widevineFolder, examined.problem).message] } satisfies Looked
+  }
+  if (!examined.present) return { module: Option.none(), warnings: [] } satisfies Looked
+  const folder = joinedAsWritten(examined.nearest, ...examined.below)
+  const names = yield* fileSystem.readDirectory(folder).pipe(Effect.option)
+  if (Option.isNone(names)) {
+    return { module: Option.none(), warnings: [notLoaded(folder, "the folder cannot be read")] } satisfies Looked
+  }
+  const versions = names.value.filter((name) => Schema.is(Version)(name)).sort(newestFirst)
+  const warnings: Array<string> = []
+  for (const version of versions) {
+    const at = joinedAsWritten(folder, version)
+    const entry = yield* entryAt(at).pipe(Effect.option, Effect.map(Option.flatten))
+    const notReal = Option.isSome(entry) ? folderProblem(entry.value) : "it cannot be read"
+    const problem = notReal ?? (yield* checkModule(at, version, () => undefined).pipe(
+      Effect.as(undefined),
+      Effect.catch((error) => Effect.succeed(error.message))
+    ))
+    if (problem === undefined) return { module: Option.some({ version, folder: at }), warnings } satisfies Looked
+    warnings.push(notLoaded(at, problem))
+  }
+  return { module: Option.none(), warnings } satisfies Looked
 })

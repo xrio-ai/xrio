@@ -218,6 +218,21 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
         }
       }))
 
+    it.effect("says in each command's help that an Engine running takes the module at its next start", () =>
+      Effect.gen(function*() {
+        const home = yield* homeFolder
+        for (const command of ["download", "copy"]) {
+          const { exit, written } = yield* widevineRun(home, [command, "--help"])
+          assert.isTrue(Exit.isSuccess(exit), written)
+          assert.include(
+            written.replace(/\s+/gu, " "),
+            "loaded by every Session of an Engine started afterwards; an Engine already running takes it at its next "
+              + "start",
+            command
+          )
+        }
+      }))
+
     it.effect("looks the Widevine folder up in a span of its own", () =>
       Effect.gen(function*() {
         const names: Array<string> = []
