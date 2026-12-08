@@ -173,8 +173,13 @@ export type AutoUpdateInstall = typeof AutoUpdateInstall.Type
 /** The most lines `EngineDescription`'s `startWarnings` gives. */
 export const maxStartWarnings = 16
 
-/** The most characters of each line of `startWarnings`, as JavaScript counts a string's length, its cut's mark among them. */
-export const maxStartWarningLength = 1_000
+/**
+ * The most characters of each line of `startWarnings`, as JavaScript counts
+ * a string's length, its cut's mark among them: so that the most lines, each
+ * of characters JSON writes as six-byte escapes, take 48,000 bytes, and a
+ * description that holds them stays within the 64 KiB a client reads of it.
+ */
+export const maxStartWarningLength = 500
 
 /**
  * The lines the Engine warned of as it started, as `EngineDescription`

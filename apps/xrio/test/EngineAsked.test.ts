@@ -58,7 +58,7 @@ describe("EngineAsked.describe", () => {
       for (
         const [status, body] of [
           [404, JSON.stringify({ data: description, meta: { requestId: "r1" } })],
-          [200, JSON.stringify({ data: description, meta: { requestId: "x".repeat(140_000) } })],
+          [200, JSON.stringify({ data: description, meta: { requestId: "x".repeat(70_000) } })],
           [200, JSON.stringify({ data: { status: "ok" }, meta: { requestId: "r1" } })],
           // A state this xrio knows whose fields the contract refuses, not read as one it does not know.
           ...[
@@ -91,7 +91,7 @@ describe("EngineAsked.describe", () => {
         startWarnings: Array.from({ length: maxStartWarnings }, () => "\u0001".repeat(maxStartWarningLength))
       }
       const body = JSON.stringify({ data: warned, meta: { requestId: "r1" } })
-      assert.isAbove(body.length, 96_000)
+      assert.isAbove(body.length, 48_000)
       const { url } = yield* answering(200, body)
       assert.deepStrictEqual(yield* EngineAsked.describe({ url, pid: 1, key, instance: "" }), Option.some(warned))
     }).pipe(Effect.scoped))
@@ -135,7 +135,7 @@ describe("EngineAsked.ask", () => {
           [200, "not JSON"],
           [200, JSON.stringify({ data: laterForm, meta: { requestId: "r1" } })],
           // A body past its bound, cut as it passes it, is an answer read and not taken: not no answer.
-          [200, JSON.stringify({ data: description, meta: { requestId: "x".repeat(140_000) } })]
+          [200, JSON.stringify({ data: description, meta: { requestId: "x".repeat(70_000) } })]
         ] as const
       ) {
         const { url } = yield* answering(status, body)

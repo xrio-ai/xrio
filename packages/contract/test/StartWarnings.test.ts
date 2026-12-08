@@ -22,6 +22,7 @@ describe("startWarningsOf", () => {
     const [cut = ""] = startWarningsOf(["x".repeat(maxStartWarningLength + 1)])
     assert.isAtMost(cut.length, maxStartWarningLength)
     assert.match(cut, /^x+ \[cut: 65 more characters left out\]$/u)
+    assert.isTrue(cut.startsWith("x".repeat(maxStartWarningLength - 64)))
     // Never splitting a character in two.
     const [astral = ""] = startWarningsOf(["\u{1F600}".repeat(maxStartWarningLength)])
     assert.match(astral, /^(\u{1F600})+ \[cut: [\d,]+ more characters left out\]$/u)
