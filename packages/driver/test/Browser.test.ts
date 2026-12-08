@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Deferred, Effect, FileSystem, Layer, Logger, Path, PlatformError, References, Stream } from "effect"
 import { execFileSync } from "node:child_process"
+import { closeSync, constants as fileConstants, openSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import * as Browser from "../src/Browser.ts"
@@ -21,6 +22,9 @@ import {
   unrestrictedHost
 } from "./RestrictedHost.ts"
 import { browserScript, standInBrowser } from "./StandInBrowser.ts"
+
+/** How a named pipe's writer is opened without waiting: it fails, rather than waits, where no reader has it open. */
+const writeNow = fileConstants.O_WRONLY | fileConstants.O_NONBLOCK
 
 const options: Browser.LaunchOptions = {
   executablePath: "/nonexistent/xrio-browser",
@@ -670,40 +674,53 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const path = yield* Path.Path
         const marker = path.join(yield* fileSystem.makeTempDirectoryScoped(), "started")
         const executablePath = yield* browserScript(`touch '${marker}'\nexec sleep 60`)
-        // The file system, but for the browser's file, whose open, as on a share that answers for its metadata and
-        // stalls for its contents, does not answer until released, and cannot be interrupted, as an open in Node's
-        // threads cannot be.
+        // A read of the browser's file that, as on a share that stalls, does not answer until released, and cannot be
+        // interrupted, as a read in Node's threads cannot be; released as the case ends, however it ends, and then
+        // read for real, so that it finishes.
         const released = yield* Deferred.make<void>()
-        let opens = 0
-        const stalling = Effect.updateService(FileSystem.FileSystem, (real) =>
-          FileSystem.FileSystem.of({
-            ...real,
-            open: (file, openOptions) => {
-              if (file !== executablePath) return real.open(file, openOptions)
-              opens += 1
-              return Effect.uninterruptible(Effect.andThen(Deferred.await(released), real.open(file, openOptions)))
-            }
-          }))
-        const launched = Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis" }))
+        yield* Effect.addFinalizer(() => Deferred.succeed(released, undefined))
+        let reads = 0
+        const readProgramFile = (file: string) =>
+          Effect.sync(() => (reads += 1)).pipe(
+            Effect.andThen(Effect.uninterruptible(Deferred.await(released))),
+            Effect.andThen(Browser.readProgramFile(file))
+          )
+        const launched = Effect.flip(
+          Browser.launch({ ...options, executablePath, startTimeout: "200 millis", readProgramFile })
+        )
         const refused = `Could not start the browser at ${executablePath}: its file could not be read within 200ms`
-        // Refused while the open still waits, and again by a second launch, which reads nothing more meanwhile.
-        assert.strictEqual((yield* stalling(launched)).message, refused)
-        assert.strictEqual((yield* stalling(launched)).message, refused)
-        assert.strictEqual(opens, 1)
+        // Refused while the read still waits, and again by a second launch, which reads nothing more meanwhile.
+        assert.strictEqual((yield* launched).message, refused)
+        assert.strictEqual((yield* launched).message, refused)
+        assert.strictEqual(reads, 1)
         assert.isFalse(yield* fileSystem.exists(marker), "the browser was started")
-        yield* Deferred.succeed(released, undefined)
       }),
     { timeout: 10_000 }
   )
 
-  it.effect("refuses a browser path that names no file, as a named pipe, without opening it", () =>
+  it.effect("refuses a browser path that names no file, as a named pipe, without waiting on it", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const path = yield* Path.Path
       // A named pipe with no writer, whose open would wait for one.
       const executablePath = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
       execFileSync("mkfifo", [executablePath])
-      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "10 seconds" }))
+      // Should an open wait on it after all, a writer, opened as the case ends, lets it go on.
+      yield* Effect.addFinalizer(() => Effect.ignore(Effect.try(() => closeSync(openSync(executablePath, writeNow)))))
+      // The file system says the path names a file, as it did before a named pipe was put in its place: what the
+      // launch acts on is the file it opens, not an earlier look.
+      const error = yield* Effect.flip(
+        Browser.launch({ ...options, executablePath, startTimeout: "10 seconds" }).pipe(
+          Effect.updateService(FileSystem.FileSystem, (real) =>
+            FileSystem.FileSystem.of({
+              ...real,
+              stat: (file) =>
+                file === executablePath
+                  ? Effect.map(real.stat(file), (info) => ({ ...info, type: "File" as const }))
+                  : real.stat(file)
+            }))
+        )
+      )
       assert.strictEqual(error.message, `Could not start the browser at ${executablePath}: it is not a file`)
     }))
 

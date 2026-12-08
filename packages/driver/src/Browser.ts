@@ -15,7 +15,7 @@ import {
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
-import { access, constants } from "node:fs/promises"
+import { access, constants, open } from "node:fs/promises"
 import { connect as connectSocket, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { basename } from "node:path"
@@ -93,6 +93,13 @@ export interface LaunchOptions {
    * ends the connection.
    */
   readonly maxMessageBytes?: Connection.MessageBytes
+  /**
+   * How the browser's file is read before it is started, where
+   * `executablePath` names it by a folder: `readProgramFile` unless given.
+   * Another is for tests of a read that never answers, as one of a share
+   * that stalls, which no file the tests make can be.
+   */
+  readonly readProgramFile?: typeof readProgramFile
 }
 
 /** A running browser and the connection that controls it. */
@@ -1095,25 +1102,61 @@ const connect = Effect.fn("Browser.connect")(function*(
  */
 const namesFolder = (path: string): boolean => basename(path) !== path
 
+/** Effect's reasons for a failure of the file system, by Node's error code, as its own file system gives them. */
+const reasonsByCode: Readonly<Record<string, PlatformError.SystemErrorTag>> = {
+  ENOENT: "NotFound",
+  EACCES: "PermissionDenied",
+  EPERM: "PermissionDenied",
+  EEXIST: "AlreadyExists",
+  EISDIR: "BadResource",
+  ENOTDIR: "BadResource",
+  ELOOP: "BadResource",
+  EBUSY: "Busy"
+}
+
+/** A call of Node's file system on `path`, its failure a `PlatformError` with Effect's reason for Node's code. */
+const fileCall = <A>(method: string, path: string, call: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: call,
+    catch: (cause) =>
+      PlatformError.systemError({
+        _tag: (cause instanceof Error && "code" in cause && typeof cause.code === "string"
+          ? reasonsByCode[cause.code]
+          : undefined) ?? "Unknown",
+        module: "Browser",
+        method,
+        pathOrDescriptor: path,
+        cause
+      })
+  })
+
 /**
- * Reads the program at `path` as starting it would: its metadata, then, where
- * it is a file, its first byte. Anything else, as a folder or a named pipe,
- * is refused without being opened, since an open of a named pipe with no
- * writer would wait on it.
+ * Whether the file at `path` is a regular one, read as starting it would:
+ * opened, then, where the open file shows it is a regular one, its first
+ * byte read. It is opened without waiting, so that a named pipe or a device
+ * in its place, even one put there after any earlier look, holds up
+ * nothing: Node's `open` takes the flag that does this, which the platform's
+ * `FileSystem` does not.
  */
-const readProgram = Effect.fn("Browser.readProgram")(function*(fileSystem: FileSystem.FileSystem, path: string) {
-  const info = yield* fileSystem.stat(path)
-  if (info.type !== "File") return "it is not a file"
-  yield* Effect.scoped(Effect.flatMap(fileSystem.open(path), (file) => file.readAlloc(1)))
-  return undefined
-})
+export const readProgramFile = Effect.fn("Browser.readProgramFile")((path: string) =>
+  Effect.acquireUseRelease(
+    // Undefined where the system has no such flag, as on Windows, where no named pipe is opened by a file's path.
+    fileCall("open", path, () => open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))),
+    (handle) =>
+      Effect.gen(function*() {
+        if (!(yield* fileCall("stat", path, () => handle.stat())).isFile()) return false
+        yield* fileCall("read", path, () => handle.read(Buffer.alloc(1), 0, 1, 0))
+        return true
+      }),
+    (handle) => Effect.ignore(Effect.tryPromise(() => handle.close()))
+  )
+)
 
 /** The program reads `launch` waits for, one a path at a time (`Scopes.oneAtATime`). */
-const programReads = oneAtATime<string | undefined, PlatformError.PlatformError>()
+const programReads = oneAtATime<boolean, PlatformError.PlatformError>()
 
 const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const fileSystem = yield* FileSystem.FileSystem
   const startTimeout = options.startTimeout ?? defaultStartTimeout
 
   // Where `make` puts the launch's directory, and so where earlier ones are.
@@ -1152,9 +1195,10 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   // `PATH`, are left to the spawn. A share that stalls between this read and
   // the spawn, or only once the system maps the program, still holds it.
   if (namesFolder(options.executablePath)) {
-    const said = yield* programReads(options.executablePath, readProgram(fileSystem, options.executablePath)).pipe(
+    const read = options.readProgramFile ?? readProgramFile
+    const isFile = yield* programReads(options.executablePath, read(options.executablePath)).pipe(
       Effect.catch((cause) =>
-        cause.reason._tag === "PermissionDenied" ? Effect.succeed(undefined) : Effect.fail(notStarted(cause))
+        cause.reason._tag === "PermissionDenied" ? Effect.succeed(true) : Effect.fail(notStarted(cause))
       ),
       Effect.timeoutOrElse({
         duration: startTimeout,
@@ -1170,11 +1214,11 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
           )
       })
     )
-    if (said !== undefined) {
+    if (!isFile) {
       return yield* new BrowserLaunchError({
         message: `Could not start the browser at ${
           CallerText.withoutPlainTextSecrets(options.executablePath)
-        }: ${said}`,
+        }: it is not a file`,
         stderr: "",
         cause: undefined
       })
