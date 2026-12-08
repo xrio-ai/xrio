@@ -171,18 +171,24 @@ export const describedBrowser = (
  * The parts of the Engine's description (`EngineDescription`,
  * `GET /v1/engine`) its server is given: the settings it runs with
  * (`Settings.comparable`), if it was given them, and which requests they are
- * given to (`Server.routes`); and a read of the build `autoUpdate` made the
+ * given to (`Server.routes`); a read of the build `autoUpdate` made the
  * default in its browser directory, if it was given one, made for each
- * request.
+ * request; and the lines it warned of as it started, if any.
  * Its browser and its release check's state the handler takes from the
  * Engine itself.
  */
 export interface Describing {
   readonly settings?: EngineSettings | undefined
-  /** Whether `request` is given the settings. */
+  /** Whether `request` is given the settings, and the start warnings. */
   readonly showsSettings: (request: HttpServerRequest.HttpServerRequest) => boolean
   /** The build `autoUpdate` made the default, while it is (`BrowserBuilds.lastAutoUpdate`), as read now. */
   readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
+  /**
+   * The lines the Engine warned of as it started, held to the contract's
+   * bounds (`startWarningsOf`), given to the requests the settings are; none
+   * if empty.
+   */
+  readonly startWarnings?: ReadonlyArray<string> | undefined
 }
 
 /** A description with no settings, as a test's handlers give. */
@@ -274,6 +280,11 @@ const engineGroup = (describing: Describing, proving: Proving | undefined) =>
                   ...(Option.isSome(lastAutoUpdate) ? { lastAutoUpdate: lastAutoUpdate.value } : {}),
                   ...(describing.settings !== undefined && describing.showsSettings(request)
                     ? { settings: describing.settings }
+                    : {}),
+                  // Given as the settings are, since a line may name a path of this machine.
+                  ...(describing.startWarnings !== undefined && describing.startWarnings.length > 0
+                      && describing.showsSettings(request)
+                    ? { startWarnings: describing.startWarnings }
                     : {})
                 },
                 meta: { requestId }

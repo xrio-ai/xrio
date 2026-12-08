@@ -4,13 +4,14 @@ import { assert, describe, layer } from "@effect/vitest"
 import { browserScript } from "@xrio-dev/driver/test/StandInBrowser"
 import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import { unusedPort } from "@xrio-dev/engine/test/Servers"
-import { Effect, FileSystem } from "effect"
+import { Effect, Fiber, FileSystem, Schedule } from "effect"
 import { realpathSync } from "node:fs"
 import { engineUnavailable } from "../src/ExitCode.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
 import * as WidevineFolder from "../src/WidevineFolder.ts"
 import { EngineLoadsWidevine } from "../src/WidevineRelease.ts"
 import { writeRecordedModule } from "./RecordedModule.ts"
+import { browserScript as answeringBrowser } from "./ServedBuilds.ts"
 import { placed } from "./WidevineModules.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -102,6 +103,44 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("the Wid
           assert.include(stderr, `Google's Widevine module in ${module} is not loaded`)
         }
       }).pipe(Effect.scoped))
+
+    // On the live clock, as `xrio` runs, which the layer gives: `xrio serve` in this process, on a stand-in browser.
+    it.effect(
+      "says in xrio status why the module in place was not loaded, as its Engine warned of it at its start",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { cache, widevine } = yield* cacheFolder
+          const module = yield* placed(widevine, "4.10.2830.0")
+          yield* fileSystem.writeFileString(joinedAsWritten(module, ...WidevineFolder.libraryPath), "changed")
+          const folder = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
+          const browser = joinedAsWritten(folder, "chrome")
+          // Not Xrio Browser, so that the Engine reads no Persona library beside it.
+          yield* fileSystem.writeFileString(browser, answeringBrowser("156.0.0.0", "refuses"), { mode: 0o700 })
+          const env = {
+            XDG_CACHE_HOME: cache,
+            XRIO_STATE_DIRECTORY: joinedAsWritten(folder, "state"),
+            XRIO_LOCATION_DATABASE: yield* temporaryFile(maxMindDb([]))
+          }
+          const place = { workingDirectory: folder, platform: process.platform, home: folder }
+          const engine = yield* Effect.forkChild(
+            xrio(["serve", "--port", "0", "--browser", browser], { env, place }).pipe(
+              Effect.provideService(EngineLoadsWidevine, true)
+            )
+          )
+          const status = xrio(["status"], { env, place })
+          const warned = `It warned as it started: Google's Widevine module in ${module} is not loaded: The module's `
+            + `${WidevineFolder.libraryPath.join("/")} is not the library of `
+          const said = yield* status.pipe(
+            Effect.flatMap((ran) => ran.stdout.includes(warned) ? Effect.succeed(ran.stdout) : Effect.fail(ran.stdout)),
+            Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 600 }),
+            Effect.catch((stdout) => Effect.sync(() => assert.fail(`xrio status never said why: ${String(stdout)}`)))
+          )
+          assert.include(said, "It runs ")
+          yield* Fiber.interrupt(engine)
+        }).pipe(Effect.scoped),
+      { timeout: 60_000 }
+    )
 
     it.effect("names none while widevineShips is off, run from its source, whatever the Widevine folder holds", () =>
       Effect.gen(function*() {

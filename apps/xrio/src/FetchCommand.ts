@@ -405,7 +405,7 @@ const inProcess = Effect.fn("xrio.fetch.inProcess")(
     const built = yield* engineOptionsFor(settings, browser).pipe(
       Effect.catch((problem) => refuse(new InvalidRequest({ message: problem.message })))
     )
-    const options = (yield* EngineLoadsWidevine) ? yield* withWidevineModule(built) : built
+    const options = (yield* EngineLoadsWidevine) ? (yield* withWidevineModule(built)).options : built
     yield* SessionPool.checkHeaded(request.mode === "headed", options.browser.environment).pipe(
       Effect.catchTag("HeadedUnavailable", (error) => refuse(Fetcher.headedRefused(error)))
     )

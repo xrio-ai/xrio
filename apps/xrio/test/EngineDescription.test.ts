@@ -162,6 +162,25 @@ describe("GET /v1/engine", () => {
       assert.strictEqual(answers.none.status, 401)
     }))
 
+  it.live("gives the lines the Engine warned of as it started where it gives the settings, and none where there were none", () =>
+    Effect.gen(function*() {
+      const startWarnings = ["Google's Widevine module in /cache/widevine/4.10.2830.0 is not loaded: it is a link"]
+      const serverKey = Redacted.value(makeEngineKey())
+      const options = { host: "127.0.0.1", port: 0, key: Redacted.make(key), serverKey: Redacted.make(serverKey) }
+      const warned = yield* servedWith(
+        { ...options, startWarnings },
+        Effect.all({
+          file: description("127.0.0.1", `Bearer ${key}`),
+          server: description("127.0.0.1", `Bearer ${serverKey}`)
+        })
+      )
+      assert.deepStrictEqual(decodeDescription(warned.file.text).data, { ...itself, settings, startWarnings })
+      // A server's key is a client's on another machine: a line may name a path of this one.
+      assert.deepStrictEqual(decodeDescription(warned.server.text).data, itself)
+      const none = yield* servedWith({ ...options, startWarnings: [] }, description("127.0.0.1", `Bearer ${key}`))
+      assert.deepStrictEqual(decodeDescription(none.text).data, { ...itself, settings })
+    }))
+
   it.live("gives no settings to a request with no key when the key is off, and gives them with the key file's key", () =>
     Effect.gen(function*() {
       const answers = yield* servedWith(

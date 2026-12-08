@@ -173,6 +173,14 @@ export const describedLine = (described: Pick<ReadDescription, "browser" | "rele
   )
 
 /**
+ * The lines the running Engine warned of as it started, as it says of
+ * itself (`GET /v1/engine`), each on standard output after `describedLine`,
+ * as the terminal shows it: none where it gives none.
+ */
+export const startWarningLines = (described: Pick<ReadDescription, "startWarnings">): ReadonlyArray<string> =>
+  (described.startWarnings ?? []).map((warning) => printableLine(`It warned as it started: ${warning}`))
+
+/**
  * The running Engine did not say what it runs, on standard output after
  * `runningLine`: no answer in time, or one that is not a `200` the contract
  * describes within its bound (`EngineAsked.ask`).

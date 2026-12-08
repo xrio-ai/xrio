@@ -20,9 +20,10 @@ export const widevineCommands = [] as const
 export const widevineAtStart = (_reads: unknown) => Effect.void
 
 /**
- * The Engine's options with the module its browsers load, as
- * `WidevineCommand.withWidevineModule` gives them: `options` as they are, so
- * that no browser is given a module, and no hint file names one, whatever
- * the Widevine folder holds.
+ * The Engine's options with the module its browsers load, and the warnings
+ * of its look, as `WidevineCommand.withWidevineModule` gives them: `options`
+ * as they are, so that no browser is given a module, and no hint file names
+ * one, whatever the Widevine folder holds; and no warning.
  */
-export const withWidevineModule = <Options>(options: Options) => Effect.succeed(options)
+export const withWidevineModule = <Options>(options: Options) =>
+  Effect.succeed({ options, warnings: [] as ReadonlyArray<string> })

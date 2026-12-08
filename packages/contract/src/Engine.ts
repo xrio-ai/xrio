@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { Schema } from "effect"
 import { requestMetaAlone } from "./Common.ts"
+import { cutAt, leftOut } from "./Cut.ts"
 import { described } from "./Field.ts"
 
 /** The form of `EngineSettings` this contract gives: a later one changes it, so that no older client misreads it. */
@@ -169,6 +170,42 @@ export const AutoUpdateInstall = Schema.Struct({
 })
 export type AutoUpdateInstall = typeof AutoUpdateInstall.Type
 
+/** The most lines `EngineDescription`'s `startWarnings` gives. */
+export const maxStartWarnings = 16
+
+/** The most characters of each line of `startWarnings`, as JavaScript counts a string's length, its cut's mark among them. */
+export const maxStartWarningLength = 1_000
+
+/**
+ * The lines the Engine warned of as it started, as `EngineDescription`
+ * gives them: at most `maxStartWarnings`, each at most
+ * `maxStartWarningLength` characters.
+ */
+export const StartWarnings = Schema.Array(Schema.String.check(Schema.isMaxLength(maxStartWarningLength))).check(
+  Schema.isMaxLength(maxStartWarnings)
+)
+
+/** The characters kept of a line `startWarningsOf` cuts, leaving room for its mark (`leftOut`). */
+const keptOfCutLine = maxStartWarningLength - 64
+
+/**
+ * `lines`, the warnings an Engine gives as it started, held to
+ * `StartWarnings`' bounds: each line longer than `maxStartWarningLength`
+ * cut, with the mark that says how much was left out; and past
+ * `maxStartWarnings`, the lines after the first `maxStartWarnings - 1`
+ * given as one that says how many were left out.
+ */
+export const startWarningsOf = (lines: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const cut = lines.map((line) => {
+    if (line.length <= maxStartWarningLength) return line
+    const { kept, left } = cutAt(line, keptOfCutLine)
+    return `${kept} ${leftOut(left)}`
+  })
+  if (cut.length <= maxStartWarnings) return cut
+  const left = cut.length - (maxStartWarnings - 1)
+  return [...cut.slice(0, maxStartWarnings - 1), `[cut: ${left.toLocaleString("en-US")} more warnings left out]`]
+}
+
 /** What the Engine says of itself, `GET /v1/engine`'s answer. */
 export const EngineDescription = Schema.Struct({
   browser: described(
@@ -189,6 +226,16 @@ export const EngineDescription = Schema.Struct({
     described(
       EngineSettings,
       "The settings the Engine runs with, given only to a request on a loopback address that carries the key file's key"
+    )
+  ),
+  startWarnings: Schema.optionalKey(
+    described(
+      StartWarnings,
+      "The lines the Engine warned of as it started, each a sentence for a person, in the order it warned of them, "
+        + "given only to a request on a loopback address that carries the key file's key, since a line may name a path "
+        + `of the Engine's machine, and absent where there were none: at most ${maxStartWarnings} lines, each at most `
+        + `${maxStartWarningLength.toLocaleString("en-US")} characters, a longer one cut with a mark that says how `
+        + "many characters were left out, and more lines given as one that says how many were left out"
     )
   )
 })

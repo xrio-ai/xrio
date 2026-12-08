@@ -523,8 +523,11 @@ const newestFirst = (left: string, right: string): number => {
   return 0
 }
 
+/** Why the module in `folder` is not loaded, as `found` warns of it. */
+const notLoaded = (folder: string, why: string) => `Google's Widevine module in ${folder} is not loaded: ${why}`
+
 /** A module `found` takes: its version, and its folder, as the system resolves the Widevine folder above it. */
-export interface Found {
+interface Found {
   readonly version: string
   readonly folder: string
 }
@@ -554,7 +557,6 @@ export interface Looked {
  */
 export const found = Effect.fn("WidevineFolder.found")(function*(widevineFolder: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const notLoaded = (folder: string, why: string) => `Google's Widevine module in ${folder} is not loaded: ${why}`
   const examined = yield* examinedPath(widevineFolder).pipe(
     Effect.catch((error) => Effect.succeed(refused(error.message)))
   )
@@ -567,7 +569,7 @@ export const found = Effect.fn("WidevineFolder.found")(function*(widevineFolder:
   if (Option.isNone(names)) {
     return { module: Option.none(), warnings: [notLoaded(folder, "the folder cannot be read")] } satisfies Looked
   }
-  const versions = names.value.filter((name) => Schema.is(Version)(name)).sort(newestFirst)
+  const versions = names.value.filter((name) => Schema.is(Version)(name)).toSorted(newestFirst)
   const warnings: Array<string> = []
   for (const version of versions) {
     const at = joinedAsWritten(folder, version)

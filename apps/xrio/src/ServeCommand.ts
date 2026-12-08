@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { CallerText } from "@xrio-dev/driver"
 import { Engine, SessionPool, Storage } from "@xrio-dev/engine"
 import { Config, Deferred, Duration, Effect, FileSystem, Layer, Option, Path, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { randomUUID } from "node:crypto"
-import { engineKeyForm } from "xrio-contract"
+import { engineKeyForm, startWarningsOf } from "xrio-contract"
 import { withAutoUpdate } from "./AutoUpdate.ts"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import * as CdpEndpoint from "./CdpEndpoint.ts"
@@ -259,9 +260,13 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
       )
     )
   }
-  // The module the Engine's browsers load, read once the download above has put one in place; only where
-  // widevineShips says so.
-  const loading = (yield* EngineLoadsWidevine) ? yield* withWidevineModule(base) : base
+  // The module the Engine's browsers load, read once the download above has put one in place, and the warnings of
+  // that look, which `GET /v1/engine` gives too; only where widevineShips says so.
+  const { options: loading, warnings } = (yield* EngineLoadsWidevine)
+    ? yield* withWidevineModule(base)
+    : { options: base, warnings: [] }
+  // Cut as the Engine's other text for callers is, since a path in them can hold what reads as a URL's secrets.
+  const startWarnings = startWarningsOf(warnings.map(CallerText.withoutPlainTextSecrets))
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.
   const { concurrency: _leftToJobs, ...jobs } = loading.jobs ?? {}
   // The state directory is held for this Engine before the Engine starts, so that a second one starts nothing:
@@ -323,6 +328,8 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         // The build `autoUpdate` made the default in the browser directory these settings name, while it is, where no
         // setting names the browser (above).
         lastAutoUpdate,
+        // What the Engine warned of as it started, which `xrio status` says.
+        startWarnings,
         // What the MCP server's crawl tool signs a webhook's deliveries with.
         webhookSecret: Option.getOrUndefined(settings.webhookSecret),
         stop: Deferred.succeed(stopAsked, undefined).pipe(Effect.asVoid),

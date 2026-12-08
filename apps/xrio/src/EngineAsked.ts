@@ -25,9 +25,11 @@ const describeTimeout = Duration.seconds(2)
 
 /**
  * The most bytes of the answer read: more than one holds, its settings'
- * digests among them, so that another server's page is not read whole.
+ * digests among them, and its start warnings at the contract's bounds, which
+ * take up to 96,000 bytes where each of their characters is one JSON writes
+ * as a six-byte escape; so that another server's page is not read whole.
  */
-const maxDescriptionBytes = 65_536
+const maxDescriptionBytes = 131_072
 
 /** The states this `xrio` knows, each the `state` of a member of the contract's `ReleaseCheckState`. */
 const knownStates: ReadonlySet<string> = new Set(ReleaseCheckState.members.map((member) => member.fields.state.literal))

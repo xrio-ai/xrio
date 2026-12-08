@@ -204,6 +204,13 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
     "; the release check's state is later"
   ],
   [
+    "a line the running Engine warned of as it started, on standard output",
+    onStdout(
+      Lines.startWarningLines({ startWarnings: [`Google's Widevine module in /cache/${key} is not loaded`] })[0] ?? ""
+    ),
+    "It warned as it started: Google's Widevine module in /cache/"
+  ],
+  [
     "the running Engine did not say what it runs",
     onStdout(Lines.notDescribed()),
     "It did not say which browser it runs or what its release check has found"

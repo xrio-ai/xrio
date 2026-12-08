@@ -253,23 +253,25 @@ export const widevineAtStart = Effect.fn("xrio.serve.widevine")(function*(reads:
  * The Engine's options `options`, with the module its browsers load
  * (`LaunchOptions.widevineModule`): the newest whole module in the default
  * Widevine folder, as `WidevineFolder.found` reads it once, as the Engine
- * starts, so that one put there later is taken at the Engine's next start.
- * Each module it does not take, and a Widevine folder that fails its bound,
- * is a warning in the log, naming why, and the Engine starts without it, so
- * that pages see Widevine as unavailable. A Widevine folder that is not
- * there, or that cannot be named, as where the home folder is relative,
- * gives none, and says nothing: no command could have put a module there. Linux x64 alone, the one system whose
- * builds of Xrio Browser load a module; elsewhere nothing is read.
+ * starts, so that one put there later is taken at the Engine's next start;
+ * and the warnings it gives, each also logged: one for each module it does
+ * not take, and for a Widevine folder that fails its bound, naming why, as
+ * the Engine starts without it, so that pages see Widevine as unavailable.
+ * A Widevine folder that is not there, or that cannot be named, as where the
+ * home folder is relative, gives none, and no warning: no command could
+ * have put a module there. Linux x64 alone, the one system whose builds of
+ * Xrio Browser load a module; elsewhere nothing is read.
  */
 export const withWidevineModule = Effect.fn("xrio.widevine.module")(function*(options: Engine.EngineOptions) {
-  if (process.platform !== "linux" || process.arch !== "x64") return options
+  if (process.platform !== "linux" || process.arch !== "x64") return { options, warnings: [] }
   const folder = yield* widevineFolder().pipe(Effect.option)
-  const looked = Option.isNone(folder)
+  const looked: WidevineFolder.Looked = Option.isNone(folder)
     ? { module: Option.none(), warnings: [] }
     : yield* WidevineFolder.found(folder.value)
   yield* Effect.forEach(looked.warnings, (warning) => Effect.logWarning(warning), { discard: true })
-  return Option.match(looked.module, {
+  const loading: Engine.EngineOptions = Option.match(looked.module, {
     onNone: () => options,
     onSome: (module) => ({ ...options, browser: { ...options.browser, widevineModule: module.folder } })
   })
+  return { options: loading, warnings: looked.warnings }
 })
