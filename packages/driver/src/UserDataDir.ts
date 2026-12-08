@@ -183,7 +183,7 @@ const moveAside = Effect.fn("UserDataDir.moveAside")(function*(launchDirectory: 
  * browser's close waits for its child processes before this, but only for
  * those it listed (`Browser.launch`): on Windows, a child started after the
  * first list, as a network service started again, that still holds a file
- * once the connection is lost makes the removal fail, and no later launch
+ * once the connection is lost can make the removal fail, and no later launch
  * removes the directory there yet.
  */
 const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(

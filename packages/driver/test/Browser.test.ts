@@ -15,6 +15,7 @@ import {
   Path,
   PlatformError,
   References,
+  Schedule,
   Stream
 } from "effect"
 import { execFileSync } from "node:child_process"
@@ -765,46 +766,29 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     { timeout: 15_000 }
   )
 
-  // On Windows nothing ends a browser's child processes once it has exited,
-  // and its network service has held its profile's files after that exit.
-  it.effect(
-    "waits for a child process the browser listed that outlives it, then removes its directory",
+  // On Linux and macOS the spawner's release ends the browser's process
+  // group, its child processes with it, right after the browser's close, as
+  // it did before the browser's child processes were waited for on Windows:
+  // nothing waits for them here, so the release does not wait while the
+  // group's number could be given to another.
+  it.effect.skipIf(process.platform === "win32")(
+    "ends a child process in the browser's group with the release, without waiting for it",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const childExited = join(yield* fileSystem.makeTempDirectoryScoped(), "child-exited")
-        // Its child ends 2 seconds after it, within the 5 seconds they get.
-        const executablePath = yield* standInBrowser(0, 300, 2_000)
-        const { userDataDir } = yield* Effect.scoped(Browser.launch({
-          ...options,
-          executablePath,
-          environment: { ...options.environment, STAND_IN_CHILD_EXITED: childExited }
-        }))
-        assert.isTrue(yield* fileSystem.exists(childExited), "the child ended before the scope closed")
-        assert.isFalse(yield* fileSystem.exists(dirname(userDataDir)), "its launch's directory is removed")
-      }),
-    { timeout: 15_000 }
-  )
-
-  // A browser that exits after its 5 seconds, while its stderr's last lines
-  // are awaited, is not killed, so nothing would end its child processes.
-  it.effect(
-    "waits for a child process of a browser that exits while its last stderr lines are awaited",
-    () =>
-      Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
-        const childExited = join(yield* fileSystem.makeTempDirectoryScoped(), "child-exited")
-        // Exits 6 seconds after it closes its connection, and its child 2 seconds after that.
-        const executablePath = yield* standInBrowser(0, 6_000, 2_000)
+        // Its child would end 3 seconds after it.
+        const executablePath = yield* standInBrowser(0, 300, 3_000)
         yield* Effect.scoped(Browser.launch({
           ...options,
           executablePath,
-          stderrFile: yield* temporaryFile,
           environment: { ...options.environment, STAND_IN_CHILD_EXITED: childExited }
         }))
-        assert.isTrue(yield* fileSystem.exists(childExited), "the child ended before the scope closed")
+        // Longer than the child would have taken, had it been left to end by itself.
+        yield* Effect.sleep("4 seconds")
+        assert.isFalse(yield* fileSystem.exists(childExited), "the child was ended with the browser's group")
       }),
-    { timeout: 20_000 }
+    { timeout: 15_000 }
   )
 
   // Reading the child processes has a bound of its own, so a browser slow to
@@ -815,8 +799,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const exited = join(yield* fileSystem.makeTempDirectoryScoped(), "exited")
-        // Exits 4 seconds after it closes its connection, within the 5 seconds it gets.
-        const executablePath = yield* standInBrowser(0, 4_000, undefined, { by: 60_000, from: "target" })
+        // Exits 4.5 seconds after it closes its connection, within the 5 seconds
+        // it gets, and later than a read inside them leaves it.
+        const executablePath = yield* standInBrowser(0, 4_500, undefined, { by: 60_000, from: "target" })
         yield* Effect.scoped(Effect.gen(function*() {
           const browser = yield* Browser.launch({
             ...options,
@@ -840,14 +825,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const exited = join(yield* fileSystem.makeTempDirectoryScoped(), "exited")
+        const stderrFile = yield* temporaryFile
         const executablePath = yield* standInBrowser(0, 2_000, undefined, { by: 60_000, from: "start" })
         const launching = yield* Effect.forkChild(Effect.scoped(Browser.launch({
           ...options,
           executablePath,
+          stderrFile,
           environment: { ...options.environment, STAND_IN_EXITED: exited }
         })))
-        // Once it has answered, within the second its processes' read takes.
-        yield* Effect.sleep("600 millis")
+        // Interrupted once the browser holds the launch's read of its processes.
+        yield* fileSystem.readFileString(stderrFile).pipe(
+          Effect.orElseSucceed(() => ""),
+          Effect.repeat({
+            until: (text) => text.includes("Holding the process list"),
+            schedule: Schedule.spaced("10 millis")
+          })
+        )
         yield* Fiber.interrupt(launching)
         assert.isTrue(yield* fileSystem.exists(exited), "the browser exited by itself, not by a kill")
       }),

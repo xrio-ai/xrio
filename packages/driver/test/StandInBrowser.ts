@@ -17,12 +17,13 @@ export const browserScript = Effect.fn("StandInBrowser.browserScript")(function*
  * close and, `shutsDownIn` milliseconds later, prints another line and exits,
  * as a process asserting while the browser shuts down does, first creating
  * the file `STAND_IN_EXITED` names in its environment, if it names one.
- * With `childOutlives`, it starts a child process in a group of its own,
+ * With `childOutlives`, it starts a child process in its own process group,
  * which it lists in `SystemInfo.getProcessInfo` and which ends that many
  * milliseconds after it, creating the file `STAND_IN_CHILD_EXITED` names
- * first. With `listsLate`, it answers `SystemInfo.getProcessInfo` `by`
+ * first, unless it is killed before. With `listsLate`, it answers `SystemInfo.getProcessInfo` `by`
  * milliseconds late, from its start or once a target has been made, before
- * which the launch's own reads are answered at once. Once its pipes
+ * which the launch's own reads are answered at once, and says
+ * `Holding the process list` on its stderr as it holds each. Once its pipes
  * close without being asked to close, as when the process that launched it
  * has ended, it exits after `lingers` milliseconds, or never, or, if it
  * `writes late`, once its user data directory is no longer a directory,
@@ -50,10 +51,9 @@ export const standInBrowser = (
     "  \"SystemInfo.getProcessInfo\": { processInfo: [{ type: \"browser\", id: process.pid, cpuTime: 0 }] }",
     "}",
     ...(childOutlives === undefined ? [] : [
-      // A child in a process group of its own, which no kill of the browser's
-      // group reaches, as nothing reaches a browser's children on Windows once
-      // it has exited. It ends `childOutlives` milliseconds after the browser,
-      // creating the file `STAND_IN_CHILD_EXITED` names first.
+      // A child in the browser's process group, which ends `childOutlives`
+      // milliseconds after the browser, creating the file
+      // `STAND_IN_CHILD_EXITED` names first, unless it is killed before.
       "const childCode = `const parent = Number(process.argv[1])",
       "const alive = () => { try { process.kill(parent, 0); return true } catch { return false } }",
       "const timer = setInterval(() => {",
@@ -63,7 +63,7 @@ export const standInBrowser = (
       "    if (process.env.STAND_IN_CHILD_EXITED) require(\"node:fs\").writeFileSync(process.env.STAND_IN_CHILD_EXITED, \"\")",
       "  }, " + String(childOutlives) + ")",
       "}, 10)`",
-      "const child = require(\"node:child_process\").spawn(process.execPath, [\"-e\", childCode, String(process.pid)], { detached: true, stdio: \"ignore\" })",
+      "const child = require(\"node:child_process\").spawn(process.execPath, [\"-e\", childCode, String(process.pid)], { stdio: \"ignore\" })",
       "child.unref()",
       "results[\"SystemInfo.getProcessInfo\"].processInfo.push({ type: \"utility\", id: child.pid, cpuTime: 0 })"
     ]),
@@ -83,7 +83,10 @@ export const standInBrowser = (
     "    pending = pending.slice(end + 1)",
     "    const reply = () => replies.write(JSON.stringify({ id, result: results[method] ?? {} }) + \"\\0\")",
     `    if (method === "Target.createTarget") listsLate = ${listsLate !== undefined}`,
-    `    if (method === "SystemInfo.getProcessInfo" && listsLate) setTimeout(reply, ${listsLate?.by ?? 0})`,
+    `    if (method === "SystemInfo.getProcessInfo" && listsLate) {`,
+    `      process.stderr.write("Holding the process list\\n")`,
+    `      setTimeout(reply, ${listsLate?.by ?? 0})`,
+    "    }",
     "    else reply()",
     "    if (method === \"Browser.close\") {",
     "      closing = true",
