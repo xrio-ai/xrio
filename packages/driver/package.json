@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./test/ExportedSpans": "./test/ExportedSpans.ts",
+    "./test/FakeBrowser": "./test/FakeBrowser.ts",
     "./test/Processes": "./test/Processes.ts",
     "./test/RestrictedHost": "./test/RestrictedHost.ts",
     "./test/StandInBrowser": "./test/StandInBrowser.ts"

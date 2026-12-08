@@ -118,7 +118,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Launch", (it) => {
         const page = yield* Page.open(yield* BrowserContext.make(launched))
         const navigation = yield* Page.navigate(page, url, { maxWait: browserEventBound })
         assert.strictEqual(navigation.response?.status, 200, "the page")
-        const listed = yield* Effect.forEach(yield* childProcesses(launched), follow).pipe(Scope.provide(outer))
+        const listed = yield* Effect.forEach(yield* childProcesses(launched), (info) => follow(info)).pipe(
+          Scope.provide(outer)
+        )
         return { browser: launched, children: listed }
       }))
       assert.strictEqual(yield* browser.exitCode, 0, "the browser exited by itself, not by a kill")
