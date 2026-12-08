@@ -227,9 +227,6 @@ jobs:
             apps/xrio/test/ConfigFile.test.ts
             apps/xrio/test/Settings.test.ts
             apps/xrio/test/SettingsComparable.test.ts
-            # The notices name a file in a folder with \ where Linux names it
-            # with /.
-            apps/xrio/test/ThirdPartyNotices.test.ts
             # xrio skill install refuses Windows.
             apps/xrio/test/SkillCommand.test.ts
             # A process whose standard output is a pipe held open and not
