@@ -122,8 +122,8 @@ packageExtensions:
 # ships its own. The xrio package's third-party notices name each patch
 # (apps/xrio/scripts/ThirdPartyNotices.ts).
 patchedDependencies:
-  # Effect's process spawner, which the Engine and xrio start the browser and
-  # every other program through, in two parts:
+  # Effect's process spawner, which the Engine and xrio start the browser
+  # through, and most other programs, in two parts:
   # - Node's spawn throws, rather than emitting "error", for a start it
   #   refuses at once, as Windows refuses a file that is no program, and the
   #   spawner called it with no try, so the throw was a defect, not the typed

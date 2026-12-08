@@ -1,27 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// How `xrio` starts a browser on Windows, through the Engine's launch
-// (`Browser.launch`), which Effect's process spawner, as the workspace patches
-// it, starts and stops: the driver's own tests do not run on Windows.
+// How `xrio` starts and stops a browser on Windows, through the Engine's
+// launch (`Browser.launch`), which Effect's process spawner, as the workspace
+// patches it, starts and stops: the driver's own tests do not run on Windows.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio-dev/driver"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
-import { Duration, Effect, FileSystem } from "effect"
-import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { Effect, FileSystem } from "effect"
+import { writeFileSync } from "node:fs"
 import { win32 } from "node:path"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { withVariable } from "./ProcessVariable.ts"
-import { windowsProgram } from "./ServedBuilds.ts"
-
-/** A headless launch of the browser at `executablePath`, as `xrio` makes one, within `startTimeout` to answer. */
-const launchOptions = (executablePath: string, startTimeout: Duration.Input): Browser.LaunchOptions => ({
-  executablePath,
-  headless: true,
-  screen: { width: 1920, height: 1080 },
-  webRtcPolicy: "disable_non_proxied_udp",
-  environment: Browser.environmentFrom(process.env),
-  startTimeout
-})
+import { decoyTaskkill, launchOptions, running, silentWithChild } from "./WindowsLaunching.ts"
 
 describe.runIf(process.platform === "win32")("a browser's start on Windows", () => {
   it.effect("refuses a file that is no program as a launch error, not a defect, naming its path", () =>
@@ -40,29 +30,25 @@ describe.runIf(process.platform === "win32")("a browser's start on Windows", () 
 
   // On the live clock, as the browser's start is waited for on it; long, as the stand-ins are copies of Node.
   it.live(
-    "stops a browser that never answers by the system's own taskkill, never one PATH finds first",
+    "stops a browser that never answers, and its child, by the system's own taskkill, never one PATH finds first",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-        // First on PATH, a taskkill.exe that records its start and stops nothing.
         const decoys = win32.join(parent, "path")
-        mkdirSync(decoys)
-        const marker = win32.join(decoys, "started")
-        yield* windowsProgram(
-          win32.join(decoys, "taskkill.exe"),
-          `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")\nprocess.exit(1)\n`
-        )
-        // A program that starts and never answers, which the launch stops once its limit has passed.
-        const silent = win32.join(parent, "silent.exe")
-        yield* windowsProgram(silent, "setInterval(() => {}, 1_000)\n")
+        const decoyStarted = yield* decoyTaskkill(decoys)
+        const { browser, started } = yield* silentWithChild(parent)
         const error = yield* withVariable(
           "PATH",
           `${decoys};${process.env["PATH"] ?? ""}`,
-          Effect.flip(Effect.scoped(Browser.launch(launchOptions(silent, "2 seconds"))))
+          Effect.flip(Effect.scoped(Browser.launch(launchOptions(browser, "5 seconds"))))
         )
         assert.include(error.message, "did not answer after starting")
-        assert.isFalse(existsSync(marker), "the taskkill.exe PATH finds first was started")
+        assert.isFalse(decoyStarted(), "the taskkill.exe PATH finds first was started")
+        // Both ended: the child too, which only a kill of the browser's process tree ends.
+        const ids = started()
+        assert.isFalse(running(ids.browser), "the browser still runs")
+        assert.isFalse(running(ids.child), "the browser's child still runs")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 120_000 }
   )

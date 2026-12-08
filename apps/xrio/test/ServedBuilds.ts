@@ -85,7 +85,7 @@ input.on("data", (chunk) => {
 `
 
 /** A program a Windows test's file is made with failed, or ran past its time. */
-class WindowsProgramFailed extends Schema.TaggedError<WindowsProgramFailed>()("WindowsProgramFailed", {
+export class WindowsProgramFailed extends Schema.TaggedError<WindowsProgramFailed>()("WindowsProgramFailed", {
   message: Schema.String
 }) {}
 
