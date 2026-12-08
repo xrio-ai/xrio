@@ -795,15 +795,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         const server = yield* makeTestServer
         const page = yield* openPage
         const snapshot = yield* Page.observeDocument(page)
-        yield* Page.navigate(page, `${server.origin}/input-next`, { maxWait })
+        const destination = `${server.origin}/input-next`
+        yield* Page.navigate(page, destination, { maxWait })
         yield* Page.navigate(page, `${server.origin}/input`, { maxWait })
         const before = yield* snapshot()
         yield* Input.click(yield* instant(page), { selector: "#back" })
-        // The browser begins going back at once, and holds the read until the page it goes to commits.
+        // The read can reach the page before its task to go back reaches the browser.
         const after = yield* snapshot()
-        assert.notStrictEqual(after.loaderId, before.loaderId)
-        const arrived = yield* arrival(snapshot)
-        assert.strictEqual(arrived.url, `${server.origin}/input-next`)
+        const detail = JSON.stringify({ url: after.url, loaderId: after.loaderId, navigating: after.navigating })
+        assert.include([before.url, destination], after.url, detail)
+        assert.strictEqual(after.loaderId === before.loaderId, after.url === before.url, detail)
+        const arrived = yield* polled(
+          snapshot(),
+          (current) =>
+            current.url === destination && current.loaderId !== before.loaderId
+            && !current.navigating && current.loaded
+        ).pipe(Effect.catchTag("TimeoutError", () => Effect.succeed(undefined)))
+        assert.strictEqual(arrived?.url, destination, `Snapshot after the click: ${detail}`)
       })
   )
 

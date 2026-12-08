@@ -262,6 +262,27 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }
         }))
 
+      it.effect("reads the destination after a click goes back in history and a wait finds it", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          const { data, meta } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/acting`,
+              formats: ["rawHtml"],
+              timeoutMs: 30_000 * timeScale,
+              humanize: false,
+              actions: [
+                { type: "click", selector: "#next" },
+                { type: "click", selector: "#back" },
+                { type: "wait", for: { type: "selector", selector: "#next" } }
+              ]
+            })
+          )
+          assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}/acting`, 200, "ok"])
+          assert.include(data.rawHtml, "<h1>Acting</h1>")
+        }))
+
       it.effect("reads a sign-in page the site sends its visitor to as a bot during a wait, before any input, as blocked", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher

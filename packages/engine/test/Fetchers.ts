@@ -1004,7 +1004,7 @@ if (longTask > 0) addEventListener("load", () => setTimeout(() => {
         )
       ]
       : pathname === "/next-document"
-      ? [203, page(`<h1>Next document</h1><p>${paragraph}</p>`)]
+      ? [203, page(`<h1>Next document</h1><p>${paragraph}</p><button id="back" onclick="history.back()">Back</button>`)]
       : pathname === "/searched"
       // With a sign-in form in its header, as many sites' pages have.
       ? [
