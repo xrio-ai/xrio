@@ -8,9 +8,9 @@
  * archive than its bytes say, is refused: a name that is absolute, holds a
  * backslash, a NUL or an empty, `.` or `..` part, or that two entries share;
  * a symbolic link or another special file; encryption, ZIP64 or several
- * disks; an entry whose bytes run past where the central directory starts,
- * or whose length or CRC-32 is not the one its entry gives; and more than
- * `maxBytes` in all.
+ * disks; a file whose bytes run past where the central directory starts,
+ * or whose length or CRC-32 is not the one its entry gives; a folder whose
+ * entry gives any length or CRC-32 at all; and more than `maxBytes` in all.
  */
 import { Result } from "effect"
 import { crc32, inflateRawSync } from "node:zlib"
@@ -20,8 +20,6 @@ export interface Entry {
   /** Its name in the archive, its parts separated by `/`, without the `/` a folder's name ends with. */
   readonly name: string
   readonly kind: "File" | "Folder"
-  /** Whether a Unix archiver marked it executable by anyone. */
-  readonly executable: boolean
   /** A file's bytes; none for a folder. */
   readonly bytes: Uint8Array
 }
@@ -115,7 +113,10 @@ export const entriesOf = (zip: Uint8Array, maxBytes: number): Result.Result<Read
       return Result.fail("it is a ZIP64 archive")
     }
     if (kind === "Folder") {
-      entries.push({ name, kind, executable: false, bytes: new Uint8Array() })
+      if (compressedSize !== 0 || size !== 0 || crc !== 0) {
+        return Result.fail(`its folder ${JSON.stringify(name)} gives a length or a CRC-32`)
+      }
+      entries.push({ name, kind, bytes: new Uint8Array() })
       continue
     }
     total += size
@@ -143,7 +144,7 @@ export const entriesOf = (zip: Uint8Array, maxBytes: number): Result.Result<Read
     if (bytes.length !== size || crc32(bytes) !== crc) {
       return Result.fail(`its entry ${JSON.stringify(name)} is not the length or the CRC-32 it gives`)
     }
-    entries.push({ name, kind, executable: (mode & 0o111) !== 0, bytes })
+    entries.push({ name, kind, bytes })
   }
   return Result.succeed(entries)
 }

@@ -20,10 +20,11 @@
 // - `xrio fetch` in headless mode gives the article's text through the
 //   browser;
 // - `xrio browser widevine` is refused, as a subcommand the command does
-//   not know, while `widevineShips` keeps the Widevine commands out of
-//   packages, and otherwise lists `download`: with no subcommand of its own
-//   it gives only the commands' help, so that a package that carries them by
-//   mistake still downloads nothing here.
+//   not know: no package carries the Widevine commands, whatever
+//   `widevineShips` in apps/xrio/src/WidevineRelease.ts says, until the
+//   change that turns it on changes this check too. With no subcommand of
+//   its own, a package that carried them by mistake would give only their
+//   help, and download nothing here.
 // Every fetch runs in the command's own process, so that the check leaves
 // no Engine running, and starts the browser, in http mode too.
 // The command runs with this folder as its home and every folder it reads
@@ -39,7 +40,6 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { join } from "node:path"
 import { promisify } from "node:util"
-import { widevineShips } from "../../apps/xrio/src/WidevineRelease.ts"
 import { layOut, pdfOf } from "../../packages/content/test/Pdfs.ts"
 import { maxMindDb } from "../../packages/engine/test/MaxMindDb.ts"
 
@@ -211,17 +211,11 @@ const fetchIn = (mode, path, flags = []) => [
 try {
   await check("xrio --version", ["--version"], `xrio v${version}`)
   await check("xrio browser path", ["browser", "path"], browser, { XRIO_BROWSER_PATH: browser })
-  await (widevineShips
-    ? check(
-      "xrio browser widevine, which widevineShips lets packages carry",
-      ["browser", "widevine"],
-      "download"
-    )
-    : refused(
-      "xrio browser widevine, which widevineShips keeps out of packages",
-      ["browser", "widevine"],
-      "Unknown subcommand \"widevine\""
-    ))
+  await refused(
+    "xrio browser widevine, which no package carries",
+    ["browser", "widevine"],
+    "Unknown subcommand \"widevine\""
+  )
   await check("xrio fetch of an article, in http mode", fetchIn("http", "/article"), article)
   await check("xrio fetch of a PDF, in http mode", fetchIn("http", "/rivers.pdf"), [
     `# ${heading}`,

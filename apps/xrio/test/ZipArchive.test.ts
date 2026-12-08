@@ -14,7 +14,7 @@ const refusal = (entries: ReadonlyArray<ZipEntry>, maxBytes = 1024) => {
 }
 
 describe("ZipArchive", () => {
-  it("reads files stored and deflated, folders, and which files are executable", () => {
+  it("reads files stored and deflated, and folders", () => {
     const read = ZipArchive.entriesOf(
       zipOf([
         { name: "manifest.json", bytes: text("{\"version\":\"1.0.0.0\"}") },
@@ -33,9 +33,9 @@ describe("ZipArchive", () => {
         ? read.success.map(({ bytes, ...rest }) => ({ ...rest, text: Buffer.from(bytes).toString() }))
         : read.failure,
       [
-        { name: "manifest.json", kind: "File", executable: false, text: "{\"version\":\"1.0.0.0\"}" },
-        { name: "_platform_specific", kind: "Folder", executable: false, text: "" },
-        { name: "_platform_specific/linux_x64/lib.so", kind: "File", executable: true, text: "library ".repeat(50) }
+        { name: "manifest.json", kind: "File", text: "{\"version\":\"1.0.0.0\"}" },
+        { name: "_platform_specific", kind: "Folder", text: "" },
+        { name: "_platform_specific/linux_x64/lib.so", kind: "File", text: "library ".repeat(50) }
       ]
     )
   })
@@ -51,6 +51,7 @@ describe("ZipArchive", () => {
     assert.match(refusal([{ name: "a", bytes: text("1") }, { name: "a", bytes: text("2") }]), /names "a" twice/)
     assert.match(refusal([{ name: "a", bytes: text("1"), flags: 1 }]), /is encrypted/)
     assert.match(refusal([{ name: "a", bytes: text("1"), crc: 7 }]), /not the length or the CRC-32/)
+    assert.match(refusal([{ name: "a/", crc: 7 }]), /folder "a" gives a length or a CRC-32/)
   })
 
   it("refuses an archive whose files hold more than the bytes it may hold", () => {

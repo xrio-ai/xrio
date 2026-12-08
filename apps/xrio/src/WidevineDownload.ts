@@ -18,7 +18,7 @@
  * version the server gave and the module's library is in it, so that a
  * browser starting meanwhile finds the module whole or not at all.
  */
-import { ReleaseList } from "@xrio-dev/engine"
+import { ReleaseList, Storage } from "@xrio-dev/engine"
 import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
@@ -82,7 +82,7 @@ const maxWait = Duration.minutes(1)
 const acceptedFormats = "crx3,download,puff,run,xz,zucc"
 
 /** The update check's body for the component of `keys`, for a browser of `browserVersion`. */
-export const checkBody = (keys: Crx3.RequiredKeys, browserVersion: string): string =>
+const checkBody = (keys: Crx3.RequiredKeys, browserVersion: string): string =>
   JSON.stringify({
     request: {
       protocol: "4.0",
@@ -178,8 +178,8 @@ export const offerIn = (text: string, id: string): Result.Result<Offer, string> 
  * or identifier. The answer, read up to `maxAnswerBytes`, must be a 200;
  * the whole exchange may take `maxWait`.
  */
-const post = (server: URL, body: string) =>
-  Effect.callback<string, WidevineNotDownloaded>((resume) => {
+const post = Effect.fn("WidevineDownload.post")(function*(server: URL, body: string) {
+  return yield* Effect.callback<string, WidevineNotDownloaded>((resume) => {
     const bytes = Buffer.from(body)
     const headers = {
       Host: server.host,
@@ -223,6 +223,7 @@ const post = (server: URL, body: string) =>
       orElse: () => Effect.fail(notDownloaded(`The update server did not answer in ${Duration.format(maxWait)}`))
     })
   )
+})
 
 /** What a download did: the module's version, and its folder, which it put in place or found there already. */
 export interface Downloaded {
@@ -233,12 +234,18 @@ export interface Downloaded {
 
 /**
  * Asks `source`'s update server for the module for a browser of
- * `browserVersion` and puts it in `widevineFolder`, a folder of this user's
- * own that it makes where it is missing, in a folder named by its version.
- * A folder of that version there already stands for it, and nothing is
- * downloaded. Otherwise the offer's addresses are tried in turn, each
- * download verified as the module's comment says; whatever fails or stops
- * it, nothing of its own is left but the Widevine folder itself.
+ * `browserVersion` and puts it in `widevineFolder`, in a folder named by its
+ * version. The Widevine folder is opened as the browser directory is
+ * (`Storage.openStateDirectory`): refused where it is not this user's own or
+ * others may write in it, before anything in it is read, so that no other
+ * account can change what this download verified; otherwise made, with the
+ * folders above it that are missing, and made private. A folder of the
+ * version offered there already stands for it where it holds a module of
+ * that version (`checkModule`), and nothing is downloaded; one that does not
+ * is refused, and left as it is. Otherwise the offer's addresses are tried
+ * in turn, each download verified as the module's comment says; whatever
+ * fails or stops it, nothing of its own is left but the Widevine folder
+ * itself.
  */
 export const download = Effect.fn("WidevineDownload.download")(function*(
   widevineFolder: string,
@@ -250,15 +257,27 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
   const offer = offerIn(yield* post(source.server, checkBody(source.keys, browserVersion)), id)
   if (Result.isFailure(offer)) return yield* notDownloaded(`The update server ${offer.failure}`)
   const { version } = offer.success
-  const folder = joinedAsWritten(widevineFolder, version)
+  const resolved = yield* Storage.openStateDirectory(widevineFolder, { refuseShared: true }).pipe(
+    Effect.mapError((error) => notDownloaded(`The Widevine folder ${error.path} cannot be used: ${error.reason}`))
+  )
+  const folder = joinedAsWritten(resolved, version)
   const placed = (inPlaceAlready: boolean): Downloaded => ({ version, folder, inPlaceAlready })
   const failed = (what: string) => (error: { readonly message: string }) => notDownloaded(`${what}: ${error.message}`)
-  if (yield* fileSystem.exists(folder).pipe(Effect.mapError(failed(`${folder} cannot be read`)))) return placed(true)
-  yield* fileSystem.makeDirectory(widevineFolder, { recursive: true, mode: 0o700 }).pipe(
-    Effect.mapError(failed(`${widevineFolder} cannot be made`))
-  )
-  const crxFile = joinedAsWritten(widevineFolder, OwnFiles.scratchName("download"))
-  const unpacked = joinedAsWritten(widevineFolder, OwnFiles.scratchName("module"))
+  /** Whether `folder` is there and holds a module of `version`, or the refusal of one there that does not. */
+  const inPlace = Effect.gen(function*() {
+    if (!(yield* fileSystem.exists(folder).pipe(Effect.mapError(failed(`${folder} cannot be read`))))) return false
+    yield* checkModule(folder, version).pipe(
+      Effect.mapError((error) =>
+        notDownloaded(
+          `${folder} is there and is no module of version ${version}: ${error.message}; remove it, and run again`
+        )
+      )
+    )
+    return true
+  })
+  if (yield* inPlace) return placed(true)
+  const crxFile = joinedAsWritten(resolved, OwnFiles.scratchName("download"))
+  const unpacked = joinedAsWritten(resolved, OwnFiles.scratchName("module"))
   const putInPlace = Effect.gen(function*() {
     let file: Uint8Array | undefined
     const problems: Array<string> = []
@@ -287,12 +306,11 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
     if (Result.isFailure(entries)) return yield* notDownloaded(`The module's archive is refused: ${entries.failure}`)
     yield* unpack(unpacked, entries.success)
     yield* checkModule(unpacked, version)
-    const moved = yield* fileSystem.rename(unpacked, folder).pipe(Effect.result)
+    // In a step a stop does not cut, so that the cleanup below runs after the rename, never beside it.
+    const moved = yield* Effect.uninterruptible(fileSystem.rename(unpacked, folder)).pipe(Effect.result)
     if (Result.isSuccess(moved)) return placed(false)
     // Another download put the same version in place meanwhile: the rename of a folder onto one that holds files fails.
-    if (yield* fileSystem.exists(joinedAsWritten(folder, "manifest.json")).pipe(Effect.orElseSucceed(() => false))) {
-      return placed(true)
-    }
+    if (yield* inPlace.pipe(Effect.orElseSucceed(() => false))) return placed(true)
     return yield* failed(`The module could not be put at ${folder}`)(moved.failure)
   })
   return yield* putInPlace.pipe(
@@ -305,17 +323,24 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
 const unpackFailed = (error: { readonly message: string }) =>
   notDownloaded(`The module's archive could not be unpacked: ${error.message}`)
 
-/** Writes `entries` into `folder`, a new folder only this user can open, each file only this user's. */
+/**
+ * Writes `entries` into `folder`, a new folder only this user can open, each
+ * file only this user's. Each folder is made in a step a stop does not cut,
+ * as each file is (`OwnFiles.writeSynced`), so that a stop leaves nothing
+ * made after the caller's cleanup has removed `folder`.
+ */
 const unpack = Effect.fn("WidevineDownload.unpack")(function*(
   folder: string,
   entries: ReadonlyArray<ZipArchive.Entry>
 ) {
   const fileSystem = yield* FileSystem.FileSystem
-  yield* fileSystem.makeDirectory(folder, { mode: 0o700 }).pipe(Effect.mapError(unpackFailed))
+  yield* Effect.uninterruptible(fileSystem.makeDirectory(folder, { mode: 0o700 })).pipe(Effect.mapError(unpackFailed))
   for (const entry of entries) {
     const path = joinedAsWritten(folder, ...entry.name.split("/"))
     const parent = entry.kind === "Folder" ? path : joinedAsWritten(folder, ...entry.name.split("/").slice(0, -1))
-    yield* fileSystem.makeDirectory(parent, { recursive: true, mode: 0o700 }).pipe(Effect.mapError(unpackFailed))
+    yield* Effect.uninterruptible(fileSystem.makeDirectory(parent, { recursive: true, mode: 0o700 })).pipe(
+      Effect.mapError(unpackFailed)
+    )
     if (entry.kind === "File") yield* OwnFiles.writeSynced(path, entry.bytes).pipe(Effect.mapError(unpackFailed))
   }
 })

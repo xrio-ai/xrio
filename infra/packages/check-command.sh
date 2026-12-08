@@ -24,6 +24,11 @@
 # - no string of its code, and no line of its skill file, names a path of
 #   the repository, which a user of the installed package does not have
 #   (repository-paths.mjs);
+# - no file of it holds the address of Google's component update server or
+#   the SHA-256 of Widevine's key, which only the Widevine download names:
+#   no package carries that download, whatever widevineShips in
+#   apps/xrio/src/WidevineRelease.ts says, until the change that turns it on
+#   changes this check too;
 # - its manifest declares no dependency of any kind and no install script,
 #   and its command is the bundle's;
 # - its name is the one the package is published under, `xrio-dev`, as
@@ -92,7 +97,14 @@ credit=(
   'IP Geolocation by DB-IP (https://db-ip.com)'
   'https://creativecommons.org/licenses/by/4.0/'
 )
-readonly allowed required credit
+# What only the Widevine download names (apps/xrio/src/WidevineDownload.ts),
+# each as written there: Google's component update server, and the SHA-256
+# of Widevine's key.
+widevine_marks=(
+  'update.googleapis.com/service/update2'
+  'e8cecf4206d093496dd989e14104864a8fbd8612b9589bfb4fbb1ba9d38537ef'
+)
+readonly allowed required credit widevine_marks
 # The license of pdf.js's character maps, as the content package's pdf.js ships it.
 adobe_license="$(node -e '
   const { dirname, join } = require("node:path")
@@ -103,7 +115,7 @@ readonly adobe_license
 # Checks the files, the manifest and the code's strings of the packed file
 # <tarball>, saying each problem it finds; returns 1 if it found one.
 check_packed() {
-  local tarball=$1 listing file pattern line notice code problems=0
+  local tarball=$1 listing file pattern line notice code mark problems=0
   listing="$(tar -tzf "$tarball")" || { echo "$tarball cannot be read" >&2; return 1; }
   while IFS= read -r file; do
     # A folder's own entry, which pnpm's pack writes none of and tar does.
@@ -141,6 +153,12 @@ check_packed() {
   if tar -xzf "$tarball" -C "$code"; then
     # The folder above package/, so that each file is named by its path in the packed file.
     node "$here/repository-paths.mjs" "$root" "$code" || problems=1
+    for mark in "${widevine_marks[@]}"; do
+      if grep -rqF -- "$mark" "$code/package"; then
+        echo "the package holds the Widevine download, which names $mark: $(grep -rlF -- "$mark" "$code/package" | sed "s|^$code/||" | tr '\n' ' ')" >&2
+        problems=1
+      fi
+    done
   else
     echo "the package cannot be unpacked to read its code and its skill file" >&2
     problems=1

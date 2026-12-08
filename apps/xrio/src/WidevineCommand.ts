@@ -2,9 +2,9 @@
 /**
  * `xrio browser widevine`: Google's Widevine module, which Xrio Browser
  * never carries, supplied by the user. Nothing downloads it but this command,
- * run by the user. A package built from this checkout carries it only where
- * `WidevineRelease.widevineShips` says so: otherwise the package's build puts
- * `NoWidevineCommand.ts` in its place, and the command is not there.
+ * run by the user. `xrio browser` registers it only where
+ * `WidevineRelease.widevineShips` says so, and a package's build otherwise
+ * puts `NoWidevineCommand.ts` in its place.
  */
 import { SessionPool } from "@xrio-dev/engine"
 import { Effect, Option } from "effect"
@@ -24,8 +24,8 @@ const notDownloaded = (message: string) =>
  * version of Xrio Browser this release is made for, from Google's update
  * server, into the default Widevine folder (`WidevineDownload.download`),
  * and says where it put it, or that the module of the version the server
- * offers is there already. Linux x64 alone: Xrio Browser loads a module the
- * user supplies there and nowhere else.
+ * offers is there already. Linux x64 alone, the one system whose builds of
+ * Xrio Browser load a module the user supplies.
  */
 const runDownload = Effect.fn("xrio.browser.widevine.download")(function*() {
   if (process.platform !== "linux" || process.arch !== "x64") {
