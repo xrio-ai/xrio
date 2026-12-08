@@ -5,7 +5,7 @@
  * they need bundled into it, so that the package declares no dependencies,
  * and the files they read at run time beside it.
  *
- *   node scripts/build.ts [--release-list LIST]
+ *   node scripts/build.ts [--release-list LIST] [--nightly]
  *
  * - `dist/main.js`, the command, the content package's two worker scripts
  *   and the Engine's, which it starts by path, as entry points of their own,
@@ -164,12 +164,15 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
   return modules
 })
 
-const build = Effect.fn("build")(function*(input: { readonly releaseList: Option.Option<string> }) {
+const build = Effect.fn("build")(function*(input: {
+  readonly releaseList: Option.Option<string>
+  readonly nightly: boolean
+}) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   // Read and checked first, so that a list among the outputs is read before they are removed, and a list that
   // cannot be pinned leaves the earlier build as it was.
-  const pin = yield* Effect.transposeOption(Option.map(input.releaseList, pinOfListFile))
+  const pin = yield* Effect.transposeOption(Option.map(input.releaseList, (list) => pinOfListFile(list, input.nightly)))
   for (const output of outputs) {
     yield* fileSystem.remove(path.join(packageFolder, output), { recursive: true, force: true })
   }
@@ -185,6 +188,10 @@ const build = Effect.fn("build")(function*(input: { readonly releaseList: Option
 })
 
 const command = Command.make("build", {
+  nightly: Flag.Boolean("nightly").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription("Pin a build on the nightly channel")
+  ),
   releaseList: Flag.File("release-list", { mustExist: true }).pipe(
     Flag.optional,
     Flag.withDescription("The release list of this release, whose first build the package pins")

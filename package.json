@@ -53,6 +53,7 @@
           "infra/packages/repository-paths.mjs",
           "infra/release/package-notes.mjs",
           "infra/release/release-plan.mjs",
+          "infra/release/set-nightly-versions.mjs",
           "infra/release/test-package-notes.mjs"
         ],
         "ignoreDependencies": [
