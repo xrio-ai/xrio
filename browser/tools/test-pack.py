@@ -222,7 +222,14 @@ if sys.argv[2] == "targets":
 elif sys.argv[2] == "inputs":
     inputs = {inputs!r}
     for target in sys.argv[5:]:
-        print("\\n".join(inputs.get(target, [])))
+        pending = list(inputs.get(target, []))
+        seen = set()
+        while pending:
+            path = pending.pop()
+            if path not in seen:
+                print(path)
+                seen.add(path)
+                pending.extend(inputs.get(path, []))
 elif sys.argv[2] == "graph":
     print({graph!r})
 elif sys.argv[2] == "deps":
@@ -609,17 +616,20 @@ class PackTest(unittest.TestCase):
     def test_release_pack_excludes_the_node_version_action_but_checks_the_same_payload_input(self):
         root = "third_party/node"
         name = f"{root}/check_version.js"
-        action = "gen/third_party/node/check_version_result.txt"
         files = {
             f"{root}/README.chromium": b"Name: Node JS\nLicense: CDDL-1.0\nShipped: no\n",
             name: b"// SPDX-License-Identifier: CDDL-1.0\n",
         }
-        graph = {"resources.pak": [action], action: [f"../../{name}"]}
-        self.capture_license_inputs(files, inputs=graph)
-        self.assertTrue(self.fixture.pack("build-action.tar.xz").is_file())
-        self.capture_license_inputs(files, inputs=graph | {"resources.pak": [action, f"../../{name}"]})
-        with self.assertRaisesRegex(pack.PackError, r"CDDL-1\.0.*check_version\.js"):
-            self.fixture.pack()
+        for prefix in ("", "clang_x64/"):
+            with self.subTest(prefix=prefix):
+                action = f"{prefix}gen/third_party/node/check_version_result.txt"
+                graph = {"resources.pak": [action], action: [f"../../{name}"]}
+                self.capture_license_inputs(files, inputs=graph)
+                archive = self.fixture.pack(f"build-action-{len(prefix)}.tar.xz")
+                self.assertTrue(archive.is_file())
+                self.capture_license_inputs(files, inputs=graph | {"resources.pak": [action, f"../../{name}"]})
+                with self.assertRaisesRegex(pack.PackError, r"CDDL-1\.0.*check_version\.js"):
+                    self.fixture.pack()
 
     def test_release_pack_classifies_the_node_modules_pin_when_its_bytes_are_packed(self):
         root = "third_party/node"
@@ -1577,6 +1587,34 @@ class WindowsPackTest(unittest.TestCase):
                 })
                 with self.assertRaisesRegex(pack.PackError, r"Copied toolchain asset.*SDK/bin/dxil.dll"):
                     self.fixture.pack()
+
+    def test_release_pack_ignores_sdk_dlls_beyond_a_linked_executable(self):
+        asset = "Windows Kits/10/Redist/D3D/x64/d3dcompiler_47.dll"
+        linked = "initialexe/chrome.exe"
+        sdk_copy = "d3dcompiler_47.dll"
+        rules = dict.fromkeys(self.fixture.targets(), "target") | {linked: "link", sdk_copy: "copy"}
+        tools = {"Windows toolchain": {"files": {asset: sha256(b"MZ SDK copy")}}}
+        graph = {
+            "chrome.exe": [linked], linked: [sdk_copy], sdk_copy: [f"../../SDK/{asset}"],
+            "dxcompiler.dll": [f"../../{self.fixture.dxc_source}"],
+        }
+        self.fixture.write_capture("win", [self.fixture.dxc_source], rules, tools, graph)
+        self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED | ARCHIVE_LICENSES)
+
+    def test_release_pack_checks_the_packed_bytes_of_an_sdk_dll(self):
+        asset = "Windows Kits/10/Redist/D3D/x64/d3dcompiler_47.dll"
+        name = "sdk_copy.dll"
+        contents = b"MZ SDK copy"
+        self.fixture.rebuilt(name, contents)
+        self.fixture.write_list([f"{name}: %(VersionDir)s\\"])
+        self.fixture.write_windows_deps(WINDOWS_MADE | {name})
+        rules = dict.fromkeys(self.fixture.targets(), "target") | {name: "solink"}
+        tools = {"Windows toolchain": {"files": {asset: sha256(contents)}}}
+        self.fixture.write_capture("win", [self.fixture.dxc_source], rules, tools, {
+            "dxcompiler.dll": [f"../../{self.fixture.dxc_source}"],
+        })
+        with self.assertRaisesRegex(pack.PackError, r"Copied toolchain asset.*d3dcompiler_47\.dll"):
+            self.fixture.pack()
 
     def test_release_pack_requires_a_matching_dxc_link_and_reviewed_declaration(self):
         reviewed = self.fixture.repo / "browser/license-inventory/win-x64.json"

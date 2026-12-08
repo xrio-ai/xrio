@@ -82,9 +82,12 @@ MAC_MIG_OUTPUT = "gen/third_party/crashpad/crashpad/util/mach/"
 RUST_ROOT = PurePosixPath("third_party/rust")
 RUST_VENDOR = RUST_ROOT / "chromium_crates_io/vendor"
 WINDOWS_CRT = {"libcmt.lib", "libvcruntime.lib", "libucrt.lib"}
-# The version check writes a build stamp. Its script never enters the payload
-# through this action, even when a packed target depends on the stamp.
-HOST_ONLY_ACTIONS = {"gen/third_party/node/check_version_result.txt"}
+# The version checks write build stamps. The script never enters the payload
+# through these actions, even when a packed target depends on a stamp.
+HOST_ONLY_ACTIONS = {
+    "gen/third_party/node/check_version_result.txt",
+    "clang_x64/gen/third_party/node/check_version_result.txt",
+}
 # WebUI actions use this checksum to pin their host-side Node modules.
 HOST_TOOL_PINS = {"third_party/node/node_modules.tar.gz.sha1"}
 NATIVE_BINARIES = {".bin", ".dll", ".dylib", ".exe", ".so"}
@@ -441,7 +444,7 @@ def packed_graph(src, out, roots, targets, graph):
     return reachable, host_only
 
 
-def windows_sdk_copies(src, out, paths, targets, capture):
+def windows_sdk_copies(paths, targets, graph, capture):
     """Follow packed binary copy or transform targets back to SDK binaries."""
     toolchain = capture["tools"].get("Windows toolchain", {}).get("files", {})
     redistributables = [name for name in toolchain if PurePosixPath(name).suffix.lower() in NATIVE_BINARIES]
@@ -452,10 +455,19 @@ def windows_sdk_copies(src, out, paths, targets, capture):
         by_basename.setdefault(PurePosixPath(name).name.lower(), []).append(name)
     findings = []
     for member, target in sorted(paths.items()):
-        if (PurePosixPath(member).suffix.lower() not in NATIVE_BINARIES or target not in targets
-                or targets[target] in ("link", "solink", "alink")):
+        if PurePosixPath(member).suffix.lower() not in NATIVE_BINARIES or target not in targets:
             continue
-        for path in siso_query(src, out, "inputs", target):
+        pending, seen = [target], set()
+        while pending:
+            path = pending.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            # Linking produces a new binary. Its prerequisites cannot establish
+            # that a subsequent copy or transform took its bytes from the SDK.
+            if targets.get(path) in ("link", "solink", "alink"):
+                continue
+            pending.extend(graph.get(path, ()))
             normalized = path.replace("\\", "/").lower()
             for name in by_basename.get(PurePosixPath(normalized).name, ()):
                 if normalized == name.lower() or normalized.endswith("/" + name.lower()):
@@ -463,7 +475,7 @@ def windows_sdk_copies(src, out, paths, targets, capture):
     return findings
 
 
-def asset_findings(src, out, capture, paths, targets, packed_digests, producers, graph, reachable):
+def asset_findings(src, out, capture, paths, packed_digests, producers, graph, reachable):
     """Check packed paths that need separate asset or toolchain provenance."""
     findings = []
     empty = hashlib.sha256(b"").hexdigest()
@@ -538,9 +550,7 @@ def asset_findings(src, out, capture, paths, targets, packed_digests, producers,
         if notice not in packed_digests:
             raise InventoryError(f"packed Ubuntu fonts have no copyright file: {notice}")
         findings.append(Finding(f"Ubuntu fonts in {font_set}", "UFL-1.0", packed_digests[notice], notice))
-    if capture["target"] == "win":
-        findings.extend(windows_sdk_copies(src, out, paths, targets, capture))
-    return list(dict.fromkeys(findings))
+    return findings
 
 
 def shipped_compiler(checkout, out, paths, inputs, targets):
@@ -571,13 +581,15 @@ def inventory(src, out, platform, record, paths):
         inputs = capture["files"]
         packed = {name: digest_file(out / path) for name, path in paths.items()}
         producers = packaged_targets(out, platform, paths, targets, packed)
+        sdk_copies = windows_sdk_copies(paths, targets, graph, capture) if platform == "win" else []
         reachable, host_only = packed_graph(src, out, set(producers.values()), targets, graph)
         linked = {os.path.relpath(out / path, src) for path in reachable}
         host_sources = {os.path.relpath(out / path, src) for path in host_only}
         findings = source_findings(checkout, inputs, set(packed.values()), linked, host_sources)
-        findings.extend(asset_findings(src, out, capture, paths, targets, packed, producers, graph, reachable))
+        findings.extend(asset_findings(src, out, capture, paths, packed, producers, graph, reachable))
+        findings.extend(sdk_copies)
         declarations = shipped_compiler(checkout, out, paths, inputs, targets)
-        return sorted(findings, key=lambda item: (item.component, item.license, item.path)), declarations
+        return sorted(dict.fromkeys(findings), key=lambda item: (item.component, item.license, item.path)), declarations
     except (KeyError, TypeError, OSError, ValueError, subprocess.CalledProcessError) as error:
         raise InventoryError(f"cannot read license evidence: {error}") from None
 
