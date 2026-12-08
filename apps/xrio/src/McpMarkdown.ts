@@ -68,13 +68,16 @@ const plural = (count: number, noun: string) => `${counted(count)} ${noun}${coun
  * A header's value as a line's text: on one line, as `xrio`'s own output
  * writes text from outside (`printableLine`), its line breaks escaped, so
  * that no value can start a line of its own; and each backtick escaped with
- * a backslash, which CommonMark reads as the backtick alone, since
- * `printableLine` doubles every backslash the text holds. So no value opens
+ * a backslash, which CommonMark reads as the backtick alone, the run of
+ * backslashes before it, which `printableLine` leaves as given, doubled
+ * first, so that CommonMark reads each of them as a backslash and the last
+ * one added as the backtick's escape. So no value opens
  * a code span, as the URL an error's message names could, whose host may
  * hold backticks: a message has no bound, and a part ends within a line
  * longer than half a part (`partEnd`), so it could end inside one.
  */
-const headerText = (text: string) => printableLine(text).replaceAll("`", "\\`")
+const headerText = (text: string) =>
+  printableLine(text).replace(/(\\*)`/g, (_, backslashes: string) => `${backslashes}${backslashes}\\\``)
 
 /** A header's line, `- <name>: <value>`, the value as `headerText` writes it. */
 const item = (name: string, value: string) => `- ${name}: ${headerText(value)}`

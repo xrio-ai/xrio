@@ -13,6 +13,7 @@ import {
   type FetchUrlsResponse,
   ForbiddenTarget,
   HttpUrl,
+  InvalidRequest,
   MapRequest,
   MapResponse,
   NotFound,
@@ -72,6 +73,19 @@ const restApi = "the REST API's answer gives it whole"
 const linesStarting = (text: string, prefix: string) => text.split("\n").filter((line) => line.startsWith(prefix))
 
 describe("A tool's result in Markdown", () => {
+  it("escapes a backtick after a message's backslashes, so that the message opens no code span", () => {
+    const message = "not a selector: a\\`b` or c\\\\`d` or e\\\\\\`f`"
+    const { text } = failure("https://example.com/", toErrorBody(new InvalidRequest({ message }), "request-15"), token)
+    const line = text.split("\n").find((each) => each.startsWith("- Message: ")) ?? ""
+    // Each run of backslashes before a backtick doubled, and one more as the backtick's escape: CommonMark reads
+    // the run as written and the backtick as itself.
+    assert.strictEqual(
+      line,
+      "- Message: not a selector: a\\\\\\`b\\` or c\\\\\\\\\\\\\\`d\\` or e\\\\\\\\\\\\\\\\\\\\\\`f\\`"
+    )
+    assert.deepStrictEqual(codeSpans(line), [])
+  })
+
   it("makes a new token for each result, which a page cannot know", () => {
     const tokens = new Set(Array.from({ length: 100 }, newToken))
     assert.strictEqual(tokens.size, 100)
