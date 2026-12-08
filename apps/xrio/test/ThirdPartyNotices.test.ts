@@ -6,7 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Path, Result, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
-import { dirname, join, resolve, sep } from "node:path"
+import { dirname, join, posix, resolve, sep, win32 } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseSync } from "rolldown/utils"
 import {
@@ -19,6 +19,7 @@ import {
   commentsOf,
   embeddedPackages,
   type EmbeddedRecord,
+  foldersFrom,
   LicenseNotAllowed,
   noticesFileName,
   NoticesProblem,
@@ -2034,6 +2035,25 @@ const codeFilesIn = (folder: string): ReadonlyArray<string> =>
     if (entry.isDirectory()) return entry.name === "node_modules" ? [] : codeFilesIn(full)
     return entry.isFile() && /\.[cm]?js$/.test(entry.name) ? [full] : []
   })
+
+describe("foldersFrom", () => {
+  it("names a module's folders with / on every system, so that a package's folders sort alike wherever it is packed", () => {
+    // `\` sorts after `2`, and `/` before it: named with the system's separator, `maps\deep` would come after
+    // `maps2` on Windows alone.
+    for (
+      const [system, path, root] of [["posix", posix, "/work/package"], ["win32", win32, "C:\\work\\package"]] as const
+    ) {
+      const folders = [path.join(root, "maps", "deep"), path.join(root, "maps2")].flatMap((folder) =>
+        foldersFrom(path, root, folder)
+      )
+      assert.deepStrictEqual(
+        [...new Set(folders)].filter((inside) => inside !== "").toSorted(),
+        ["maps", "maps/deep", "maps2"],
+        system
+      )
+    }
+  })
+})
 
 describe("the xrio command's dependencies", () => {
   it.effect(

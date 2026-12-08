@@ -1858,10 +1858,18 @@ const readPackage = Effect.fn("ThirdPartyNotices.readPackage")(function*(
   } satisfies PackageNotice
 })
 
-/** `folder` and each folder above it up to `root`, the nearest first, each by its path from `root`, `""` for `root` itself. */
-const foldersFrom = (path: Path.Path, root: string, folder: string): ReadonlyArray<string> => {
+/**
+ * `folder` and each folder above it up to `root`, the nearest first, each by
+ * its path from `root` written with `/` on every system, `""` for `root`
+ * itself: so that a package's folders sort alike wherever it is packed.
+ */
+export const foldersFrom = (
+  path: Pick<Path.Path, "relative" | "sep">,
+  root: string,
+  folder: string
+): ReadonlyArray<string> => {
   const parts = path.relative(root, folder).split(path.sep).filter((part) => part !== "")
-  return parts.map((_, index) => parts.slice(0, parts.length - index).join(path.sep)).concat("")
+  return parts.map((_, index) => parts.slice(0, parts.length - index).join("/")).concat("")
 }
 
 /** The folder of the workspace's package that holds `module`: the nearest above it that holds `package.json`. */
