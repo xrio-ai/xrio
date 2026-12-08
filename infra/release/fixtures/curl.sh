@@ -31,8 +31,7 @@
 #   set when the download fails;
 # - FAKE_RUN, a workflow run, and FAKE_JOBS, its jobs;
 # - FAKE_MAIN_COMPARISON, the comparison of the run's commit with main,
-#   or "unavailable" when GitHub cannot compare them. FAKE_MAIN_COMPARISON_LATER
-#   replaces the answer on the second read;
+#   or "unavailable" when GitHub cannot compare them;
 # - FAKE_RELEASE, the release a read of one by its id gives, or GitHub's
 #   404 when it is unset, as for a release removed; FAKE_RELEASE_LATER, when
 #   set, what each read from the FAKE_RELEASE_FROM-th on gives, 2 by default,
@@ -148,13 +147,10 @@ case "$method $url" in
   "GET https://api.example/repos/o/r/compare/"*"..."refs%2Fheads%2Fmain\?per_page=1)
     sha=${url##*/compare/}
     sha=${sha%%...*}
-    comparison=${FAKE_MAIN_COMPARISON:-}
-    if [[ -f $FAKE_LOG/main-compared ]]; then comparison=${FAKE_MAIN_COMPARISON_LATER:-$comparison}; fi
-    touch "$FAKE_LOG/main-compared"
-    case $comparison in
+    case ${FAKE_MAIN_COMPARISON:-} in
       unavailable) exit 22 ;;
       "") printf '{"status": "ahead", "base_commit": {"sha": "%s"}, "merge_base_commit": {"sha": "%s"}}\n' "$sha" "$sha" | answer ;;
-      *) printf '%s\n' "$comparison" | answer ;;
+      *) printf '%s\n' "$FAKE_MAIN_COMPARISON" | answer ;;
     esac
     ;;
   "GET https://api.example/repos/o/r/releases/assets/"*)

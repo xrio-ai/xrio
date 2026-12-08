@@ -269,7 +269,7 @@ const publishingLine = (run, directory, read, gated) => {
       // Ignore the asserted message, keeping any commands after grep.
       .map((line) =>
         path === "infra/release/test-check-draft.sh"
-          ? line.replace(/^(\s*grep -qF )"Every check passed\. Publish the draft now,[^"`$]*\$tag[^"`$]*"/u, "$1\"\"")
+          ? line.replace(/^(\s*grep -qF )"After ancestry passes, publish the draft[^"`$]*\$tag[^"`$]*"/u, "$1\"\"")
           : line
       )
     const script = lines.join("\n")

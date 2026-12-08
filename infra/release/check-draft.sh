@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Checks a browser release's draft before a person publishes it, and ends 0
-# only where they may:
+# Checks a browser release's draft before a person publishes it. Run
+# check from the tagged checkout, then ancestry from current main:
 #
 #   GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved> [stable|next]
 #   GITHUB_TOKEN=... bash infra/release/check-draft.sh check <owner/name> <tag> <run> <saved> <folder>
+#   GITHUB_TOKEN=... bash infra/release/check-draft.sh ancestry <owner/name> <tag> <run>
 #
 # save, run before the tag is pushed, writes to <saved>, a new file, the
 # channel and the repository's browser releases in that channel, a line
@@ -43,36 +44,35 @@
 #    of it the list of the newest published release in <saved>, which is
 #    downloaded and checked against GitHub's SHA-256, or nothing with none
 #    published.
-# 7. The tagged commit is reachable from the repository's main branch.
-#    Private stable scratch rehearsals use the rehearsal checks and stay
-#    drafts. This check is for publication.
-# 8. Each archive's Persona library passes this checkout's Engine, as it
+# 7. Each archive's Persona library passes this checkout's Engine, as it
 #    loads the library of each build it starts (check-build-library.ts in
 #    this repository's packages/engine/scripts): its xrio-build.json and
 #    personas/, unpacked by tar given PATH alone, as xrio browser install
 #    unpacks, into a folder of the check's own, never into <folder>. Nothing
 #    else between packing and a user's update loads an archive's own library.
-# 9. Read again, right before it ends, from one answer: the browser releases
+# 8. Read again, right before it ends, from one answer: the browser releases
 #    are still <saved>'s with this draft; the draft is the same release, with
 #    the same files by their ids, so that a draft made again with the same
 #    bytes during the check is seen; its files, by the SHA-256 GitHub keeps
 #    for each, are exactly the files checked; and its text is unchanged. Then
-#    <tag> still names the run's commit and main still contains it.
-#    For a stable release the release-list branch still serves the list
-#    checked in step 6.
-# A change made after its last read and before the publishing is not seen.
+#    <tag> still names the run's commit, and for a stable release the
+#    release-list branch still serves the list checked in step 6.
 #
-# Run it from the repository's current main with its packages installed
-# (pnpm install), for the list's and the libraries' checks. GitHub runs
-# the workflow from the tagged commit, which may have an older check.
-# This script needs curl, node, python3, sha256sum, tar, xz and gh. The
-# attestation check gives gh the token from GITHUB_TOKEN as GH_TOKEN,
-# which gh takes first.
+# ancestry takes the same tag and run ID immediately before publishing.
+# It compares the run's commit with GitHub's main branch and checks the
+# tag still names that commit. Using main's checker covers drafts made by
+# older workflows. Private stable scratch rehearsals use the rehearsal
+# checks and stay drafts.
+# A change made after a check's last read and before publishing is not seen.
 #
-# The token must be able to push to the repository: GitHub lists draft
-# releases only to those who can, so with any other token save would pass
-# while another tag's draft waits, and check would find no draft. So each
-# command first asks GitHub for what it guards, the release notes of a tag
+# Install the tagged checkout's packages (pnpm install) for the list's and
+# the libraries' checks. The script needs curl, node, python3, sha256sum, tar,
+# xz and gh. It gives gh the attestation token as GH_TOKEN, which gh takes first.
+#
+# The token for save and check must be able to push to the repository:
+# GitHub lists draft releases only to those who can, so with any other
+# token save would pass while another tag's draft waits, and check would
+# find no draft. Save and check ask for the release notes of a tag
 # (POST .../releases/generate-notes), which a fine-grained token gets only
 # with the repository's Contents permission to write, and refuses a token
 # GitHub answers 403 or 404. GitHub saves those notes nowhere and makes no
@@ -164,6 +164,58 @@ needs_push() { # <owner/name> <work>
   esac
 }
 
+read_run() {
+  local ran
+  github --fail-with-body --output "$work/run.json" "$api/repos/$repository/actions/runs/$run" ||
+    die "the run $run of $repository cannot be read"
+  ran=$(json '
+    const [path, tag] = args
+    const ran = value.path === path && value.event === "push" && value.head_branch === tag
+    if (!ran || value.status !== "completed" || value.conclusion !== "success") return undefined
+    const times = [value.run_started_at, value.updated_at]
+    if (!/^[0-9a-f]{40}$/u.test(value.head_sha ?? "") || !times.every((time) => typeof time === "string")) return undefined
+    return [value.head_sha, ...times].join(" ")
+  ' "$workflow" "$tag" <"$work/run.json") ||
+    die "the run $run is not a completed, passed run of $workflow on the push of $tag"
+  read -r commit started ended <<<"$ran"
+}
+
+tag_on_run() { # <when>
+  local named
+  named=$(tag_commit "$repository" "$tag") || die "the commit $tag names cannot be read $1"
+  [[ $named == "$commit" ]] || die "$tag names $named $1, not $commit, the commit the run $run ran on"
+}
+tag_on_main() {
+  # Use the full branch ref so a tag named main cannot be the comparison head.
+  github --fail-with-body --output "$work/ancestry.json" \
+    "$api/repos/$repository/compare/$commit...refs%2Fheads%2Fmain?per_page=1" ||
+    die "cannot compare $commit with main in $repository"
+  json '
+    const [commit] = args
+    const onMain = value.base_commit?.sha === commit && value.merge_base_commit?.sha === commit
+      && (value.status === "ahead" || value.status === "identical")
+    return onMain ? "" : undefined
+  ' "$commit" <"$work/ancestry.json" >/dev/null ||
+    die "$tag names $commit, which is not on main's history. Run the release from a commit on main."
+}
+
+if [[ ${1-} == ancestry ]]; then
+  (($# == 4)) || die "usage: GITHUB_TOKEN=... bash infra/release/check-draft.sh ancestry <owner/name> <tag> <run>"
+  repository=$2
+  tag=$3
+  run=$4
+  github_needs "$repository"
+  browser_release_version "$tag" "$(browser_channel "$tag")" >/dev/null || die "$tag is not a browser release's tag"
+  [[ $run =~ ^[0-9]+$ ]] || die "$run is not a workflow run's id"
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  read_run
+  tag_on_main
+  tag_on_run "after the ancestry check"
+  echo "$tag still names $commit from run $run, and that commit is on main's history."
+  exit 0
+fi
+
 if [[ ${1-} == save ]]; then
   (($# == 3 || $# == 4)) || die "usage: GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved> [stable|next]"
   repository=$2
@@ -187,7 +239,7 @@ if [[ ${1-} == save ]]; then
 fi
 
 [[ ${1-} == check && $# == 6 ]] ||
-  die "usage: GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved>, or check <owner/name> <tag> <run> <saved> <folder>"
+  die "usage: GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved>, check <owner/name> <tag> <run> <saved> <folder>, or ancestry <owner/name> <tag> <run>"
 repository=$2
 tag=$3
 run=$4
@@ -208,7 +260,7 @@ trap 'rm -rf "$work"' EXIT
 tail -n +2 "$saved" >"$work/saved" || die "the snapshot $saved cannot be read"
 needs_push "$repository" "$work"
 
-# 1 and 9: the releases of one answer, <releases>, are those saved, with
+# 1 and 8: the releases of one answer, <releases>, are those saved, with
 # this tag's draft.
 as_saved() { # <releases> <when>
   release_lines "$1" "$work/lines" || die "the releases of $repository cannot be read $2"
@@ -217,41 +269,11 @@ as_saved() { # <releases> <when>
   cmp -s "$work/saved" "$work/others" ||
     die "the browser releases $2 are not those of $saved with this draft: one was published, removed or had its list replaced since the save. Remove the draft and its tag, and start again from the save"
 }
-tag_on_run() { # <when>
-  local named
-  named=$(tag_commit "$repository" "$tag") || die "the commit $tag names cannot be read $1"
-  [[ $named == "$commit" ]] || die "$tag names $named $1, not $commit, the commit the run $run ran on"
-}
-tag_on_main() {
-  # Use the full branch ref so a tag named main cannot be the comparison head.
-  github --fail-with-body --output "$work/ancestry.json" \
-    "$api/repos/$repository/compare/$commit...refs%2Fheads%2Fmain?per_page=1" ||
-    die "cannot compare $commit with main in $repository"
-  json '
-    const [commit] = args
-    const onMain = value.base_commit?.sha === commit && value.merge_base_commit?.sha === commit
-      && (value.status === "ahead" || value.status === "identical")
-    return onMain ? "" : undefined
-  ' "$commit" <"$work/ancestry.json" >/dev/null ||
-    die "$tag names $commit, which is not on main's history. Run the release from a commit on main."
-}
-
 all_releases "$repository" "$work/releases.json" || die "the releases of $repository cannot be read at the start"
 as_saved "$work/releases.json" "at the start"
 
 # 2: the run, the commit it ran on, and when it ran.
-github --fail-with-body --output "$work/run.json" "$api/repos/$repository/actions/runs/$run" ||
-  die "the run $run of $repository cannot be read"
-ran=$(json '
-  const [path, tag] = args
-  const ran = value.path === path && value.event === "push" && value.head_branch === tag
-  if (!ran || value.status !== "completed" || value.conclusion !== "success") return undefined
-  const times = [value.run_started_at, value.updated_at]
-  if (!/^[0-9a-f]{40}$/u.test(value.head_sha ?? "") || !times.every((time) => typeof time === "string")) return undefined
-  return [value.head_sha, ...times].join(" ")
-' "$workflow" "$tag" <"$work/run.json") ||
-  die "the run $run is not a completed, passed run of $workflow on the push of $tag"
-read -r commit started ended <<<"$ran"
+read_run
 github --fail-with-body --output "$work/jobs.json" "$api/repos/$repository/actions/runs/$run/jobs?per_page=100" ||
   die "the jobs of the run $run cannot be read"
 # Whether the macOS app was signed, or its job skipped, as step 4 reads it.
@@ -367,10 +389,7 @@ node "$root/packages/engine/scripts/check-draft-list.ts" \
   ${earlier_list[@]+"${earlier_list[@]}"} \
   "$folder/$list_name.json" "${platformed[@]}" || die "$list_name.json fails the draft list's check"
 
-# 7: the run's commit, which the tag names, must be on main.
-tag_on_main
-
-# 8: each archive's library, loaded as this checkout's Engine loads it.
+# 7: each archive's library, loaded as this checkout's Engine loads it.
 for archive in "${archives[@]}"; do
   # A template, which every mktemp takes, where -p is not in every one.
   unpacked=$(mktemp -d "$work/library.XXXXXX")
@@ -386,7 +405,7 @@ for archive in "${archives[@]}"; do
   rm -rf -- "$unpacked"
 done
 
-# 9: read again, from one answer.
+# 8: read again, from one answer.
 all_releases "$repository" "$work/releases.json" || die "the releases of $repository cannot be read at the end"
 as_saved "$work/releases.json" "at the end"
 draft_of "$work/releases.json" "$tag" >"$work/draft.json" || die "$tag has no draft release at the end"
@@ -402,7 +421,6 @@ json '
 cmp -s "$work/kept" "$work/checked" ||
   die "the draft's files at the end, by the SHA-256 GitHub keeps for each, are not the files checked: one was replaced, added or removed"
 json 'return value.body ?? ""' <"$work/draft.json" | cmp -s - "$work/body" || die "the draft's text changed during the check"
-tag_on_main
 tag_on_run "at the end"
 if [[ $channel == stable ]]; then
   branch_now=$(list_branch "$repository") || die "the release-list branch cannot be read at the end"
@@ -415,4 +433,5 @@ fi
 # command line, where a shell's history would keep it.
 publish_args=
 [[ $channel != next ]] || publish_args=" --prerelease --latest=false"
-echo "Every check passed. Publish the draft now, with nothing else first, by gh's stored login of an account that can write the repository's releases: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R $repository --draft=false$publish_args"
+echo "The draft checks passed. From current main, run check-draft.sh ancestry $repository $tag $run."
+echo "After ancestry passes, publish the draft using gh's stored login: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R $repository --draft=false$publish_args"

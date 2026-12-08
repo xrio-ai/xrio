@@ -308,9 +308,16 @@ save() {
 # The download folder is $work/folder, or CHECK_FOLDER, a folder named
 # relative to $work, where the check then runs.
 run() {
-  rm -rf "$work/log" "$work/folder"
-  if [[ -n ${CHECK_FOLDER-} ]]; then rm -rf "${work:?}/$CHECK_FOLDER"; fi
+  rm -rf "$work/log"
   mkdir "$work/log"
+  if [[ ${1-} == ancestry ]]; then
+    PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
+      FAKE_RUN=${FAKE_RUN:-$(run_json success)} \
+      bash "$work/repo/infra/release/check-draft.sh" ancestry o/r "$tag" 4242 >"$work/stdout" 2>"$work/stderr"
+    return
+  fi
+  rm -rf "$work/folder"
+  if [[ -n ${CHECK_FOLDER-} ]]; then rm -rf "${work:?}/$CHECK_FOLDER"; fi
   assets
   (cd "$work" && PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
     FAKE_RELEASES=${FAKE_RELEASES:-$(releases)} FAKE_ASSETS_DIR=$work/assets FAKE_RELEASE_KEY=$key FAKE_REPOSITORY=$repository \
@@ -321,12 +328,14 @@ run() {
 
 draft_passes() {
   passes "$@"
-  grep -qF "Every check passed. Publish the draft now, with nothing else first, by gh's stored login of an account that can write the repository's releases: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R o/r --draft=false" \
+  grep -qF "From current main, run check-draft.sh ancestry o/r $tag 4242." "$work/stdout" ||
+    fail "Passed without requiring the ancestry check: $1"
+  grep -qF "After ancestry passes, publish the draft using gh's stored login: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R o/r --draft=false" \
     "$work/stdout" || fail "Passed without saying how to publish: $1"
 }
 draft_refused() {
   refused "$@"
-  if grep -qF "Every check passed" "$work/stdout"; then fail "Said every check passed: $2"; fi
+  if grep -qF "The draft checks passed" "$work/stdout"; then fail "Said the draft checks passed: $2"; fi
 }
 # Run preparation on the same signed history that the draft check reads.
 fetch_predecessor() {
@@ -410,18 +419,12 @@ fi
 save
 earlier_list
 signed_list "$tag"
-off_main="{\"status\":\"behind\",\"base_commit\":{\"sha\":\"$commit\"},\"merge_base_commit\":{\"sha\":\"$moved\"}}"
-FAKE_MAIN_COMPARISON=$off_main draft_refused "which is not on main's history" "a stable draft off main"
-FAKE_MAIN_COMPARISON='{"status":"ahead"}' draft_refused "which is not on main's history" "an incomplete comparison"
-FAKE_MAIN_COMPARISON=unavailable draft_refused "cannot compare $commit with main" "main's history cannot be read"
 draft_passes "a draft that holds what the run made"
 token_kept "a draft that passed" "$work/log/gh"
 tr '\n' ' ' <"$work/log/gh" |
   grep -qF -- "$archive -R o/r --signer-workflow o/r/.github/workflows/release.yml --source-ref refs/tags/$tag --source-digest $commit" ||
   fail "The attestation was not asked for with the workflow, the tag and the run's commit"
 [[ $(wc -l <"$work/log/tag-reads") -eq 2 ]] || fail "The tag was not read at the start and at the end"
-[[ $(grep -Fxc "https://api.example/repos/o/r/compare/$commit...refs%2Fheads%2Fmain?per_page=1" "$work/log/calls") -eq 2 ]] ||
-  fail "The tag's commit was not compared with main in check 7 and at the end"
 [[ $(grep -c 'releases?per_page=100&page=1$' "$work/log/calls") -eq 2 ]] ||
   fail "The releases were not read once at the start and once at the end"
 grep -qF "releases/assets/500" "$work/log/calls" || fail "The earlier release's list was not downloaded"
@@ -433,6 +436,19 @@ node -e '
   if (JSON.stringify(request) !== JSON.stringify({ tag_name: "check-draft-push-probe", target_commitish: "main" })) process.exit(1)
 ' "$work/log/notes-request.json" || fail "The notes were not asked for the probe's tag on the default branch"
 [[ ! -e $work/folder/personas && ! -e $work/folder/xrio-build.json ]] || fail "The archive's library was unpacked into the folder"
+
+# The final check reads the same run, compares its commit with the branch,
+# and confirms that the tag still names it before allowing publication.
+off_main="{\"status\":\"behind\",\"base_commit\":{\"sha\":\"$commit\"},\"merge_base_commit\":{\"sha\":\"$moved\"}}"
+FAKE_MAIN_COMPARISON=$off_main refused "which is not on main's history" "a stable draft off main" ancestry
+FAKE_MAIN_COMPARISON='{"status":"ahead"}' refused "which is not on main's history" "an incomplete comparison" ancestry
+FAKE_MAIN_COMPARISON=unavailable refused "cannot compare $commit with main" "main's history cannot be read" ancestry
+FAKE_TAG_SHAS=$moved refused "$tag names $moved after the ancestry check, not $commit" "the tag names a different commit from the checked run" ancestry
+FAKE_RUN=$(run_json success "$tag-2") refused "is not a completed, passed run" "an ancestry check for another tag's run" ancestry
+passes "a stable draft on an ancestor of main" ancestry
+grep -qxF "https://api.example/repos/o/r/compare/$commit...refs%2Fheads%2Fmain?per_page=1" "$work/log/calls" ||
+  fail "The run's commit was not compared with the main branch"
+token_kept "an ancestry check that passed"
 
 # A stable predecessor exists, but the first nightly release has its own
 # list history and check. Its printed command keeps the draft a prerelease.
@@ -447,13 +463,14 @@ nightly_draft() {
     "a nightly draft checked with a stable save"
   save next || fail "The nightly history could not be saved"
   [[ $(<"$work/saved") == "channel next" ]] || fail "The nightly save included the stable release"
-  FAKE_MAIN_COMPARISON="{\"status\":\"identical\",\"base_commit\":{\"sha\":\"$commit\"},\"merge_base_commit\":{\"sha\":\"$commit\"}}" \
-    R_PRERELEASE=true draft_passes "the first nightly draft, at the tip of main"
+  R_PRERELEASE=true draft_passes "the first nightly draft"
   grep -qF -- "--draft=false --prerelease --latest=false" "$work/stdout" || fail "The command would publish as a stable release"
   [[ -f $work/folder/release-list.next.json ]] || fail "The nightly list was not downloaded"
   if grep -qF "releases/assets/500" "$work/log/calls"; then fail "The stable predecessor was downloaded"; fi
+  FAKE_MAIN_COMPARISON="{\"status\":\"identical\",\"base_commit\":{\"sha\":\"$commit\"},\"merge_base_commit\":{\"sha\":\"$commit\"}}" \
+    passes "a nightly draft at the tip of main" ancestry
   FAKE_MAIN_COMPARISON="{\"status\":\"diverged\",\"base_commit\":{\"sha\":\"$commit\"},\"merge_base_commit\":{\"sha\":\"$moved\"}}" \
-    R_PRERELEASE=true draft_refused "which is not on main's history" "a nightly draft off main"
+    refused "which is not on main's history" "a nightly draft off main" ancestry
   draft_refused "has no draft among the browser releases at the start" "a nightly draft whose prerelease flag was removed"
   rm -- "$work/draft/release-list.next.unsigned.json" "$work/draft/release-list.next.json"
 }
@@ -714,7 +731,7 @@ FAKE_RELEASES=$(untimed "$(releases)") draft_passes "a release with no time publ
 save
 signed_list "$tag"
 
-# 8: each archive's library, loaded as this checkout's Engine loads it.
+# 7: each archive's library, loaded as this checkout's Engine loads it.
 draft_files 'entry.device = { ...entry.device, browserVersion: "150.0.7800.13" }'
 signed_list "$tag"
 draft_refused "$archive carries a Persona library this checkout's Engine refuses: check-build-library: The Persona library " \
@@ -752,7 +769,7 @@ draft_files
 signed_list "$tag"
 TAR_OPTIONS=--to-stdout draft_passes "a draft checked with TAR_OPTIONS set"
 
-# 9: read again at the end, from one answer, and check the tag and ancestry again.
+# 8: read again at the end, from one answer.
 signed_list "$tag"
 later=$(with_release '{"id": 9, "tag_name": "browser-150.0.7800.9", "draft": false, "published_at": "2026-12-04T00:00:00Z", "assets": []}')
 FAKE_RELEASES_LATER=$later draft_refused "the browser releases at the end are not those of" "a release published during the check"
@@ -772,7 +789,6 @@ FAKE_RELEASES_LATER=$(R_BODY="The notes. $credit. And a line more." releases) \
   draft_refused "the draft's text changed during the check" "the draft's text changed during the check"
 FAKE_TAG_SHAS="$commit $moved" draft_refused "$tag names $moved at the end, not $commit" "a tag moved during the check"
 token_kept "a tag moved during the check" "$work/log/gh"
-FAKE_MAIN_COMPARISON_LATER=$off_main draft_refused "which is not on main's history" "main lost the tagged commit during the check"
 
 # Arguments: a folder that exists, a run that is no id, no token.
 rm -rf "$work/folder"
