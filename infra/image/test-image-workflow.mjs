@@ -238,6 +238,13 @@ const rules = {
     )
     const keep = indexOf(take, usesAction("actions/upload-artifact"))
     if (check < 0 || keep < 0 || check > keep) problems.push("order: take keeps an archive it has not checked")
+    const main = stepNamed(take, "Check the nightly tag is on main")
+    if (
+      take?.steps?.[0]?.with?.["fetch-depth"] !==
+        "${{ github.event_name == 'push' && contains(github.ref_name, '-next.') && '0' || '1' }}"
+      || take?.steps?.[1] !== main || main?.if !== "github.event_name == 'push' && contains(github.ref_name, '-next.')"
+      || main?.run !== "git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main"
+    ) problems.push("order: take must check nightly tags are on main before checking their images")
     if (take?.steps?.[keep]?.if !== "github.event_name == 'push' || github.event.repository.private == true") {
       problems.push(`order: take keeps its artifact if ${take?.steps?.[keep]?.if}`)
     }
@@ -405,6 +412,11 @@ const replace = (from, to, count = 1) => (source) => {
 }
 /** @type {Array<[rule: string, what: string, edit: (source: string) => string]>} */
 const edits = [
+  [
+    "order",
+    "a nightly image taken from outside main",
+    replace("run: git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main", "run: true")
+  ],
   ["trigger", "a tag pattern that takes any v tag", replace("\"v[0-9]+.[0-9]+.[0-9]+\"", "\"v*\"")],
   ["trigger", "a pattern without its last number", replace("\"v[0-9]+.[0-9]+.[0-9]+\"", "\"v[0-9]+.[0-9]+\"")],
   ["trigger", "a branch's push", replace("  push:\n    #", "  push:\n    branches: [main]\n    #")],

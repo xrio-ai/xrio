@@ -84,7 +84,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ github.event_name == 'push' && contains(github.ref_name, '-next.') && '0' || '1' }}
           persist-credentials: false
+      - name: Check the nightly tag is on main
+        if: github.event_name == 'push' && contains(github.ref_name, '-next.')
+        run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
       - name: Remove what earlier jobs left in /tmp
         run: bash infra/ci-runner/cleanup-tmp.sh
       - name: Check the image's archive
