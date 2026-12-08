@@ -84,6 +84,26 @@ FAKE_RELEASES="[$newer, $prerelease_without_lists]" list_refused \
   "a newer stable browser tag marked as a prerelease after its list assets were removed"
 [[ ! -e $work/log/downloaded ]] || fail "Fell back to an older stable list"
 
+retagged_stable='{"id":50,"tag_name":"browser-149.0.7700.3-2a","name":"browser-149.0.7700.3","draft":false,"published_at":"2026-12-08T10:00:00Z","prerelease":true,"assets":[]}'
+FAKE_RELEASES="[$newer, $retagged_stable]" list_refused \
+  "browser-149.0.7700.3-2a is not a valid browser release tag for stable history while marked as a prerelease" \
+  "a newer stable release with a mistyped browser tag and its original title"
+[[ ! -e $work/log/downloaded ]] || fail "Downloaded the older list after the newer release was retagged"
+
+title_only=${retagged_stable/browser-149.0.7700.3-2a/brower-149.0.7700.3}
+tag_only=${retagged_stable/,\"name\":\"browser-149.0.7700.3\"/}
+nightly_like=${tag_only/browser-149.0.7700.3-2a/browser-149.0.7700.3-next.typo}
+for changed in "$title_only" "$tag_only" "$nightly_like"; do
+  FAKE_RELEASES="[$newer, $changed]" list_refused \
+    "is not a valid browser release tag for stable history while marked as a prerelease" \
+    "an edited newer browser release: $changed"
+  [[ ! -e $work/log/downloaded ]] || fail "Downloaded the older list after the newer release was edited"
+done
+
+ordinary_prerelease='{"id":60,"tag_name":"v0.2.0-rc.1","name":"v0.2.0-rc.1","draft":false,"published_at":"2026-12-08T11:00:00Z","prerelease":true,"assets":[]}'
+FAKE_RELEASES="[$newer, $ordinary_prerelease]" passes "stable history alongside an ordinary prerelease"
+[[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "An ordinary prerelease displaced the stable list"
+
 # When two releases were published together, the release id settles the tie.
 # Deliberately give the greater id to the tag that sorts first.
 tied=$(release browser-149.0.7700.1 false 2026-11-08T10:00:00Z 100 release-list.json)

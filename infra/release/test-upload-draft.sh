@@ -95,6 +95,8 @@ tag=$tag-typo refused "is not a browser release tag" "a malformed browser tag"
 no_draft "a malformed browser tag"
 legacy_draft='{"id":6,"tag_name":"browser-150.0.7800.11-next.20261208","draft":true,"prerelease":true,"assets":[]}'
 FAKE_RELEASES="[$legacy_draft]" passes "a stable draft alongside a retired prerelease draft"
+retagged_legacy_draft='{"id":6,"tag_name":"browser-150.0.7800.11-typo","name":"browser-150.0.7800.11-next.20261208","draft":true,"prerelease":true,"assets":[]}'
+FAKE_RELEASES="[$retagged_legacy_draft]" passes "a stable draft alongside a retired prerelease draft identified by its title"
 
 # An annotated tag is read through its object, and through each where it
 # names another annotated tag, up to eight tag objects; nine are refused.

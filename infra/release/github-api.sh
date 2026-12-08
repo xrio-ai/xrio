@@ -156,6 +156,7 @@ browser_lines() { # <releases> [<tag>...]
     const [prefix, pattern, ...tags] = args
     const browserPrefix = new RegExp(prefix, "u")
     const stableTag = new RegExp(pattern, "u")
+    const retiredNightlyTag = /^browser-(?:[0-9]+\.){3}[0-9]+-next\.[0-9]{8}$/u
     const lines = []
     for (const release of value) {
       const tag = release.tag_name ?? ""
@@ -167,16 +168,17 @@ browser_lines() { # <releases> [<tag>...]
       const assets = release.assets ?? []
       const lists = assets.filter((asset) => asset.name === "release-list.json")
       const hasList = lists.length > 0 || assets.some((asset) => asset.name === "release-list.unsigned.json")
+      const browserTag = draft ? browserPrefix.test(tag) : tag.startsWith("browser-")
+      // The title and reserved list assets can still identify a stable release after retagging.
+      const title = release.name ?? ""
+      const stableEvidence = hasList || stableTag.test(title)
       if (release.prerelease === true) {
-        // The original title survives retagging. Keep retired drafts and lists out of stable history.
-        const retired = [tag, release.name ?? ""].some((name) => browserPrefix.test(name) && name.includes("-next."))
-        if (retired || (!hasList && !stableTag.test(tag))) continue
+        const retired = (retiredNightlyTag.test(tag) || retiredNightlyTag.test(title)) && !stableTag.test(tag)
+        if (!stableEvidence && (retired || !browserTag)) continue
         console.error(tag + " is not a valid browser release tag for stable history while marked as a prerelease")
         return undefined
       }
-      // A reserved list asset can still identify a release after it was retagged.
-      const browserTag = draft ? browserPrefix.test(tag) : tag.startsWith("browser-")
-      if (!browserTag && !hasList) continue
+      if (!browserTag && !stableEvidence) continue
       if (published && !Number.isSafeInteger(release.id)) return undefined
       lines.push([
         draft ? "draft" : release.published_at,
