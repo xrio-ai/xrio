@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { readdirSync, readFileSync } from "node:fs"
 import { basename, join } from "node:path"
-import { askBuild, noPersonaAnswer, PersonaRegression, setupLogFile, skipReason } from "./NoPersona.ts"
+import { noPersonaAnswer, PersonaRegression, setupLogFile, skipReason } from "./NoPersona.ts"
 
 // The build's whole answer, as Xrio Browser gives it off Linux.
 const refusal = `${noPersonaAnswer}; a Session on this system presents the machine itself, so make it without one`
@@ -35,12 +34,6 @@ describe("the build's answer to a Session with a Persona", () => {
         assert.isUndefined(yield* skipReason(answer, true))
       }))
   }
-
-  it.effect("gives no answer for a build that cannot be launched, so the cases run", () =>
-    askBuild(join(import.meta.dirname, "no-such-browser")).pipe(
-      Effect.map((answer) => assert.isUndefined(answer)),
-      Effect.provide(NodeServices.layer)
-    ))
 })
 
 describe("the setup's browser log", () => {

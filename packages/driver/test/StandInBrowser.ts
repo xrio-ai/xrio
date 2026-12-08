@@ -28,13 +28,15 @@ export const browserScript = Effect.fn("StandInBrowser.browserScript")(function*
  * has ended, it exits after `lingers` milliseconds, or never, or, if it
  * `writes late`, once its user data directory is no longer a directory,
  * after writing a file into it as a writer that finishes late does, making
- * the directories of its file first.
+ * the directories of its file first. It refuses each command `refusals`
+ * names, with the message given, as DevTools refuses invalid parameters.
  */
 export const standInBrowser = (
   lingers: number | "forever" | "writes late" = 0,
   shutsDownIn = 300,
   childOutlives?: number,
-  listsLate?: { readonly by: number; readonly from: "start" | "target" }
+  listsLate?: { readonly by: number; readonly from: "start" | "target" },
+  refusals: Readonly<Record<string, string>> = {}
 ) =>
   browserScript([
     "exec node -e '",
@@ -50,6 +52,8 @@ export const standInBrowser = (
     "  \"Target.getTargetInfo\": { targetInfo: { targetId: \"target\", type: \"page\", title: \"Stored\", url: \"\", attached: false, canAccessOpener: false } },",
     "  \"SystemInfo.getProcessInfo\": { processInfo: [{ type: \"browser\", id: process.pid, cpuTime: 0 }] }",
     "}",
+    // As JSON, with each apostrophe written as \u0027, since one would end the shell's quoting.
+    `const refusals = ${JSON.stringify(refusals).replaceAll("'", "\\u0027")}`,
     ...(childOutlives === undefined ? [] : [
       // A child in the browser's process group, which ends `childOutlives`
       // milliseconds after the browser, creating the file
@@ -81,7 +85,10 @@ export const standInBrowser = (
     "  for (let end = pending.indexOf(\"\\0\"); end >= 0; end = pending.indexOf(\"\\0\")) {",
     "    const { id, method } = JSON.parse(pending.slice(0, end))",
     "    pending = pending.slice(end + 1)",
-    "    const reply = () => replies.write(JSON.stringify({ id, result: results[method] ?? {} }) + \"\\0\")",
+    "    const answer = refusals[method] === undefined",
+    "      ? { id, result: results[method] ?? {} }",
+    "      : { id, error: { code: -32602, message: refusals[method] } }",
+    "    const reply = () => replies.write(JSON.stringify(answer) + \"\\0\")",
     `    if (method === "Target.createTarget") listsLate = ${listsLate !== undefined}`,
     `    if (method === "SystemInfo.getProcessInfo" && listsLate) {`,
     `      process.stderr.write("Holding the process list\\n")`,

@@ -29,7 +29,7 @@ export const provideBuildAnswer = async (
  * Persona, and gives the files its answer. Without a build named it asks
  * nothing, and the projects' launchers fail their cases, as they did before.
  */
-export const setup = (project: TestProject): Promise<void> =>
+export const setup = (project: Pick<TestProject, "name" | "provide">): Promise<void> =>
   provideBuildAnswer(
     project,
     process.env["XRIO_BROWSER_PATH"],
