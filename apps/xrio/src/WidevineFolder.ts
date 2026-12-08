@@ -17,7 +17,7 @@
  */
 import { CallerText } from "@xrio-dev/driver"
 import { SystemErrors } from "@xrio-dev/engine"
-import { Effect, FileSystem, Option, Schema } from "effect"
+import { Effect, FileSystem, Option, type PlatformError, Schema } from "effect"
 import type { Stats } from "node:fs"
 import { lstat, realpath } from "node:fs/promises"
 import { dirname, isAbsolute } from "node:path"
@@ -108,30 +108,43 @@ export const versionInManifest = (text: string): Option.Option<string> =>
   )
 
 /**
- * How a message names a path and a system's error on it: as written, the
- * path whole and the error by Node's message, for the commands, whose
- * output is the user's own; or cleaned (`cleanedNaming`), for a warning the
- * Engine logs and gives.
+ * How a message, and the span of a read that fails, names a path and a
+ * system's error on it: as written, the path whole and the error by Node's
+ * message, for the commands, whose output is the user's own; or cleaned
+ * (`cleanedNaming`), for a warning the Engine logs and gives, and the spans
+ * it exports.
  */
 interface Naming {
   readonly path: (path: string) => string
   /** The error, given Node's own text for it, `asWritten`. */
   readonly error: (error: unknown, asWritten: string) => string
+  /** The file system's failure on `path`, as the read's span records it and its caller is given it. */
+  readonly platformError: (error: PlatformError.PlatformError, path: string) => PlatformError.PlatformError
 }
 
 /** Each path whole, and each error by Node's own text. */
-const asWrittenNaming: Naming = { path: (path) => path, error: (_error, asWritten) => asWritten }
+const asWrittenNaming: Naming = {
+  path: (path) => path,
+  error: (_error, asWritten) => asWritten,
+  platformError: (error) => error
+}
+
+/** Node's own text for `error`, which names the path it failed on. */
+const nodeText = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 /**
  * Each path cut on its own as a caller's text is
  * (`CallerText.withoutPlainTextSecrets`), so that what reads as a URL's
- * query, fragment or user info goes and the sentence around it stays; and
- * each error by its code alone, as `EACCES`, since Node's message repeats
- * the path uncut.
+ * query, fragment or user info goes and the sentence around it stays; each
+ * error by its code alone, as `EACCES`, since Node's message repeats the
+ * path uncut; and a file system's failure with its path and description cut
+ * the same way, and without the cause that repeats them
+ * (`CallerText.withoutPathSecrets`).
  */
 const cleanedNaming: Naming = {
   path: CallerText.withoutPlainTextSecrets,
-  error: (error) => SystemErrors.codeOf(error) ?? "an error of the system"
+  error: (error) => SystemErrors.codeOf(error) ?? "an error of the system",
+  platformError: CallerText.withoutPathSecrets
 }
 
 /** What `resolved` rejects with for a resolved path whose bytes are not UTF-8: a value of its own, which no error of Node's can be. */
@@ -163,7 +176,7 @@ export const resolved = Effect.fn("WidevineFolder.resolved")(function*(path: str
       notSupplied(`${naming.path(path)} cannot be resolved: ${
         error === notUtf8
           ? "the system resolves it to a path whose name is not UTF-8, which Node cannot give back as it is"
-          : naming.error(error, error instanceof Error ? error.message : String(error))
+          : naming.error(error, nodeText(error))
       }`)
   })
 })
@@ -370,32 +383,40 @@ const withinProblem = (entry: Option.Option<Stats>, kind: "folder" | "file"): st
  * SHA-256, as one cut short by a stopped copy, or changed since, is not. So
  * no other account can change the library, nor what the browser reads of
  * the module, once it is checked. Whether the browser can load it is the
- * browser's to judge, as it reads the manifest.
+ * browser's to judge, as it reads the manifest. Each path and error its
+ * refusal names, and each failed read's span records, as `naming` names it.
  */
 const checkModule = Effect.fn("WidevineFolder.checkModule")(function*(
   folder: string,
   version: string,
-  wanted: Wanted
+  wanted: Wanted,
+  naming: Naming = asWrittenNaming
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   // The manifest, which the browser reads what the module can do from, and the record of what was checked, each
   // this user's alone where it is there, as the library is: one another account may write in could be changed, and
   // its digest with it, once checked.
   for (const name of ["manifest.json", recordName]) {
-    const entry = yield* entryAt(joinedAsWritten(folder, name))
+    const entry = yield* entryAt(joinedAsWritten(folder, name), naming)
     const problem = Option.isSome(entry) ? withinProblem(entry, "file") : undefined
     if (problem !== undefined) return yield* notSupplied(`The module's ${name}: ${problem}`)
   }
-  const read = yield* PrivateFile.read(joinedAsWritten(folder, "manifest.json"), maxManifestBytes).pipe(
-    Effect.orElseSucceed(() => undefined)
-  )
+  const manifestFile = joinedAsWritten(folder, "manifest.json")
+  const read = yield* PrivateFile.read(
+    manifestFile,
+    maxManifestBytes,
+    (error) => naming.platformError(error, manifestFile)
+  ).pipe(Effect.orElseSucceed(() => undefined))
   const manifestBytes = read?.kind === "File" ? read.bytes : undefined
   const named = manifestBytes === undefined ? Option.none() : versionInManifest(new TextDecoder().decode(manifestBytes))
   if (manifestBytes === undefined || Option.isNone(named) || named.value !== version) {
     return yield* notSupplied(`The module's manifest does not name version ${version}`)
   }
   const manifestSha256 = VerifiedDownload.sha256Of(manifestBytes)
-  const record = yield* OwnFiles.readOwn(joinedAsWritten(folder, recordName)).pipe(
+  const record = yield* OwnFiles.readOwn(
+    joinedAsWritten(folder, recordName),
+    (error) => naming.error(error, nodeText(error))
+  ).pipe(
     Effect.map(Option.flatMap(Schema.decodeUnknownOption(Schema.fromJsonString(ModuleRecord)))),
     Effect.orElseSucceed(() => Option.none())
   )
@@ -408,7 +429,7 @@ const checkModule = Effect.fn("WidevineFolder.checkModule")(function*(
   // Each folder down to the library, and the library, read without following a link.
   for (let depth = 1; depth <= libraryPath.length; depth += 1) {
     const at = joinedAsWritten(folder, ...libraryPath.slice(0, depth))
-    const problem = withinProblem(yield* entryAt(at), depth < libraryPath.length ? "folder" : "file")
+    const problem = withinProblem(yield* entryAt(at, naming), depth < libraryPath.length ? "folder" : "file")
     if (problem !== undefined) {
       return yield* notSupplied(`The module's ${libraryPath.slice(0, depth).join("/")}: ${problem}`)
     }
@@ -420,7 +441,7 @@ const checkModule = Effect.fn("WidevineFolder.checkModule")(function*(
   if (manifestSha256 !== record.value.manifest) {
     return yield* notSupplied("The module's manifest.json is not the one its record gives")
   }
-  const library = yield* entryAt(libraryFile)
+  const library = yield* entryAt(libraryFile, naming)
   if (Option.isNone(library) || library.value.size !== length) return yield* notTheLibrary
   const bytes = yield* fileSystem.readFile(libraryFile).pipe(Effect.option)
   return yield* Option.isSome(bytes) && VerifiedDownload.sha256Of(bytes.value) === sha256
@@ -606,16 +627,19 @@ export interface Looked {
  * since no browser is given it. A browser loads whatever library the folder
  * holds, so none is given that could not be checked. Each warning names its
  * paths cut on their own as a caller's text is, and a system's error by its
- * code (`cleanedNaming`), so that it keeps its reason.
+ * code (`cleanedNaming`), so that it keeps its reason; and each read that
+ * fails records its path on its span cut the same way, so that the Engine's
+ * traces export none whole.
  */
 export const found = Effect.fn("WidevineFolder.found")(function*(widevineFolder: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  // Each path a warning names cut on its own, and each error named by its code, so that the sentence keeps its reason.
+  // Each path a warning names, or a failed read's span records, cut on its own, and each error named by its code, so
+  // that the sentence keeps its reason and no span exports what was cut.
   const naming = cleanedNaming
   // A Widevine folder that is not there holds no module whatever the folders above it are, so their bound, which is
   // for a folder a module is read from, is not read: as where a cache folder shared with the user's group holds none.
   // A read that fails for another reason goes on to the bound, which says why.
-  const there = yield* entryAt(widevineFolder).pipe(Effect.map(Option.isSome), Effect.orElseSucceed(() => true))
+  const there = yield* entryAt(widevineFolder, naming).pipe(Effect.map(Option.isSome), Effect.orElseSucceed(() => true))
   if (isAbsolute(widevineFolder) && !there) return none([])
   // A path that cannot be read is refused in a sentence of its own, which is the warning.
   const examined = yield* examinedPath(widevineFolder, naming).pipe(
@@ -633,7 +657,7 @@ export const found = Effect.fn("WidevineFolder.found")(function*(widevineFolder:
     const at = joinedAsWritten(folder, version)
     const entry = yield* entryAt(at, naming).pipe(Effect.option, Effect.map(Option.flatten))
     const notReal = Option.isSome(entry) ? folderProblem(entry.value) : "it cannot be read"
-    const problem = notReal ?? (yield* checkModule(at, version, () => undefined).pipe(
+    const problem = notReal ?? (yield* checkModule(at, version, () => undefined, naming).pipe(
       Effect.as(undefined),
       Effect.catch((error) => Effect.succeed(error.message))
     ))

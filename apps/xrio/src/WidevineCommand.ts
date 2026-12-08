@@ -271,7 +271,8 @@ export const withWidevineModule = Effect.fn("xrio.widevine.module")(function*(op
     ? { module: Option.none(), warnings: [] }
     : yield* WidevineFolder.found(folder.value)
   // Held to the contract's bounds before they are logged, so that the log, its export and `GET /v1/engine` carry the
-  // same text; each already names its paths cut (`WidevineFolder.found`).
+  // same text: each already names its paths cut and a system's error by its code (`WidevineFolder.found`), so it holds
+  // nothing of a path the export would cut again.
   const warnings = startWarningsOf(looked.warnings)
   yield* Effect.forEach(warnings, (warning) => Effect.logWarning(warning), { discard: true })
   const loading: Engine.EngineOptions = Option.match(looked.module, {

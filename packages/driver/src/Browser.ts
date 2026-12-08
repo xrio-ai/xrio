@@ -1035,7 +1035,10 @@ export const writeWidevineHint = Effect.fn("Browser.writeWidevineHint")(function
     `${userDataDir}/WidevineCdm/latest-component-updated-widevine-cdm`,
     JSON.stringify({ Path: module })
   )
-})
+}, (written, userDataDir) =>
+  // Cut within the span, which the Engine's traces export: the directory is in the system's temporary folder, whose
+  // path, as its variable gives it, can read as a URL.
+  written.pipe(Effect.mapError((error) => CallerText.withoutPathSecrets(error, userDataDir))))
 
 /**
  * Writes what a user data directory the browser has not used yet starts with:

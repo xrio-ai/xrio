@@ -3,7 +3,19 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Deferred, Effect, FileSystem, Layer, Logger, Path, PlatformError, References, Stream } from "effect"
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Logger,
+  Path,
+  PlatformError,
+  References,
+  Stream
+} from "effect"
 import { execFileSync } from "node:child_process"
 import { closeSync, constants as fileConstants, openSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -11,6 +23,7 @@ import { dirname, join } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as UserNamespaces from "../src/UserNamespaces.ts"
+import { exportedSpans } from "./ExportedSpans.ts"
 import {
   type HostSigns,
   noUsableSandboxKept,
@@ -366,6 +379,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("prepareUserDataDir", (
         { Path: "/modules/4.10.2934.0" }
       )
       assert.isTrue(yield* fileSystem.exists(`${named}/Default/Preferences`))
+    }).pipe(Effect.scoped))
+
+  it.effect("records a hint it could not write on its span with its directory's path cut, as given", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      // A directory that is not there, under a path that reads as a URL with a password, a raw space in it.
+      const userDataDir = `${yield* fileSystem.makeTempDirectoryScoped()}/https:/reader:sample password@example.test/u`
+      const { exit, failed, texts } = yield* exportedSpans(Browser.writeWidevineHint(userDataDir, "/modules/4"))
+      assert.isTrue(Exit.isFailure(exit))
+      assert.include(failed, "Browser.writeWidevineHint")
+      assert.notInclude(texts, "sample password")
+      assert.notInclude(Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "", "sample password")
     }).pipe(Effect.scoped))
 })
 
