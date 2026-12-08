@@ -1945,6 +1945,8 @@ def release_inventory(src, repo, out, record, files, *, report=False):
     from dataclasses import asdict
     from license_inventory import InventoryError, check_inventory, inventory
 
+    if record.system is MACOS:
+        check_graph(out, record.written, LINUX)
     platform, system = {
         LINUX.executable: ("linux-x64", "linux"),
         MACOS.executable: ("darwin-arm64", "mac"),

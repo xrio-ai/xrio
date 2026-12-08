@@ -4,6 +4,7 @@
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import PurePosixPath
 import posixpath
 import re
@@ -49,7 +50,6 @@ COMPATIBLE = frozenset("""
     opus-patent-bsd-3-clause webm-project-patent bcrypt-solar-designer spencer-86
     blessing dtoa licenseref-public-domain-spandsp licenseref-takuya-ooura
     gpl-2.0-or-later gpl-2.0+ gpl-3.0 gpl-3.0-only gpl-3.0-or-later
-    gpl-2.0-with-autoconf-exception
 """.lower().split()) | {"bsd", "public domain", "apache 2.0", "http://www.unicode.org/copyright.html"}
 SPDX_HEADER = re.compile(
     r"(?m)^\s*(?://+|/\*+|\*|#|;|<!--)\s*SPDX-License-Identifier:\s*(.+?)(?:\s*(?:\*/|-->)|$)"
@@ -69,13 +69,16 @@ MAC_MIG_OUTPUT = "gen/third_party/crashpad/crashpad/util/mach/"
 RUST_ROOT = PurePosixPath("third_party/rust")
 RUST_VENDOR = RUST_ROOT / "chromium_crates_io/vendor"
 WINDOWS_CRT = {"libcmt.lib", "libvcruntime.lib", "libucrt.lib"}
+NATIVE_BINARIES = {".bin", ".dll", ".dylib", ".exe", ".so"}
 DXC_METADATA = PurePosixPath("third_party/dawn/third_party/directx-shader-compiler/README.chromium")
+DXC_DECLARATION = ("bcrypt-solar-designer, bsd-3-clause, gpl-2.0-with-autoconf-exception, "
+                   "isc, mit, ncsa, spencer-86, unicode_org, unlicense")
 HUNSPELL = PurePosixPath("third_party/hunspell/README.chromium")
 WIDEVINE_DECLARATIONS = PurePosixPath("third_party/widevine/README.chromium")
-MOZILLA_ALTERNATIVE_METADATA = {
-    PurePosixPath("url/third_party/mozilla/README.chromium"),
-    PurePosixPath("net/third_party/mozilla_security_manager/README.chromium"),
-    PurePosixPath("third_party/isimpledom/README.chromium"),
+MOZILLA_ALTERNATIVES = {
+    (PurePosixPath("url/third_party/mozilla/README.chromium"), "url_parse", "BSD-3-Clause, MPL-1.1"),
+    (PurePosixPath("net/third_party/mozilla_security_manager/README.chromium"), "Mozilla Personal Security Manager", "MPL-1.1"),
+    (PurePosixPath("third_party/isimpledom/README.chromium"), "ISimpleDOM COM interfaces for accessibility", "MPL-1.1"),
 }
 
 
@@ -117,23 +120,21 @@ class CapturedCheckout:
             raise InventoryError(f"no captured source for {path}")
         return result.stdout if result.returncode == 0 else None
 
-    def source_prefix(self, name, expected):
+    def source_contents(self, name, expected, text):
         """Hash a build input before reading its license, with a Git fallback."""
         for path in (self.captured_files / name, self.root / name):
             if not path.is_file():
                 continue
-            digest = hashlib.sha256()
-            with path.open("rb") as file:
-                prefix = file.read(8192)
-                digest.update(prefix)
-                for block in iter(lambda: file.read(1 << 20), b""):
-                    digest.update(block)
-            if digest.hexdigest() == expected:
-                return prefix
+            if text:
+                contents = path.read_bytes()
+                if hashlib.sha256(contents).hexdigest() == expected:
+                    return contents
+            elif digest_file(path) == expected:
+                return b""
         recorded = self.contents(PurePosixPath(name), optional=True)
         if recorded is None or hashlib.sha256(recorded).hexdigest() != expected:
             raise InventoryError(f"license input differs from the build capture: {name}")
-        return recorded[:8192]
+        return recorded if text else b""
 
 
 @dataclass(frozen=True)
@@ -222,9 +223,14 @@ def nearest_metadata(checkout, directory, cache):
     return cache[directory]
 
 
+def compatible_metadata(path, license):
+    """DXC's combined notice includes the Autoconf license of its build script."""
+    return (path == DXC_METADATA and license == DXC_DECLARATION) or compatible(license)
+
+
 def metadata_terms(checkout, path):
     """Read the terms and named license files for each distinct metadata entry."""
-    text = checkout.contents(path).decode("utf-8", errors="replace")
+    text = checkout.contents(path).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     terms = []
     for entry in MD_DIVIDER.split(text):
         fields = dict(re.findall(r"(?mi)^\s*(Name|License|License File|Shipped(?: in Chromium)?): +([^\r\n]+)", entry))
@@ -242,16 +248,19 @@ def metadata_terms(checkout, path):
                     and "LGPL-2.1-or-later" in header_terms(leading_comment(grant))):
                 license = "MPL-1.1 OR LGPL-2.1-or-later"
         texts = []
-        license_paths = values.get("license file", "") if not compatible(license) or path == DXC_METADATA else ""
+        read_terms = shipped and (path == DXC_METADATA or not compatible_metadata(path, license))
+        license_paths = values.get("license file", "") if read_terms else ""
         for name in license_paths.split(","):
             name = name.strip()
             if not name or name == "NOT_SHIPPED":
                 continue
             location = PurePosixPath(posixpath.normpath(name[2:] if name.startswith("//") else str(path.parent / name)))
-            if not location.is_absolute() and ".." not in location.parts:
-                contents = checkout.contents(location, optional=True)
-                if contents is not None:
-                    texts.append(contents)
+            if location.is_absolute() or ".." in location.parts:
+                raise InventoryError(f"license file is outside the captured checkout: {path}: {name}")
+            contents = checkout.contents(location)
+            if not contents.strip():
+                raise InventoryError(f"empty license file: {path}: {name}")
+            texts.append(contents)
         # Versions and copyright updates in README.chromium are independent of its terms.
         evidence = hashlib.sha256(b"\0".join([license.encode(), *texts])).hexdigest()
         terms.append(Metadata(values.get("name", path.parent.name), license, evidence, shipped))
@@ -260,10 +269,14 @@ def metadata_terms(checkout, path):
 
 def header_terms(header):
     """Read declared SPDX and older license headers on their own source files."""
+    joined = re.sub(r"\n\s*(?:\*|//|;|#)\s*", " ", header)
+    restricted = re.search(r"Incompatible With Secondary Licenses", joined, re.I)
     if expressions := SPDX_HEADER.findall(header):
+        if restricted:
+            expressions = [re.sub(r"\bMPL-2\.0\b", "MPL-2.0-no-copyleft-exception", expression, flags=re.I)
+                           for expression in expressions]
         return sorted({expression.strip().rstrip(".") for expression in expressions})
-    joined = re.sub(r"\n\s*(?:\*|//)\s*", " ", header)
-    if re.search(r"Incompatible With Secondary Licenses", joined, re.I):
+    if restricted:
         return ["MPL-2.0 without secondary-license permission"]
     terms = [term for pattern, term in COPYRIGHT_TEXT if re.search(pattern, joined, re.I)]
     if MOZILLA_ALTERNATIVE.search(joined):
@@ -279,7 +292,8 @@ def source_findings(checkout, inputs, copied_digests):
     findings = {}
     for name, digest in sorted(inputs.items()):
         path = PurePosixPath(name)
-        if (path.suffix.lower() in NOT_CONTENT or path.name in (*METADATA_NAMES, "BUILD")
+        copied = digest in copied_digests
+        if ((path.suffix.lower() in NOT_CONTENT and not copied) or path.name in (*METADATA_NAMES, "BUILD")
                 or re.match(r"^(LICENSE|NOTICE|COPYING)(\.|$)", path.name, re.I)):
             continue
         origin = nearest_metadata(checkout, path.parent, directories)
@@ -290,28 +304,28 @@ def source_findings(checkout, inputs, copied_digests):
         if origin not in metadata:
             metadata[origin] = metadata_terms(checkout, origin) if origin else []
         declared = metadata[origin]
-        copied = digest in copied_digests
         if declared and not copied and not any(row.shipped for row in declared):
             # A host generator's executable stays on the build machine. Bytes
             # copied into the payload are checked even when its metadata says no.
             continue
-        prefix = checkout.source_prefix(name, digest)
-        header = leading_comment(prefix) if path.suffix.lower() in TEXT_CONTENT else ""
+        is_text = path.suffix.lower() in TEXT_CONTENT or (copied and path.suffix.lower() in NOT_CONTENT)
+        contents = checkout.source_contents(name, digest, is_text)
+        header = leading_comment(contents)
         terms = header_terms(header)
         evidence = hashlib.sha256(header.encode()).hexdigest()
         candidates = [(name, term, evidence) for term in terms if not compatible(term)]
         # These declarations describe a mixture with known per-file grants.
         # Only a file that actually carries one supersedes the broad metadata.
-        own_grant = (terms and all(map(compatible, terms)) and (
-            origin in MOZILLA_ALTERNATIVE_METADATA or (
+        own_grant = terms and all(map(compatible, terms))
+        for row in declared:
+            if not (row.shipped or copied) or compatible_metadata(origin, row.license):
+                continue
+            if own_grant and ((origin, row.name, row.license) in MOZILLA_ALTERNATIVES or (
                 origin == WIDEVINE_DECLARATIONS and path.name == "widevine_cdm_common.h"
-            )
-        ))
-        if not own_grant:
-            candidates.extend(
-                (f"{origin.parent}: {row.name}", row.license, row.evidence) for row in declared
-                if (row.shipped or copied) and not compatible(row.license)
-            )
+                and row.name == "Widevine Content Decryption Module" and row.license == "Commercial"
+            )):
+                continue
+            candidates.append((f"{origin.parent}: {row.name}", row.license, row.evidence))
         for key in candidates:
             findings.setdefault(key, Finding(*key, name))
     return list(findings.values())
@@ -324,26 +338,47 @@ def leading_comment(contents):
     return re.match(r"(?:\s+|//[^\n]*|[;#][^\n]*|/\*[\s\S]*?\*/|<!--[\s\S]*?-->)*", text)[0]
 
 
-def file_terms(path):
-    """Read the license in the opening comment of a copyrightable input."""
-    with path.open("rb") as file:
-        return header_terms(leading_comment(file.read(8192)))
+def siso_query(src, out, query, *arguments):
+    """Read a target or input list from the build's Ninja graph."""
+    siso = src / "third_party/siso/cipd/siso"
+    result = subprocess.run(
+        [str(siso), "query", query, "-C", str(out.relative_to(src)), *arguments],
+        cwd=src, capture_output=True, text=True, check=True,
+    )
+    return result.stdout.splitlines()
 
 
 def built_targets(src, out):
     """Read actual Ninja target names to check provenance of archive members."""
-    siso = src / "third_party/siso/cipd/siso"
-    result = subprocess.run(
-        [str(siso), "query", "targets", "-all", "-C", str(out.relative_to(src))],
-        cwd=src, capture_output=True, text=True, check=True,
-    )
-    targets = dict(line.rsplit(": ", 1) for line in result.stdout.splitlines() if ": " in line)
+    targets = dict(line.rsplit(": ", 1) for line in siso_query(src, out, "targets", "-all") if ": " in line)
     if not targets:
         raise InventoryError("Siso lists no build targets")
     return targets
 
 
-def asset_findings(out, capture, paths, targets, packed_digests):
+def windows_sdk_copies(src, out, paths, targets, capture):
+    """Follow packed binary copy or transform targets back to SDK binaries."""
+    toolchain = capture["tools"].get("Windows toolchain", {}).get("files", {})
+    redistributables = [name for name in toolchain if PurePosixPath(name).suffix.lower() in NATIVE_BINARIES]
+    if not redistributables:
+        return []
+    by_basename = {}
+    for name in redistributables:
+        by_basename.setdefault(PurePosixPath(name).name.lower(), []).append(name)
+    findings = []
+    for member, target in sorted(paths.items()):
+        if (PurePosixPath(member).suffix.lower() not in NATIVE_BINARIES or target not in targets
+                or targets[target] in ("link", "solink", "alink")):
+            continue
+        for path in siso_query(src, out, "inputs", target):
+            normalized = path.replace("\\", "/").lower()
+            for name in by_basename.get(PurePosixPath(normalized).name, ()):
+                if normalized == name.lower() or normalized.endswith("/" + name.lower()):
+                    findings.append(Finding(member, "Copied toolchain asset, terms unclear", toolchain[name], name))
+    return findings
+
+
+def asset_findings(src, out, capture, paths, targets, packed_digests):
     """Check packed paths that need separate asset or toolchain provenance."""
     findings = []
     empty = hashlib.sha256(b"").hexdigest()
@@ -372,21 +407,24 @@ def asset_findings(out, capture, paths, targets, packed_digests):
                 continue
         license = "No build target for packed asset"
         findings.append(Finding(name, license, digest, name))
-    for name, asset in capture.get("fetched", {}).items():
+    fetched = capture.get("fetched", {})
+    named_cache = {
+        digest for member, digest in packed_digests.items()
+        if PurePosixPath(member).name == PurePosixPath(ANGLE_METAL_CACHE).name
+    }
+    if named_cache and ANGLE_METAL_CACHE not in fetched:
+        raise InventoryError(f"packed shader cache has no captured input: {ANGLE_METAL_CACHE}")
+    for name, asset in fetched.items():
         if not (
             isinstance(asset, dict) and isinstance(asset.get("sha256"), str)
             and re.fullmatch("[0-9a-f]{64}", asset["sha256"])
         ):
             raise InventoryError(f"invalid fetched asset record: {name}")
         if name == ANGLE_METAL_CACHE:
-            packed_cache = {
-                digest for member, digest in packed_digests.items()
-                if PurePosixPath(member).name == PurePosixPath(name).name
-            }
-            if not packed_cache:
-                continue
-            if packed_cache != {asset["sha256"]}:
+            if named_cache - {asset["sha256"]}:
                 raise InventoryError(f"packed asset differs from the captured input: {name}")
+            if asset["sha256"] not in packed_digests.values():
+                continue
         license = "Precompiled shader cache, terms unclear" if name == ANGLE_METAL_CACHE else "Fetched asset, terms unclear"
         findings.append(Finding(name, license, asset["sha256"], name))
     if capture["target"] == "win" and "chrome.dll" in paths and not re.search(
@@ -400,27 +438,46 @@ def asset_findings(out, capture, paths, targets, packed_digests):
         evidence = hashlib.sha256(json.dumps(crt, sort_keys=True).encode()).hexdigest()
         findings.append(Finding("Microsoft C runtime", "Microsoft redistribution terms", evidence, "chrome.dll"))
     if capture["target"] == "mac":
+        sdk = capture["tools"].get("macOS SDK", {}).get("files", {})
         for name in sorted(targets):
             match = MAC_MIG_INPUT.fullmatch(name)
-            if not match or not (out / f"{MAC_MIG_OUTPUT}{match[1]}Server.c").is_file():
+            if not match or f"{MAC_MIG_OUTPUT}{match[1]}Server.c" not in targets:
                 continue
-            for license in file_terms(out / name):
+            expected = sdk.get(f"usr/include/mach/{match[1]}.defs")
+            contents = (out / name).read_bytes()
+            if hashlib.sha256(contents).hexdigest() != expected:
+                raise InventoryError(f"SDK license input differs from the build capture: {name}")
+            for license in header_terms(leading_comment(contents)):
                 if not compatible(license):
-                    findings.append(Finding(f"Crashpad SDK input {match[1]}.defs", license, digest_file(out / name), name))
-    return findings
+                    findings.append(Finding(f"Crashpad SDK input {match[1]}.defs", license, expected, name))
+    for font_set in sorted({
+        path.parts[1] for name in paths if (path := PurePosixPath(name)).parts[:1] == ("xrio_fonts",)
+        and path.parts[2:7] == ("usr", "share", "fonts", "truetype", "ubuntu")
+    }):
+        notice = f"xrio_fonts/{font_set}/usr/share/doc/fonts-ubuntu/copyright"
+        if notice not in packed_digests:
+            raise InventoryError(f"packed Ubuntu fonts have no copyright file: {notice}")
+        findings.append(Finding(f"Ubuntu fonts in {font_set}", "UFL-1.0", packed_digests[notice], notice))
+    if capture["target"] == "win":
+        findings.extend(windows_sdk_copies(src, out, paths, targets, capture))
+    return list(dict.fromkeys(findings))
 
 
-def shipped_compiler(checkout, paths, inputs, targets):
+def shipped_compiler(checkout, out, paths, inputs, targets):
     """Record which terms govern the Windows archive's source-built DXC."""
     if "dxcompiler.dll" not in paths:
         return []
+    target = paths["dxcompiler.dll"]
+    if targets.get(target) != "solink":
+        raise InventoryError("dxcompiler.dll is not a source-linked output")
     directory = f"{DXC_METADATA.parent}/src/"
-    if targets.get(paths["dxcompiler.dll"]) != "solink" or not any(
-        name.startswith(directory) and PurePosixPath(name).suffix == ".cpp" for name in inputs
+    reached = [os.path.relpath(out / path, checkout.root) for path in siso_query(checkout.root, out, "inputs", target)]
+    if not any(
+        name.startswith(directory) and name in inputs and PurePosixPath(name).suffix == ".cpp" for name in reached
     ):
         raise InventoryError("dxcompiler.dll has no captured DirectX Shader Compiler source")
     entries = metadata_terms(checkout, DXC_METADATA)
-    if len(entries) != 1 or not compatible(entries[0].license):
+    if len(entries) != 1 or not compatible_metadata(DXC_METADATA, entries[0].license):
         raise InventoryError("dxcompiler.dll has no single compatible license declaration")
     return [Finding(entries[0].name, entries[0].license, entries[0].evidence, "dxcompiler.dll")]
 
@@ -434,8 +491,8 @@ def inventory(src, out, platform, record, paths):
         inputs = capture["files"]
         packed = {name: digest_file(out / path) for name, path in paths.items()}
         findings = source_findings(checkout, inputs, set(packed.values()))
-        findings.extend(asset_findings(out, capture, paths, targets, packed))
-        declarations = shipped_compiler(checkout, paths, inputs, targets)
+        findings.extend(asset_findings(src, out, capture, paths, targets, packed))
+        declarations = shipped_compiler(checkout, out, paths, inputs, targets)
         return sorted(findings, key=lambda item: (item.component, item.license, item.path)), declarations
     except (KeyError, TypeError, OSError, ValueError, subprocess.CalledProcessError) as error:
         raise InventoryError(f"cannot read license evidence: {error}") from None

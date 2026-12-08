@@ -350,6 +350,7 @@ cmp "$work/original-source.sha256" "$source_prefix.sha256"
 cp "$source_prefix.tar.xz.part1" "$work/source.tar.xz"
 mkdir "$work/extracted"
 tar -xJf "$work/source.tar.xz" -C "$work/extracted"
+cmp "$inventory" "$work/extracted/browser/license-inventory/linux-x64.json"
 cmp "$work/browser/xrio/common/new_source.cc" "$work/extracted/browser/xrio/common/new_source.cc" ||
   die "the archive omitted a compiled input from the wrapper's source tree"
 sed -i 's/^chrome_pgo_phase = 2$/chrome_pgo_phase = 0/' "$work/extracted/browser/args/release.gn"

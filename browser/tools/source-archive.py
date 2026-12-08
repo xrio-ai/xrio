@@ -101,7 +101,7 @@ extracted tools, and for training use the profile at the relative path
 that setting names.
 
 Run `bash browser/tools/build.sh --out rebuilt /path/to/chromium/src release chrome`.
-For a Windows cross-build, put `--target-os win` before `--out` and set up
+For a Windows cross-build, put `--target-os win --source-manifest` before `--out` and set up
 the Windows toolchain as that script's header describes. The wrapper prepares
 the fonts where used and makes the SPDX document and the browser build
 record. Then run
@@ -447,6 +447,15 @@ def archive_plan(folders, build_tools=REPOSITORY):
             additions[entry] = folder / name
             digest = hashlib.sha256(manifest["args"].encode("utf-8")).hexdigest() if name == "args.gn" else digest_file(folder / name)
             require_digest(expected, entry, digest)
+    if "browser/tools/license_inventory.py" in expected:
+        # The release policy can be reviewed after compilation. Package the
+        # checkout's current lists with its tools without pinning them at build time.
+        for target in sorted(platforms):
+            platform = {"linux": "linux-x64", "mac": "darwin-arm64", "win": "win-x64"}[target]
+            name = f"browser/license-inventory/{platform}.json"
+            file = build_tools / name
+            additions[name] = file
+            require_digest(expected, name, digest_file(file))
     expected["REBUILDING.md"] = hashlib.sha256(REBUILDING.encode("utf-8")).hexdigest()
     return trees, additions, expected, modes
 

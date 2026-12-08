@@ -414,7 +414,8 @@ def source_manifest(src, out, record, system, targets):
     platform_tools = external_tools(src, system)
     for path in paths:
         path = Path(os.path.abspath(path))
-        if path.is_relative_to(out) or path.is_dir():
+        sdk_alias = system == "mac" and path.is_relative_to(out / "sdk/xcode_links")
+        if (path.is_relative_to(out) and not sdk_alias) or path.is_dir():
             continue
         path = path.resolve(strict=True)
         if path.is_relative_to(src):
