@@ -7,7 +7,7 @@ import { dirname, join } from "node:path"
 import { windowsSession } from "../persona/Sessions.ts"
 import { screen, start } from "./Browsers.ts"
 import { fieldTrialSwitches } from "./FieldTrials.ts"
-import { type Answers, queryNames, serve, widevine } from "./KeySystems.ts"
+import { type Answers, queryNames, sameVersion, serve, widevine } from "./KeySystems.ts"
 import { checkIsolated, executable, ReferenceSetupError } from "./Setup.ts"
 
 /** How the key systems page is loaded and its answers read. */
@@ -88,8 +88,8 @@ const readReference = Effect.fn("Widevine.readReference")(function*(answersOf: A
  * removes the copy by its path however `use` ends, then fails unless it is
  * gone, so that the module never stays on the machine past the test, and is
  * never anywhere but on it. A run killed before its cleanup leaves the copy
- * in `/tmp`, under a prefix of its own, until the next CI job's
- * `cleanup-tmp.sh` removes it. `xrio browser widevine copy` cannot make it
+ * in `/tmp`, under a prefix of its own, until a job on that runner runs its
+ * startup sweep, `cleanup-tmp.sh`, or the container stops. `xrio browser widevine copy` cannot make it
  * here: it takes a module only where every folder above it is this user's
  * or the system's, and in `isolated.sh`'s user namespace the system's
  * folders are no one's.
@@ -117,21 +117,6 @@ const withCopiedModule = Effect.fn("Widevine.withCopiedModule")(function*<A, E, 
     return yield* use(module)
   }).pipe(Effect.ensuring(removed))
 })
-
-/**
- * Fails unless each of Xrio Browser's launches is the reference's version:
- * answers of two versions compare nothing.
- */
-const sameVersion = (xrio: ReadonlyArray<string>, reference: string) => {
-  const other = xrio.find((version) => version !== reference)
-  return other === undefined ? Effect.void : Effect.fail(
-    new ReferenceSetupError({
-      message:
-        `Xrio Browser is version ${other} and Chrome for Testing ${reference}: the case compares only browsers ` +
-        "of the same version"
-    })
-  )
-}
 
 /** Each of the page's answers in a browser with no Widevine, Clear Key's as `clearKey` gives it. */
 const withoutWidevine = (clearKey: string): Answers => ({

@@ -2,6 +2,7 @@
 import { Deferred, Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { listen } from "../parity/Server.ts"
+import { ReferenceSetupError } from "./Setup.ts"
 
 /** Widevine's key system, as pages name it. */
 export const widevine = "com.widevine.alpha"
@@ -78,15 +79,17 @@ const decodingRobustness = { plain: "", SW_SECURE_DECODE: "SW_SECURE_DECODE", HW
 
 /**
  * What a page asks of Encrypted Media Extensions when it checks for
- * Widevine, each answered as one value: the configuration a query is granted,
- * or the name of the error that refused it. Then, where Widevine grants the
- * plain configuration, `MediaKeys` of it, HDCP policies, and a temporary
- * session's request; a persistent-license session of `MediaKeys` the
- * persistent license configuration grants, where it does; and Media
- * Capabilities about decoding with Widevine. A session's message is kept by
- * its type and whether it has bytes alone: its bytes are a license request,
- * made by the module, which no answer keeps. Each answer is read one at a
- * time, in this order, so that none waits on another.
+ * Widevine, each answered as one value: the key system and configuration a
+ * query is granted, or the name of the error that refused it. Then, where
+ * Widevine grants the plain configuration, `MediaKeys` of it, HDCP policies,
+ * and a temporary session's request; a persistent-license session of
+ * `MediaKeys` the persistent license configuration grants, where it does;
+ * and Media Capabilities about decoding with Widevine, failing where the
+ * access it gives is neither null nor a `MediaKeySystemAccess`, so that no
+ * report holds an access the page could not read. A session's message is
+ * kept by its type and whether it has bytes alone: its bytes are a license
+ * request, made by the module, which no answer keeps. Each answer is read
+ * one at a time, in this order, so that none waits on another.
  */
 const queries = `async () => {
   const widevine = ${JSON.stringify(widevine)}
@@ -98,7 +101,9 @@ const queries = `async () => {
       return error.name
     }
   }
-  const granted = (access) => typeof access === "string" ? access : "granted " + JSON.stringify(access.getConfiguration())
+  const granted = (access) => typeof access === "string"
+    ? access
+    : "granted " + access.keySystem + " " + JSON.stringify(access.getConfiguration())
   const answers = { keySystems: {}, mediaKeys: {}, decodingInfo: {} }
   for (const [name, configuration] of Object.entries(configurations)) {
     answers.keySystems[name] = granted(await settled(navigator.requestMediaKeySystemAccess(widevine, [configuration])))
@@ -150,17 +155,16 @@ const queries = `async () => {
     }))
     // The access a page is given, read as a granted one is: its key system and configuration.
     const access = typeof info === "string" ? null : info.keySystemAccess
+    if (access !== null && !(access instanceof MediaKeySystemAccess)) {
+      throw new TypeError("Media Capabilities gave a keySystemAccess that is not a MediaKeySystemAccess: " + String(access))
+    }
     answers.decodingInfo[name] = typeof info === "string"
       ? info
       : {
         supported: info.supported,
         smooth: info.smooth,
         powerEfficient: info.powerEfficient,
-        keySystemAccess: access === null
-          ? null
-          : access instanceof MediaKeySystemAccess
-          ? access.keySystem + " " + JSON.stringify(access.getConfiguration())
-          : "not a MediaKeySystemAccess"
+        keySystemAccess: access === null ? null : access.keySystem + " " + JSON.stringify(access.getConfiguration())
       }
   }
   return answers
@@ -218,13 +222,39 @@ const answeredEach = (answers: Answers) => {
     )
 }
 
-/** The page that runs `queries` as it loads, and posts their answers to `/answers`. */
+/**
+ * The page's script, which runs `queries` and gives the JSON the page posts:
+ * their answers, or the error that ended them, which no answers decode from.
+ */
+export const report = `(${queries})().then(
+  (answers) => JSON.stringify(answers),
+  (error) => JSON.stringify({ failed: String(error) })
+)`
+
+/** The page that runs `report` as it loads, and posts what it gives to `/answers`. */
 const page = `<!doctype html><title>Key systems</title><script>
-(${queries})().then(
-  (answers) => fetch("/answers", { method: "POST", body: JSON.stringify(answers) }),
-  (error) => fetch("/answers", { method: "POST", body: JSON.stringify({ failed: String(error) }) })
-)
+${report}.then((body) => fetch("/answers", { method: "POST", body }))
 </script>`
+
+/** Decodes the answers `report` gives, and fails unless they name each query. */
+export const answersFrom = Effect.fn("KeySystems.answersFrom")(function*(body: string) {
+  return yield* answeredEach(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Answers))(body))
+})
+
+/**
+ * Fails unless each of Xrio Browser's launches, given by their versions, is
+ * the reference's version: answers of two versions compare nothing.
+ */
+export const sameVersion = (xrio: ReadonlyArray<string>, reference: string) => {
+  const other = xrio.find((version) => version !== reference)
+  return other === undefined ? Effect.void : Effect.fail(
+    new ReferenceSetupError({
+      message:
+        `Xrio Browser is version ${other} and Chrome for Testing ${reference}: the case compares only browsers ` +
+        "of the same version"
+    })
+  )
+}
 
 /**
  * Serves the page on loopback, a secure context as Encrypted Media
@@ -251,8 +281,7 @@ export const serve = Effect.fn("KeySystems.serve")(function*() {
     posted = Deferred.makeUnsafe<string>()
     const awaited = posted
     yield* load
-    const answers = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Answers))(yield* Deferred.await(awaited))
-    return yield* answeredEach(answers)
+    return yield* answersFrom(yield* Deferred.await(awaited))
   })
   return { url: `http://127.0.0.1:${port}/`, answersOf }
 })
