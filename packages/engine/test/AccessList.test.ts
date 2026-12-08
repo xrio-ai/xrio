@@ -398,6 +398,40 @@ describe("AccessList.changeListProblem, of a folder on the way to a file that ho
 /** A file's list that names this user, the system and the administrators, with `entry` beside them. */
 const fileWith = (entry: string) => parsed(`D:AI(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;FA;;;BA)${entry}`)
 
+describe("AccessList.trustedInstaller, on the way to a file that holds no secret", () => {
+  /** TrustedInstaller's security identifier but its last number, which names another account. */
+  const lookalike = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478465"
+
+  it("takes TrustedInstaller by its security identifier as a folder's owner and grantee, as a drive's root has it", () => {
+    assert.strictEqual(AccessList.trustedInstaller, "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+    assert.isUndefined(AccessList.wayOwnerProblemOf(AccessList.trustedInstaller, user))
+    for (const where of ["Above", "Read"] as const) {
+      assert.isUndefined(
+        AccessList.changeListProblem(withEntry(`(A;OICI;FA;;;${AccessList.trustedInstaller})`), user, where)
+      )
+    }
+    assert.isUndefined(AccessList.fileChangeProblem(fileWith(`(A;;FA;;;${AccessList.trustedInstaller})`), user))
+  })
+
+  it("refuses an identifier that differs in its last number, and the account's name, which a list never holds", () => {
+    for (const owner of [lookalike, "NT SERVICE\\TrustedInstaller"]) {
+      assert.include(AccessList.wayOwnerProblemOf(owner, user), `it is owned by ${owner}, another account`)
+    }
+    assert.include(AccessList.changeListProblem(withEntry(`(A;;FA;;;${lookalike})`), user, "Above"), lookalike)
+  })
+
+  it("stays another account wherever a folder is private, as the Engine's own judges read it", () => {
+    assert.include(
+      AccessList.ownerProblemOf(AccessList.trustedInstaller, user),
+      `it is owned by ${AccessList.trustedInstaller}, another account`
+    )
+    assert.include(
+      AccessList.parentListProblem(withEntry(`(A;;FA;;;${AccessList.trustedInstaller})`), user),
+      AccessList.trustedInstaller
+    )
+  })
+})
+
 describe("AccessList.fileChangeProblem and passedToFileProblem, of a file that holds no secret", () => {
   it("takes a file others may read, and refuses one another account may write, append to, delete or take", () => {
     assert.isUndefined(AccessList.fileChangeProblem(fileWith("(A;ID;FR;;;BU)"), user))

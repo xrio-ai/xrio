@@ -280,6 +280,15 @@ export const entryProblem = (list: AccessList, passed: ReadonlyArray<Entry>, use
 const holdingRights = 0x00000002 | 0x00000004 | 0x00000040 | writeDac | writeOwner | genericWrite | genericAll
 
 /**
+ * NT SERVICE\TrustedInstaller, by its fixed security identifier, never its
+ * name: the account Windows' own servicing runs as, which owns a drive's root
+ * and the system's folders as Windows installs them. Only the system acts as
+ * it, so on the way to a file that holds no secret it is one of the system's
+ * (`changeListProblem`, `wayOwnerProblemOf`).
+ */
+export const trustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+
+/**
  * Whether `trustee`, a security identifier, is an account but `user`, the
  * system and the administrators. A grant to OWNER RIGHTS gives its rights to
  * the entry's owner alone, so it is judged as the owner is
@@ -289,17 +298,25 @@ const holdingRights = 0x00000002 | 0x00000004 | 0x00000040 | writeDac | writeOwn
 const isAnother = (trustee: string, user: string) =>
   trustee !== user && trustee !== system && trustee !== ownerRights && !isAdministrator(trustee)
 
+/** Whether `trustee` is another account on the way to a file that holds no secret: as `isAnother`, TrustedInstaller aside. */
+const isAnotherOnTheWay = (trustee: string, user: string) => trustee !== trustedInstaller && isAnother(trustee, user)
+
 /**
  * The accounts but `user`, the system and the administrators that `entries`
  * grant any of `rights` on the entry they are about, each named once: what
  * holds for the entry itself, what it takes from above included, and not
  * what is only passed on.
  */
-const othersGranted = (entries: ReadonlyArray<Entry>, rights: number, user: string) =>
+const othersGranted = (
+  entries: ReadonlyArray<Entry>,
+  rights: number,
+  user: string,
+  another: (trustee: string, user: string) => boolean = isAnother
+) =>
   [
     ...new Set(
       entries.filter((entry) => entry.type === "Allow" && !entry.inheritOnly && (entry.rights & rights) !== 0)
-        .map((entry) => entry.trustee).filter((trustee) => isAnother(trustee, user))
+        .map((entry) => entry.trustee).filter((trustee) => another(trustee, user))
     )
   ].map(named).join(", ")
 
@@ -361,12 +378,18 @@ export type WayFolder = "Above" | "Read"
  * before it is written. A right to add a folder to a folder above those is
  * no reason to refuse it, as a drive's root gives Authenticated Users: it
  * cannot take the place of a name already on the way. A grant to OWNER
- * RIGHTS is judged as the owner is (`isAnother`).
+ * RIGHTS is judged as the owner is (`isAnother`), and one to TrustedInstaller
+ * is the system's (`trustedInstaller`).
  */
 export const changeListProblem = (list: AccessList, user: string, where: WayFolder): string | undefined => {
   const unread = unreadListProblem(list, "change it or what it holds")
   if (unread !== undefined || list.entries === undefined) return unread
-  const others = othersGranted(list.entries, where === "Read" ? changingRights | addingRights : changingRights, user)
+  const others = othersGranted(
+    list.entries,
+    where === "Read" ? changingRights | addingRights : changingRights,
+    user,
+    isAnotherOnTheWay
+  )
   return others === "" ?
     undefined :
     `its access list lets ${others} ${
@@ -380,7 +403,8 @@ export const changeListProblem = (list: AccessList, user: string, where: WayFold
  * `undefined` when it lets none, by an entry that holds for the file, what
  * it takes from its folder included: write or append to it, its attributes
  * among what it holds, rename or delete it, or change its list or its owner.
- * A grant to OWNER RIGHTS is judged as the owner is (`isAnother`).
+ * A grant to OWNER RIGHTS is judged as the owner is (`isAnother`), and one to
+ * TrustedInstaller is the system's (`trustedInstaller`).
  */
 export const fileChangeProblem = (list: AccessList, user: string): string | undefined => {
   const unread = unreadListProblem(list, "change it")
@@ -388,7 +412,8 @@ export const fileChangeProblem = (list: AccessList, user: string): string | unde
   const others = othersGranted(
     list.entries.map((entry) => ({ ...entry, rights: asFileRights(entry.rights) })),
     changingRights | addingRights,
-    user
+    user,
+    isAnotherOnTheWay
   )
   return others === "" ?
     undefined :
@@ -407,6 +432,16 @@ export const passedToFileProblem = (list: AccessList, user: string): string | un
   const problem = fileChangeProblem({ protected: false, entries: passedOn(list.entries, "File") }, user)
   return problem === undefined ? undefined : `what it passes on to a file made in it: ${problem}`
 }
+
+/**
+ * Why a folder owned by `owner`, a security identifier, on the way to a file
+ * that holds no secret, may be changed by another account, `user` being this
+ * user's, or `undefined` when it may not: as `ownerProblemOf`, but that
+ * TrustedInstaller, by its security identifier, is the system's
+ * (`trustedInstaller`), as Windows gives it a drive's root.
+ */
+export const wayOwnerProblemOf = (owner: string, user: string): string | undefined =>
+  owner === trustedInstaller ? undefined : ownerProblemOf(owner, user)
 
 /**
  * Why an entry owned by `owner`, a security identifier, is not this user's

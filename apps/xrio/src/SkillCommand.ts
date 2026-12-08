@@ -354,7 +354,8 @@ const foldersDownTo = (path: string) => {
  * (`WindowsEntryCalls.Calls`), and refused when it is a link or a junction,
  * which is not followed: whoever may change one, or the folder it is in,
  * chooses where the tool reads; when its owner is another account than this
- * user, the system and the administrators (`AccessList.ownerProblemOf`);
+ * user, the system and the administrators, or TrustedInstaller, which owns
+ * a drive's root as Windows installs it (`AccessList.wayOwnerProblemOf`);
  * when its access list lets another account change it or what it holds,
  * and for the tool's skills folder and the skill's own, which the tool
  * lists, add to it (`AccessList.changeListProblem`); and, for the skill's
@@ -396,7 +397,7 @@ const ownFoldersOnWindows = Effect.fn("SkillCommand.ownFoldersOnWindows")(functi
       })
     }
     if (read.kind !== "Folder") return yield* new SkillRefused({ reason: `${folder}: ${lookupWords("ENOTDIR")}` })
-    const why = listProblem(read.list, where, last) ?? AccessList.ownerProblemOf(read.owner, user)
+    const why = listProblem(read.list, where, last) ?? AccessList.wayOwnerProblemOf(read.owner, user)
     return why === undefined ? read : yield* refused(folder, why)
   })
   const readAt = (folder: string) => calls.read(folder).pipe(Effect.mapError(unread(folder)))
