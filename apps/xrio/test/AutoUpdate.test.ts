@@ -2,7 +2,7 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { assert, describe, it } from "@effect/vitest"
+import { assert, beforeEach, describe, it } from "@effect/vitest"
 import { Engine, ReleaseCheck, ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-dev/engine"
 import { buildEpoch, maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import { makeTestKey, signedList, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
@@ -25,6 +25,9 @@ import {
 } from "effect"
 import { createHash, randomUUID } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { gzipSync } from "node:zlib"
 import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
@@ -300,6 +303,17 @@ const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
   )
 
 describe.skipIf(process.platform === "win32")("autoUpdate", () => {
+  beforeEach(async () => {
+    // Browser launch scans this root. Another test's launcher may still be starting and need a grace wait.
+    const previous = process.env["TMPDIR"]
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "xrio-"))
+    process.env["TMPDIR"] = temporaryRoot
+    return async () => {
+      if (previous === undefined) delete process.env["TMPDIR"]
+      else process.env["TMPDIR"] = previous
+      await rm(temporaryRoot, { recursive: true, force: true })
+    }
+  })
   // On the live clock, so that the time the default file says is compared with when the archive was asked for.
   it.live("installs the build it is handed beside the one xrio ran, makes it the default, and logs it", () => {
     const { annotations, layer, logged } = warnings()
@@ -939,17 +953,6 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     () => {
       const { layer } = warnings()
       return Effect.gen(function*() {
-        // Keep other tests' launch directories out of this scan. Their launchers may still be starting.
-        const fileSystem = yield* FileSystem.FileSystem
-        const temporaryRoot = yield* fileSystem.makeTempDirectoryScoped()
-        const previous = process.env["TMPDIR"]
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            if (previous === undefined) delete process.env["TMPDIR"]
-            else process.env["TMPDIR"] = previous
-          })
-        )
-        process.env["TMPDIR"] = temporaryRoot
         const { directory } = yield* withDefault(older)
         // Each served as another build's archive, so that each install fails its check.
         const sent = yield* archiveOf(older)
