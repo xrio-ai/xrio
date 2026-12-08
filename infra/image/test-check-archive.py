@@ -39,6 +39,11 @@ DATABASE_PATH = "opt/xrio/dbip-city-lite.mmdb"
 def labels(**changes):
     values = {
         "org.opencontainers.image.revision": COMMIT,
+        "org.opencontainers.image.source": "https://github.com/xrio-dev/xrio",
+        "org.opencontainers.image.licenses": "AGPL-3.0-only",
+        "com.xrio.source.ghcr": "ghcr.io/xrio-dev/xrio:0.1.0-source",
+        "com.xrio.source.docker-hub": "docker.io/xriodev/xrio:0.1.0-source",
+        "com.xrio.source.release": "https://github.com/xrio-dev/xrio/releases/download/v0.1.0/xrio-image-0.1.0-source.tar.xz",
         "com.xrio.package.sha256": PACKAGE_SUM,
         "com.xrio.browser-archive.sha256": BROWSER_SUM,
         "com.xrio.location-database.sha256": DATABASE_SUM,
@@ -131,6 +136,59 @@ class CheckArchive(unittest.TestCase):
         self.assertNotEqual(len(DOWNLOAD), len(DATABASE))
         self.assertIn(f"location database {DATABASE_SUM}, {len(DATABASE)} bytes, unpacked from it", lines)
 
+    def test_refuses_missing_or_different_corresponding_source_labels(self):
+        for label in (
+            "org.opencontainers.image.source",
+            "org.opencontainers.image.licenses",
+            "com.xrio.source.ghcr",
+            "com.xrio.source.docker-hub",
+            "com.xrio.source.release",
+        ):
+            for value in (None, "somewhere-else"):
+                with self.subTest(label=label, value=value):
+                    path = archive(self.folder.name, config_labels=labels(**{label: value}))
+                    self.refused(path, label)
+
+    def test_refuses_missing_corresponding_source_bundle(self):
+        path = archive(self.folder.name)
+        bundle = Path(self.folder.name) / "xrio-image-source.tar.xz"
+        result = subprocess.run(
+            [sys.executable, "-B", str(TOOL), "--source", str(bundle), str(path), COMMIT, VERSION],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("source", result.stderr)
+
+    def test_refuses_empty_source_arguments(self):
+        path = archive(self.folder.name)
+        for flag in ("--source", "--write-source"):
+            with self.subTest(flag=flag):
+                result = subprocess.run(
+                    [sys.executable, "-B", str(TOOL), flag, "", str(path), COMMIT, VERSION],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("source path is empty", result.stderr)
+
+    def test_refuses_a_node_executable_other_than_the_source_pin(self):
+        path = archive(self.folder.name, layers=[
+            *release_layers(),
+            layer({
+                "usr/local/bin/node": b"another executable",
+                "var/lib/dpkg/status": (
+                    b"Package: base\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1\n"
+                ),
+            }),
+        ])
+        bundle = Path(self.folder.name) / "source.tar.xz"
+        bundle.write_bytes(b"fixture")
+        result = subprocess.run(
+            [sys.executable, "-B", str(TOOL), "--source", str(bundle), str(path), COMMIT, VERSION],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Node.js executable", result.stderr)
+
     def test_release_list_requires_the_same_build(self):
         path = archive(self.folder.name)
         release_list = Path(self.folder.name) / "release-list.json"
@@ -154,6 +212,18 @@ class CheckArchive(unittest.TestCase):
         release_list.write_text(json.dumps({"builds": [other]}), encoding="utf-8")
         with self.assertRaisesRegex(check_archive.Refused, "pins a different build"):
             check_archive.check(path, COMMIT, VERSION, release_list=release_list)
+
+    def test_release_list_refuses_a_null_first_build(self):
+        path = archive(self.folder.name)
+        release_list = Path(self.folder.name) / "release-list.json"
+        release_list.write_text(json.dumps({"builds": [None, pin()]}), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-B", str(TOOL), "--release-list", str(release_list), str(path), COMMIT, VERSION],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("the release list has no valid first build", result.stderr)
 
     def test_refuses_a_replacement_image_for_the_same_release(self):
         original = archive(self.folder.name)

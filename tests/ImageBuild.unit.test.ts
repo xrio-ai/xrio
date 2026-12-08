@@ -106,20 +106,25 @@ describe("build.sh image", () => {
   })
   afterEach(() => rmSync(folder, { recursive: true, force: true }))
 
-  it("refuses, before it runs Docker, a context whose build arguments are not each NAME=<SHA-256> or the commit", () => {
+  it("refuses invalid build arguments before it runs Docker", () => {
     const lines = [
       "XRIO_PACKAGE_SHA256=not-a-sum",
       "--network=host",
       `lower_case=${sha256("x")}`,
       // A commit's 40 digits pass for XRIO_REVISION alone.
       `XRIO_PACKAGE_SHA256=${commit}`,
-      "XRIO_REVISION=HEAD"
+      "XRIO_REVISION=HEAD",
+      "XRIO_VERSION=main"
     ]
     for (const line of lines) {
       writeFileSync(join(folder, "build-args"), `${line}\n`)
       const { status, stderr } = build("image", folder, "xrio:test")
       assert.strictEqual(status, 1, line)
-      assert.include(stderr, "holds a line other than NAME=<SHA-256> or XRIO_REVISION=<commit>", line)
+      assert.include(
+        stderr,
+        "holds a line other than a SHA-256, XRIO_REVISION=<commit> or XRIO_VERSION=<version>",
+        line
+      )
     }
   })
 })
@@ -181,7 +186,7 @@ describe("build.sh context", () => {
       fileURLToPath(new URL("../infra/packages/widevine-marks.sh", import.meta.url)),
       "utf8"
     ),
-    "apps/xrio/package.json": "{}",
+    "apps/xrio/package.json": "{\"version\":\"0.1.0\"}",
     "apps/xrio/persona.json": "the commit's Persona",
     ".gitignore": "dist/\n"
   }
@@ -268,7 +273,10 @@ describe("build.sh context", () => {
   it("writes the context from the commit, with the database unpacked, and the commit and each input's SHA-256 as the Dockerfile's arguments", () => {
     const { status, stderr } = contextWith()
     assert.strictEqual(status, 0, stderr)
-    assert.strictEqual(packedListing(), "./package.json: {}\n./persona.json: the commit's Persona\n")
+    assert.strictEqual(
+      packedListing(),
+      "./package.json: {\"version\":\"0.1.0\"}\n./persona.json: the commit's Persona\n"
+    )
     assert.strictEqual(read("context", "Dockerfile"), "the commit's Dockerfile\n")
     assert.strictEqual(read("context", "start.sh"), "the commit's entry point\n")
     // The image's user, neither root nor in root's group, runs it from a file COPY keeps the mode of.
@@ -289,6 +297,7 @@ describe("build.sh context", () => {
     ])
     assert.deepStrictEqual(read("context", "build-args").trimEnd().split("\n"), [
       `XRIO_REVISION=${first}`,
+      "XRIO_VERSION=0.1.0",
       `XRIO_PACKAGE_SHA256=${sha256(readFileSync(pathOf("context", "xrio.tgz")))}`,
       `BROWSER_ARCHIVE_SHA256=${sha256(inputs.archive)}`,
       `LOCATION_DATABASE_SHA256=${sha256(inputs.database)}`,
@@ -329,7 +338,10 @@ describe("build.sh context", () => {
     writeTree({ "apps/xrio/persona.json": "an uncommitted Persona" })
     const { status, stderr } = contextWith()
     assert.strictEqual(status, 0, stderr)
-    assert.strictEqual(packedListing(), "./package.json: {}\n./persona.json: the commit's Persona\n")
+    assert.strictEqual(
+      packedListing(),
+      "./package.json: {\"version\":\"0.1.0\"}\n./persona.json: the commit's Persona\n"
+    )
   })
 
   it("takes the Dockerfile and start.sh from the commit given, not from the checkout's files", () => {
@@ -350,7 +362,10 @@ describe("build.sh context", () => {
     })
     const { status, stderr } = contextWith()
     assert.strictEqual(status, 0, stderr)
-    assert.strictEqual(packedListing(), "./package.json: {}\n./persona.json: the commit's Persona\n")
+    assert.strictEqual(
+      packedListing(),
+      "./package.json: {\"version\":\"0.1.0\"}\n./persona.json: the commit's Persona\n"
+    )
   })
 
   it("checks the package by its own checkout's scanner, so that a commit made before the scanner builds", () => {
@@ -360,7 +375,10 @@ describe("build.sh context", () => {
     writeTree({ "infra/packages/widevine-marks.sh": commitFiles["infra/packages/widevine-marks.sh"] })
     const { status, stderr } = contextWith({ commit })
     assert.strictEqual(status, 0, stderr)
-    assert.strictEqual(packedListing(), "./package.json: {}\n./persona.json: the commit's Persona\n")
+    assert.strictEqual(
+      packedListing(),
+      "./package.json: {\"version\":\"0.1.0\"}\n./persona.json: the commit's Persona\n"
+    )
     // A later commit, without the scanner too, whose package names Google's update server: refused all the same.
     writeTree({ "apps/xrio/download.js": "fetch(\"https://update.googleapis.com/service/update2/json\")" })
     gitIn(inTree(), "add", "apps/xrio/download.js")
@@ -557,12 +575,25 @@ describe("build.sh save", () => {
     mkdirSync(pathOf("tree", "infra", "image"), { recursive: true })
     mkdirSync(pathOf("bin"))
     writeFileSync(pathOf("tree", "infra", "image", "build.sh"), readFileSync(script))
+    mkdirSync(pathOf("tree", "apps", "xrio"), { recursive: true })
+    writeFileSync(pathOf("tree", "apps", "xrio", "package.json"), "{\"version\":\"0.1.0\"}\n")
     writeFileSync(
       pathOf("tree", "infra", "image", "check-image.sh"),
       [
         `printf '%s\\n' "the commit's check-image.sh" "$@" '${end}' >> "$LOG"`,
         `if [ -n "\${CHECK_WAITS:-}" ]; then : > "$CHECK_WAITS"; sleep 30; fi`,
         `exit "\${CHECK_STATUS:-0}"`,
+        ""
+      ].join("\n")
+    )
+    writeFileSync(
+      pathOf("tree", "infra", "image", "check-archive.py"),
+      [
+        "import os, sys",
+        "from pathlib import Path",
+        `with open(os.environ["LOG"], "a") as log: print("the commit's check-archive.py", *sys.argv[1:], '${end}', sep="\\n", file=log)`,
+        "if os.environ.get('SOURCE_FAILS'): sys.exit(1)",
+        "Path(sys.argv[3]).write_text('the source bundle')",
         ""
       ].join("\n")
     )
@@ -623,6 +654,15 @@ describe("build.sh save", () => {
   const inspect = ["docker", "image", "inspect", "--format", inspectFormat, "xrio:test"]
   /** The call of the commit's check-image.sh, which names the packed package by its path in `folder`. */
   const checked = () => ["the commit's check-image.sh", id, pathOf("xrio.tgz")]
+  const source = (dir: string) => [
+    "the commit's check-archive.py",
+    "--unpinned",
+    "--write-source",
+    join(dir, "xrio-image-source.tar.xz"),
+    join(dir, "xrio-image.tar.partial"),
+    commit,
+    "0.1.0"
+  ]
 
   it("checks the image by its ID, and only then saves that ID, readable by every user", () => {
     const dir = pathOf("images", "v0.1.0")
@@ -632,9 +672,11 @@ describe("build.sh save", () => {
     assert.deepStrictEqual(calls, [
       inspect,
       checked(),
-      ["docker", "save", "--output", join(dir, "xrio-image.tar.partial"), id]
+      ["docker", "save", "--output", join(dir, "xrio-image.tar.partial"), id],
+      source(dir)
     ])
     assert.strictEqual(readFileSync(join(dir, "xrio-image.tar"), "utf8"), `the archive of ${id}`)
+    assert.strictEqual(readFileSync(join(dir, "xrio-image-source.tar.xz"), "utf8"), "the source bundle")
     assert.throws(() => statSync(join(dir, "xrio-image.tar.partial")))
     // The runner's own user in its container is not this one.
     assert.strictEqual(statSync(dir).mode & 0o777, 0o755)
@@ -666,6 +708,15 @@ describe("build.sh save", () => {
     assert.include(stderr, "docker save did not save xrio:test")
     assert.strictEqual(calls.length, 3)
     assert.throws(() => statSync(pathOf("v0.1.0")))
+  })
+
+  it("leaves no image when saving its source fails", () => {
+    const dir = pathOf("v0.1.0")
+    const { calls, status, stderr } = save(dir, { SOURCE_FAILS: "1" })
+    assert.strictEqual(status, 1)
+    assert.include(stderr, "has no verified source bundle")
+    assert.deepStrictEqual(calls.at(-1), source(dir))
+    assert.throws(() => statSync(dir))
   })
 
   it("refuses a folder that exists, and one whose parent is no folder, before it asks Docker anything", () => {
@@ -700,7 +751,8 @@ describe("build.sh save", () => {
     assert.deepStrictEqual(calls, [
       inspect,
       checked(),
-      ["docker", "save", "--output", join(dir, "xrio-image.tar.partial"), id]
+      ["docker", "save", "--output", join(dir, "xrio-image.tar.partial"), id],
+      source(dir)
     ])
   })
 

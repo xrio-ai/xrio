@@ -42,8 +42,9 @@ die() {
 repository=$1
 visibility=$2
 out=$3
+here=$(dirname "$0")
 # shellcheck source=github-api.sh
-source "$(dirname "$0")/github-api.sh"
+source "$here/github-api.sh"
 github_needs "$repository"
 [[ $visibility =~ ^[a-z]+$ ]] || die "the visibility '$visibility' is not a word"
 mkdir -- "$out" || die "$out cannot be made: name a new folder"
@@ -135,5 +136,10 @@ json '
   if (downloads.length > 0 && [...downloads, first.locationDatabase].every(present)) return ""
 ' "$version" "https://github.com/$repository/releases/download/$tag/" "$out/release.json" <"$out/release-list.unsigned.json" >/dev/null ||
   die "the first build of $tag's list is not $version with its files in that release's downloads at the listed sizes and SHA-256s"
+release_asset "$repository" "$out/release.json" SHA256SUMS "$out/SHA256SUMS.browser" >/dev/null ||
+  die "$tag's browser checksums cannot be downloaded"
+node "$here/check-browser-source-parts.mjs" "$version" "$out/release.json" "$out/SHA256SUMS.browser" ||
+  die "the source parts of $tag are missing or differ from its browser checksums"
+rm -- "$out/SHA256SUMS.browser"
 tag_names "$repository" "$tag" "${commits[$tag]}" || die "$tag was moved: make the release again"
 echo "$tag"

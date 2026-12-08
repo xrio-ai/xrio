@@ -113,6 +113,7 @@ jobs:
       - run: bash infra/release/test-check-package-tag.sh
       - run: bash infra/release/test-same-inputs.sh
       - run: bash infra/release/test-pin-release.sh
+      - run: node infra/release/test-browser-source-parts.mjs
       - run: bash infra/release/test-package-files.sh
       - run: bash infra/release/test-check-sums.sh
       - run: bash infra/release/test-upload-package-draft.sh
@@ -137,6 +138,8 @@ jobs:
       - run: python3 -B browser/tools/test-pack.py
       - run: python3 -B browser/tools/test-source-archive.py
       - run: python3 -B infra/image/test-check-archive.py
+      - run: python3 -B infra/image/test-ubuntu-source.py
+      - run: python3 -B infra/image/test-image-source.py
       - run: bash infra/image/test-tag-run.sh
       - run: node infra/image/test-image-workflow.mjs
       - name: Check the shell scripts

@@ -23,6 +23,9 @@ FROM ${BASE} AS base
 # without a layer cache installs the same versions. Moving it is how the image
 # gets Ubuntu's updates.
 ARG UBUNTU_SNAPSHOT=20261203T000000Z
+# The pinned base's source versions can predate the installation snapshot.
+ARG UBUNTU_BASE_SOURCE_SNAPSHOT=20261123T000000Z
+ARG UBUNTU_ARCHIVE_KEYRING_SHA256=80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31
 # The snapshot service is reached over https, and the base image has no
 # certificates to check its server by: so the first fetch, which installs
 # them, goes without that check. apt checks every file it fetches against
@@ -46,6 +49,8 @@ RUN printf 'APT::Snapshot "%s";\n' "${UBUNTU_SNAPSHOT}" > /etc/apt/apt.conf.d/50
 FROM base AS node
 ARG NODE_VERSION=26.13.1
 ARG NODE_SHA256=518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778
+ARG NODE_SOURCE_SHA256=a7f6204ff63b6a2cd274d48903285abb86ed53a99070e532d4c2fd787457d9e6
+ARG NODE_BINARY_SHA256=d931c649850ffa7155b8ceffb400dc916ef325866e509cc52ae36e33e8fbb9a9
 ARG NODE_LICENSE_SHA256=8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c
 ARG XRIO_PACKAGE_SHA256
 ADD https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz /tmp/node.tar.gz
@@ -56,8 +61,13 @@ RUN set -eu; \
   echo "${XRIO_PACKAGE_SHA256}  /tmp/xrio.tgz" | sha256sum -c -; \
   mkdir /opt/node; \
   tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1 --no-same-owner; \
+  echo "${NODE_BINARY_SHA256}  /opt/node/bin/node" | sha256sum -c -; \
   echo "${NODE_LICENSE_SHA256}  /opt/node/LICENSE" | sha256sum -c -; \
   npm install --global --prefix /opt/xrio --ignore-scripts --no-audit --no-fund /tmp/xrio.tgz; \
+  package=/opt/xrio/lib/node_modules/xrio-dev; \
+  install -d /licenses/xrio; \
+  install -m 0644 "$package/LICENSE" "$package/NOTICE" "$package/THIRD_PARTY_NOTICES.txt" /licenses/xrio/; \
+  if [ -d "$package/cmaps" ]; then install -D -m 0644 "$package/cmaps/LICENSE" /licenses/xrio/cmaps/LICENSE; fi; \
   /opt/xrio/bin/xrio --version
 
 # The browser, from the archive xrio browser update installs, and the location
@@ -97,6 +107,8 @@ COPY --from=node /opt/node/LICENSE /licenses/node/LICENSE
 COPY --from=node /opt/xrio /opt/xrio
 COPY --from=browser /opt/xrio/browser /opt/xrio/browser
 COPY --from=browser /opt/xrio/dbip-city-lite.mmdb /opt/xrio/dbip-city-lite.mmdb
+COPY --from=browser /opt/xrio/browser/LICENSE /opt/xrio/browser/NOTICE /opt/xrio/browser/THIRD_PARTY_NOTICES.html /opt/xrio/browser/xrio-browser.spdx.json /licenses/xrio-browser/
+COPY --from=node /licenses/xrio/ /licenses/xrio/
 # The location database's credit, which its license asks to go wherever it
 # does, from the package that carries it.
 COPY --from=node /opt/xrio/lib/node_modules/xrio-dev/LOCATION_DATABASE_NOTICE.txt /licenses/LOCATION_DATABASE_NOTICE.txt
@@ -128,11 +140,17 @@ CMD ["serve"]
 # gzip file build.sh checked and unpacked, which a release's pin names.
 # Last, so that a new commit rebuilds no layer.
 ARG XRIO_REVISION
+ARG XRIO_VERSION
 ARG XRIO_PACKAGE_SHA256
 ARG BROWSER_ARCHIVE_SHA256
 ARG LOCATION_DATABASE_SHA256
 ARG LOCATION_DATABASE_DOWNLOAD_SHA256
 LABEL org.opencontainers.image.revision="${XRIO_REVISION}" \
+  org.opencontainers.image.source="https://github.com/xrio-dev/xrio" \
+  org.opencontainers.image.licenses="AGPL-3.0-only" \
+  com.xrio.source.ghcr="ghcr.io/xrio-dev/xrio:${XRIO_VERSION}-source" \
+  com.xrio.source.docker-hub="docker.io/xriodev/xrio:${XRIO_VERSION}-source" \
+  com.xrio.source.release="https://github.com/xrio-dev/xrio/releases/download/v${XRIO_VERSION}/xrio-image-${XRIO_VERSION}-source.tar.xz" \
   com.xrio.package.sha256="${XRIO_PACKAGE_SHA256}" \
   com.xrio.browser-archive.sha256="${BROWSER_ARCHIVE_SHA256}" \
   com.xrio.location-database.sha256="${LOCATION_DATABASE_SHA256}" \

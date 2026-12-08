@@ -3,12 +3,13 @@
 # Builds the xrio image from a commit of this repository, in three steps,
 # which may run on different machines: context needs a Git checkout that
 # holds the commit, pnpm and the package registry; image needs Docker; and
-# save, which saves a built image for the image workflow, needs Docker and a
-# Git checkout that holds the image's commit.
+# save needs Docker, Python, gpgv, xz and a Git checkout that holds the image's
+# commit. For an image with a pinned browser, give it the same release list
+# as context so it can identify the browser's source release.
 #
 #   build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
 #   build.sh image <dir> <tag> [<docker build option>...]
-#   build.sh save <image> <packed xrio package> <dir>
+#   build.sh save <image> <packed xrio package> <dir> [--release-list <list>]
 #
 # context makes <dir>, which must not exist, and writes the image's build
 # context there from <commit> alone, as git archive exports it, whatever the
@@ -49,9 +50,10 @@
 # names, exports it from this checkout as context does, into <dir>/.export,
 # and runs that commit's check-image.sh on <image> and the packed package it
 # was built from, the context's xrio.tgz: the image is that commit's, so its
-# checks are too. Only if they pass does it save the image in <dir>, which
-# must not exist, with docker save as xrio-image.tar, readable by every
-# user, as .github/workflows/image.yml takes it from the build server's
+# checks are too. If they pass, it saves xrio-image.tar and verifies its
+# Corresponding Source as xrio-image-source.tar.xz in <dir>, which must
+# not exist. Both are readable by every user, as image.yml takes them from
+# the build server's
 # ~/xrio/ci/images/<name>/. It checks and saves the image by its ID, and
 # leaves no folder when either fails or a signal ends it.
 set -euo pipefail
@@ -70,7 +72,7 @@ die() {
 usage() {
   die "usage: build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
        build.sh image <dir> <tag> [<docker build option>...]
-       build.sh save <image> <packed xrio package> <dir>"
+       build.sh save <image> <packed xrio package> <dir> [--release-list <list>]"
 }
 
 # The SHA-256 of the file $1, by sha256sum or, where there is none, as on
@@ -159,6 +161,11 @@ is_commit() {
   [[ $1 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
 }
 
+# Leave room for the source tag's suffix within Docker's 128-character limit.
+is_version() {
+  [[ ${#1} -le 121 && $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+}
+
 context() {
   (($# == 6 || $# == 8)) || usage
   local dir=$1 commit=$2 archive=$3 archive_sum=$4 download=$5 download_sum=$6
@@ -198,8 +205,10 @@ context() {
   }
   # shellcheck source=../packages/pack.sh
   source "$source/infra/packages/pack.sh"
-  local packed
+  local packed version
   packed="$(pack_package "$source/apps/xrio" "$work" "$@")" || die "the xrio package did not build or pack"
+  version="$(node -p 'require(process.argv[1]).version' "$source/apps/xrio/package.json")"
+  is_version "$version" || die "the command package has no version usable in an image tag"
   # No image carries the Widevine download, whatever widevineShips says, as check-image.sh holds too, of the
   # package given to it and of the one installed in the image. The check is this checkout's, the builder's, not the
   # commit's, so that a commit made before it builds, and is checked all the same.
@@ -220,6 +229,7 @@ context() {
   install -m 0755 -- "$source/infra/image/start.sh" "$dir/start.sh"
   printf '%s\n' \
     "XRIO_REVISION=$commit" \
+    "XRIO_VERSION=$version" \
     "XRIO_PACKAGE_SHA256=$(sha256_of "$dir/xrio.tgz")" \
     "BROWSER_ARCHIVE_SHA256=$archive_sum" \
     "LOCATION_DATABASE_SHA256=$(sha256_of "$dir/location-database.mmdb")" \
@@ -237,15 +247,22 @@ image() {
   while IFS= read -r line; do
     [[ $line =~ ^[A-Z][A-Z0-9_]*=[0-9a-f]{64}$ ]] ||
       { [[ $line == XRIO_REVISION=* ]] && is_commit "${line#XRIO_REVISION=}"; } ||
-      die "$dir/build-args holds a line other than NAME=<SHA-256> or XRIO_REVISION=<commit>"
+      { [[ $line == XRIO_VERSION=* ]] && is_version "${line#XRIO_VERSION=}"; } ||
+      die "$dir/build-args holds a line other than a SHA-256, XRIO_REVISION=<commit> or XRIO_VERSION=<version>"
     arguments+=(--build-arg "$line")
   done < "$dir/build-args"
   docker build --quiet --tag "$tag" "${arguments[@]}" "$@" "$dir"
 }
 
 save() {
-  (($# == 3)) || usage
+  (($# == 3 || $# == 5)) || usage
   local image=$1 package=$2 dir=$3 inspected id revision
+  shift 3
+  if (($#)); then
+    [[ $1 == --release-list && -s $2 ]] || usage
+  else
+    set -- --unpinned
+  fi
   [[ ! -e $dir && ! -L $dir ]] || die "$dir exists"
   [[ -d $(dirname -- "$dir") ]] || die "$(dirname -- "$dir") is not a folder"
   # The image's ID and the commit its label names, read in one call, so that
@@ -267,9 +284,14 @@ save() {
   export_commit "$revision" "$work"
   bash "$work/infra/image/check-image.sh" "$id" "$package" ||
     die "check-image.sh of $revision did not pass $image ($id), so nothing was saved"
-  rm -rf -- "$work"
   local partial="$dir/xrio-image.tar.partial"
   docker save --output "$partial" "$id" || die "docker save did not save $image ($id), so nothing was saved"
+  local version
+  version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$work/apps/xrio/package.json")"
+  is_version "$version" || die "the command package has no version usable in an image tag"
+  python3 -B "$work/infra/image/check-archive.py" "$@" --write-source "$dir/xrio-image-source.tar.xz" \
+    "$partial" "$revision" "$version" || die "$image ($id) has no verified source bundle"
+  rm -rf -- "$work"
   # The runner's own user in its container reads them, whatever the umask
   # here.
   chmod 0644 -- "$partial"

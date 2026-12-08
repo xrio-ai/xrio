@@ -3,7 +3,7 @@ name: Package release
 
 # A v<version> tag makes a package draft from the commit that introduced
 # that version. Public releases come from main. The draft holds the
-# packages, SHA256SUMS, the verified image's SHA-256 and the changelog. image.yml
+# packages, SHA256SUMS, the verified image's SHA-256, its source and the changelog. image.yml
 # takes the image archive for the same tag.
 #
 # The packages and image pin the first build of a completed browser
@@ -126,6 +126,9 @@ jobs:
       contents: read
     outputs:
       archive: ${{ steps.image.outputs.archive }}
+      source: ${{ steps.image.outputs.source }}
+      run: ${{ steps.take.outputs.run }}
+      artifact: ${{ steps.take.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -160,9 +163,12 @@ jobs:
           cd "$RUNNER_TEMP/image"
           sha256sum --check --strict SHA256SUMS
           checked=$(python3 -B "$GITHUB_WORKSPACE/infra/image/check-archive.py" \
-            --release-list "$RUNNER_TEMP/pin/release-list.unsigned.json" xrio-image.tar "$GITHUB_SHA" "$VERSION")
+            --release-list "$RUNNER_TEMP/pin/release-list.unsigned.json" --source xrio-image-source.tar.xz \
+            xrio-image.tar "$GITHUB_SHA" "$VERSION")
           printf '%s\n' "$checked"
           echo "archive=${checked%% *}" >>"$GITHUB_OUTPUT"
+          source_sum=$(sha256sum -- xrio-image-source.tar.xz)
+          echo "source=${source_sum%% *}" >>"$GITHUB_OUTPUT"
 
   # The packages built, pinned and checked, handed on as the run's artifact
   # with the SHA-256 of each file and of the draft's text as the job's
@@ -212,16 +218,16 @@ jobs:
           retention-days: 1
           overwrite: true
 
-  # The packages and SHA256SUMS uploaded to a draft release of the tag. The
-  # token goes to upload-package-draft.sh alone, in its env, and to
-  # actions/checkout through its input.
+  # Upload the packages and the image's verified source to a draft. Read
+  # back the source digest before including it in the attested manifest.
   draft:
     name: the packages, uploaded to a draft release
     needs: [packages, image]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
-      # To make the draft release and upload its files.
+      # To read the checked Image artifact and upload the draft files.
+      actions: read
       contents: write
     outputs:
       manifest: ${{ steps.draft.outputs.manifest }}
@@ -234,6 +240,12 @@ jobs:
         with:
           name: package-release
           path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.image.outputs.artifact }}
+          run-id: ${{ needs.image.outputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/image
       - name: Check the packages against the SHA-256s packages gave
         env:
           SUMS: ${{ needs.packages.outputs.sums }}
@@ -246,16 +258,24 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           IMAGE_SHA256: ${{ needs.image.outputs.archive }}
+          SOURCE_SHA256: ${{ needs.image.outputs.source }}
         run: |
-          [[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1
+          [[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ && $SOURCE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          source_name="xrio-image-${TAG#v}-source.tar.xz"
+          source_archive="$RUNNER_TEMP/image/$source_name"
+          mv -- "$RUNNER_TEMP/image/xrio-image-source.tar.xz" "$source_archive"
+          printf '%s  %s\n' "$SOURCE_SHA256" "$source_archive" | sha256sum --check --strict -
           printf '%s\n' "$IMAGE_SHA256" >"$RUNNER_TEMP/release/xrio-image.sha256"
           release=$(bash infra/release/upload-package-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" \
-            "$RUNNER_TEMP/release/notes.md" "$RUNNER_TEMP/release/files"/* "$RUNNER_TEMP/release/xrio-image.sha256")
+            "$RUNNER_TEMP/release/notes.md" "$RUNNER_TEMP/release/files"/* "$RUNNER_TEMP/release/xrio-image.sha256" "$source_archive")
           [[ $release =~ ^[0-9]+$ ]]
+          bash infra/release/check-image-source-asset.sh "$GITHUB_REPOSITORY" "$TAG" "$SOURCE_SHA256" "$release"
           {
             echo "manifest<<MANIFEST"
             printf 'release %s\n' "$release"
             cat "$RUNNER_TEMP/release/files/SHA256SUMS"
+            printf '%s  %s\n' "$SOURCE_SHA256" "$source_name"
             echo MANIFEST
           } >>"$GITHUB_OUTPUT"
 

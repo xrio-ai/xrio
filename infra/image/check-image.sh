@@ -129,9 +129,9 @@ mkdir "$work/packed"
 tar -xzf "$packed" -C "$work/packed" --no-same-owner 2> /dev/null || fail "$packed cannot be unpacked"
 # No image carries the Widevine download, whatever widevineShips says.
 check_no_widevine_download "$work/packed/package" || fail "$packed holds the Widevine download, which no image may"
-required=(LICENSE NOTICE THIRD_PARTY_NOTICES.txt LOCATION_DATABASE_NOTICE.txt)
+required=(LICENSE NOTICE THIRD_PARTY_NOTICES.txt)
 [[ ! -e $work/packed/package/cmaps ]] || required+=(cmaps/LICENSE)
-for file in "${required[@]}"; do
+for file in "${required[@]}" LOCATION_DATABASE_NOTICE.txt; do
   [[ -f $work/packed/package/$file && -s $work/packed/package/$file ]] ||
     fail "$packed holds no package/$file, or it is empty, which the xrio package holds"
 done
@@ -184,6 +184,18 @@ check_no_widevine_download "$work/installed/${package##*/}" ||
 mapfile -t notices < <(cd "$work/packed/package" && find . -type f \( -name 'LICENSE*' -o -name '*NOTICE*' \) | LC_ALL=C sort)
 for notice in "${notices[@]#./}"; do
   holds "$package/$notice" "$work/packed/package/$notice" "package/$notice of $packed"
+done
+
+for notice in "${required[@]}"; do
+  holds "/licenses/xrio/$notice" "$work/packed/package/$notice" "package/$notice of $packed"
+done
+
+for notice in LICENSE NOTICE THIRD_PARTY_NOTICES.html xrio-browser.spdx.json; do
+  copy="/licenses/xrio-browser/$notice"
+  installed="/opt/xrio/browser/$notice"
+  in_image "test -s '$copy' && test -f '$copy' && test ! -L '$copy'" || fail "$copy is missing or empty"
+  in_image "cat -- '$installed'" > "$work/browser-license" || fail "the image cannot read $installed"
+  holds "$copy" "$work/browser-license" "the installed browser's $notice"
 done
 
 in_image_reading 'node --input-type=module-typescript - /opt/xrio/browser/resources.pak' "$here/BrowserCredits.ts" > "$work/credits" 2>&1 ||

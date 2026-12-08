@@ -41,6 +41,9 @@ read_release() {
 
 id=$(read_release) || die "$tag has no published stable release"
 assets=$(assets_digest <"$work/release.json")
+source_name="xrio-image-$version-source.tar.xz"
+source_digest=$(release_asset_sha256 "$source_name" <"$work/release.json") ||
+  die "$tag has no verified image source asset"
 npm=(xrio-contract xrio-dev xrio-sdk)
 for name in "SHA256SUMS" "${npm[@]/%/-$version.tgz}" "xrio-$version-py3-none-any.whl" "xrio-$version.tar.gz"; do
   release_asset "$repository" "$work/release.json" "$name" "$work/packages/$name" >/dev/null ||
@@ -63,6 +66,7 @@ done
 {
   printf 'release %s\n' "$id"
   cat "$work/SHA256SUMS"
+  printf '%s  %s\n' "$source_digest" "$source_name"
 } >"$work/package-manifest"
 GH_TOKEN=$GITHUB_TOKEN gh attestation verify "$work/package-manifest" --repo "$repository" \
   --signer-workflow "$repository/.github/workflows/package-release.yml" \
