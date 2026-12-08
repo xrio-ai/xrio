@@ -19,10 +19,13 @@ sudo -n true || fail 'the test needs passwordless sudo, which the runner image g
 # What earlier jobs left: entries to remove, and entries to keep because
 # something in them is not theirs alone.
 tmp=$fixture/tmp
-mkdir -p "$tmp/earlier-directory/nested" "$tmp/with-socket" "$tmp/with-other-user" "$tmp/reused/nested" \
+mkdir -p "$tmp/earlier-directory/nested" "$tmp/xrio-widevine-reference-a1B2c3/WidevineCdm" "$tmp/with-socket" "$tmp/with-other-user" "$tmp/reused/nested" \
   "$fixture/bin"
 echo profile > "$tmp/earlier-directory/nested/file"
 echo leftover > "$tmp/earlier-file"
+# A Widevine module's copy the reference case left when its job was
+# cancelled before its own cleanup ran: a stand-in, never Google's module.
+echo stand-in > "$tmp/xrio-widevine-reference-a1B2c3/WidevineCdm/manifest.json"
 touch "$tmp/.earlier-hidden" "$tmp/with-socket/file"
 mkfifo "$tmp/runner-pipe"
 socket() { python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$1"; }
@@ -48,7 +51,7 @@ sleep 4
   exit $?
 ' stand-in "$tmp" "$here" > "$fixture/log" 2>&1 || { cat "$fixture/log"; fail 'the cleanup failed'; }
 cat "$fixture/log"
-for entry in earlier-directory earlier-file .earlier-hidden; do
+for entry in earlier-directory earlier-file .earlier-hidden xrio-widevine-reference-a1B2c3; do
   [[ ! -e $tmp/$entry ]] || fail "an earlier job's $entry is still there"
 done
 for entry in this-job-file this-job-directory this-job-copy reused/nested/this-job-file; do
@@ -58,7 +61,7 @@ done
 [[ -S $tmp/with-socket/socket && -e $tmp/with-socket/file ]] || fail 'a directory holding a socket was removed'
 [[ -p $tmp/runner-pipe ]] || fail "the runner's pipe was removed"
 [[ -S $tmp/runner-socket ]] || fail "the runner's socket was removed"
-grep -qx "Removed 3 entries that earlier jobs left in $tmp." "$fixture/log" || fail 'the log does not count the removals'
+grep -qx "Removed 4 entries that earlier jobs left in $tmp." "$fixture/log" || fail 'the log does not count the removals'
 
 # Started outside a runner's job, it finds no Runner.Worker and removes
 # nothing, which it says. Run in CI, this test's own ancestors include the

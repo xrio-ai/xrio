@@ -87,7 +87,9 @@ const readReference = Effect.fn("Widevine.readReference")(function*(answersOf: A
  * folder of the test's own, runs `use` with the folder of the copy, and
  * removes the copy by its path however `use` ends, then fails unless it is
  * gone, so that the module never stays on the machine past the test, and is
- * never anywhere but on it. `xrio browser widevine copy` cannot make it
+ * never anywhere but on it. A run killed before its cleanup leaves the copy
+ * in `/tmp`, under a prefix of its own, until the next CI job's
+ * `cleanup-tmp.sh` removes it. `xrio browser widevine copy` cannot make it
  * here: it takes a module only where every folder above it is this user's
  * or the system's, and in `isolated.sh`'s user namespace the system's
  * folders are no one's.
@@ -97,7 +99,7 @@ const withCopiedModule = Effect.fn("Widevine.withCopiedModule")(function*<A, E, 
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const reference = yield* executable("XRIO_REFERENCE_PATH", "Chrome for Testing of the same version")
-  const copies = yield* fileSystem.makeTempDirectory({ prefix: "xrio-reference-widevine-module-" })
+  const copies = yield* fileSystem.makeTempDirectory({ prefix: "xrio-widevine-reference-" })
   const removed = fileSystem.remove(copies, { recursive: true }).pipe(
     Effect.andThen(fileSystem.exists(copies)),
     Effect.flatMap((left) =>
