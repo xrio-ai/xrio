@@ -62,6 +62,12 @@ const opens = vi.hoisted(() => {
   }
   return Object.assign(state, {
     changed,
+    /** Records an open of `path` as it begins: its path, and the count of those begun. */
+    began: (path: string) => {
+      state.paths.push(path)
+      state.begun++
+      changed()
+    },
     /** Resolves once `check` holds, checked again each time a count changes. */
     until: (check: () => boolean): Promise<void> =>
       new Promise((resolve) => {
@@ -124,9 +130,7 @@ vi.mock("node:fs/promises", async (original) => {
   return {
     ...actual,
     open: async (...args: Parameters<typeof actual.open>) => {
-      opens.paths.push(String(args[0]))
-      opens.begun++
-      opens.changed()
+      opens.began(String(args[0]))
       if (opens.openHold !== undefined && slowedAt(String(args[0]))) await opens.openHold
       if (opens.slow && slowedAt(String(args[0]))) {
         await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
@@ -165,9 +169,7 @@ const heldReads: WindowsEntryCalls.ReadThroughOneHandle = (path, limit) =>
   limit === undefined ? throughWorker.read(path) : Effect.callback((resume) => {
     let abandoned = false
     void (async () => {
-      opens.paths.push(path)
-      opens.begun++
-      opens.changed()
+      opens.began(path)
       if (opens.openHold !== undefined && slowedAt(path)) await opens.openHold
       if (opens.slow && slowedAt(path)) await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
       const read = await Effect.runPromise(Effect.exit(throughWorker.read(path, limit)))
