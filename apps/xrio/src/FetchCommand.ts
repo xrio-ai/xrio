@@ -35,6 +35,7 @@ import {
   writeScreenshotOf
 } from "./Output.ts"
 import { pageFlags, pageOptionsOf } from "./PageOptions.ts"
+import { nightlyInstallCommand } from "./PinnedBuild.ts"
 import {
   allowEntryProblem,
   describeSource,
@@ -115,7 +116,9 @@ export const startOutput = (error: Engine.EngineUnavailable): ReadonlyArray<stri
  */
 export const startProblem = (
   error: Engine.EngineUnavailable,
-  reads: Pick<Reads, "allow" | "webhookAllow" | "proxy" | "contentWorkers" | "maxBodyMiB">
+  reads: Pick<Reads, "allow" | "webhookAllow" | "proxy" | "contentWorkers" | "maxBodyMiB"> & {
+    readonly browser?: Pick<Reads["browser"], "channel">
+  }
 ): string => {
   switch (error._tag) {
     case "BrowserLaunchError":
@@ -134,10 +137,13 @@ export const startProblem = (
       // so a path with a `#` loses only the reason, which repeats it, and one with a `word:` before its `#`, as
       // `C:` or `Geo:2026`, loses its own end and the reason, and never what to do, which needs no path: either
       // command fetches to the setting's default place, and a file of the user's own is named by the flag.
-      return "No location database. Where no setting names one, xrio browser install fetches the one this release "
-        + "was tested with, from the release list named by --release-list, XRIO_RELEASE_LIST or releaseList in "
-        + "xrio.yaml, and makes the build this release pins the default browser. After an xrio browser update that "
-        + "installed a newer build, run xrio browser update again instead, which fetches that build's and keeps it. "
+      return "No location database. "
+        + (reads.browser?.channel === "next"
+          ? `Fetch the nightly package's default database with ${nightlyInstallCommand}. `
+          : "Where no setting names one, xrio browser install fetches the one this release "
+            + "was tested with, from the release list named by --release-list, XRIO_RELEASE_LIST or releaseList in "
+            + "xrio.yaml, and makes the build this release pins the default browser. After an xrio browser update that "
+            + "installed a newer build, run xrio browser update again instead, which fetches that build's and keeps it. ")
         + "Or name any MaxMind DB file with city records with --location-database. "
         + `Its path is ${error.path}, where the system said: ${error.reason}`
     case "InvalidAllowEntry":

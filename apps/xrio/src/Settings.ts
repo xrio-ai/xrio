@@ -860,7 +860,8 @@ const flaggedSettings = {
         + "install fetches, which this release was tested with, or the one xrio browser update or autoUpdate fetches "
         + "for a newer build it installs, at xrio/dbip-city-lite.mmdb in ~/Library/Caches on macOS and in "
         + "XDG_CACHE_HOME or ~/.cache on Linux, and at xrio\\Cache\\dbip-city-lite.mmdb in LOCALAPPDATA, or in "
-        + "AppData\\Local in the profile's folder, on Windows; or any other of your own, under its own terms"
+        + "AppData\\Local in the profile's folder, on Windows. Nightly packages use dbip-city-lite-next.mmdb "
+        + "in the same directory. You can also name any other database of your own, under its own terms"
         + relativePathClause
     },
     fromFolders(
@@ -1039,8 +1040,8 @@ const flaggedSettings = {
       + "nothing. Where Sessions present Personas, as on Linux, it installs only a build whose own Persona library "
       + "this release can use, which it loads before anything is installed. Once it has installed one, it fetches "
       + "the location database the list gives that build, as xrio browser update does, where no setting names the "
-      + "location database; a database it cannot fetch leaves the build installed. For a nightly package, "
-      + `install its pin with ${PinnedBuild.nightlyInstallCommand}`
+      + "location database; a database it cannot fetch leaves the build installed. Nightly Engines skip automatic "
+      + `installation. Install a nightly package's pin with ${PinnedBuild.nightlyInstallCommand}`
   }, Effect.succeed(false)),
   releaseList: optional({
     key: ["releaseList"],

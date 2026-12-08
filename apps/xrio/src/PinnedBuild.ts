@@ -12,6 +12,7 @@
 import { ReleaseList } from "@xrio-dev/engine"
 import { Context, Effect, FileSystem, Option, Result, Schema, Struct } from "effect"
 import { fileURLToPath } from "node:url"
+import { PackageVersion } from "./Version.ts"
 
 /** One platform's archive of the pinned build: the identifier of the build it holds, and its SHA-256. */
 export const PinnedDownload = Schema.Struct({
@@ -61,6 +62,11 @@ class PinProblem extends Schema.TaggedError<PinProblem>()("PinProblem", { messag
 
 const decodePin = Schema.decodeUnknownEffect(Schema.fromJsonString(PinnedBuild))
 
+/** The package version still tells a nightly apart when its pin has gone missing. */
+export const isNightlyPackage = Effect.fn("PinnedBuild.isNightlyPackage")(
+  () => Effect.map(PackageVersion, (version) => /-next\.[0-9]{8}$/u.test(version))
+)
+
 /**
  * This release's pin, from the file `PinFile` names: none where there is no
  * such file, as for `xrio` run from a checkout where no build was given a
@@ -76,12 +82,26 @@ export const read = Effect.fn("PinnedBuild.read")(function*() {
         ? Effect.succeed(Option.none<string>())
         : Effect.fail(new PinProblem({ message: `${file} cannot be read: ${error.message}` })))
   )
-  if (Option.isNone(text)) return Option.none<PinnedBuild>()
-  return Option.some(
-    yield* decodePin(text.value).pipe(
-      Effect.mapError((error) => new PinProblem({ message: `${file} is no pin of a build: ${error.message}` }))
-    )
+  const nightlyPackage = yield* isNightlyPackage()
+  if (Option.isNone(text)) {
+    if (nightlyPackage) {
+      return yield* new PinProblem({
+        message: `This nightly package is missing its pinned browser. Reinstall the package to restore the pin. `
+          + `Then run ${nightlyInstallCommand}`
+      })
+    }
+    return Option.none<PinnedBuild>()
+  }
+  const pin = yield* decodePin(text.value).pipe(
+    Effect.mapError((error) => new PinProblem({ message: `${file} is no pin of a build: ${error.message}` }))
   )
+  if (nightlyPackage && pin.channel !== "next") {
+    return yield* new PinProblem({
+      message: `This nightly package needs a nightly pin. Reinstall the package to restore the pin. `
+        + `Then run ${nightlyInstallCommand}`
+    })
+  }
+  return Option.some(pin)
 })
 
 /** The package pin if it marks a nightly. An invalid or unreadable pin remains an error. */

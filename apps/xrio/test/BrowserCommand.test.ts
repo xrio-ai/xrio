@@ -3450,6 +3450,81 @@ describe.skipIf(process.platform === "win32")("nightly browser install", () => {
     { timeout: 30_000 }
   )
 
+  it.effect("refuses a packaged nightly without its pin with or without a stable default", () =>
+    Effect.gen(function*() {
+      const { home, directory, update } = yield* databaseSetUp
+      const pathFor = (packageVersion?: string) =>
+        xrio(["browser", "path", "--browser-directory", directory], {
+          env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: undefined },
+          place: { workingDirectory: home, platform: process.platform, home },
+          ...(packageVersion === undefined ? {} : { packageVersion })
+        })
+      const assertMissing = Effect.gen(function*() {
+        const ran = yield* pathFor("0.1.1-next.20261208")
+        assert.strictEqual(ran.code, usageError, ran.stderr)
+        assert.include(ran.stderr, "missing its pinned browser")
+        assert.include(ran.stderr, "xrio browser install --release-list <signed-nightly-list-url>")
+        assert.strictEqual(ran.stdout, "")
+      })
+      yield* assertMissing
+
+      const archive = yield* archiveOf(library)
+      const { list } = yield* releases([{ version: library, archive }])
+      const updated = yield* update(list, "--location-database", join(home, "owned.mmdb"))
+      assert.strictEqual(updated.code, 0, updated.stderr)
+      yield* assertMissing
+      const checkout = yield* pathFor()
+      assert.strictEqual(checkout.code, 0, checkout.stderr)
+      assert.strictEqual(checkout.stdout, `${join(directory, library, "chrome")}\n`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("directs a nightly user to repair its database and identifies a missing stable update", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(library)
+      const { packed } = databaseOf()
+      const pin = yield* pinOf(
+        library,
+        { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+        pinnedDatabaseOf(packed),
+        "next"
+      )
+      const fileSystem = yield* FileSystem.FileSystem
+      const { home, directory, file } = yield* databaseSetUp
+      const { list } = yield* releases([{
+        version: library,
+        archive,
+        build: pinnedBuild,
+        channel: "next",
+        database: { packed }
+      }])
+      const installed = yield* installAt(home, directory, list, pin)
+      assert.strictEqual(installed.code, 0, installed.stderr)
+      yield* fileSystem.remove(join(dirname(file), "dbip-city-lite-next.mmdb"))
+
+      const run = (args: ReadonlyArray<string>) =>
+        xrio([...args, "--browser-directory", directory], {
+          env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: undefined },
+          place: { workingDirectory: home, platform: process.platform, home },
+          packageVersion: "0.1.1-next.20261208",
+          pinFile: pin
+        })
+      const empty = yield* releases([])
+      const update = yield* run(["browser", "update", "--release-list", empty.list])
+      const stable = yield* releases([{ version: later, archive: yield* archiveOf(later), database: { packed } }])
+      const updated = yield* run(["browser", "update", "--release-list", stable.list])
+      assert.strictEqual(updated.code, 0, updated.stderr)
+      assert.isTrue(yield* fileSystem.exists(file))
+      const serve = yield* run(["serve", "--port", "0"])
+      const command = "xrio browser install --release-list <signed-nightly-list-url>"
+      assert.strictEqual(update.code, notUpdated, update.stderr)
+      assert.include(update.stderr, "No stable default of Xrio Browser is installed")
+      assert.include(update.stderr, command)
+      assert.notStrictEqual(serve.code, 0, serve.stderr)
+      assert.include(serve.stderr, "No location database")
+      assert.include(serve.stderr, command)
+      assert.notInclude(serve.stderr, "xrio browser update")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("requires a trusted signed list with the pinned next build before downloading anything", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

@@ -204,7 +204,8 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   const address = yield* requireListAddress
   const listUrl = new URL(address)
   const runnable = yield* SessionPool.runnableBuilds().pipe(Effect.catch(failed))
-  const nightly = (yield* PinnedBuild.readNightly().pipe(Effect.catch(failed))) !== undefined
+  const nightly = (yield* PinnedBuild.isNightlyPackage())
+    || (yield* PinnedBuild.readNightly().pipe(Effect.catch(failed))) !== undefined
   // A nightly package's settings are for its Engine. Manual updates compare against the stable default.
   const named = nightly || reads.browser.source._tag === "Default" ? Option.none<string>() : reads.browser.value
   const installed = yield* BrowserBuilds.current(directory, runnable).pipe(
@@ -237,9 +238,8 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       : Option.getOrUndefined(Option.map(installed, ({ build }) => build))
   }
   const wins = nightly ? "" : stillWins(reads.browser)
-  const nightlyNote = nightly
-    ? `\nThis package has its own nightly default. Install its pin with ${PinnedBuild.nightlyInstallCommand}`
-    : ""
+  const nightlyNote =
+    `This package has its own nightly default. Install its pin with ${PinnedBuild.nightlyInstallCommand}`
   const list = yield* readNewerList(address, reads.stateDirectory.value, (message) => stop(message, notUpdated))
   const platform = ReleaseList.thisPlatform()
   /**
@@ -264,13 +264,16 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     }).pipe(Effect.flatMap((step) => sayDatabaseStep(step, reads.browser)))
   /** Says `line`, what the browser's step did, then takes the database's step (`databaseStep`). */
   const thenDatabase = (line: string, madeDefault: boolean, ownBuild?: LocationDatabaseStep.Build) =>
-    Effect.andThen(writeOwnOutput(line + nightlyNote), databaseStep(madeDefault, ownBuild))
+    Effect.andThen(writeOwnOutput(nightly ? `${line}\n${nightlyNote}` : line), databaseStep(madeDefault, ownBuild))
   /**
    * Says `message`, why the browser's step installed nothing, then takes the
    * database's step for the build kept, and ends with `notUpdated`.
    */
   const failedThenDatabase = (message: string) =>
-    Effect.andThen(Effect.andThen(warn(message), databaseStep(false)), Effect.fail(new Exit({ code: notUpdated })))
+    Effect.andThen(
+      Effect.andThen(warn(nightly ? `${message}. ${nightlyNote}` : message), databaseStep(false)),
+      Effect.fail(new Exit({ code: notUpdated }))
+    )
   // The identifiers of the list's builds whose archive's library this release could not use, each passed over for
   // the next (`BuildLibraryRefused`, which `BrowserBuilds.install` fails with): by its build, not its version, so
   // that another record of that version is still taken.
@@ -292,7 +295,9 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       if (running === undefined || !ReleaseList.runs(runnable, running)) {
         return yield* failedThenDatabase(
           (running === undefined
-            ? "No build of Xrio Browser is installed for this release of xrio"
+            ? nightly
+              ? "No stable default of Xrio Browser is installed"
+              : "No build of Xrio Browser is installed for this release of xrio"
             : `Xrio Browser ${running} is not a build this release of xrio is made for`)
             + `, and the release list names no security build for ${platform} that it is made for`
         )
