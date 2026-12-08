@@ -14,14 +14,21 @@ import * as VerifiedDownload from "../src/VerifiedDownload.ts"
 
 /**
  * Folders below the folder `below` whose paths hold user info, each with the
- * secret a cleaned naming must leave out: one named as a path the system
- * resolved writes `https://` with one `/`, with a password; and one made as
+ * secret a cleaned naming must leave out: three named as a path the system
+ * resolved writes `https://` with one `/`, with a password, one with a raw
+ * space in it, one with a raw `?` and one with a raw `#` before its end; and
+ * one made as
  * `//sample-user@example.test`, a URL with no scheme, then named as the
  * system resolves it, with one `/`, so that its user info no longer reads as
  * a URL's.
  */
 const secretFolders: ReadonlyArray<{ readonly at: (below: string) => string; readonly secret: string }> = [
   { at: (below) => joinedAsWritten(below, "https:", "reader:sample password@example.test"), secret: "sample password" },
+  {
+    at: (below) => joinedAsWritten(below, "https:", "reader:sample-prefix?tail@example.test"),
+    secret: "sample-prefix"
+  },
+  { at: (below) => joinedAsWritten(below, "https:", "reader:sample-hash#tail@example.test"), secret: "sample-hash" },
   { at: (below) => `${below}//sample-user@example.test`, secret: "sample-user" }
 ]
 

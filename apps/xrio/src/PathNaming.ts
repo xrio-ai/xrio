@@ -6,9 +6,9 @@
  * or cleaned (`cleaned`), where the text reaches what the Engine logs or
  * gives, or a span its traces export.
  */
-import { CallerText } from "@xrio-dev/driver"
 import { SystemErrors } from "@xrio-dev/engine"
 import { PlatformError } from "effect"
+import { urlSecretsLeftOut } from "xrio-contract"
 
 /** How a path, and a system's error on it, are named. */
 export interface PathNaming {
@@ -26,15 +26,26 @@ export const asWritten: PathNaming = {
   platformError: (error) => error
 }
 
+/** What a cut path ends with, so that a reader knows it is not whole. */
+const cutMark = ` ${urlSecretsLeftOut}`
+
 /**
- * A path as `cleaned` names it: cut as a request's target is
- * (`CallerText.withoutTargetSecrets`), from its first `?` or `#`, and up to
- * its last `@`, with a mark that says so. Up to the `@` whatever comes
- * before it, since a path the system resolved no longer reads as a URL: it
- * writes `//user@host` as `/user@host`, which a cut that looks for a URL's
- * user info would leave whole.
+ * A path as `cleaned` names it: everything up to its last `@` goes, then
+ * everything from its first `?` or `#` in what is left, ending with a mark
+ * when anything was cut. Up to the `@` whatever comes before it, since a
+ * path the system resolved no longer reads as a URL: it writes a folder
+ * named `//user@host` as `/user@host`, whose user info a cut that looks for
+ * a URL would leave whole. And the `@` first, unlike a request's target
+ * (`CallerText.withoutTargetSecrets`), since a folder's name is decoded: a
+ * password in it may hold a raw `?` or `#`, which would end the cut before
+ * the `@` and leave the password's start.
  */
-const cutPath = CallerText.withoutTargetSecrets
+const cutPath = (path: string): string => {
+  const afterUserInfo = path.slice(path.lastIndexOf("@") + 1)
+  const secretsStart = afterUserInfo.search(/[?#]/u)
+  const kept = secretsStart === -1 ? afterUserInfo : afterUserInfo.slice(0, secretsStart)
+  return kept === path ? path : kept + cutMark
+}
 
 /**
  * Each path cut on its own (`cutPath`), and the sentence around it kept;

@@ -105,9 +105,10 @@ export const versionToAskFor = Effect.fn("xrio.browser.widevine.versionToAskFor"
  * says where it put it, or that the module of the version the server offers
  * is there already. Linux x64 alone. Fails with the setting's own problem
  * where the browser it names cannot be used. Each path in the Widevine
- * folder its refusal names, and each step of the download that fails
- * records on its span, is named as `naming` names it; the line names the
- * module's folder whole, as no span records it.
+ * folder its refusal and its line name, and each step of the download that
+ * fails records on its span, is named as `naming` names it: so that
+ * `xrio serve`, whose standard error a service's log may keep, writes the
+ * module's folder cut too.
  */
 const downloadFor = Effect.fn("xrio.browser.widevine.downloadFor")(function*(
   reads: Reads,
@@ -118,11 +119,12 @@ const downloadFor = Effect.fn("xrio.browser.widevine.downloadFor")(function*(
   const browserFile = yield* Effect.transposeOption(Option.map(reads.browser.value, (named) => browserFileOf(named)))
   const browserVersion = yield* versionToAskFor(browserFile)
   const done = yield* WidevineDownload.download(folder, browserVersion, naming)
+  const at = printableLine(naming.path(done.folder))
   return done.inPlaceAlready
     ? `Google's Widevine module ${done.version}, the one Google's update server offers for browser version `
-      + `${browserVersion}, is at ${printableLine(done.folder)} already`
+      + `${browserVersion}, is at ${at} already`
     : `Downloaded Google's Widevine module ${done.version} for browser version ${browserVersion} from Google's `
-      + `update server, verified by Google's signatures, to ${printableLine(done.folder)}`
+      + `update server, verified by Google's signatures, to ${at}`
 })
 
 /**
@@ -250,10 +252,11 @@ const OptIn = Schema.Literals(["true", "false", ""])
  * it writes on standard error, as standard output gives the Engine's
  * address alone; otherwise nothing, and nothing is asked of Google. A
  * download that fails fails the start, so that an Engine never runs
- * without the module the user asked for. The paths its refusal names are
- * cut, and a system's error named by its code (`PathNaming.cleaned`), since
- * each span the download records a failure on is one the Engine's traces
- * export, as the Engine's start warnings name the Widevine folder.
+ * without the module the user asked for. The paths its refusal and its
+ * line name are cut, and a system's error named by its code
+ * (`PathNaming.cleaned`), since each span the download records a failure on
+ * is one the Engine's traces export, and a service's log may keep its
+ * standard error, as the Engine's start warnings name the Widevine folder.
  */
 export const widevineAtStart = Effect.fn("xrio.serve.widevine")(function*(reads: Reads) {
   if (!(yield* downloadAtStart())) return

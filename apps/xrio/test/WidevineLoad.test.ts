@@ -68,15 +68,19 @@ const notWhole = ` is not loaded: The module's ${WidevineFolder.libraryPath.join
 /**
  * Folders for caches whose path a warning names, each as a folder's names
  * below the test's own, with the secret its warning must not hold, if any:
- * a name that holds `?` and `#`, as a plain path may; and names that read as
- * a URL with a password, one with a raw space in it, or a query, as a path
- * the system resolved writes `https://` with one `/`.
+ * a name that holds `?` and `#`, as a plain path may; names that read as a
+ * URL with a password, one with a raw space in it, one with a raw `#` before
+ * its end, or a query, as a path the system resolved writes `https://` with
+ * one `/`; and a name after `//`, a URL with no scheme, whose user info the
+ * system's resolution leaves after a single `/`.
  */
 const awkwardCaches: ReadonlyArray<{ readonly names: ReadonlyArray<string>; readonly secret?: string }> = [
   { names: ["cache?part=1#2"], secret: "part=1" },
   { names: ["mnt", "cache#2"] },
   { names: ["https:", "reader:sample-password@example.test"], secret: "sample-password" },
   { names: ["https:", "reader:sample password@example.test"], secret: "sample password" },
+  { names: ["", "sample-user@example.test"], secret: "sample-user" },
+  { names: ["https:", "reader:sample-hash#tail@example.test"], secret: "sample-hash" },
   { names: ["https:", "example.test", "p?token=sample-token"], secret: "sample-token" }
 ]
 

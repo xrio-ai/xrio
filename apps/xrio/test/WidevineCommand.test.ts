@@ -138,13 +138,18 @@ const atStart = (home: string, env: Readonly<Record<string, string>>, file?: Uin
 
 /**
  * Folders for caches below the home folder `home` whose paths read as a URL
- * with user info, each with the secret no span may export: one as a path the
- * system resolved writes `https://` with one `/`, with a password; and one
- * whose `//` starts a URL with no scheme, which the system resolves to a path
- * of one `/`, whose user info no longer reads as a URL's.
+ * with user info, each with the secret no span may export: two as a path the
+ * system resolved writes `https://` with one `/`, with a password, one with a
+ * raw space in it and one with a raw `?` before its end; and one whose `//`
+ * starts a URL with no scheme, which the system resolves to a path of one
+ * `/`, whose user info no longer reads as a URL's.
  */
 const awkwardCaches: ReadonlyArray<{ readonly at: (home: string) => string; readonly secret: string }> = [
   { at: (home) => joinedAsWritten(home, "https:", "reader:sample password@example.test"), secret: "sample password" },
+  {
+    at: (home) => joinedAsWritten(home, "https:", "reader:sample-prefix?tail@example.test"),
+    secret: "sample-prefix"
+  },
   { at: (home) => `${home}//sample-user@example.test`, secret: "sample-user" }
 ]
 
@@ -411,6 +416,26 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
           }
         }).pipe(Effect.scoped)
     )
+
+    it.effect("says where it put the module, its folder's path cut, on standard error as xrio serve starts", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        for (const { at, secret } of awkwardCaches) {
+          const home = yield* homeFolder
+          const caches = at(home)
+          yield* fileSystem.makeDirectory(caches, { recursive: true, mode: 0o700 })
+          const env = { XRIO_WIDEVINE_DOWNLOAD: "true", XDG_CACHE_HOME: caches }
+          // Downloaded, then found in place at the next start, whose update server offers the same file.
+          const file = fileOf()
+          for (const says of ["Downloaded Google's Widevine module", "already"]) {
+            const { exit, stderr } = yield* atStart(home, env, file)
+            assert.isTrue(Exit.isSuccess(exit), `${secret}: ${failureOf(exit)}`)
+            assert.include(stderr, says, secret)
+            assert.include(stderr, urlSecretsLeftOut, secret)
+            assert.notInclude(stderr, secret)
+          }
+        }
+      }).pipe(Effect.scoped))
 
     it.effect("xrio serve asks nothing of the update server until every setting is taken, and opens no state if it fails", () =>
       Effect.gen(function*() {
