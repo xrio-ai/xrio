@@ -20,6 +20,8 @@ TEXTS = {
     "Python's list sort, in V8's array sort": "Python fixture",
     "valgrind": "Valgrind fixture",
     "AOCL-LibM": "AMD fixture",
+    "esbuild runtime": "esbuild runtime terms fixture.",
+    "tslib": "tslib runtime terms fixture.",
     "2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package": "2-dim fixture",
     "Alliance for Open Media Video Codec": (
         "AOM copyright license\nCopyright terms fixture."

@@ -1,0 +1,12 @@
+Name: tslib
+URL: https://github.com/microsoft/tslib
+Version: 2.5.3 and 2.6.2
+License: 0BSD
+License File: LICENSE
+Security Critical: no
+Shipped: yes
+
+Description:
+The Lighthouse worker in Chromium's DevTools resources includes tslib's
+TypeScript runtime helpers. Both versions pinned by Lighthouse carry the
+same license text.

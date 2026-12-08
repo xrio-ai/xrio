@@ -106,11 +106,10 @@ export interface RequiredCredit {
  * whole: libaom's, for the Alliance for Open Media's patent license, and
  * FFmpeg's, for the LGPL 2.1 of the separate media library.
  *
- * Each text is held whole by its hash, read from its files at Chromium
- * 156.0.8078.80 and the Rust toolchain that release pins, and found the same
- * on the credits page a release build of it wrote. A version move that
- * changes one fails the credits' parity test until that text is read again
- * and its hash written here.
+ * Each hash holds the full text from Chromium 156.0.8078.80, its pinned
+ * Rust toolchain, or the bundled runtime's license. The parity test matches
+ * each against the generated credits page. Review and update the hash if a
+ * version change changes the text.
  */
 export const requiredCredits: ReadonlyArray<RequiredCredit> = ([
   {
@@ -152,6 +151,16 @@ export const requiredCredits: ReadonlyArray<RequiredCredit> = ([
     name: "2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package",
     url: "https://www.kurims.kyoto-u.ac.jp/~ooura/fft.html",
     from: "xrio/notices/fft2d/LICENSE"
+  },
+  {
+    name: "esbuild runtime",
+    url: "https://github.com/evanw/esbuild",
+    from: "xrio/notices/esbuild/LICENSE"
+  },
+  {
+    name: "tslib",
+    url: "https://github.com/microsoft/tslib",
+    from: "xrio/notices/tslib/LICENSE"
   },
   {
     name: "Alliance for Open Media Video Codec",

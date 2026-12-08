@@ -57,9 +57,11 @@ generate_about_credits = true
 # and Chromium's fft2d license, so that a version move reads the list again.
 extra_third_party_notice_dirs = [
   "xrio/notices/aocl-libm",
+  "xrio/notices/esbuild",
   "xrio/notices/fft2d",
   "xrio/notices/rust-std",
   "xrio/notices/siphash",
+  "xrio/notices/tslib",
   "xrio/notices/utf8-decoder",
   "xrio/notices/v8-array-sort",
   "xrio/notices/valgrind",

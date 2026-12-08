@@ -90,6 +90,13 @@ cat >"$src/third_party/siso/cipd/siso" <<'EOF'
 case "$1 $2" in
   'version -online=false') echo 'siso v1.6.3' ;;
   'query inputs') printf '%s\n' chrome ../../chrome/VERSION ../../xrio/common/new_source.cc ;;
+  'query targets') printf '%s: target\n' chrome chrome_crashpad_handler libffmpeg.so resources.pak icudtl.dat locales/en-US.pak ;;
+  'query graph')
+    printf '%s\n' '{"output":"chrome","rule":"link","inputs":["../../chrome/VERSION","../../xrio/common/new_source.cc"]}'
+    for output in chrome_crashpad_handler libffmpeg.so resources.pak icudtl.dat locales/en-US.pak; do
+      printf '{"output":"%s","rule":"copy"}\n' "$output"
+    done
+    ;;
   'query deps' | 'query commands') ;;
   'fs export') echo '{"entries":[]}' ;;
   *) exit 1 ;;
@@ -277,6 +284,23 @@ grep -qxF "folder $work/./releases/browser-$version" "$src/$output/XRIO_RELEASE_
   die "the folder it made does not name the release's folder"
 check_record "$folder" "$run"
 
+# Reviewing an inventory changes release policy, independently of the
+# compile inputs that source staging compares for this existing build.
+inventory=$work/browser/license-inventory/linux-x64.json
+python3 - "$inventory" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+reviewed = json.loads(path.read_text())
+reviewed["findings"].append({"component": "Retired fixture", "license": "CDDL-1.0",
+                             "evidence": "0" * 64, "proposal": "remove"})
+path.write_text(json.dumps(reviewed))
+PY
+python3 -B "$tools/pack.py" --require-inventory "$src" "$work" "$src/$output" "$work/reviewed.tar.xz"
+cmp "$folder/$name.tar.xz" "$work/reviewed.tar.xz"
+
 # Interrupt the stage after it splits the source and publishes a part, while
 # the archive and the split copy still occupy scratch and the checksum is absent.
 stage_source=$repo/infra/release/stage-source.sh
@@ -332,6 +356,7 @@ cmp "$work/original-source.sha256" "$source_prefix.sha256"
 cp "$source_prefix.tar.xz.part1" "$work/source.tar.xz"
 mkdir "$work/extracted"
 tar -xJf "$work/source.tar.xz" -C "$work/extracted"
+cmp "$inventory" "$work/extracted/browser/license-inventory/linux-x64.json"
 cmp "$work/browser/xrio/common/new_source.cc" "$work/extracted/browser/xrio/common/new_source.cc" ||
   die "the archive omitted a compiled input from the wrapper's source tree"
 sed -i 's/^chrome_pgo_phase = 2$/chrome_pgo_phase = 0/' "$work/extracted/browser/args/release.gn"

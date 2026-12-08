@@ -91,11 +91,17 @@ below the list, or at an address the entry gives.
   the log10f port follows, without its comment marks, for Xrio Browser's
   credits; Copyright 2008-2022 Advanced Micro Devices, Inc.; BSD-3-Clause;
   its text in the file.
+- browser/xrio/notices/esbuild/LICENSE: the license from evanw/esbuild
+  v0.28.0 for the runtime helpers in the DevTools Lighthouse worker;
+  Copyright 2020 Evan Wallace; MIT, its text in the file.
 - browser/xrio/notices/fft2d/LICENSE: the license Takuya Ooura gives his FFT
   package, from the License section of his page at
   https://www.kurims.kyoto-u.ac.jp/~ooura/fft.html, for Xrio Browser's
   credits; Copyright 1996-2001 Takuya Ooura; his own terms, their text in
   the file.
+- browser/xrio/notices/tslib/LICENSE: the license from microsoft/tslib
+  v2.6.2 for the TypeScript helpers in the DevTools Lighthouse worker;
+  Copyright Microsoft Corporation; 0BSD, its text in the file.
 - infra/ci-runner/seccomp.json: Docker's default seccomp profile, from
   moby/moby at docker-v29.1.3, with one rule added; Copyright 2013-2018
   Docker, Inc.; Apache-2.0, Docker's license and notice below.

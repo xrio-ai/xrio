@@ -308,6 +308,12 @@ class SourceArchiveTests(unittest.TestCase):
         developer = self.root / "xcode" / "Contents" / "Developer"
         sdk = developer / "SDK"
         sdk.mkdir(parents=True)
+        definition = sdk / "usr/include/mach/exc.defs"
+        definition.parent.mkdir(parents=True)
+        definition.write_text("// SDK interface\n", encoding="utf-8")
+        sdk_link = out / "sdk/xcode_links/MacOSX26.5.sdk"
+        sdk_link.parent.mkdir(parents=True)
+        sdk_link.symlink_to(sdk)
         commands = self.root / "host-bin"
         commands.mkdir()
         for name, script in {
@@ -344,7 +350,10 @@ class SourceArchiveTests(unittest.TestCase):
             f"{{'package': 'chromium/gpu/angle-metal-shader-libraries', 'version': '{pin}'}}]}}}}\n",
             encoding="utf-8",
         )
-        (out / "build.ninja.d").write_text(f"build.ninja.stamp: ../../BUILD.gn /bin/cp ../../{dsymutil} ../../{cache}\n")
+        (out / "build.ninja.d").write_text(
+            f"build.ninja.stamp: ../../BUILD.gn /bin/cp ../../{dsymutil} ../../{cache} "
+            "sdk/xcode_links/MacOSX26.5.sdk/usr/include/mach/exc.defs\n"
+        )
         environment = {**os.environ, "PATH": f"{commands}:{os.environ['PATH']}", "DEVELOPER_DIR": str(developer)}
         return src, out, record, cache, pin, package, environment
 
@@ -357,6 +366,8 @@ class SourceArchiveTests(unittest.TestCase):
         cp = Path("/bin/cp").resolve()
         self.assertEqual(manifest["tools"]["macOS cp"]["files"][cp.name], sha256(cp.read_bytes()).hexdigest())
         self.assertEqual(manifest["tools"]["dsymutil"]["version"], "LLVM version 23")
+        self.assertEqual(manifest["tools"]["macOS SDK"]["files"]["usr/include/mach/exc.defs"],
+                         sha256(b"// SDK interface\n").hexdigest())
         self.assertEqual(manifest["fetched"][cache], {
             "package": "chromium/gpu/angle-metal-shader-libraries",
             "pin": pin,

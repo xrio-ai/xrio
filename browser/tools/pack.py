@@ -3,7 +3,8 @@
 the form `xrio browser update` downloads and unpacks. The release list
 carries Linux and macOS archives so far: its writer refuses a Windows one.
 
-    pack.py [--variant VARIANT] SRC REPO OUT ARCHIVE
+    pack.py [--variant VARIANT] [--require-inventory] SRC REPO OUT ARCHIVE
+    pack.py --inventory-only SRC REPO OUT
     pack.py --list SRC OUT
     pack.py --library REPO FOLDER
     pack.py --signed UNSIGNED SIGNED ARCHIVE
@@ -17,6 +18,17 @@ release, the default, or dcheck, the browser/args file the build was made
 with: no user gets a DCHECK build, but infra/ci-runner/stage-browser.sh
 stages each build CI tests as it unpacks it from its archive, so that
 pack.py alone decides what a stage holds and how its binaries are stripped.
+
+For releases, use --require-inventory with the capture from build.sh
+--source-manifest. Windows release archives always require that capture.
+The check classifies every file in the packed targets' recorded input and
+dependency graph, including compiler depfiles, with host-only tools excluded.
+It reads Chromium license metadata and its named license files, opening SPDX
+and license comments in C-family, assembly, Rust, IDL, GRIT, JavaScript
+(including modules), TypeScript, CSS, HTML, SVG and XML sources, and the
+captured terms and provenance of packed assets and SDK inputs.
+--inventory-only prints findings and license declarations from the same
+build and packing plan without writing an archive.
 
 With --list, it prints the files of OUT the archive takes from the build
 itself, including the generated credits and SPDX file. On macOS it lists
@@ -1934,7 +1946,35 @@ def write_library(repo, folder):
     return schema
 
 
-def pack(src, repo, out, archive, variant="release"):
+def release_inventory(src, repo, out, record, files, *, report=False):
+    """Checks the build evidence against the reviewed findings for its platform."""
+    from dataclasses import asdict
+    from license_inventory import InventoryError, check_inventory, inventory
+
+    if record.system is MACOS:
+        check_graph(out, record.written, LINUX)
+    platform, system = {
+        LINUX.executable: ("linux-x64", "linux"),
+        MACOS.executable: ("darwin-arm64", "mac"),
+        WINDOWS.executable: ("win-x64", "win"),
+    }[record.system.executable]
+    paths = {
+        name: entry.source.relative_to(out).as_posix()
+        for name, entry in files.items()
+        if isinstance(entry, File) and entry.source.is_relative_to(out) and name not in LICENSE_OUTPUTS
+    }
+    try:
+        findings, declarations = inventory(src, out, system, record.text, paths)
+        if report:
+            print(json.dumps({"platform": platform, "findings": [asdict(item) for item in findings],
+                              "declarations": [asdict(item) for item in declarations]}, indent=2))
+        else:
+            check_inventory(repo, platform, findings, declarations)
+    except InventoryError as error:
+        raise PackError(str(error)) from None
+
+
+def pack(src, repo, out, archive, variant="release", *, require_inventory=False):
     """Packs the build of VARIANT in OUT into ARCHIVE: the archive's
     identifier, the sizes of its files by their paths in it, the path of the
     browser's executable in it, and its size as it was built."""
@@ -1947,6 +1987,8 @@ def pack(src, repo, out, archive, variant="release"):
         raise PackError(f"{out} holds a build of the inputs {record.inputs}, not {repo}'s {inputs}: build again")
     check_graph(out, record.written, record.system)
     files = plan(src, repo, out, record)
+    if require_inventory or (record.system is WINDOWS and variant == "release") or (out / "xrio-source-manifest.json").exists():
+        release_inventory(src, repo, out, record, files)
     # Beside the archive, which may be large, and gone however packing ends.
     with tempfile.TemporaryDirectory(prefix=".packing-", dir=archive.parent) as scratch:
         tree = Path(scratch) / "tree"
@@ -2692,6 +2734,9 @@ def main(arguments):
         print("\n".join(paths))
         return 0
     parser = argparse.ArgumentParser(description="Pack a Linux, Windows or macOS build of Xrio Browser.")
+    inventory_mode = parser.add_mutually_exclusive_group()
+    inventory_mode.add_argument("--require-inventory", action="store_true", help="require the release license check")
+    inventory_mode.add_argument("--inventory-only", action="store_true", help="print the findings without packing")
     parser.add_argument(
         "--variant",
         choices=("release", "dcheck"),
@@ -2701,13 +2746,20 @@ def main(arguments):
     parser.add_argument("src", type=Path, help="the src directory of the Chromium checkout, with gn on PATH for a Linux build")
     parser.add_argument("repo", type=Path, help="the copy of this repository the build was made from")
     parser.add_argument("out", type=Path, help="the build's output directory")
-    parser.add_argument("archive", type=Path, help="the .tar.xz to write")
+    parser.add_argument("archive", type=Path, nargs="?", help="the .tar.xz to write")
     options = parser.parse_args(arguments)
+    if options.inventory_only == (options.archive is not None):
+        parser.error("name an archive to write, or use --inventory-only")
     out = options.out.resolve()
+    src, repo = options.src.resolve(), options.repo.resolve()
     try:
-        build, sizes, executable, built = pack(
-            options.src.resolve(), options.repo.resolve(), out, options.archive, options.variant
-        )
+        if options.inventory_only:
+            record = read_record(out, options.variant)
+            check_graph(out, record.written, record.system)
+            release_inventory(src, repo, out, record, plan(src, repo, out, record), report=True)
+            return 0
+        build, sizes, executable, built = pack(src, repo, out, options.archive, options.variant,
+                                               require_inventory=options.require_inventory)
     except (PackError, OSError) as error:
         print(f"pack.py: {error}", file=sys.stderr)
         return 1

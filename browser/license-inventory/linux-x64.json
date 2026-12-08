@@ -1,0 +1,29 @@
+{
+  "platform": "linux-x64",
+  "findings": [
+    {
+      "component": "Ubuntu fonts in mint-22.3",
+      "license": "UFL-1.0",
+      "evidence": "bca346a561b9668925ff55af1fcf0e10e65e07b1b40dd057bb4f3ded848ef8cf",
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "ubuntu-font-licence"
+    },
+    {
+      "component": "Ubuntu fonts in ubuntu-24.04",
+      "license": "UFL-1.0",
+      "evidence": "bca346a561b9668925ff55af1fcf0e10e65e07b1b40dd057bb4f3ded848ef8cf",
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "ubuntu-font-licence"
+    },
+    {
+      "component": "Ubuntu fonts in ubuntu-26.04",
+      "license": "UFL-1.0",
+      "evidence": "bca346a561b9668925ff55af1fcf0e10e65e07b1b40dd057bb4f3ded848ef8cf",
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "ubuntu-font-licence"
+    }
+  ]
+}

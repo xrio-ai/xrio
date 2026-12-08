@@ -109,6 +109,20 @@ def explicit_paths(command):
             yield word[start.start():]
 
 
+def recorded_dependencies(src, out, siso, targets):
+    """Read Siso's compiler and action dependency records for the given outputs."""
+    with subprocess.Popen(
+        [str(siso), "query", "deps", "-C", str(out.relative_to(src)), "-raw", "-format", "json"],
+        cwd=src, stdout=subprocess.PIPE, text=True,
+    ) as process:
+        for line in process.stdout:
+            record = json.loads(line)
+            if record["target"] in targets:
+                yield record["target"], record["deps"]
+        if process.wait():
+            raise SourceArchiveError("Siso could not read its dependency log")
+
+
 def build_paths(src, out, siso, targets):
     """Read declared inputs, discovered dependencies, filegroups and commands."""
     prefix = [str(siso), "query"]
@@ -117,15 +131,8 @@ def build_paths(src, out, siso, targets):
     if not static:
         raise SourceArchiveError("Siso lists no inputs")
     named = {out / path for path in static}
-    with subprocess.Popen(
-        prefix + ["deps", *build, "-raw", "-format", "json"], cwd=src, stdout=subprocess.PIPE, text=True
-    ) as process:
-        for line in process.stdout:
-            record = json.loads(line)
-            if record["target"] in static:
-                named.update(out / path for path in record["deps"])
-        if process.wait():
-            raise SourceArchiveError("Siso could not read its dependency log")
+    for target, dependencies in recorded_dependencies(src, out, siso, static):
+        named.update(out / path for path in dependencies)
 
     depfile = (out / "build.ninja.d").read_text(encoding="utf-8")
     target, separator, dependencies = depfile.partition(":")
@@ -280,6 +287,24 @@ def build_tool_files(copied):
     return result
 
 
+def builder_profile_path(args):
+    """Find an explicit phase-two profile trained in a Chromium output directory."""
+    settings = dict(re.findall(
+        r'(?m)^[ \t]*(chrome_pgo_phase|pgo_data_path)[ \t]*=[ \t]*("[^"\n]*"|[0-9]+)[ \t]*(?:#.*)?$',
+        args,
+    ))
+    if settings.get("chrome_pgo_phase") != "2":
+        return None
+    value = settings.get("pgo_data_path", "").strip('"')
+    if not value.startswith("//out/"):
+        return None
+    name = value[2:]
+    path = Path(name)
+    if path.as_posix() != name or ".." in path.parts or len(path.parts) < 3 or path.suffix != ".profdata":
+        raise SourceArchiveError(f"invalid builder profile path: {value}")
+    return path
+
+
 def prepare_source_manifest(src, out):
     """Snapshot source outside Git before any compile action can read it."""
     files = {path for name in COPIED_INPUTS if (path := src / name).is_file()}
@@ -290,7 +315,10 @@ def prepare_source_manifest(src, out):
     for name in digests:
         if name.startswith("xrio/"):
             tool_modes[f"browser/{name}"] = executable_mode(REPOSITORY / "browser" / name)
-    before = {"args": digest_file(out / "args.gn"), "files": digests, "toolModes": tool_modes}
+    args = (out / "args.gn").read_bytes()
+    before = {"args": hashlib.sha256(args).hexdigest(), "files": digests, "toolModes": tool_modes}
+    if profile := builder_profile_path(args.decode("utf-8")):
+        before["builderProfile"] = digest_file(src / profile)
     (out / SOURCE_BEFORE).write_text(json.dumps(before, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -407,6 +435,7 @@ def source_manifest(src, out, record, system, targets):
     args = (out / "args.gn").read_bytes()
     if hashlib.sha256(args).hexdigest() != before["args"]:
         raise SourceArchiveError("GN arguments changed since before generation")
+    builder_profile = builder_profile_path(args.decode("utf-8"))
     paths = build_paths(src, out, siso, targets)
     if system == "win":
         paths.update(src / name for name in ("build/ciopfs", "build/toolchain/win/rc/linux64/rc"))
@@ -414,7 +443,8 @@ def source_manifest(src, out, record, system, targets):
     platform_tools = external_tools(src, system)
     for path in paths:
         path = Path(os.path.abspath(path))
-        if path.is_relative_to(out) or path.is_dir():
+        sdk_alias = system == "mac" and path.is_relative_to(out / "sdk/xcode_links")
+        if (path.is_relative_to(out) and not sdk_alias and path != src / (builder_profile or ".")) or path.is_dir():
             continue
         path = path.resolve(strict=True)
         if path.is_relative_to(src):
@@ -431,7 +461,7 @@ def source_manifest(src, out, record, system, targets):
     require_build_revisions(record, revisions)
     build_digests = siso_source_digests(src, out, siso)
     profile_names, profile_digests = pinned_profiles()
-    archived, copied, profiles, fetched = {}, {}, {}, {}
+    archived, copied, profiles, builder_profiles, fetched = {}, {}, {}, {}, {}
     tools, origins, unknown = defaultdict(dict), {}, []
     matched_siso = 0
     for path in sorted(files):
@@ -443,7 +473,13 @@ def source_manifest(src, out, record, system, targets):
             if digest != build_digests[path]:
                 raise SourceArchiveError(f"source input differs from Siso's build digest: {name}")
             matched_siso += 1
-        if path.name.lower() in profile_names:
+        if builder_profile is not None and path == src / builder_profile:
+            if digest in profile_digests.get(path.stat().st_size, ()) or path.name.lower() in profile_names:
+                raise SourceArchiveError(f"builder profile matches a downloaded optimization profile: {name}")
+            if before.get("builderProfile") != digest:
+                raise SourceArchiveError(f"builder profile changed since before generation: {name}")
+            builder_profiles[name] = digest
+        elif path.name.lower() in profile_names:
             if digest not in profile_digests.get(path.stat().st_size, ()):
                 raise SourceArchiveError(f"optimization profile has different bytes: {name}")
             profiles[name] = digest
@@ -464,6 +500,8 @@ def source_manifest(src, out, record, system, targets):
             tools[tool][name] = digest
         else:
             unknown.append(name)
+    if builder_profile is not None and not builder_profiles:
+        raise SourceArchiveError(f"builder profile is absent from the recorded build inputs: {builder_profile}")
     if unknown:
         raise SourceArchiveError("unclassified build inputs:\n" + "\n".join(unknown))
     build_tools = build_tool_files(copied)
@@ -492,6 +530,7 @@ def source_manifest(src, out, record, system, targets):
         "copied": copied,
         "fetched": fetched,
         "profiles": profiles,
+        "builderProfiles": builder_profiles,
         "tools": tool_records,
     }
 

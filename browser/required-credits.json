@@ -59,5 +59,17 @@
     "spdx": [
       "903a6faa336b60d419bc6eb2bcffe4ca8bd9446735e5de4fcc901c80e9f22327"
     ]
+  },
+  "esbuild runtime": {
+    "credits": "f2b90afb27a6bc02915e506d60b5271f69a4dcc643b674c83584077c547d71dc",
+    "spdx": [
+      "f2b90afb27a6bc02915e506d60b5271f69a4dcc643b674c83584077c547d71dc"
+    ]
+  },
+  "tslib": {
+    "credits": "0e8d2550baea17eb3072c4f919b36fbf9852bb49dba948549872e713863c0834",
+    "spdx": [
+      "0e8d2550baea17eb3072c4f919b36fbf9852bb49dba948549872e713863c0834"
+    ]
   }
 }
