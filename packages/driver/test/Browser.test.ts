@@ -669,14 +669,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const path = yield* Path.Path
         const marker = path.join(yield* fileSystem.makeTempDirectoryScoped(), "started")
         const executablePath = yield* browserScript(`touch '${marker}'\nexec sleep 60`)
-        // The file system, but for the browser's file, whose read, as on a share that stalls, never answers.
+        // The file system, but for the browser's file, whose open, as on a share that answers for its metadata and
+        // stalls for its contents, never answers.
         const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis" }))
           .pipe(
             Effect.updateService(FileSystem.FileSystem, (real) =>
               FileSystem.FileSystem.of({
                 ...real,
-                access: (file, accessOptions) =>
-                  file === executablePath ? Effect.never : real.access(file, accessOptions)
+                open: (file, openOptions) => file === executablePath ? Effect.never : real.open(file, openOptions)
               }))
           )
         assert.strictEqual(
@@ -687,6 +687,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       }),
     { timeout: 10_000 }
   )
+
+  it.effect("starts a browser named by a bare name from the PATH it is given, not the working folder", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      // A browser that is found only on the PATH of its environment, and exits at once, saying so.
+      const executablePath = yield* browserScript("echo 'Found on PATH' >&2\nexit 1")
+      const error = yield* Effect.flip(Browser.launch({
+        ...options,
+        executablePath: path.basename(executablePath),
+        environment: { ...options.environment, PATH: `${path.dirname(executablePath)}:/usr/bin:/bin` }
+      }))
+      // Started, so refused as a browser that exited, not as a file the launch could not find.
+      assert.include(error.message, "did not answer after starting: it exited with 1")
+      assert.strictEqual(error.stderr, "Found on PATH")
+    }))
 
   it.effect("stops a browser that never answers before reporting it", () =>
     Effect.gen(function*() {

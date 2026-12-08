@@ -112,7 +112,7 @@ catalogs:
 packageExtensionsChecksum: sha256-szM874KBbSxTYSFw7iIzEUKof84HNiD4esRjMM2jF0w=
 
 patchedDependencies:
-  '@effect/platform-node-shared@4.1.4': 5c3819e3a3a50d597409a06f98d73528ad9c0d539f41b24eb8bd8bd5a9fe7233
+  '@effect/platform-node-shared@4.1.4': 6d186cbdd4c2a6fa76d65aa02f96a12b64058fc9fdeec45eeefc2eb46c5e64b0
 
 importers:
 
@@ -2294,7 +2294,7 @@ snapshots:
 
   '@effect/language-service@0.87.3': {}
 
-  '@effect/platform-node-shared@4.1.4(patch_hash=5c3819e3a3a50d597409a06f98d73528ad9c0d539f41b24eb8bd8bd5a9fe7233)(effect@4.1.4)':
+  '@effect/platform-node-shared@4.1.4(patch_hash=6d186cbdd4c2a6fa76d65aa02f96a12b64058fc9fdeec45eeefc2eb46c5e64b0)(effect@4.1.4)':
     dependencies:
       '@types/ws': 8.18.2
       effect: 4.1.4
@@ -2305,7 +2305,7 @@ snapshots:
 
   '@effect/platform-node@4.1.4(effect@4.1.4)':
     dependencies:
-      '@effect/platform-node-shared': 4.1.4(patch_hash=5c3819e3a3a50d597409a06f98d73528ad9c0d539f41b24eb8bd8bd5a9fe7233)(effect@4.1.4)
+      '@effect/platform-node-shared': 4.1.4(patch_hash=6d186cbdd4c2a6fa76d65aa02f96a12b64058fc9fdeec45eeefc2eb46c5e64b0)(effect@4.1.4)
       effect: 4.1.4
       undici: 8.12.4
     transitivePeerDependencies:

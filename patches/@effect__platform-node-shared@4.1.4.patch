@@ -1,8 +1,12 @@
 Patch of @effect/platform-node-shared 4.1.4, by Xrio: see patchedDependencies in pnpm-workspace.yaml.
-License: MIT
+License: MIT for the lines of Effect's that it keeps or changes, and for the
+catch of spawn's throw, which follows Effect 4.2.1's own; AGPL-3.0-only for
+the read of the system folder and the hold of node:ffi's warning, which copy
+Xrio's apps/xrio/src/WindowsSystem.ts and packages/engine/src/NodeFfi.ts,
+and for the rest of the taskkill change.
 
 diff --git a/dist/NodeChildProcessSpawner.js b/dist/NodeChildProcessSpawner.js
-index 1e1123a7e7f4df662d656d2128cb9f70349a467f..d7eb230b138f9bd9bdc9c6c01e6e90a9dee247f4 100644
+index 1e1123a7e7f4df662d656d2128cb9f70349a467f..d44a83b17dfe6647fe9c7c22d7fc07d66e98de30 100644
 --- a/dist/NodeChildProcessSpawner.js
 +++ b/dist/NodeChildProcessSpawner.js
 @@ -15,6 +15,7 @@ import * as Scope from "effect/Scope";
@@ -13,7 +17,7 @@ index 1e1123a7e7f4df662d656d2128cb9f70349a467f..d7eb230b138f9bd9bdc9c6c01e6e90a9
  import { PassThrough } from "node:stream";
  import { buildSpawnOptions } from "./internal/nodeChildProcessSpawner.js";
  import { handleErrnoException } from "./internal/utils.js";
-@@ -82,12 +83,78 @@ const isProcessAlive = (command, childProcess) => {
+@@ -82,14 +83,86 @@ const isProcessAlive = (command, childProcess) => {
      return isUnsignallableProcessGroup(error);
    }
  };
@@ -82,6 +86,8 @@ index 1e1123a7e7f4df662d656d2128cb9f70349a467f..d7eb230b138f9bd9bdc9c6c01e6e90a9
      return;
    }
 -  NodeChildProcess.execFile("taskkill", ["/pid", String(childProcess.pid), "/T", "/F"], {
+-    windowsHide: true
+-  }, onExit);
 +  const folder = systemFolder();
 +  if (folder === undefined) {
 +    // Never taskkill by its bare name: the caller falls back to Node's own
@@ -89,11 +95,19 @@ index 1e1123a7e7f4df662d656d2128cb9f70349a467f..d7eb230b138f9bd9bdc9c6c01e6e90a9
 +    onExit(new globalThis.Error("The system folder, where taskkill.exe is, could not be read"));
 +    return;
 +  }
-+  NodeChildProcess.execFile(win32.join(folder, "taskkill.exe"), ["/pid", String(childProcess.pid), "/T", "/F"], {
-     windowsHide: true
-   }, onExit);
++  // execFile starts the program before it takes the callback, so a start
++  // Windows refuses at once is thrown, and goes to the same fallback.
++  try {
++    NodeChildProcess.execFile(win32.join(folder, "taskkill.exe"), ["/pid", String(childProcess.pid), "/T", "/F"], {
++      windowsHide: true
++    }, onExit);
++  } catch (error) {
++    onExit(toError(error));
++  }
  };
-@@ -336,16 +403,26 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+ const make = /*#__PURE__*/Effect.gen(function* () {
+   const fs = yield* FileSystem.FileSystem;
+@@ -336,16 +409,26 @@ const make = /*#__PURE__*/Effect.gen(function* () {
    };
    const spawn = (command, spawnOptions) => Effect.callback(resume => {
      const deferred = Deferred.makeUnsafe();
