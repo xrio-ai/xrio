@@ -13,10 +13,11 @@
 import { SessionPool } from "@xrio-dev/engine"
 import { Config, Effect, Option, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
+import { firstFfiRelease } from "xrio-contract/windows"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag, Place } from "./ConfigFile.ts"
 import { Exit, usageError, widevineNotSupplied } from "./ExitCode.ts"
-import { chromeWidevineFolders, defaultWidevineFolder } from "./Folders.ts"
+import { chromePackageWidevineFolder, chromeUpdatesWidevineFolder, defaultWidevineFolder } from "./Folders.ts"
 import { printableLine, warn, writeOwnOutput } from "./Output.ts"
 import { browserFileOf, type Reads, readSettings, type SettingsFlags, settingsFlags } from "./Settings.ts"
 import * as WidevineCopy from "./WidevineCopy.ts"
@@ -36,8 +37,15 @@ const onLinuxX64 = Effect.suspend(() =>
     ))
 )
 
+/**
+ * What the commands' help says of where they run: the system, and the Node
+ * release whose `node:ffi` the move into the Widevine folder needs, the one
+ * the refusal on an earlier Node names (`firstFfiRelease`).
+ */
+const runsOn = `Linux x64 alone, on Node ${firstFfiRelease} or later`
+
 /** The default Widevine folder of the home folder `Place` gives (`defaultWidevineFolder`), or why it cannot be made. */
-const widevineFolder = Effect.gen(function*() {
+const widevineFolder = Effect.fn("xrio.browser.widevine.widevineFolder")(function*() {
   const { home } = yield* Place
   return yield* defaultWidevineFolder(home).pipe(
     Effect.mapError((error) =>
@@ -87,7 +95,7 @@ export const versionToAskFor = Effect.fn("xrio.browser.widevine.versionToAskFor"
  */
 const downloadFor = Effect.fn("xrio.browser.widevine.downloadFor")(function*(reads: Reads) {
   yield* onLinuxX64
-  const folder = yield* widevineFolder
+  const folder = yield* widevineFolder()
   const browserFile = yield* Effect.transposeOption(Option.map(reads.browser.value, (named) => browserFileOf(named)))
   const browserVersion = yield* versionToAskFor(browserFile)
   const done = yield* WidevineDownload.download(folder, browserVersion)
@@ -121,10 +129,30 @@ const runDownload = Effect.fn("xrio.browser.widevine.download")(function*(input:
 const download = Command.make("download", { config: configFlag, settings: settingsFlags }, runDownload).pipe(
   Command.withDescription(
     "Download Google's Widevine module for the version of the browser xrio runs from Google's update server, "
-      + "verified by its length, its SHA-256 and Google's signatures, into xrio's Widevine folder; Linux x64 alone. "
+      + `verified by its length, its SHA-256 and Google's signatures, into xrio's Widevine folder; ${runsOn}. `
       + "Nothing else downloads it, but xrio serve where XRIO_WIDEVINE_DOWNLOAD=true asks it to"
   )
 )
+
+/**
+ * Where Google Chrome on Linux keeps its Widevine module, for the home
+ * folder `home`: its package's folder, and the folder of its updates,
+ * named from `XDG_CONFIG_HOME` only as the copy reads it, where no folder
+ * is named, so that a variable of Chrome's own places stops neither a copy
+ * that names one nor one from the package's folder.
+ */
+export const chromePlaces = (home: string): WidevineCopy.ChromePlaces => ({
+  installed: chromePackageWidevineFolder,
+  updated: chromeUpdatesWidevineFolder(home).pipe(
+    Effect.mapError((error) =>
+      notSupplied(
+        `Google Chrome's folder of updates cannot be named: ${
+          error._tag === "ConfigError" ? error.message : error.advice("set HOME or XDG_CONFIG_HOME")
+        }`
+      )
+    )
+  )
+})
 
 /**
  * `xrio browser widevine copy`'s handler: copies the module from Google
@@ -135,19 +163,9 @@ const download = Command.make("download", { config: configFlag, settings: settin
 const runCopy = Effect.fn("xrio.browser.widevine.copy")(function*(input: { readonly from: Option.Option<string> }) {
   const line = yield* Effect.gen(function*() {
     yield* onLinuxX64
-    const folder = yield* widevineFolder
+    const folder = yield* widevineFolder()
     const { home } = yield* Place
-    // Read only where no folder is named, so that a variable of Chrome's own places cannot stop a copy that needs none.
-    const places = chromeWidevineFolders(home).pipe(
-      Effect.mapError((error) =>
-        notSupplied(
-          `Google Chrome's folders cannot be named: ${
-            error._tag === "ConfigError" ? error.message : error.advice("set HOME or XDG_CONFIG_HOME")
-          }`
-        )
-      )
-    )
-    const done = yield* WidevineCopy.copy(folder, input.from, places)
+    const done = yield* WidevineCopy.copy(folder, input.from, chromePlaces(home))
     return done.inPlaceAlready
       ? `Google's Widevine module ${done.version}, the one in ${printableLine(done.from)}, is at `
         + `${printableLine(done.folder)} already`
@@ -168,7 +186,7 @@ const copy = Command.make("copy", {
   )
 }, runCopy).pipe(
   Command.withDescription(
-    "Copy Google's Widevine module from Google Chrome on this machine into xrio's Widevine folder; Linux x64 alone. "
+    `Copy Google's Widevine module from Google Chrome on this machine into xrio's Widevine folder; ${runsOn}. `
       + "It is read only from folders no other account may change, and nothing is downloaded"
   )
 )

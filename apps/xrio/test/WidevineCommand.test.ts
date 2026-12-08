@@ -2,9 +2,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { SessionPool } from "@xrio-dev/engine"
-import { Cause, ConfigProvider, Effect, Exit, FileSystem, Option, Schema, Sink, Stdio } from "effect"
+import { Cause, ConfigProvider, Console, Effect, Exit, FileSystem, Option, Schema, Sink, Stdio, Tracer } from "effect"
 import { Command } from "effect/cli"
 import { realpathSync } from "node:fs"
+import { format } from "node:util"
+import { firstFfiRelease } from "xrio-contract/windows"
 import { Place } from "../src/ConfigFile.ts"
 import { engineUnavailable, usageError } from "../src/ExitCode.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
@@ -40,6 +42,7 @@ const collect = (into: Array<string>) => () =>
  * Runs `run` at the home folder `home`, with the variables `env` alone,
  * against a local update server, and gives the versions each update check
  * asked for, what was written on standard output and on standard error,
+ * the console's lines among them, as a command's help is printed,
  * how `run` ended, and the module's folder in the default Widevine folder.
  */
 const withUpdateServer = <A, E, R>(
@@ -50,7 +53,16 @@ const withUpdateServer = <A, E, R>(
   Effect.gen(function*() {
     const { asked, source } = yield* updateServer(fileOf())
     const written = { stdout: [] as Array<string>, stderr: [] as Array<string> }
+    const console = new Proxy(globalThis.console, {
+      get: (target, key, receiver) =>
+        key === "log" || key === "info"
+          ? (...items: Array<unknown>) => written.stdout.push(`${format(...items)}\n`)
+          : key === "error" || key === "warn"
+          ? (...items: Array<unknown>) => written.stderr.push(`${format(...items)}\n`)
+          : Reflect.get(target, key, receiver)
+    })
     const exit = yield* Effect.exit(run.pipe(
+      Effect.provideService(Console.Console, console),
       Effect.provideService(WidevineDownload.UpdateSource, source),
       Effect.provideService(Place, { workingDirectory: home, platform: process.platform, home }),
       Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
@@ -194,6 +206,33 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
         const missing = yield* widevineRun(home, ["copy", "--from", joinedAsWritten(home, "none")])
         assert.strictEqual(codeOf(missing.exit), 1)
         assert.include(missing.stderr, `No module can be copied from ${joinedAsWritten(home, "none")}: it is not there`)
+      }))
+
+    it.effect("names in each command's help the Node release that the refusal on an earlier Node names", () =>
+      Effect.gen(function*() {
+        const home = yield* homeFolder
+        for (const command of ["download", "copy"]) {
+          const { exit, written } = yield* widevineRun(home, [command, "--help"])
+          assert.isTrue(Exit.isSuccess(exit), written)
+          assert.include(written.replace(/\s+/gu, " "), `Linux x64 alone, on Node ${firstFfiRelease} or later`, command)
+        }
+      }))
+
+    it.effect("looks the Widevine folder up in a span of its own", () =>
+      Effect.gen(function*() {
+        const names: Array<string> = []
+        const recording = Tracer.make({
+          span: (options) => {
+            names.push(options.name)
+            return Tracer.nativeTracer.span(options)
+          }
+        })
+        const home = yield* homeFolder
+        const { exit } = yield* widevineRun(home, ["copy", "--from", joinedAsWritten(home, "none")]).pipe(
+          Effect.withTracer(recording)
+        )
+        assert.strictEqual(codeOf(exit), 1)
+        assert.include(names, "xrio.browser.widevine.widevineFolder")
       }))
 
     it.effect("downloads nothing as xrio serve starts where XRIO_WIDEVINE_DOWNLOAD is unset, empty or false", () =>

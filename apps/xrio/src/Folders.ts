@@ -186,20 +186,22 @@ export const defaultWidevineFolder = (home: string): Effect.Effect<string, Unusa
   cacheFolder("linux", home).pipe(Effect.map((cache) => joinedAsWrittenOn("linux", cache, "widevine")))
 
 /**
- * Where Google Chrome keeps its Widevine module on Linux, which `xrio browser
- * widevine copy` copies from: `installed`, the folder Chrome's package puts
- * one in beside the browser, `/opt/google/chrome/WidevineCdm`; and
- * `updated`, the folder of Chrome's own updates of it, `WidevineCdm` in its
- * user data directory, `google-chrome` in the folder the XDG Base Directory
- * Specification's `XDG_CONFIG_HOME` names, or in `~/.config` when that is
- * unset, empty or relative, which holds a folder for each version.
+ * The folder Google Chrome's package on Linux puts its Widevine module in,
+ * beside the browser, which `xrio browser widevine copy` copies from.
  */
-export const chromeWidevineFolders = Effect.fn("Folders.chromeWidevineFolders")(function*(home: string) {
+export const chromePackageWidevineFolder = "/opt/google/chrome/WidevineCdm"
+
+/**
+ * The folder of Google Chrome's own updates of its Widevine module on
+ * Linux, which holds a folder for each version, and which `xrio browser
+ * widevine copy` copies from: `WidevineCdm` in its user data directory,
+ * `google-chrome` in the folder the XDG Base Directory Specification's
+ * `XDG_CONFIG_HOME` names, or in `~/.config` when that is unset, empty or
+ * relative.
+ */
+export const chromeUpdatesWidevineFolder = Effect.fn("Folders.chromeUpdatesWidevineFolder")(function*(home: string) {
   const settings = yield* xdgFolder({ variable: "XDG_CONFIG_HOME", fallback: ".config" }, "linux", home)
-  return {
-    installed: "/opt/google/chrome/WidevineCdm",
-    updated: joinedAsWrittenOn("linux", settings, "google-chrome", "WidevineCdm")
-  }
+  return joinedAsWrittenOn("linux", settings, "google-chrome", "WidevineCdm")
 })
 
 /**

@@ -5,7 +5,7 @@
  * Widevine folder as a downloaded one is (`WidevineFolder.putInPlace`).
  * Nothing is fetched: the module is read from a folder on this machine,
  * one the user names or one of the two Chrome keeps one in
- * (`Folders.chromeWidevineFolders`).
+ * (`Folders.chromePackageWidevineFolder`, `Folders.chromeUpdatesWidevineFolder`).
  *
  * A copied module carries no signature to check, as a downloaded one does,
  * so what vouches for it is where it is read from: a folder that no account
@@ -18,16 +18,13 @@
  */
 import { SystemErrors } from "@xrio-dev/engine"
 import { Effect, Option, Schema } from "effect"
-import { readdir, realpath } from "node:fs/promises"
+import { readdir } from "node:fs/promises"
 import { joinedAsWritten } from "./Folders.ts"
 import * as LinuxMove from "./LinuxMove.ts"
 import * as PrivateFile from "./PrivateFile.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
 import * as WidevineFolder from "./WidevineFolder.ts"
-import { libraryPath, notSupplied, Version } from "./WidevineFolder.ts"
-
-/** The longest manifest read: Chrome's is about 1,500 bytes. */
-const maxManifestBytes = 64 * 1024
+import { libraryPath, maxManifestBytes, notSupplied, Version, type WidevineNotSupplied } from "./WidevineFolder.ts"
 
 /** The longest library read: Chrome's was 21,965,296 bytes in December 2026. */
 const maxLibraryBytes = 128 * 1024 * 1024
@@ -40,10 +37,15 @@ interface Found {
   readonly library: Uint8Array
 }
 
-/** Where Google Chrome keeps a module: its package's folder, and the folder of its updates' folders. */
+/**
+ * Where Google Chrome keeps a module: its package's folder, and the folder
+ * of its updates' folders, or why that one cannot be named, as from a
+ * variable that names no folder that can be used, which keeps no module in
+ * the package's folder from being copied.
+ */
 export interface ChromePlaces {
   readonly installed: string
-  readonly updated: string
+  readonly updated: Effect.Effect<string, WidevineNotSupplied>
 }
 
 /**
@@ -91,16 +93,8 @@ const isElfForX64 = (bytes: Uint8Array) =>
  */
 const readModule = Effect.fn("WidevineCopy.readModule")(function*(folder: string) {
   // Only a path that is not there counts as no module: one that cannot be resolved, as through a folder this user
-  // cannot search, is named with why.
-  const resolved = yield* Effect.tryPromise({
-    try: () =>
-      realpath(folder).then(
-        Option.some,
-        (error: unknown) => SystemErrors.isMissing(error) ? Option.none<string>() : Promise.reject(error)
-      ),
-    catch: (error) =>
-      notSupplied(`${folder} cannot be resolved: ${error instanceof Error ? error.message : String(error)}`)
-  })
+  // cannot search, or that resolves to a path that is not UTF-8, is named with why.
+  const resolved = yield* WidevineFolder.resolved(folder)
   if (Option.isNone(resolved)) return Option.none<Found>()
   const chain = yield* WidevineFolder.closedChainProblem(resolved.value, "the folder")
   if (chain !== undefined) return yield* notSupplied(chain)
@@ -165,15 +159,12 @@ const updatesIn = Effect.fn("WidevineCopy.updatesIn")(function*(updated: string)
  * The module to copy: from `named`, a folder the user names, where given,
  * which must hold one; otherwise the newest of those in Chrome's folders,
  * which `places` gives, read only then: its package's, and each version's
- * folder its updates made. A module found that cannot be taken, and a
- * folder of updates that cannot be listed, is passed over for another, and
+ * folder its updates made. A module found that cannot be taken, a folder of
+ * updates that cannot be named or listed, is passed over for another, and
  * named in the refusal where none can be taken. Only the newest module
  * read so far is kept, with its library.
  */
-const found = Effect.fn("WidevineCopy.found")(function*<E, R>(
-  named: Option.Option<string>,
-  places: Effect.Effect<ChromePlaces, E, R>
-) {
+const found = Effect.fn("WidevineCopy.found")(function*(named: Option.Option<string>, places: ChromePlaces) {
   if (Option.isSome(named)) {
     const module = yield* readModule(named.value).pipe(
       Effect.mapError((error) => notSupplied(`No module can be copied from ${named.value}: ${error.message}`))
@@ -181,10 +172,13 @@ const found = Effect.fn("WidevineCopy.found")(function*<E, R>(
     if (Option.isNone(module)) return yield* notSupplied(`No module can be copied from ${named.value}: it is not there`)
     return module.value
   }
-  const { installed, updated } = yield* places
+  const { installed } = places
   const passedOver: Array<string> = []
-  const updates = yield* updatesIn(updated).pipe(
-    Effect.catch((error) => Effect.sync(() => passedOver.push(error.message)).pipe(Effect.as([])))
+  const passOver = (error: WidevineNotSupplied) => Effect.sync(() => passedOver.push(error.message))
+  // The updates' folder only where it can be named: the package's folder is read whatever keeps it from being so.
+  const updated = yield* places.updated.pipe(Effect.tapError(passOver), Effect.option)
+  const updates = Option.isNone(updated) ? [] : yield* updatesIn(updated.value).pipe(
+    Effect.catch((error) => passOver(error).pipe(Effect.as([])))
   )
   let newest: Found | undefined
   for (const folder of [installed, ...updates]) {
@@ -198,11 +192,13 @@ const found = Effect.fn("WidevineCopy.found")(function*<E, R>(
     }
   }
   if (newest !== undefined) return newest
+  // A folder of updates that cannot be named is among those passed over.
+  if (passedOver.length > 0 || Option.isNone(updated)) {
+    return yield* notSupplied(`No module of Google Chrome's can be copied: ${passedOver.join("; ")}`)
+  }
   return yield* notSupplied(
-    passedOver.length === 0
-      ? `Google Chrome's Widevine module is in neither ${installed} nor ${updated}: install Google Chrome, `
-        + "or name a folder that holds the module with --from"
-      : `No module of Google Chrome's can be copied: ${passedOver.join("; ")}`
+    `Google Chrome's Widevine module is in neither ${installed} nor ${updated.value}: install Google Chrome, `
+      + "or name a folder that holds the module with --from"
   )
 })
 
@@ -216,14 +212,15 @@ interface Copied extends WidevineFolder.Placed {
  * `widevineFolder`, opened as `WidevineFolder.open` opens it: its manifest
  * and its library, which are what Xrio Browser reads of a module, put in
  * place by `WidevineFolder.putInPlace`. Where a module of its version is in
- * place already whose library is the one it would copy
+ * place already whose library and manifest are both the ones it would copy
  * (`WidevineFolder.inPlace`), downloaded or copied, nothing is copied; one
- * of that version with another library is refused, and left as it is.
+ * of that version with another library or another manifest is refused, and
+ * left as it is.
  */
-export const copy = Effect.fn("WidevineCopy.copy")(function*<E, R>(
+export const copy = Effect.fn("WidevineCopy.copy")(function*(
   widevineFolder: string,
   named: Option.Option<string>,
-  places: Effect.Effect<ChromePlaces, E, R>
+  places: ChromePlaces
 ) {
   // Where the module could not be put in place, as on a Node without node:ffi, nothing is read or copied.
   yield* LinuxMove.ready().pipe(
@@ -233,8 +230,13 @@ export const copy = Effect.fn("WidevineCopy.copy")(function*<E, R>(
   const resolved = yield* WidevineFolder.open(widevineFolder)
   const folder = joinedAsWritten(resolved, module.version)
   const sha256 = VerifiedDownload.sha256Of(module.library)
+  const manifestSha256 = VerifiedDownload.sha256Of(module.manifest)
   const wanted: WidevineFolder.Wanted = (record) =>
-    record.sha256 === sha256 ? undefined : `it holds another library than the one in ${module.folder}`
+    record.sha256 !== sha256
+      ? `it holds another library than the one in ${module.folder}`
+      : record.manifest !== manifestSha256
+      ? `it holds another manifest than the one in ${module.folder}`
+      : undefined
   if (yield* WidevineFolder.inPlace(folder, module.version, wanted)) {
     return { version: module.version, folder, inPlaceAlready: true, from: module.folder } satisfies Copied
   }

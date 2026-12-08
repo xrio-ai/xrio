@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Effect, FileSystem, Layer, Option, Schema } from "effect"
+import { ConfigProvider, Effect, FileSystem, Layer, Option, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { realpathSync } from "node:fs"
-import { symlink } from "node:fs/promises"
+import { mkdir, readdir, symlink } from "node:fs/promises"
 import { basename, dirname } from "node:path"
 import { joinedAsWritten } from "../src/Folders.ts"
 import * as LinuxMove from "../src/LinuxMove.ts"
+import { chromePlaces } from "../src/WidevineCommand.ts"
 import * as WidevineCopy from "../src/WidevineCopy.ts"
 import * as WidevineDownload from "../src/WidevineDownload.ts"
 import * as WidevineFolder from "../src/WidevineFolder.ts"
@@ -50,16 +51,16 @@ const closedFolder = (folder: string) =>
 
 /**
  * Lays out a module of `version` in `folder`, as Chrome keeps one: its
- * manifest and its library, each folder at 0755 and each file at 0644,
+ * manifest, `manifestText` where given, and its library, each folder at 0755 and each file at 0644,
  * whatever the umask, as Chrome's package and its updates leave them.
  */
-const moduleAt = (folder: string, version: string, bytes: Uint8Array = library) =>
+const moduleAt = (folder: string, version: string, bytes: Uint8Array = library, manifestText = manifestOf(version)) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const inner = joinedAsWritten(folder, ...WidevineFolder.libraryPath.slice(0, -1))
     yield* closedFolder(inner)
     const manifest = joinedAsWritten(folder, "manifest.json")
-    yield* fileSystem.writeFileString(manifest, manifestOf(version))
+    yield* fileSystem.writeFileString(manifest, manifestText)
     const libraryFile = joinedAsWritten(folder, ...WidevineFolder.libraryPath)
     yield* fileSystem.writeFile(libraryFile, bytes)
     for (const file of [manifest, libraryFile]) yield* fileSystem.chmod(file, 0o644)
@@ -84,6 +85,19 @@ const scratch = Effect.gen(function*() {
   }
 })
 
+/** Chrome's two folders of `places`, as the copy is given them, each named. */
+const chromeAt = (places: { readonly installed: string; readonly updated: string }): WidevineCopy.ChromePlaces => ({
+  installed: places.installed,
+  updated: Effect.succeed(places.updated)
+})
+
+/** Makes the folder `bytes` names, a path that need not be UTF-8, at 0755, and gives its entries' names as bytes. */
+const folderOfBytes = (bytes: Buffer) =>
+  Effect.promise(async () => {
+    await mkdir(bytes, { mode: 0o755 })
+    return () => readdir(bytes, { encoding: "buffer" })
+  })
+
 // The copy runs on Linux alone, the one system whose builds load a module the user supplies; its folders' modes are
 // Linux's.
 describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
@@ -93,7 +107,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         const fileSystem = yield* FileSystem.FileSystem
         const { places, root, widevine } = yield* scratch
         const from = yield* moduleAt(joinedAsWritten(root, "chrome-module"), "4.10.2830.0")
-        const done = yield* WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places))
+        const done = yield* WidevineCopy.copy(widevine, Option.some(from), chromeAt(places))
         const folder = joinedAsWritten(widevine, "4.10.2830.0")
         assert.deepStrictEqual(done, { version: "4.10.2830.0", folder, inPlaceAlready: false, from })
         assert.deepStrictEqual(yield* namesIn(widevine), ["4.10.2830.0"])
@@ -126,7 +140,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
           assert.strictEqual((yield* fileSystem.stat(joinedAsWritten(folder, file))).mode & 0o777, 0o600, file)
         }
         // Again: the module of that version is in place, and nothing is copied.
-        const again = yield* WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places))
+        const again = yield* WidevineCopy.copy(widevine, Option.some(from), chromeAt(places))
         assert.isTrue(again.inPlaceAlready)
       }))
 
@@ -138,7 +152,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         const done = yield* WidevineCopy.copy(
           widevine,
           Option.some(joinedAsWritten(root, "linked")),
-          Effect.succeed(places)
+          chromeAt(places)
         )
         assert.strictEqual(done.from, from)
         assert.isFalse(done.inPlaceAlready)
@@ -156,7 +170,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
           joinedAsWritten(places.updated, "latest-component-updated-widevine-cdm"),
           "{}"
         )
-        const done = yield* WidevineCopy.copy(widevine, Option.none(), Effect.succeed(places))
+        const done = yield* WidevineCopy.copy(widevine, Option.none(), chromeAt(places))
         assert.strictEqual(done.version, "4.10.2891.0")
         assert.strictEqual(done.from, newest)
         assert.deepStrictEqual(yield* namesIn(widevine), ["4.10.2891.0"])
@@ -167,13 +181,13 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         const { places, widevine } = yield* scratch
         yield* moduleAt(places.installed, "4.10.2830.0", new TextEncoder().encode("no ELF file"))
         const taken = yield* moduleAt(joinedAsWritten(places.updated, "4.10.2557.0"), "4.10.2557.0")
-        const done = yield* WidevineCopy.copy(widevine, Option.none(), Effect.succeed(places))
+        const done = yield* WidevineCopy.copy(widevine, Option.none(), chromeAt(places))
         assert.strictEqual(done.from, taken)
         // With the one that could be taken gone, the refusal names why the other was passed over.
         const fileSystem = yield* FileSystem.FileSystem
         yield* fileSystem.remove(places.updated, { recursive: true })
         yield* fileSystem.remove(widevine, { recursive: true })
-        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.none(), Effect.succeed(places)))
+        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.none(), chromeAt(places)))
         assert.match(
           failed.message,
           /^No module of Google Chrome's can be copied: .* is no 64-bit ELF library for x86-64/
@@ -185,14 +199,14 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { places, root, widevine } = yield* scratch
-        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.none(), Effect.succeed(places)))
+        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.none(), chromeAt(places)))
         assert.strictEqual(
           failed.message,
           `Google Chrome's Widevine module is in neither ${places.installed} nor ${places.updated}: install Google `
             + "Chrome, or name a folder that holds the module with --from"
         )
         const missing = yield* Effect.flip(
-          WidevineCopy.copy(widevine, Option.some(joinedAsWritten(root, "none")), Effect.succeed(places))
+          WidevineCopy.copy(widevine, Option.some(joinedAsWritten(root, "none")), chromeAt(places))
         )
         assert.match(missing.message, /^No module can be copied from .*\/none: it is not there$/)
         assert.isFalse(yield* fileSystem.exists(widevine))
@@ -204,21 +218,21 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         const { places, root, widevine } = yield* scratch
         const open = yield* moduleAt(joinedAsWritten(root, "open"), "4.10.2830.0")
         yield* fileSystem.chmod(open, 0o777)
-        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(open), Effect.succeed(places)))
+        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(open), chromeAt(places)))
         assert.match(failed.message, /: the folder .*\/open may be changed by other users$/)
         const shared = joinedAsWritten(root, "shared")
         const below = yield* moduleAt(joinedAsWritten(shared, "module"), "4.10.2830.0")
         yield* fileSystem.chmod(shared, 0o777)
-        const under = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(below), Effect.succeed(places)))
+        const under = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(below), chromeAt(places)))
         assert.match(under.message, /: .*\/shared above it may be changed by other users$/)
         // A folder within the module, and a file, that others may write.
         yield* fileSystem.chmod(shared, 0o755)
         yield* fileSystem.chmod(joinedAsWritten(below, "_platform_specific"), 0o775)
-        const inner = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(below), Effect.succeed(places)))
+        const inner = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(below), chromeAt(places)))
         assert.match(inner.message, /\/_platform_specific: others may write in it$/)
         yield* fileSystem.chmod(joinedAsWritten(below, "_platform_specific"), 0o755)
         yield* fileSystem.chmod(joinedAsWritten(below, ...WidevineFolder.libraryPath), 0o664)
-        const file = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(below), Effect.succeed(places)))
+        const file = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(below), chromeAt(places)))
         assert.match(file.message, /libwidevinecdm\.so: others may write it$/)
         assert.isFalse(yield* fileSystem.exists(widevine))
       }))
@@ -234,7 +248,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         yield* fileSystem.remove(libraryFile)
         yield* Effect.promise(() => symlink(joinedAsWritten(elsewhere, ...WidevineFolder.libraryPath), libraryFile))
         const failed = yield* Effect.flip(
-          WidevineCopy.copy(widevine, Option.some(linkedLibrary), Effect.succeed(places))
+          WidevineCopy.copy(widevine, Option.some(linkedLibrary), chromeAt(places))
         )
         assert.match(failed.message, /libwidevinecdm\.so: it is a link$/)
         // `_platform_specific` a link to the folder of a whole library elsewhere.
@@ -247,7 +261,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
           )
         )
         const throughFolder = yield* Effect.flip(
-          WidevineCopy.copy(widevine, Option.some(linkedFolder), Effect.succeed(places))
+          WidevineCopy.copy(widevine, Option.some(linkedFolder), chromeAt(places))
         )
         assert.match(throughFolder.message, /\/_platform_specific: it is a link$/)
         assert.isFalse(yield* fileSystem.exists(widevine))
@@ -269,7 +283,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
             version,
             bytes
           )
-          const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places)))
+          const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(from), chromeAt(places)))
           assert.match(failed.message, refusal, version)
         }
         const fileSystem = yield* FileSystem.FileSystem
@@ -286,7 +300,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         yield* closedFolder(shared)
         yield* fileSystem.chmod(shared, 0o777)
         const failed = yield* Effect.flip(
-          WidevineCopy.copy(joinedAsWritten(shared, "widevine"), Option.some(from), Effect.succeed(places))
+          WidevineCopy.copy(joinedAsWritten(shared, "widevine"), Option.some(from), chromeAt(places))
         )
         assert.match(failed.message, /shared above it may be changed by other users, so another account could put/)
         assert.deepStrictEqual(yield* namesIn(shared), [])
@@ -297,10 +311,10 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         const fileSystem = yield* FileSystem.FileSystem
         const { places, root, widevine } = yield* scratch
         const from = yield* moduleAt(joinedAsWritten(root, "chrome-module"), "4.10.2830.0")
-        const done = yield* WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places))
+        const done = yield* WidevineCopy.copy(widevine, Option.some(from), chromeAt(places))
         const libraryFile = joinedAsWritten(done.folder, ...WidevineFolder.libraryPath)
         yield* fileSystem.truncate(libraryFile, 1)
-        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places)))
+        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(from), chromeAt(places)))
         assert.match(failed.message, /is there and is no module of version 4\.10\.2830\.0: .*remove it, and run again$/)
         assert.strictEqual((yield* fileSystem.stat(libraryFile)).size, 1n)
       }))
@@ -313,7 +327,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
           const { places, widevine } = yield* scratch
           yield* moduleAt(joinedAsWritten(places.updated, "4.10.2830.0"), "4.10.2830.0")
           yield* fileSystem.chmod(places.updated, 0o300)
-          const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.none(), Effect.succeed(places))).pipe(
+          const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.none(), chromeAt(places))).pipe(
             Effect.ensuring(fileSystem.chmod(places.updated, 0o755).pipe(Effect.orDie))
           )
           assert.match(
@@ -329,7 +343,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         const fileSystem = yield* FileSystem.FileSystem
         const { places, root, widevine } = yield* scratch
         const from = yield* moduleAt(joinedAsWritten(root, "chrome-module"), "4.10.2830.0")
-        const done = yield* WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places))
+        const done = yield* WidevineCopy.copy(widevine, Option.some(from), chromeAt(places))
         // `_platform_specific` moved to a folder others may write in, and a link left in its place: its library is
         // still the recorded one, but another account could change it from there.
         const open = joinedAsWritten(root, "open")
@@ -339,7 +353,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         yield* Effect.promise(() =>
           symlink(joinedAsWritten(open, "moved"), joinedAsWritten(done.folder, "_platform_specific"))
         )
-        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places)))
+        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(from), chromeAt(places)))
         assert.match(
           failed.message,
           /is there and is no module of version 4\.10\.2830\.0: The module's _platform_specific: it is a link/
@@ -351,7 +365,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         const { places, root, widevine } = yield* scratch
         // A copy of the version the update server offers, whose library is not the server's.
         const from = yield* moduleAt(joinedAsWritten(root, "chrome-module"), "4.10.3112.0")
-        yield* WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places))
+        yield* WidevineCopy.copy(widevine, Option.some(from), chromeAt(places))
         const { asked, source } = yield* updateServer(fileOf(moduleArchive()))
         const download = yield* Effect.flip(
           WidevineDownload.download(widevine, "156.0.8078.80").pipe(
@@ -369,7 +383,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
           "4.10.3112.0",
           library.map((byte, at) => (at === 100 ? 1 : byte))
         )
-        const copied = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(other), Effect.succeed(places)))
+        const copied = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(other), chromeAt(places)))
         assert.match(
           copied.message,
           /is there and is no module of version 4\.10\.3112\.0: it holds another library than the one in .*other-module/
@@ -404,7 +418,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
           })
           const widevine = joinedAsWritten(taken, "cache", "widevine")
           const failed = yield* Effect.flip(
-            WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places)).pipe(Effect.provide(racing))
+            WidevineCopy.copy(widevine, Option.some(from), chromeAt(places)).pipe(Effect.provide(racing))
           )
           assert.include(
             failed.message,
@@ -429,7 +443,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
           const shut = joinedAsWritten(root, "shut")
           const from = yield* moduleAt(joinedAsWritten(shut, "module"), "4.10.2830.0")
           yield* fileSystem.chmod(shut, 0o600)
-          const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places)))
+          const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(from), chromeAt(places)))
             .pipe(
               Effect.ensuring(fileSystem.chmod(shut, 0o755).pipe(Effect.orDie))
             )
@@ -442,9 +456,11 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { places, root, widevine } = yield* scratch
+        // A source the read would refuse, as others may change it: a refusal of renameat2 shows nothing was read.
         const from = yield* moduleAt(joinedAsWritten(root, "chrome-module"), "4.10.2830.0")
+        yield* fileSystem.chmod(from, 0o777)
         const failed = yield* Effect.flip(
-          WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places)).pipe(
+          WidevineCopy.copy(widevine, Option.some(from), chromeAt(places)).pipe(
             Effect.provideService(LinuxMove.CLibrary, "libxrio-test-none.so.0")
           )
         )
@@ -471,7 +487,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
                 Effect.sync(() => {
                   copied = true
                 }).pipe(
-                  Effect.andThen(WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places))),
+                  Effect.andThen(WidevineCopy.copy(widevine, Option.some(from), chromeAt(places))),
                   Effect.provideService(FileSystem.FileSystem, fileSystem),
                   Effect.orDie
                 ),
@@ -499,6 +515,101 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         assert.deepStrictEqual(record.source, { kind: "copy" })
       }))
 
+    it.effect("passes over a folder of updates that cannot be named, and copies the module in Chrome's package's folder", () =>
+      Effect.gen(function*() {
+        const { places, root, widevine } = yield* scratch
+        yield* moduleAt(places.installed, "4.10.2830.0")
+        // XDG_CONFIG_HOME as the command reads it, naming a folder whose path cannot be read back as it is written.
+        const unnamed = { ...chromePlaces(root), installed: places.installed }
+        const withVariable = Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { XDG_CONFIG_HOME: "/config/\uFFFD" } })
+        )
+        const done = yield* WidevineCopy.copy(widevine, Option.none(), unnamed).pipe(withVariable)
+        assert.strictEqual(done.from, places.installed)
+        assert.deepStrictEqual(yield* namesIn(widevine), ["4.10.2830.0"])
+        // Where the package's folder holds none either, the refusal names why the updates' folder was passed over.
+        const fileSystem = yield* FileSystem.FileSystem
+        yield* fileSystem.remove(places.installed, { recursive: true })
+        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.none(), unnamed).pipe(withVariable))
+        assert.match(
+          failed.message,
+          /^No module of Google Chrome's can be copied: Google Chrome's folder of updates cannot be named: .*XDG_CONFIG_HOME/
+        )
+      }))
+
+    it.effect("refuses a module in place whose manifest's bytes changed though they decode to the text recorded", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { places, root, widevine } = yield* scratch
+        // A manifest that holds U+FFFD itself, written as UTF-8.
+        const text = JSON.stringify({ name: "WidevineCdm \uFFFD", version: "4.10.2830.0" })
+        const from = yield* moduleAt(joinedAsWritten(root, "chrome-module"), "4.10.2830.0", library, text)
+        yield* WidevineCopy.copy(widevine, Option.some(from), chromeAt(places))
+        // The same text, but for a byte that is not UTF-8 in place of U+FFFD, which decodes to U+FFFD again.
+        const placed = joinedAsWritten(widevine, "4.10.2830.0", "manifest.json")
+        const [before, after] = text.split("\uFFFD")
+        const bytes = Buffer.concat([Buffer.from(before ?? ""), Buffer.from([0xff]), Buffer.from(after ?? "")])
+        assert.strictEqual(new TextDecoder().decode(bytes), text)
+        yield* fileSystem.writeFile(placed, bytes)
+        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(from), chromeAt(places)))
+        assert.match(
+          failed.message,
+          /is there and is no module of version 4\.10\.2830\.0: The module's manifest\.json is not the one its record gives/
+        )
+        assert.deepStrictEqual(yield* fileSystem.readFile(placed), new Uint8Array(bytes))
+      }))
+
+    it.effect("refuses a module in place of the same library and another manifest, and leaves its manifest", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { places, root, widevine } = yield* scratch
+        const from = yield* moduleAt(joinedAsWritten(root, "chrome-module"), "4.10.2830.0")
+        yield* WidevineCopy.copy(widevine, Option.some(from), chromeAt(places))
+        // Another Chrome's module of that version and library, whose manifest says more.
+        const otherText = JSON.stringify({ name: "WidevineCdm", version: "4.10.2830.0", "x-cdm-codecs": "vp9" })
+        const other = yield* moduleAt(joinedAsWritten(root, "other-module"), "4.10.2830.0", library, otherText)
+        const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(other), chromeAt(places)))
+        assert.match(
+          failed.message,
+          /is there and is no module of version 4\.10\.2830\.0: it holds another manifest than the one in .*other-module/
+        )
+        assert.strictEqual(
+          yield* fileSystem.readFileString(joinedAsWritten(widevine, "4.10.2830.0", "manifest.json")),
+          manifestOf("4.10.2830.0")
+        )
+      }))
+
+    it.effect("refuses a path that resolves to a name that is not UTF-8, and reads or makes nothing in the U+FFFD sibling", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { places, root, widevine } = yield* scratch
+        // A folder whose name holds a byte that is not UTF-8, and a link to it; beside them, a folder whose name holds
+        // U+FFFD, what Node gives in place of that byte, with a whole module in it.
+        const named = yield* folderOfBytes(Buffer.concat([Buffer.from(`${root}/module-`), Buffer.from([0xff])]))
+        const sibling = yield* moduleAt(joinedAsWritten(root, "module-\uFFFD"), "4.10.2830.0")
+        const link = joinedAsWritten(root, "link")
+        yield* Effect.promise(() => symlink(Buffer.from([0x6d, 0x6f, 0x64, 0x75, 0x6c, 0x65, 0x2d, 0xff]), link))
+        const sourceRefused = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(link), chromeAt(places)))
+        assert.strictEqual(
+          sourceRefused.message,
+          `No module can be copied from ${link}: ${link} cannot be resolved: the system resolves it to a path whose `
+            + "name is not UTF-8, which Node cannot give back as it is"
+        )
+        assert.isFalse(yield* fileSystem.exists(widevine))
+        // The Widevine folder below the link, whose nearest folder there is the one the link leads to.
+        const real = yield* moduleAt(joinedAsWritten(root, "chrome-module"), "4.10.2830.0")
+        const folderRefused = yield* Effect.flip(
+          WidevineCopy.copy(joinedAsWritten(link, "cache", "widevine"), Option.some(real), chromeAt(places))
+        )
+        assert.match(
+          folderRefused.message,
+          /cannot be resolved: the system resolves it to a path whose name is not UTF-8/
+        )
+        assert.deepStrictEqual(yield* namesIn(sibling), ["_platform_specific", "manifest.json"])
+        assert.deepStrictEqual(yield* Effect.promise(named), [])
+      }))
+
     it.effect.prop(
       "copies a module only where its manifest names a version of four numbers, as its folder's name",
       [Schema.Union([
@@ -510,7 +621,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         Effect.gen(function*() {
           const { places, root, widevine } = yield* scratch
           const from = yield* moduleAt(joinedAsWritten(root, "chrome-module"), version)
-          const done = yield* WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places)).pipe(Effect.result)
+          const done = yield* WidevineCopy.copy(widevine, Option.some(from), chromeAt(places)).pipe(Effect.result)
           if (/^\d{1,9}(\.\d{1,9}){3}$/u.test(version)) {
             assert.isTrue(done._tag === "Success", version)
             assert.deepStrictEqual(yield* namesIn(widevine), [version])
@@ -543,7 +654,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
             bytes[19] === 0
           const { places, root, widevine } = yield* scratch
           const from = yield* moduleAt(joinedAsWritten(root, "chrome-module"), "4.10.2830.0", bytes)
-          const done = yield* WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places)).pipe(Effect.result)
+          const done = yield* WidevineCopy.copy(widevine, Option.some(from), chromeAt(places)).pipe(Effect.result)
           assert.strictEqual(done._tag === "Success", elf, Buffer.from(bytes.subarray(0, 20)).toString("hex"))
           if (!elf && done._tag === "Failure") assert.match(done.failure.message, /no 64-bit ELF library for x86-64$/)
         }).pipe(Effect.scoped)

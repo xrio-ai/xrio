@@ -15,14 +15,15 @@
  * account can change a module once it is checked, nor put another folder in
  * its place.
  */
-import { SessionPool, SystemErrors } from "@xrio-dev/engine"
+import { SystemErrors } from "@xrio-dev/engine"
 import { Effect, FileSystem, Option, Schema } from "effect"
 import type { Stats } from "node:fs"
-import { lstat } from "node:fs/promises"
+import { lstat, realpath } from "node:fs/promises"
 import { dirname, isAbsolute } from "node:path"
 import { joinedAsWritten } from "./Folders.ts"
 import * as LinuxMove from "./LinuxMove.ts"
 import * as OwnFiles from "./OwnFiles.ts"
+import * as PrivateFile from "./PrivateFile.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
 
 /** No module was put in place, downloaded or copied, and why. */
@@ -81,7 +82,8 @@ type ModuleRecord = typeof ModuleRecord.Type
 /**
  * Why a module, of the record `record`, is not the one a caller asks for, or
  * none where it is: a download asks for one of the CRX3 file the server
- * offers, and a copy for one whose library is the one it copies.
+ * offers, and a copy for one whose library and manifest are the ones it
+ * copies.
  */
 export type Wanted = (record: ModuleRecord) => string | undefined
 
@@ -92,6 +94,9 @@ export type Wanted = (record: ModuleRecord) => string | undefined
  */
 export const Version = Schema.String.check(Schema.isPattern(/^\d{1,9}(\.\d{1,9}){3}$/u))
 
+/** The longest manifest read, of a module copied or in place: Chrome's is about 1,500 bytes. */
+export const maxManifestBytes = 64 * 1024
+
 /** A module's manifest, the field read of it. */
 const Manifest = Schema.fromJsonString(Schema.Struct({ version: Schema.String }))
 
@@ -100,6 +105,41 @@ export const versionInManifest = (text: string): Option.Option<string> =>
   Schema.decodeUnknownOption(Manifest)(text).pipe(
     Option.flatMap(({ version }) => Schema.decodeUnknownOption(Version)(version))
   )
+
+/** What `resolved` rejects with for a resolved path whose bytes are not UTF-8: a value of its own, which no error of Node's can be. */
+const notUtf8 = Symbol("not UTF-8")
+
+/**
+ * `path` as the system resolves it, links followed, or none where nothing
+ * is there: by the system's own call, as `fs.promises.realpath` makes it,
+ * since the callback form, which `FileSystem.realPath` uses, reads a `..`
+ * after a link as text. The result is read as bytes and taken only where
+ * they are UTF-8, as decoding and encoding them again gives them back: Node
+ * would put U+FFFD in place of a byte that is not, giving the path of
+ * another folder, as one whose name holds U+FFFD itself, or of none. That,
+ * and anything else that keeps `path` from being resolved, as a folder on
+ * its way this user cannot search, is refused, naming `path` and why.
+ */
+export const resolved = Effect.fn("WidevineFolder.resolved")(function*(path: string) {
+  return yield* Effect.tryPromise({
+    try: () =>
+      realpath(path, { encoding: "buffer" }).then(
+        (bytes) => {
+          const text = bytes.toString("utf8")
+          return Buffer.from(text, "utf8").equals(bytes) ? Option.some(text) : Promise.reject(notUtf8)
+        },
+        (error: unknown) => SystemErrors.isMissing(error) ? Option.none<string>() : Promise.reject(error)
+      ),
+    catch: (error) =>
+      notSupplied(`${path} cannot be resolved: ${
+        error === notUtf8
+          ? "the system resolves it to a path whose name is not UTF-8, which Node cannot give back as it is"
+          : error instanceof Error
+          ? error.message
+          : String(error)
+      }`)
+  })
+})
 
 /** What is at `path`, read without following a link, or none where nothing is. */
 export const entryAt = Effect.fn("WidevineFolder.entryAt")(function*(path: string) {
@@ -168,7 +208,7 @@ const refused = (problem: string) => ({ _tag: "Refused" as const, problem })
  * folder in its place:
  *
  * - above it, the nearest folder of its path that is there, as the system
- *   resolves it (`SessionPool.resolvedBySystem`), links followed, since a
+ *   resolves it (`resolved`), links followed, since a
  *   link there, as a `/home` that is one, is the system's or this user's
  *   own: that folder and each above it must be closed to others
  *   (`closedChainProblem`), so that no other account can point the path
@@ -181,7 +221,8 @@ const refused = (problem: string) => ({ _tag: "Refused" as const, problem })
  *
  * Gives that nearest folder as the system resolves it, and the names of the
  * folders after it. Anything else is refused, any form of it, rather than
- * read further.
+ * read further, as is a path the system cannot resolve, or resolves to one
+ * that is not UTF-8 (`resolved`).
  */
 const examinedPath = Effect.fn("WidevineFolder.examinedPath")(function*(widevineFolder: string) {
   if (!isAbsolute(widevineFolder)) return refused("its path is not whole")
@@ -189,23 +230,27 @@ const examinedPath = Effect.fn("WidevineFolder.examinedPath")(function*(widevine
   const name = parts.at(-1)
   if (name === undefined || name === "..") return refused("its path does not end in a folder's name")
   // The parts above the Widevine folder that are there: the most of them whose path the system resolves.
+  const resolvedAbove = (count: number) =>
+    resolved(`/${parts.slice(0, count).join("/")}`).pipe(
+      Effect.mapError((error) => notSupplied(`The Widevine folder ${widevineFolder} cannot be used: ${error.message}`))
+    )
   let above = parts.length - 1
-  let resolved = yield* SessionPool.resolvedBySystem(`/${parts.slice(0, above).join("/")}`)
-  while (Option.isNone(resolved) && above > 0) {
+  let nearest = yield* resolvedAbove(above)
+  while (Option.isNone(nearest) && above > 0) {
     above -= 1
-    resolved = yield* SessionPool.resolvedBySystem(`/${parts.slice(0, above).join("/")}`)
+    nearest = yield* resolvedAbove(above)
   }
-  if (Option.isNone(resolved)) return refused("no folder of its path is there")
+  if (Option.isNone(nearest)) return refused("no folder of its path is there")
   const below = parts.slice(above)
   if (below.includes("..")) return refused("its path holds a .. part among the folders still to be made")
   if (above === parts.length - 1) {
-    const entry = yield* entryAt(joinedAsWritten(resolved.value, name))
+    const entry = yield* entryAt(joinedAsWritten(nearest.value, name))
     const notReal = Option.isSome(entry) ? folderProblem(entry.value) : undefined
     if (notReal !== undefined) return refused(notReal)
   }
-  const chain = yield* closedChainProblem(resolved.value)
+  const chain = yield* closedChainProblem(nearest.value)
   if (chain !== undefined) return refused(chain)
-  return { _tag: "Examined" as const, nearest: resolved.value, below }
+  return { _tag: "Examined" as const, nearest: nearest.value, below }
 })
 
 /** Why the Widevine folder `widevineFolder` cannot be used, as `problem` says, in words. */
@@ -274,11 +319,14 @@ const withinProblem = (entry: Option.Option<Stats>, kind: "folder" | "file"): st
 
 /**
  * Checks that `folder` holds a module of `version` that `wanted` takes:
- * its `manifest.json`, a regular file read as `OwnFiles.readOwnFile` reads
- * one, so that a named pipe or a long file in its place holds up nothing,
- * names that version; its record (`recordName`), read the same way, gives a
- * length, a SHA-256 and a source, which `wanted` takes, and the SHA-256 of
- * the manifest it read; each folder between
+ * its `manifest.json`, a regular file read as `PrivateFile.read` reads one,
+ * without following a link and up to `maxManifestBytes`, so that a named
+ * pipe or a long file in its place holds up nothing, names that version;
+ * its record (`recordName`), read as `OwnFiles.readOwnFile` reads one, gives
+ * a length, a SHA-256 and a source, which `wanted` takes, and the SHA-256 of
+ * the manifest's bytes as read, never of text decoded from them, in which a
+ * byte that is not UTF-8 reads as the U+FFFD another manifest could hold;
+ * each folder between
  * it and its library (`libraryPath`) is a real folder, no link, of this
  * user's, closed to others; and its library is a regular file of this
  * user's, closed to others, of that length and SHA-256, as one cut short by
@@ -292,16 +340,15 @@ const checkModule = Effect.fn("WidevineFolder.checkModule")(function*(
   wanted: Wanted
 ) {
   const fileSystem = yield* FileSystem.FileSystem
-  const manifestText = yield* OwnFiles.readOwnFile(joinedAsWritten(folder, "manifest.json")).pipe(
-    Effect.map(Option.map(({ text }) => text)),
-    Effect.orElseSucceed(() => Option.none<string>())
+  const read = yield* PrivateFile.read(joinedAsWritten(folder, "manifest.json"), maxManifestBytes).pipe(
+    Effect.orElseSucceed(() => undefined)
   )
-  const manifest = Option.flatMap(manifestText, versionInManifest)
-  if (Option.isNone(manifestText) || Option.isNone(manifest) || manifest.value !== version) {
+  const manifestBytes = read?.kind === "File" ? read.bytes : undefined
+  const named = manifestBytes === undefined ? Option.none() : versionInManifest(new TextDecoder().decode(manifestBytes))
+  if (manifestBytes === undefined || Option.isNone(named) || named.value !== version) {
     return yield* notSupplied(`The module's manifest does not name version ${version}`)
   }
-  // Its bytes as read; a manifest that is not UTF-8 reads back as other bytes, and so is not the one recorded.
-  const manifestSha256 = VerifiedDownload.sha256Of(new TextEncoder().encode(manifestText.value))
+  const manifestSha256 = VerifiedDownload.sha256Of(manifestBytes)
   const record = yield* OwnFiles.readOwn(joinedAsWritten(folder, recordName)).pipe(
     Effect.map(Option.flatMap(Schema.decodeUnknownOption(Schema.fromJsonString(ModuleRecord)))),
     Effect.orElseSucceed(() => Option.none())
