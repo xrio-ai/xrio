@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { SystemErrors } from "@xrio-dev/engine"
+import { AccessList, Storage, SystemErrors, WindowsEntryCalls } from "@xrio-dev/engine"
 import { Config, Context, Effect, Exit as EffectExit, Option, Ref, Result, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
 import { createHash, randomBytes } from "node:crypto"
 import { type BigIntStats, constants } from "node:fs"
-import { type FileHandle, link, lstat, mkdir, open, readFile, readlink, rename, unlink } from "node:fs/promises"
-import { isAbsolute } from "node:path"
+import {
+  type FileHandle,
+  link,
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  unlink
+} from "node:fs/promises"
+import { win32 } from "node:path"
 import { fileURLToPath } from "node:url"
+import { isFullyQualifiedOn } from "xrio-contract"
 import { parse } from "yaml"
 import { Place } from "./ConfigFile.ts"
 import { Exit, exitCodes } from "./ExitCode.ts"
@@ -319,16 +331,171 @@ const ownFolders = Effect.fn("SkillCommand.ownFolders")(function*(base: string, 
   return { folder: at.folder, groupWritable: named.map((each) => each.name) }
 })
 
+/** Why an access list or an owner could not be read on Windows, for `path`, as a step the system refused. */
+const unread = (path: string) => (error: AccessList.AccessListUnavailable) =>
+  new SkillNotWritten({ reason: `${path}: its owner and access list could not be read: ${error.reason}` })
+
+/**
+ * The root of a share named as a device path, `\\?\UNC\server\share` or
+ * `\\.\UNC\server\share`, which Node's `win32.parse` gives as `\\?\UNC\`
+ * alone, the name of no share.
+ */
+const deviceShareRoot = /^\\\\[?.]\\UNC\\[^\\]+\\[^\\]+\\?/iu
+
+/** `path` without the separators that end it, as two spellings of a root are compared. */
+const withoutEndingSeparator = (path: string) => path.replace(/\\+$/u, "")
+
+/** The root of `path`'s drive or share, `path` a full path as Node resolves it: a share's as a device path too. */
+export const rootOf = (path: string) => deviceShareRoot.exec(path)?.[0] ?? win32.parse(path).root
+
+/**
+ * The drive or share `root`, a root as `rootOf` gives it, names, so that two
+ * spellings of one root compare equal: without a device path's prefix, a
+ * share's `\\?\UNC\` read as `\\`, without the separators that end it,
+ * and in upper case, as Windows reads a drive's letter and a share's name.
+ */
+const rootKey = (root: string) =>
+  withoutEndingSeparator(root).replace(/^\\\\[?.]\\UNC\\/iu, "\\\\").replace(/^\\\\[?.]\\(?=[A-Za-z]:)/u, "")
+    .toUpperCase()
+
+/** Every folder from the root of `path`'s drive or share (`rootOf`) down to `path`, the root first. */
+const foldersDownTo = (path: string) => {
+  const root = rootOf(path)
+  const folders: Array<string> = []
+  for (let folder = path; withoutEndingSeparator(folder).length > withoutEndingSeparator(root).length;) {
+    folders.unshift(folder)
+    folder = win32.dirname(folder)
+  }
+  return [root, ...folders]
+}
+
+/**
+ * On Windows, the folder `parts` below `base` lead to, each made where it is
+ * missing, as `ownFolders` gives it elsewhere. Windows keeps no mode bits, so
+ * every folder from the root of `base`'s drive or share down to the skill's
+ * own is read from one handle on it, not following it, on the worker thread
+ * that keeps a stop from waiting on a file system that stalls
+ * (`WindowsEntryCalls.Calls`), and refused when it is a link or a junction,
+ * which is not followed: whoever may change one, or the folder it is in,
+ * chooses where the tool reads; when its owner is another account than this
+ * user, the system and the administrators, or TrustedInstaller, which owns
+ * a drive's root as Windows installs it (`AccessList.wayOwnerProblemOf`);
+ * when its access list lets another account change it or what it holds,
+ * and for the tool's skills folder and the skill's own, which the tool
+ * lists, add to it (`AccessList.changeListProblem`); and, for the skill's
+ * own, when a file made in it would take a list that lets another account
+ * change it, that denies, or none of the folder's (`AccessList.passedToFileProblem`).
+ * Which groups this user is in is not read, so a grant of those rights to
+ * any group but the administrators refuses the folder, and no folder is named
+ * as one its group may write in.
+ *
+ * `base` is first held to how Windows reads it and Node opens it
+ * (`Storage.windowsProblemOf`), so that a pipe's or a device's name is
+ * refused before anything opens it; and refused when a part of it ends in a
+ * period or a space (`AccessList.readAsAnotherName`), which Windows drops
+ * from the part when a prefix of the path that ends there is read, so that
+ * the walk would read another folder than the one the install goes through.
+ * It is refused, too, where the file system resolves `base` on another
+ * drive or share than the one it names, as through a drive letter `subst`
+ * gives a folder, or one that names a share: whoever may change a folder
+ * above that one, or a junction on the way to it, which the walk from the
+ * drive's own root does not see, may change where the drive letter leads.
+ * Only the root is compared, so a short name, as `RUNNER~1`, or another
+ * case of a name below it, is taken.
+ *
+ * A missing folder is first judged by the list the folder above would give
+ * it (`AccessList.passedToFolder`), so that one that would be refused is not
+ * made; then it is made as `mkdir` makes it, and judged again as made.
+ * `xrio` changes no folder's list.
+ */
+const ownFoldersOnWindows = Effect.fn("SkillCommand.ownFoldersOnWindows")(function*(
+  base: string,
+  parts: ReadonlyArray<string>
+) {
+  const problem = yield* Storage.windowsProblemOf(base)
+  if (problem !== undefined) return yield* new SkillRefused({ reason: `${base}: ${problem}` })
+  const resolved = win32.resolve(base)
+  const dropped = resolved.slice(rootOf(resolved).length).split(win32.sep).find(AccessList.readAsAnotherName)
+  if (dropped !== undefined) {
+    return yield* new SkillRefused({
+      reason: `${base}: its part ${JSON.stringify(dropped)} ends in a period or a space, which Windows drops where the `
+        + "part ends a path, so that a folder on the way could not be read as itself: name it without that end"
+    })
+  }
+  const user = yield* AccessList.user.pipe(Effect.mapError(unread(base)))
+  const calls = yield* WindowsEntryCalls.Calls
+  /** Why a folder at `folder`, as `where` places it, whose list is `list`, may not be on the way, if it may not. */
+  const listProblem = (list: AccessList.AccessList, where: AccessList.WayFolder, last: boolean) =>
+    AccessList.changeListProblem(list, user, where) ?? (last ? AccessList.passedToFileProblem(list, user) : undefined)
+  const refused = (folder: string, why: string) => new SkillRefused({ reason: `${folder}: ${why}: ${advice}` })
+  const readAt = Effect.fn("SkillCommand.readAt")(function*(folder: string) {
+    return yield* calls.read(folder).pipe(Effect.mapError(unread(folder)))
+  })
+  const judged = Effect.fn("SkillCommand.judged")(function*(
+    folder: string,
+    read: AccessList.Read | undefined,
+    where: AccessList.WayFolder,
+    last: boolean
+  ) {
+    if (read === undefined) return yield* new SkillRefused({ reason: `${folder}: ${lookupWords("ENOENT")}` })
+    if (read.reparsePoint) {
+      return yield* new SkillRefused({
+        reason: `${folder} is a link or a junction, which xrio skill install does not follow on Windows: install the `
+          + "skill by a path without links or junctions"
+      })
+    }
+    if (read.kind !== "Folder") return yield* new SkillRefused({ reason: `${folder}: ${lookupWords("ENOTDIR")}` })
+    const why = listProblem(read.list, where, last) ?? AccessList.wayOwnerProblemOf(read.owner, user)
+    return why === undefined ? read : yield* refused(folder, why)
+  })
+  let above: AccessList.Read | undefined
+  for (const folder of foldersDownTo(resolved)) above = yield* judged(folder, yield* readAt(folder), "Above", false)
+  // A drive letter that stands for a folder, or names a share, resolves on another drive or share.
+  const real = yield* systemCall(() => realpath(resolved)).pipe(Effect.mapError(({ code }) => lookupFailed(base, code)))
+  if (rootKey(rootOf(real)) !== rootKey(rootOf(resolved))) {
+    return yield* new SkillRefused({
+      reason: `${base}: its drive stands for ${real}, as a drive subst gives a folder or one that names a share does, `
+        + "and whoever may change a folder or a junction on the way to that one may change where it leads: name the "
+        + "folder by its own path"
+    })
+  }
+  let folder = resolved
+  for (const [index, part] of parts.entries()) {
+    const next = win32.join(folder, part)
+    // The tool lists its skills folder and the skill's own, the last two.
+    const where = index >= parts.length - 2 ? "Read" : "Above"
+    const last = index === parts.length - 1
+    const found = yield* readAt(next)
+    if (found === undefined && above !== undefined) {
+      // What `mkdir` would give it: refused before it is made, rather than made and left.
+      const wouldTake = AccessList.passedToFolder(above.list)
+      const why = typeof wouldTake === "string" ? wouldTake : listProblem(wouldTake, where, last)
+      if (why !== undefined) return yield* refused(next, `as made, ${why}`)
+      yield* systemCall(() => mkdir(next)).pipe(
+        Effect.catch(({ code }) =>
+          code === "EEXIST" ? Effect.void : Effect.fail(new SkillNotWritten({ reason: writeReason(code, folder) }))
+        )
+      )
+    }
+    above = yield* judged(next, found ?? (yield* readAt(next)), where, last)
+    folder = next
+  }
+  return folder
+})
+
 /**
  * What is at the skill file's place: nothing; a regular file of this user's
- * or root's and its text; a folder; one another user owns; or anything else,
- * a link, a named pipe or a file this user cannot read among them.
+ * or root's and its text; a folder; one another user owns; on Windows, a
+ * file another account may change, with why (`existingOnWindows`); or
+ * anything else, a link, a named pipe or a file this user cannot read among
+ * them.
  */
 type Existing =
   | { readonly _tag: "Nothing" }
   | { readonly _tag: "File"; readonly text: string }
   | { readonly _tag: "Folder" }
   | { readonly _tag: "Another's" }
+  | { readonly _tag: "Changeable"; readonly reason: string }
   | { readonly _tag: "Other" }
 
 /**
@@ -372,13 +539,7 @@ const existingSkillFile = Effect.fn("SkillCommand.existingSkillFile")(function*(
             reading(path, () => file.read(buffer, offset, length, position)).pipe(Effect.map((read) => read.bytesRead)),
           mostRead
         )
-        if (bytes === undefined) return { _tag: "Other" } satisfies Existing
-        // A byte order mark is kept as the character it is, so that a file that starts with one reads as other text.
-        const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-        return Result.match(Result.try(() => decoder.decode(bytes)), {
-          onFailure: (): Existing => ({ _tag: "Other" }),
-          onSuccess: (text): Existing => ({ _tag: "File", text })
-        })
+        return bytes === undefined ? { _tag: "Other" } satisfies Existing : fileOf(bytes)
       }),
     (file, exit) => closedUnlessStopped(file, exit)
   ).pipe(
@@ -408,13 +569,72 @@ const existingSkillFile = Effect.fn("SkillCommand.existingSkillFile")(function*(
 })
 
 /**
+ * A regular file's `bytes` as what is at the skill file's place: its text,
+ * where they are UTF-8, and otherwise something `xrio` did not write. A byte
+ * order mark is kept as the character it is, so that a file that starts with
+ * one reads as other text.
+ */
+const fileOf = (bytes: Uint8Array): Existing => {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+  return Result.match(Result.try(() => decoder.decode(bytes)), {
+    onFailure: (): Existing => ({ _tag: "Other" }),
+    onSuccess: (text): Existing => ({ _tag: "File", text })
+  })
+}
+
+/**
+ * On Windows, what is at `path`, the skill file's place, as
+ * `existingSkillFile` tells it elsewhere: read from one handle on the entry
+ * itself, never followed, with its owner and, for a regular file, at most one
+ * byte past {@link mostRead} of its bytes, on the worker thread that keeps a
+ * stop from waiting on a file system that stalls (`WindowsEntryCalls.Calls`).
+ * An entry another account than this user, the system and the administrators
+ * owns is another's (`AccessList.ownerProblemOf`), a link among them. A
+ * folder, or a junction, which Windows takes for one, is a folder, which a
+ * file cannot be renamed over. A file link, which `--force` may replace by
+ * the rename that puts a file in place, never through it, is something
+ * `xrio` did not write. So is a file whose access list lets another account
+ * change it (`AccessList.fileChangeProblem`), whatever it holds, since what
+ * it holds may change after it is read: one `--force` replaces with a file
+ * that takes its folder's list. A file whose contents could not be opened,
+ * as one whose data this user may not read, though its entry could be, is
+ * A file whose contents could not be read, as one whose data this user may
+ * not read, ends the run and is kept, `--force` or not, since the read
+ * cannot tell a refusal of its data from a sharing violation of a file in
+ * use, which `--force` must not replace unread.
+ */
+const existingOnWindows = Effect.fn("SkillCommand.existingOnWindows")(function*(path: string) {
+  const calls = yield* WindowsEntryCalls.Calls
+  const found = yield* calls.read(path, mostRead).pipe(
+    Effect.mapError((error) =>
+      new SkillNotWritten({
+        reason: `${path}: its owner, access list and contents could not be read: ${error.reason}: move it away, or `
+          + "make it readable to this user, and run xrio skill install again"
+      })
+    )
+  )
+  if (found === undefined) return { _tag: "Nothing" } satisfies Existing
+  const user = yield* AccessList.user.pipe(Effect.mapError(unread(path)))
+  if (AccessList.ownerProblemOf(found.owner, user) !== undefined) return { _tag: "Another's" } satisfies Existing
+  if (found.kind === "Folder") return { _tag: "Folder" } satisfies Existing
+  if (found.reparsePoint) return { _tag: "Other" } satisfies Existing
+  const changeable = AccessList.fileChangeProblem(found.list, user)
+  if (changeable !== undefined) return { _tag: "Changeable", reason: changeable } satisfies Existing
+  return found.contents === undefined || found.contents.byteLength > mostRead
+    ? { _tag: "Other" } satisfies Existing
+    : fileOf(found.contents)
+})
+
+/**
  * The file system calls an install makes at the skill file's place: the open
- * of what is there and of the new file, and the link, rename and removal that
- * put the new file in place. Node's own, but where a test makes one fail, as an
- * `unlink` with `EIO`, or wait for ever.
+ * of what is there and of the new file, the read of the new file back, and
+ * the link, rename and removal that put the new file in place. Node's own,
+ * but where a test makes one fail, as an `unlink` with `EIO`, or wait for
+ * ever.
  */
 export interface PlacingCalls {
   readonly open: (path: string, flags: number, mode: number) => Promise<FileHandle>
+  readonly readFile: (path: string) => Promise<Uint8Array>
   readonly link: (existing: string, path: string) => Promise<void>
   readonly rename: (from: string, to: string) => Promise<void>
   readonly unlink: (path: string) => Promise<void>
@@ -422,7 +642,7 @@ export interface PlacingCalls {
 
 /** The file system calls an install makes at the skill file's place: Node's own, unless a test gives others. */
 export const SkillPlacing = Context.Reference<PlacingCalls>("xrio/xrio/SkillCommand/SkillPlacing", {
-  defaultValue: () => ({ open, link, rename, unlink })
+  defaultValue: () => ({ open, readFile: (path) => readFile(path), link, rename, unlink })
 })
 
 /**
@@ -445,6 +665,10 @@ export const SkillPlacing = Context.Reference<PlacingCalls>("xrio/xrio/SkillComm
  * file, if it stays, is `.SKILL.md.<twelve hexadecimal digits>` beside the
  * skill file, which no tool reads as a skill and no later run removes.
  *
+ * The new file is read back before it is put in place (`readsBack`), and
+ * removed, as on any failure, when it cannot be read or reads back
+ * otherwise.
+ *
  * It is not synced to the disk before it is put in place: a loss of power
  * just after it can leave the file empty, which the next run refuses as a
  * file it did not write, until it is run with `--force`. That keeps the
@@ -465,11 +689,19 @@ export const SkillPlacing = Context.Reference<PlacingCalls>("xrio/xrio/SkillComm
  *   user may write in, where the rename overwrites a `SKILL.md` the command
  *   never checked.
  */
-const writeWhole = Effect.fn("SkillCommand.writeWhole")(function*(folder: string, text: string, replace: boolean) {
+const writeWhole = Effect.fn("SkillCommand.writeWhole")(function*(
+  folder: string,
+  text: string,
+  replace: boolean,
+  onWindows: boolean
+) {
   const calls = yield* SkillPlacing
-  const path = `${folder}/${skillFileName}`
-  const staged = `${folder}/.${skillFileName}.${randomBytes(6).toString("hex")}`
-  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW
+  const separator = onWindows ? win32.sep : "/"
+  const path = `${folder}${separator}${skillFileName}`
+  const staged = `${folder}${separator}.${skillFileName}.${randomBytes(6).toString("hex")}`
+  // Windows has no `O_NOFOLLOW`, which Node leaves undefined there: an exclusive create takes no name already there,
+  // a link's included.
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0)
   const unremoved = (code: string | undefined) =>
     `${staged}, the file ${path} was first written to, could not be removed${codeWords(code)}: remove it`
   // A name already gone is removed: what is said of a removal the system refuses, if it is refused.
@@ -517,6 +749,7 @@ const writeWhole = Effect.fn("SkillCommand.writeWhole")(function*(folder: string
       Effect.gen(function*() {
         yield* writing(folder, () => file.writeFile(text))
         yield* writing(folder, () => file.close())
+        yield* readsBack(calls, staged, path, text)
         return yield* putInPlace
       }),
     // Run only once this run's open made the new file: closed, its own failure let go, and removed unless put in
@@ -549,6 +782,45 @@ const writeWhole = Effect.fn("SkillCommand.writeWhole")(function*(folder: string
   return { path, left }
 })
 
+/**
+ * The new file at `staged`, for the skill file's place `path`, read back
+ * whole through `calls` and compared with `text`, the bytes written: on
+ * Windows a folder may pass on to a file made in it a list that lets this
+ * user write it but not read it, which the lists' checks do not tell, since
+ * which groups this user is in is not read; elsewhere a umask may leave it
+ * no read bit for its owner. A file this user may not read is a refusal; one
+ * that cannot be read for another reason, or reads back otherwise, a step
+ * that failed.
+ *
+ * Node's open, as libuv makes it on Windows, asks for backup semantics on
+ * every file, so that it can open a folder too: a process whose token has
+ * SeBackupPrivilege enabled reads the file past its list, and the read-back
+ * passes there for a file the tool, run without that privilege, cannot
+ * read. That is a stated limit.
+ */
+const readsBack = Effect.fn("SkillCommand.readsBack")(function*(
+  calls: PlacingCalls,
+  staged: string,
+  path: string,
+  text: string
+) {
+  const bytes = yield* systemCall(() => calls.readFile(staged)).pipe(
+    Effect.mapError(({ code }) =>
+      code === "EACCES" || code === "EPERM"
+        ? new SkillRefused({
+          reason: `${path}: the file written for it could not be read back by this user${
+            codeWords(code)
+          }, as the access list or mode it took does not let this user read it: ${advice}`
+        })
+        : new SkillNotWritten({ reason: `${path}: the file written for it could not be read back${codeWords(code)}` })
+    )
+  )
+  if (!Buffer.from(bytes).equals(Buffer.from(text, "utf8"))) {
+    return yield* new SkillNotWritten({ reason: `${path}: the file written for it reads back otherwise` })
+  }
+  return undefined
+})
+
 /** What `xrio skill install` did for one tool. */
 type Outcome = "written" | "updated" | "replaced" | "unchanged"
 
@@ -577,8 +849,12 @@ const installSkill = Effect.fn("SkillCommand.installSkill")(function*(
   },
   SkillRefused | SkillNotWritten
 > {
+  const { platform } = yield* Place
+  if (platform === "win32") {
+    return yield* placeIn(yield* ownFoldersOnWindows(where.base, where.parts), [], text, force, true)
+  }
   const { folder, groupWritable } = yield* ownFolders(where.base, where.parts)
-  return yield* placeIn(folder, groupWritable, text, force)
+  return yield* placeIn(folder, groupWritable, text, force, false)
 })
 
 /** `installSkill`'s step once its folders are found: the file at `folder`'s skill file's place, looked at and written. */
@@ -586,10 +862,11 @@ const placeIn = Effect.fn("SkillCommand.placeIn")(function*(
   folder: string,
   groupWritable: ReadonlyArray<string>,
   text: string,
-  force: boolean
+  force: boolean,
+  onWindows: boolean
 ) {
-  const place = `${folder}/${skillFileName}`
-  const existing = yield* existingSkillFile(place)
+  const place = `${folder}${onWindows ? win32.sep : "/"}${skillFileName}`
+  const existing = yield* (onWindows ? existingOnWindows(place) : existingSkillFile(place))
   switch (existing._tag) {
     case "Folder":
       return yield* new SkillRefused({ reason: `${place} is a folder: remove it, and run xrio skill install again` })
@@ -604,12 +881,15 @@ const placeIn = Effect.fn("SkillCommand.placeIn")(function*(
   const ours = existing._tag === "File" && writtenUnchanged(existing.text)
   if (existing._tag !== "Nothing" && !ours && !force) {
     return yield* new SkillRefused({
-      reason: existing._tag === "File" && frontmatter.test(existing.text) && existing.text.includes(writtenByLine)
+      reason: existing._tag === "Changeable"
+        ? `${place}: ${existing.reason}, so it may not hold what it holds now: give --force to replace it with a file `
+          + "that takes its folder's access list, or move it away"
+        : existing._tag === "File" && frontmatter.test(existing.text) && existing.text.includes(writtenByLine)
         ? `${place} was written by xrio skill install and changed since: give --force to replace it, or move it away`
         : `${place} is not a skill file xrio skill install wrote: give --force to replace it, or move it away`
     })
   }
-  const { path, left } = yield* writeWhole(folder, text, existing._tag !== "Nothing")
+  const { path, left } = yield* writeWhole(folder, text, existing._tag !== "Nothing", onWindows)
   const outcome: Outcome = existing._tag === "Nothing" ? "written" : ours ? "updated" : "replaced"
   return { path, outcome, groupWritable, left }
 })
@@ -664,17 +944,6 @@ interface Where {
 }
 
 /**
- * Refuses (`SkillRefused`) on Windows, since this command judges who may
- * change a folder by its mode, which says nothing of that there.
- */
-const onAPlatformItRunsOn = Effect.fn("SkillCommand.onAPlatformItRunsOn")(function*() {
-  const { platform } = yield* Place
-  return platform === "win32"
-    ? yield* new SkillRefused({ reason: "xrio skill install does not run on Windows yet" })
-    : undefined
-})
-
-/**
  * Where `tool`'s skill goes: for `project`, below the working directory;
  * otherwise below the home folder, or, for Claude Code, below the folder
  * `CLAUDE_CONFIG_DIR` names when it is set and not empty, which Claude Code
@@ -696,10 +965,13 @@ const whereFor = Effect.fn("SkillCommand.whereFor")(function*(tool: SkillTool, p
     )
     const folder = Option.filter(named, (value) => value !== "")
     if (Option.isSome(folder)) {
-      if (!isAbsolute(folder.value)) {
+      // Fully qualified on Windows, where `\folder` and `C:folder` are read from the current drive or its folder.
+      if (!isFullyQualifiedOn(platform, folder.value)) {
         return yield* new SkillRefused({
-          reason:
-            `${claudeConfigVariable} is not an absolute path: set it to Claude Code's folder by its absolute path, or unset it`
+          reason: platform === "win32"
+            ? `${claudeConfigVariable} is not a fully qualified path, from a drive's letter and its separator or a `
+              + "share's server and name: set it to Claude Code's folder by its full path, or unset it"
+            : `${claudeConfigVariable} is not an absolute path: set it to Claude Code's folder by its absolute path, or unset it`
         })
       }
       if (folder.value.includes(replacementCharacter)) {
@@ -758,7 +1030,6 @@ const install = Command.make("install", skillFlags, ({ tool, project, force }) =
         })
     }).pipe(Effect.catch((error) => stopFor("the skill", error)))
     const text = stamped(source)
-    yield* onAPlatformItRunsOn().pipe(Effect.catch((error) => stopFor("the skill", error)))
     const tools: ReadonlyArray<SkillTool> = tool.length === 0 ? skillTools : [...new Set(tool)]
     for (const each of tools) {
       // A SIGINT or SIGTERM ends the run with 130 at its next step, and what it would have said after that step may
