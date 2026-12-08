@@ -124,6 +124,12 @@ below the list, or at an address the entry gives.
 - packages/engine/src/generated/chromeLocales.ts: generated from Chromium's
   locale data; Copyright The Chromium Authors; BSD-3-Clause, Chromium's
   license below.
+- patches/@effect__platform-node-shared@4.1.4.patch: a patch of Effect's
+  @effect/platform-node-shared 4.1.4, which the xrio package bundles: the
+  lines of Effect's it keeps around its changes, and a catch written after
+  Effect 4.2.1's own; Copyright 2023 Effectful Technologies Inc; MIT, its
+  text in that package's LICENSE. Its other lines are Xrio's, under the
+  license its first lines name.
 - tests/persona/SuperFastHash.ts: a translation of Paul Hsieh's
   SuperFastHash, for the tests; Copyright 2010 Paul Hsieh; BSD-3-Clause; its
   text in the file.

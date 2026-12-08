@@ -911,8 +911,8 @@ interface PackageNotice extends NoticeBody {
   readonly version: string
   /** For a package another embeds, the package that embeds it, by name and version. */
   readonly embeddedIn: string | undefined
-  /** The workspace's patch that changes it, by its path from the workspace's root. */
-  readonly patch: string | undefined
+  /** The workspace's patch that changes it, and what that patch says of itself. */
+  readonly patch: Patch | undefined
 }
 
 /** Another project's code that a package's source tree holds, which the host gives no version. */
@@ -1059,6 +1059,27 @@ const workspaceRootOf = Effect.fn("ThirdPartyNotices.workspaceRootOf")(function*
   return root
 })
 
+/**
+ * A workspace's patch: its file, by its path from the workspace's root, and
+ * what the patch says of itself before its first diff, such as its license,
+ * where it says anything.
+ */
+interface Patch {
+  readonly file: string
+  readonly says: string | undefined
+}
+
+/** What the patch at `file`, from `root`, says of itself before its first diff, or nothing. */
+const patchHeader = Effect.fn("ThirdPartyNotices.patchHeader")(function*(root: string, file: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const text = yield* fileSystem.readFileString(path.join(root, file)).pipe(
+    Effect.mapError((error) => new NoticesProblem({ message: `the patch ${file} cannot be read: ${error.message}` }))
+  )
+  const header = text.split(/^diff --git /mu)[0]?.trim() ?? ""
+  return header === "" ? undefined : header
+})
+
 /** The workspace's patches, each key of `patchedDependencies` with its patch file. */
 const workspacePatches = Effect.fn("ThirdPartyNotices.workspacePatches")(function*(root: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -1073,7 +1094,10 @@ const workspacePatches = Effect.fn("ThirdPartyNotices.workspacePatches")(functio
   const settings = yield* decodeWorkspaceSettings(parsed ?? {}).pipe(
     Effect.mapError(() => problem("its patchedDependencies is no mapping of packages to patch files"))
   )
-  return Object.entries(settings.patchedDependencies ?? {})
+  return yield* Effect.forEach(
+    Object.entries(settings.patchedDependencies ?? {}),
+    ([key, file]) => Effect.map(patchHeader(root, file), (says): readonly [string, Patch] => [key, { file, says }])
+  )
 })
 
 /**
@@ -1082,16 +1106,16 @@ const workspacePatches = Effect.fn("ThirdPartyNotices.workspacePatches")(functio
  * else of every version. Two ranges that hold it fail, as pnpm refuses them.
  */
 const patchOf = Effect.fn("ThirdPartyNotices.patchOf")(function*(
-  patches: ReadonlyArray<readonly [key: string, file: string]>,
+  patches: ReadonlyArray<readonly [key: string, patch: Patch]>,
   name: string,
   version: string
 ) {
-  const selected = patches.flatMap(([key, file]) => {
+  const selected = patches.flatMap(([key, patch]) => {
     const selector = patchSelectorOf(key)
-    return selector?.name === name ? [{ ...selector, key, file }] : []
+    return selector?.name === name ? [{ ...selector, key, patch }] : []
   })
   const exact = selected.find((selector) => selector.versions === "exact" && selector.version === version)
-  if (exact !== undefined) return exact.file
+  if (exact !== undefined) return exact.patch
   const ranges = selected.filter((selector) =>
     selector.versions === "range" && semver.satisfies(version, selector.version)
   )
@@ -1102,7 +1126,7 @@ const patchOf = Effect.fn("ThirdPartyNotices.patchOf")(function*(
       }`
     })
   }
-  return ranges[0]?.file ?? selected.find((selector) => selector.versions === "all")?.file
+  return ranges[0]?.patch ?? selected.find((selector) => selector.versions === "all")?.patch
 })
 
 /** The manifest of the package at `folder`. */
@@ -1778,7 +1802,7 @@ const readAdapted = Effect.fn("ThirdPartyNotices.readAdapted")(function*(
 const readPackage = Effect.fn("ThirdPartyNotices.readPackage")(function*(
   folder: string,
   folders: ReadonlySet<string>,
-  patches: ReadonlyArray<readonly [key: string, file: string]>,
+  patches: ReadonlyArray<readonly [key: string, patch: Patch]>,
   record: EmbeddedRecord
 ) {
   const path = yield* Path.Path
@@ -1846,7 +1870,10 @@ const noticesText = (listed: ReadonlyArray<Notice>): string => {
       `License: ${notice.license}`,
       ...notice.copyright,
       ...(notice._tag === "Package" && notice.patch !== undefined
-        ? [`Modified by the patch ${notice.patch} of the source this package is built from`]
+        ? [
+          `Modified by the patch ${notice.patch.file} of the source this package is built from`,
+          ...(notice.patch.says === undefined ? [] : ["The patch says of itself:", notice.patch.says])
+        ]
         : []),
       ...(notice._tag === "Adapted" ? [`Its notice, as taken from ${notice.takenFrom}`] : []),
       ...notice.files.flatMap(([file, text]) => ["", `---- ${file} ----`, "", text.trimEnd()])

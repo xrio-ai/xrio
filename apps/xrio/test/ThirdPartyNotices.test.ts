@@ -1223,10 +1223,14 @@ describe("writeThirdPartyNotices", () => {
 
   it.effect("names the workspace's patch of a package as pnpm chooses it, whatever the order of the keys", () =>
     Effect.gen(function*() {
+      const diff = "diff --git a/index.js b/index.js\n"
       const files: Files = Object.assign(
         {},
         ...["1.2.3", "1.5.0", "2.0.0"].map((version) => stored("lib", version, "MIT", { LICENSE: "MIT\n" })),
-        stored("@scope/always", "0.1.0", "MIT", { LICENSE: "MIT\n" })
+        stored("@scope/always", "0.1.0", "MIT", { LICENSE: "MIT\n" }),
+        Object.fromEntries(["any", "range", "always"].map((name) => [`patches/${name}.patch`, diff])),
+        // One that says what it is, and under which license, before its diff.
+        { "patches/exact.patch": `A patch of lib.\nLicense: MIT, and AGPL-3.0-only for its new lines.\n\n${diff}` }
       )
       const keys = [
         "  lib: patches/any.patch",
@@ -1251,14 +1255,28 @@ describe("writeThirdPartyNotices", () => {
         assert.strictEqual(patchOf("lib 1.5.0"), "patches/range.patch")
         assert.strictEqual(patchOf("lib 2.0.0"), "patches/any.patch")
         assert.strictEqual(patchOf("@scope/always 0.1.0"), "patches/always.patch")
+        // Its notice says what the patch says of itself, and only that patch's.
+        assert.include(
+          text,
+          "Modified by the patch patches/exact.patch of the source this package is built from\nThe patch says of "
+            + "itself:\nA patch of lib.\nLicense: MIT, and AGPL-3.0-only for its new lines.\n"
+        )
+        assert.strictEqual(text?.split("The patch says of itself:").length, 2)
       }
       // Two ranges that hold one version, which pnpm refuses too.
       const failed = yield* failure(
-        files,
+        { ...files, "patches/a.patch": diff, "patches/b.patch": diff },
         (root) => [storedModule(root, "lib", "1.5.0")],
         { settings: "patchedDependencies:\n  lib@^1.0.0: patches/a.patch\n  lib@>=1.4.0: patches/b.patch\n" }
       )
       assert.include(failed?.message, "lib 1.5.0 is in more than one range the workspace patches")
+      // A patch whose file is not there, which pnpm refuses too.
+      const missing = yield* failure(
+        files,
+        (root) => [storedModule(root, "lib", "1.5.0")],
+        { settings: "patchedDependencies:\n  lib: patches/gone.patch\n" }
+      )
+      assert.include(missing?.message, "the patch patches/gone.patch cannot be read")
     }))
 
   it.effect("leaves out the bundler's own modules, and fails on a module from anywhere else", () =>
@@ -1998,9 +2016,11 @@ describe("the xrio command's dependencies", () => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const root = yield* fileSystem.makeTempDirectoryScoped()
-        // The repository's own settings, so that its patches are named, in a
-        // workspace of the test's own, where the notices file is written.
+        // The repository's own settings and patches, so that its patches are
+        // named, with what each says of itself, in a workspace of the test's
+        // own, where the notices file is written.
         yield* fileSystem.copyFile(join(repositoryRoot, "pnpm-workspace.yaml"), join(root, "pnpm-workspace.yaml"))
+        yield* fileSystem.copy(join(repositoryRoot, "patches"), join(root, "patches"))
         yield* fileSystem.writeFileString(join(root, "package.json"), manifest("bundled", "0.0.0", "AGPL-3.0-only"))
         const folders = productionPackages()
         // pdf.js's legacy builds, which the content package reads PDFs with,
