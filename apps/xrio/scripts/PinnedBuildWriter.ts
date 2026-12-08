@@ -44,14 +44,15 @@ const decodeBuild = Schema.decodeUnknownResult(PinnableBuild)
  * Persona schema of each download's library, which `pinOfListFile` holds to
  * the one this release reads. Or why there
  * is none: the text is no list the Engine reads, it names no build, or its
- * first build is nightly, has no download, has a download `xrio browser install` cannot
+ * first build is from a different channel, has no download, has a download `xrio browser install` cannot
  * read, has a location database that cannot be read, or has a URL of either that
  * cannot be pinned, one that is not whole (`ReleaseList.wholeUrlProblem`), so
  * that `xrio browser install` reads it alike, and takes it, whatever address
  * the list is served from.
  */
 const pinOf = (
-  text: string
+  text: string,
+  nightly: boolean
 ): Result.Result<
   { readonly pin: PinnedBuild.PinnedBuild; readonly personaSchemas: Record<string, number> },
   string
@@ -66,7 +67,8 @@ const pinOf = (
   const pinnable = decodeBuild(first)
   if (Result.isFailure(pinnable)) return Result.fail(`its first build cannot be pinned: ${pinnable.failure.message}`)
   const { channel, downloads, locationDatabase, version } = pinnable.success
-  if (channel === "next") return Result.fail("its first build is for the next channel")
+  if (!nightly && channel === "next") return Result.fail("its first build is for the next channel")
+  if (nightly && channel !== "next") return Result.fail("its first build is for the stable channel")
   if (Object.keys(downloads).length === 0) return Result.fail(`its first build, ${version}, has no download`)
   const urls = [
     ...Object.entries(downloads).map(([platform, { url }]) => [`its download for ${platform}`, url] as const),
@@ -140,7 +142,7 @@ const systemOf = (platform: string): NodeJS.Platform | undefined =>
  * platform where Sessions present Personas has a library in another Persona
  * schema than this release reads, which the install there would refuse.
  */
-export const pinOfListFile = Effect.fn("PinnedBuildWriter.pinOfListFile")(function*(listFile: string) {
+export const pinOfListFile = Effect.fn("PinnedBuildWriter.pinOfListFile")(function*(listFile: string, nightly = false) {
   const fileSystem = yield* FileSystem.FileSystem
   const bytes = yield* fileSystem.readFile(listFile).pipe(
     Effect.mapError((error) => notWritten(`The release list cannot be read: ${error.message}`))
@@ -154,7 +156,7 @@ export const pinOfListFile = Effect.fn("PinnedBuildWriter.pinOfListFile")(functi
         + "Engine reads"
     )
   }
-  const pin = pinOf(text.success)
+  const pin = pinOf(text.success, nightly)
   if (Result.isFailure(pin)) return yield* notWritten(`The release list cannot be pinned: ${pin.failure}`)
   const { pin: pinned, personaSchemas } = pin.success
   const { downloads, version } = pinned
