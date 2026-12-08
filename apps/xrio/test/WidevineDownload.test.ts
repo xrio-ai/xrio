@@ -315,9 +315,10 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
           WidevineDownload.download(folder, browserVersion, source).pipe(Effect.provide(held))
         )
         yield* Deferred.await(reached)
-        const stopping = yield* Effect.forkChild(Fiber.interrupt(fiber))
-        released.resolve()
-        yield* Fiber.join(stopping)
+        // Released only after a stop that did not wait for it would have run its cleanup, so that such a stop's cleanup
+        // runs before the folder is made, as when Node's call ends late; a stop that waits ends after the release.
+        yield* Effect.forkChild(Effect.andThen(Effect.sleep("100 millis"), Effect.sync(() => released.resolve())))
+        yield* Fiber.interrupt(fiber)
         yield* Effect.promise(() => made.catch(() => undefined))
         assert.deepStrictEqual(yield* namesIn(folder), [])
       }))
