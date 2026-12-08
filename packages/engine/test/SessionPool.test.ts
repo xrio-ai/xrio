@@ -656,31 +656,87 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
     () =>
       Effect.gen(function*() {
         let launched = false
-        // The build's identifier, read before the launch, never answers, as on a share that stalls.
-        const error = yield* Effect.flip(Effect.flatMap(services, (provided) =>
-          SessionPool.make({
-            browser: {
-              executablePath: "/nonexistent/xrio-browser",
-              screen: { width: 1, height: 1 },
-              environment: {},
-              startTimeout: "200 millis"
-            },
-            launch: () => {
-              launched = true
-              return Effect.die("launched")
-            },
-            buildReads: { identifierOf: () => Effect.never, library: SessionPool.buildLibrary }
-          }).pipe(Effect.provide(provided))))
-        assert.strictEqual(error._tag, "BrowserLaunchError")
-        assert.strictEqual(
-          error.message,
-          "Could not start the browser at /nonexistent/xrio-browser: its build's files could not be read within 200ms"
-        )
+        // The build's identifier, read before the launch, does not answer until released, as on a share that
+        // stalls, and cannot be interrupted, as a read in Node's threads cannot be.
+        const released = yield* Deferred.make<void>()
+        const error = yield* Effect.flip(startingOn({
+          launch: () => {
+            launched = true
+            return Effect.die("launched")
+          },
+          buildReads: {
+            identifierOf: () => Effect.uninterruptible(Effect.as(Deferred.await(released), undefined)),
+            library: SessionPool.buildLibrary
+          }
+        }))
+        assert.strictEqual(error.message, buildFilesRefused)
         assert.isFalse(launched, "the browser was launched")
+        yield* Deferred.succeed(released, undefined)
       }),
     { timeout: 10_000 }
   )
+
+  // On Linux, where a started Xrio Browser's library is read.
+  it.effect.runIf(process.platform === "linux")(
+    "fails its browser's start, and closes it, where a read of the build's files after the launch never answers",
+    () =>
+      Effect.gen(function*() {
+        const browser = yield* makeStandInBrowser(undefined, { xrioBrowser: true })
+        const released = yield* Deferred.make<void>()
+        const held = Effect.uninterruptible(Deferred.await(released))
+        // Each read after the launch in turn: the library, then the identifier read again once it is loaded.
+        for (
+          const reads of [
+            { identifierOf: () => Effect.succeed("build-1"), library: () => Effect.andThen(held, Effect.never) },
+            {
+              identifierOf: (() => {
+                let read = 0
+                return () => (read++ === 0 ? Effect.succeed("build-1") : Effect.as(held, "build-1"))
+              })(),
+              library: () => Effect.succeed([])
+            }
+          ]
+        ) {
+          let closed = false
+          const error = yield* Effect.flip(startingOn({
+            launch: (options) =>
+              Effect.tap(browser.launch(options), () => Effect.addFinalizer(() => Effect.sync(() => (closed = true)))),
+            buildReads: reads
+          }))
+          assert.strictEqual(error.message, buildFilesRefused)
+          assert.isTrue(closed, "the launched browser was not closed")
+        }
+        yield* Deferred.succeed(released, undefined)
+      }).pipe(Effect.scoped),
+    { timeout: 10_000 }
+  )
 })
+
+/** The error of a start whose read of the build's files did not answer within `startingOn`'s limit. */
+const buildFilesRefused =
+  "Could not start the browser at /nonexistent/xrio-browser: its build's files could not be read within 200ms"
+
+/** Makes a pool, whose browser starts within 200 ms, with `options`' launch and reads, and gives why it failed. */
+const startingOn = (options: Pick<SessionPool.SessionPoolOptions, "launch" | "buildReads">) =>
+  Effect.flatMap(services, (provided) =>
+    SessionPool.make({
+      browser: {
+        executablePath: "/nonexistent/xrio-browser",
+        screen: { width: 1, height: 1 },
+        environment: {},
+        startTimeout: "200 millis"
+      },
+      ...options
+    }).pipe(
+      Effect.provide(provided),
+      Effect.scoped,
+      Effect.flip,
+      Effect.map((error) => {
+        assert.strictEqual(error._tag, "BrowserLaunchError")
+        return error
+      }),
+      Effect.flip
+    ))
 
 /** An answer that holds the answers to the first `times` commands `matches` picks, until `release` runs. */
 const holding = (matches: (command: Command) => boolean, times = 1) =>

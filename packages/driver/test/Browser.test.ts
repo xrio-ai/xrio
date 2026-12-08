@@ -3,7 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Effect, FileSystem, Layer, Logger, Path, PlatformError, References, Stream } from "effect"
+import { Deferred, Effect, FileSystem, Layer, Logger, Path, PlatformError, References, Stream } from "effect"
+import { execFileSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import * as Browser from "../src/Browser.ts"
@@ -662,7 +663,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     }))
 
   it.effect(
-    "refuses a browser whose file's read never answers within the start's limit, and never starts it",
+    "refuses a browser whose file's read never answers within the start's limit, never starts it, and reads it once",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -670,23 +671,41 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const marker = path.join(yield* fileSystem.makeTempDirectoryScoped(), "started")
         const executablePath = yield* browserScript(`touch '${marker}'\nexec sleep 60`)
         // The file system, but for the browser's file, whose open, as on a share that answers for its metadata and
-        // stalls for its contents, never answers.
-        const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis" }))
-          .pipe(
-            Effect.updateService(FileSystem.FileSystem, (real) =>
-              FileSystem.FileSystem.of({
-                ...real,
-                open: (file, openOptions) => file === executablePath ? Effect.never : real.open(file, openOptions)
-              }))
-          )
-        assert.strictEqual(
-          error.message,
-          `Could not start the browser at ${executablePath}: its file could not be read within 200ms`
-        )
+        // stalls for its contents, does not answer until released, and cannot be interrupted, as an open in Node's
+        // threads cannot be.
+        const released = yield* Deferred.make<void>()
+        let opens = 0
+        const stalling = Effect.updateService(FileSystem.FileSystem, (real) =>
+          FileSystem.FileSystem.of({
+            ...real,
+            open: (file, openOptions) => {
+              if (file !== executablePath) return real.open(file, openOptions)
+              opens += 1
+              return Effect.uninterruptible(Effect.andThen(Deferred.await(released), real.open(file, openOptions)))
+            }
+          }))
+        const launched = Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis" }))
+        const refused = `Could not start the browser at ${executablePath}: its file could not be read within 200ms`
+        // Refused while the open still waits, and again by a second launch, which reads nothing more meanwhile.
+        assert.strictEqual((yield* stalling(launched)).message, refused)
+        assert.strictEqual((yield* stalling(launched)).message, refused)
+        assert.strictEqual(opens, 1)
         assert.isFalse(yield* fileSystem.exists(marker), "the browser was started")
+        yield* Deferred.succeed(released, undefined)
       }),
     { timeout: 10_000 }
   )
+
+  it.effect("refuses a browser path that names no file, as a named pipe, without opening it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      // A named pipe with no writer, whose open would wait for one.
+      const executablePath = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
+      execFileSync("mkfifo", [executablePath])
+      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "10 seconds" }))
+      assert.strictEqual(error.message, `Could not start the browser at ${executablePath}: it is not a file`)
+    }))
 
   it.effect("starts a browser named by a bare name from the PATH it is given, not the working folder", () =>
     Effect.gen(function*() {

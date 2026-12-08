@@ -23,7 +23,7 @@ import * as CallerText from "./CallerText.ts"
 import * as Connection from "./Connection.ts"
 import type { Browser as BrowserDomain } from "./generated/protocol.ts"
 import * as PipeTransport from "./PipeTransport.ts"
-import { answeredWithin, releaseOnFailure } from "./Scopes.ts"
+import { answeredWithin, oneAtATime, releaseOnFailure } from "./Scopes.ts"
 import * as Seccomp from "./Seccomp.ts"
 import * as UserDataDir from "./UserDataDir.ts"
 import * as UserNamespaces from "./UserNamespaces.ts"
@@ -1095,9 +1095,21 @@ const connect = Effect.fn("Browser.connect")(function*(
  */
 const namesFolder = (path: string): boolean => basename(path) !== path
 
-/** Opens the file at `path` and reads its first byte, as starting it would. */
-const firstByteOf = (fileSystem: FileSystem.FileSystem, path: string) =>
-  Effect.scoped(Effect.flatMap(fileSystem.open(path), (file) => file.readAlloc(1)))
+/**
+ * Reads the program at `path` as starting it would: its metadata, then, where
+ * it is a file, its first byte. Anything else, as a folder or a named pipe,
+ * is refused without being opened, since an open of a named pipe with no
+ * writer would wait on it.
+ */
+const readProgram = Effect.fn("Browser.readProgram")(function*(fileSystem: FileSystem.FileSystem, path: string) {
+  const info = yield* fileSystem.stat(path)
+  if (info.type !== "File") return "it is not a file"
+  yield* Effect.scoped(Effect.flatMap(fileSystem.open(path), (file) => file.readAlloc(1)))
+  return undefined
+})
+
+/** The program reads `launch` waits for, one a path at a time (`Scopes.oneAtATime`). */
+const programReads = oneAtATime<string | undefined, PlatformError.PlatformError>()
 
 const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -1133,14 +1145,18 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   // Node's spawn opens it before it returns, with nothing that can stop it,
   // so a file on a share that stalls would hold the launch past any limit.
   // The read runs apart from the launch, so that a read or a close that
-  // never answers is left behind, not waited for. A file this user may run
+  // never answers is left behind, not waited for, and one a path at a time,
+  // so that launches of a browser on a share that stalls hold no more than
+  // one of Node's threads for files. A file this user may run
   // but not read, and a bare name, which the spawn looks up on the browser's
   // `PATH`, are left to the spawn. A share that stalls between this read and
   // the spawn, or only once the system maps the program, still holds it.
   if (namesFolder(options.executablePath)) {
-    yield* answeredWithin(
-      firstByteOf(fileSystem, options.executablePath).pipe(
-        Effect.catch((cause) => cause.reason._tag === "PermissionDenied" ? Effect.void : Effect.fail(notStarted(cause)))
+    const said = yield* answeredWithin(
+      programReads(options.executablePath, readProgram(fileSystem, options.executablePath)).pipe(
+        Effect.catch((cause) =>
+          cause.reason._tag === "PermissionDenied" ? Effect.succeed(undefined) : Effect.fail(notStarted(cause))
+        )
       ),
       startTimeout,
       () =>
@@ -1154,6 +1170,15 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
           })
         )
     )
+    if (said !== undefined) {
+      return yield* new BrowserLaunchError({
+        message: `Could not start the browser at ${
+          CallerText.withoutPlainTextSecrets(options.executablePath)
+        }: ${said}`,
+        stderr: "",
+        cause: undefined
+      })
+    }
   }
   // Releasing the scope stops the browser's whole process group, waiting
   // `forceKillAfter` before it escalates to SIGKILL.
