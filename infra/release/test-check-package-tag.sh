@@ -42,6 +42,7 @@ refused "is not v<version>" "an impossible day in February" v0.1.1-next.20260230
 refused "is not v<version>" "February 29 in a common year" v0.1.1-next.20260229 HEAD private
 refused "is not v<version>" "a thirteenth month" v0.1.1-next.20261301 HEAD private
 bash "$here/check-package-tag.sh" v0.1.1-next.20280229 HEAD private
+refused "is not v<version>" "a nightly date with a leading zero" v0.1.1-next.02061208 HEAD private
 git switch -qc scratch
 version 0.1.1
 refused "is not on origin/main" "a public release from a scratch branch" v0.1.1 HEAD public
