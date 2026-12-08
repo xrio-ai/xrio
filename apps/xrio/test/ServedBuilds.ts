@@ -9,11 +9,11 @@ import { type EntryJson, executableOfBuildCarrying, forVersion } from "@xrio-dev
 import { buildEpoch } from "@xrio-dev/engine/test/MaxMindDb"
 import { macBundle, macExecutable } from "@xrio-dev/engine/test/ReleaseFiles"
 import { signedList } from "@xrio-dev/engine/test/ReleaseSigning"
-import { Effect, FileSystem } from "effect"
-import { execFileSync } from "node:child_process"
+import { Duration, Effect, FileSystem, Schema } from "effect"
+import { type ChildProcess, execFile, execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createServer, type ServerResponse } from "node:http"
-import { dirname } from "node:path"
+import { dirname, win32 } from "node:path"
 
 /** This machine's platform, as a list names a download's. */
 export const platform = `${process.platform}-${process.arch}`
@@ -23,10 +23,27 @@ export const platform = `${process.platform}-${process.arch}`
  * as the Engine starts a browser: it answers each command over the
  * browser's pipes, its version among them, and ends when it is closed.
  */
-export const browserScript = (version: string, probe: "answers" | "refuses" | "is silent" = "answers") =>
+export const browserScript = (version: string, probe: Probe = "answers") =>
   `#!${process.execPath}
 const version = ${JSON.stringify(version)}
 const probe = ${JSON.stringify(probe)}
+${standIn()}`
+
+/** How a stand-in browser takes the probe the Engine tells Xrio Browser by: it answers, refuses it as Chrome does, or never answers. */
+type Probe = "answers" | "refuses" | "is silent"
+
+/** When a stand-in browser answers, and whether it closes when asked. */
+interface Timing {
+  /** How long it waits before it says its version: none by default. */
+  readonly answerAfter?: Duration.Duration | undefined
+  /** Whether it takes `Browser.close` as a command it never answers, and goes on running: no by default. */
+  readonly ignoresClose?: boolean | undefined
+}
+
+/** What a stand-in browser does, once `version` and `probe` are given, at `timing`. */
+const standIn = ({ answerAfter = Duration.zero, ignoresClose = false }: Timing = {}) =>
+  `const answerAfter = ${Duration.toMillis(answerAfter)}
+const ignoresClose = ${JSON.stringify(ignoresClose)}
 if (process.argv.includes("--version")) {
   console.log("Chromium " + version)
   process.exit(0)
@@ -47,6 +64,7 @@ input.on("data", (chunk) => {
       }
       continue
     }
+    if (message.method === "Browser.close" && ignoresClose) continue
     const result = message.method === "Browser.getVersion"
       ? { protocolVersion: "1.3", product: "HeadlessChrome/" + version, revision: "", userAgent: "", jsVersion: "" }
       : message.method === "SystemInfo.getProcessInfo"
@@ -54,7 +72,9 @@ input.on("data", (chunk) => {
       : message.method === "Storage.getCookies"
       ? { cookies: [] }
       : {}
-    out.write(JSON.stringify({ id: message.id, result }) + "\\0")
+    const answer = JSON.stringify({ id: message.id, result }) + "\\0"
+    if (message.method === "Browser.getVersion" && answerAfter > 0) setTimeout(() => out.write(answer), answerAfter)
+    else out.write(answer)
     // Both pipes closed as it ends, as a browser closes them.
     if (message.method === "Browser.close") {
       input.destroy()
@@ -63,6 +83,99 @@ input.on("data", (chunk) => {
   }
 })
 `
+
+/** A program a Windows test's file is made with failed, or ran past its time. */
+class WindowsProgramFailed extends Schema.TaggedError<WindowsProgramFailed>()("WindowsProgramFailed", {
+  message: Schema.String
+}) {}
+
+/** How long each program a Windows test's file is made with may take. */
+const windowsStep = Duration.seconds(60)
+
+/**
+ * Runs `command` with `args`, stopped where the test is, failing typed where
+ * it fails, cannot be started or runs past `windowsStep`: stopped, it has
+ * ended before this does, so that the files it uses are not removed under
+ * it.
+ */
+export const runStep = Effect.fn("ServedBuilds.runStep")(function*(command: string, args: ReadonlyArray<string>) {
+  const failed = (cause: unknown) =>
+    Effect.fail(new WindowsProgramFailed({ message: `${command} failed: ${String(cause)}` }))
+  yield* Effect.callback<void, WindowsProgramFailed>((resume) => {
+    let child: ChildProcess
+    try {
+      child = execFile(command, args, (error) => resume(error === null ? Effect.void : failed(error.message)))
+    } catch (cause) {
+      // Node throws, rather than calling back, for arguments it refuses, such as one holding a NUL.
+      resume(failed(cause))
+      return Effect.void
+    }
+    return Effect.callback<void>((ended) => {
+      if (child.exitCode !== null || child.signalCode !== null) return ended(Effect.void)
+      child.once("exit", () => ended(Effect.void))
+      child.kill()
+    })
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: windowsStep,
+      orElse: () =>
+        Effect.fail(new WindowsProgramFailed({ message: `${command} ran past ${Duration.format(windowsStep)}` }))
+    })
+  )
+})
+
+/**
+ * A program Windows starts, at `executable`, that runs `script`: a Node
+ * single executable application, made with `node --build-sea`, as Windows
+ * starts no script by its `#!` line.
+ */
+export const windowsProgram = Effect.fn("ServedBuilds.windowsProgram")(function*(executable: string, script: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const folder = yield* fileSystem.makeTempDirectoryScoped()
+  const main = win32.join(folder, "main.js")
+  yield* fileSystem.writeFileString(main, script)
+  const config = win32.join(folder, "sea.json")
+  yield* fileSystem.writeFileString(
+    config,
+    JSON.stringify({ main, output: executable, disableExperimentalSEAWarning: true })
+  )
+  yield* runStep(process.execPath, ["--build-sea", config])
+})
+
+/**
+ * The stand-in browser (`browserScript`) of `version`, at `timing`, as a
+ * Windows program runs it, which ends 1, saying nothing, when asked with
+ * `--version`, so that any use of the switch fails the test that runs it:
+ * Chromium on Windows does not answer the switch, and starts as a browser,
+ * so a browser's version there is the one it says started.
+ */
+export const windowsBrowserScript = (version: string, probe: Probe = "answers", timing: Timing = {}) =>
+  `if (process.argv.includes("--version")) process.exit(1)
+const version = ${JSON.stringify(version)}
+const probe = ${JSON.stringify(probe)}
+${standIn(timing)}`
+
+/**
+ * A build's archive for Windows, in the form the release's packer gives
+ * one, a `.tar.xz` of the PAX format: `chrome.exe` at its top, the stand-in
+ * browser of `version` as a Windows program (`windowsBrowserScript`),
+ * beside a file of its resources, packed by the system's own `tar`. It
+ * carries no Persona library, as Sessions present none on Windows.
+ */
+export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
+  function*(version: string, probe: Probe = "answers") {
+    const fileSystem = yield* FileSystem.FileSystem
+    const folder = yield* fileSystem.makeTempDirectoryScoped()
+    const build = win32.join(folder, "build")
+    yield* fileSystem.makeDirectory(build)
+    yield* windowsProgram(win32.join(build, "chrome.exe"), windowsBrowserScript(version, probe))
+    yield* fileSystem.writeFileString(win32.join(build, "resources.pak"), "x".repeat(4_096))
+    const archive = win32.join(folder, "build.tar.xz")
+    const systemTar = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe")
+    yield* runStep(systemTar, ["-cJf", archive, "--format", "pax", "-C", build, "chrome.exe", "resources.pak"])
+    return Buffer.from(yield* fileSystem.readFile(archive))
+  }
+)
 
 /** How a test's archive differs from a build's. */
 interface ArchiveOptions {

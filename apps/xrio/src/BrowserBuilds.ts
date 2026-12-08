@@ -18,11 +18,12 @@ import { DateTime, Duration, Effect, FileSystem, Option, Schema, Stream } from "
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { open, realpath } from "node:fs/promises"
-import { basename, sep } from "node:path"
+import { basename, sep, win32 } from "node:path"
 import type { AutoUpdateInstall } from "xrio-contract"
 import { joinedAsWritten } from "./Folders.ts"
 import * as OwnFiles from "./OwnFiles.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
+import * as WindowsSystem from "./WindowsSystem.ts"
 
 /** A build cannot be found, read, downloaded, verified or installed, and why. */
 class BrowserBuildProblem extends Schema.TaggedError<BrowserBuildProblem>()("BrowserBuildProblem", {
@@ -465,46 +466,80 @@ export const findInstalled = Effect.fn("BrowserBuilds.findInstalled")(function*(
 
 /**
  * Refuses `path` unless it is a file this user may run, as a build's
- * executable must be: `missing` says why where it is no file.
+ * executable must be: `missing` says why where it is no file. On Windows,
+ * which keeps no execute bit, and of which Node gives every file's mode
+ * without one, a file is enough: who may run it there is what its folder's
+ * access list lets through, which is private wherever this is asked: in a
+ * build installed, the list the browser directory passes on, as `current`
+ * and `findInstalled` check it (`buildFolder`) before this; in an install,
+ * the folder the archive is unpacked into, which the install makes private
+ * from the call that makes it (`Storage.makePrivateDirectory`).
  */
 const runnableFile = Effect.fn("BrowserBuilds.runnableFile")(function*(path: string, missing: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const info = yield* fileSystem.stat(path).pipe(Effect.mapError(() => problem(missing)))
   if (info.type !== "File") return yield* problem(missing)
-  return yield* (info.mode & 0o100) === 0 ? Effect.fail(problem("its executable may not be run")) : Effect.void
+  return yield* process.platform !== "win32" && (info.mode & 0o100) === 0
+    ? Effect.fail(problem("its executable may not be run"))
+    : Effect.void
 })
 
-/** How long a browser asked for its version may take to say it. */
+/** How long a browser asked for its version may take to say it, its file's read and its start included. */
 const versionLimit = Duration.seconds(10)
 
 /**
- * The version of the browser at `executablePath`, as it says when asked
- * with `--version`, such as `Chromium 156.0.8078.80`: its four numbers. It
- * runs with the environment a browser is given (`Browser.environmentFrom`)
- * and no other, since it has yet to show it is one, for `versionLimit` at
- * most.
+ * How `Browser.launch` starts the browser at `executablePath` as the Engine
+ * does: headless, in a fresh temporary profile, with the environment a
+ * browser is given and no other, within `startTimeout` to answer.
+ */
+const launchOptions = (executablePath: string, startTimeout: Duration.Duration): Browser.LaunchOptions => ({
+  executablePath,
+  headless: true,
+  screen: { width: 1920, height: 1080 },
+  webRtcPolicy: "disable_non_proxied_udp",
+  environment: Browser.environmentFrom(process.env),
+  startTimeout
+})
+
+/**
+ * Starts the browser at `executablePath` (`launchOptions`) for `use`, within
+ * `startTimeout` to answer; closed whatever `use` gives.
+ */
+const launchedFor = Effect.fn("BrowserBuilds.launchedFor")(function*<A, E, R>(
+  executablePath: string,
+  startTimeout: Duration.Duration,
+  use: (browser: Browser.Browser) => Effect.Effect<A, E, R>
+) {
+  return yield* Effect.scoped(Effect.flatMap(Browser.launch(launchOptions(executablePath, startTimeout)), use))
+})
+
+/**
+ * The version of the browser at `executablePath`, its four numbers, such as
+ * `156.0.8078.80`, with the environment a browser is given
+ * (`Browser.environmentFrom`) and no other, since it has yet to show it is
+ * one. On Linux and macOS, as it says when asked with `--version`, as
+ * `Chromium 156.0.8078.80`, without starting as a browser
+ * (`askedVersion`). On Windows, where Chromium answers `--version` only on
+ * POSIX systems, and otherwise starts as a browser, with its user's own
+ * profile where none is named, as it says over its pipes once started as the
+ * Engine starts it, in a fresh temporary profile (`startedVersion`).
+ *
+ * Said within `versionLimit`, or refused: a deadline that covers a read of
+ * the program's file before it is started, so that a program on a share
+ * that stalls is refused without being started, and its start up to its
+ * answer, but not its close, which runs after, so that a browser that
+ * answers in time and closes slowly is not refused. A share that stalls
+ * between that read and the start, which Node makes before it returns, is
+ * waited for past the deadline.
  */
 export const versionOf = Effect.fn("BrowserBuilds.versionOf")(function*(executablePath: string) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const said = yield* Effect.scoped(Effect.gen(function*() {
-    const handle = yield* spawner.spawn(
-      ChildProcess.make(executablePath, ["--version"], {
-        stdin: "ignore",
-        stderr: "ignore",
-        env: Browser.environmentFrom(process.env),
-        extendEnv: false
-      })
-    )
-    const [stdout, exitCode] = yield* Effect.all(
-      [handle.stdout.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode],
-      { concurrency: 2 }
-    )
-    return exitCode === 0 ? stdout : ""
-  })).pipe(
-    Effect.timeoutOption(versionLimit),
-    Effect.map(Option.getOrElse(() => "")),
-    Effect.orElseSucceed(() => "")
-  )
+  const fileSystem = yield* FileSystem.FileSystem
+  const said = yield* Effect.scoped(
+    Effect.gen(function*() {
+      yield* fileSystem.access(executablePath)
+      return process.platform === "win32" ? yield* startedVersion(executablePath) : yield* askedVersion(executablePath)
+    }).pipe(Effect.timeoutOption(versionLimit))
+  ).pipe(Effect.map(Option.getOrElse(() => "")), Effect.orElseSucceed(() => ""))
   const version = /\b(\d+\.\d+\.\d+\.\d+)\b/u.exec(said)?.[1]
   if (version === undefined || !Schema.is(ReleaseList.BuildVersion)(version)) {
     return yield* problem(`The browser ${executablePath} does not say its version`)
@@ -513,18 +548,69 @@ export const versionOf = Effect.fn("BrowserBuilds.versionOf")(function*(executab
 })
 
 /**
- * Runs `tar` to unpack `archive` into `folder`, which tells the archive's
- * compression from its first bytes. It is given `PATH` alone, so that no
- * variable of the user's, as `TAR_OPTIONS`, changes how it unpacks.
+ * What the browser at `executablePath` says over its pipes, started
+ * (`launchOptions`), open until the scope closes: given no deadline of its
+ * own, as `versionOf`'s holds the whole read.
+ */
+const startedVersion = Effect.fn("BrowserBuilds.startedVersion")(function*(executablePath: string) {
+  const browser = yield* Browser.launch(launchOptions(executablePath, Duration.infinity))
+  return browser.version.product
+})
+
+/** What the browser at `executablePath` writes when asked with `--version`, once it has ended 0, or nothing. */
+const askedVersion = Effect.fn("BrowserBuilds.askedVersion")(function*(executablePath: string) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const handle = yield* spawner.spawn(
+    ChildProcess.make(executablePath, ["--version"], {
+      stdin: "ignore",
+      stderr: "ignore",
+      env: Browser.environmentFrom(process.env),
+      extendEnv: false
+    })
+  )
+  const [stdout, exitCode] = yield* Effect.all(
+    [handle.stdout.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode],
+    { concurrency: 2 }
+  )
+  return exitCode === 0 ? stdout : ""
+})
+
+/**
+ * The `tar` an install unpacks with, and the environment it is given, so
+ * that no variable of the user's, as `TAR_OPTIONS`, changes how it unpacks.
+ * On Windows, the system's own, `tar.exe` by its full path in the system
+ * folder as Windows gives it (`WindowsSystem.systemFolder`): a `tar` that
+ * `PATH` finds first there may be another, as the GNU tar of Git for
+ * Windows, which reads the drive letter of an archive's path as a remote
+ * host to connect to. It is given no variable of `xrio`'s own; Node's launch
+ * there adds those of this process's that a Windows program needs to start,
+ * such as `SystemRoot` and `PATH`, where the environment lacks them, and
+ * `TAR_OPTIONS` is none of them. Elsewhere, the one `PATH` finds, given
+ * `PATH` alone.
+ */
+const unpacker = Effect.fn("BrowserBuilds.unpacker")(function*() {
+  if (process.platform !== "win32") {
+    return { command: "tar", env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" } }
+  }
+  const folder = yield* WindowsSystem.systemFolder().pipe(
+    Effect.mapError((error) => problem(`it could not be unpacked: ${error.reason}`))
+  )
+  return { command: win32.join(folder, "tar.exe"), env: {} }
+})
+
+/**
+ * Runs `tar` (`unpacker`) to unpack `archive` into `folder`, which tells
+ * the archive's compression from its first bytes.
  */
 const unpack = Effect.fn("BrowserBuilds.unpack")(function*(archive: string, folder: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const { command, env } = yield* unpacker()
   const failure = yield* Effect.scoped(Effect.gen(function*() {
     const handle = yield* spawner.spawn(
-      ChildProcess.make("tar", ["-xf", archive, "-C", folder], {
+      ChildProcess.make(command, ["-xf", archive, "-C", folder], {
         stdin: "ignore",
         stdout: "ignore",
-        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+        env,
         extendEnv: false
       })
     )
@@ -599,19 +685,14 @@ const startsAs = Effect.fn("BrowserBuilds.startsAs")(function*(
   version: string,
   startTimeout: Duration.Duration
 ) {
-  const started = yield* Effect.scoped(
-    Effect.gen(function*() {
-      const browser = yield* Browser.launch({
-        executablePath,
-        headless: true,
-        screen: { width: 1920, height: 1080 },
-        webRtcPolicy: "disable_non_proxied_udp",
-        environment: Browser.environmentFrom(process.env),
-        startTimeout
-      })
-      const xrio = yield* SessionPool.isXrioBrowser(browser.connection, startTimeout)
-      return { says: Browser.versionOfProduct(browser.version.product), xrio }
-    })
+  const started = yield* launchedFor(
+    executablePath,
+    startTimeout,
+    (browser) =>
+      Effect.map(
+        SessionPool.isXrioBrowser(browser.connection, startTimeout),
+        (xrio) => ({ says: Browser.versionOfProduct(browser.version.product), xrio })
+      )
   ).pipe(Effect.mapError((error) => problem(`its browser does not start as the Engine starts it: ${error.message}`)))
   if (started.says !== version) {
     return yield* problem(`its browser, started, says it is ${started.says}, where the list gives ${version}`)
@@ -809,7 +890,7 @@ const startTimeout = Duration.seconds(30)
  *   unpacked, into a folder of its own.
  * - Its executable must resolve, links followed, to a file inside that folder
  *   that this user may run, say, asked, the version the list gives
- *   (`versionOf`), carry, where Sessions present Personas, a Persona library
+ *   (`versionOf`), off Windows, where asking starts it, carry, where Sessions present Personas, a Persona library
  *   for that version that this release reads and whose entries pass its
  *   checks (`SessionPool.buildLibrary`), and start as the Engine starts a
  *   browser and say it again (`startsAs`). The folder is then made this
@@ -893,10 +974,14 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
       "its archive holds no executable where the list says"
     )
     yield* runnableFile(executable, "its archive holds no executable where the list says")
-    const says = yield* versionOf(executable).pipe(
-      Effect.mapError(() => problem("its browser does not say its version"))
-    )
-    if (says !== version) return yield* problem(`its browser says it is ${says}, where the list gives ${version}`)
+    // Asked without starting it, off Windows; on Windows, where a build answers `--version` by starting, its
+    // version is the one it says started, which `startsAs` checks, from an archive the list's SHA-256 holds.
+    if (process.platform !== "win32") {
+      const says = yield* versionOf(executable).pipe(
+        Effect.mapError(() => problem("its browser does not say its version"))
+      )
+      if (says !== version) return yield* problem(`its browser says it is ${says}, where the list gives ${version}`)
+    }
     // As the Engine loads it when the browser starts, by the resolved path the default gives it (`current`), so
     // that no build is installed whose Sessions could not start.
     if (SessionPool.presentsPersonasOn(process.platform)) {
