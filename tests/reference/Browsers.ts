@@ -338,11 +338,13 @@ export interface ReferenceMode {
 /**
  * The reference's launch: only what control needs, Chromium's feature
  * defaults as Xrio Browser's build has them, except the field-trial state
- * Xrio Browser presents (`FieldTrials.ts`), Xrio Browser's screen and window
- * size, the switch that trusts the HTTPS fixture, which Xrio Browser gets
- * too, and the upstream proxy on the Proxy Source route.
+ * Xrio Browser presents (`FieldTrials.ts`), and Xrio Browser's screen and
+ * window size; then the caller's `more`, and a blank first page.
  */
-const referenceSwitches = (userDataDir: string, mode: ReferenceMode, fixture: Fixture): ReadonlyArray<string> => [
+export const referenceSwitches = (
+  userDataDir: string,
+  more: ReadonlyArray<string> = []
+): ReadonlyArray<string> => [
   "--remote-debugging-pipe",
   `--user-data-dir=${userDataDir}`,
   "--no-first-run",
@@ -350,12 +352,22 @@ const referenceSwitches = (userDataDir: string, mode: ReferenceMode, fixture: Fi
   "--disable-field-trial-config",
   ...fieldTrialSwitches,
   `--window-size=${screen.width},${screen.height}`,
+  ...more,
+  "about:blank"
+]
+
+/**
+ * What the reference's launch adds for the probe site in `mode`: the switch
+ * that trusts the HTTPS fixture, which Xrio Browser gets too, the upstream
+ * proxy on the Proxy Source route, headless mode where `mode` asks for it,
+ * and the information bar hidden where it asks for that.
+ */
+const modeSwitches = (mode: ReferenceMode, fixture: Fixture): ReadonlyArray<string> => [
   trustFixture(fixture),
   // The proxy for every request, loopback included, which Chrome would otherwise send around it.
   ...(mode.route === "ProxySource" ? [`--proxy-server=${fixture.proxyUrl}`, "--proxy-bypass-list=<-loopback>"] : []),
   ...(mode.headless ? ["--headless", `--screen-info={${screen.width}x${screen.height}}`] : []),
-  ...(mode.withoutInfobar === true ? ["--test-type=gpu"] : []),
-  "about:blank"
+  ...(mode.withoutInfobar === true ? ["--test-type=gpu"] : [])
 ]
 
 /**
@@ -397,7 +409,7 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
   const environment = { ...inherited, ...display?.environment }
   const { connection, version } = yield* start(
     executablePath,
-    [...(display?.switches ?? []), ...referenceSwitches(userDataDir, mode, fixture)],
+    [...(display?.switches ?? []), ...referenceSwitches(userDataDir, modeSwitches(mode, fixture))],
     environment
   )
   // In a window of its own, as each Session's page is: new windows cascade

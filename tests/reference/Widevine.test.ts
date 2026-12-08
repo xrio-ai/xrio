@@ -5,8 +5,7 @@ import { Browser, BrowserContext, Page, Targets } from "@xrio-dev/driver"
 import { Duration, Effect, FileSystem } from "effect"
 import { dirname, join } from "node:path"
 import { windowsSession } from "../persona/Sessions.ts"
-import { screen, start } from "./Browsers.ts"
-import { fieldTrialSwitches } from "./FieldTrials.ts"
+import { referenceSwitches, screen, start } from "./Browsers.ts"
 import { type Answers, queryNames, sameVersion, serve, widevine } from "./KeySystems.ts"
 import { checkIsolated, executable, ReferenceSetupError } from "./Setup.ts"
 
@@ -66,17 +65,7 @@ const readReference = Effect.fn("Widevine.readReference")(function*(answersOf: A
   const display = yield* Browser.virtualDisplay(screen, directory, inherited)
   const { connection, version } = yield* start(
     yield* executable("XRIO_REFERENCE_PATH", "Chrome for Testing of the same version"),
-    [
-      ...display.switches,
-      "--remote-debugging-pipe",
-      `--user-data-dir=${userDataDir}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--disable-field-trial-config",
-      ...fieldTrialSwitches,
-      `--window-size=${screen.width},${screen.height}`,
-      "about:blank"
-    ],
+    [...display.switches, ...referenceSwitches(userDataDir)],
     { ...inherited, ...display.environment }
   )
   return { version, answers: yield* answersOf(connection.send("Target.createTarget", { url, newWindow: true })) }
