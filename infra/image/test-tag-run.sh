@@ -197,3 +197,5 @@ if ((failures > 0)); then
   exit 1
 fi
 echo "tag-run.sh: every case passed"
+
+python3 -B "$here/test-nightly-tag.py"

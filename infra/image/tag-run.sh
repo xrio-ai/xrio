@@ -40,8 +40,9 @@ fi
 (($# == 3)) || die "usage: tag-run.sh [--wait-for-artifact <seconds>] <owner/name> <tag> <commit>"
 repository=$1 tag=$2 commit=$3
 [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "$repository is not a repository name."
+here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../release/package-tag.sh
-source "$(dirname "$0")/../release/package-tag.sh"
+source "$here/../release/package-tag.sh"
 read_package_tag "$tag" || die "The tag $tag is not a package release tag."
 version=$npm_version
 [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || die "$commit is not a commit's full name."
@@ -100,8 +101,9 @@ retained=$(kept_artifact "$run") || die "Could not read the image artifact for $
 [[ -n $retained ]] || die "The run $run of $tag no longer has its artifact $artifact, which is kept 3 days: make that run again, then run this workflow's push jobs again."
 
 releases=$(gh api --paginate --slurp "repos/$repository/releases?per_page=100")
-alias=$(python3 -c '
-import datetime, json, re, sys
+alias=$(PYTHONPATH="$here" python3 -B -c '
+import json, re, sys
+from nightly_tag import nightly_version
 tag, version, date = sys.argv[1:]
 releases = [release for page in json.load(sys.stdin) for release in page]
 prerelease = bool(date)
@@ -110,21 +112,6 @@ published = [release["tag_name"] for release in releases
 if tag not in published:
     sys.exit()
 if prerelease:
-    part = r"(0|[1-9][0-9]{0,15})"
-    pattern = re.compile(rf"v{part}\.{part}\.{part}-next\.([1-9][0-9]{{7}})")
-
-    def nightly_version(name):
-        match = pattern.fullmatch(name)
-        if match is None:
-            return None
-        base = tuple(map(int, match.groups()[:3]))
-        if max(base) > 2**53 - 1:
-            return None
-        try:
-            return datetime.date.fromisoformat(match[4]), base
-        except ValueError:
-            return None
-
     current = nightly_version(tag)
     if not any(other is not None and other > current for other in map(nightly_version, published)):
         print("next")

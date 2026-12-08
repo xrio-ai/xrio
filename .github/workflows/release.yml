@@ -3,9 +3,10 @@ name: Release
 
 # A release of one build of Xrio Browser, made when its tag is pushed:
 # browser-<version>, browser-<version>-<n> for a later build of the same
-# version, on the commit the build was made from. The nightly prerelease
-# tag browser-<version>-next.<yyyymmdd> needs the matching package workflow
-# before it can start a run. Anyone with write access to
+# version, on the commit the build was made from. A nightly browser tag
+# browser-<version>-next.<yyyymmdd> prepares the browser draft first.
+# The dated package tag follows for the same built main commit.
+# Anyone with write access to
 # the repository can push such a tag; a fork cannot, and no pull request
 # starts this workflow. Before the tag, a maintainer packs the build on the
 # build server into ~/xrio/ci/releases/<tag>/, which the runners mount
