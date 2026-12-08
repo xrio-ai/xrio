@@ -697,16 +697,18 @@ for (const [rule, what, edit] of edits) {
 
 // Run the publish steps against a file-backed registry. The latest copy can
 // fail before the registry changes its tag or after the change takes effect.
+const manifestDigest = (manifest) => "sha256:" + createHash("sha256").update(manifest).digest("hex")
 const registryFixture = () => {
   const work = mkdtempSync(join(tmpdir(), "image-source-promotion-"))
   const state = join(work, "tags.json")
-  const digest = (manifest) => "sha256:" + createHash("sha256").update(manifest).digest("hex")
   const initial = { latest: "old image", "latest-source": "old source" }
   try {
-    writeFileSync(join(work, "python3"), "#!/bin/sh\nprintf '%s\\n' '" + digest("new source") + "'\n", { mode: 0o755 })
+    writeFileSync(join(work, "python3"), "#!/bin/sh\nprintf '%s\\n' '" + manifestDigest("new source") + "'\n", {
+      mode: 0o755
+    })
     writeFileSync(
       join(work, "skopeo"),
-      "#!/usr/bin/env node\n" + `
+      `#!/usr/bin/env node
 const { readFileSync, writeFileSync } = require("node:fs")
 const { createHash } = require("node:crypto")
 const state = process.env.FIXTURE_TAGS

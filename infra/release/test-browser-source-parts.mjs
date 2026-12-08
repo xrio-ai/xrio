@@ -5,8 +5,8 @@ import { sourcePartsMatch } from "./check-browser-source-parts.mjs"
 
 const version = "156.0.8078.80"
 const prefix = "xrio-browser-" + version + ".source.tar.xz.part"
-const digest = (text) => createHash("sha256").update(text).digest("hex")
-const asset = (index) => ({ name: prefix + index, digest: "sha256:" + digest(String(index)), size: index + 1 })
+const sha256Of = (text) => createHash("sha256").update(text).digest("hex")
+const asset = (index) => ({ name: prefix + index, digest: "sha256:" + sha256Of(String(index)), size: index + 1 })
 const line = ({ name, digest }, index) => digest.slice(7) + (index % 2 === 0 ? " *" : "  ") + name
 const sums = (parts) => parts.map(line).join("\n") + "\n"
 
@@ -25,10 +25,12 @@ for (let count = 1; count <= 32; count++) {
       assert.equal(sourcePartsMatch(version, [rest[0], ...rest], sums(rotated)), false)
     }
     assert.equal(
-      sourcePartsMatch(version, [{ ...removed, digest: "sha256:" + digest("different") }, ...rest], sums(rotated)),
+      sourcePartsMatch(version, [{ ...removed, digest: "sha256:" + sha256Of("different") }, ...rest], sums(rotated)),
       false
     )
     assert.equal(sourcePartsMatch(version, [{ ...removed, size: 0 }, ...rest], sums(rotated)), false)
   }
 }
-console.log("Browser source parts accept complete numbered sets and refuse gaps, duplicates and wrong digests")
+process.stdout.write(
+  "Browser source parts accept complete numbered sets and refuse gaps, duplicates and wrong digests\n"
+)
