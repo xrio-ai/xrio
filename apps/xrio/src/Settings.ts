@@ -1039,7 +1039,8 @@ const flaggedSettings = {
       + "nothing. Where Sessions present Personas, as on Linux, it installs only a build whose own Persona library "
       + "this release can use, which it loads before anything is installed. Once it has installed one, it fetches "
       + "the location database the list gives that build, as xrio browser update does, where no setting names the "
-      + "location database; a database it cannot fetch leaves the build installed"
+      + "location database; a database it cannot fetch leaves the build installed. Nightly packages give the "
+      + `manual install command instead: ${PinnedBuild.nightlyInstallCommand}`
   }, Effect.succeed(false)),
   releaseList: optional({
     key: ["releaseList"],
@@ -1915,9 +1916,15 @@ export const readSettings = Effect.fn("Settings.read")(
       ),
       Effect.provideService(ConfigFile, files)
     )
-    const nightlyPin = options.channel === undefined ? yield* PinnedBuild.readNightly() : undefined
+    const nightlyPin = options.channel === undefined
+      ? yield* PinnedBuild.readNightly().pipe(Effect.mapError(({ message }) => new SettingProblem({ message })))
+      : undefined
     const channel = options.channel === "next" ? "next" : nightlyPin?.channel
     const platform = ReleaseList.thisPlatform()
+    const archive = nightlyPin === undefined ? undefined : PinnedBuild.pinnedFor(nightlyPin, platform)
+    const nightly = archive === undefined || nightlyPin === undefined
+      ? undefined
+      : { version: nightlyPin.version, ...archive }
     const locationDatabase = channel === "next" && reads.locationDatabase.source._tag === "Default"
       ? { ...reads.locationDatabase, value: nightlyLocationDatabase(place.platform, reads.locationDatabase.value) }
       : reads.locationDatabase
@@ -1934,15 +1941,12 @@ export const readSettings = Effect.fn("Settings.read")(
           SessionPool.runnableBuilds().pipe(Effect.option)
         ]).pipe(
           Effect.flatMap(([directory, runnable]) =>
-            Option.isSome(directory) && Option.isSome(runnable)
-              ? BrowserBuilds.current(directory.value, runnable.value, platform, channel)
+            Option.isSome(directory) && Option.isSome(runnable) && (channel !== "next" || nightly !== undefined)
+              ? BrowserBuilds.current(directory.value, runnable.value, platform, nightly)
               : Effect.succeedNone
           ),
-          Effect.map((installed) => {
-            const found = nightlyPin === undefined
-              ? installed
-              : Option.filter(installed, (build) => PinnedBuild.matchesOn(nightlyPin, platform, build))
-            return Option.match(found, {
+          Effect.map((installed) =>
+            Option.match(installed, {
               onNone: () => ({ ...reads.browser, value: Option.none<string>() }),
               onSome: ({ defaultFile, executablePath }) => ({
                 ...reads.browser,
@@ -1950,7 +1954,7 @@ export const readSettings = Effect.fn("Settings.read")(
                 defaultFile
               })
             })
-          }),
+          ),
           Effect.mapError((error) => new SettingProblem({ message: error.message }))
         )
     const { autoUpdate, releaseCheck, releaseList, siteHonorRetryAfter, siteMaxRetryAfterMs } = reads
@@ -1976,7 +1980,10 @@ export const readSettings = Effect.fn("Settings.read")(
           + "XRIO_SITE_HONOR_RETRY_AFTER or siteLimits.honorRetryAfter in xrio.yaml"
       })
     }
-    const browserRead: typeof browser & { readonly channel?: ReleaseList.Build["channel"] } = { ...browser, channel }
+    const browserRead: typeof browser & {
+      readonly channel?: ReleaseList.Build["channel"]
+      readonly nightly?: BrowserBuilds.NightlyBuild | undefined
+    } = { ...browser, channel, nightly }
     return {
       files: files.map(({ path, role }) => ({ path, role })),
       reads: { ...reads, browser: browserRead, locationDatabase }
@@ -2059,8 +2066,9 @@ const isTextList = (value: unknown): value is ReadonlyArray<string> =>
  * and `null` with no `engine`; but where no setting names it, the build
  * this release runs by default, by the path of the file that names it
  * (`BrowserBuilds.currentName`) in the browser directory as the system
- * resolves it (`BrowserBuilds.Default.defaultFile`), whichever build that
- * is: so that once `xrio browser update` or `autoUpdate` has made another
+ * resolves it (`BrowserBuilds.Default.defaultFile`). Nightly defaults
+ * identify the package pin by that path. Stable defaults keep the path
+ * whichever build they name: once `xrio browser update` or `autoUpdate` has made another
  * build the default, which the next Engine that starts runs, a command
  * still uses the Engine that runs the build before it, as the settings it
  * was started with are the command's, while two browser directories'

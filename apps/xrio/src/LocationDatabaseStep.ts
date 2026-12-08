@@ -99,8 +99,8 @@ export interface Build {
 
 /** The build this release pins (`Build`), with the pin's database. */
 export interface Pinned extends Build {
-  /** The channel of the package pin. Stable pins omit it. */
-  readonly channel?: ReleaseList.Build["channel"]
+  /** The identity of the pinned nightly archive. Stable pins omit it. */
+  readonly nightly?: BrowserBuilds.NightlyBuild | undefined
   /** The database the pin names for it, none where the pin names none. */
   readonly database: PinnedBuild.PinnedDatabase | undefined
 }
@@ -180,7 +180,7 @@ export const take = Effect.fn("LocationDatabaseStep.take")(function*<R>(input: {
   if (setting.source._tag !== "Default") return skipped({ _tag: "OwnFile" })
   const file = setting.value
   const { pinned } = input
-  const now = yield* BrowserBuilds.current(input.directory, input.runnable, input.platform, pinned?.channel).pipe(
+  const now = yield* BrowserBuilds.current(input.directory, input.runnable, input.platform, pinned?.nightly).pipe(
     Effect.result
   )
   const found = Result.isSuccess(now) ? Option.getOrUndefined(now.success) : undefined
@@ -219,7 +219,8 @@ export const take = Effect.fn("LocationDatabaseStep.take")(function*<R>(input: {
   const release = yield* input.release.pipe(Effect.result)
   if (Result.isFailure(release)) return failed(release.failure.message)
   const { list, listUrl } = release.success
-  const usable = ReleaseList.locationDatabaseOf(list, listUrl, version, build, input.platform, pinned?.channel)
+  const channel = pinned?.nightly === undefined ? undefined : "next"
+  const usable = ReleaseList.locationDatabaseOf(list, listUrl, version, build, input.platform, channel)
   if (Result.isFailure(usable)) return failed(usable.failure)
   const { database } = usable.success
   if (pinned?.database !== undefined && !PinnedBuild.isPinnedDatabase(database, pinned.database)) {

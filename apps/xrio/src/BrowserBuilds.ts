@@ -16,7 +16,7 @@ import { Browser } from "@xrio-dev/driver"
 import { AccessList, ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { DateTime, Duration, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { open, realpath } from "node:fs/promises"
 import { basename, sep, win32 } from "node:path"
 import type { AutoUpdateInstall } from "xrio-contract"
@@ -112,6 +112,9 @@ type FolderRecord = typeof FolderRecord.Type
 
 const decodeRecord = Schema.decodeUnknownOption(Schema.fromJsonString(FolderRecord))
 
+/** The archive identity of the nightly default a package can run. */
+export type NightlyBuild = Pick<FolderRecord, "version" | "build" | "sha256">
+
 /**
  * The name of the file in the browser directory that names the build `xrio`
  * runs by default on `platform`, this one's (`ReleaseList.thisPlatform`) by
@@ -121,16 +124,23 @@ const decodeRecord = Schema.decodeUnknownOption(Schema.fromJsonString(FolderReco
  * other builds, or of one on another platform, whose download is another
  * build. Releases of one major version share the file, and each judges
  * whether it reads the library of the build it names (`current`). None for
- * a release made for no version that can be told, which runs no build. A
- * nightly install has its own default so stable packages keep their build.
+ * a release made for no version that can be told. A nightly default is
+ * specific to its package's pin so separate nightlies can run side by side
+ * and an Engine started with one cannot be reused by another.
  */
 export const currentName = (
   runnable: ReleaseList.Runnable,
   platform: string = ReleaseList.thisPlatform(),
-  channel?: ReleaseList.Build["channel"]
+  nightly?: NightlyBuild
 ): string | undefined => {
   const name = ReleaseList.runsName(runnable)
-  return name === undefined ? undefined : `current-${platform}-${name}${channel === "next" ? "-next" : ""}.json`
+  if (name === undefined) return undefined
+  const suffix = nightly === undefined ?
+    "" :
+    `-next-${
+      createHash("sha256").update(JSON.stringify([nightly.version, nightly.build, nightly.sha256])).digest("hex")
+    }`
+  return `current-${platform}-${name}${suffix}.json`
 }
 
 /** The browser directory `directory`, as the system resolves it, if it exists, refused unless it is this user's own. */
@@ -290,9 +300,9 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
   directory: string,
   runnable: ReleaseList.Runnable,
   platform: string = ReleaseList.thisPlatform(),
-  channel?: ReleaseList.Build["channel"]
+  nightly?: NightlyBuild
 ) {
-  const name = currentName(runnable, platform, channel)
+  const name = currentName(runnable, platform, nightly)
   if (name === undefined) return Option.none()
   const folder = yield* ownFolder(directory)
   if (Option.isNone(folder)) return Option.none()
@@ -332,12 +342,17 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
   )
   if (!(yield* libraryUsable(executablePath, found.version))) return Option.none()
   const record = yield* readRecord(build)
-  if (Option.getOrUndefined(record)?.channel !== channel) {
-    return Option.none()
-  }
   const recorded = Option.isSome(record) && record.value.version === found.version
     && record.value.build === found.build && record.value.sha256 === found.sha256
     && record.value.executable === found.executable
+  if (nightly === undefined) {
+    if (Option.getOrUndefined(record)?.channel === "next") return Option.none()
+  } else if (
+    !recorded || record.value.channel !== "next" || found.version !== nightly.version
+    || found.build !== nightly.build || found.sha256 !== nightly.sha256
+  ) {
+    return Option.none()
+  }
   return Option.some({
     version: found.version,
     build: recorded ? found.build : undefined,
@@ -783,9 +798,9 @@ const keptDefault = Effect.fn("BrowserBuilds.keptDefault")(function*(
   resolved: string,
   runnable: ReleaseList.Runnable,
   keeps: (installed: Default) => boolean,
-  channel?: ReleaseList.Build["channel"]
+  nightly?: NightlyBuild
 ) {
-  const now = yield* current(resolved, runnable, undefined, channel).pipe(Effect.orElseSucceed(() => Option.none()))
+  const now = yield* current(resolved, runnable, undefined, nightly).pipe(Effect.orElseSucceed(() => Option.none()))
   return Option.map(
     Option.filter(now, keeps),
     (kept) => ({ executablePath: kept.executablePath, current: kept.version, madeCurrentByAnother: true })
@@ -855,7 +870,8 @@ export const select = Effect.fn("BrowserBuilds.select")(function*(
   options: SelectOptions
 ) {
   const { record } = found
-  const defaultFile = currentName(runnable, undefined, record.channel)
+  const nightly = record.channel === "next" ? record : undefined
+  const defaultFile = currentName(runnable, undefined, nightly)
   if (defaultFile === undefined) {
     return yield* problem(
       `Xrio Browser ${record.version} was not made the default: this release of xrio is made for no version`
@@ -868,7 +884,7 @@ export const select = Effect.fn("BrowserBuilds.select")(function*(
     options.lockWait ?? lockWait,
     busy,
     Effect.gen(function*() {
-      const kept = yield* keptDefault(resolved, runnable, options.keeps, record.channel)
+      const kept = yield* keptDefault(resolved, runnable, options.keeps, nightly)
       if (Option.isSome(kept)) return kept.value
       const again = yield* recordIn(joinedAsWritten(resolved, found.name))
       if (Option.isNone(again) || !sameRecord(again.value.record, record)) {
@@ -948,7 +964,8 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const { download: listed, url } = usable
-  const defaultFile = currentName(runnable, undefined, options.channel)
+  const nightly = options.channel === "next" ? { version, build: listed.build, sha256: listed.sha256 } : undefined
+  const defaultFile = currentName(runnable, undefined, nightly)
   if (defaultFile === undefined) {
     return yield* problem(`Xrio Browser ${version} was not installed: this release of xrio is made for no version`)
   }
@@ -1028,7 +1045,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
           options.keeps ??
             ((installed) =>
               ReleaseList.standsFor(runnable, installed, { version, build: listed.build }, options.order ?? [])),
-          options.channel
+          nightly
         )
         // Another install made a build that stands for this one current meanwhile.
         if (Option.isSome(kept)) return kept.value

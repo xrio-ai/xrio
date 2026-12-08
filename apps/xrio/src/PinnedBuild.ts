@@ -84,13 +84,9 @@ export const read = Effect.fn("PinnedBuild.read")(function*() {
   )
 })
 
-/** The package pin when it can be read and explicitly names the nightly channel. */
+/** The package pin if it marks a nightly. An invalid or unreadable pin remains an error. */
 export const readNightly = Effect.fn("PinnedBuild.readNightly")(
-  () =>
-    read().pipe(
-      Effect.map((pin) => Option.getOrUndefined(Option.filter(pin, ({ channel }) => channel === "next"))),
-      Effect.orElseSucceed(() => undefined)
-    )
+  () => read().pipe(Effect.map((pin) => Option.getOrUndefined(Option.filter(pin, ({ channel }) => channel === "next"))))
 )
 
 /** The command a nightly package gives when a user asks for a stable update. */
@@ -138,13 +134,3 @@ export const isPinned = (
   version: string,
   pinned: PinnedDownload
 ): boolean => installed.version === version && installed.build === pinned.build && installed.sha256 === pinned.sha256
-
-/** Whether the installed browser is the one this package pins for the given platform. */
-export const matchesOn = (
-  pin: PinnedBuild,
-  platform: string,
-  installed: Parameters<typeof isPinned>[0]
-): boolean => {
-  const pinned = pinnedFor(pin, platform)
-  return pinned !== undefined && isPinned(installed, pin.version, pinned)
-}

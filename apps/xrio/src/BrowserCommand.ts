@@ -204,7 +204,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   const address = yield* requireListAddress
   const listUrl = new URL(address)
   const runnable = yield* SessionPool.runnableBuilds().pipe(Effect.catch(failed))
-  const nightly = (yield* PinnedBuild.readNightly()) !== undefined
+  const nightly = (yield* PinnedBuild.readNightly().pipe(Effect.catch(failed))) !== undefined
   // A nightly package's settings are for its Engine. Manual updates compare against the stable default.
   const named = nightly || reads.browser.source._tag === "Default" ? Option.none<string>() : reads.browser.value
   const installed = yield* BrowserBuilds.current(directory, runnable).pipe(
@@ -391,8 +391,9 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
   Command.withDescription(
     "Update the stable browser default to the newest compatible security build, from a release list signed by "
       + "a key this release trusts, verified by its SHA-256. Where no setting names the location database, fetch "
-      + "the one the list gives the stable default, unless the one in place is as new. Nightly packages install "
-      + `their pinned build with ${PinnedBuild.nightlyInstallCommand}`
+      + "the one the list gives the stable default, unless the one in place is as new. Stable packages compare "
+      + "against the configured browser when there is one. Nightly packages always compare against the stable "
+      + `default. Install the nightly pin with ${PinnedBuild.nightlyInstallCommand}`
   )
 )
 
@@ -488,6 +489,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
       return { release, usable: yield* downloadIn(release) }
     })
     : undefined
+  const nightlyBuild = channel === "next" ? { version, ...pinned } : undefined
   const isPinned = (installed: BrowserBuilds.Installed) => PinnedBuild.isPinned(installed, version, pinned)
   const wins = stillWins(reads.browser)
   const ending = wins === "" ? "; xrio runs it from the next Engine that starts" : wins
@@ -509,7 +511,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
         platform,
         // The pinned build is the default now, whatever browser a setting names, which wins only as the Engine runs.
         namedBrowser: undefined,
-        pinned: { version, build: pinned.build, database: pin.value.locationDatabase, channel },
+        pinned: { version, build: pinned.build, database: pin.value.locationDatabase, nightly: nightlyBuild },
         release
       }).pipe(Effect.flatMap((step) => sayDatabaseStep(step, reads.browser)))
     )
@@ -526,7 +528,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   // A default that cannot be run, or, on Linux and macOS, whose folder is not this user's alone, which `current`
   // refuses, is replaced, and its folder kept. On Windows a build that is not private refuses the install itself: the
   // browser directory's open walks all it holds and refuses it while that build is there.
-  const installed = yield* BrowserBuilds.current(directory, runnable, platform, channel).pipe(
+  const installed = yield* BrowserBuilds.current(directory, runnable, platform, nightlyBuild).pipe(
     Effect.orElseSucceed(() => Option.none())
   )
   if (Option.isSome(installed) && isPinned(installed.value)) {
@@ -708,20 +710,14 @@ const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(i
   // The build this release runs, looked up here alone, since the settings were read without it: one that is refused,
   // or cannot be read, is left out of the profile's note, and the profile is the browser directory's all the same; no
   // other build is judged, as another release installed it and checks it with its own command.
-  const platform = ReleaseList.thisPlatform()
-  const channel = reads.browser.channel
-  const pin = channel === "next" ? yield* PinnedBuild.readNightly() : undefined
-  const installed = yield* SessionPool.runnableBuilds().pipe(
-    Effect.flatMap((runnable) => BrowserBuilds.current(directory, runnable, platform, channel)),
-    Effect.map((build) =>
-      Option.getOrUndefined(
-        channel === "next"
-          ? Option.filter(build, (found) => pin !== undefined && PinnedBuild.matchesOn(pin, platform, found))
-          : build
-      )
-    ),
-    Effect.orElseSucceed(() => undefined)
-  )
+  const { channel, nightly } = reads.browser
+  const installed = channel === "next" && nightly === undefined
+    ? undefined
+    : yield* SessionPool.runnableBuilds().pipe(
+      Effect.flatMap((runnable) => BrowserBuilds.current(directory, runnable, undefined, nightly)),
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined)
+    )
   return yield* write({ _tag: "Builds", directory: yield* systemPath(directory) }, installed)
 })
 
