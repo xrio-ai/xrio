@@ -934,12 +934,22 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 60_000 })
 
-  // Launch cleanup needs the live clock to give a launcher socket time to start listening.
-  it.live(
+  it.effect(
     "tries each build once under one claim, whichever builds are tried between, and two begins at once once",
     () => {
       const { layer } = warnings()
       return Effect.gen(function*() {
+        // Keep other tests' launch directories out of this scan. Their launchers may still be starting.
+        const fileSystem = yield* FileSystem.FileSystem
+        const temporaryRoot = yield* fileSystem.makeTempDirectoryScoped()
+        const previous = process.env["TMPDIR"]
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env["TMPDIR"]
+            else process.env["TMPDIR"] = previous
+          })
+        )
+        process.env["TMPDIR"] = temporaryRoot
         const { directory } = yield* withDefault(older)
         // Each served as another build's archive, so that each install fails its check.
         const sent = yield* archiveOf(older)
