@@ -314,6 +314,30 @@ describe("serializeWithin", () => {
     assert.strictEqual(escapes, 1)
   })
 
+  it("rejects text and attributes already over the bound without scanning for escapes", () => {
+    const value = "&".repeat(1_001)
+    let codeUnitsRead = 0
+    const watched = Object.assign(new String(value), {
+      charCodeAt: (index: number) => {
+        codeUnitsRead++
+        return value.charCodeAt(index)
+      }
+    })
+    const withText = parsed("<!doctype html><body><p>x</p>", options)
+    const text = withText.querySelector("p")?.firstChild
+    const withAttribute = parsed("<!doctype html><body><p title=\"x\"></p>", options)
+    const attribute = withAttribute.querySelector("p")?.getAttributeNode("title")
+    assert.isOk(text)
+    assert.isOk(attribute)
+    if (!text || !attribute) return
+    Object.defineProperty(text, "data", { value: watched })
+    Object.defineProperty(attribute, "value", { value: watched })
+
+    assert.isUndefined(serializeWithin(withText, options, 1_000))
+    assert.isUndefined(serializeWithin(withAttribute, options, 1_000))
+    assert.strictEqual(codeUnitsRead, 0)
+  })
+
   it("never writes a text or an attribute whose escapes would pass the bound, however long they would make it", () => {
     // Escaped, each would be longer than JavaScript holds: 110 Mi characters
     // of `&`, five each, and 90 Mi of `"` in an attribute, six each.
