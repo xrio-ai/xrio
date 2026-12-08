@@ -3270,6 +3270,18 @@ class MacSignedTest(SignedApp, unittest.TestCase):
         archive = self.root / name
         return archive, pack.pack_signed(self.unsigned, self.signed_tar(), archive, self.fixture.repo)
 
+    def test_refuses_a_signed_repack_of_an_older_archive_with_the_shader_cache(self):
+        name = f"{VERSIONED}/Resources/gpu_shader_cache.bin"
+        cache = b"precompiled shader cache"
+        previous = pack.unpacked(self.unsigned, self.root / "previous")
+        self.fixture.write(previous.folder / name, cache)
+        previous.modes[name] = pack.REGULAR
+        self.unsigned = self.root / "previous.tar.xz"
+        pack.write(self.unsigned, previous.folder, previous.modes, previous.targets)
+        self.fixture.write(self.app / name, cache)
+        with self.assertRaisesRegex(pack.PackError, "holds the omitted ANGLE Metal shader cache"):
+            self.pack_signed()
+
     def test_holds_the_signed_app_with_the_library_and_a_build_file_and_not_the_packaging_folder(self):
         archive, _ = self.pack_signed()
         library = {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}

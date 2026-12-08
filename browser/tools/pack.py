@@ -236,9 +236,9 @@ it, go in as links. It reads no list and runs no gn: the build removes the
 framework's other versions itself, keeping only its own and Current
 (chrome/BUILD.gn's clean_up_old_versions, by
 chrome/tools/build/mac/clean_up_old_versions.py), and the checksum ties
-what is packed to the build, so a file an earlier build of other settings
-left in the bundle is in the checksum, and packed, as Chromium's packaging
-would copy it. It leaves nothing out. A link whose target is absolute, is
+the complete bundle to the build. The release archive leaves out the
+precompiled ANGLE Metal shader cache, which the checksum still covers.
+A link whose target is the omitted cache or is absolute, is
 not written in its shortest form, leaves the bundle by its text or where
 the system resolves it, or names nothing there or a folder that holds
 nothing, and a pseudo-locale's folder, named as build/config/locales.gni's
@@ -1121,9 +1121,11 @@ def check_license_files(tree, repo):
 
 
 def plan(src, repo, out, record):
-    """Every file and link the archive holds but the build file, by its path
-    in it: the build's, then its fonts where its system ships them, then the
-    Persona library and the license files."""
+    """Plan the files and links used to verify the build and make the archive.
+
+    Include the complete built app, the shipped fonts, the Persona library
+    and the license files. archive_payload selects what ships.
+    """
     files = taken_from_build(src, out, record)
     if record.system.fonts:
         files.update(font_files(out))
@@ -1703,9 +1705,8 @@ WINDOWS = System(
     stripping=None,
 )
 
-# A macOS build leaves nothing of its bundle out, as Chromium's packaging
-# copies it whole (chrome/installer/mac/signing/pipeline.py), and nothing of
-# the packaging folder its release signs the bundle with. Its build records
+# Verify the complete macOS bundle and the packaging folder its release
+# uses to sign it. archive_payload selects the files to include. The build records
 # no target system, and its inputs are hashed as a Linux build's,
 # browser-inputs.sh knowing no other. A macOS build applies no Persona, so a
 # Session on a Mac presents the Mac's fonts.
@@ -2623,6 +2624,9 @@ def pack_signed(unsigned, signed, archive, repo=REPOSITORY):
         raise PackError(f"{archive} exists already")
     with tempfile.TemporaryDirectory(prefix=".packing-", dir=archive.parent) as scratch:
         built = unpacked(unsigned, Path(scratch) / "built")
+        for name in (*built.modes, *built.targets):
+            if MAC_SHADER_CACHE.fullmatch(name):
+                raise PackError(f"{unsigned} holds the omitted ANGLE Metal shader cache: {name}")
         folders = {MAC_BUNDLE, MAC_PACKAGING, PERSONAS}
         known = {BUILD_FILE, *LICENSE_FILES}
         unknown = sorted(name for name in {*built.modes, *built.targets}
@@ -2749,7 +2753,10 @@ def main(arguments):
             return 1
         print("\n".join(paths))
         return 0
-    parser = argparse.ArgumentParser(description="Pack a Linux, Windows or macOS build of Xrio Browser.")
+    parser = argparse.ArgumentParser(
+        description="Pack a Linux, Windows or macOS build of Xrio Browser.",
+        epilog="The macOS archive omits the precompiled ANGLE Metal shader cache.",
+    )
     inventory_mode = parser.add_mutually_exclusive_group()
     inventory_mode.add_argument("--require-inventory", action="store_true", help="require the release license check")
     inventory_mode.add_argument("--inventory-only", action="store_true", help="print the findings without packing")
