@@ -63,5 +63,39 @@ class ReadArchiveTest(unittest.TestCase):
                 self.assertIn(f"does not hold a nonempty {name} file", result.stderr)
 
 
+    def test_generated_framework_paths_refuse_the_shader_cache(self):
+        generator = random.Random(32294)
+        with TemporaryDirectory() as scratch:
+            archive = Path(scratch) / "browser.tar.xz"
+            artifacts = [(name, tarfile.REGTYPE, b"license") for name in LICENSES]
+            for _ in range(12):
+                version = ".".join(str(generator.randrange(10_000)) for _ in range(4))
+                identity = json.dumps({"version": version, "inputs": generator.randbytes(8).hex()}).encode()
+                common = [*artifacts, ("xrio-build.json", tarfile.REGTYPE, identity)]
+                framework = [
+                    "Chromium.app", "Contents", "Frameworks", "Chromium Framework.framework",
+                    "Versions", version,
+                ]
+                cache = "gpu_shader_cache.bin"
+                path = [*framework, "Resources", cache]
+                equivalent = ["/".join(path), "./" + "/".join(path)]
+                equivalent.append("".join(
+                    part + generator.choice(("/", "//", "/./")) for part in path[:-1]
+                ) + cache)
+                for name in equivalent:
+                    with self.subTest(name=name):
+                        result = self.run_reader(archive, [*common, (name, tarfile.REGTYPE, b"cache")])
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("holds the omitted ANGLE Metal shader cache", result.stderr)
+                other = [
+                    "/".join([*framework, "Resources", f"{cache}.txt"]),
+                    "/".join([*framework, "Resources", "other", cache]),
+                ]
+                result = self.run_reader(archive, [
+                    *common, *((name, tarfile.REGTYPE, b"resource") for name in other),
+                ])
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
