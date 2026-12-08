@@ -24,10 +24,7 @@ import {
   Schema
 } from "effect"
 import { createHash, randomUUID } from "node:crypto"
-import { readFileSync, statSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { mkdtempDisposableSync, readFileSync, statSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
@@ -303,17 +300,19 @@ const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
   )
 
 describe.skipIf(process.platform === "win32")("autoUpdate", () => {
-  beforeEach(async () => {
-    // Browser launch scans this root. Another test's launcher may still be starting and need a grace wait.
+  beforeEach(() => {
+    // A shared root can make launch cleanup wait for another test's launcher.
+    // Use a short path for browser sockets and set it before the hook can time out.
     const previous = process.env["TMPDIR"]
-    const temporaryRoot = await mkdtemp(join(tmpdir(), "xrio-"))
-    process.env["TMPDIR"] = temporaryRoot
-    return async () => {
+    const temporaryRoot = mkdtempDisposableSync("/tmp/xrio-")
+    process.env["TMPDIR"] = temporaryRoot.path
+    return () => {
       if (previous === undefined) delete process.env["TMPDIR"]
       else process.env["TMPDIR"] = previous
-      await rm(temporaryRoot, { recursive: true, force: true })
+      temporaryRoot.remove()
     }
   })
+
   // On the live clock, so that the time the default file says is compared with when the archive was asked for.
   it.live("installs the build it is handed beside the one xrio ran, makes it the default, and logs it", () => {
     const { annotations, layer, logged } = warnings()
