@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type Duration, Effect, Exit, Fiber, Scope } from "effect"
+import { Effect, Exit, Fiber, Scope } from "effect"
 
 /**
  * Runs an acquisition in a child of the current scope, and closes that child
@@ -22,36 +22,17 @@ export const releaseOnFailure = <A, E, R>(
   )
 
 /**
- * `effect`, run on a fiber of its own, which no scope holds, and waited for
- * at most `duration`, past which `orElse` gives the result: for a step that
- * may never answer, as a read of a share that stalls. The caller stops
- * waiting then, where an interrupted step would be waited for until it
- * stopped, which a step that cannot be stopped, as an acquisition, never
- * does; the step goes on alone, and must end by itself. Such a step holds
- * one of Node's threads for files while it waits, which `oneAtATime` keeps
- * to one a file.
- */
-export const answeredWithin: <A, E, R, A2, E2, R2>(
-  effect: Effect.Effect<A, E, R>,
-  duration: Duration.Input,
-  orElse: () => Effect.Effect<A2, E2, R2>
-) => Effect.Effect<A | A2, E | E2, R | R2> = Effect.fn("Scopes.answeredWithin")(function*<A, E, R, A2, E2, R2>(
-  effect: Effect.Effect<A, E, R>,
-  duration: Duration.Input,
-  orElse: () => Effect.Effect<A2, E2, R2>
-) {
-  const fiber = yield* Effect.forkDetach(effect, { startImmediately: true })
-  return yield* Fiber.join(fiber).pipe(Effect.timeoutOrElse({ duration, orElse }))
-})
-
-/**
- * A runner of steps by a key, as a file's path, each on a fiber of its own,
- * which no scope holds, one at a time a key: a step asked for while another
- * of its key still runs gives that one's result, rather than starting again.
- * So steps that `answeredWithin` leaves behind, as reads of a share that
- * stalls, which each hold one of Node's few threads for files until the
- * share answers, hold no more than one a key, however often they are asked
- * for, and leave the others to the rest of the process's file work.
+ * A runner of steps that may never answer, as reads of a share that stalls,
+ * by a key, as a file's path. Each step runs on a fiber of its own, which no
+ * scope holds, so that a caller that stops waiting, as by a timeout, is not
+ * held: an interrupted step would be waited for until it stopped, which a
+ * step that cannot be stopped, as an acquisition, never does. The step goes
+ * on alone, and must end by itself. And one runs at a time a key: a step
+ * asked for while another of its key still runs gives that one's result,
+ * rather than starting again, so that steps left behind, each holding one of
+ * Node's few threads for files until the share answers, hold no more than
+ * one a key, however often they are asked for, and leave the others to the
+ * rest of the process's file work.
  */
 export const oneAtATime = <A, E>() => {
   const running = new Map<string, Fiber.Fiber<A, E>>()

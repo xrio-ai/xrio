@@ -23,7 +23,7 @@ import * as CallerText from "./CallerText.ts"
 import * as Connection from "./Connection.ts"
 import type { Browser as BrowserDomain } from "./generated/protocol.ts"
 import * as PipeTransport from "./PipeTransport.ts"
-import { answeredWithin, oneAtATime, releaseOnFailure } from "./Scopes.ts"
+import { oneAtATime, releaseOnFailure } from "./Scopes.ts"
 import * as Seccomp from "./Seccomp.ts"
 import * as UserDataDir from "./UserDataDir.ts"
 import * as UserNamespaces from "./UserNamespaces.ts"
@@ -1152,23 +1152,23 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   // `PATH`, are left to the spawn. A share that stalls between this read and
   // the spawn, or only once the system maps the program, still holds it.
   if (namesFolder(options.executablePath)) {
-    const said = yield* answeredWithin(
-      programReads(options.executablePath, readProgram(fileSystem, options.executablePath)).pipe(
-        Effect.catch((cause) =>
-          cause.reason._tag === "PermissionDenied" ? Effect.succeed(undefined) : Effect.fail(notStarted(cause))
-        )
+    const said = yield* programReads(options.executablePath, readProgram(fileSystem, options.executablePath)).pipe(
+      Effect.catch((cause) =>
+        cause.reason._tag === "PermissionDenied" ? Effect.succeed(undefined) : Effect.fail(notStarted(cause))
       ),
-      startTimeout,
-      () =>
-        Effect.fail(
-          new BrowserLaunchError({
-            message: `Could not start the browser at ${
-              CallerText.withoutPlainTextSecrets(options.executablePath)
-            }: its file could not be read within ${Duration.format(Duration.fromInputUnsafe(startTimeout))}`,
-            stderr: "",
-            cause: undefined
-          })
-        )
+      Effect.timeoutOrElse({
+        duration: startTimeout,
+        orElse: () =>
+          Effect.fail(
+            new BrowserLaunchError({
+              message: `Could not start the browser at ${
+                CallerText.withoutPlainTextSecrets(options.executablePath)
+              }: its file could not be read within ${Duration.format(Duration.fromInputUnsafe(startTimeout))}`,
+              stderr: "",
+              cause: undefined
+            })
+          )
+      })
     )
     if (said !== undefined) {
       return yield* new BrowserLaunchError({

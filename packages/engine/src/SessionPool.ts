@@ -982,22 +982,26 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   type LibraryRead = ReturnType<BuildReads["library"]>
   const libraryReads = Scopes.oneAtATime<Effect.Success<LibraryRead>, Effect.Error<LibraryRead>>()
   /**
-   * `read`, of the build's own files beside the browser, within the launch's
-   * own limit, or a launch error: such a read waits on the file system, as
-   * the launch's own read of the browser's file does, and a share that stalls
-   * would otherwise hold the browser's start past any limit.
+   * `read`, of the build's own files beside the browser, run apart from the
+   * start (`identifierReads`, `libraryReads`), within the launch's own limit,
+   * or a launch error: such a read waits on the file system, as the launch's
+   * own read of the browser's file does, and a share that stalls would
+   * otherwise hold the browser's start past any limit.
    */
   const withinStart = Effect.fn("SessionPool.withinStart")(function*<A, E, R>(read: Effect.Effect<A, E, R>) {
-    return yield* Scopes.answeredWithin(read, startTimeout, () =>
-      Effect.fail(
-        new Browser.BrowserLaunchError({
-          message: `Could not start the browser at ${
-            CallerText.withoutPlainTextSecrets(executablePath)
-          }: its build's files could not be read within ${Duration.format(Duration.fromInputUnsafe(startTimeout))}`,
-          stderr: "",
-          cause: undefined
-        })
-      ))
+    return yield* read.pipe(Effect.timeoutOrElse({
+      duration: startTimeout,
+      orElse: () =>
+        Effect.fail(
+          new Browser.BrowserLaunchError({
+            message: `Could not start the browser at ${
+              CallerText.withoutPlainTextSecrets(executablePath)
+            }: its build's files could not be read within ${Duration.format(Duration.fromInputUnsafe(startTimeout))}`,
+            stderr: "",
+            cause: undefined
+          })
+        )
+    }))
   })
 
   const startBrowser = Effect.fn("SessionPool.startBrowser")(function*(headed: boolean) {
