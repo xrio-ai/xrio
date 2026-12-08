@@ -575,12 +575,25 @@ describe("build.sh save", () => {
     mkdirSync(pathOf("tree", "infra", "image"), { recursive: true })
     mkdirSync(pathOf("bin"))
     writeFileSync(pathOf("tree", "infra", "image", "build.sh"), readFileSync(script))
+    mkdirSync(pathOf("tree", "apps", "xrio"), { recursive: true })
+    writeFileSync(pathOf("tree", "apps", "xrio", "package.json"), "{\"version\":\"0.1.0\"}\n")
     writeFileSync(
       pathOf("tree", "infra", "image", "check-image.sh"),
       [
         `printf '%s\\n' "the commit's check-image.sh" "$@" '${end}' >> "$LOG"`,
         `if [ -n "\${CHECK_WAITS:-}" ]; then : > "$CHECK_WAITS"; sleep 30; fi`,
         `exit "\${CHECK_STATUS:-0}"`,
+        ""
+      ].join("\n")
+    )
+    writeFileSync(
+      pathOf("tree", "infra", "image", "check-archive.py"),
+      [
+        "import os, sys",
+        "from pathlib import Path",
+        `with open(os.environ["LOG"], "a") as log: print("the commit's check-archive.py", *sys.argv[1:], '${end}', sep="\\n", file=log)`,
+        "if os.environ.get('SOURCE_FAILS'): sys.exit(1)",
+        "Path(sys.argv[3]).write_text('the source bundle')",
         ""
       ].join("\n")
     )
@@ -641,6 +654,15 @@ describe("build.sh save", () => {
   const inspect = ["docker", "image", "inspect", "--format", inspectFormat, "xrio:test"]
   /** The call of the commit's check-image.sh, which names the packed package by its path in `folder`. */
   const checked = () => ["the commit's check-image.sh", id, pathOf("xrio.tgz")]
+  const source = (dir: string) => [
+    "the commit's check-archive.py",
+    "--unpinned",
+    "--write-source",
+    join(dir, "xrio-image-source.tar.xz"),
+    join(dir, "xrio-image.tar.partial"),
+    commit,
+    "0.1.0"
+  ]
 
   it("checks the image by its ID, and only then saves that ID, readable by every user", () => {
     const dir = pathOf("images", "v0.1.0")
@@ -650,9 +672,11 @@ describe("build.sh save", () => {
     assert.deepStrictEqual(calls, [
       inspect,
       checked(),
-      ["docker", "save", "--output", join(dir, "xrio-image.tar.partial"), id]
+      ["docker", "save", "--output", join(dir, "xrio-image.tar.partial"), id],
+      source(dir)
     ])
     assert.strictEqual(readFileSync(join(dir, "xrio-image.tar"), "utf8"), `the archive of ${id}`)
+    assert.strictEqual(readFileSync(join(dir, "xrio-image-source.tar.xz"), "utf8"), "the source bundle")
     assert.throws(() => statSync(join(dir, "xrio-image.tar.partial")))
     // The runner's own user in its container is not this one.
     assert.strictEqual(statSync(dir).mode & 0o777, 0o755)
@@ -684,6 +708,15 @@ describe("build.sh save", () => {
     assert.include(stderr, "docker save did not save xrio:test")
     assert.strictEqual(calls.length, 3)
     assert.throws(() => statSync(pathOf("v0.1.0")))
+  })
+
+  it("leaves no image when saving its source fails", () => {
+    const dir = pathOf("v0.1.0")
+    const { calls, status, stderr } = save(dir, { SOURCE_FAILS: "1" })
+    assert.strictEqual(status, 1)
+    assert.include(stderr, "has no verified source bundle")
+    assert.deepStrictEqual(calls.at(-1), source(dir))
+    assert.throws(() => statSync(dir))
   })
 
   it("refuses a folder that exists, and one whose parent is no folder, before it asks Docker anything", () => {
@@ -718,7 +751,8 @@ describe("build.sh save", () => {
     assert.deepStrictEqual(calls, [
       inspect,
       checked(),
-      ["docker", "save", "--output", join(dir, "xrio-image.tar.partial"), id]
+      ["docker", "save", "--output", join(dir, "xrio-image.tar.partial"), id],
+      source(dir)
     ])
   })
 

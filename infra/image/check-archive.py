@@ -5,7 +5,8 @@ version. It reads the archive's files alone, without Docker and without
 running anything of the image, so that it can run where no Docker daemon
 is, and before anything else is done with the archive.
 
-    check-archive.py [--unpinned | --release-list <list> | --sha256-file <file>] <archive> <commit> <version>
+    check-archive.py [--unpinned | --release-list <list>] [--sha256-file <file>]
+                     [--source <bundle> | --write-source <bundle>] <archive> <commit> <version>
 
 It refuses an archive that is not one image for linux/amd64; whose labels
 (the Dockerfile's last step, from build.sh's build-args) name another commit
@@ -32,17 +33,24 @@ than a folder at a path removing what earlier layers hold under it. A file
 read must be a regular file, under folders alone: a link could name another
 file than the one checked."""
 
+import argparse
 import hashlib
+import io
 import json
 import re
 import sys
 import tarfile
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+
+from image_source import check_bundle, write_bundle
+from ubuntu_source import SourceError, digest_of, installed_packages
 
 PACKAGE = PurePosixPath("opt/xrio/lib/node_modules/xrio-dev")
 PACKAGE_JSON = PACKAGE / "package.json"
 PIN = PACKAGE / "pinned-build.json"
 DATABASE = PurePosixPath("opt/xrio/dbip-city-lite.mmdb")
+DPKG_STATUS = PurePosixPath("var/lib/dpkg/status")
+UBUNTU_KEYRING = PurePosixPath("usr/share/keyrings/ubuntu-archive-keyring.gpg")
 PLATFORM = "linux-x64"
 
 REVISION_LABEL = "org.opencontainers.image.revision"
@@ -199,10 +207,8 @@ def check_pin(pin, sums):
     return version
 
 
-def pin_from_list(path):
-    """Read the first build in the form the installed package pins it."""
-    with open(path, encoding="utf-8") as stream:
-        first = json.load(stream)["builds"][0]
+def pin_of_build(first):
+    """Read a release list build in the form the installed package pins it."""
     return {
         "version": first["version"],
         "downloads": {
@@ -213,7 +219,7 @@ def pin_from_list(path):
     }
 
 
-def check(path, commit, version, unpinned=False, release_list=None, sha256_file=None):
+def check(path, commit, version, unpinned=False, release_list=None, sha256_file=None, source=None, write_source=None):
     """What was checked, in lines, or Refused. With `unpinned`, an image
     whose package pins no build passes, as a maintainer's build from a
     browser that no release lists yet does; a pin it has is still checked.
@@ -240,7 +246,12 @@ def check(path, commit, version, unpinned=False, release_list=None, sha256_file=
                 raise Refused(f"the image's label {label} names no SHA-256 of its {what}")
             sums[what] = value
 
-        where = find_files(archive, layers, [PACKAGE_JSON, PIN, DATABASE])
+        wanted = [PACKAGE_JSON, PIN, DATABASE]
+        if source or write_source:
+            wanted.append(DPKG_STATUS)
+        if write_source:
+            wanted.append(UBUNTU_KEYRING)
+        where = find_files(archive, layers, wanted)
         package = read_json(archive, where[PACKAGE_JSON], PACKAGE_JSON)
         if package.get("name") != "xrio-dev" or package.get("version") != version:
             raise Refused(f"the image's package is {package.get('name')} {package.get('version')}, not xrio-dev {version}")
@@ -259,7 +270,11 @@ def check(path, commit, version, unpinned=False, release_list=None, sha256_file=
             raise Refused("the image's package pins no build of Xrio Browser, as a release's does")
         pin = read_json(archive, where[PIN], PIN) if pinned else None
         browser = check_pin(pin, sums) if pinned else None
-        if release_list is not None and pin != pin_from_list(release_list):
+        first = None
+        if release_list is not None:
+            with open(release_list, encoding="utf-8") as stream:
+                first = json.load(stream)["builds"][0]
+        if first is not None and pin != pin_of_build(first):
             raise Refused("the image's package pins a different build than the release list's first build")
         files, stream = open_file(archive, where[DATABASE], DATABASE)
         with files:
@@ -269,8 +284,33 @@ def check(path, commit, version, unpinned=False, release_list=None, sha256_file=
                 f"the image's location database has the SHA-256 {database_sum}, "
                 f"and the image was built from {sums['location database']}"
             )
+        if source or write_source:
+            if source is not None and not Path(source).is_file():
+                raise Refused(f"the image source bundle {source} is missing")
+            files, stream = open_file(archive, where[DPKG_STATUS], DPKG_STATUS)
+            with files, io.TextIOWrapper(stream, encoding="utf-8") as status:
+                packages = installed_packages(status)
+            download = first["downloads"][PLATFORM]["url"] if first is not None else None
+            identity = {
+                "configSha256": config_sum,
+                "version": version,
+                "engineSource": f"{REPOSITORY}/tree/{commit}",
+                "browser": {
+                    "sha256": sums["browser archive"],
+                    "pin": {"version": browser, **pin["downloads"][PLATFORM]} if pinned else None,
+                    "download": download,
+                },
+            }
+            dockerfile = Path(__file__).with_name("Dockerfile")
+            if write_source is not None:
+                files, stream = open_file(archive, where[UBUNTU_KEYRING], UBUNTU_KEYRING)
+                with files:
+                    keyring = stream.read()
+                write_bundle(write_source, identity, packages, keyring, dockerfile)
+            else:
+                check_bundle(source, identity, packages, dockerfile)
     whose = "as the package pins it" if pinned else "as the labels name it; the package pins no build"
-    return [
+    lines = [
         f"{archive_sum}  the archive",
         f"config sha256:{config_sum}",
         f"commit {commit}, xrio-dev {version}, Xrio Browser {browser if pinned else 'not pinned'}",
@@ -279,28 +319,31 @@ def check(path, commit, version, unpinned=False, release_list=None, sha256_file=
         f"location database {database_sum}, {database_size} bytes, unpacked from it",
         f"package {sums['package']}",
     ]
+    if source or write_source:
+        with open(source or write_source, "rb") as stream:
+            source_sum, source_size = digest_of(stream)
+        lines.append(f"{source_sum}  the source bundle ({source_size} bytes)")
+    return lines
 
 
 def main(arguments):
-    unpinned = arguments[:1] == ["--unpinned"]
-    arguments = arguments[1:] if unpinned else arguments
-    release_list = None
-    sha256_file = None
-    if len(arguments) == 5 and not unpinned:
-        if arguments[0] == "--release-list":
-            release_list = arguments[1]
-            arguments = arguments[2:]
-        elif arguments[0] == "--sha256-file":
-            sha256_file = arguments[1]
-            arguments = arguments[2:]
-    if len(arguments) != 3:
-        print("usage: check-archive.py [--unpinned | --release-list <list> | --sha256-file <file>] <archive> <commit> <version>", file=sys.stderr)
-        return 2
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+    pin_options = parser.add_mutually_exclusive_group()
+    pin_options.add_argument("--unpinned", action="store_true")
+    pin_options.add_argument("--release-list")
+    parser.add_argument("--sha256-file")
+    sources = parser.add_mutually_exclusive_group()
+    sources.add_argument("--source")
+    sources.add_argument("--write-source")
+    parser.add_argument("path", metavar="archive")
+    parser.add_argument("commit")
+    parser.add_argument("version")
+    options = parser.parse_args(arguments)
     try:
-        lines = check(*arguments, unpinned=unpinned, release_list=release_list, sha256_file=sha256_file)
-    except (Refused, OSError, tarfile.TarError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
-        reason = error if isinstance(error, Refused) else f"{type(error).__name__}: {error}"
-        print(f"check-archive.py: {arguments[0]} is refused: {reason}", file=sys.stderr)
+        lines = check(**vars(options))
+    except (Refused, SourceError, OSError, tarfile.TarError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+        reason = error if isinstance(error, (Refused, SourceError)) else f"{type(error).__name__}: {error}"
+        print(f"check-archive.py: {options.path} is refused: {reason}", file=sys.stderr)
         return 1
     print("\n".join(lines))
     return 0

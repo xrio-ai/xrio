@@ -149,6 +149,16 @@ class CheckArchive(unittest.TestCase):
                     path = archive(self.folder.name, config_labels=labels(**{label: value}))
                     self.refused(path, label)
 
+    def test_refuses_missing_corresponding_source_bundle(self):
+        path = archive(self.folder.name)
+        bundle = Path(self.folder.name) / "xrio-image-source.tar.xz"
+        result = subprocess.run(
+            [sys.executable, "-B", str(TOOL), "--source", str(bundle), str(path), COMMIT, VERSION],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("source", result.stderr)
+
     def test_release_list_requires_the_same_build(self):
         path = archive(self.folder.name)
         release_list = Path(self.folder.name) / "release-list.json"

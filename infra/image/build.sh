@@ -8,7 +8,7 @@
 #
 #   build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
 #   build.sh image <dir> <tag> [<docker build option>...]
-#   build.sh save <image> <packed xrio package> <dir>
+#   build.sh save <image> <packed xrio package> <dir> [--release-list <list>]
 #
 # context makes <dir>, which must not exist, and writes the image's build
 # context there from <commit> alone, as git archive exports it, whatever the
@@ -70,7 +70,7 @@ die() {
 usage() {
   die "usage: build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
        build.sh image <dir> <tag> [<docker build option>...]
-       build.sh save <image> <packed xrio package> <dir>"
+       build.sh save <image> <packed xrio package> <dir> [--release-list <list>]"
 }
 
 # The SHA-256 of the file $1, by sha256sum or, where there is none, as on
@@ -253,8 +253,14 @@ image() {
 }
 
 save() {
-  (($# == 3)) || usage
+  (($# == 3 || $# == 5)) || usage
   local image=$1 package=$2 dir=$3 inspected id revision
+  shift 3
+  if (($#)); then
+    [[ $1 == --release-list && -s $2 ]] || usage
+  else
+    set -- --unpinned
+  fi
   [[ ! -e $dir && ! -L $dir ]] || die "$dir exists"
   [[ -d $(dirname -- "$dir") ]] || die "$(dirname -- "$dir") is not a folder"
   # The image's ID and the commit its label names, read in one call, so that
@@ -276,9 +282,14 @@ save() {
   export_commit "$revision" "$work"
   bash "$work/infra/image/check-image.sh" "$id" "$package" ||
     die "check-image.sh of $revision did not pass $image ($id), so nothing was saved"
-  rm -rf -- "$work"
   local partial="$dir/xrio-image.tar.partial"
   docker save --output "$partial" "$id" || die "docker save did not save $image ($id), so nothing was saved"
+  local version
+  version="$(node -p 'require(process.argv[1]).version' "$(cd "$work" && pwd)/apps/xrio/package.json")"
+  is_version "$version" || die "the command package has no version usable in an image tag"
+  python3 -B "$work/infra/image/check-archive.py" "$@" --write-source "$dir/xrio-image-source.tar.xz" \
+    "$partial" "$revision" "$version" || die "$image ($id) has no verified source bundle"
+  rm -rf -- "$work"
   # The runner's own user in its container reads them, whatever the umask
   # here.
   chmod 0644 -- "$partial"
