@@ -74,6 +74,11 @@ interface XrioOptions {
   readonly terminal?: Terminal.Terminal
   /** Whether standard output is a terminal, where the prompts draw; true if left out, as for a person. */
   readonly stdoutIsTerminal?: boolean
+  /**
+   * The clock the run reads, a test clock for a case that moves time itself;
+   * the live clock if left out.
+   */
+  readonly clock?: Clock.Clock
   /** Whether writing to standard output fails, as on a full disk. */
   readonly failingStdout?: boolean
   /** Whether writing to standard error fails, as when it is closed. */
@@ -177,9 +182,10 @@ const failing = (method: "stdout" | "stderr") => () =>
  * program's name, collecting what it writes to standard output and standard
  * error, through the Stdio service or the console, as effect/cli writes help.
  * The code is computed as the runtime of `main.ts` computes it. It runs on
- * the live clock, as the program does, whatever clock the test has: on a
- * test clock, which moves only when the test moves it, none of the Engine's
- * time limits would ever end a wait.
+ * the live clock, as the program does, whatever clock the test has, unless
+ * given `clock`: on a test clock, which moves only when the test moves it,
+ * none of the Engine's time limits would end a wait unless the test moved it
+ * to that limit.
  */
 export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
   Effect.scoped(Effect.gen(function*() {
@@ -278,7 +284,7 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
           : options.engine === undefined
           ? (effect) => effect
           : Effect.provideService(EngineConnection, connectionTo(options.engine)),
-        Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+        Effect.provideService(Clock.Clock, options.clock ?? Clock.Clock.defaultValue()),
         // Release lists signed by the tests' own key, as this release's keys sign the lists it reads.
         trusting()
       )

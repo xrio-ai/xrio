@@ -5,7 +5,8 @@ import { AccessList, WindowsEntryCalls } from "@xrio-dev/engine"
 import { entryCallsWorkerScript } from "@xrio-dev/engine/Scripts"
 import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
-import { Duration, Effect, Fiber, FileSystem } from "effect"
+import { Duration, Effect, Fiber, FileSystem, Tracer } from "effect"
+import { TestClock } from "effect/testing"
 import { randomBytes } from "node:crypto"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
 import type { FileHandle } from "node:fs/promises"
@@ -19,10 +20,7 @@ import * as PrivateFile from "../src/PrivateFile.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { xrio } from "./Xrio.ts"
 
-/**
- * How long each open waits before Node's own, while `slow` is set, unless
- * `opens.delay` is set, which then replaces it: a file system slow to answer.
- */
+/** How long each open waits before Node's own, while `slow` is set: a file system slow to answer. */
 const openDelay = 500
 
 /**
@@ -37,13 +35,14 @@ const hang = Duration.seconds(5)
 const opens = vi.hoisted(() => {
   const state = {
     slow: false,
-    delay: 0,
-    /** While set, only opens of a path in this folder wait while `slow` is set. */
+    /** While set, only opens of a path in this folder wait while `slow` is set, or are held while `openHold` is. */
     slowWithin: undefined as string | undefined,
-    /** While set, each open waits for it before Node's own. */
+    /** While set, each open, of a path in `slowWithin` alone when that is set, waits for it before Node's own. */
     openHold: undefined as Promise<void> | undefined,
     /** While set, each handle's `close` waits for it before the handle's own. */
     closeHold: undefined as Promise<void> | undefined,
+    /** The paths of the opens begun, in the order they began. */
+    paths: [] as Array<string>,
     /** The opens begun, the handles they gave, the handles closed, and the opens that failed. */
     begun: 0,
     opened: 0,
@@ -59,6 +58,12 @@ const opens = vi.hoisted(() => {
   }
   return Object.assign(state, {
     changed,
+    /** Records an open of `path` as it begins: its path, and the count of those begun. */
+    began: (path: string) => {
+      state.paths.push(path)
+      state.begun++
+      changed()
+    },
     /** Resolves once `check` holds, checked again each time a count changes. */
     until: (check: () => boolean): Promise<void> =>
       new Promise((resolve) => {
@@ -87,6 +92,7 @@ const opens = vi.hoisted(() => {
     },
     /** Starts the counts again; only once the opens before are settled, so that none of theirs comes in later. */
     reset: () => {
+      state.paths = []
       state.begun = 0
       state.opened = 0
       state.closed = 0
@@ -108,9 +114,9 @@ const opens = vi.hoisted(() => {
   })
 })
 
-// Node's `open`, counting each open as it begins, then held while `opens.openHold` is set, then made to wait
-// `opens.delay`, or `openDelay` when that is 0, while `opens.slow` is set, for a path in `opens.slowWithin` alone
-// when that is set; with each handle's `close` held while `opens.closeHold` is; counting the handles it gives,
+// Node's `open`, recording each open's path and counting it as it begins, then held while `opens.openHold` is set,
+// then made to wait `openDelay` while `opens.slow` is set, both for a path in
+// `opens.slowWithin` alone when that is set; with each handle's `close` held while `opens.closeHold` is; counting the handles it gives,
 // those closed and the opens that failed, each count waking the cases' waits, so that a case waits for what it
 // checks, such as a handle that came after its read ended to be closed, not for a time it guesses long enough. The
 // finder's, the record's and `xrio serve`'s cases below are here for this same mock, which reaches every read of the
@@ -120,11 +126,10 @@ vi.mock("node:fs/promises", async (original) => {
   return {
     ...actual,
     open: async (...args: Parameters<typeof actual.open>) => {
-      opens.begun++
-      opens.changed()
-      if (opens.openHold !== undefined) await opens.openHold
+      opens.began(String(args[0]))
+      if (opens.openHold !== undefined && slowedAt(String(args[0]))) await opens.openHold
       if (opens.slow && slowedAt(String(args[0]))) {
-        await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
+        await new Promise((resolve) => setTimeout(resolve, openDelay))
       }
       const handle = await actual.open(...args).catch((cause: unknown) => {
         opens.failed++
@@ -160,10 +165,9 @@ const heldReads: WindowsEntryCalls.ReadThroughOneHandle = (path, limit) =>
   limit === undefined ? throughWorker.read(path) : Effect.callback((resume) => {
     let abandoned = false
     void (async () => {
-      opens.begun++
-      opens.changed()
-      if (opens.openHold !== undefined) await opens.openHold
-      if (opens.slow && slowedAt(path)) await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
+      opens.began(path)
+      if (opens.openHold !== undefined && slowedAt(path)) await opens.openHold
+      if (opens.slow && slowedAt(path)) await new Promise((resolve) => setTimeout(resolve, openDelay))
       const read = await Effect.runPromise(Effect.exit(throughWorker.read(path, limit)))
       opens.opened++
       opens.changed()
@@ -205,7 +209,6 @@ const settle = (delay: Duration.Input = Duration.zero) =>
   until(opens.settled, "every handle given closed", Duration.sum(Duration.fromInputUnsafe(delay), hang)).pipe(
     Effect.ensuring(Effect.sync(() => {
       opens.slow = false
-      opens.delay = 0
     }))
   )
 
@@ -340,7 +343,7 @@ describe("EngineRecord.holder, on a file system slow to open", () => {
 
 describe("xrio serve, refused, on a file system slow to open", () => {
   it.live(
-    "refuses within one 3 s window from finding the lock held, its record's read and its look both, when the record's reads are slow",
+    "refuses at the end of one 3 s window from finding the lock held, its record's read and its look both, when the record's reads are slow",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -352,28 +355,62 @@ describe("xrio serve, refused, on a file system slow to open", () => {
           `${randomBytes(32).toString("base64url")}\n`,
           { mode: 0o600 }
         )
-        // Each open of the record or the key file waits 2 s: the refused start's read of the record takes 2 s of
-        // its 3, and the look at the record's URL, which reads both again, has the 1 s left. Only opens in the state
-        // directory wait, so that the settings' read of the browser directory's default file, elsewhere, does not.
+        // The run reads a test clock, which only the case moves, and every read of a file's bytes in the state
+        // directory, through the stand-in for `open` or, on Windows, `heldReads`, is held until the case lets it go:
+        // so the window is read on the run's own clock, whatever the runner's pace. A read of an entry alone, as
+        // `heldReads` passes on to the worker, is not held, nor is a read outside the state directory, as the
+        // settings' read of the browser directory's default file. The lock is checked through SQLite, which reads
+        // nothing through either. The look's span, which ends as the look does, is read on the same clock.
+        const clock = yield* TestClock.make()
+        const looks: Array<Tracer.Span> = []
+        const recording = Tracer.make({
+          span: (options) => {
+            const span = Tracer.nativeTracer.span(options)
+            if (options.name === "Finder.look") looks.push(span)
+            return span
+          }
+        })
+        const record = join(directory, EngineRecord.recordFileName)
+        const recordReads = () => opens.paths.filter((path) => path === record).length
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
-            opens.slow = false
-            opens.delay = 0
+            opens.openHold = undefined
             opens.slowWithin = undefined
           })
         )
+        opens.reset()
         opens.slowWithin = directory
-        opens.delay = 2_000
-        opens.slow = true
-        const begun = Date.now()
-        const ran = yield* xrio(["serve"], { env: { XRIO_BROWSER_PATH: undefined, XRIO_STATE_DIRECTORY: directory } })
-        const took = Date.now() - begun
-        opens.slow = false
+        const releaseFirst = opens.holdOpens()
+        yield* Effect.addFinalizer(() => Effect.sync(releaseFirst))
+        const serving = yield* Effect.forkChild(
+          xrio(["serve"], { clock, env: { XRIO_BROWSER_PATH: undefined, XRIO_STATE_DIRECTORY: directory } }).pipe(
+            Effect.withTracer(recording)
+          )
+        )
+        yield* until(() => recordReads() === 1, "the refused start's read of the record begun")
+        // The refused start's read of the record takes 2 s of its 3; the opens after it are held again before it
+        // is let go, so that the look's own read of the record is held from its start.
+        yield* clock.adjust(Duration.seconds(2))
+        const releaseLook = yield* Effect.sync(() => {
+          releaseFirst()
+          return opens.holdOpens()
+        })
+        yield* Effect.addFinalizer(() => Effect.sync(releaseLook))
+        yield* until(() => recordReads() === 2, "the look's read of the record begun")
+        // The look at the record's URL has the 1 s left: it ends once the clock reaches the window's end, with its
+        // read of the record still held, and its span ends then, on the run's clock. Given less time, its span
+        // would have ended before, whenever the run itself ends; given a time of its own, the run would still wait.
+        yield* clock.adjust(Duration.seconds(1))
+        const ran = yield* Fiber.join(serving).pipe(orHang("the refusal at the 3 s window's end"))
+        const windowEnd = clock.currentTimeNanosUnsafe()
+        assert.lengthOf(looks, 1)
+        const looked = looks[0]?.status
+        assert.strictEqual(looked?._tag === "Ended" ? looked.endTime : undefined, windowEnd, "the look's end")
         assert.strictEqual(ran.code, engineRunning, ran.stderr)
         assert.include(ran.stderr, "was not found running at its record's URL yet")
-        // Given 3 s of its own, the look would read the record and the key file, 2 s each, and end at 5 s.
-        assert.isBelow(took, 4_000)
-        yield* settle(opens.delay)
+        assert.notInclude(opens.paths, join(directory, KeyFile.fileName), opens.paths.join("\n"))
+        releaseLook()
+        yield* settle()
       }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     20_000
   )
