@@ -23,7 +23,7 @@ import * as CallerText from "./CallerText.ts"
 import * as Connection from "./Connection.ts"
 import type { Browser as BrowserDomain } from "./generated/protocol.ts"
 import * as PipeTransport from "./PipeTransport.ts"
-import { releaseOnFailure } from "./Scopes.ts"
+import { answeredWithin, releaseOnFailure } from "./Scopes.ts"
 import * as Seccomp from "./Seccomp.ts"
 import * as UserDataDir from "./UserDataDir.ts"
 import * as UserNamespaces from "./UserNamespaces.ts"
@@ -492,6 +492,9 @@ const endedBy = (error: PlatformError.PlatformError): string => {
   const signal = /signal: '(SIG[A-Z0-9]+)'/u.exec(cause instanceof Error ? cause.message : "")?.[1]
   return signal === undefined ? "" : `: it was ended by ${signal}`
 }
+
+/** How long a launch waits for the browser's file, and then for the browser to answer, unless told otherwise. */
+export const defaultStartTimeout = Duration.seconds(30)
 
 /** How long a browser that did not answer is waited for to give its exit code, should it have exited. */
 const exitCodeWait = Duration.millis(100)
@@ -1099,7 +1102,7 @@ const firstByteOf = (fileSystem: FileSystem.FileSystem, path: string) =>
 const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const fileSystem = yield* FileSystem.FileSystem
-  const startTimeout = options.startTimeout ?? "30 seconds"
+  const startTimeout = options.startTimeout ?? defaultStartTimeout
 
   // Where `make` puts the launch's directory, and so where earlier ones are.
   const systemTemporaryDirectory = tmpdir()
@@ -1135,24 +1138,21 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   // `PATH`, are left to the spawn. A share that stalls between this read and
   // the spawn, or only once the system maps the program, still holds it.
   if (namesFolder(options.executablePath)) {
-    const reading = yield* Effect.forkDetach(firstByteOf(fileSystem, options.executablePath), {
-      startImmediately: true
-    })
-    yield* Fiber.join(reading).pipe(
-      Effect.catch((cause) => cause.reason._tag === "PermissionDenied" ? Effect.void : Effect.fail(notStarted(cause))),
-      Effect.timeoutOrElse({
-        duration: startTimeout,
-        orElse: () =>
-          Effect.fail(
-            new BrowserLaunchError({
-              message: `Could not start the browser at ${
-                CallerText.withoutPlainTextSecrets(options.executablePath)
-              }: its file could not be read within ${Duration.format(Duration.fromInputUnsafe(startTimeout))}`,
-              stderr: "",
-              cause: undefined
-            })
-          )
-      })
+    yield* answeredWithin(
+      firstByteOf(fileSystem, options.executablePath).pipe(
+        Effect.catch((cause) => cause.reason._tag === "PermissionDenied" ? Effect.void : Effect.fail(notStarted(cause)))
+      ),
+      startTimeout,
+      () =>
+        Effect.fail(
+          new BrowserLaunchError({
+            message: `Could not start the browser at ${
+              CallerText.withoutPlainTextSecrets(options.executablePath)
+            }: its file could not be read within ${Duration.format(Duration.fromInputUnsafe(startTimeout))}`,
+            stderr: "",
+            cause: undefined
+          })
+        )
     )
   }
   // Releasing the scope stops the browser's whole process group, waiting

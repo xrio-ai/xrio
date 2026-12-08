@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, Exit, Fiber, Scope } from "effect"
+import { type Duration, Effect, Exit, Fiber, Scope } from "effect"
 
 /**
  * Runs an acquisition in a child of the current scope, and closes that child
@@ -19,6 +19,24 @@ export const releaseOnFailure = <A, E, R>(
         Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)
       )
     })
+  )
+
+/**
+ * `effect`, run on a fiber of its own, which no scope holds, and waited for
+ * at most `duration`, past which `orElse` gives the result: for a step that
+ * may never answer, as a read of a share that stalls. The caller stops
+ * waiting then, where an interrupted step would be waited for until it
+ * stopped, which a step that cannot be stopped, as an acquisition, never
+ * does; the step goes on alone, and must end by itself.
+ */
+export const answeredWithin = <A, E, R, A2, E2, R2>(
+  effect: Effect.Effect<A, E, R>,
+  duration: Duration.Input,
+  orElse: () => Effect.Effect<A2, E2, R2>
+): Effect.Effect<A | A2, E | E2, R | R2> =>
+  Effect.flatMap(
+    Effect.forkDetach(effect, { startImmediately: true }),
+    (fiber) => Fiber.join(fiber).pipe(Effect.timeoutOrElse({ duration, orElse }))
   )
 
 // Runs `effect` on a fiber of its own, which no scope holds, started at once.

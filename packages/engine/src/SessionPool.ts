@@ -4,6 +4,7 @@ import {
   Browser,
   BrowserContext,
   BrowserMemory,
+  CallerText,
   CdpConnectionClosed,
   type CdpError,
   type Connection,
@@ -81,6 +82,14 @@ export interface SessionPoolOptions {
    * control, as a real browser's cannot be.
    */
   readonly launch?: typeof Browser.launch
+  /**
+   * How the build's own files beside the browser are read as it starts, its
+   * build's identifier (`buildIdentifierOf`) and its Persona library
+   * (`buildLibrary`), each where not given. Another is for tests of a read
+   * that never answers, as one of a share that stalls, which no file the
+   * tests make can be.
+   */
+  readonly buildReads?: BuildReads
   /**
    * How the memory of a browser's processes is read for `maxMemoryMiB`: the
    * system's own way if not given (`ProcessMemory.reader`). Another is for
@@ -767,6 +776,12 @@ export const buildLibrary = Effect.fn("SessionPool.buildLibrary")(
   }
 )
 
+/** How a pool reads the build's own files beside the browser it starts (`SessionPoolOptions.buildReads`). */
+export interface BuildReads {
+  readonly identifierOf: typeof buildIdentifierOf
+  readonly library: typeof buildLibrary
+}
+
 /**
  * The Persona library a build of `browserVersion` carries in `folder`, held
  * to this release's checks (`PersonaLibrary.load`), as the Engine holds the
@@ -958,9 +973,30 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   // for the checks' languages alone, as no exit is judged by it.
   const proxyCountry = routeCountry(yield* routeFor(proxySource, "check", undefined))
 
+  const reads = options.buildReads ?? { identifierOf: buildIdentifierOf, library: buildLibrary }
+  const { executablePath } = options.browser
+  const startTimeout = options.browser.startTimeout ?? Browser.defaultStartTimeout
+  /**
+   * `read`, of the build's own files beside the browser, within the launch's
+   * own limit, or a launch error: such a read waits on the file system, as
+   * the launch's own read of the browser's file does, and a share that stalls
+   * would otherwise hold the browser's start past any limit.
+   */
+  const withinStart = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+    Scopes.answeredWithin(read, startTimeout, () =>
+      Effect.fail(
+        new Browser.BrowserLaunchError({
+          message: `Could not start the browser at ${
+            CallerText.withoutPlainTextSecrets(executablePath)
+          }: its build's files could not be read within ${Duration.format(Duration.fromInputUnsafe(startTimeout))}`,
+          stderr: "",
+          cause: undefined
+        })
+      ))
+
   const startBrowser = Effect.fn("SessionPool.startBrowser")(function*(headed: boolean) {
     // Read before the launch and again once the browser answers (`browserBuild` below).
-    const buildBefore = yield* buildIdentifierOf(options.browser.executablePath)
+    const buildBefore = yield* withinStart(reads.identifierOf(executablePath))
     // Set after the caller's options, which a value of a wider type than this
     // one's can carry, so that every launch of the Engine's has this WebRTC
     // policy and the display of its kind.
@@ -976,12 +1012,12 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     // carries, each of which must then pass this release's checks for the
     // version it runs.
     const library = xrioBrowser && presentsPersonasOn(process.platform)
-      ? yield* buildLibrary(options.browser.executablePath, browserVersion)
+      ? yield* withinStart(reads.library(executablePath, browserVersion))
       : undefined
     // The two reads agree unless a link to the build was changed while it started, as to another build: which of
     // the two runs cannot then be told, and none is given, so that the browser is compared by its version alone.
     const browserBuild = xrioBrowser && buildBefore !== undefined
-        && (yield* buildIdentifierOf(options.browser.executablePath)) === buildBefore
+        && (yield* withinStart(reads.identifierOf(executablePath))) === buildBefore
       ? buildBefore
       : undefined
     // One per connection, since it owns the browser's auto-attach there.

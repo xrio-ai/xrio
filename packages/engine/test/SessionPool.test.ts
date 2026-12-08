@@ -650,6 +650,36 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
       const stderr = error._tag === "BrowserLaunchError" ? error.stderr : ""
       assert.include(stderr, "--webrtc-ip-handling-policy=disable_non_proxied_udp")
     }).pipe(Effect.scoped))
+
+  it.effect(
+    "fails its browser's start within the start's limit where a read of the build's files never answers",
+    () =>
+      Effect.gen(function*() {
+        let launched = false
+        // The build's identifier, read before the launch, never answers, as on a share that stalls.
+        const error = yield* Effect.flip(Effect.flatMap(services, (provided) =>
+          SessionPool.make({
+            browser: {
+              executablePath: "/nonexistent/xrio-browser",
+              screen: { width: 1, height: 1 },
+              environment: {},
+              startTimeout: "200 millis"
+            },
+            launch: () => {
+              launched = true
+              return Effect.die("launched")
+            },
+            buildReads: { identifierOf: () => Effect.never, library: SessionPool.buildLibrary }
+          }).pipe(Effect.provide(provided))))
+        assert.strictEqual(error._tag, "BrowserLaunchError")
+        assert.strictEqual(
+          error.message,
+          "Could not start the browser at /nonexistent/xrio-browser: its build's files could not be read within 200ms"
+        )
+        assert.isFalse(launched, "the browser was launched")
+      }),
+    { timeout: 10_000 }
+  )
 })
 
 /** An answer that holds the answers to the first `times` commands `matches` picks, until `release` runs. */
