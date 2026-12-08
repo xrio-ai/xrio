@@ -48,8 +48,10 @@
 // 7. require-cases.mjs finds a problem in a report whose case is skipped,
 //    failed, missing, in a nested block or in another file, or in a file it
 //    does not know, and none when every case passed;
-// 8. every Engine test that packs archives with tar -J, which Windows' tar
-//    does not make, directly or through test/ReleaseFiles.ts, is left out of
+// 8. every Engine test that packs archives with tar -J, which fails on the
+//    Windows runner, where Git for Windows' tar reads the drive letter of
+//    the archive's path as a remote host, directly or through
+//    test/ReleaseFiles.ts, is left out of
 //    the Engine's job, so that a new one fails here, on Linux, before it
 //    fails that job; the rule is shown failing on a copy of the list without
 //    one of them.
@@ -723,7 +725,7 @@ const packing = [...tracked].filter((file) =>
 )
 const runOnWindows = (left) =>
   packing.filter((file) => !left.has(file)).map((file) =>
-    `tar: ${file} packs archives with tar -J, which the Windows runner's tar does not make: leave it out of the engine job`
+    `tar: ${file} packs archives with tar -J, which fails on the Windows runner, where Git for Windows' tar reads the drive letter of the archive's path as a remote host: leave it out of the engine job`
   )
 {
   const left = new Set((workflow.jobs?.engine?.steps ?? []).flatMap(leftOut))

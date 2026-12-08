@@ -104,8 +104,9 @@ jobs:
             packages/engine/test/Storage.test.ts
             # A stand-in browser that is a script started by its #! line, which
             # Windows does not start; a Persona library looked for as on
-            # Linux; and a Session asked for macOS on a Windows machine, whose
-            # headed browser cannot start, which fails with no reason given.
+            # Linux; and a case of a Session asked for macOS on a Windows
+            # machine, whose headed browser cannot start, which reads the
+            # error's message, empty, where the error gives its reason.
             packages/engine/test/SessionPool.test.ts
             # Tests of two test helpers, which find a process's parent with ps
             # and kill a parent with a perl program, for the integration tests
