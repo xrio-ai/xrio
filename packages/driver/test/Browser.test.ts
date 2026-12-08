@@ -165,7 +165,7 @@ describe("switches", () => {
     }
   })
 
-  it("keeps a covered window's page visible, on every system, headless and with windows", () => {
+  it("passes --disable-backgrounding-occluded-windows on every system, headless and with windows", () => {
     for (const platform of ["linux", "darwin", "win32"] as const) {
       for (const headless of [true, false]) {
         assert.include(

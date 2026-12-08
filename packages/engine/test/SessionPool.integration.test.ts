@@ -200,13 +200,24 @@ setTimeout(() => {
 }, 3000)
 </script>`
 
-/** What `/visibility` pages reported to the site, each as its page, whether it was ever hidden and its last second's frames. */
+/**
+ * A `/visibility` page's report: its number, whether it read itself hidden,
+ * and its last second's frames. A report missing a field, or with a value the
+ * page never sends, fails to decode rather than reading as visible.
+ */
+const VisibilityReport = Schema.Struct({
+  page: Schema.String,
+  hidden: Schema.Literals(["true", "false"]),
+  frames: Schema.FiniteFromString
+})
+
+/** The fields of each report `/visibility` pages sent the site, not yet decoded. */
 const visibilityReports = (received: ReadonlyArray<{ readonly line: string }>) =>
   received.flatMap(({ line }) => {
     const target = line.split(" ")[1] ?? ""
-    if (!target.startsWith("/visibility-report?")) return []
-    const report = new URLSearchParams(target.slice("/visibility-report?".length))
-    return [{ page: report.get("page"), hidden: report.get("hidden") === "true", frames: Number(report.get("frames")) }]
+    return target.startsWith("/visibility-report?")
+      ? [Object.fromEntries(new URLSearchParams(target.slice("/visibility-report?".length)))]
+      : []
   })
 
 // A local IP echo endpoint, and pages that show their timezone and hardware.
@@ -768,10 +779,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
           { concurrency: "unbounded" }
         )
         yield* eventually(() => visibilityReports(received).length === pages.length, maxWait)
-        const reports = visibilityReports(received).toSorted((a, b) => (a.page ?? "").localeCompare(b.page ?? ""))
+        const decoded = yield* Effect.forEach(
+          visibilityReports(received),
+          (fields) => Schema.decodeUnknownEffect(VisibilityReport)(fields)
+        )
+        const reports = decoded.toSorted((a, b) => a.page.localeCompare(b.page))
         assert.deepStrictEqual(
           reports.map(({ hidden, page }) => ({ page, hidden })),
-          pages.map((_, index) => ({ page: String(index), hidden: false }))
+          pages.map((_, index) => ({ page: String(index), hidden: "false" }))
         )
         for (const { frames, page } of reports) assert.isAbove(frames, 0, `page ${page}'s animation frames`)
       })
