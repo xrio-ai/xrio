@@ -147,16 +147,16 @@ const liveWait = (ms: number) => Effect.promise(() => new Promise((resolve) => s
 const advanced = (ms: number) => TestClock.adjust(ms).pipe(Effect.andThen(Effect.sleep(0)))
 
 /**
- * Runs `use` with a handler of what the Engine serves and a way to move the
- * test's clock, which the Engine's sweep of sessions runs on, and to let the
- * sweep it wakes run.
+ * Gives the handler its own test clock so that advancing the session sweep
+ * leaves the Engine fixture's background work, including Job Queue polling,
+ * on the fixture's clock.
  */
 const withClock = <A>(use: (send: Send, advance: (ms: number) => Promise<void>) => Promise<A>) =>
   Effect.gen(function*() {
     const context = yield* Effect.context()
     const advance = (ms: number) => Effect.runPromiseWith(context)(advanced(ms))
     return yield* withHandler((send) => use(send, advance))
-  })
+  }).pipe(Effect.provide(TestClock.layer()))
 
 layer(idleEngine)("The MCP server's sessions", (it) => {
   it.effect("are ended once idle past sessionIdleMs, and a client then gets 404 and can initialize again", () =>
@@ -178,11 +178,12 @@ layer(idleEngine)("The MCP server's sessions", (it) => {
 
   it.effect("are never ended with a request in flight, however long it takes, but once idle after it", () =>
     Effect.gen(function*() {
-      const { batch, held, release } = yield* heldReads
+      const { batch, firstRead, held, release } = yield* heldReads
       const statuses = yield* withClock(async (send, advance) => {
         const busy = await openSession(send)
         const idle = await openSession(send)
         const call = busy.callTool("job", { id: batch })
+        await firstRead
         await advance(2 * (sessionIdleMs + sweepEveryMs))
         // The idle one ended, so the sweep ran; the busy one has its call still in flight.
         const idleAfter = await pinged(send, idle)
