@@ -2183,7 +2183,7 @@ describe("the xrio command's dependencies", () => {
               return lineHolder === holder && from <= year && year <= to
             })
           let ownFiles = 0
-          for (const codeFile of codeFiles.filter((file) => file.startsWith(`${hostFolder}/`))) {
+          for (const codeFile of codeFiles.filter((file) => file.startsWith(`${hostFolder}${sep}`))) {
             const code = readFileSync(codeFile, "utf8")
             const sources = mapSourcesOf(codeFile, code)
             for (const { source, resolved, content } of sources) {
