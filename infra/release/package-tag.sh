@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Parse one release tag into the registry versions and, for nightly tags, its UTC date.
+read_package_tag() {
+  local pattern='^v([0-9]+\.[0-9]+\.[0-9]+)(-next\.([0-9]{8}))?$'
+  [[ $1 =~ $pattern ]] || return 1
+  npm_version=${BASH_REMATCH[1]}${BASH_REMATCH[2]}
+  python_version=${BASH_REMATCH[1]}
+  nightly_date=${BASH_REMATCH[3]}
+  if [[ -n $nightly_date ]]; then
+    python_version+=.dev$nightly_date
+  fi
+}
