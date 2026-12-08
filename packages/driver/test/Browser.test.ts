@@ -83,15 +83,18 @@ const leftBehindReads = Effect.fn("leftBehindReads")(function*(folder: string) {
   return [yield* leftBehind("first"), yield* leftBehind("second")] as const
 })
 
-/** What a browser `launch` starts finds at `path` in its user data directory, or `none`. */
-const userDataFile = (path: string) =>
+/**
+ * What a browser `launch` starts, with `launchOptions` beside the test's
+ * own, finds at `path` in its user data directory, or `none`.
+ */
+const userDataFile = (path: string, launchOptions: Partial<Browser.LaunchOptions> = {}) =>
   Effect.gen(function*() {
     const executablePath = yield* browserScript([
       "for argument; do case $argument in --user-data-dir=*) directory=${argument#--user-data-dir=} ;; esac; done",
       `cat "$directory/${path}" >&2 2>/dev/null || echo none >&2`,
       "exit 1"
     ].join("\n"))
-    return (yield* Effect.flip(Browser.launch({ ...options, executablePath }))).stderr
+    return (yield* Effect.flip(Browser.launch({ ...options, ...launchOptions, executablePath }))).stderr
   })
 
 const webRtcSwitches = (webRtcPolicy: Browser.WebRtcPolicy) =>
@@ -349,6 +352,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("writePreferences", (it
     }).pipe(Effect.scoped))
 })
 
+layer(NodeServices.layer, { excludeTestServices: true })("prepareUserDataDir", (it) => {
+  it.effect("names a Widevine module only where one is given", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const without = yield* fileSystem.makeTempDirectoryScoped()
+      yield* Browser.prepareUserDataDir(without)
+      assert.isFalse(yield* fileSystem.exists(`${without}/WidevineCdm`))
+      const named = yield* fileSystem.makeTempDirectoryScoped()
+      yield* Browser.prepareUserDataDir(named, "/modules/4.10.2934.0")
+      assert.deepStrictEqual(
+        JSON.parse(yield* fileSystem.readFileString(`${named}/WidevineCdm/latest-component-updated-widevine-cdm`)),
+        { Path: "/modules/4.10.2934.0" }
+      )
+      assert.isTrue(yield* fileSystem.exists(`${named}/Default/Preferences`))
+    }).pipe(Effect.scoped))
+})
+
 layer(NodeServices.layer, { excludeTestServices: true })("writeLocalState", (it) => {
   it.effect("leaves Negotiate authentication out on Linux", () =>
     Effect.gen(function*() {
@@ -597,6 +617,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       assert.strictEqual(preferences.alternate_error_pages.enabled, false)
       assert.match(preferences.download.default_directory, /\/xrio-browser-[^/]+\/user-data\/Downloads$/)
       assert.strictEqual(preferences.savefile.default_directory, preferences.download.default_directory)
+    }))
+
+  it.effect("starts the browser with a Widevine hint file that names the module given, and none without one", () =>
+    Effect.gen(function*() {
+      const hint = "WidevineCdm/latest-component-updated-widevine-cdm"
+      assert.deepStrictEqual(JSON.parse(yield* userDataFile(hint, { widevineModule: "/modules/4.10.2934.0" })), {
+        Path: "/modules/4.10.2934.0"
+      })
+      assert.strictEqual(yield* userDataFile(hint), "none")
+      assert.strictEqual(yield* userDataFile("WidevineCdm"), "none")
     }))
 
   it.effect.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
