@@ -6,11 +6,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio-dev/driver"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
-import { Effect, FileSystem } from "effect"
+import { Effect } from "effect"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { win32 } from "node:path"
-import { ffiGivingSystemFolder, launchOptions, running, silent, withFfi } from "./WindowsLaunching.ts"
+import { ffiGivingSystemFolder, launchOptions, programFolder, running, silent, withFfi } from "./WindowsLaunching.ts"
 
 describe.runIf(process.platform === "win32")("a browser's stop on Windows where taskkill cannot start", () => {
   // On the live clock, as the browser's start is waited for on it; long, as the stand-ins are copies of Node.
@@ -18,8 +17,7 @@ describe.runIf(process.platform === "win32")("a browser's stop on Windows where 
     "stops a browser that never answers by Node's own kill where Windows refuses to start taskkill.exe",
     () =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
-        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const parent = yield* programFolder
         // A system folder, as a stand-in for node:ffi gives it, whose taskkill.exe is text, which Node's start refuses
         // at once, by a throw rather than an event.
         const folder = win32.join(parent, "System32")

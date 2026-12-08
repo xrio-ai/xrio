@@ -5,11 +5,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio-dev/driver"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
-import { Effect, FileSystem } from "effect"
+import { Effect } from "effect"
 import { win32 } from "node:path"
 import { withVariable } from "./ProcessVariable.ts"
-import { decoyTaskkill, launchOptions, running, silent, withFfi } from "./WindowsLaunching.ts"
+import { decoyTaskkill, launchOptions, programFolder, running, silent, withFfi } from "./WindowsLaunching.ts"
 
 describe.runIf(process.platform === "win32")("a browser's stop on Windows without the system folder", () => {
   // On the live clock, as the browser's start is waited for on it; long, as the stand-ins are copies of Node.
@@ -17,8 +16,7 @@ describe.runIf(process.platform === "win32")("a browser's stop on Windows withou
     "stops a browser that never answers by Node's own kill, never by a taskkill PATH finds",
     () =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
-        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const parent = yield* programFolder
         const decoys = win32.join(parent, "path")
         const decoyStarted = yield* decoyTaskkill(decoys)
         const { browser, started } = yield* silent(parent)
