@@ -434,5 +434,5 @@ fi
 # command line, where a shell's history would keep it.
 publish_args=
 [[ $channel != next ]] || publish_args=" --prerelease --latest=false"
-echo "The draft checks passed. From current main, run check-draft.sh ancestry $repository $tag $run."
+echo "The draft checks passed. From current main, run bash infra/release/check-draft.sh ancestry $repository $tag $run."
 echo "After ancestry passes, publish the draft using gh's stored login: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R $repository --draft=false$publish_args"

@@ -328,7 +328,7 @@ run() {
 
 draft_passes() {
   passes "$@"
-  grep -qF "From current main, run check-draft.sh ancestry o/r $tag 4242." "$work/stdout" ||
+  grep -qF "From current main, run bash infra/release/check-draft.sh ancestry o/r $tag 4242." "$work/stdout" ||
     fail "Passed without requiring the ancestry check: $1"
   grep -qF "After ancestry passes, publish the draft using gh's stored login: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R o/r --draft=false" \
     "$work/stdout" || fail "Passed without saying how to publish: $1"
