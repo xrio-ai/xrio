@@ -85,10 +85,11 @@ Run `gn gen --fail-on-unused-args out/pgoinstr` and
 `autoninja -C out/pgoinstr chrome chromedriver`. Crossbench uses the
 ChromeDriver from the instrumented build's output directory.
 
-In the desktop Crossbench command in `tools/pgo/generate_profile.py`, remove
-the line that appends `--enable-field-trial-config=benchmarking`. Xrio's
-build excludes the field trial testing config and exits when that flag is
-passed. For headless Linux, make this replacement:
+Save a copy of `tools/pgo/generate_profile.py` in the training checkout before
+editing it. In its desktop Crossbench command, remove the line that appends
+`--enable-field-trial-config=benchmarking`. Xrio's build excludes the field
+trial testing config and exits when that flag is passed. For headless Linux,
+make this replacement:
 
 ```diff
 -            cmd += ['--enable-field-trial-config=benchmarking']
@@ -109,6 +110,9 @@ to `src/out/pgoinstr` on a Windows machine with the same source and tools
 for profile training. Run the profile generator on Windows from that
 `src` directory. Copy `out/pgoinstr/profile.profdata` back to the Linux
 cross-build checkout at the same relative path before the final build.
+
+Restore the saved `tools/pgo/generate_profile.py` before the final build.
+The packing build requires a clean Chromium checkout to write its build record.
 
 Copy the platform's `args.gn` into `out/pgofinal`. Set `chrome_pgo_phase = 2`,
 `pgo_data_path = "//out/pgoinstr/profile.profdata"` and

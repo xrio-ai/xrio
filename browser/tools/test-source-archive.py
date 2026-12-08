@@ -483,6 +483,7 @@ class SourceArchiveTests(unittest.TestCase):
             )
             self.assertIn(b"`unset DISPLAY WAYLAND_DISPLAY`", guide)
             self.assertIn(b"vpython3 tools/pgo/generate_profile.py", guide)
+            self.assertIn(b"Restore the saved `tools/pgo/generate_profile.py` before the final build.", guide)
             shortened = self.root / "shortened.tar.xz"
             with tarfile.open(shortened, "w:xz") as incomplete:
                 for member in archive:
