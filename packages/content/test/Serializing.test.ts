@@ -314,8 +314,9 @@ describe("serializeWithin", () => {
     assert.strictEqual(escapes, 1)
   })
 
-  it("rejects text and attributes already over the bound without scanning for escapes", () => {
-    const value = "&".repeat(1_001)
+  it("rejects text and start tags over the remaining bound without scanning for escapes", () => {
+    // Each fits the full budget. Earlier markup leaves too little room for either.
+    const value = "&".repeat(980)
     let codeUnitsRead = 0
     const watched = Object.assign(new String(value), {
       charCodeAt: (index: number) => {
