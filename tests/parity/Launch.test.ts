@@ -4,7 +4,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
-import { Effect, Exit, FileSystem, Logger, Scope, Stream } from "effect"
+import { NodeFfi } from "@xrio-dev/engine"
+import { Duration, Effect, Exit, FileSystem, Logger, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { browserEventBound, childProcesses, launch, removeProfile, running } from "./Launch.ts"
 import { serveBlankPage } from "./Server.ts"
@@ -26,33 +27,62 @@ const standIn = Effect.fn("standIn")(function*(file: string, lifetime: number, s
   return handle
 })
 
+// What `node:ffi` takes for the two functions of `kernel32.dll` the holder
+// below calls, in their C order. A handle Windows gives is a bigint.
+const kernelSignatures = {
+  CreateFileW: { arguments: ["buffer", "uint32", "uint32", "uint64", "uint32", "uint32", "uint64"], return: "pointer" },
+  CloseHandle: { arguments: ["pointer"], return: "int32" }
+} as const
+
+/** The part of `node:ffi` the holder uses, which Node 24's types, the ones the packages compile against, do not declare. */
+interface Ffi {
+  readonly dlopen: (path: string, given: typeof kernelSignatures) => {
+    readonly functions: {
+      readonly CreateFileW: (
+        path: Buffer,
+        access: number,
+        share: number,
+        security: bigint,
+        disposition: number,
+        flags: number,
+        template: bigint
+      ) => bigint
+      readonly CloseHandle: (handle: bigint) => number
+    }
+  }
+}
+
+const hasFfi = (module: object | undefined): module is Ffi => NodeFfi.offers(module)
+
+const GENERIC_WRITE = 0x40000000
+const CREATE_ALWAYS = 2
+const INVALID_HANDLE_VALUE = 0xffffffffffffffffn
+
 /**
- * On Windows, a process of the test's own that opens `file` sharing nothing,
- * so that removing it fails as busy, says so, and lets go of it `lifetime`
- * milliseconds later. Windows PowerShell, from the system folder, opens it:
- * Node opens every file it may delete.
+ * On Windows, holds `file` open from this process, sharing nothing, so that
+ * removing it fails as busy, until `lifetime` passes or the scope closes,
+ * whichever comes first. It calls Windows itself, since Node opens every
+ * file so that it may be deleted, and a process of its own would start late
+ * on a loaded machine.
  */
-const exclusiveHolder = Effect.fn("exclusiveHolder")(function*(file: string, lifetime: number) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const powershell = `${process.env["SystemRoot"]}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
-  const script = `$held = [System.IO.File]::Open('${file}', 'OpenOrCreate', 'ReadWrite', 'None'); `
-    + `[Console]::Out.WriteLine('open'); [Console]::Out.Flush(); `
-    + `[System.Threading.Thread]::Sleep(${lifetime}); $held.Close()`
-  const handle = yield* spawner.spawn(
-    ChildProcess.make(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "ignore"
-    })
-  )
-  const said = yield* handle.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead)
-  assert.deepEqual(said._tag === "Some" ? said.value.trim() : undefined, "open", "the holder holds its file")
-  return handle
+const exclusiveHold = Effect.fn("exclusiveHold")(function*(file: string, lifetime: Duration.Input) {
+  const module = NodeFfi.load()
+  if (!hasFfi(module)) assert.fail(NodeFfi.windowsNeeds(process.versions.node))
+  const { CreateFileW, CloseHandle } = module.dlopen("kernel32.dll", kernelSignatures).functions
+  const handle = CreateFileW(Buffer.from(`${file}\0`, "utf16le"), GENERIC_WRITE, 0, 0n, CREATE_ALWAYS, 0, 0n)
+  assert.isTrue(handle !== 0n && BigInt.asUintN(64, handle) !== INVALID_HANDLE_VALUE, "the file is held")
+  let held = true
+  const letGo = Effect.sync(() => {
+    if (held) CloseHandle(handle)
+    held = false
+  })
+  yield* Effect.addFinalizer(() => letGo)
+  yield* letGo.pipe(Effect.delay(lifetime), Effect.forkScoped)
 })
 
 /**
- * A temporary directory holding one file, `held`, for `exclusiveHolder`, which
- * goes with the scope once the holder has let go.
+ * A temporary directory holding one file, `held`, for `exclusiveHold`, which
+ * goes with the scope once the file is let go.
  */
 const heldProfile = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
@@ -115,22 +145,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("Launch", (it) => {
         launched.waited.add(held.pid)
         return { browser: launched, holder: held }
       }))
-      assert.isFalse(yield* holder.isRunning, "the stand-in ended before the scope closed")
+      // As the scope waits for it: by Windows, the process has its exit code, before Node may have
+      // read its end.
+      assert.isFalse(running(holder.pid), "the stand-in ended before the scope closed")
       assert.strictEqual(yield* browser.exitCode, 0)
       assert.isFalse(yield* (yield* FileSystem.FileSystem).exists(browser.userDataDir), "its profile is removed")
     }))
 
   // On Windows, a file a browser wrote as it closed has still been held, now
   // and then, after every one of its processes ended, by something outside
-  // them. A process of the test's own holds one here instead.
+  // them. The test holds one here instead.
   it.effect.skipIf(process.platform !== "win32")(
     "on Windows, a profile held for less than five seconds is removed when tried again, with a warning",
     () =>
       Effect.gen(function*() {
         const { directory, file } = yield* heldProfile
-        yield* exclusiveHolder(file, 1_500)
+        yield* exclusiveHold(file, "1500 millis")
         const { result, logged } = yield* warnings(removeProfile(directory))
-        assert.isTrue(Exit.isSuccess(result), "the removal succeeded")
+        assert.isTrue(Exit.isSuccess(result), Exit.isFailure(result) ? String(result.cause) : "the removal succeeded")
         assert.isDefined(Exit.isSuccess(result) ? result.value : undefined, "it was tried again")
         assert.isFalse(yield* (yield* FileSystem.FileSystem).exists(directory), "the profile is removed")
         assert.include(logged, "A browser's profile was removed only when tried again")
@@ -142,7 +174,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Launch", (it) => {
     () =>
       Effect.gen(function*() {
         const { directory, file } = yield* heldProfile
-        yield* exclusiveHolder(file, 60_000)
+        yield* exclusiveHold(file, "60 seconds")
         const started = Date.now()
         const { result } = yield* warnings(removeProfile(directory))
         const took = Date.now() - started
