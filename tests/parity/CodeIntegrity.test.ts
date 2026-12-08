@@ -2,8 +2,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
-import { Effect, FileSystem, Stream } from "effect"
-import { dirname, join } from "node:path"
+import { Effect, FileSystem, Schema, Stream } from "effect"
+import { execFile } from "node:child_process"
+import { realpathSync } from "node:fs"
+import { dirname, join, win32 } from "node:path"
 import { browserEventBound, launch } from "./Launch.ts"
 import { renameImport } from "./PortableExecutable.ts"
 
@@ -25,6 +27,52 @@ const renamedLibrary = "ffmpeh.dll"
  * a library chrome.dll imports.
  */
 const missingData = 7
+
+class CodeIntegrityLogError extends Schema.TaggedError<CodeIntegrityLogError>()("CodeIntegrityLogError", {
+  message: Schema.String
+}) {}
+
+/**
+ * The CodeIntegrity Operational log's events 3033 written from `from` to now,
+ * as `wevtutil` gives them in text. Each says which process tried to load
+ * which image that did not meet Microsoft's signing level, both by their
+ * device paths. A log that cannot be read fails the case, so that a refusal
+ * nothing records never passes as one.
+ */
+const refusalsSince = (from: Date) =>
+  Effect.callback<string, CodeIntegrityLogError>((resume) => {
+    const window = `@SystemTime>='${from.toISOString()}' and @SystemTime<='${new Date().toISOString()}'`
+    execFile(
+      win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "wevtutil.exe"),
+      [
+        "qe",
+        "Microsoft-Windows-CodeIntegrity/Operational",
+        `/q:*[System[(EventID=3033) and TimeCreated[${window}]]]`,
+        "/f:text",
+        "/c:1000"
+      ],
+      { windowsHide: true, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout, stderr) =>
+        resume(
+          error === null
+            ? Effect.succeed(stdout)
+            : Effect.fail(
+              new CodeIntegrityLogError({ message: `wevtutil cannot read the log: ${error.message} ${stderr}` })
+            )
+        )
+    )
+  })
+
+/**
+ * A pattern for `path`, a file under the browser's copy, as the CodeIntegrity
+ * log names it: on its volume's device, by its full, long path, so that a
+ * temporary folder given in its short form still matches.
+ */
+const devicePath = (path: string): string => {
+  const long = join(realpathSync.native(dirname(path)), win32.basename(path))
+  const escaped = long.replace(/^[A-Za-z]:/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return `\\\\Device\\\\HarddiskVolume\\d+${escaped}`
+}
 
 /**
  * A copy of the browser's whole folder, in a temporary folder that is removed
@@ -56,13 +104,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("CodeIntegrity", (it) =
     }))
 
   // The control for the case after it: a copy of the folder, unchanged, runs
-  // pages as the folder itself does.
+  // pages as the folder itself does, and the rule refuses nothing in it.
   it.effect.skipIf(!ruleApplies)(
     "a copy of the browser's folder starts a page's renderer",
     () =>
       Effect.gen(function*() {
+        const started = new Date()
         const copy = yield* copyOfBrowser()
         assert.strictEqual(yield* openPage(copy.executable), "about:blank")
+        assert.notMatch(yield* refusalsSince(started), new RegExp(devicePath(join(copy.folder, "chrome.exe")), "i"))
       })
   )
 
@@ -75,6 +125,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("CodeIntegrity", (it) =
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
+        const started = new Date()
         const copy = yield* copyOfBrowser()
         const library = join(copy.folder, "chrome.dll")
         const original = yield* fileSystem.readFile(library)
@@ -97,6 +148,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("CodeIntegrity", (it) =
         const crash = yield* crashed.pipe(Stream.runHead, Effect.timeout(browserEventBound))
         assert.isTrue(crash._tag === "Some", "a renderer ended")
         assert.strictEqual(crash._tag === "Some" ? crash.value.errorCode : undefined, missingData)
+        // Exit code 7 says only that chrome.dll did not load; the log says why.
+        const refusal = `\\(${devicePath(copy.executable)}\\) attempted to load ${
+          devicePath(join(copy.folder, renamedLibrary))
+        } that did not meet the Microsoft signing level requirements`
+        assert.match(yield* refusalsSince(started), new RegExp(refusal, "i"))
       })
   )
 })
