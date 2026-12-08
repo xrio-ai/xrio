@@ -174,6 +174,18 @@ export const defaultBrowserDirectory = (
     : cacheFolder(platform, home).pipe(Effect.map((cache) => joinedAsWrittenOn(platform, cache, "browsers")))
 
 /**
+ * Where `xrio browser widevine download` puts Google's Widevine module, as a
+ * download that can be made again is: `widevine` beside the browser
+ * directory's default in `xrio`'s folder for caches (`cacheFolder`), in
+ * `XDG_CACHE_HOME`, or in `~/.cache` when that is unset, empty or relative.
+ * Linux alone, the one system whose builds of Xrio Browser load a module
+ * the user supplies. Refused as the location database's default is
+ * (`UnusableFolder`).
+ */
+export const defaultWidevineFolder = (home: string): Effect.Effect<string, UnusableFolder | Config.ConfigError> =>
+  cacheFolder("linux", home).pipe(Effect.map((cache) => joinedAsWrittenOn("linux", cache, "widevine")))
+
+/**
  * Where the Engine keeps its state by default, in the system's folder for an
  * application's data, as the contract defines it once for the Engine and
  * its clients (`defaultStateDirectory` of `xrio-contract`): `xrio` in

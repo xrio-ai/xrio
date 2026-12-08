@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * Google's Widevine module, downloaded at the user's request from the
+ * server Chromium's component updater asks, as `xrio browser widevine
+ * download` asks for it, and put in a folder of its own, by version, in the
+ * Widevine folder (`Folders.defaultWidevineFolder`).
+ *
+ * The update check is one request of the updater's protocol, version 4.0,
+ * for the component alone, saying no more than the server needs to choose a
+ * module: the protocol, the formats Chromium accepts, the browser's version
+ * and its system and processor. It carries no identifier of the machine,
+ * the user or an install. The CRX3 file the answer names is downloaded and
+ * verified against the length and SHA-256 the answer gives
+ * (`VerifiedDownload`), then against the component's key, which Chromium
+ * pins by its SHA-256, and Google's publisher key (`Crx3.verifiedArchive`).
+ * Only then is its archive unpacked (`ZipArchive`), into a folder of this
+ * download's own, and put in place by a rename once its manifest names the
+ * version the server gave and the module's library is in it, so that a
+ * browser starting meanwhile finds the module whole or not at all.
+ */
+import { ReleaseList } from "@xrio-dev/engine"
+import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
+import { request as httpRequest } from "node:http"
+import { request as httpsRequest } from "node:https"
+import * as Crx3 from "./Crx3.ts"
+import { joinedAsWritten } from "./Folders.ts"
+import * as OwnFiles from "./OwnFiles.ts"
+import * as VerifiedDownload from "./VerifiedDownload.ts"
+import * as ZipArchive from "./ZipArchive.ts"
+
+/** The module could not be downloaded or put in place, and why. */
+export class WidevineNotDownloaded extends Schema.TaggedError<WidevineNotDownloaded>()("WidevineNotDownloaded", {
+  message: Schema.String
+}) {}
+
+const notDownloaded = (message: string) => new WidevineNotDownloaded({ message })
+
+/** Where the module comes from, and the keys that must have signed it. */
+export interface Source {
+  /** The update server's address. */
+  readonly server: URL
+  readonly keys: Crx3.RequiredKeys
+}
+
+/**
+ * Google's: the update server Chromium's component updater asks by default
+ * (`kUpdaterJSONDefaultUrl`), the SHA-256 of Widevine's key, which
+ * Chromium's installer for the component pins (`kWidevineSha2Hash`), and
+ * that of Google's publisher key, which Chromium's verifier pins for every
+ * component (`kPublisherKeyHash`).
+ */
+export const google: Source = {
+  server: new URL("https://update.googleapis.com/service/update2/json"),
+  keys: {
+    component: "e8cecf4206d093496dd989e14104864a8fbd8612b9589bfb4fbb1ba9d38537ef",
+    publisher: "61f7f2a6bfcf74cd0bc1fe2497cc9b04254c658f79f2145392867ea8366367cf"
+  }
+}
+
+/**
+ * Where, within a module's folder, its library for Linux x64 is, as
+ * Chromium looks for it (`widevine_cdm_common.h`'s `kWidevineCdmLibraryName`
+ * under `_platform_specific/linux_x64`).
+ */
+export const libraryPath = ["_platform_specific", "linux_x64", "libwidevinecdm.so"] as const
+
+/** The longest answer to an update check read: a few kilobytes are expected. */
+const maxAnswerBytes = 1024 * 1024
+
+/** The largest download taken: the module was 21,970,001 bytes on 2026-12-08. */
+const maxDownloadBytes = 128 * 1024 * 1024
+
+/** How long an update check may take, from its request to its answer's end. */
+const maxWait = Duration.minutes(1)
+
+/**
+ * The formats an update check says it accepts: Chromium's own list. Asked
+ * with fewer, crx3 and download among them, Google's server answered
+ * `error-inexpressible` on 2026-12-08, and with these, a pipeline of a
+ * download and a crx3 step, the one kind this download runs.
+ */
+const acceptedFormats = "crx3,download,puff,run,xz,zucc"
+
+/** The update check's body for the component of `keys`, for a browser of `browserVersion`. */
+export const checkBody = (keys: Crx3.RequiredKeys, browserVersion: string): string =>
+  JSON.stringify({
+    request: {
+      protocol: "4.0",
+      acceptformat: acceptedFormats,
+      "@updater": "chromium",
+      updaterversion: browserVersion,
+      prodversion: browserVersion,
+      "@os": "linux",
+      arch: "x64",
+      os: { platform: "Linux", arch: "x86_64" },
+      apps: [{ appid: Crx3.idOfKeyHash(keys.component), version: "0.0.0.0", updatecheck: {} }]
+    }
+  })
+
+/** A version as the updater writes one, four numbers, which also names a module's folder. */
+const Version = Schema.String.check(Schema.isPattern(/^\d{1,9}(\.\d{1,9}){3}$/u))
+
+const Sha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))
+
+const Operation = Schema.Struct({
+  type: Schema.String,
+  size: Schema.optionalKey(Schema.Number),
+  out: Schema.optionalKey(Schema.Struct({ sha256: Schema.String })),
+  in: Schema.optionalKey(Schema.Struct({ sha256: Schema.String })),
+  urls: Schema.optionalKey(Schema.Array(Schema.Struct({ url: Schema.String })))
+})
+
+/** The parts of an update check's answer this download reads; the server may give more. */
+const Answer = Schema.fromJsonString(Schema.Struct({
+  response: Schema.Struct({
+    protocol: Schema.Literal("4.0"),
+    apps: Schema.Array(Schema.Struct({
+      appid: Schema.String,
+      status: Schema.String,
+      updatecheck: Schema.optionalKey(Schema.Struct({
+        status: Schema.String,
+        nextversion: Schema.optionalKey(Schema.String),
+        pipelines: Schema.optionalKey(Schema.Array(Schema.Struct({ operations: Schema.Array(Operation) })))
+      }))
+    }))
+  })
+}))
+
+/** What the server offers: the module's version, and its CRX3 file's length, SHA-256 and addresses. */
+export interface Offer {
+  readonly version: string
+  readonly size: number
+  readonly sha256: string
+  readonly urls: ReadonlyArray<URL>
+}
+
+/**
+ * The module `text`, the update server's answer for the component `id`,
+ * offers, or why it offers none that can be taken. The answer starts with
+ * `)]}'`, as Chromium's parser expects. Of its pipelines, the first that is
+ * a download of the file and then its crx3 step, with one SHA-256 for both,
+ * a length up to `maxDownloadBytes` and an address an https URL, or http to
+ * this machine alone (`ReleaseList.releaseUrlProblem`), is taken: the
+ * others, as a patch from a version this machine does not have, are passed
+ * over.
+ */
+export const offerIn = (text: string, id: string): Result.Result<Offer, string> => {
+  if (!text.startsWith(")]}'")) return Result.fail("its answer does not start as the protocol's does")
+  const answer = Schema.decodeUnknownOption(Answer)(text.slice(4))
+  if (Option.isNone(answer)) return Result.fail("its answer is not one of the update protocol's version 4.0")
+  const app = answer.value.response.apps.find((each) => each.appid === id)
+  if (app === undefined) return Result.fail(`its answer says nothing of ${id}`)
+  if (app.status !== "ok") return Result.fail(`it answered ${JSON.stringify(app.status)} for ${id}`)
+  const check = app.updatecheck
+  if (check?.status === "noupdate") return Result.fail("it offers no module for this browser's version")
+  if (check?.status !== "ok") return Result.fail(`it answered ${JSON.stringify(check?.status)} to the update check`)
+  const version = Schema.decodeUnknownOption(Version)(check.nextversion)
+  if (Option.isNone(version)) return Result.fail("it offers a module of no version that can be read")
+  for (const { operations } of check.pipelines ?? []) {
+    const [download, crx3] = operations
+    if (operations.length !== 2 || download?.type !== "download" || crx3?.type !== "crx3") continue
+    const sha256 = Schema.decodeUnknownOption(Sha256)(download.out?.sha256)
+    const size = download.size ?? 0
+    if (Option.isNone(sha256) || crx3.in?.sha256 !== sha256.value) continue
+    if (!Number.isSafeInteger(size) || size <= 0 || size > maxDownloadBytes) continue
+    const urls = (download.urls ?? []).flatMap(({ url }) => {
+      const parsed = URL.parse(url)
+      return parsed !== null && ReleaseList.releaseUrlProblem(parsed) === undefined ? [parsed] : []
+    })
+    if (urls.length > 0) return Result.succeed({ version: version.value, size, sha256: sha256.value, urls })
+  }
+  return Result.fail("it offers no download of the whole module over https")
+}
+
+/**
+ * Sends `body` to `server` as the one POST of an update check, with no
+ * header but those HTTP and the body need: no user agent, cookie, language
+ * or identifier. The answer, read up to `maxAnswerBytes`, must be a 200;
+ * the whole exchange may take `maxWait`.
+ */
+const post = (server: URL, body: string) =>
+  Effect.callback<string, WidevineNotDownloaded>((resume) => {
+    const bytes = Buffer.from(body)
+    const headers = {
+      Host: server.host,
+      Connection: "close",
+      "Content-Type": "application/json",
+      "Content-Length": String(bytes.length)
+    }
+    const outbound = (server.protocol === "https:" ? httpsRequest : httpRequest)(
+      server,
+      { method: "POST", agent: false, headers, setHost: false },
+      (response) => {
+        if (response.statusCode !== 200) {
+          response.destroy()
+          resume(Effect.fail(notDownloaded(`The update server answered ${response.statusCode ?? 0}`)))
+          return
+        }
+        const chunks: Array<Buffer> = []
+        let length = 0
+        response.on("data", (chunk: Buffer) => {
+          length += chunk.length
+          if (length > maxAnswerBytes) {
+            response.destroy()
+            resume(Effect.fail(notDownloaded(`The update server's answer is longer than ${maxAnswerBytes} bytes`)))
+            return
+          }
+          chunks.push(chunk)
+        })
+        response.on("end", () => resume(Effect.succeed(Buffer.concat(chunks).toString("utf8"))))
+        response.on(
+          "error",
+          (error) => resume(Effect.fail(notDownloaded(`The update server failed: ${error.message}`)))
+        )
+      }
+    )
+    outbound.on("error", (error) => resume(Effect.fail(notDownloaded(`The update server failed: ${error.message}`))))
+    outbound.end(bytes)
+    return Effect.sync(() => outbound.destroy())
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: maxWait,
+      orElse: () => Effect.fail(notDownloaded(`The update server did not answer in ${Duration.format(maxWait)}`))
+    })
+  )
+
+/** What a download did: the module's version, and its folder, which it put in place or found there already. */
+export interface Downloaded {
+  readonly version: string
+  readonly folder: string
+  readonly inPlaceAlready: boolean
+}
+
+/**
+ * Asks `source`'s update server for the module for a browser of
+ * `browserVersion` and puts it in `widevineFolder`, a folder of this user's
+ * own that it makes where it is missing, in a folder named by its version.
+ * A folder of that version there already stands for it, and nothing is
+ * downloaded. Otherwise the offer's addresses are tried in turn, each
+ * download verified as the module's comment says; whatever fails or stops
+ * it, nothing of its own is left but the Widevine folder itself.
+ */
+export const download = Effect.fn("WidevineDownload.download")(function*(
+  widevineFolder: string,
+  browserVersion: string,
+  source: Source = google
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const id = Crx3.idOfKeyHash(source.keys.component)
+  const offer = offerIn(yield* post(source.server, checkBody(source.keys, browserVersion)), id)
+  if (Result.isFailure(offer)) return yield* notDownloaded(`The update server ${offer.failure}`)
+  const { version } = offer.success
+  const folder = joinedAsWritten(widevineFolder, version)
+  const placed = (inPlaceAlready: boolean): Downloaded => ({ version, folder, inPlaceAlready })
+  const failed = (what: string) => (error: { readonly message: string }) => notDownloaded(`${what}: ${error.message}`)
+  if (yield* fileSystem.exists(folder).pipe(Effect.mapError(failed(`${folder} cannot be read`)))) return placed(true)
+  yield* fileSystem.makeDirectory(widevineFolder, { recursive: true, mode: 0o700 }).pipe(
+    Effect.mapError(failed(`${widevineFolder} cannot be made`))
+  )
+  const crxFile = joinedAsWritten(widevineFolder, OwnFiles.scratchName("download"))
+  const unpacked = joinedAsWritten(widevineFolder, OwnFiles.scratchName("module"))
+  const putInPlace = Effect.gen(function*() {
+    let file: Uint8Array | undefined
+    const problems: Array<string> = []
+    for (const url of offer.success.urls) {
+      const got = yield* VerifiedDownload.download(url, source.server, crxFile, {
+        size: offer.success.size,
+        sha256: offer.success.sha256,
+        from: "the update server's answer"
+      }).pipe(
+        Effect.andThen(VerifiedDownload.readVerified(crxFile, offer.success)),
+        Effect.result
+      )
+      yield* Effect.ignore(fileSystem.remove(crxFile, { force: true }))
+      if (Result.isSuccess(got)) {
+        file = got.success
+        break
+      }
+      problems.push(`${url.host}: ${got.failure.message}`)
+    }
+    if (file === undefined) return yield* notDownloaded(`The module could not be downloaded: ${problems.join("; ")}`)
+    const archive = Crx3.verifiedArchive(file, source.keys)
+    if (Result.isFailure(archive)) {
+      return yield* notDownloaded(`The module's file is refused: ${archive.failure.reason}`)
+    }
+    const entries = ZipArchive.entriesOf(archive.success, maxDownloadBytes * 4)
+    if (Result.isFailure(entries)) return yield* notDownloaded(`The module's archive is refused: ${entries.failure}`)
+    yield* unpack(unpacked, entries.success)
+    yield* checkModule(unpacked, version)
+    const moved = yield* fileSystem.rename(unpacked, folder).pipe(Effect.result)
+    if (Result.isSuccess(moved)) return placed(false)
+    // Another download put the same version in place meanwhile: the rename of a folder onto one that holds files fails.
+    if (yield* fileSystem.exists(joinedAsWritten(folder, "manifest.json")).pipe(Effect.orElseSucceed(() => false))) {
+      return placed(true)
+    }
+    return yield* failed(`The module could not be put at ${folder}`)(moved.failure)
+  })
+  return yield* putInPlace.pipe(
+    Effect.ensuring(Effect.ignore(fileSystem.remove(crxFile, { force: true }))),
+    Effect.ensuring(Effect.ignore(fileSystem.remove(unpacked, { recursive: true, force: true })))
+  )
+})
+
+/** Why the module's archive could not be unpacked. */
+const unpackFailed = (error: { readonly message: string }) =>
+  notDownloaded(`The module's archive could not be unpacked: ${error.message}`)
+
+/** Writes `entries` into `folder`, a new folder only this user can open, each file only this user's. */
+const unpack = Effect.fn("WidevineDownload.unpack")(function*(
+  folder: string,
+  entries: ReadonlyArray<ZipArchive.Entry>
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  yield* fileSystem.makeDirectory(folder, { mode: 0o700 }).pipe(Effect.mapError(unpackFailed))
+  for (const entry of entries) {
+    const path = joinedAsWritten(folder, ...entry.name.split("/"))
+    const parent = entry.kind === "Folder" ? path : joinedAsWritten(folder, ...entry.name.split("/").slice(0, -1))
+    yield* fileSystem.makeDirectory(parent, { recursive: true, mode: 0o700 }).pipe(Effect.mapError(unpackFailed))
+    if (entry.kind === "File") yield* OwnFiles.writeSynced(path, entry.bytes).pipe(Effect.mapError(unpackFailed))
+  }
+})
+
+/**
+ * Checks that `folder` holds a module of `version`: its `manifest.json`
+ * names that version, and its library (`libraryPath`) is a file. Whether the
+ * browser can load it is the browser's to judge, as it reads the manifest.
+ */
+const checkModule = Effect.fn("WidevineDownload.checkModule")(function*(folder: string, version: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const manifest = yield* fileSystem.readFileString(joinedAsWritten(folder, "manifest.json")).pipe(
+    Effect.map(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ version: Schema.String })))),
+    Effect.orElseSucceed(() => Option.none())
+  )
+  if (Option.isNone(manifest) || manifest.value.version !== version) {
+    return yield* notDownloaded(`The module's manifest does not name version ${version}, which the server gave`)
+  }
+  const library = yield* fileSystem.stat(joinedAsWritten(folder, ...libraryPath)).pipe(Effect.option)
+  return yield* Option.isSome(library) && library.value.type === "File"
+    ? Effect.void
+    : Effect.fail(notDownloaded(`The module holds no ${libraryPath.join("/")}`))
+})

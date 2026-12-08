@@ -18,7 +18,12 @@
 //   the package holds them, and pdf.js reads each with no more of its data
 //   than the package ships, its character maps alone;
 // - `xrio fetch` in headless mode gives the article's text through the
-//   browser.
+//   browser;
+// - `xrio browser widevine` is refused, as a subcommand the command does
+//   not know, while `widevineShips` keeps the Widevine commands out of
+//   packages, and otherwise lists `download`: with no subcommand of its own
+//   it gives only the commands' help, so that a package that carries them by
+//   mistake still downloads nothing here.
 // Every fetch runs in the command's own process, so that the check leaves
 // no Engine running, and starts the browser, in http mode too.
 // The command runs with this folder as its home and every folder it reads
@@ -34,6 +39,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { join } from "node:path"
 import { promisify } from "node:util"
+import { widevineShips } from "../../apps/xrio/src/WidevineRelease.ts"
 import { layOut, pdfOf } from "../../packages/content/test/Pdfs.ts"
 import { maxMindDb } from "../../packages/engine/test/MaxMindDb.ts"
 
@@ -163,6 +169,27 @@ const check = async (name, args, expected, extra = {}) => {
   failed = true
 }
 
+/**
+ * Runs the command with `args`, and says whether it is refused as a
+ * command line it cannot read, with code 2, saying `expected`, by `name`.
+ */
+const refused = async (name, args, expected) => {
+  try {
+    const { stdout } = await promisify(execFile)(executable, args, { cwd: folder, env: environment, timeout: 120_000 })
+    process.stderr.write(`FAIL: ${name} ran where it should be refused:\n${stdout}\n`)
+  } catch (error) {
+    const said = `${error.stdout ?? ""}${error.stderr ?? ""}`
+    if (error.code === 2 && said.includes(expected)) {
+      process.stdout.write(`ok: ${name}\n`)
+      return
+    }
+    process.stderr.write(
+      `FAIL: ${name} was not refused with code 2 saying ${JSON.stringify(expected)}: ${error.message}\n`
+    )
+  }
+  failed = true
+}
+
 /** The arguments of a fetch of `path` from the site in `mode`, with `flags` among them. */
 const fetchIn = (mode, path, flags = []) => [
   "fetch",
@@ -184,6 +211,17 @@ const fetchIn = (mode, path, flags = []) => [
 try {
   await check("xrio --version", ["--version"], `xrio v${version}`)
   await check("xrio browser path", ["browser", "path"], browser, { XRIO_BROWSER_PATH: browser })
+  await (widevineShips
+    ? check(
+      "xrio browser widevine, which widevineShips lets packages carry",
+      ["browser", "widevine"],
+      "download"
+    )
+    : refused(
+      "xrio browser widevine, which widevineShips keeps out of packages",
+      ["browser", "widevine"],
+      "Unknown subcommand \"widevine\""
+    ))
   await check("xrio fetch of an article, in http mode", fetchIn("http", "/article"), article)
   await check("xrio fetch of a PDF, in http mode", fetchIn("http", "/rivers.pdf"), [
     `# ${heading}`,
