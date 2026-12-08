@@ -6,6 +6,7 @@ import { assert, layer } from "@effect/vitest"
 import { type Browser, BrowserContext, Page } from "@xrio-dev/driver"
 import { Effect } from "effect"
 import type { PersonaDisplay } from "xrio-contract"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { gamutsThrough } from "./Expected.ts"
 import { implemented } from "./implemented.ts"
@@ -83,6 +84,8 @@ const assertEachSessionsScreen = Effect.fn("Display.assertEachSessionsScreen")(f
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Display", (it) => {
+  skipAllWithoutPersonas()
+
   for (
     const { surface, name, sessionsFor } of [
       {

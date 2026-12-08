@@ -359,8 +359,9 @@ const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
  *   system's keyring for access, which would stop a headed browser with a
  *   dialog. Pages cannot observe either.
  * - `--disable-backgrounding-occluded-windows`: a page whose window another
- *   window covers stays visible. Each page the driver opens gets a window of
- *   its own, and every window opens at the same place, so they overlap.
+ *   window covers stays visible. A BrowserContext's first page the driver
+ *   opens gets a window of its own, a later one joining it as a tab, and
+ *   every window opens at the same place, so Sessions' windows overlap.
  *   Where Chromium follows windows' occlusion, as on macOS, headless too, it
  *   counts a window opened where another is open as covered, and that
  *   window's page otherwise turns `hidden` about a second after it loads,

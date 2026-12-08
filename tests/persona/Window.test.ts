@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import type { BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { gamutsThrough } from "./Expected.ts"
 import { implemented } from "./implemented.ts"
 import { type MeasuredWindow, measuredWindows } from "./Measured.ts"
@@ -50,6 +51,8 @@ const outerOf = (session: BrowserContext.SessionSettings) => {
 const linuxWindowFor = (session: BrowserContext.SessionSettings) => linuxMeasuredFor(session.persona.id).window
 
 layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
+  skipAllWithoutPersonas()
+
   const run = it.effect.skipIf(!implemented.has("window"))
 
   run("every window reports its own Session's window position and size", () =>

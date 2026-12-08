@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import type { BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import {
   linuxFonts,
@@ -135,6 +136,8 @@ const fontSetOf = (session: BrowserContext.SessionSettings) => {
 }
 
 layer(NodeServices.layer, { excludeTestServices: true })("Fonts", (it) => {
+  skipAllWithoutPersonas()
+
   const run = it.effect.skipIf(!implemented.has("fonts"))
 
   run("every scope finds the fonts its Session's device has, and no others", () =>

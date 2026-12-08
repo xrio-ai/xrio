@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import type { BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import { windowsSound } from "./Measured.ts"
 import { linuxSound } from "./MeasuredLinux.ts"
@@ -35,6 +36,8 @@ const pageOutputLatency = (milliseconds: number) => Math.round(milliseconds / 10
 const readAudioSessions = readEachSession(audioSessionsFor, readSound)
 
 layer(NodeServices.layer, { excludeTestServices: true })("Audio", (it) => {
+  skipAllWithoutPersonas()
+
   const run = it.effect.skipIf(!implemented.has("audio"))
 
   run("every window's audio contexts report its own Session's output device", () =>

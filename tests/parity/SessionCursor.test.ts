@@ -9,7 +9,7 @@ import { implemented } from "../persona/implemented.ts"
 import { windowsSession } from "../persona/Sessions.ts"
 import { browserEventBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
-import { personasHere, withoutPersonas } from "./Skips.ts"
+import { buildAppliesNoPersona, personasHere, withoutPersonas } from "./Skips.ts"
 
 // Drawing 10,000 translucent rectangles keeps SVG setup within an instrumented
 // renderer's request timeout. Over 32 moves, the release control blocked for
@@ -130,8 +130,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session cursors", (it)
 
   it.effect.skipIf(!implemented.has("operatingSystemAdmission"))(
     "refuses a macOS cursor Persona before allocating a context",
-    () =>
+    (test) =>
       Effect.gen(function*() {
+        test.skip(buildAppliesNoPersona !== undefined, buildAppliesNoPersona)
         const connection = yield* launch()
         const { product } = yield* connection.send("Browser.getVersion", {})
         const session = cursorSession(product.replace(/^[^/]*\//, ""), "macos")

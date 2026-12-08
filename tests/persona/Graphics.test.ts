@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import type { BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import { windowsGraphics } from "./Measured.ts"
 import { linuxGraphics, linuxMeasuredFor } from "./MeasuredLinux.ts"
@@ -64,6 +65,8 @@ const windowsLimits = (architecture: string) =>
     : windowsGraphics.webgpu.limits
 
 layer(NodeServices.layer, { excludeTestServices: true })("Graphics", (it) => {
+  skipAllWithoutPersonas()
+
   const run = it.effect.skipIf(!implemented.has("graphics"))
   // WebGPU's adapter is a surface of its own, which also requires the rest of graphics.
   const runWebGpu = it.effect.skipIf(!implemented.has("graphics") || !implemented.has("graphicsWebGpu"))

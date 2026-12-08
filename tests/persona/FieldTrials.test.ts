@@ -4,11 +4,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { layer } from "@effect/vitest"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { assertUnload } from "./FieldTrials.ts"
 import { implemented } from "./implemented.ts"
 import { fieldTrialSessionsFor, readSessions } from "./Sessions.ts"
 
 layer(NodeServices.layer, { excludeTestServices: true })("Field trials", (it) => {
+  skipAllWithoutPersonas()
+
   const run = it.effect.skipIf(!implemented.has("fieldTrials"))
 
   run(
