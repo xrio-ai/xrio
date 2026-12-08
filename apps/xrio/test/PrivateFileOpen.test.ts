@@ -5,7 +5,7 @@ import { AccessList, WindowsEntryCalls } from "@xrio-dev/engine"
 import { entryCallsWorkerScript } from "@xrio-dev/engine/Scripts"
 import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
-import { Duration, Effect, Fiber, FileSystem } from "effect"
+import { Duration, Effect, Fiber, FileSystem, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { randomBytes } from "node:crypto"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
@@ -355,11 +355,21 @@ describe("xrio serve, refused, on a file system slow to open", () => {
           `${randomBytes(32).toString("base64url")}\n`,
           { mode: 0o600 }
         )
-        // The run reads a test clock, which only the case moves, and every open in the state directory is held
-        // until the case lets it go: so the window is read on the run's own clock, whatever the runner's pace. Only
-        // opens in the state directory are held, so that the settings' read of the browser directory's default
-        // file, elsewhere, is not. The lock is checked through SQLite, which opens nothing through this mock.
+        // The run reads a test clock, which only the case moves, and every read of a file's bytes in the state
+        // directory, through the stand-in for `open` or, on Windows, `heldReads`, is held until the case lets it go:
+        // so the window is read on the run's own clock, whatever the runner's pace. A read of an entry alone, as
+        // `heldReads` passes on to the worker, is not held, nor is a read outside the state directory, as the
+        // settings' read of the browser directory's default file. The lock is checked through SQLite, which reads
+        // nothing through either. The look's span, which ends as the look does, is read on the same clock.
         const clock = yield* TestClock.make()
+        const looks: Array<Tracer.Span> = []
+        const recording = Tracer.make({
+          span: (options) => {
+            const span = Tracer.nativeTracer.span(options)
+            if (options.name === "Finder.look") looks.push(span)
+            return span
+          }
+        })
         const record = join(directory, EngineRecord.recordFileName)
         const recordReads = () => opens.paths.filter((path) => path === record).length
         yield* Effect.addFinalizer(() =>
@@ -373,7 +383,9 @@ describe("xrio serve, refused, on a file system slow to open", () => {
         const releaseFirst = opens.holdOpens()
         yield* Effect.addFinalizer(() => Effect.sync(releaseFirst))
         const serving = yield* Effect.forkChild(
-          xrio(["serve"], { clock, env: { XRIO_BROWSER_PATH: undefined, XRIO_STATE_DIRECTORY: directory } })
+          xrio(["serve"], { clock, env: { XRIO_BROWSER_PATH: undefined, XRIO_STATE_DIRECTORY: directory } }).pipe(
+            Effect.withTracer(recording)
+          )
         )
         yield* until(() => recordReads() === 1, "the refused start's read of the record begun")
         // The refused start's read of the record takes 2 s of its 3; the opens after it are held again before it
@@ -385,18 +397,15 @@ describe("xrio serve, refused, on a file system slow to open", () => {
         })
         yield* Effect.addFinalizer(() => Effect.sync(releaseLook))
         yield* until(() => recordReads() === 2, "the look's read of the record begun")
-        // The look at the record's URL has the 1 s left: the run still waits 1 ms before the window's end, and ends
-        // once the clock reaches it, with the look's read of the record still held. Given less time, it would have
-        // ended before; given a time of its own, it would still wait. Nothing but the clock can end the run there,
-        // so the second the case waits for no end costs a run that ends at the window's end nothing, and a run that
-        // ended early is seen unless its refusal takes longer than that second to write.
-        yield* clock.adjust(Duration.millis(999))
-        const early = yield* Fiber.await(serving).pipe(
-          Effect.timeoutOrElse({ duration: Duration.seconds(1), orElse: () => Effect.succeed(undefined) })
-        )
-        assert.isUndefined(early, "the refusal came before the 3 s window's end")
-        yield* clock.adjust(Duration.millis(1))
+        // The look at the record's URL has the 1 s left: it ends once the clock reaches the window's end, with its
+        // read of the record still held, and its span ends then, on the run's clock. Given less time, its span
+        // would have ended before, whenever the run itself ends; given a time of its own, the run would still wait.
+        yield* clock.adjust(Duration.seconds(1))
         const ran = yield* Fiber.join(serving).pipe(orHang("the refusal at the 3 s window's end"))
+        const windowEnd = clock.currentTimeNanosUnsafe()
+        assert.lengthOf(looks, 1)
+        const looked = looks[0]?.status
+        assert.strictEqual(looked?._tag === "Ended" ? looked.endTime : undefined, windowEnd, "the look's end")
         assert.strictEqual(ran.code, engineRunning, ran.stderr)
         assert.include(ran.stderr, "was not found running at its record's URL yet")
         assert.notInclude(opens.paths, join(directory, KeyFile.fileName), opens.paths.join("\n"))

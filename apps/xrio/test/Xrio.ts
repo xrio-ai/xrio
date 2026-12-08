@@ -184,7 +184,8 @@ const failing = (method: "stdout" | "stderr") => () =>
  * The code is computed as the runtime of `main.ts` computes it. It runs on
  * the live clock, as the program does, whatever clock the test has, unless
  * given `clock`: on a test clock, which moves only when the test moves it,
- * none of the Engine's time limits would ever end a wait.
+ * none of the Engine's time limits would end a wait unless the test moved it
+ * to that limit.
  */
 export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
   Effect.scoped(Effect.gen(function*() {
