@@ -54,7 +54,7 @@ lists() { # <id> <tag> [<version>] [<folder>]
 release() { # <id> <tag> <draft> <made> [<published>]
   node -e '
     const { createHash } = require("node:crypto")
-    const { readFileSync } = require("node:fs")
+    const { readFileSync, writeFileSync } = require("node:fs")
     const [assets, id, tag, draft, made, published] = process.argv.slice(1)
     const uploaded = { state: "uploaded", created_at: "2026-12-01T00:15:00Z", uploader: { login: "github-actions[bot]" } }
     const asset = (name, number) => ({ ...uploaded, name, id: number,
@@ -64,9 +64,16 @@ release() { # <id> <tag> <draft> <made> [<published>]
     const downloads = [...Object.values(first.downloads), first.locationDatabase].map(({ url, sha256, size }, index) => ({
       ...uploaded, name: url.split("/").at(-1), digest: "sha256:" + sha256, size, id: unsigned + index + 2
     }))
+    const parts = [1, 2].map((part) => ({
+      ...uploaded, name: "xrio-browser-" + first.version + ".source.tar.xz.part" + part, size: 10,
+      digest: "sha256:" + String(part).repeat(64), id: unsigned + 5 + part
+    }))
+    const sums = parts.map(({ name, digest }) => digest.slice(7) + " *" + name).join("\n") + "\n"
+    writeFileSync(assets + "/" + (unsigned + 5), sums)
     console.log(JSON.stringify({ id: Number(id), tag_name: tag, draft: draft === "true", created_at: made,
       published_at: published || null, assets: [asset("release-list.unsigned.json", unsigned),
-        asset("release-list.json", unsigned + 1), ...downloads] }))
+        asset("release-list.json", unsigned + 1), ...downloads.slice(0, -1),
+        asset("SHA256SUMS", unsigned + 5), ...parts, downloads.at(-1)] }))
   ' "$work/assets" "$@"
 }
 # The fixture's lists, each its tag's: two drafts' and two published
@@ -127,18 +134,18 @@ took() { # <the case> <tag> <release's id> <the files downloaded, by id>
 all_lists
 releases
 passes "a private repository" private
-took "a private repository" browser-150.0.7800.12-2 12 "121 "
+took "a private repository" browser-150.0.7800.12-2 12 "121 126 "
 [[ ! -e $work/out/release-list.json ]] || fail "The signed list was downloaded while private"
 token_kept "a private repository"
 passes "a public repository" public
-took "a public repository" browser-150.0.7800.12-3 13 "131 132 "
+took "a public repository" browser-150.0.7800.12-3 13 "131 132 136 "
 cmp -s "$work/out/release-list.json" "$work/assets/132" || fail "The signed list is not the release's"
 token_kept "a public repository"
 passes "a draft of one tag alone" private "browser-150.0.7800.12 $commit"
-took "a draft of one tag alone" browser-150.0.7800.12 11 "111 "
+took "a draft of one tag alone" browser-150.0.7800.12 11 "111 116 "
 FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[0].created_at = releases[1].created_at
   releases[0].id = 14; console.log(JSON.stringify(releases))' "$FAKE_RELEASES") passes "two drafts made at once" private
-took "two drafts made at once" browser-150.0.7800.12 14 "111 "
+took "two drafts made at once" browser-150.0.7800.12 14 "111 116 "
 
 refused "no browser release's commit has the browser inputs" "no tag given" private ""
 refused "is not a browser release's tag and the commit" "a release of xrio's tag" private "v0.1.0 $commit"
@@ -154,6 +161,9 @@ FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[
   console.log(JSON.stringify(releases))' "$FAKE_RELEASES") refused "including release-list.json" "a draft without a signed list" private
 FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets.pop()
   console.log(JSON.stringify(releases))' "$FAKE_RELEASES") refused "at the listed sizes and SHA-256s" "a draft missing the database" private
+FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets = releases[1].assets.filter(
+  ({ name }) => !name.endsWith(".source.tar.xz.part2"))
+  console.log(JSON.stringify(releases))' "$FAKE_RELEASES") refused "source parts of" "a draft missing the last source part" private
 FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets[2].size += 1
   console.log(JSON.stringify(releases))' "$FAKE_RELEASES") refused "at the listed sizes and SHA-256s" "an archive of a different size" private
 FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets[2].digest = "sha256:" + "b".repeat(64)

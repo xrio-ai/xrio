@@ -135,5 +135,29 @@ json '
   if (downloads.length > 0 && [...downloads, first.locationDatabase].every(present)) return ""
 ' "$version" "https://github.com/$repository/releases/download/$tag/" "$out/release.json" <"$out/release-list.unsigned.json" >/dev/null ||
   die "the first build of $tag's list is not $version with its files in that release's downloads at the listed sizes and SHA-256s"
+release_asset "$repository" "$out/release.json" SHA256SUMS "$out/SHA256SUMS.browser" >/dev/null ||
+  die "$tag's browser checksums cannot be downloaded"
+json '
+  const [version, sums] = args
+  const prefix = "xrio-browser-" + version + ".source.tar.xz.part"
+  const assets = value.assets.filter(({ name }) => name.startsWith(prefix))
+  const partSums = require("node:fs").readFileSync(sums, "utf8").trimEnd().split("\n").flatMap((line) => {
+    const match = /^([0-9a-f]{64}) [ *]([^\s]+)$/u.exec(line)
+    return match?.[2].startsWith(prefix) ? [[match[2], match[1]]] : []
+  })
+  if (assets.length === 0 || assets.length !== partSums.length) return undefined
+  const checksums = new Map(partSums)
+  for (let index = 1; index <= partSums.length; index++) {
+    const name = prefix + index
+    const matches = assets.filter((asset) => asset.name === name)
+    if (matches.length !== 1 || !checksums.has(name)) return undefined
+    const [asset] = matches
+    if (asset.digest !== "sha256:" + checksums.get(name) ||
+      !Number.isSafeInteger(asset.size) || asset.size < 1 || asset.size >= 2147483648) return undefined
+  }
+  return ""
+' "$version" "$out/SHA256SUMS.browser" <"$out/release.json" >/dev/null ||
+  die "the source parts of $tag are missing or differ from its browser checksums"
+rm -- "$out/SHA256SUMS.browser"
 tag_names "$repository" "$tag" "${commits[$tag]}" || die "$tag was moved: make the release again"
 echo "$tag"

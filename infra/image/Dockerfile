@@ -25,6 +25,7 @@ FROM ${BASE} AS base
 ARG UBUNTU_SNAPSHOT=20261203T000000Z
 # The pinned base's source versions can predate the installation snapshot.
 ARG UBUNTU_BASE_SOURCE_SNAPSHOT=20261123T000000Z
+ARG UBUNTU_ARCHIVE_KEYRING_SHA256=80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31
 # The snapshot service is reached over https, and the base image has no
 # certificates to check its server by: so the first fetch, which installs
 # them, goes without that check. apt checks every file it fetches against
@@ -49,6 +50,7 @@ FROM base AS node
 ARG NODE_VERSION=26.13.1
 ARG NODE_SHA256=518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778
 ARG NODE_SOURCE_SHA256=a7f6204ff63b6a2cd274d48903285abb86ed53a99070e532d4c2fd787457d9e6
+ARG NODE_BINARY_SHA256=d931c649850ffa7155b8ceffb400dc916ef325866e509cc52ae36e33e8fbb9a9
 ARG NODE_LICENSE_SHA256=8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c
 ARG XRIO_PACKAGE_SHA256
 ADD https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz /tmp/node.tar.gz
@@ -59,6 +61,7 @@ RUN set -eu; \
   echo "${XRIO_PACKAGE_SHA256}  /tmp/xrio.tgz" | sha256sum -c -; \
   mkdir /opt/node; \
   tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1 --no-same-owner; \
+  echo "${NODE_BINARY_SHA256}  /opt/node/bin/node" | sha256sum -c -; \
   echo "${NODE_LICENSE_SHA256}  /opt/node/LICENSE" | sha256sum -c -; \
   npm install --global --prefix /opt/xrio --ignore-scripts --no-audit --no-fund /tmp/xrio.tgz; \
   /opt/xrio/bin/xrio --version

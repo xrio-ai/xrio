@@ -12,6 +12,7 @@ from urllib.request import urlopen
 ORIGIN = "https://snapshot.ubuntu.com/ubuntu"
 SUITES = ("noble", "noble-updates", "noble-security", "noble-backports")
 COMPONENTS = ("main", "universe", "restricted", "multiverse")
+SOURCE_INDEX = re.compile(r"(?:main|universe|restricted|multiverse)/source/Sources\.xz")
 PACKAGE = re.compile(r"[a-z0-9][a-z0-9+.-]*")
 VERSION = re.compile(r"[0-9][0-9A-Za-z.+:~\-]*")
 FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_~\-]*")
@@ -87,7 +88,7 @@ def resolve_sources(required, indexes):
     """Select an exact record per package, preferring the first signed index."""
     remaining = set(required)
     selected = {}
-    for snapshot, lines in indexes:
+    for (snapshot, suite, component), lines in indexes:
         for fields in paragraphs(lines):
             key = (fields.get("Package"), fields.get("Version"))
             if key not in remaining:
@@ -98,7 +99,10 @@ def resolve_sources(required, indexes):
             files = checksums(fields["Checksums-Sha256"])
             if sum(name.endswith(".dsc") for name in files) != 1:
                 raise SourceError(f"{key[0]}={key[1]} has no single .dsc in its source index")
-            selected[key] = {"snapshot": snapshot, "directory": directory, "files": files}
+            selected[key] = {
+                "snapshot": snapshot, "suite": suite, "component": component,
+                "directory": directory, "files": files,
+            }
             remaining.remove(key)
             if not remaining:
                 return selected
@@ -129,38 +133,75 @@ def download(url, path, expected=None):
     return actual
 
 
+def proof_paths(snapshot, suite, component):
+    """Name the signed Release and compressed Sources used for a source record."""
+    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", snapshot) or suite not in SUITES or component not in COMPONENTS:
+        raise SourceError("invalid Ubuntu source index locator")
+    directory = PurePosixPath("ubuntu-indexes", snapshot, suite)
+    return str(directory / "InRelease"), str(directory / component / "Sources.xz")
+
+
+def signed_indexes(release, keyring, snapshot, suite):
+    """Read the source index checksums authenticated by the archived Release."""
+    result = subprocess.run(
+        ["gpgv", "--keyring", str(keyring.resolve()), "--output", "-", str(release)],
+        check=False, capture_output=True, text=True,
+    )
+    if result.returncode:
+        raise SourceError(f"the Ubuntu {snapshot} {suite} index signature failed: {result.stderr.strip()}")
+    (fields,) = paragraphs(result.stdout.splitlines())
+    if fields.get("Suite") != suite:
+        raise SourceError(f"the Ubuntu {snapshot} index does not name {suite}")
+    relevant = [
+        line for line in fields["SHA256"].splitlines()
+        if line.split() and SOURCE_INDEX.fullmatch(line.split()[-1])
+    ]
+    return checksums("\n".join(relevant), SOURCE_INDEX)
+
+
 def verified_indexes(snapshots, keyring, work):
     """Yield Ubuntu source indexes only after verifying InRelease and the index."""
-    source_index = re.compile(r"(?:main|universe|restricted|multiverse)/source/Sources\.xz")
     for snapshot in snapshots:
         root = f"{ORIGIN}/{snapshot}/dists"
         suites = {}
         for suite in SUITES:
-            release = work / f"{suite}.InRelease"
+            release_name, _ = proof_paths(snapshot, suite, "main")
+            release = work / release_name
+            release.parent.mkdir(parents=True, exist_ok=True)
             download(f"{root}/{suite}/InRelease", release)
-            result = subprocess.run(
-                ["gpgv", "--keyring", str(keyring.resolve()), "--output", "-", str(release)],
-                check=False, capture_output=True, text=True,
-            )
-            if result.returncode:
-                raise SourceError(f"the Ubuntu {snapshot} {suite} index signature failed: {result.stderr.strip()}")
-            (fields,) = paragraphs(result.stdout.splitlines())
-            if fields.get("Suite") != suite:
-                raise SourceError(f"the Ubuntu {snapshot} index does not name {suite}")
-            relevant = [
-                line for line in fields["SHA256"].splitlines()
-                if line.split() and source_index.fullmatch(line.split()[-1])
-            ]
-            suites[suite] = checksums("\n".join(relevant), source_index)
+            suites[suite] = signed_indexes(release, keyring, snapshot, suite)
         for component in COMPONENTS:
             name = f"{component}/source/Sources.xz"
             for suite, files in suites.items():
                 if name not in files:
                     continue
-                index = work / "Sources.xz"
+                _, index_name = proof_paths(snapshot, suite, component)
+                index = work / index_name
+                index.parent.mkdir(parents=True, exist_ok=True)
                 download(f"{root}/{suite}/{name}", index, files[name])
                 with lzma.open(index, "rt", encoding="utf-8") as lines:
-                    yield snapshot, lines
+                    yield (snapshot, suite, component), lines
+
+
+def check_source_records(sources, keyring, work):
+    """Compare the manifest's package records to its authenticated indexes."""
+    groups = {}
+    for record in sources:
+        locator = (record["snapshot"], record["suite"], record["component"])
+        key = (record["name"], record["version"])
+        groups.setdefault(locator, {})[key] = {
+            name: value for name, value in record.items() if name not in ("name", "version")
+        }
+    for (snapshot, suite, component), expected in groups.items():
+        release, index = proof_paths(snapshot, suite, component)
+        files = signed_indexes(work / release, keyring, snapshot, suite)
+        with (work / index).open("rb") as contents:
+            if digest_of(contents) != files.get(f"{component}/source/Sources.xz"):
+                raise SourceError(f"{index} differs from the signed Ubuntu index")
+        with lzma.open(work / index, "rt", encoding="utf-8") as lines:
+            actual = resolve_sources(expected, [((snapshot, suite, component), lines)])
+        if actual != expected:
+            raise SourceError("the Ubuntu source manifest differs from the signed Ubuntu index")
 
 
 def check_dsc(text, name, version, expected):

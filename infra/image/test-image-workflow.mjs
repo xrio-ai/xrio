@@ -256,19 +256,23 @@ const rules = {
       }
       const push = job?.steps?.[steps[4]]?.run ?? ""
       const repository = name === "ghcr" ? "ghcr.io/xrio-dev/xrio" : "docker.io/xriodev/xrio"
-      const sourcePush = [
+      const wrapper = [
         "registry=" + repository,
         "source_digest=$(python3 -B infra/image/wrap-source.py \"$RUNNER_TEMP/image/xrio-image-source.tar.xz\" \"$RUNNER_TEMP/source-oci\")",
-        "[[ $source_digest =~ ^sha256:[0-9a-f]{64}$ ]]",
-        "source_tag=\"docker://$registry:$VERSION-source\"",
-        "skopeo copy --preserve-digests \"oci:$RUNNER_TEMP/source-oci:source\" \"$source_tag\"",
-        "tagged=$(skopeo inspect --raw \"$source_tag\" | sha256sum)",
-        "[[ sha256:${tagged%% *} == \"$source_digest\" ]]",
-        "by_digest=$(skopeo inspect --raw \"docker://$registry@$source_digest\" | sha256sum)",
-        "[[ sha256:${by_digest%% *} == \"$source_digest\" ]]"
+        "[[ $source_digest =~ ^sha256:[0-9a-f]{64}$ ]]"
       ].join("\n")
-      if (!push.startsWith(sourcePush + "\n")) {
-        problems.push("order: " + name + " pushes the image before it verifies its source")
+      const versionAndLatest = [
+        "for tag in \"${tags[@]}\"; do",
+        "  source_tag=\"docker://$registry:$tag-source\"",
+        "  skopeo copy --preserve-digests \"oci:$RUNNER_TEMP/source-oci:source\" \"$source_tag\"",
+        "  tagged=$(skopeo inspect --raw \"$source_tag\" | sha256sum)",
+        "  [[ sha256:${tagged%% *} == \"$source_digest\" ]]",
+        "  by_digest=$(skopeo inspect --raw \"docker://$registry@$source_digest\" | sha256sum)",
+        "  [[ sha256:${by_digest%% *} == \"$source_digest\" ]]",
+        "  skopeo copy \"docker-archive:"
+      ].join("\n")
+      if (!push.startsWith(wrapper + "\n") || !push.includes(versionAndLatest)) {
+        problems.push("order: " + name + " pushes an image tag before it verifies that tag's source")
       }
       if (name === "ghcr") {
         const digest = indexOf(
@@ -565,10 +569,15 @@ const edits = [
     "order",
     "the binary can be pushed without its source",
     replace(
-      "          skopeo copy --preserve-digests \"oci:$RUNNER_TEMP/source-oci:source\" \"$source_tag\"\n",
+      "            skopeo copy --preserve-digests \"oci:$RUNNER_TEMP/source-oci:source\" \"$source_tag\"\n",
       "",
       2
     )
+  ],
+  [
+    "order",
+    "the latest image lacks a matching source tag",
+    replace("source_tag=\"docker://$registry:$tag-source\"", "source_tag=\"docker://$registry:$VERSION-source\"", 2)
   ],
   [
     "order",

@@ -42,7 +42,7 @@ import sys
 import tarfile
 from pathlib import Path, PurePosixPath
 
-from image_source import check_bundle, write_bundle
+from image_source import check_bundle, pins, write_bundle
 from ubuntu_source import SourceError, digest_of, installed_packages
 
 PACKAGE = PurePosixPath("opt/xrio/lib/node_modules/xrio-dev")
@@ -51,6 +51,7 @@ PIN = PACKAGE / "pinned-build.json"
 DATABASE = PurePosixPath("opt/xrio/dbip-city-lite.mmdb")
 DPKG_STATUS = PurePosixPath("var/lib/dpkg/status")
 UBUNTU_KEYRING = PurePosixPath("usr/share/keyrings/ubuntu-archive-keyring.gpg")
+NODE_EXECUTABLE = PurePosixPath("usr/local/bin/node")
 PLATFORM = "linux-x64"
 
 REVISION_LABEL = "org.opencontainers.image.revision"
@@ -248,9 +249,7 @@ def check(path, commit, version, unpinned=False, release_list=None, sha256_file=
 
         wanted = [PACKAGE_JSON, PIN, DATABASE]
         if source or write_source:
-            wanted.append(DPKG_STATUS)
-        if write_source:
-            wanted.append(UBUNTU_KEYRING)
+            wanted.extend([DPKG_STATUS, NODE_EXECUTABLE, UBUNTU_KEYRING])
         where = find_files(archive, layers, wanted)
         package = read_json(archive, where[PACKAGE_JSON], PACKAGE_JSON)
         if package.get("name") != "xrio-dev" or package.get("version") != version:
@@ -302,13 +301,21 @@ def check(path, commit, version, unpinned=False, release_list=None, sha256_file=
                 },
             }
             dockerfile = Path(__file__).with_name("Dockerfile")
+            _, node, keyring_sha256 = pins(dockerfile)
+            files, stream = open_file(archive, where[NODE_EXECUTABLE], NODE_EXECUTABLE)
+            with files:
+                executable, _ = digest_of(stream)
+            if executable != node["executableSha256"]:
+                raise Refused("the image's Node.js executable does not match the pinned source")
+            files, stream = open_file(archive, where[UBUNTU_KEYRING], UBUNTU_KEYRING)
+            with files:
+                keyring = stream.read()
+            if hashlib.sha256(keyring).hexdigest() != keyring_sha256:
+                raise Refused("the image's Ubuntu archive keyring does not match its pin")
             if write_source is not None:
-                files, stream = open_file(archive, where[UBUNTU_KEYRING], UBUNTU_KEYRING)
-                with files:
-                    keyring = stream.read()
                 write_bundle(write_source, identity, packages, keyring, dockerfile)
             else:
-                check_bundle(source, identity, packages, dockerfile)
+                check_bundle(source, identity, packages, dockerfile, keyring)
     whose = "as the package pins it" if pinned else "as the labels name it; the package pins no build"
     lines = [
         f"{archive_sum}  the archive",
@@ -339,6 +346,8 @@ def main(arguments):
     parser.add_argument("commit")
     parser.add_argument("version")
     options = parser.parse_args(arguments)
+    if options.source == "" or options.write_source == "":
+        parser.error("the image source path is empty")
     try:
         lines = check(**vars(options))
     except (Refused, SourceError, OSError, tarfile.TarError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:

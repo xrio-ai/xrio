@@ -159,6 +159,36 @@ class CheckArchive(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("source", result.stderr)
 
+    def test_refuses_empty_source_arguments(self):
+        path = archive(self.folder.name)
+        for flag in ("--source", "--write-source"):
+            with self.subTest(flag=flag):
+                result = subprocess.run(
+                    [sys.executable, "-B", str(TOOL), flag, "", str(path), COMMIT, VERSION],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("source path is empty", result.stderr)
+
+    def test_refuses_a_node_executable_other_than_the_source_pin(self):
+        path = archive(self.folder.name, layers=[
+            *release_layers(),
+            layer({
+                "usr/local/bin/node": b"another executable",
+                "var/lib/dpkg/status": (
+                    b"Package: base\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1\n"
+                ),
+            }),
+        ])
+        bundle = Path(self.folder.name) / "source.tar.xz"
+        bundle.write_bytes(b"fixture")
+        result = subprocess.run(
+            [sys.executable, "-B", str(TOOL), "--source", str(bundle), str(path), COMMIT, VERSION],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Node.js executable", result.stderr)
+
     def test_release_list_requires_the_same_build(self):
         path = archive(self.folder.name)
         release_list = Path(self.folder.name) / "release-list.json"

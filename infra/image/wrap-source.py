@@ -50,7 +50,9 @@ def wrap(bundle, layout):
         with payload.open("rb") as layer:
             uncompressed, _ = digest_of(layer)
             layer.seek(0)
-            with compressed.open("wb") as output, gzip.GzipFile(filename="", fileobj=output, compresslevel=1, mtime=0) as encoded:
+            with compressed.open("wb") as output, gzip.GzipFile(
+                filename="", mode="wb", fileobj=output, compresslevel=1, mtime=0
+            ) as encoded:
                 shutil.copyfileobj(layer, encoded, CHUNK)
         with compressed.open("rb") as layer:
             checksum, size = digest_of(layer)
