@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url"
 import { EngineOutdated } from "xrio-contract"
 import { EngineNotReached, SettingsDiffer } from "../src/EngineConnection.ts"
 import { Exit as CliExit, exitCodes, usageError } from "../src/ExitCode.ts"
-import { endCodeOf, foundEngineProblem, makeLineWriter, readInput, settleOutput } from "../src/McpCommand.ts"
+import { endCodeOf, endedWith, foundEngineProblem, makeLineWriter, readInput, settleOutput } from "../src/McpCommand.ts"
 import type { ReadLine } from "../src/McpRelay.ts"
 import * as StandardErrorProcess from "./StandardErrorProcess.ts"
 import * as StuckOutputProcess from "./StuckOutputProcess.ts"
@@ -120,6 +120,14 @@ describe("xrio mcp's end", () => {
     )
   })
 
+  it("ends a refusal whose line on standard error was never written with 1, and anything else as it ended", () => {
+    const refusal = new CliExit({ code: usageError })
+    assert.deepStrictEqual(
+      [endedWith(refusal, true), endedWith(refusal, false), endedWith("broke", true)],
+      [new CliExit({ code: exitCodes.internal }), refusal, "broke"]
+    )
+  })
+
   it.live(
     "says why it cannot start, through the command, and exits with the refusal's code",
     () =>
@@ -150,6 +158,19 @@ describe("xrio mcp's end", () => {
         const refused = yield* ran([main, "mcp", "--config", config], { held: "stderr" })
         assert.strictEqual(refused.code, usageError)
       }).pipe(Effect.scoped),
+    { timeout: 20_000 }
+  )
+
+  it.live.runIf(process.platform === "win32")(
+    "ends, on Windows, when its command line is refused at length into standard error that is not read",
+    () =>
+      Effect.gen(function*() {
+        // An unknown option of 20,000 zero-width spaces, within the 32,767 characters a Windows command line holds,
+        // which the refusal quotes, each as its six-character escape, with the help: some 137 KB, more than the pipe
+        // holds. `xrio` gives `xrio mcp` its streams before the command line is read, so the end's own wait ends it.
+        const refused = yield* ran([main, "mcp", `--${"\u200B".repeat(20_000)}`], { held: "stderr" })
+        assert.strictEqual(refused.code, usageError)
+      }),
     { timeout: 20_000 }
   )
 

@@ -14,7 +14,7 @@ import { fetchCommand } from "./FetchCommand.ts"
 import { jobCommand } from "./JobCommand.ts"
 import { keyCommand } from "./KeyCommand.ts"
 import { mapCommand } from "./MapCommand.ts"
-import { mcpCommand } from "./McpCommand.ts"
+import { mcpCommand, withStandardStreams } from "./McpCommand.ts"
 import { checkNodeRelease } from "./NodeRelease.ts"
 import {
   ArgumentsCut,
@@ -493,9 +493,19 @@ const valuesCut = (
 /** Whether `error` is the `Exit` a command ends with. */
 const isExit = (error: unknown): error is Exit => error instanceof Exit
 
-/** Runs `xrio` with the command line it was started with. */
+/**
+ * Runs `xrio` with the command line it was started with: for `xrio mcp`, by
+ * its first word, within the standard streams the command writes
+ * (`McpCommand.withStandardStreams`), given before the command line is
+ * read, so that on Windows a refusal of the command line, which can be long
+ * as it quotes what was given, cannot hold the process on standard error a
+ * client keeps open and reads no more either; every other command as it is.
+ */
 export const run = Effect.flatMap(Stdio.Stdio, (stdio) => stdio.args).pipe(
-  Effect.flatMap((args) => running(args, Command.run(xrio, { version }))),
+  Effect.flatMap((args) => {
+    const command = running(args, Command.run(xrio, { version }))
+    return args[0] === "mcp" ? withStandardStreams(() => command) : command
+  }),
   // The running Engine, found or started with each command's settings, for the commands that send it requests.
   Effect.provideService(EngineConnection, RunningEngine.connection)
 )

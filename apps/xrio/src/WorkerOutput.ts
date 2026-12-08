@@ -140,34 +140,75 @@ export const standardErrorWrite = (
   }
 }
 
+/** `xrio`'s own lines on standard error through a worker's stream (`diagnosticOutput`). */
+export interface DiagnosticOutput {
+  /** The stream the lines are written to. */
+  readonly stream: Writable
+  /** Writes the text of a line whose line break has not come, if any is held, as at the end. */
+  readonly flush: () => void
+  /** Whether a line failed to be written, once its wait had run out too. */
+  readonly failed: () => boolean
+}
+
 /**
  * A stream for `xrio`'s own lines on standard error, written to `errors`, a
  * stream of `workerOutput`'s, beside the log lines `standardErrorWrite`
- * takes: none is ever let go, whatever `errors` holds. Each write waits for
- * `errors` to have written it, so that a writer that waits, as Effect's
- * standard error does, is told of a failure, as once the reader has closed
- * standard error, and fails as on Linux and macOS; but for no longer than
- * `waitMs`, past which it goes on while `errors` still holds the line, so
- * that a reader that reads no more cannot keep a line from ending, a refusal
- * as `xrio mcp` starts among them, past that wait, and the end's own wait
- * then bounds the rest (`McpCommand.endOutput`).
+ * takes: none is ever let go, whatever `errors` holds.
+ *
+ * - **Whole lines.** A line's text is held until its line break comes, as
+ *   `Output` writes them apart, and the line then goes to `errors` as one
+ *   chunk, so that no log line comes between them.
+ * - **One wait per line.** The write that gives the line waits for `errors`
+ *   to have written it, so that a writer that waits, as Effect's standard
+ *   error does, is told of a failure, as once the reader has closed standard
+ *   error, and fails as on Linux and macOS. It waits no longer than
+ *   `waitMs`, past which it goes on while `errors` still holds the line, so
+ *   that a reader that reads no more cannot keep a line from ending, a
+ *   refusal as `xrio mcp` starts among them, past that wait; the end's own
+ *   wait then bounds the rest (`McpCommand.endOutput`).
+ * - **Failures held.** A failure that comes once the wait has run out is held
+ *   (`failed`). The stream has a listener of its own for the process's life,
+ *   so that a failure once its writer has stopped listening, as when it is
+ *   stopped, ends nothing.
  */
-export const diagnosticOutput = (errors: Writable, waitMs: number): Writable =>
-  new Writable({
+export const diagnosticOutput = (errors: Writable, waitMs: number): DiagnosticOutput => {
+  let held = ""
+  let failure: Error | undefined
+  const fail = (cause: Error) => {
+    failure ??= cause
+  }
+  const stream = new Writable({
     // One byte: every write says to wait, so that the writer waits for each line's end, its failure among them.
     highWaterMark: 1,
-    write: (chunk: Buffer, _encoding, callback) => {
+    decodeStrings: false,
+    write: (chunk: string | Buffer, _encoding, callback) => {
+      const text = held + (typeof chunk === "string" ? chunk : chunk.toString("utf8"))
+      const at = text.lastIndexOf("\n")
+      held = text.slice(at + 1)
+      if (at === -1) return callback()
       let ended = false
       const end = (error?: Error | null) => {
+        if (error !== null && error !== undefined) fail(error)
         if (ended) return
         ended = true
         clearTimeout(timer)
         callback(error)
       }
       const timer = setTimeout(() => end(), waitMs)
-      errors.write(chunk, end)
+      errors.write(text.slice(0, at + 1), end)
     }
   })
+  stream.on("error", fail)
+  const flush = () => {
+    if (held === "") return
+    const rest = held
+    held = ""
+    errors.write(rest, (error) => {
+      if (error !== null && error !== undefined) fail(error)
+    })
+  }
+  return { stream, flush, failed: () => failure !== undefined }
+}
 
 // What `node:ffi` takes for the functions of `kernel32.dll` used here: a standard handle's, by its number as a
 // `DWORD`; a handle's type; this process's own handle, and its end with a code.

@@ -16,7 +16,14 @@ import { endWith, warn } from "./Output.ts"
 import * as RunningEngine from "./RunningEngine.ts"
 import { engineVariables, readSettings, settingsFlags, valuesOf } from "./Settings.ts"
 import { settingsDifferLine } from "./ThroughEngine.ts"
-import { diagnosticOutput, endProcess, isPipeOnWindows, standardErrorWrite, workerOutput } from "./WorkerOutput.ts"
+import {
+  type DiagnosticOutput,
+  diagnosticOutput,
+  endProcess,
+  isPipeOnWindows,
+  standardErrorWrite,
+  workerOutput
+} from "./WorkerOutput.ts"
 
 const mcpFlags = { config: configFlag, settings: settingsFlags }
 
@@ -162,32 +169,73 @@ const withDiagnostics = (stdio: Stdio.Stdio, diagnostics: Writable) =>
       })
   })
 
+/** Standard output, standard error where it goes through a worker, and `xrio`'s own lines' stream onto it. */
+interface StandardStreams {
+  readonly output: Writable
+  readonly errors: ReadonlyArray<Writable>
+  readonly diagnostics: DiagnosticOutput | undefined
+}
+
+/** The streams `standardStreams` made, once a process. */
+let made: StandardStreams | undefined
+
+/**
+ * Standard output and standard error as `xrio mcp` writes them
+ * (`standardOutput`, `standardError`), and, where standard error goes
+ * through a worker, the stream `xrio`'s own lines take onto it
+ * (`WorkerOutput.diagnosticOutput`): made once a process, so that `xrio`
+ * when it runs `xrio mcp` (`Cli.run`) and the command itself have the same,
+ * and Node's standard error is taken once.
+ */
+const standardStreams = Effect.fn("McpCommand.standardStreams")(function*() {
+  if (made !== undefined) return made
+  const errors = yield* standardError()
+  const output = yield* standardOutput()
+  const first = errors[0]
+  made = { output, errors, diagnostics: first === undefined ? undefined : diagnosticOutput(first, outputWaitMs) }
+  return made
+})
+
+/**
+ * The failure `body` ended with, as `withStandardStreams` gives it: a
+ * refusal (`Exit`) whose line on standard error was never written, as when
+ * the reader closed standard error during the end's own wait, ends `xrio`
+ * with 1, as a line standard error cannot take does everywhere, in place of
+ * the refusal's code; anything else as it is.
+ */
+export const endedWith = <E>(error: E, lineFailed: boolean): E | CliExit =>
+  lineFailed && error instanceof CliExit ? new CliExit({ code: exitCodes.internal }) : error
+
 /**
  * Runs `body` with standard output and standard error as `xrio mcp` writes
- * them (`standardOutput`, `standardError`), given before anything is read or
- * written, so that a refusal as it starts goes through them too; and, however
- * `body` ends, with a refusal, a failure, a signal or not, ends them
- * (`endOutput`), after whatever `body` ends of its own, as the relay's end.
- * `body` is given standard output. Where standard error goes through a
- * worker, `xrio`'s own lines, which Effect's `Stdio` writes, take a stream
- * of their own onto it (`WorkerOutput.diagnosticOutput`), so that none is let
- * go and none waits on a reader that reads no more past the end's own wait,
- * while the log lines go through Node's standard error.
+ * them (`standardStreams`), given before anything is read or written, so
+ * that a refusal as it starts goes through them too; and, however `body`
+ * ends, with a refusal, a failure, a signal or not, ends them (`endOutput`),
+ * after whatever `body` ends of its own, as the relay's end. `body` is given
+ * standard output.
+ *
+ * Where standard error goes through a worker, `xrio`'s own lines, which
+ * Effect's `Stdio` writes, take a stream of their own onto it
+ * (`WorkerOutput.diagnosticOutput`), so that none is let go and none waits
+ * on a reader that reads no more past the end's own wait, while the log lines
+ * go through Node's standard error. A line's text still held without its line
+ * break is written before the end, and a refusal whose line failed ends with
+ * 1 (`endedWith`).
  */
 export const withStandardStreams = Effect.fn("McpCommand.withStandardStreams")(function*<A, E, R>(
   body: (output: Writable) => Effect.Effect<A, E, R>
 ) {
-  const errors = yield* standardError()
-  const output = yield* standardOutput()
+  const { output, errors, diagnostics } = yield* standardStreams()
   const stdio = yield* Effect.serviceOption(Stdio.Stdio)
-  const routed = errors[0] === undefined || Option.isNone(stdio)
+  const routed = diagnostics === undefined || Option.isNone(stdio)
     ? body(output)
-    : Effect.provideService(
-      body(output),
-      Stdio.Stdio,
-      withDiagnostics(stdio.value, diagnosticOutput(errors[0], outputWaitMs))
-    )
-  return yield* routed.pipe(Effect.onExit((exit) => endOutput(exit, [output, ...errors])))
+    : Effect.provideService(body(output), Stdio.Stdio, withDiagnostics(stdio.value, diagnostics.stream))
+  return yield* routed.pipe(
+    Effect.onExit((exit) =>
+      Effect.andThen(Effect.sync(() => diagnostics?.flush()), endOutput(exit, [output, ...errors]))
+    ),
+    Effect.mapError((error) => endedWith(error, diagnostics?.failed() === true))
+  )
 })
 
 /**

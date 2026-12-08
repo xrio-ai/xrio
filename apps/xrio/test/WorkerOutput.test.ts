@@ -170,7 +170,7 @@ describe("xrio's own lines on standard error through a worker's stream", () => {
     Effect.gen(function*() {
       const { stream, given, letGo } = holding(100)
       const logged = standardErrorWrite(stream, () => undefined, 100)
-      const own = diagnosticOutput(stream, 60_000)
+      const own = diagnosticOutput(stream, 60_000).stream
       // The stream holds past the bound: a log line now is let go, and a line of `xrio`'s own is not.
       for (const line of ["0 filled\n", "1 filled\n", `2 ${"e".repeat(100)}\n`]) logged(line)
       logged("dropped\n")
@@ -191,8 +191,7 @@ describe("xrio's own lines on standard error through a worker's stream", () => {
     Effect.gen(function*() {
       const failing = new Writable({ write: (_chunk, _encoding, done) => done(new Error("write EPIPE")) })
       failing.on("error", () => undefined)
-      const own = diagnosticOutput(failing, 60_000)
-      own.on("error", () => undefined)
+      const own = diagnosticOutput(failing, 60_000).stream
       const failed = yield* Effect.callback<Error | null | undefined>((resume) => {
         own.write("own\n", (cause) => resume(Effect.succeed(cause)))
       })
@@ -203,12 +202,81 @@ describe("xrio's own lines on standard error through a worker's stream", () => {
     Effect.gen(function*() {
       const { stream } = holding()
       stream.write("held\n")
-      const own = diagnosticOutput(stream, 20)
+      const own = diagnosticOutput(stream, 20).stream
       const ended = yield* Effect.callback<Error | null | undefined>((resume) => {
         own.write("own\n", (cause) => resume(Effect.succeed(cause)))
       })
       assert.isUndefined(ended ?? undefined)
       assert.strictEqual(stream.writableLength, "held\nown\n".length)
+    }))
+
+  it.live("writes a line's text and its line break as one chunk, with no log line between them", () =>
+    Effect.gen(function*() {
+      const { stream, given, letGo } = holding()
+      const logged = standardErrorWrite(stream, () => undefined)
+      const own = diagnosticOutput(stream, 60_000)
+      // As `Output` writes a line: its text, then its line break apart; a log line written between them.
+      const text = yield* Effect.callback<Error | null | undefined>((resume) => {
+        own.stream.write("xrio: starting", (cause) => resume(Effect.succeed(cause)))
+      })
+      logged("{\"message\":\"logged\"}\n")
+      const fiber = yield* Effect.forkChild(Effect.callback<Error | null | undefined>((resume) => {
+        own.stream.write("\n", (cause) => resume(Effect.succeed(cause)))
+      }))
+      while (!given.includes("xrio: starting\n")) {
+        letGo()
+        yield* Effect.sleep(1)
+      }
+      letGo()
+      yield* Fiber.join(fiber)
+      assert.isUndefined(text ?? undefined)
+      assert.deepStrictEqual(given, ["{\"message\":\"logged\"}\n", "xrio: starting\n"])
+    }))
+
+  it.live("writes a line's text whose line break never came, at the end", () =>
+    Effect.gen(function*() {
+      const { stream, given, letGo } = holding()
+      const own = diagnosticOutput(stream, 60_000)
+      yield* Effect.callback<void>((resume) => {
+        own.stream.write("unfinished", () => resume(Effect.void))
+      })
+      assert.deepStrictEqual(given, [])
+      own.flush()
+      letGo()
+      assert.deepStrictEqual(given, ["unfinished"])
+    }))
+
+  it.live("holds a failure that comes once its writer has stopped listening, and ends nothing", () =>
+    Effect.gen(function*() {
+      // A stream that fails each write a little later, as once the reader closes standard error.
+      const failing = new Writable({
+        write: (_chunk, _encoding, done) => void setTimeout(() => done(new Error("write EPIPE")), 20)
+      })
+      failing.on("error", () => undefined)
+      const own = diagnosticOutput(failing, 60_000)
+      // The writer gives up on its write at once, as one that is stopped, and no longer hears the stream.
+      own.stream.write("own\n")
+      yield* Effect.sleep(50)
+      assert.isTrue(own.failed())
+    }))
+
+  it.live("holds a failure that comes once its wait has run out, as during the end's own wait", () =>
+    Effect.gen(function*() {
+      let fail: ((error: Error) => void) | undefined
+      const later = new Writable({
+        write: (_chunk, _encoding, done) => {
+          fail = done
+        }
+      })
+      later.on("error", () => undefined)
+      const own = diagnosticOutput(later, 20)
+      const ended = yield* Effect.callback<Error | null | undefined>((resume) => {
+        own.stream.write("refused\n", (cause) => resume(Effect.succeed(cause)))
+      })
+      assert.isUndefined(ended ?? undefined)
+      assert.isFalse(own.failed())
+      fail?.(new Error("write EPIPE"))
+      assert.isTrue(own.failed())
     }))
 })
 
