@@ -50,6 +50,8 @@ import {
   valuesOf
 } from "./Settings.ts"
 import { failToConnect, failWithClientError, failWithUnknownError } from "./ThroughEngine.ts"
+import { withWidevineModule } from "./WidevineCommand.ts"
+import { EngineLoadsWidevine } from "./WidevineRelease.ts"
 
 const fetchFlags = {
   urls: Argument.String("url").pipe(
@@ -398,10 +400,12 @@ const inProcess = Effect.fn("xrio.fetch.inProcess")(
     yield* SessionPool.checkOs(request.persona?.os).pipe(
       Effect.catchTag("OsUnavailable", (error) => refuse(Fetcher.osRefused(error)))
     )
-    // Built once, so that the check reads the environment the browser starts with.
-    const options = yield* engineOptionsFor(settings, browser).pipe(
+    // Built once, so that the check reads the environment the browser starts with; with the module its browsers
+    // load, only where widevineShips says so.
+    const built = yield* engineOptionsFor(settings, browser).pipe(
       Effect.catch((problem) => refuse(new InvalidRequest({ message: problem.message })))
     )
+    const options = (yield* EngineLoadsWidevine) ? (yield* withWidevineModule(built)).options : built
     yield* SessionPool.checkHeaded(request.mode === "headed", options.browser.environment).pipe(
       Effect.catchTag("HeadedUnavailable", (error) => refuse(Fetcher.headedRefused(error)))
     )

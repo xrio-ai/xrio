@@ -3,11 +3,13 @@ import { Context } from "effect"
 
 /**
  * Whether `xrio` has `xrio browser widevine`, the commands that supply
- * Google's Widevine module, downloaded or copied from Google Chrome, and
+ * Google's Widevine module, downloaded or copied from Google Chrome;
  * `XRIO_WIDEVINE_DOWNLOAD`, `xrio serve`'s opt-in to the download as it
- * starts, by which a container of the image is told to make it. Off:
- * `xrio browser` registers none of the commands, and `xrio serve` takes no
- * notice of the variable, run from a package or from its source; and the
+ * starts, by which a container of the image is told to make it; and the
+ * module's loading, by the browsers of the Engine `xrio serve` and `xrio
+ * fetch` start. Off: `xrio browser` registers none of the commands, `xrio
+ * serve` takes no notice of the variable, and no browser is given a module,
+ * run from a package or from its source; and the
  * package's build (`scripts/build.ts`) puts `scripts/NoWidevineCommand.ts`
  * in the place of `WidevineCommand.ts`, and fails where its bundle holds
  * that module, the download, the copy or their Widevine folder's module
@@ -29,5 +31,17 @@ export const widevineShips: boolean = false
  * build has put a stand-in that does nothing in the place of what it runs.
  */
 export const ServeTakesWidevine = Context.Reference<boolean>("xrio/xrio/WidevineRelease/ServeTakesWidevine", {
+  defaultValue: () => widevineShips
+})
+
+/**
+ * Whether the browsers of the Engine `xrio serve` and `xrio fetch` start
+ * load the module in the Widevine folder (`WidevineCommand.withWidevineModule`):
+ * `widevineShips`, as every caller takes it. Users have no setting for it;
+ * a test of where the commands look for the module gives true, run from
+ * source, where a package's build has put a stand-in that gives none in the
+ * place of what they run.
+ */
+export const EngineLoadsWidevine = Context.Reference<boolean>("xrio/xrio/WidevineRelease/EngineLoadsWidevine", {
   defaultValue: () => widevineShips
 })

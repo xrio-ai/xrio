@@ -10,9 +10,11 @@
  * and a package's build otherwise puts `NoWidevineCommand.ts` in this
  * module's place.
  */
+import type { Engine } from "@xrio-dev/engine"
 import { SessionPool } from "@xrio-dev/engine"
 import { Config, Effect, Option, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
+import { startWarningsOf } from "xrio-contract"
 import { firstFfiRelease } from "xrio-contract/windows"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag, Place } from "./ConfigFile.ts"
@@ -22,6 +24,7 @@ import { printableLine, warn, writeOwnOutput } from "./Output.ts"
 import { browserFileOf, type Reads, readSettings, type SettingsFlags, settingsFlags } from "./Settings.ts"
 import * as WidevineCopy from "./WidevineCopy.ts"
 import * as WidevineDownload from "./WidevineDownload.ts"
+import * as WidevineFolder from "./WidevineFolder.ts"
 import { notSupplied } from "./WidevineFolder.ts"
 
 /** Says `message` on standard error and exits with `code`, `widevineNotSupplied` where not given. */
@@ -57,6 +60,15 @@ const widevineFolder = Effect.fn("xrio.browser.widevine.widevineFolder")(functio
     )
   )
 })
+
+/**
+ * What the commands' help says of when the module is loaded: by the Engine
+ * of each `xrio serve` and `xrio fetch` started afterwards, which reads the
+ * Widevine folder as it starts (`withWidevineModule`).
+ */
+const takenAtStart =
+  "The newest module in the Widevine folder is loaded by every Session of an Engine started afterwards; an Engine "
+  + "already running takes it at its next start"
 
 /**
  * The version an update check asks a module for: that of the browser
@@ -130,7 +142,7 @@ const download = Command.make("download", { config: configFlag, settings: settin
   Command.withDescription(
     "Download Google's Widevine module for the version of the browser xrio runs from Google's update server, "
       + `verified by its length, its SHA-256 and Google's signatures, into xrio's Widevine folder; ${runsOn}. `
-      + "Nothing else downloads it, but xrio serve where XRIO_WIDEVINE_DOWNLOAD=true asks it to"
+      + "Nothing else downloads it, but xrio serve where XRIO_WIDEVINE_DOWNLOAD=true asks it to. " + takenAtStart
   )
 )
 
@@ -187,7 +199,7 @@ const copy = Command.make("copy", {
 }, runCopy).pipe(
   Command.withDescription(
     `Copy Google's Widevine module from Google Chrome on this machine into xrio's Widevine folder; ${runsOn}. `
-      + "It is read only from folders no other account may change, and nothing is downloaded"
+      + "It is read only from folders no other account may change, and nothing is downloaded. " + takenAtStart
   )
 )
 
@@ -236,4 +248,36 @@ const OptIn = Schema.Literals(["true", "false", ""])
 export const widevineAtStart = Effect.fn("xrio.serve.widevine")(function*(reads: Reads) {
   if (!(yield* downloadAtStart())) return
   yield* warn(yield* downloadFor(reads))
+})
+
+/**
+ * The Engine's options `options`, with the module its browsers load
+ * (`LaunchOptions.widevineModule`): the newest whole module in the default
+ * Widevine folder, as `WidevineFolder.found` reads it once, as the Engine
+ * starts, so that one put there later is taken at the Engine's next start;
+ * and the warnings it gives, held to the contract's bounds and logged: one
+ * for each module it does not take, and for a Widevine folder
+ * that fails its bound, naming why, as
+ * the Engine starts without it, so that pages see Widevine as unavailable.
+ * A Widevine folder that is not there, or that cannot be named, as where the
+ * home folder is relative, gives none, and no warning: no command could
+ * have put a module there. Linux x64 alone, the one system whose builds of
+ * Xrio Browser load a module; elsewhere nothing is read.
+ */
+export const withWidevineModule = Effect.fn("xrio.widevine.module")(function*(options: Engine.EngineOptions) {
+  if (process.platform !== "linux" || process.arch !== "x64") return { options, warnings: [] }
+  const folder = yield* widevineFolder().pipe(Effect.option)
+  const looked: WidevineFolder.Looked = Option.isNone(folder)
+    ? { module: Option.none(), warnings: [] }
+    : yield* WidevineFolder.found(folder.value)
+  // Held to the contract's bounds before they are logged, so that the log, its export and `GET /v1/engine` carry the
+  // same text: each already names its paths cut and a system's error by its code (`WidevineFolder.found`), so it holds
+  // nothing of a path the export would cut again.
+  const warnings = startWarningsOf(looked.warnings)
+  yield* Effect.forEach(warnings, (warning) => Effect.logWarning(warning), { discard: true })
+  const loading: Engine.EngineOptions = Option.match(looked.module, {
+    onNone: () => options,
+    onSome: (module) => ({ ...options, browser: { ...options.browser, widevineModule: module.folder } })
+  })
+  return { options: loading, warnings }
 })

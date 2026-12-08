@@ -126,16 +126,27 @@ layer(NodeServices.layer, { excludeTestServices: true })("RequestTracing.warn, i
       )
     }))
 
-  it.effect("warns once in a worker thread, where it cannot tell whether Node traces requests, also when nothing is on", () =>
-    Effect.gen(function*() {
-      assert.deepStrictEqual(yield* warned(["--trace-event-categories", "node.http"], {}, "in-worker"), onceInWorker())
-      assert.deepStrictEqual(yield* warned([], {}, "in-worker"), onceInWorker())
-      assert.deepStrictEqual(yield* warned([], { NODE_DEBUG: "https" }, "in-worker"), onceInWorker("NODE_DEBUG https"))
-      assert.deepStrictEqual(
-        yield* warned([], { NODE_DEBUG: "http,https" }, "in-worker"),
-        onceInWorker("NODE_DEBUG http", "NODE_DEBUG https")
-      )
-    }))
+  // The child process's exit determines completion because worker startup depends on host scheduling.
+  it.effect.each<
+    readonly [
+      description: string,
+      options: ReadonlyArray<string>,
+      environment: Readonly<Record<string, string>>,
+      on: ReadonlyArray<RequestTracing.RequestRecorder>
+    ]
+  >([
+    ["with node.http tracing on", ["--trace-event-categories", "node.http"], {}, []],
+    ["with neither diagnostic on", [], {}, []],
+    ["with NODE_DEBUG naming https", [], { NODE_DEBUG: "https" }, ["NODE_DEBUG https"]],
+    ["with NODE_DEBUG naming http and https", [], { NODE_DEBUG: "http,https" }, ["NODE_DEBUG http", "NODE_DEBUG https"]]
+  ])(
+    "warns once in a worker thread %s",
+    ([, options, environment, on]) =>
+      Effect.gen(function*() {
+        assert.deepStrictEqual(yield* warned(options, environment, "in-worker"), onceInWorker(...on))
+      }),
+    { timeout: 0 }
+  )
 
   it.effect("warns whatever minimum level the logs are given, as `xrio --log-level error` gives them", () =>
     Effect.gen(function*() {

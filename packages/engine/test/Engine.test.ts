@@ -330,6 +330,18 @@ describe("cachePartition", () => {
     assert.deepInclude(key, { maxBodyMiB: Fetcher.defaultMaxBodyMiB })
   })
 
+  it("parts the results read with each Widevine module from those read without one, whose key is as it was", () => {
+    const withModule = (widevineModule: string) =>
+      Engine.cachePartition(options({ browser: { ...options().browser, widevineModule } }))
+    const none = Engine.cachePartition(options())
+    assert.notStrictEqual(withModule("/cache/xrio/widevine/4.10.2830.0"), none)
+    assert.notStrictEqual(
+      withModule("/cache/xrio/widevine/4.10.2830.0"),
+      withModule("/cache/xrio/widevine/4.10.2891.0")
+    )
+    assert.notInclude(none, "widevineModule")
+  })
+
   // Not on Windows, which takes no locale from LC_ALL, so that the two processes there would not order the names
   // differently and the case would show nothing.
   it.effect.skipIf(process.platform === "win32")(

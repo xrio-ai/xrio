@@ -158,9 +158,20 @@ export type Found =
  * handle's close (`openFile`). On Windows, where Node's `open` has no
  * `O_NOFOLLOW` and a file's mode says nothing of who may read it, it is read
  * instead through one handle on the entry itself, which Windows' own call
- * opens without following a link (`readOnWindows`).
+ * opens without following a link (`readOnWindows`). A failure is given, and
+ * recorded on the read's span, as `recorded` gives it: as it is, unless a
+ * caller whose spans are exported asks for the path in it cut.
  */
-export const read = Effect.fn("PrivateFile.read")(function*(file: string, max: number) {
+export const read = Effect.fn("PrivateFile.read")(function*(
+  file: string,
+  max: number,
+  recorded: (error: PlatformError.PlatformError) => PlatformError.PlatformError = (error) => error
+) {
+  return yield* readEntry(file, max).pipe(Effect.mapError(recorded))
+})
+
+/** What is at `file`, as `read` reads it, in `read`'s span. */
+const readEntry = Effect.fnUntraced(function*(file: string, max: number) {
   if (process.platform === "win32") return yield* readOnWindows(file, max)
   const fileSystem = yield* FileSystem.FileSystem
   return yield* Effect.gen(function*() {
