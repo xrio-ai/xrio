@@ -8,12 +8,14 @@ import {
   Deferred,
   Effect,
   Exit,
+  Fiber,
   FileSystem,
   Layer,
   Logger,
   Path,
   PlatformError,
   References,
+  Schedule,
   Stream
 } from "effect"
 import { execFileSync } from "node:child_process"
@@ -737,6 +739,110 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
           yield* fileSystem.readFileString(stderrFile),
           `Starting\nAsserted while shutting down\n\n${Browser.stderrKeptInFull}\n`
         )
+      }),
+    { timeout: 15_000 }
+  )
+
+  // Closing the scope once waited only for the browser to close its
+  // connection, which it does while it is still writing its profile, and then
+  // killed it. On Windows, the killed browser's files then held its launch's
+  // directory, which was left.
+  it.effect(
+    "lets a browser that closes its connection before it exits exit by itself, then removes its directory",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const exited = join(yield* fileSystem.makeTempDirectoryScoped(), "exited")
+        // Exits 2 seconds after it closes its connection, within the 5 seconds it gets.
+        const executablePath = yield* standInBrowser(0, 2_000)
+        const { userDataDir } = yield* Effect.scoped(Browser.launch({
+          ...options,
+          executablePath,
+          environment: { ...options.environment, STAND_IN_EXITED: exited }
+        }))
+        assert.isTrue(yield* fileSystem.exists(exited), "the browser exited by itself, not by a kill")
+        assert.isFalse(yield* fileSystem.exists(dirname(userDataDir)), "its launch's directory is removed")
+      }),
+    { timeout: 15_000 }
+  )
+
+  // On Linux and macOS the spawner's release ends the browser's process
+  // group, its child processes with it, right after the browser's close, as
+  // it did before the browser's child processes were waited for on Windows:
+  // nothing waits for them here, so the release does not wait while the
+  // group's number could be given to another.
+  it.effect.skipIf(process.platform === "win32")(
+    "ends a child process in the browser's group with the release, without waiting for it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const childExited = join(yield* fileSystem.makeTempDirectoryScoped(), "child-exited")
+        // Its child would end 3 seconds after it.
+        const executablePath = yield* standInBrowser(0, 300, 3_000)
+        yield* Effect.scoped(Browser.launch({
+          ...options,
+          executablePath,
+          environment: { ...options.environment, STAND_IN_CHILD_EXITED: childExited }
+        }))
+        // Longer than the child would have taken, had it been left to end by itself.
+        yield* Effect.sleep("4 seconds")
+        assert.isFalse(yield* fileSystem.exists(childExited), "the child was ended with the browser's group")
+      }),
+    { timeout: 15_000 }
+  )
+
+  // Reading the child processes has a bound of its own, so a browser slow to
+  // list them still gets its whole time to close and exit.
+  it.effect(
+    "gives a browser that never lists its processes its whole time to exit by itself",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const exited = join(yield* fileSystem.makeTempDirectoryScoped(), "exited")
+        // Exits 4.5 seconds after it closes its connection, within the 5 seconds
+        // it gets, and later than a read inside them leaves it.
+        const executablePath = yield* standInBrowser(0, 4_500, undefined, { by: 60_000, from: "target" })
+        yield* Effect.scoped(Effect.gen(function*() {
+          const browser = yield* Browser.launch({
+            ...options,
+            executablePath,
+            environment: { ...options.environment, STAND_IN_EXITED: exited }
+          })
+          // From here on, it lists its processes late.
+          yield* browser.connection.send("Target.createTarget", { url: "about:blank" })
+        }))
+        assert.isTrue(yield* fileSystem.exists(exited), "the browser exited by itself, not by a kill")
+      }),
+    { timeout: 20_000 }
+  )
+
+  // The child processes are read once the browser answers, which takes up
+  // to a second; a launch given up meanwhile, as a Session that runs out of
+  // time gives up its browser's, still closes the browser.
+  it.effect(
+    "lets a browser exit by itself when its launch is interrupted while its processes are read",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const exited = join(yield* fileSystem.makeTempDirectoryScoped(), "exited")
+        const stderrFile = yield* temporaryFile
+        const executablePath = yield* standInBrowser(0, 2_000, undefined, { by: 60_000, from: "start" })
+        const launching = yield* Effect.forkChild(Effect.scoped(Browser.launch({
+          ...options,
+          executablePath,
+          stderrFile,
+          environment: { ...options.environment, STAND_IN_EXITED: exited }
+        })))
+        // Interrupted once the browser holds the launch's read of its processes.
+        yield* fileSystem.readFileString(stderrFile).pipe(
+          Effect.orElseSucceed(() => ""),
+          Effect.repeat({
+            until: (text) => text.includes("Holding the process list"),
+            schedule: Schedule.spaced("10 millis")
+          })
+        )
+        yield* Fiber.interrupt(launching)
+        assert.isTrue(yield* fileSystem.exists(exited), "the browser exited by itself, not by a kill")
       }),
     { timeout: 15_000 }
   )

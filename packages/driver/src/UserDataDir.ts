@@ -179,7 +179,12 @@ const moveAside = Effect.fn("UserDataDir.moveAside")(function*(launchDirectory: 
 /**
  * Removes the directory `make` created, from where `movedAside` put it, or
  * in place if it could not be moved. A removal that fails is logged; on
- * Linux and macOS, a later launch removes a directory moved aside.
+ * Linux and macOS, a later launch removes a directory moved aside. The
+ * browser's close waits for its child processes before this, but only for
+ * those it listed (`Browser.launch`): on Windows, a child started after the
+ * first list, as a network service started again, that still holds a file
+ * once the connection is lost can make the removal fail, and no later launch
+ * removes the directory there yet.
  */
 const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   launchDirectory: string,

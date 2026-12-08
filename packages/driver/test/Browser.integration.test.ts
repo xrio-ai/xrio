@@ -7,7 +7,7 @@ import { Effect, Exit, FileSystem, Logger, Option, References, Result, Schedule,
 import { spawnSync } from "node:child_process"
 import { realpathSync } from "node:fs"
 import { userInfo } from "node:os"
-import { basename } from "node:path"
+import { basename, dirname, join } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
@@ -15,6 +15,7 @@ import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
 import { stillStarted } from "./Processes.ts"
 import { browserScript } from "./StandInBrowser.ts"
+import { makeTestServer } from "./TestServer.ts"
 import { isXrioBrowser } from "./XrioBrowser.ts"
 
 // The browser to test, usually a build of Xrio Browser.
@@ -476,8 +477,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         assert.strictEqual(browser.version.protocolVersion, "1.3")
 
         // Closing the scope asks the browser to close and gives it 5 seconds to
-        // close its end of the connection, then closes the driver's end and
-        // kills it, so the connection tells whether the browser closed itself.
+        // exit, then closes the driver's end of the connection and kills it,
+        // so the connection tells whether the browser closed its end itself;
+        // whether it then exited by itself is the stand-in's case in
+        // Browser.test.ts.
         // Nothing is timed: the browser's process ends once its profile is
         // synced to disk, which on a host busy writing waits seconds.
         yield* Scope.close(scope, Exit.void)
@@ -487,6 +490,40 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
           ["CdpConnectionClosed", "The browser closed the connection"]
         )
       })
+  )
+
+  // On Windows, closing the scope once killed a browser still writing its
+  // profile, whose files then held its launch's directory, which was left
+  // behind, in most launches. On Windows no later launch removes one.
+  it.effect.skipIf(executablePath === undefined)(
+    "leaves no launch directory behind after launches that load a page and close with their scopes",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const server = yield* makeTestServer
+        const launches = 10
+        const left: Array<string> = []
+        for (let launch = 0; launch < launches; launch++) {
+          const { userDataDir } = yield* Effect.scoped(Effect.gen(function*() {
+            const browser = yield* Browser.launch(options(executablePath ?? ""))
+            const page = yield* Page.open(yield* BrowserContext.make(browser.connection))
+            const navigation = yield* Page.navigate(page, `${server.origin}/`, { maxWait: "30 seconds" })
+            assert.strictEqual(navigation.response?.status, 200, "the page loaded")
+            return browser
+          }))
+          const launchDirectory = dirname(userDataDir)
+          // Where it is moved before it is removed (`UserDataDir.make`).
+          const aside = join(
+            dirname(launchDirectory),
+            basename(launchDirectory).replace(/^xrio-browser-/, "xrio-removed-")
+          )
+          for (const path of [launchDirectory, aside]) {
+            if (yield* fileSystem.exists(path)) left.push(path)
+          }
+        }
+        assert.deepStrictEqual(left, [], `launch directories left after ${launches} launches`)
+      }),
+    { timeout: 300_000 }
   )
 
   it.effect.skipIf(executablePath === undefined)(
