@@ -10,8 +10,8 @@
  * of a Git checkout, a browser archive, a database download or a release list
  * that is not a file, an option other than --release-list, an input whose
  * copy has another SHA-256, a download that is not gzip, a sum not of 64
- * lowercase hexadecimal digits, a commit not given by its full name, and a
- * folder that exists; it removes its export, and the context it did not
+ * lowercase hexadecimal digits, a commit not given by its full name, a
+ * folder that exists, and a package that holds the Widevine download; it removes its export, and the context it did not
  * finish, when it fails or a signal ends it, and leaves the folder another
  * run made first. `image` refuses a context whose
  * build arguments it cannot read, before it runs Docker. `save`, against
@@ -29,7 +29,7 @@ import { afterEach, assert, beforeEach, describe, it } from "vitest"
 
 const script = fileURLToPath(new URL("../infra/image/build.sh", import.meta.url))
 
-const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
+const sha256 = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex")
 
 /**
  * Runs build.sh with `args`, under a umask that takes every permission from
@@ -127,7 +127,9 @@ describe("build.sh image", () => {
 /**
  * `context`, run from a copy of build.sh in a Git repository made here, with
  * a stand-in for the commit's `infra/packages/pack.sh`, committed there, that
- * "packs" the package's folder as a listing of each file and its text, and a
+ * packs a listing of each file of the package's folder and its text, as
+ * `package/files.txt` in a gzip tar archive, which build.sh unpacks to check
+ * it holds nothing of the Widevine download, with the commit's own check, and a
  * stand-in for `pnpm` first on `PATH` that logs where it ran and what it was
  * asked, and a stand-in for `mkdir`, which, for the folder a case names,
  * either waits once it made it, until a signal ends it, or finds it made
@@ -168,11 +170,17 @@ describe("build.sh context", () => {
       "pack_package() {",
       "  printf '%s\\n' \"$@\" > \"$LOGS/pack\"",
       "  [ -z \"${PACK_FAILS:-}\" ] || return 1",
-      "  (cd \"$1\" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s: %s\\n' \"$f\" \"$(cat \"$f\")\"; done) > \"$2/xrio.tgz\"",
+      "  mkdir -p \"$2/staged/package\" || return 1",
+      "  (cd \"$1\" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s: %s\\n' \"$f\" \"$(cat \"$f\")\"; done) > \"$2/staged/package/files.txt\"",
+      "  tar -czf \"$2/xrio.tgz\" -C \"$2/staged\" package || return 1",
       "  echo \"$2/xrio.tgz\"",
       "}",
       ""
     ].join("\n"),
+    "infra/packages/widevine-marks.sh": readFileSync(
+      fileURLToPath(new URL("../infra/packages/widevine-marks.sh", import.meta.url)),
+      "utf8"
+    ),
     "apps/xrio/package.json": "{}",
     "apps/xrio/persona.json": "the commit's Persona",
     ".gitignore": "dist/\n"
@@ -243,6 +251,12 @@ describe("build.sh context", () => {
     return { status: ran.status, stderr: ran.stderr }
   }
   const read = (...names: ReadonlyArray<string>) => readFileSync(pathOf(...names), "utf8")
+  /** The listing the context's packed package holds, which the stand-in for pack.sh wrote. */
+  const packedListing = () => {
+    const listed = spawnSync("tar", ["-xzOf", pathOf("context", "xrio.tgz"), "package/files.txt"], { encoding: "utf8" })
+    assert.strictEqual(listed.status, 0, listed.stderr)
+    return listed.stdout
+  }
   /** Whether build.sh asked the package to be packed. */
   const packed = () => readdirSync(pathOf("logs")).includes("pack")
   /** What is left in `folder` beside the files each case starts with. */
@@ -254,7 +268,7 @@ describe("build.sh context", () => {
   it("writes the context from the commit, with the database unpacked, and the commit and each input's SHA-256 as the Dockerfile's arguments", () => {
     const { status, stderr } = contextWith()
     assert.strictEqual(status, 0, stderr)
-    assert.strictEqual(read("context", "xrio.tgz"), "./package.json: {}\n./persona.json: the commit's Persona\n")
+    assert.strictEqual(packedListing(), "./package.json: {}\n./persona.json: the commit's Persona\n")
     assert.strictEqual(read("context", "Dockerfile"), "the commit's Dockerfile\n")
     assert.strictEqual(read("context", "start.sh"), "the commit's entry point\n")
     // The image's user, neither root nor in root's group, runs it from a file COPY keeps the mode of.
@@ -275,7 +289,7 @@ describe("build.sh context", () => {
     ])
     assert.deepStrictEqual(read("context", "build-args").trimEnd().split("\n"), [
       `XRIO_REVISION=${first}`,
-      `XRIO_PACKAGE_SHA256=${sha256(read("context", "xrio.tgz"))}`,
+      `XRIO_PACKAGE_SHA256=${sha256(readFileSync(pathOf("context", "xrio.tgz")))}`,
       `BROWSER_ARCHIVE_SHA256=${sha256(inputs.archive)}`,
       `LOCATION_DATABASE_SHA256=${sha256(inputs.database)}`,
       `LOCATION_DATABASE_DOWNLOAD_SHA256=${downloadSum}`
@@ -315,7 +329,7 @@ describe("build.sh context", () => {
     writeTree({ "apps/xrio/persona.json": "an uncommitted Persona" })
     const { status, stderr } = contextWith()
     assert.strictEqual(status, 0, stderr)
-    assert.strictEqual(read("context", "xrio.tgz"), "./package.json: {}\n./persona.json: the commit's Persona\n")
+    assert.strictEqual(packedListing(), "./package.json: {}\n./persona.json: the commit's Persona\n")
   })
 
   it("takes the Dockerfile and start.sh from the commit given, not from the checkout's files", () => {
@@ -336,7 +350,16 @@ describe("build.sh context", () => {
     })
     const { status, stderr } = contextWith()
     assert.strictEqual(status, 0, stderr)
-    assert.strictEqual(read("context", "xrio.tgz"), "./package.json: {}\n./persona.json: the commit's Persona\n")
+    assert.strictEqual(packedListing(), "./package.json: {}\n./persona.json: the commit's Persona\n")
+  })
+
+  it("refuses a package that holds the Widevine download, whatever widevineShips says, and leaves nothing", () => {
+    const commit = commitTree({ "apps/xrio/download.js": "fetch(\"https://update.googleapis.com/service/update2/json\")" })
+    const { status, stderr } = contextWith({ commit })
+    assert.strictEqual(status, 1, stderr)
+    assert.include(stderr, "names update.googleapis.com/service/update2: package/files.txt\n")
+    assert.include(stderr, "build.sh: the xrio package holds the Widevine download\n")
+    assert.deepStrictEqual(leftBeside(), [])
   })
 
   it("refuses a commit the checkout does not hold, before it packs anything, and leaves nothing", () => {

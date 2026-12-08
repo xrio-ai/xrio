@@ -11,6 +11,9 @@
 # - the image runs as a user named by a number other than 0, root's, so that
 #   a runtime can tell it is not root;
 # - prlimit, tar, Xvfb, tini, node and xrio are on its PATH;
+# - the xrio package installed in it, /opt/xrio/lib/node_modules/xrio-dev,
+#   copied out of it with its tar, holds nothing of the Widevine download
+#   either, whatever the packed package given holds;
 # - the image holds the license text of each thing the Dockerfile puts in it,
 #   where this list says:
 #   - Node.js, whose executable alone it copies: /licenses/node/LICENSE, the
@@ -164,10 +167,21 @@ in_image "echo '$node_license  /licenses/node/LICENSE' | sha256sum -c --quiet -"
 holds /licenses/LOCATION_DATABASE_NOTICE.txt "$root/apps/xrio/LOCATION_DATABASE_NOTICE.txt" \
   "apps/xrio/LOCATION_DATABASE_NOTICE.txt as this checkout holds it"
 
+package=/opt/xrio/lib/node_modules/xrio-dev
+# The package installed in the image, whole, as its own tar writes it: no
+# image carries the Widevine download, whatever the packed package given
+# holds, which the image is compared with by its notices alone.
+mkdir "$work/installed"
+in_image "tar -C '${package%/*}' -cf - '${package##*/}'" > "$work/installed.tar" 2> "$work/installed.log" ||
+  fail "$package cannot be copied out of the image: $(first_lines "$work/installed.log")"
+{ tar -xf "$work/installed.tar" -C "$work/installed" --no-same-owner 2> /dev/null && [[ -d $work/installed/${package##*/} ]]; } ||
+  fail "$package, copied out of the image, cannot be unpacked"
+check_no_widevine_download "$work/installed/${package##*/}" ||
+  fail "the image's $package holds the Widevine download, which no image may"
+
 # Each of the packed package's license and notice files, at any depth, as
 # the image holds it.
 mapfile -t notices < <(cd "$work/packed/package" && find . -type f \( -name 'LICENSE*' -o -name '*NOTICE*' \) | LC_ALL=C sort)
-package=/opt/xrio/lib/node_modules/xrio-dev
 for notice in "${notices[@]#./}"; do
   holds "$package/$notice" "$work/packed/package/$notice" "package/$notice of $packed"
 done

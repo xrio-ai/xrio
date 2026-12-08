@@ -21,6 +21,8 @@
 # removes the export. With --release-list, the package's build is given the
 # release's list, from which it pins the release's build of Xrio Browser, as
 # a release's package does and the image workflow asks of a tag's image.
+# It refuses a package that holds the Widevine download
+# (infra/packages/widevine-marks.sh), whatever widevineShips says.
 # When context fails, or a signal ends it, it removes <dir>.
 #
 # The context holds the commit's Dockerfile and start.sh, the image's entry
@@ -197,6 +199,13 @@ context() {
   source "$source/infra/packages/pack.sh"
   local packed
   packed="$(pack_package "$source/apps/xrio" "$work" "$@")" || die "the xrio package did not build or pack"
+  # No image carries the Widevine download, whatever widevineShips says, as check-image.sh holds too, of the
+  # package given to it and of the one installed in the image.
+  # shellcheck source=../packages/widevine-marks.sh
+  source "$source/infra/packages/widevine-marks.sh"
+  make_folder "$work/packed"
+  tar -xzf "$packed" -C "$work/packed" --no-same-owner || die "the xrio package does not unpack"
+  check_no_widevine_download "$work/packed/package" || die "the xrio package holds the Widevine download"
   cp -- "$packed" "$dir/xrio.tgz"
   copy_checked "$archive" "$dir/browser.tar.xz" "$archive_sum"
   copy_checked "$download" "$dir/location-database.mmdb.gz" "$download_sum"

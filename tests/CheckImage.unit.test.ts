@@ -21,8 +21,9 @@
  *   container made without a core size limit of its own runs at 0, which the
  *   image refuses, so the pass holds the limits the script asks for.
  * - It refuses one broken input for each of its refusals, saying what it
- *   says today: the packed package; the image's user; its tools; each
- *   license text; the Engine without a server's key, at a hard core size
+ *   says today: the packed package; the image's user; its tools; the
+ *   package installed in it, which holds the Widevine download beside a
+ *   clean packed package; each license text; the Engine without a server's key, at a hard core size
  *   limit of 0, and as it serves. A packed package whose notices list no
  *   bundled package is `ThirdPartyNoticesCheck.unit.test.ts`'s, and a call
  *   without its two arguments is no check of an image.
@@ -611,6 +612,20 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
       name: "an image run as root",
       breaks: () => put("image/user", "0:0\n"),
       says: () => "the image runs as '0:0', not as a user named by a number other than 0"
+    },
+    {
+      name: "an image whose installed package holds the Widevine download, beside a clean packed package",
+      breaks: () =>
+        put(
+          "image/root/opt/xrio/lib/node_modules/xrio-dev/dist/main.js",
+          "fetch(\"https://update.googleapis.com/service/update2/json\")\n"
+        ),
+      says: () => "the image's /opt/xrio/lib/node_modules/xrio-dev holds the Widevine download, which no image may"
+    },
+    {
+      name: "an image whose installed package cannot be copied out of it",
+      breaks: () => program("usr/bin/tar", "echo 'tar: xrio-dev: Cannot open' >&2; exit 2"),
+      says: () => "/opt/xrio/lib/node_modules/xrio-dev cannot be copied out of the image: tar: xrio-dev: Cannot open"
     },
     {
       name: "an image without Xvfb",
