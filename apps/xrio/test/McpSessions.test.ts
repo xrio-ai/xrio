@@ -151,11 +151,14 @@ const advanced = (ms: number) => TestClock.adjust(ms).pipe(Effect.andThen(Effect
  * leaves the Engine fixture's background work, including Job Queue polling,
  * on the fixture's clock.
  */
-const withClock = <A>(use: (send: Send, advance: (ms: number) => Promise<void>) => Promise<A>) =>
+const withClock = <A>(
+  use: (send: Send, advance: (ms: number) => Promise<void>) => Promise<A>,
+  telemetry?: Layer.Layer<never>
+) =>
   Effect.gen(function*() {
     const context = yield* Effect.context()
     const advance = (ms: number) => Effect.runPromiseWith(context)(advanced(ms))
-    return yield* withHandler((send) => use(send, advance))
+    return yield* withHandler((send) => use(send, advance), telemetry)
   }).pipe(Effect.provide(TestClock.layer()))
 
 layer(idleEngine)("The MCP server's sessions", (it) => {
@@ -397,17 +400,19 @@ describe("The MCP server's sessions' telemetry", () => {
       const telemetry = Telemetry.layer({
         collector: Schema.decodeUnknownSync(Telemetry.CollectorUrl)(collector.endpoint)
       }).pipe(Layer.orDie)
-      const context = yield* Effect.context()
-      const { ended, sessionIds } = yield* withHandler(async (send) => {
+      const engineClock = yield* Clock.Clock
+      const engineTime = engineClock.monotonicTimeNanosUnsafe()
+      const { ended, sessionIds } = yield* withClock(async (send, advance) => {
         const first = await openSession(send)
         const second = await openSession(send)
         await second.request("tools/list", {})
-        await Effect.runPromiseWith(context)(advanced(sessionIdleMs + sweepEveryMs))
+        await advance(sessionIdleMs + sweepEveryMs)
         return {
           ended: [await pinged(send, first), await pinged(send, second)],
           sessionIds: [first.sessionId, second.sessionId]
         }
       }, telemetry)
+      assert.strictEqual(engineClock.monotonicTimeNanosUnsafe(), engineTime)
       const text = collector.received.map((sent) => sent.body).join("\n")
       assert.deepStrictEqual(ended, [404, 404])
       // The sweep's own span, so that what it exports is seen here.
