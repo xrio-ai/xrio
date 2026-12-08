@@ -18,8 +18,11 @@ namespace xrio {
 // Xrio Browser builds its codecs as a library of their own, ffmpeg.dll, so
 // that they can be swapped without rebuilding the browser, and chrome.dll
 // imports it. Chrome links them into chrome.dll, so it names no such library;
-// without it, a renderer exits as it starts. Only renderers get it: every
-// other process keeps Chrome's rule.
+// without it, a process that loads chrome.dll under the rule exits as it
+// starts. Only the two such processes that run at Chromium's defaults get it,
+// renderers and, on Windows, the WebNN compiler, which starts when a page
+// compiles a model on a machine with an ONNX Runtime execution provider.
+// Every other process keeps Chrome's rule.
 base::span<const std::wstring_view> LibrariesAdmittedUnderCodeIntegrity(
     sandbox::mojom::Sandbox sandbox_type);
 

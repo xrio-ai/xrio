@@ -7,8 +7,9 @@ On Windows, a renderer started from chrome.exe admits only images
 Microsoft signed and the libraries the browser names by their full
 paths, chrome.dll and chrome_elf.dll. Xrio Browser builds its codecs as
 ffmpeg.dll, which chrome.dll imports, so every renderer exited as it
-started. The browser now also names ffmpeg.dll in its own folder, by
-its full path, for renderers alone. Every other process type keeps
+started, and so did the WebNN compiler, which runs under the same rule.
+The browser now also names ffmpeg.dll in its own folder, by its full
+path, for those two process types alone. Every other process type keeps
 Chrome's rule.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
