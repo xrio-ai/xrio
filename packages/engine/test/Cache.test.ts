@@ -831,8 +831,8 @@ describe("Cache", () => {
         const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
         // In one statement, so one commit. As 501 commits, each synced to disk,
         // the rows took over 2 seconds of the case's 3 on a hosted Windows
-        // runner beside the Engine's other tests, whose writes keep the disk
-        // busy; there the case ran past its limit in some runs.
+        // runner beside the Engine's other tests, where the case ran past its
+        // limit in some runs, possibly as those tests' writes kept the disk busy.
         yield* sql`INSERT INTO cache_entries ${
           sql.insert(Arr.makeBy(501, (index) => ({
             key: named({ url: `https://example.com/${index}` }).key,
