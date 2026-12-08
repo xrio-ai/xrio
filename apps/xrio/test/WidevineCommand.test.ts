@@ -2,13 +2,20 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { SessionPool } from "@xrio-dev/engine"
-import { ConfigProvider, Effect, FileSystem, Option, Schema, Sink, Stdio } from "effect"
+import { Cause, ConfigProvider, Console, Effect, Exit, FileSystem, Option, Schema, Sink, Stdio, Tracer } from "effect"
 import { Command } from "effect/cli"
 import { realpathSync } from "node:fs"
+import { format } from "node:util"
+import { firstFfiRelease } from "xrio-contract/windows"
 import { Place } from "../src/ConfigFile.ts"
+import { engineUnavailable, usageError } from "../src/ExitCode.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
-import { versionToAskFor, widevineCommands } from "../src/WidevineCommand.ts"
+import { serveCommand } from "../src/ServeCommand.ts"
+import { versionToAskFor, widevineAtStart, widevineCommands } from "../src/WidevineCommand.ts"
 import * as WidevineDownload from "../src/WidevineDownload.ts"
+import * as WidevineFolder from "../src/WidevineFolder.ts"
+import { ServeTakesWidevine } from "../src/WidevineRelease.ts"
+import { settingsRead } from "./ReadSettings.ts"
 import { archiveOf, browserScript, releases } from "./ServedBuilds.ts"
 import { fileOf, updateServer, version } from "./WidevineServer.ts"
 import { xrio } from "./Xrio.ts"
@@ -25,33 +32,97 @@ const madeFor = Option.getOrThrow(
 const [major = 0, minor = 0, build = 0, patch = 0] = madeFor.split(".").map(Number)
 const later = `${major}.${minor}.${build}.${patch + 1}`
 
+/** A sink for standard output or standard error that keeps what is written in `into`. */
+const collect = (into: Array<string>) => () =>
+  Sink.forEach((chunk: string | Uint8Array) =>
+    Effect.sync(() => into.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)))
+  )
+
 /**
- * A home folder of the test's own, as the system resolves it, and
- * `xrio browser widevine download` run there with `args` against a local
- * update server: the versions each update check asked for, what the
- * command wrote, and the module's folder in the default Widevine folder.
+ * Runs `run` at the home folder `home`, with the variables `env` alone,
+ * against a local update server, and gives the versions each update check
+ * asked for, what was written on standard output and on standard error,
+ * the console's lines among them, as a command's help is printed,
+ * how `run` ended, and the module's folder in the default Widevine folder.
  */
-const downloaded = (home: string, args: ReadonlyArray<string>) =>
+const withUpdateServer = <A, E, R>(
+  home: string,
+  env: Readonly<Record<string, string>>,
+  run: Effect.Effect<A, E, R>
+) =>
   Effect.gen(function*() {
     const { asked, source } = yield* updateServer(fileOf())
-    const written: Array<string> = []
-    const collect = () =>
-      Sink.forEach((chunk: string | Uint8Array) =>
-        Effect.sync(() => written.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)))
-      )
-    const [widevine] = widevineCommands
-    yield* Command.runWith(widevine, { version: "test" })(["download", ...args]).pipe(
+    const written = { stdout: [] as Array<string>, stderr: [] as Array<string> }
+    const console = new Proxy(globalThis.console, {
+      get: (target, key, receiver) =>
+        key === "log" || key === "info"
+          ? (...items: Array<unknown>) => written.stdout.push(`${format(...items)}\n`)
+          : key === "error" || key === "warn"
+          ? (...items: Array<unknown>) => written.stderr.push(`${format(...items)}\n`)
+          : Reflect.get(target, key, receiver)
+    })
+    const exit = yield* Effect.exit(run.pipe(
+      Effect.provideService(Console.Console, console),
       Effect.provideService(WidevineDownload.UpdateSource, source),
       Effect.provideService(Place, { workingDirectory: home, platform: process.platform, home }),
-      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
-      Effect.provide(Stdio.layerTest({ stdout: collect, stderr: collect }))
-    )
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
+      Effect.provide(Stdio.layerTest({ stdout: collect(written.stdout), stderr: collect(written.stderr) }))
+    ))
     return {
       asked: asked.checks.map(({ body }) => Schema.decodeUnknownSync(CheckVersions)(body).request),
-      written: written.join(""),
+      written: written.stdout.join("") + written.stderr.join(""),
+      stderr: written.stderr.join(""),
+      exit,
       folder: joinedAsWritten(home, ".cache", "xrio", "widevine", version)
     }
   })
+
+/**
+ * `xrio browser widevine` run with `args` at the home folder `home`, with
+ * the variables `env`, as `withUpdateServer` runs it.
+ */
+const widevineRun = (home: string, args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) => {
+  const [widevine] = widevineCommands
+  return withUpdateServer(home, env, Command.runWith(widevine, { version: "test" })(args))
+}
+
+/** The exit code a run that ended with `exit` gives, as `main.ts` takes it from its `Exit` failure; 0 for a success. */
+const codeOf = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isSuccess(exit) ? 0 : Option.match(Cause.findErrorOption(exit.cause), {
+    onNone: () => undefined,
+    onSome: (error) =>
+      typeof error === "object" && error !== null && "_tag" in error && error._tag === "Exit" && "code" in error
+        ? error.code
+        : undefined
+  })
+
+/** The message of the failure a run that ended with `exit` failed with, or none. */
+const failureOf = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isSuccess(exit) ? "" : Option.match(Cause.findErrorOption(exit.cause), {
+    onNone: () => "",
+    onSome: (error) => (error instanceof Error ? error.message : String(error))
+  })
+
+/** `xrio browser widevine download` run with `args` at the home folder `home`, as `withUpdateServer` runs it. */
+const downloaded = (home: string, args: ReadonlyArray<string>) => widevineRun(home, ["download", ...args])
+
+/**
+ * What `xrio serve` does for Widevine as it starts (`widevineAtStart`), with
+ * the settings read at the home folder `home` with the variables `env`, as
+ * `withUpdateServer` runs it.
+ */
+const atStart = (home: string, env: Readonly<Record<string, string>>) =>
+  Effect.gen(function*() {
+    const place = { workingDirectory: home, platform: process.platform, home }
+    const reads = Option.getOrThrow(yield* settingsRead(place, [], env))
+    return yield* withUpdateServer(home, env, widevineAtStart(reads))
+  })
+
+/** A home folder of the test's own, as the system resolves it. */
+const homeFolder = Effect.gen(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  return realpathSync(yield* fileSystem.makeTempDirectoryScoped())
+})
 
 // The download runs on Linux x64 alone, and the stand-in browsers below are scripts.
 describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio browser widevine download", () => {
@@ -66,7 +137,7 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
         // The release's own version is 156.0.8078.80 or the like: the one asked for is the named browser's.
         assert.deepStrictEqual(asked, [{ prodversion: "156.0.8078.999", updaterversion: "156.0.8078.999" }])
         assert.include(written, "for browser version 156.0.8078.999 from Google's update server")
-        assert.isTrue(yield* fileSystem.exists(joinedAsWritten(folder, ...WidevineDownload.libraryPath)))
+        assert.isTrue(yield* fileSystem.exists(joinedAsWritten(folder, ...WidevineFolder.libraryPath)))
       }))
 
     it.effect("asks for the version of the build installed as this release's default, a later patch, with no browser named", () =>
@@ -103,5 +174,161 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
         const failed = yield* Effect.flip(versionToAskFor(Option.some(browser)))
         assert.match(failed.message, /does not say its version/)
       }))
+
+    it.effect("copies the module from the folder --from names, and says where it put it", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const home = yield* homeFolder
+        const from = joinedAsWritten(home, "chrome-module")
+        const inner = joinedAsWritten(from, ...WidevineFolder.libraryPath.slice(0, -1))
+        yield* fileSystem.makeDirectory(inner, { recursive: true })
+        for (const at of [from, joinedAsWritten(from, "_platform_specific"), inner]) yield* fileSystem.chmod(at, 0o755)
+        const elf = new Uint8Array(64)
+        elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1])
+        elf.set([0x3e, 0], 18)
+        yield* fileSystem.writeFileString(
+          joinedAsWritten(from, "manifest.json"),
+          JSON.stringify({ version: "4.10.2830.0" })
+        )
+        yield* fileSystem.writeFile(joinedAsWritten(from, ...WidevineFolder.libraryPath), elf)
+        yield* fileSystem.chmod(joinedAsWritten(from, "manifest.json"), 0o644)
+        yield* fileSystem.chmod(joinedAsWritten(from, ...WidevineFolder.libraryPath), 0o644)
+        // Chrome's own places are read only where no folder is named: a variable that names none usable stops nothing.
+        const { asked, exit, written } = yield* widevineRun(home, ["copy", "--from", from], {
+          XDG_CONFIG_HOME: "/nonexistent/\uFFFD"
+        })
+        assert.isTrue(Exit.isSuccess(exit), written)
+        const folder = joinedAsWritten(home, ".cache", "xrio", "widevine", "4.10.2830.0")
+        assert.strictEqual(written, `Copied Google's Widevine module 4.10.2830.0 from ${from} to ${folder}\n`)
+        assert.deepStrictEqual(yield* fileSystem.readFile(joinedAsWritten(folder, ...WidevineFolder.libraryPath)), elf)
+        // A copy asks nothing of the update server.
+        assert.deepStrictEqual(asked, [])
+        const missing = yield* widevineRun(home, ["copy", "--from", joinedAsWritten(home, "none")])
+        assert.strictEqual(codeOf(missing.exit), 1)
+        assert.include(missing.stderr, `No module can be copied from ${joinedAsWritten(home, "none")}: it is not there`)
+      }))
+
+    it.effect("names in each command's help the Node release that the refusal on an earlier Node names", () =>
+      Effect.gen(function*() {
+        const home = yield* homeFolder
+        for (const command of ["download", "copy"]) {
+          const { exit, written } = yield* widevineRun(home, [command, "--help"])
+          assert.isTrue(Exit.isSuccess(exit), written)
+          assert.include(written.replace(/\s+/gu, " "), `Linux x64 alone, on Node ${firstFfiRelease} or later`, command)
+        }
+      }))
+
+    it.effect("looks the Widevine folder up in a span of its own", () =>
+      Effect.gen(function*() {
+        const names: Array<string> = []
+        const recording = Tracer.make({
+          span: (options) => {
+            names.push(options.name)
+            return Tracer.nativeTracer.span(options)
+          }
+        })
+        const home = yield* homeFolder
+        const { exit } = yield* widevineRun(home, ["copy", "--from", joinedAsWritten(home, "none")]).pipe(
+          Effect.withTracer(recording)
+        )
+        assert.strictEqual(codeOf(exit), 1)
+        assert.include(names, "xrio.browser.widevine.widevineFolder")
+      }))
+
+    it.effect("downloads nothing as xrio serve starts where XRIO_WIDEVINE_DOWNLOAD is unset, empty or false", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        for (const env of [{}, { XRIO_WIDEVINE_DOWNLOAD: "false" }, { XRIO_WIDEVINE_DOWNLOAD: "" }]) {
+          const home = yield* homeFolder
+          const { asked, exit, written } = yield* atStart(home, env)
+          assert.isTrue(Exit.isSuccess(exit), written)
+          assert.deepStrictEqual(asked, [], JSON.stringify(env))
+          assert.strictEqual(written, "")
+          assert.isFalse(yield* fileSystem.exists(joinedAsWritten(home, ".cache")))
+        }
+      }))
+
+    it.effect("downloads the module as xrio serve starts where XRIO_WIDEVINE_DOWNLOAD is true, saying so on standard error", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const home = yield* homeFolder
+        const { asked, exit, folder, stderr, written } = yield* atStart(home, { XRIO_WIDEVINE_DOWNLOAD: "true" })
+        assert.isTrue(Exit.isSuccess(exit), written)
+        assert.deepStrictEqual(asked, [{ prodversion: madeFor, updaterversion: madeFor }])
+        // Standard output is left to the Engine's address alone.
+        assert.strictEqual(written, stderr)
+        assert.include(stderr, `Downloaded Google's Widevine module ${version} for browser version ${madeFor}`)
+        assert.isTrue(yield* fileSystem.exists(joinedAsWritten(folder, ...WidevineFolder.libraryPath)))
+      }))
+
+    it.effect("refuses an XRIO_WIDEVINE_DOWNLOAD other than the words true and false before it asks anything", () =>
+      Effect.gen(function*() {
+        const home = yield* homeFolder
+        // Effect's boolean settings take each of these but `maybe` for true or false: this one takes the words alone.
+        for (const value of ["maybe", "1", "yes", "on", "TRUE", "True", "0", "no", " true"]) {
+          const { asked, exit } = yield* atStart(home, { XRIO_WIDEVINE_DOWNLOAD: value })
+          assert.strictEqual(
+            failureOf(exit),
+            "XRIO_WIDEVINE_DOWNLOAD takes true or false, written so, and nothing else",
+            value
+          )
+          assert.deepStrictEqual(asked, [], value)
+        }
+      }))
+
+    it.effect("xrio serve asks nothing of the update server until every setting is taken, and opens no state if it fails", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const home = yield* homeFolder
+        const stateDirectory = joinedAsWritten(home, "state")
+        // As a package whose switch is on: from source, the command's own `widevineAtStart`.
+        const serve = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>>) =>
+          withUpdateServer(
+            home,
+            { XRIO_STATE_DIRECTORY: stateDirectory, ...env },
+            Command.runWith(serveCommand, { version: "test" })(args).pipe(
+              Effect.provideService(ServeTakesWidevine, true)
+            )
+          )
+        // A host off loopback with no server's key, and no browser named, each refused first.
+        const offLoopback = yield* serve(["--host", "192.0.2.1"], { XRIO_WIDEVINE_DOWNLOAD: "true" })
+        assert.strictEqual(codeOf(offLoopback.exit), usageError, offLoopback.written)
+        assert.include(
+          offLoopback.written,
+          "--host 192.0.2.1 is not an IP address of this machine's loopback interface"
+        )
+        const noBrowser = yield* serve([], { XRIO_WIDEVINE_DOWNLOAD: "true" })
+        assert.strictEqual(codeOf(noBrowser.exit), usageError, noBrowser.written)
+        assert.deepStrictEqual([...offLoopback.asked, ...noBrowser.asked], [])
+        // Every setting taken: the opt-in is read then, and one it refuses ends the start before any state is made.
+        const browser = joinedAsWritten(home, "chrome")
+        yield* fileSystem.writeFileString(browser, browserScript(madeFor), { mode: 0o700 })
+        const refused = yield* serve(["--browser", browser], { XRIO_WIDEVINE_DOWNLOAD: "maybe" })
+        assert.strictEqual(codeOf(refused.exit), engineUnavailable, refused.written)
+        assert.include(refused.written, "XRIO_WIDEVINE_DOWNLOAD takes true or false")
+        assert.notInclude(refused.written, "maybe")
+        assert.isFalse(yield* fileSystem.exists(stateDirectory))
+      }))
+
+    it.effect.prop(
+      "refuses any XRIO_WIDEVINE_DOWNLOAD but true, false and empty, before it asks anything, without writing it back",
+      [
+        Schema.String.check(
+          Schema.isMinLength(1),
+          Schema.makeFilter((value: string) => (value !== "true" && value !== "false") || "Expected neither word")
+        )
+      ],
+      ([value]) =>
+        Effect.gen(function*() {
+          const home = yield* homeFolder
+          const { asked, exit, written } = yield* atStart(home, { XRIO_WIDEVINE_DOWNLOAD: value })
+          assert.strictEqual(
+            failureOf(exit),
+            "XRIO_WIDEVINE_DOWNLOAD takes true or false, written so, and nothing else"
+          )
+          assert.deepStrictEqual(asked, [])
+          assert.strictEqual(written, "")
+        }).pipe(Effect.scoped)
+    )
   })
 })

@@ -186,6 +186,25 @@ export const defaultWidevineFolder = (home: string): Effect.Effect<string, Unusa
   cacheFolder("linux", home).pipe(Effect.map((cache) => joinedAsWrittenOn("linux", cache, "widevine")))
 
 /**
+ * The folder Google Chrome's package on Linux puts its Widevine module in,
+ * beside the browser, which `xrio browser widevine copy` copies from.
+ */
+export const chromePackageWidevineFolder = "/opt/google/chrome/WidevineCdm"
+
+/**
+ * The folder of Google Chrome's own updates of its Widevine module on
+ * Linux, which holds a folder for each version, and which `xrio browser
+ * widevine copy` copies from: `WidevineCdm` in its user data directory,
+ * `google-chrome` in the folder the XDG Base Directory Specification's
+ * `XDG_CONFIG_HOME` names, or in `~/.config` when that is unset, empty or
+ * relative.
+ */
+export const chromeUpdatesWidevineFolder = Effect.fn("Folders.chromeUpdatesWidevineFolder")(function*(home: string) {
+  const settings = yield* xdgFolder({ variable: "XDG_CONFIG_HOME", fallback: ".config" }, "linux", home)
+  return joinedAsWrittenOn("linux", settings, "google-chrome", "WidevineCdm")
+})
+
+/**
  * Where the Engine keeps its state by default, in the system's folder for an
  * application's data, as the contract defines it once for the Engine and
  * its clients (`defaultStateDirectory` of `xrio-contract`): `xrio` in
