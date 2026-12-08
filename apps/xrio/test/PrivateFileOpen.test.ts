@@ -44,6 +44,8 @@ const opens = vi.hoisted(() => {
     openHold: undefined as Promise<void> | undefined,
     /** While set, each handle's `close` waits for it before the handle's own. */
     closeHold: undefined as Promise<void> | undefined,
+    /** The paths of the opens begun, in the order they began. */
+    paths: [] as Array<string>,
     /** The opens begun, the handles they gave, the handles closed, and the opens that failed. */
     begun: 0,
     opened: 0,
@@ -87,6 +89,7 @@ const opens = vi.hoisted(() => {
     },
     /** Starts the counts again; only once the opens before are settled, so that none of theirs comes in later. */
     reset: () => {
+      state.paths = []
       state.begun = 0
       state.opened = 0
       state.closed = 0
@@ -120,6 +123,7 @@ vi.mock("node:fs/promises", async (original) => {
   return {
     ...actual,
     open: async (...args: Parameters<typeof actual.open>) => {
+      opens.paths.push(String(args[0]))
       opens.begun++
       opens.changed()
       if (opens.openHold !== undefined) await opens.openHold
@@ -160,6 +164,7 @@ const heldReads: WindowsEntryCalls.ReadThroughOneHandle = (path, limit) =>
   limit === undefined ? throughWorker.read(path) : Effect.callback((resume) => {
     let abandoned = false
     void (async () => {
+      opens.paths.push(path)
       opens.begun++
       opens.changed()
       if (opens.openHold !== undefined) await opens.openHold
@@ -353,7 +358,8 @@ describe("xrio serve, refused, on a file system slow to open", () => {
           { mode: 0o600 }
         )
         // Each open of the record or the key file waits 2 s: the refused start's read of the record takes 2 s of
-        // its 3, and the look at the record's URL, which reads both again, has the 1 s left. Only opens in the state
+        // its 3, and the look at the record's URL, which reads the record and then the key file, has the 1 s left,
+        // which ends within its own 2 s read of the record, before it opens the key file. Only opens in the state
         // directory wait, so that the settings' read of the browser directory's default file, elsewhere, does not.
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
@@ -364,16 +370,17 @@ describe("xrio serve, refused, on a file system slow to open", () => {
         )
         opens.slowWithin = directory
         opens.delay = 2_000
+        opens.reset()
         opens.slow = true
-        const begun = Date.now()
         const ran = yield* xrio(["serve"], { env: { XRIO_BROWSER_PATH: undefined, XRIO_STATE_DIRECTORY: directory } })
-        const took = Date.now() - begun
         opens.slow = false
         assert.strictEqual(ran.code, engineRunning, ran.stderr)
         assert.include(ran.stderr, "was not found running at its record's URL yet")
-        // Given 3 s of its own, the look would read the record and the key file, 2 s each, and end at 5 s.
-        assert.isBelow(took, 4_000)
         yield* settle(opens.delay)
+        // The look is read by what it opened, not by the time the run took, which counts the CLI's own start on a
+        // runner of any pace: given 3 s of its own, not what the window left, the look would have read the record in
+        // its 2 s and then begun to open the key file.
+        assert.notInclude(opens.paths, join(directory, KeyFile.fileName), opens.paths.join("\n"))
       }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     20_000
   )
