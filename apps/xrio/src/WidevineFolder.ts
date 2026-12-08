@@ -330,10 +330,12 @@ const withinProblem = (entry: Option.Option<Stats>, kind: "folder" | "file"): st
  * byte that is not UTF-8 reads as the U+FFFD another manifest could hold;
  * each folder between
  * it and its library (`libraryPath`) is a real folder, no link, of this
- * user's, closed to others; and its library is a regular file of this
- * user's, closed to others, of that length and SHA-256, as one cut short by
- * a stopped copy, or changed since, is not. So no other account can change
- * the library once it is checked. Whether the browser can load it is the
+ * user's, closed to others; its manifest and its record, where there, are
+ * regular files of this user's, closed to others; and its library is a
+ * regular file of this user's, closed to others, of that length and
+ * SHA-256, as one cut short by a stopped copy, or changed since, is not. So
+ * no other account can change the library, nor what the browser reads of
+ * the module, once it is checked. Whether the browser can load it is the
  * browser's to judge, as it reads the manifest.
  */
 const checkModule = Effect.fn("WidevineFolder.checkModule")(function*(
@@ -342,6 +344,14 @@ const checkModule = Effect.fn("WidevineFolder.checkModule")(function*(
   wanted: Wanted
 ) {
   const fileSystem = yield* FileSystem.FileSystem
+  // The manifest, which the browser reads what the module can do from, and the record of what was checked, each
+  // this user's alone where it is there, as the library is: one another account may write in could be changed, and
+  // its digest with it, once checked.
+  for (const name of ["manifest.json", recordName]) {
+    const entry = yield* entryAt(joinedAsWritten(folder, name))
+    const problem = Option.isSome(entry) ? withinProblem(entry, "file") : undefined
+    if (problem !== undefined) return yield* notSupplied(`The module's ${name}: ${problem}`)
+  }
   const read = yield* PrivateFile.read(joinedAsWritten(folder, "manifest.json"), maxManifestBytes).pipe(
     Effect.orElseSucceed(() => undefined)
   )
@@ -513,11 +523,14 @@ export const writeFiles = Effect.fn("WidevineFolder.writeFiles")(function*(
   }
 })
 
-/** Orders two `Version`s by their four numbers, the newest first. */
-const newestFirst = (left: string, right: string): number => {
-  const [a, b] = [left, right].map((version) => version.split(".").map(Number))
+/**
+ * The order of two `Version`s by their four numbers: below 0 where `a` is
+ * older, so that the copy and the Engine take the same module as newest.
+ */
+export const compareVersions = (a: string, b: string): number => {
+  const [left, right] = [a.split(".").map(Number), b.split(".").map(Number)]
   for (let at = 0; at < 4; at += 1) {
-    const difference = (b?.[at] ?? 0) - (a?.[at] ?? 0)
+    const difference = (left[at] ?? 0) - (right[at] ?? 0)
     if (difference !== 0) return difference
   }
   return 0
@@ -548,8 +561,9 @@ export interface Looked {
  * it to (`examinedPath`), and each folder in it named as a `Version` checked
  * as `inPlace` checks one, a real folder of this user's closed to others
  * that holds a whole module (`checkModule`), from either source, newest
- * first, until one is. A Widevine folder that is not there gives none and no warning. A
- * path that fails the bound gives none and its warning; a version's folder
+ * first, until one is. A Widevine folder that is not there gives none and
+ * no warning, whatever the folders above it are. A path that fails the
+ * bound gives none and its warning; a version's folder
  * that is not whole gives its warning, and the next is read. A name that is
  * no version's, as a folder a stopped `putInPlace` left, is passed over,
  * since no browser is given it. A browser loads whatever library the folder
@@ -557,6 +571,11 @@ export interface Looked {
  */
 export const found = Effect.fn("WidevineFolder.found")(function*(widevineFolder: string) {
   const fileSystem = yield* FileSystem.FileSystem
+  // A Widevine folder that is not there holds no module whatever the folders above it are, so their bound, which is
+  // for a folder a module is read from, is not read: as where a cache folder shared with the user's group holds none.
+  // A read that fails for another reason goes on to the bound, which says why.
+  const there = yield* entryAt(widevineFolder).pipe(Effect.map(Option.isSome), Effect.orElseSucceed(() => true))
+  if (isAbsolute(widevineFolder) && !there) return { module: Option.none(), warnings: [] } satisfies Looked
   const examined = yield* examinedPath(widevineFolder).pipe(
     Effect.catch((error) => Effect.succeed(refused(error.message)))
   )
@@ -569,7 +588,7 @@ export const found = Effect.fn("WidevineFolder.found")(function*(widevineFolder:
   if (Option.isNone(names)) {
     return { module: Option.none(), warnings: [notLoaded(folder, "the folder cannot be read")] } satisfies Looked
   }
-  const versions = names.value.filter((name) => Schema.is(Version)(name)).toSorted(newestFirst)
+  const versions = names.value.filter((name) => Schema.is(Version)(name)).toSorted((a, b) => compareVersions(b, a))
   const warnings: Array<string> = []
   for (const version of versions) {
     const at = joinedAsWritten(folder, version)

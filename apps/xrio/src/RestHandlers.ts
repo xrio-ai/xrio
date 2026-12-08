@@ -173,7 +173,8 @@ export const describedBrowser = (
  * (`Settings.comparable`), if it was given them, and which requests they are
  * given to (`Server.routes`); a read of the build `autoUpdate` made the
  * default in its browser directory, if it was given one, made for each
- * request; and the lines it warned of as it started, if any.
+ * request; and the warnings it gave as it started of what it did not load,
+ * if any.
  * Its browser and its release check's state the handler takes from the
  * Engine itself.
  */
@@ -184,7 +185,8 @@ export interface Describing {
   /** The build `autoUpdate` made the default, while it is (`BrowserBuilds.lastAutoUpdate`), as read now. */
   readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
   /**
-   * The lines the Engine warned of as it started, held to the contract's
+   * The warnings the Engine gave as it started of what it did not load
+   * (`StartWarnings`), held to the contract's
    * bounds (`startWarningsOf`), given to the requests the settings are; none
    * if empty.
    */

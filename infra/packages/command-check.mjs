@@ -146,16 +146,19 @@ writeRecordedModule(join(environment.XDG_CACHE_HOME, "xrio", "widevine"), "4.10.
 // The folders above the Widevine folder closed to others, as its bound asks, so that only the switch keeps the module
 // from being loaded: the home folder was made at the umask's mode.
 for (const at of [home, environment.XDG_CACHE_HOME]) chmodSync(at, 0o700)
+/** `text` as one word of a POSIX shell's, in single quotes, each of its own written as `'\''`. */
+const shellWord = (text) => `'${text.replaceAll("'", "'\\''")}'`
 // A browser that keeps the hint file of the user data directory it is started in, or `none`, and exits.
-const hintKept = join(folder, "widevine-hint")
+// With an apostrophe and a space, which the script quotes.
+const hintKept = join(folder, "the browser's widevine hint")
 const hintBrowser = join(folder, "hint-browser")
 writeFileSync(
   hintBrowser,
   [
     "#!/bin/sh",
     "for argument; do case $argument in --user-data-dir=*) directory=${argument#--user-data-dir=} ;; esac; done",
-    `cat "$directory/WidevineCdm/latest-component-updated-widevine-cdm" > '${hintKept}' 2>/dev/null`
-    + ` || echo none > '${hintKept}'`,
+    `cat "$directory/WidevineCdm/latest-component-updated-widevine-cdm" > ${shellWord(hintKept)} 2>/dev/null`
+    + ` || echo none > ${shellWord(hintKept)}`,
     "exit 1"
   ].join("\n") + "\n",
   { mode: 0o755 }

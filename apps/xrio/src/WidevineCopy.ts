@@ -24,7 +24,14 @@ import * as LinuxMove from "./LinuxMove.ts"
 import * as PrivateFile from "./PrivateFile.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
 import * as WidevineFolder from "./WidevineFolder.ts"
-import { libraryPath, maxManifestBytes, notSupplied, Version, type WidevineNotSupplied } from "./WidevineFolder.ts"
+import {
+  compareVersions,
+  libraryPath,
+  maxManifestBytes,
+  notSupplied,
+  Version,
+  type WidevineNotSupplied
+} from "./WidevineFolder.ts"
 
 /** The longest library read: Chrome's was 21,965,296 bytes in December 2026. */
 const maxLibraryBytes = 128 * 1024 * 1024
@@ -126,16 +133,6 @@ const readModule = Effect.fn("WidevineCopy.readModule")(function*(folder: string
   }
   return Option.some<Found>({ folder: resolved.value, version: version.value, manifest, library })
 })
-
-/** The order of two versions of four numbers each: below 0 where `a` is older. */
-const compareVersions = (a: string, b: string) => {
-  const [left, right] = [a.split(".").map(Number), b.split(".").map(Number)]
-  for (let at = 0; at < 4; at += 1) {
-    const difference = (left[at] ?? 0) - (right[at] ?? 0)
-    if (difference !== 0) return difference
-  }
-  return 0
-}
 
 /**
  * The folders Chrome's updates made in `updated`, each named by its

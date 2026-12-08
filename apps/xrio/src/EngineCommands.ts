@@ -236,7 +236,7 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
     return yield* endWith(Lines.notFoundWithin(opened, statusWait), engineUnavailable)
   })).pipe(Command.withDescription(
     "Say whether an Engine runs on the state directory, with its process and URL, its browser, its release check, and "
-      + "what it warned of as it started"
+      + "what it found for its browsers to load as it started and did not load, and why"
   ))
 
 /**

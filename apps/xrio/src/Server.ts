@@ -906,8 +906,8 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * default unless given, and the settings it runs with, `options.settings`, in
  * `GET /v1/engine`'s answer to a request `fromThisMachine` admits, which gives
  * every request it answers the build `autoUpdate` made the default, as
- * `options.lastAutoUpdate` reads it, and the lines the Engine warned of as it
- * started, `options.startWarnings`; its proof that it holds the key file's
+ * `options.lastAutoUpdate` reads it, and the warnings the Engine gave as it
+ * started of what it did not load, `options.startWarnings`; its proof that it holds the key file's
  * key, to any request on loopback (`isKeylessRequest`); and its stop,
  * `options.stop`, to a request on loopback made with that key for its process
  * (`RestHandlers.Proving`). The MCP server's crawl tool signs a webhook's
@@ -1164,7 +1164,8 @@ export type ServerOptions = Access & {
    */
   readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
   /**
-   * The lines the Engine warned of as it started, held to the contract's
+   * The warnings the Engine gave as it started of what it did not load
+   * (`StartWarnings`), held to the contract's
    * bounds (`startWarningsOf`), which `GET /v1/engine` gives where there are
    * any; none unless given.
    */

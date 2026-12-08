@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { CallerText } from "@xrio-dev/driver"
 import { Engine, SessionPool, Storage } from "@xrio-dev/engine"
 import { Config, Deferred, Duration, Effect, FileSystem, Layer, Option, Path, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
@@ -265,8 +264,8 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
   const { options: loading, warnings } = (yield* EngineLoadsWidevine)
     ? yield* withWidevineModule(base)
     : { options: base, warnings: [] }
-  // Cut as the Engine's other text for callers is, since a path in them can hold what reads as a URL's secrets.
-  const startWarnings = startWarningsOf(warnings.map(CallerText.withoutPlainTextSecrets))
+  // Each already cut as it was logged (`withWidevineModule`), held to the contract's bounds.
+  const startWarnings = startWarningsOf(warnings)
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.
   const { concurrency: _leftToJobs, ...jobs } = loading.jobs ?? {}
   // The state directory is held for this Engine before the Engine starts, so that a second one starts nothing:
@@ -328,7 +327,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         // The build `autoUpdate` made the default in the browser directory these settings name, while it is, where no
         // setting names the browser (above).
         lastAutoUpdate,
-        // What the Engine warned of as it started, which `xrio status` says.
+        // Why the Engine did not load what it found for its browsers as it started, which `xrio status` says.
         startWarnings,
         // What the MCP server's crawl tool signs a webhook's deliveries with.
         webhookSecret: Option.getOrUndefined(settings.webhookSecret),

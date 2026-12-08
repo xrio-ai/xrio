@@ -283,8 +283,13 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
           recursive: true,
           mode: 0o700
         })
-        yield* fileSystem.writeFile(joinedAsWritten(module, ...WidevineFolder.libraryPath), new Uint8Array())
-        yield* fileSystem.writeFileString(joinedAsWritten(module, "manifest.json"), JSON.stringify({ version }))
+        // Each file this user's alone, as a module put in place has them, whatever the umask.
+        yield* fileSystem.writeFile(joinedAsWritten(module, ...WidevineFolder.libraryPath), new Uint8Array(), {
+          mode: 0o600
+        })
+        yield* fileSystem.writeFileString(joinedAsWritten(module, "manifest.json"), JSON.stringify({ version }), {
+          mode: 0o600
+        })
         yield* fileSystem.writeFileString(
           joinedAsWritten(module, WidevineFolder.recordName),
           JSON.stringify({
@@ -292,7 +297,8 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
             sha256: createHash("sha256").update(new Uint8Array()).digest("hex"),
             manifest: createHash("sha256").update(JSON.stringify({ version })).digest("hex"),
             source: { kind: "copy" }
-          })
+          }),
+          { mode: 0o600 }
         )
         const recorded = yield* Effect.flip(downloadFrom(folder, source))
         assert.match(recorded.message, /is there and is no module of version .*: The module holds no record/)

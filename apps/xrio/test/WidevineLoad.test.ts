@@ -2,12 +2,15 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { browserScript } from "@xrio-dev/driver/test/StandInBrowser"
+import type { Engine } from "@xrio-dev/engine"
 import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import { unusedPort } from "@xrio-dev/engine/test/Servers"
-import { Effect, Fiber, FileSystem, Schedule } from "effect"
+import { ConfigProvider, Effect, Fiber, FileSystem, Logger, Schedule } from "effect"
 import { realpathSync } from "node:fs"
+import { Place } from "../src/ConfigFile.ts"
 import { engineUnavailable } from "../src/ExitCode.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
+import { withWidevineModule } from "../src/WidevineCommand.ts"
 import * as WidevineFolder from "../src/WidevineFolder.ts"
 import { EngineLoadsWidevine } from "../src/WidevineRelease.ts"
 import { writeRecordedModule } from "./RecordedModule.ts"
@@ -21,6 +24,9 @@ const startingCommands = [
   ["serve", "--port", String(unusedPort)]
 ]
 
+/** `text` as one word of a POSIX shell's, in single quotes, each of its own written as `'\''`. */
+const shellWord = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
+
 /**
  * What the browser of each of `startingCommands` found in its user data
  * directory's Widevine hint file as it started, or `none`, with `XDG_CACHE_HOME`
@@ -32,11 +38,12 @@ const startingCommands = [
 const hintsSeen = (cache: string, loads?: boolean) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    const kept = joinedAsWritten(yield* fileSystem.makeTempDirectoryScoped(), "hint")
+    // With an apostrophe and a space, which the script quotes.
+    const kept = joinedAsWritten(yield* fileSystem.makeTempDirectoryScoped(), "the browser's hint")
     const browser = yield* browserScript([
       "for argument; do case $argument in --user-data-dir=*) directory=${argument#--user-data-dir=} ;; esac; done",
-      `cat "$directory/WidevineCdm/latest-component-updated-widevine-cdm" > '${kept}' 2>/dev/null`
-      + ` || echo none > '${kept}'`,
+      `cat "$directory/WidevineCdm/latest-component-updated-widevine-cdm" > ${shellWord(kept)} 2>/dev/null`
+      + ` || echo none > ${shellWord(kept)}`,
       "exit 1"
     ].join("\n"))
     const locationDatabase = yield* temporaryFile(maxMindDb([]))
@@ -141,6 +148,45 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("the Wid
         }).pipe(Effect.scoped),
       { timeout: 60_000 }
     )
+
+    it.effect("cuts each warning once, as it is logged and given: a path's ? and # kept, a URL's user info cut", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { cache } = yield* cacheFolder
+        const options: Engine.EngineOptions = {
+          browser: { executablePath: "/opt/xrio/chrome", screen: { width: 1920, height: 1080 }, environment: {} },
+          locationDatabase: "/var/xrio/location.mmdb",
+          stateDirectory: "/var/xrio/state",
+          allow: []
+        }
+        // A folder whose name holds `?` and `#`, and one that reads as a URL with a password, as a path the system
+        // resolved writes `https://` with one `/`.
+        for (const names of [["cache?part=1#2"], ["https:", "reader:sample-password@example.test"]]) {
+          const caches = joinedAsWritten(cache, ...names)
+          yield* fileSystem.makeDirectory(caches, { recursive: true, mode: 0o700 })
+          const module = yield* placed(joinedAsWritten(caches, "xrio", "widevine"), "4.10.2830.0")
+          yield* fileSystem.writeFileString(joinedAsWritten(module, ...WidevineFolder.libraryPath), "changed")
+          const logged: Array<string> = []
+          const logger = Logger.make((log) => {
+            if (log.logLevel === "Warn") logged.push(String(log.message))
+          })
+          const { options: given, warnings } = yield* withWidevineModule(options).pipe(
+            Effect.provide(Logger.layer([logger])),
+            Effect.provideService(Place, { workingDirectory: cache, platform: process.platform, home: cache }),
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromEnv({ env: { XDG_CACHE_HOME: caches } })
+            )
+          )
+          assert.deepStrictEqual(given, options)
+          assert.deepStrictEqual(logged, warnings)
+          assert.lengthOf(warnings, 1)
+          const [warning = ""] = warnings
+          assert.include(warning, `is not the library of `, names.join("/"))
+          assert.notInclude(warning, "sample-password")
+          if (names.length === 1) assert.include(warning, `${module} is not loaded: The module's `)
+        }
+      }).pipe(Effect.scoped))
 
     it.effect("names none while widevineShips is off, run from its source, whatever the Widevine folder holds", () =>
       Effect.gen(function*() {

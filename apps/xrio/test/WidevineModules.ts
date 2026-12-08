@@ -7,6 +7,8 @@ import * as WidevineFolder from "../src/WidevineFolder.ts"
 export const library = (() => {
   const bytes = new Uint8Array(4096)
   bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1])
+  // Its machine, x86-64, as the copy reads it.
+  bytes.set([0x3e, 0], 18)
   bytes.set(new TextEncoder().encode("a stand-in for the module's library"), 64)
   return bytes
 })()

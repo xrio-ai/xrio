@@ -83,6 +83,32 @@ describe.skipIf(process.platform !== "linux")("WidevineFolder.found", () => {
         })
       }).pipe(Effect.scoped))
 
+    it.effect("passes over a module whose manifest or record others may write in, saying why", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        for (const name of ["manifest.json", WidevineFolder.recordName]) {
+          const { widevine } = yield* scratch
+          const module = yield* placed(widevine, "4.10.2830.0")
+          yield* fileSystem.chmod(joinedAsWritten(module, name), 0o666)
+          assert.deepStrictEqual(yield* WidevineFolder.found(widevine), {
+            module: Option.none(),
+            warnings: [
+              `Google's Widevine module in ${module} is not loaded: The module's ${name}: others may write in it`
+            ]
+          }, name)
+        }
+      }).pipe(Effect.scoped))
+
+    it.effect("says nothing where no Widevine folder is there, below a cache folder its group may write in", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { root, widevine } = yield* scratch
+        const cache = joinedAsWritten(root, "cache")
+        yield* fileSystem.makeDirectory(cache)
+        yield* fileSystem.chmod(cache, 0o775)
+        assert.deepStrictEqual(yield* WidevineFolder.found(widevine), { module: Option.none(), warnings: [] })
+      }).pipe(Effect.scoped))
+
     it.effect("loads nothing from a Widevine folder others may write in, or below one, saying why", () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem

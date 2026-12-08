@@ -182,8 +182,8 @@ export const maxStartWarnings = 16
 export const maxStartWarningLength = 500
 
 /**
- * The lines the Engine warned of as it started, as `EngineDescription`
- * gives them: at most `maxStartWarnings`, each at most
+ * The warnings the Engine gave as it started of what it found for its
+ * browsers to load and did not load, as `EngineDescription` gives them: at most `maxStartWarnings`, each at most
  * `maxStartWarningLength` characters.
  */
 export const StartWarnings = Schema.Array(Schema.String.check(Schema.isMaxLength(maxStartWarningLength))).check(
@@ -194,7 +194,8 @@ export const StartWarnings = Schema.Array(Schema.String.check(Schema.isMaxLength
 const keptOfCutLine = maxStartWarningLength - 64
 
 /**
- * `lines`, the warnings an Engine gives as it started, held to
+ * `lines`, the warnings an Engine gave as it started of what it did not
+ * load (`StartWarnings`), held to
  * `StartWarnings`' bounds: each line longer than `maxStartWarningLength`
  * cut, with the mark that says how much was left out; and past
  * `maxStartWarnings`, the lines after the first `maxStartWarnings - 1`
@@ -236,8 +237,8 @@ export const EngineDescription = Schema.Struct({
   startWarnings: Schema.optionalKey(
     described(
       StartWarnings,
-      "The lines the Engine warned of as it started, each a sentence for a person, in the order it warned of them, "
-        + "given only to a request on a loopback address that carries the key file's key, since a line may name a path "
+      "The warnings the Engine gave as it started of what it found for its browsers to load and did not load, each a "
+        + "sentence for a person that says why, in the order it gave them, given only to a request on a loopback address that carries the key file's key, since a line may name a path "
         + `of the Engine's machine, and absent where there were none: at most ${maxStartWarnings} lines, each at most `
         + `${maxStartWarningLength.toLocaleString("en-US")} characters, a longer one cut with a mark that says how `
         + "many characters were left out, and more lines given as one that says how many were left out"
