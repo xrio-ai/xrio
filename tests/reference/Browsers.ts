@@ -339,7 +339,10 @@ export interface ReferenceMode {
  * The reference's launch: only what control needs, Chromium's feature
  * defaults as Xrio Browser's build has them, except the field-trial state
  * Xrio Browser presents (`FieldTrials.ts`), and Xrio Browser's screen and
- * window size; then the caller's `more`, and a blank first page.
+ * window size; then the caller's `more`, and a blank first page. Every case
+ * that compares with Chrome for Testing launches it with these, so that each
+ * compares with the same browser; what only the probe site needs is
+ * `modeSwitches`.
  */
 export const referenceSwitches = (
   userDataDir: string,
