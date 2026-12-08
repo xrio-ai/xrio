@@ -1816,12 +1816,14 @@ export interface StateDirectoryOptions {
  * path than the one given and refuse it for another reason, as a part that
  * ends in a period or a space (`refuseAnotherEntry`).
  */
-const windowsReading = (path: string) =>
-  path.includes("\0")
-    ? Effect.fail(new StorageUnavailable({ path, reason: "it holds a NUL character, which no path may hold" }))
-    : WindowsSecurity.reading(path).pipe(
-      Effect.mapError((failure) => new StorageUnavailable({ path, reason: failure.reason }))
-    )
+const windowsReading = Effect.fn("Storage.windowsReading")(function*(path: string) {
+  if (path.includes("\0")) {
+    return yield* new StorageUnavailable({ path, reason: "it holds a NUL character, which no path may hold" })
+  }
+  return yield* WindowsSecurity.reading(path).pipe(
+    Effect.mapError((failure) => new StorageUnavailable({ path, reason: failure.reason }))
+  )
+})
 
 /**
  * Refuses `path` where Windows' reading of it, or the reading Node's own

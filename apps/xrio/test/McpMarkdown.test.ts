@@ -74,16 +74,38 @@ const linesStarting = (text: string, prefix: string) => text.split("\n").filter(
 
 describe("A tool's result in Markdown", () => {
   it("escapes a backtick after a message's backslashes, so that the message opens no code span", () => {
-    const message = "not a selector: a\\`b` or c\\\\`d` or e\\\\\\`f`"
-    const { text } = failure("https://example.com/", toErrorBody(new InvalidRequest({ message }), "request-15"), token)
-    const line = text.split("\n").find((each) => each.startsWith("- Message: ")) ?? ""
-    // Each run of backslashes before a backtick doubled, and one more as the backtick's escape: CommonMark reads
-    // the run as written and the backtick as itself.
+    const line = messageLine("not a selector: a\\`b` or c\\\\`d` or e\\\\\\`f`")
+    // Each backslash before a backtick or another backslash escaped, and each backtick: CommonMark reads the run as
+    // written and the backtick as itself.
     assert.strictEqual(
       line,
       "- Message: not a selector: a\\\\\\`b\\` or c\\\\\\\\\\\\\\`d\\` or e\\\\\\\\\\\\\\\\\\\\\\`f\\`"
     )
     assert.deepStrictEqual(codeSpans(line), [])
+  })
+
+  it("shows a message's backslash before punctuation as written, a Windows path among them", () => {
+    const message = "Cannot read C:\\(cache)\\notes.txt or div\\.item[ or a\\!b"
+    assert.strictEqual(shown(messageLine(message)), `- Message: ${printableLine(message)}`)
+    assert.include(shown(messageLine(message)), "C:\\(cache)\\notes.txt")
+  })
+
+  it.prop(
+    "shows any message as printableLine writes it, opening no code span",
+    [Schema.Array(Schema.Literals(["\\", "`", "!", "(", ".", "[", "a", "u", " ", "\t", "\u202E"]))],
+    ([pieces]) => {
+      const message = pieces.join("")
+      const line = messageLine(message)
+      assert.strictEqual(shown(line), `- Message: ${printableLine(message)}`, JSON.stringify(message))
+      assert.deepStrictEqual(codeSpans(line), [], JSON.stringify(message))
+    }
+  )
+
+  it("writes a message with a long run of backslashes in one pass, within the test's time limit", () => {
+    // A pass that scanned the rest of a run again at each backslash would take minutes on this run.
+    const run = "\\".repeat(200_000)
+    assert.strictEqual(shown(messageLine(`a${run}b`)), `- Message: ${printableLine(`a${run}b`)}`)
+    assert.strictEqual(shown(messageLine(`a${run}!`)), `- Message: ${printableLine(`a${run}!`)}`)
   })
 
   it("makes a new token for each result, which a page cannot know", () => {
@@ -377,6 +399,12 @@ const answered = (data: SearchData, pages = 1, attempts = 1): SearchResponse => 
     }
   }
 }
+
+/** The header line a tool's refusal of `message`, an invalid request, gives it. */
+const messageLine = (message: string) =>
+  failure("https://example.com/", toErrorBody(new InvalidRequest({ message }), "request-15"), token).text
+    .split("\n")
+    .find((each) => each.startsWith("- Message: ")) ?? ""
 
 /** The text a CommonMark reader shows for `markdown` that holds no structure of its own: each backslash escape read. */
 const shown = (markdown: string) => markdown.replace(/\\([!-/:-@[-`{-~])/gu, "$1")
