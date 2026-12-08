@@ -129,7 +129,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("CodeIntegrity", (it) =
         const copy = yield* copyOfBrowser()
         const library = join(copy.folder, "chrome.dll")
         const original = yield* fileSystem.readFile(library)
-        const rewritten = original.slice()
+        // A copy: readFile gives a Buffer, whose slice shares its memory.
+        const rewritten = new Uint8Array(original)
         assert.deepStrictEqual(renameImport(rewritten, codecLibrary, renamedLibrary), { rewritten: 1 })
         const changed: Array<number> = []
         for (let offset = 0; offset < rewritten.length; offset++) {
