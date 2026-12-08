@@ -2,29 +2,32 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import { personasHere } from "@xrio-dev/engine/test/Presenting"
+import { Effect } from "effect"
 import { beforeEach, inject } from "vitest"
 import { skipReason } from "./NoPersona.ts"
 
 /**
  * The build's refusal of any Persona, from its answer to the project's setup
- * (`NoPersonaSetup.ts`), when the cases that need a Persona skip; undefined
- * when they run. Where the Engine presents Personas (`personasHere`, Linux),
- * such a refusal throws here instead (`skipReason`), so every file that
- * imports this fails, and a build that stops applying Personas fails the run
- * rather than passing it by skipping. So the cases can skip only on macOS and
- * Windows, whose builds apply no Persona.
+ * (`NoPersonaSetup.ts`), as the reason a case that needs a Persona skips;
+ * undefined when the cases run. Where the Engine presents Personas
+ * (`personasHere`, Linux), such a refusal fails with a `PersonaRegression`
+ * instead (`skipReason`), and so does every case that reads it, so a build
+ * that stops applying Personas fails rather than passing by skipping. So the
+ * cases can skip only on macOS and Windows, whose builds apply no Persona. A
+ * case reads it first, then skips with it by Vitest's
+ * `test.skip(reason !== undefined, reason)`.
  */
-export const buildAppliesNoPersona: string | undefined = skipReason(
-  inject("buildPersonaAnswer") ?? undefined,
-  personasHere
-)
+export const buildPersonaSkip = skipReason(inject("buildPersonaAnswer") ?? undefined, personasHere)
 
 /**
  * Skips every case of the block it is called in, with the build's answer as
- * the reason, on a build that applies no Persona. Called first in a block
- * whose every case needs a Persona.
+ * the reason, on a build that applies no Persona, and fails each with a
+ * `PersonaRegression` where the Engine presents Personas. Called first in a
+ * block whose every case needs a Persona.
  */
 export const skipAllWithoutPersonas = (): void => {
-  const reason = buildAppliesNoPersona
-  if (reason !== undefined) beforeEach((test) => test.skip(reason))
+  beforeEach(async (test) => {
+    const reason = await Effect.runPromise(buildPersonaSkip)
+    test.skip(reason !== undefined, reason)
+  })
 }

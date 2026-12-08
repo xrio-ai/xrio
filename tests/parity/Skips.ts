@@ -3,9 +3,10 @@ import { beforeEach } from "vitest"
 
 export { personasHere, withoutPersonas } from "@xrio-dev/engine/test/Presenting"
 // A case that asks for a Session with a Persona and expects any answer but
-// the build's refusal of every Persona skips with that refusal as its note,
-// on a build that gives it where Personas are not expected (`PersonaSkips.ts`).
-export { buildAppliesNoPersona } from "../PersonaSkips.ts"
+// the build's refusal of every Persona reads `buildPersonaSkip` first, and
+// skips with that refusal as its note on a build that gives it where
+// Personas are not expected (`PersonaSkips.ts`).
+export { buildPersonaSkip } from "../PersonaSkips.ts"
 
 // The conditions under which a parity case does not hold on the system it
 // runs on, each with the reason its skip prints: a case skips by one of them

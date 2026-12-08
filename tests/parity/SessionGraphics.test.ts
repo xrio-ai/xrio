@@ -8,7 +8,7 @@ import { openRegularPage } from "../RegularPage.ts"
 import { evaluate, makeWindowsSession, openPage, openWindowsSession } from "./GraphicsPages.ts"
 import { launch } from "./Launch.ts"
 import { crossSite, serveBlankPage } from "./Server.ts"
-import { buildAppliesNoPersona, personasHere, withoutPersonas } from "./Skips.ts"
+import { buildPersonaSkip, personasHere, withoutPersonas } from "./Skips.ts"
 import { markProcesses, traceDuring } from "./Trace.ts"
 
 // A Session presents its Persona's GPU in WebGL while the work runs on the
@@ -375,7 +375,8 @@ const gl = {
 layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it) => {
   it.effect("refuses a Linux Persona with a GPU and display server whose WebGL is not presented, or with a WebGPU adapter, before allocating a context", (test) =>
     Effect.gen(function*() {
-      test.skip(buildAppliesNoPersona !== undefined, buildAppliesNoPersona)
+      const noPersona = yield* buildPersonaSkip
+      test.skip(noPersona !== undefined, noPersona)
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
