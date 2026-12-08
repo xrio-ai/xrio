@@ -6,13 +6,13 @@ import { releaseGroup } from "./fixed-group.mjs"
 
 const [version] = process.argv.slice(2)
 if (!/^\d+\.\d+\.\d+-next\.\d{8}$/u.test(version ?? "")) {
-  console.error("Expected a nightly package version")
+  process.stderr.write("Expected a nightly package version\n")
   process.exit(1)
 }
 
 const inGroup = releaseGroup(JSON.parse(readFileSync(".changeset/config.json", "utf8")))
 if (inGroup === undefined) {
-  console.error("The Changesets configuration has no fixed group for xrio-dev")
+  process.stderr.write("The Changesets configuration has no fixed group for xrio-dev\n")
   process.exit(1)
 }
 
