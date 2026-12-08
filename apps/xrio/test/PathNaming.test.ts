@@ -2,18 +2,28 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { exportedSpans } from "@xrio-dev/driver/test/ExportedSpans"
+import { listen } from "@xrio-dev/engine/test/Servers"
 import { Cause, Effect, Exit, FileSystem, Option } from "effect"
-import { realpathSync } from "node:fs"
-import { urlSecretsLeftOut } from "xrio-contract"
+import { chmodSync, realpathSync } from "node:fs"
+import { createServer } from "node:http"
 import { joinedAsWritten } from "../src/Folders.ts"
 import * as LinuxMove from "../src/LinuxMove.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
 import * as PathNaming from "../src/PathNaming.ts"
 import * as VerifiedDownload from "../src/VerifiedDownload.ts"
 
-/** Names of a folder that read as a URL with a password, as a path the system resolved writes `https://` with one `/`. */
-const passwordFolder = ["https:", "reader:sample password@example.test"]
-const password = "sample password"
+/**
+ * Folders below the folder `below` whose paths hold user info, each with the
+ * secret a cleaned naming must leave out: one named as a path the system
+ * resolved writes `https://` with one `/`, with a password; and one made as
+ * `//sample-user@example.test`, a URL with no scheme, then named as the
+ * system resolves it, with one `/`, so that its user info no longer reads as
+ * a URL's.
+ */
+const secretFolders: ReadonlyArray<{ readonly at: (below: string) => string; readonly secret: string }> = [
+  { at: (below) => joinedAsWritten(below, "https:", "reader:sample password@example.test"), secret: "sample password" },
+  { at: (below) => `${below}//sample-user@example.test`, secret: "sample-user" }
+]
 
 /** The message `exit`'s failure gives, or none. */
 const messageOf = (exit: Exit.Exit<unknown, unknown>) =>
@@ -22,27 +32,50 @@ const messageOf = (exit: Exit.Exit<unknown, unknown>) =>
     onSome: (error) => (error instanceof Error ? error.message : String(error))
   })
 
-/** A folder of the test's own, below `passwordFolder`, with the files `taken` and `moved` in it, and a name no entry has. */
-const folderWithPassword = Effect.gen(function*() {
-  const fileSystem = yield* FileSystem.FileSystem
-  const folder = joinedAsWritten(realpathSync(yield* fileSystem.makeTempDirectoryScoped()), ...passwordFolder)
-  yield* fileSystem.makeDirectory(folder, { recursive: true, mode: 0o700 })
-  const [taken, moved] = [joinedAsWritten(folder, "taken"), joinedAsWritten(folder, "moved")]
-  yield* fileSystem.writeFileString(taken, "here already")
-  yield* fileSystem.writeFileString(moved, "to move")
-  return { taken, moved, free: joinedAsWritten(folder, "free") }
-})
+/**
+ * A folder of the test's own at `at`, as the system resolves it, with the
+ * files `taken` and `moved` in it, and the names `free` and `saved`, which no
+ * entry has.
+ */
+const folderAt = (at: (below: string) => string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const made = at(realpathSync(yield* fileSystem.makeTempDirectoryScoped()))
+    yield* fileSystem.makeDirectory(made, { recursive: true, mode: 0o700 })
+    const folder = realpathSync(made)
+    const [taken, moved] = [joinedAsWritten(folder, "taken"), joinedAsWritten(folder, "moved")]
+    yield* fileSystem.writeFileString(taken, "here already")
+    yield* fileSystem.writeFileString(moved, "to move")
+    return { taken, moved, free: joinedAsWritten(folder, "free"), saved: joinedAsWritten(folder, "saved") }
+  })
+
+/**
+ * The URL of a server on this machine's loopback address, for the scope,
+ * that makes `file` read-only and then answers each request with one byte:
+ * so that a download into `file`, made before its request, cannot then write
+ * it.
+ */
+const lockingServer = (file: string) =>
+  listen(
+    createServer((_request, response) => {
+      chmodSync(file, 0o400)
+      response.end("x")
+    }),
+    new Set()
+  ).pipe(Effect.map((port) => new URL(`http://127.0.0.1:${port}/file`)))
 
 const expected: VerifiedDownload.Expected = { size: 1, sha256: "0".repeat(64) }
 
 /**
  * Each step that writes or reads in a folder of the user's, failing on a
- * path that holds a password, given each naming: a write to a file there
- * already, a rename onto one, a download into one, and a read of none.
+ * path in the folder `at` names, given `naming`, or none: a write to a file
+ * there already, a rename onto one, a download into one, a download whose
+ * file cannot be written once made, and a read of none.
  */
-const steps = (naming: PathNaming.PathNaming) =>
+const steps = (at: (below: string) => string, naming?: PathNaming.PathNaming) =>
   Effect.gen(function*() {
-    const { free, moved, taken } = yield* folderWithPassword
+    const { free, moved, saved, taken } = yield* folderAt(at)
+    const url = yield* lockingServer(saved)
     const each: ReadonlyArray<
       { readonly span: string; readonly step: Effect.Effect<unknown, unknown, FileSystem.FileSystem> }
     > = [
@@ -51,41 +84,37 @@ const steps = (naming: PathNaming.PathNaming) =>
       {
         span: "VerifiedDownload.download",
         // Never asked: the file the download would make is there already, which ends it first.
-        step: VerifiedDownload.download(
-          new URL("http://127.0.0.1:9/"),
-          new URL("http://127.0.0.1:9/"),
-          taken,
-          expected,
-          {
-            naming
-          }
-        )
+        step: VerifiedDownload.download(url, url, taken, expected, { naming })
       },
+      { span: "VerifiedDownload.save", step: VerifiedDownload.download(url, url, saved, expected, { naming }) },
       { span: "VerifiedDownload.readVerified", step: VerifiedDownload.readVerified(free, expected, naming) }
     ]
     return each
   })
 
-// The rename is Linux's alone.
-describe.skipIf(process.platform !== "linux")("PathNaming", () => {
+// The rename is Linux's alone; root may write a file its mode keeps read-only, so the save would not fail.
+describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("PathNaming", () => {
   layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-    it.effect("names a failed step's path whole by default, as a command's own output does", () =>
+    it.effect("names a failed step's path whole where no naming is given, as a command's own output does", () =>
       Effect.gen(function*() {
-        for (const { span, step } of yield* steps(PathNaming.asWritten)) {
-          const exit = yield* Effect.exit(step)
-          assert.include(messageOf(exit), password, span)
+        for (const { at, secret } of secretFolders) {
+          for (const { span, step } of yield* steps(at)) {
+            const exit = yield* Effect.exit(step)
+            assert.include(messageOf(exit), secret, span)
+          }
         }
       }).pipe(Effect.scoped))
 
     it.effect("names a failed step's path cut, on its span too, where the naming is cleaned", () =>
       Effect.gen(function*() {
-        for (const { span, step } of yield* steps(PathNaming.cleaned)) {
-          const { exit, failed, texts } = yield* exportedSpans(step)
-          const message = messageOf(exit)
-          assert.include(message, urlSecretsLeftOut, span)
-          assert.notInclude(message, password, span)
-          assert.include(failed, span)
-          assert.notInclude(texts, password, span)
+        for (const { at, secret } of secretFolders) {
+          for (const { span, step } of yield* steps(at, PathNaming.cleaned)) {
+            const { exit, failed, texts } = yield* exportedSpans(step)
+            // A message names the path cut, or, as the save's does, names it not at all: the error by its code.
+            assert.notInclude(messageOf(exit), secret, span)
+            assert.include(failed, span)
+            assert.notInclude(texts, secret, span)
+          }
         }
       }).pipe(Effect.scoped))
   })

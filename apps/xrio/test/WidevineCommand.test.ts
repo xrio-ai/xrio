@@ -137,12 +137,16 @@ const atStart = (home: string, env: Readonly<Record<string, string>>, file?: Uin
   })
 
 /**
- * Names of folders, below a home folder, that read as a URL with a password,
- * as a path the system resolved writes `https://` with one `/`; and the
- * password, which no span may export.
+ * Folders for caches below the home folder `home` whose paths read as a URL
+ * with user info, each with the secret no span may export: one as a path the
+ * system resolved writes `https://` with one `/`, with a password; and one
+ * whose `//` starts a URL with no scheme, which the system resolves to a path
+ * of one `/`, whose user info no longer reads as a URL's.
  */
-const passwordCache = ["https:", "reader:sample password@example.test"]
-const password = "sample password"
+const awkwardCaches: ReadonlyArray<{ readonly at: (home: string) => string; readonly secret: string }> = [
+  { at: (home) => joinedAsWritten(home, "https:", "reader:sample password@example.test"), secret: "sample password" },
+  { at: (home) => `${home}//sample-user@example.test`, secret: "sample-user" }
+]
 
 /**
  * A module's file whose archive holds `_platform_specific` as a file and
@@ -336,7 +340,7 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
       () =>
         Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
-          // Each step's failure, set up in a Widevine folder below a path that holds a password, and the spans that
+          // Each step's failure, set up in a Widevine folder below a path that holds user info, and the spans that
           // must record it.
           const cases: ReadonlyArray<{
             readonly set: (widevine: string) => Effect.Effect<void, unknown, FileSystem.FileSystem | Scope.Scope>
@@ -378,30 +382,32 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
               says: "The module's files could not be written"
             }
           ]
-          for (const { file, set, says, spans } of cases) {
-            const home = yield* homeFolder
-            const caches = joinedAsWritten(home, ...passwordCache)
-            const widevine = joinedAsWritten(caches, "xrio", "widevine")
-            yield* fileSystem.makeDirectory(widevine, { recursive: true, mode: 0o700 })
-            yield* set(widevine)
-            const { exit, failed, texts } = yield* exportedSpans(
-              atStart(home, { XRIO_WIDEVINE_DOWNLOAD: "true", XDG_CACHE_HOME: caches }, file)
-            )
-            const refusal = Exit.isSuccess(exit) ? failureOf(exit.value.exit) : ""
-            assert.include(refusal, says, Exit.isSuccess(exit) ? exit.value.written : Cause.pretty(exit.cause))
-            assert.include(refusal, urlSecretsLeftOut)
-            assert.notInclude(refusal, password)
-            for (
-              const span of [
-                ...spans,
-                "WidevineDownload.download",
-                "xrio.browser.widevine.downloadFor",
-                "xrio.serve.widevine"
-              ]
-            ) {
-              assert.include(failed, span, says)
+          for (const { at, secret } of awkwardCaches) {
+            for (const { file, set, says, spans } of cases) {
+              const home = yield* homeFolder
+              const caches = at(home)
+              const widevine = joinedAsWritten(caches, "xrio", "widevine")
+              yield* fileSystem.makeDirectory(widevine, { recursive: true, mode: 0o700 })
+              yield* set(widevine)
+              const { exit, failed, texts } = yield* exportedSpans(
+                atStart(home, { XRIO_WIDEVINE_DOWNLOAD: "true", XDG_CACHE_HOME: caches }, file)
+              )
+              const refusal = Exit.isSuccess(exit) ? failureOf(exit.value.exit) : ""
+              assert.include(refusal, says, Exit.isSuccess(exit) ? exit.value.written : Cause.pretty(exit.cause))
+              assert.include(refusal, urlSecretsLeftOut, says)
+              assert.notInclude(refusal, secret, says)
+              for (
+                const span of [
+                  ...spans,
+                  "WidevineDownload.download",
+                  "xrio.browser.widevine.downloadFor",
+                  "xrio.serve.widevine"
+                ]
+              ) {
+                assert.include(failed, span, says)
+              }
+              assert.notInclude(texts, secret, says)
             }
-            assert.notInclude(texts, password, says)
           }
         }).pipe(Effect.scoped)
     )

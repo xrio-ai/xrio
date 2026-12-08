@@ -621,8 +621,8 @@ export interface Looked {
  * no version's, as a folder a stopped `putInPlace` left, is passed over,
  * since no browser is given it. A browser loads whatever library the folder
  * holds, so none is given that could not be checked. Each warning names its
- * paths cut on their own as a caller's text is, and a system's error by its
- * code (`PathNaming.cleaned`), so that it keeps its reason; and each read that
+ * paths cut on their own, and a system's error by its code
+ * (`PathNaming.cleaned`), so that it keeps its reason; and each read that
  * fails records its path on its span cut the same way, so that the Engine's
  * traces export none whole.
  */
