@@ -309,6 +309,50 @@ export const parentListProblem = (list: AccessList, user: string): string | unde
 }
 
 /**
+ * Removing what a folder holds, or the folder itself, which a rename needs
+ * too; or changing its list or its owner, by which an account could give
+ * itself either; or every right.
+ */
+const changingRights = 0x00000040 | 0x00010000 | writeDac | writeOwner | genericAll
+
+/** Adding a file or a folder to a folder, which a generic write gives with the rest. */
+const addingRights = 0x00000002 | 0x00000004 | genericWrite
+
+/**
+ * Why a folder with `list`, on the way to a file that holds no secret, lets
+ * an account but `user`, a security identifier, the system and the
+ * administrators change the way, or `undefined` when it lets none: rename or
+ * delete the folder or what it holds, or change its list or its owner, by an
+ * entry that holds for the folder itself, what it takes from above included;
+ * and, where `addsFile`, for the folder the file goes in, add a file or a
+ * folder to it, which could be put in the file's place before it is
+ * written, or beside it, where a tool reads it with the file. A right to add
+ * to a folder further up is no reason to refuse it, as a drive's root gives
+ * Authenticated Users: it cannot take the place of a name already on the
+ * way. A grant to OWNER RIGHTS is judged as the owner is (`ownerProblemOf`),
+ * which every caller of this judges too.
+ */
+export const changeListProblem = (list: AccessList, user: string, addsFile: boolean): string | undefined => {
+  if (list.entries === undefined) return "it has no access list, so any account may change it and what it holds"
+  if (list.entries.some((entry) => entry.type === "Other" && !entry.inheritOnly)) {
+    return "its access list holds an entry with a condition, or of another kind than a plain grant or deny, which may "
+      + "let another account change it or what it holds"
+  }
+  const rights = addsFile ? (changingRights | addingRights) >>> 0 : changingRights
+  const others = new Set(
+    list.entries.filter((entry) => entry.type === "Allow" && !entry.inheritOnly && (entry.rights & rights) !== 0)
+      .map((entry) => entry.trustee).filter((trustee) =>
+        trustee !== user && trustee !== system && trustee !== ownerRights && !isAdministrator(trustee)
+      )
+  )
+  return others.size === 0 ?
+    undefined :
+    `its access list lets ${[...others].map(named).join(", ")} ${
+      addsFile ? "add a file or a folder to it, " : ""
+    }rename or delete it or what it holds, or change its list or its owner`
+}
+
+/**
  * Why an entry owned by `owner`, a security identifier, is not this user's
  * to keep private, `user` being this user's, or `undefined` when it is: its
  * owner must be this user, the system or the Administrators group, since an

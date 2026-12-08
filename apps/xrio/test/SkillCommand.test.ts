@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { Effect, Schema } from "effect"
 import { spawnSync } from "node:child_process"
 import {
@@ -21,6 +22,7 @@ import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { homeVariableOf } from "xrio-contract"
 import { exitCodes } from "../src/ExitCode.ts"
 import { SkillPlacing, skillSource, stamped, writtenBy, writtenUnchanged } from "../src/SkillCommand.ts"
 import { deniedMark } from "./Denials.ts"
@@ -33,6 +35,16 @@ const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))
 const denials = fileURLToPath(new URL("Denials.ts", import.meta.url))
 const claude = ".claude/skills/xrio/SKILL.md"
 const codex = ".agents/skills/xrio/SKILL.md"
+
+/** The variable that names the home folder on this system. */
+const homeVariable = homeVariableOf(process.platform)
+
+/**
+ * A case of modes, owners by id, sockets, named pipes, symbolic links or a
+ * group's write bit: Linux's and macOS's rule, which does not run on
+ * Windows. Windows' rule, by access lists, has its own cases below.
+ */
+const posixOnly = it.effect.skipIf(process.platform === "win32")
 
 /**
  * A new folder of the test's own, only this user's, as a home folder or a
@@ -70,7 +82,8 @@ const entries = (root: string): ReadonlyArray<string> =>
   readdirSync(root, { recursive: true, encoding: "utf8" })
     .map((entry) => {
       const info = lstatSync(join(root, entry))
-      return `${info.isDirectory() ? "folder" : info.isSymbolicLink() ? "link" : "file"} ${entry}`
+      // With `/` on every system, as the cases write it.
+      return `${info.isDirectory() ? "folder" : info.isSymbolicLink() ? "link" : "file"} ${entry.replaceAll("\\", "/")}`
     })
     .toSorted()
 
@@ -107,9 +120,11 @@ describe("xrio skill install", () => {
         `Claude Code: wrote ${join(home, claude)}\nCodex: wrote ${join(home, codex)}\n`
       )
       assert.strictEqual(ran.stderr, "")
-      // No secret: readable by others, as the umask leaves it, and writable by this user alone.
-      assert.strictEqual(statSync(join(home, claude)).mode & 0o022, 0)
-      assert.strictEqual(statSync(join(home, ".claude")).mode & 0o022, 0)
+      // No secret: readable by others, as the umask leaves it, and writable by this user alone. Windows keeps no mode.
+      if (process.platform !== "win32") {
+        assert.strictEqual(statSync(join(home, claude)).mode & 0o022, 0)
+        assert.strictEqual(statSync(join(home, ".claude")).mode & 0o022, 0)
+      }
     }).pipe(Effect.scoped))
 
   it.effect("says a file it wrote is up to date, and writes nothing", () =>
@@ -185,7 +200,7 @@ describe("xrio skill install", () => {
       assert.deepStrictEqual(readdirSync(join(home, dirname(claude))), ["SKILL.md"])
     }).pipe(Effect.scoped))
 
-  it.effect.skipIf(process.getuid?.() === 0)(
+  it.effect.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "ends as an internal failure when the system refuses a write, keeping the file there and leaving nothing beside it",
     () =>
       Effect.gen(function*() {
@@ -218,7 +233,7 @@ describe("xrio skill install", () => {
       assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
     }).pipe(Effect.scoped))
 
-  it.effect.skipIf(process.getuid?.() === 0)(
+  it.effect.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "refuses a file this user may not read without --force, and replaces it with --force",
     () =>
       Effect.gen(function*() {
@@ -236,7 +251,7 @@ describe("xrio skill install", () => {
 
   // The warning for a folder its group may write in goes with a file in place, found up to date too; a refusal says
   // its reason alone, since the command put nothing there.
-  it.effect("warns of a folder its group may write in when it finds its file up to date", () =>
+  posixOnly("warns of a folder its group may write in when it finds its file up to date", () =>
     Effect.gen(function*() {
       const home = yield* folder
       assert.strictEqual((yield* install(home, ["--tool", "claude"])).code, 0)
@@ -250,68 +265,68 @@ describe("xrio skill install", () => {
       )
     }).pipe(Effect.scoped))
 
-  it.effect("refuses a file it did not write below a folder its group may write in, with no warning", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      chmodSync(home, 0o770)
-      mkdirSync(join(home, dirname(claude)), { recursive: true, mode: 0o755 })
-      writeFileSync(join(home, claude), "a person's own skill\n")
-      const refused = yield* install(home, ["--tool", "claude"])
-      assert.strictEqual(refused.code, exitCodes.invalid_request, refused.stderr)
-      assert.strictEqual(refused.stdout, "")
-      // The refusal's reason alone, and no warning for the folder its group may write in.
-      assert.strictEqual(
-        refused.stderr,
-        `xrio: the skill for Claude Code was not installed: ${
-          join(home, claude)
-        } is not a skill file xrio skill install wrote: give --force to replace it, or move it away\n`
-      )
-      assert.strictEqual(readFileSync(join(home, claude), "utf8"), "a person's own skill\n")
-    }).pipe(Effect.scoped))
+  posixOnly(
+    "refuses a file it did not write below a folder its group may write in, with no warning",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        chmodSync(home, 0o770)
+        mkdirSync(join(home, dirname(claude)), { recursive: true, mode: 0o755 })
+        writeFileSync(join(home, claude), "a person's own skill\n")
+        const refused = yield* install(home, ["--tool", "claude"])
+        assert.strictEqual(refused.code, exitCodes.invalid_request, refused.stderr)
+        assert.strictEqual(refused.stdout, "")
+        // The refusal's reason alone, and no warning for the folder its group may write in.
+        assert.strictEqual(
+          refused.stderr,
+          `xrio: the skill for Claude Code was not installed: ${
+            join(home, claude)
+          } is not a skill file xrio skill install wrote: give --force to replace it, or move it away\n`
+        )
+        assert.strictEqual(readFileSync(join(home, claude), "utf8"), "a person's own skill\n")
+      }).pipe(Effect.scoped)
+  )
 
-  it.effect("refuses a skill folder any user may put a file in, a sticky one too, writing nothing in it", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      mkdirSync(join(home, dirname(claude)), { recursive: true, mode: 0o755 })
-      chmodSync(join(home, dirname(claude)), 0o1777)
-      const ran = yield* install(home, ["--tool", "claude"])
-      chmodSync(join(home, dirname(claude)), 0o755)
-      assert.strictEqual(ran.code, exitCodes.invalid_request)
-      assert.include(ran.stderr, `${join(home, dirname(claude))} lets any user put a file in it, a sticky folder too`)
-      assert.deepStrictEqual(readdirSync(join(home, dirname(claude))), [])
-    }).pipe(Effect.scoped))
+  posixOnly(
+    "refuses a skill folder any user may put a file in, a sticky one too, writing nothing in it",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        mkdirSync(join(home, dirname(claude)), { recursive: true, mode: 0o755 })
+        chmodSync(join(home, dirname(claude)), 0o1777)
+        const ran = yield* install(home, ["--tool", "claude"])
+        chmodSync(join(home, dirname(claude)), 0o755)
+        assert.strictEqual(ran.code, exitCodes.invalid_request)
+        assert.include(ran.stderr, `${join(home, dirname(claude))} lets any user put a file in it, a sticky folder too`)
+        assert.deepStrictEqual(readdirSync(join(home, dirname(claude))), [])
+      }).pipe(Effect.scoped)
+  )
 
-  it.effect("refuses to run on Windows, where it does not run yet, writing nothing", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      const ran = yield* xrio(["skill", "install"], { place: { home, workingDirectory: home, platform: "win32" } })
-      assert.strictEqual(ran.code, exitCodes.invalid_request)
-      assert.include(ran.stderr, "xrio skill install does not run on Windows yet")
-      assert.deepStrictEqual(entries(home), [])
-    }).pipe(Effect.scoped))
-
-  it.effect("refuses a socket in the file's place without --force, and replaces it with --force", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      mkdirSync(join(home, dirname(claude)), { recursive: true, mode: 0o755 })
-      // A Unix socket, which listens on no network.
-      const server = createServer()
-      yield* Effect.acquireRelease(
-        Effect.callback<void>((resume) => {
-          server.listen(join(home, claude), () => resume(Effect.void))
-        }),
-        () =>
+  posixOnly(
+    "refuses a socket in the file's place without --force, and replaces it with --force",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        mkdirSync(join(home, dirname(claude)), { recursive: true, mode: 0o755 })
+        // A Unix socket, which listens on no network.
+        const server = createServer()
+        yield* Effect.acquireRelease(
           Effect.callback<void>((resume) => {
-            server.close(() => resume(Effect.void))
-          })
-      )
-      const refused = yield* install(home, ["--tool", "claude"])
-      assert.strictEqual(refused.code, exitCodes.invalid_request, refused.stderr)
-      assert.include(refused.stderr, "is not a skill file xrio skill install wrote")
-      const forced = yield* install(home, ["--tool", "claude", "--force"])
-      assert.strictEqual(forced.code, 0, forced.stderr)
-      assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
-    }).pipe(Effect.scoped))
+            server.listen(join(home, claude), () => resume(Effect.void))
+          }),
+          () =>
+            Effect.callback<void>((resume) => {
+              server.close(() => resume(Effect.void))
+            })
+        )
+        const refused = yield* install(home, ["--tool", "claude"])
+        assert.strictEqual(refused.code, exitCodes.invalid_request, refused.stderr)
+        assert.include(refused.stderr, "is not a skill file xrio skill install wrote")
+        const forced = yield* install(home, ["--tool", "claude", "--force"])
+        assert.strictEqual(forced.code, 0, forced.stderr)
+        assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
+      }).pipe(Effect.scoped)
+  )
 
   it.effect("writes Claude Code's file in the folder CLAUDE_CONFIG_DIR names, and refuses one that is not absolute", () =>
     Effect.gen(function*() {
@@ -330,22 +345,25 @@ describe("xrio skill install", () => {
       assert.deepStrictEqual(entries(home), bothTools)
     }).pipe(Effect.scoped))
 
-  it.effect("names a sticky skills folder its group may write in, where its group may add a skill, and no sticky one higher up", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      mkdirSync(join(home, ".claude", "skills"), { recursive: true, mode: 0o755 })
-      chmodSync(join(home, ".claude"), 0o1775)
-      chmodSync(join(home, ".claude", "skills"), 0o1775)
-      const ran = yield* install(home, ["--tool", "claude"])
-      assert.strictEqual(ran.code, 0, ran.stderr)
-      const skills = join(home, ".claude", "skills")
-      assert.strictEqual(
-        ran.stderr,
-        `xrio: ${skills} has its group's write bit set: its group can change the skills Claude Code reads there\n`
-      )
-    }).pipe(Effect.scoped))
+  posixOnly(
+    "names a sticky skills folder its group may write in, where its group may add a skill, and no sticky one higher up",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        mkdirSync(join(home, ".claude", "skills"), { recursive: true, mode: 0o755 })
+        chmodSync(join(home, ".claude"), 0o1775)
+        chmodSync(join(home, ".claude", "skills"), 0o1775)
+        const ran = yield* install(home, ["--tool", "claude"])
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        const skills = join(home, ".claude", "skills")
+        assert.strictEqual(
+          ran.stderr,
+          `xrio: ${skills} has its group's write bit set: its group can change the skills Claude Code reads there\n`
+        )
+      }).pipe(Effect.scoped)
+  )
 
-  it.effect.skipIf(process.getuid?.() === 0)(
+  it.effect.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "refuses a folder this user may not read in the file's place, with --force too, and keeps it",
     () =>
       Effect.gen(function*() {
@@ -360,25 +378,28 @@ describe("xrio skill install", () => {
       }).pipe(Effect.scoped)
   )
 
-  it.effect("names the skills folder as it was reached, sticky and writable by its group, when the skill's folder is a link", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      const kept = yield* folder
-      mkdirSync(join(home, ".claude", "skills"), { recursive: true, mode: 0o755 })
-      chmodSync(join(home, ".claude", "skills"), 0o1775)
-      mkdirSync(join(kept, "xrio"), { mode: 0o755 })
-      symlinkSync(join(kept, "xrio"), join(home, ".claude", "skills", "xrio"))
-      const ran = yield* install(home, ["--tool", "claude"])
-      assert.strictEqual(ran.code, 0, ran.stderr)
-      assert.strictEqual(readFileSync(join(kept, "xrio", "SKILL.md"), "utf8"), installed)
-      const skills = join(home, ".claude", "skills")
-      assert.strictEqual(
-        ran.stderr,
-        `xrio: ${skills} has its group's write bit set: its group can change the skills Claude Code reads there\n`
-      )
-    }).pipe(Effect.scoped))
+  posixOnly(
+    "names the skills folder as it was reached, sticky and writable by its group, when the skill's folder is a link",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        const kept = yield* folder
+        mkdirSync(join(home, ".claude", "skills"), { recursive: true, mode: 0o755 })
+        chmodSync(join(home, ".claude", "skills"), 0o1775)
+        mkdirSync(join(kept, "xrio"), { mode: 0o755 })
+        symlinkSync(join(kept, "xrio"), join(home, ".claude", "skills", "xrio"))
+        const ran = yield* install(home, ["--tool", "claude"])
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.strictEqual(readFileSync(join(kept, "xrio", "SKILL.md"), "utf8"), installed)
+        const skills = join(home, ".claude", "skills")
+        assert.strictEqual(
+          ran.stderr,
+          `xrio: ${skills} has its group's write bit set: its group can change the skills Claude Code reads there\n`
+        )
+      }).pipe(Effect.scoped)
+  )
 
-  it.effect("names the skill's own folder, sticky and writable by its group", () =>
+  posixOnly("names the skill's own folder, sticky and writable by its group", () =>
     Effect.gen(function*() {
       const home = yield* folder
       mkdirSync(join(home, dirname(claude)), { recursive: true, mode: 0o755 })
@@ -397,7 +418,7 @@ describe("xrio skill install", () => {
       const home = yield* folder
       const unreadable = yield* install(`${home}/\uFFFD`)
       assert.strictEqual(unreadable.code, exitCodes.invalid_request)
-      assert.include(unreadable.stderr, "HOME holds U+FFFD")
+      assert.include(unreadable.stderr, `${homeVariable} holds U+FFFD`)
       const claudeFolder = yield* install(home, ["--tool", "claude"], home, `${home}/\uFFFD`)
       assert.strictEqual(claudeFolder.code, exitCodes.invalid_request)
       assert.include(claudeFolder.stderr, "CLAUDE_CONFIG_DIR holds U+FFFD")
@@ -416,7 +437,7 @@ describe("xrio skill install", () => {
       assert.deepStrictEqual(entries(home), [])
     }).pipe(Effect.scoped))
 
-  it.effect.skipIf(process.getuid?.() === 0)(
+  it.effect.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "refuses a folder below the home folder that this user may not look in, by the check of its path, making nothing in it",
     () =>
       Effect.gen(function*() {
@@ -442,7 +463,7 @@ describe("xrio skill install", () => {
       assert.strictEqual(readFileSync(join(home, claude), "utf8"), `\uFEFF${installed}`)
     }).pipe(Effect.scoped))
 
-  it.effect.skipIf(process.getuid?.() === 0)(
+  it.effect.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "refuses a skill folder this user may not look in, a check that cannot follow the path, keeping it",
     () =>
       Effect.gen(function*() {
@@ -458,7 +479,7 @@ describe("xrio skill install", () => {
       }).pipe(Effect.scoped)
   )
 
-  it.effect.skipIf(process.getuid?.() === 0)(
+  it.effect.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "refuses a home folder through .. after a folder this user may not look in, making nothing first",
     () =>
       Effect.gen(function*() {
@@ -485,21 +506,24 @@ describe("xrio skill install", () => {
       assert.strictEqual(readFileSync(join(home, codex), "utf8"), "the user's own\n")
     }).pipe(Effect.scoped))
 
-  it.effect("refuses a link in the file's place, and with --force replaces the link, never what it leads to", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      const elsewhere = join(home, "elsewhere.md")
-      writeFileSync(elsewhere, earlierSkill("Reached through a link.\n"))
-      mkdirSync(join(home, dirname(claude)), { recursive: true, mode: 0o755 })
-      symlinkSync(elsewhere, join(home, claude))
-      const refused = yield* install(home, ["--tool", "claude"])
-      assert.strictEqual(refused.code, exitCodes.invalid_request)
-      assert.isTrue(lstatSync(join(home, claude)).isSymbolicLink())
-      const forced = yield* install(home, ["--tool", "claude", "--force"])
-      assert.strictEqual(forced.code, 0, forced.stderr)
-      assert.isTrue(lstatSync(join(home, claude)).isFile())
-      assert.strictEqual(readFileSync(elsewhere, "utf8"), earlierSkill("Reached through a link.\n"))
-    }).pipe(Effect.scoped))
+  posixOnly(
+    "refuses a link in the file's place, and with --force replaces the link, never what it leads to",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        const elsewhere = join(home, "elsewhere.md")
+        writeFileSync(elsewhere, earlierSkill("Reached through a link.\n"))
+        mkdirSync(join(home, dirname(claude)), { recursive: true, mode: 0o755 })
+        symlinkSync(elsewhere, join(home, claude))
+        const refused = yield* install(home, ["--tool", "claude"])
+        assert.strictEqual(refused.code, exitCodes.invalid_request)
+        assert.isTrue(lstatSync(join(home, claude)).isSymbolicLink())
+        const forced = yield* install(home, ["--tool", "claude", "--force"])
+        assert.strictEqual(forced.code, 0, forced.stderr)
+        assert.isTrue(lstatSync(join(home, claude)).isFile())
+        assert.strictEqual(readFileSync(elsewhere, "utf8"), earlierSkill("Reached through a link.\n"))
+      }).pipe(Effect.scoped)
+  )
 
   it.effect.skipIf(process.platform === "win32")(
     "refuses a named pipe in the file's place without waiting on it, and replaces it with --force",
@@ -535,113 +559,206 @@ describe("xrio skill install", () => {
       )
     }).pipe(Effect.scoped))
 
-  it.effect("follows a skills folder that is a link to a folder of the user's own, and writes where it leads", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      const kept = yield* folder
-      mkdirSync(join(home, ".claude"), { mode: 0o755 })
-      symlinkSync(kept, join(home, ".claude", "skills"))
-      const ran = yield* install(home, ["--tool", "claude"])
-      assert.strictEqual(ran.code, 0, ran.stderr)
-      assert.strictEqual(ran.stdout, `Claude Code: wrote ${join(kept, "xrio", "SKILL.md")}\n`)
-      assert.strictEqual(readFileSync(join(kept, "xrio", "SKILL.md"), "utf8"), installed)
-    }).pipe(Effect.scoped))
+  posixOnly(
+    "follows a skills folder that is a link to a folder of the user's own, and writes where it leads",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        const kept = yield* folder
+        mkdirSync(join(home, ".claude"), { mode: 0o755 })
+        symlinkSync(kept, join(home, ".claude", "skills"))
+        const ran = yield* install(home, ["--tool", "claude"])
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.strictEqual(ran.stdout, `Claude Code: wrote ${join(kept, "xrio", "SKILL.md")}\n`)
+        assert.strictEqual(readFileSync(join(kept, "xrio", "SKILL.md"), "utf8"), installed)
+      }).pipe(Effect.scoped)
+  )
 
-  it.effect("refuses a folder on the way that any user may write in without the sticky bit, and makes nothing in it", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      chmodSync(home, 0o707)
-      const ran = yield* install(home)
-      assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
-      assert.include(ran.stderr, `${home} has the write bit set for any user`)
-      assert.include(ran.stderr, "install the skill in a folder only you can change")
-      assert.deepStrictEqual(entries(home), [])
-    }).pipe(Effect.scoped))
+  posixOnly(
+    "refuses a folder on the way that any user may write in without the sticky bit, and makes nothing in it",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        chmodSync(home, 0o707)
+        const ran = yield* install(home)
+        assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
+        assert.include(ran.stderr, `${home} has the write bit set for any user`)
+        assert.include(ran.stderr, "install the skill in a folder only you can change")
+        assert.deepStrictEqual(entries(home), [])
+      }).pipe(Effect.scoped)
+  )
 
-  it.effect("says a folder its group may write in though the line on standard output cannot be written, the file in place", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      chmodSync(home, 0o770)
-      const ran = yield* xrio(["skill", "install", "--tool", "claude"], {
-        place: { home, workingDirectory: home, platform: process.platform },
-        env: { CLAUDE_CONFIG_DIR: undefined },
-        failingStdout: true
-      })
-      assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
-      assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
-      assert.include(
-        ran.stderr,
-        `xrio: ${home} has its group's write bit set: its group can change the skills Claude Code reads there\n`
-      )
-      assert.include(ran.stderr, "xrio: cannot write to stdout")
-    }).pipe(Effect.scoped))
+  posixOnly(
+    "says a folder its group may write in though the line on standard output cannot be written, the file in place",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        chmodSync(home, 0o770)
+        const ran = yield* xrio(["skill", "install", "--tool", "claude"], {
+          place: { home, workingDirectory: home, platform: process.platform },
+          env: { CLAUDE_CONFIG_DIR: undefined },
+          failingStdout: true
+        })
+        assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
+        assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
+        assert.include(
+          ran.stderr,
+          `xrio: ${home} has its group's write bit set: its group can change the skills Claude Code reads there\n`
+        )
+        assert.include(ran.stderr, "xrio: cannot write to stdout")
+      }).pipe(Effect.scoped)
+  )
 
-  it.effect("writes in a folder its group may write in, as a umask of 002 leaves one, and says its group can change it", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      chmodSync(home, 0o770)
-      mkdirSync(join(home, ".claude"), { mode: 0o755 })
-      chmodSync(join(home, ".claude"), 0o775)
-      const ran = yield* install(home, ["--tool", "claude"])
-      assert.strictEqual(ran.code, 0, ran.stderr)
-      assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
-      assert.strictEqual(
-        ran.stderr,
-        `xrio: ${home} has its group's write bit set: its group can change the skills Claude Code reads there\n`
-          + `xrio: ${
-            join(home, ".claude")
-          } has its group's write bit set: its group can change the skills Claude Code reads there\n`
-      )
-      // The folders it makes itself are never writable by their group.
-      assert.strictEqual(statSync(join(home, ".claude", "skills")).mode & 0o022, 0)
-    }).pipe(Effect.scoped))
+  posixOnly(
+    "writes in a folder its group may write in, as a umask of 002 leaves one, and says its group can change it",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        chmodSync(home, 0o770)
+        mkdirSync(join(home, ".claude"), { mode: 0o755 })
+        chmodSync(join(home, ".claude"), 0o775)
+        const ran = yield* install(home, ["--tool", "claude"])
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
+        assert.strictEqual(
+          ran.stderr,
+          `xrio: ${home} has its group's write bit set: its group can change the skills Claude Code reads there\n`
+            + `xrio: ${
+              join(home, ".claude")
+            } has its group's write bit set: its group can change the skills Claude Code reads there\n`
+        )
+        // The folders it makes itself are never writable by their group.
+        assert.strictEqual(statSync(join(home, ".claude", "skills")).mode & 0o022, 0)
+      }).pipe(Effect.scoped)
+  )
 
   it.effect("refuses a home folder that is not an absolute path, saying to set it or give --project", () =>
     Effect.gen(function*() {
       const ran = yield* install("relative/home")
       assert.strictEqual(ran.code, exitCodes.invalid_request)
-      assert.include(ran.stderr, "HOME is not an absolute path")
+      assert.include(ran.stderr, `${homeVariable} is not an absolute path`)
       assert.include(ran.stderr, "give --project")
     }))
 
-  it("writes its file with no network, and nothing outside its home folder", () => {
-    // Under Node's permission model, without `--allow-net`, every socket and name lookup is refused, and so is
-    // every write outside the folder `--allow-fs-write` names. `Denials.ts` reports each refusal, even one the
-    // command caught and let go, so the run shows that it tried neither. Reading is allowed everywhere, since the
-    // lookup of the home folder reads each folder above it.
-    const home = realpathSync(mkdtempSync(join(tmpdir(), "xrio-skill-")))
-    chmodSync(home, 0o700)
-    const underPermission = (args: ReadonlyArray<string>) =>
-      spawnSync(
-        process.execPath,
-        ["--permission", "--allow-fs-read=*", `--allow-fs-write=${home}`, "--import", denials, ...args],
-        { cwd: home, env: { PATH: process.env["PATH"] ?? "", HOME: home }, encoding: "utf8" }
-      )
-    try {
-      const ran = underPermission([main, "skill", "install"])
-      assert.strictEqual(ran.status, 0, ran.stderr)
-      assert.notInclude(ran.stderr, deniedMark)
-      assert.deepStrictEqual(entries(home), bothTools)
-      // The model refuses a socket and reports it, and a write outside the folder: checked here, so that the test
-      // fails rather than passes should a later Node stop doing either.
-      // The write goes to a folder of the test's own outside the one allowed, which it removes, whatever is left in it.
-      const outside = realpathSync(mkdtempSync(join(tmpdir(), "xrio-skill-outside-")))
+  it.skipIf(process.platform === "win32")(
+    "writes its file with no network, and nothing outside its home folder",
+    () => {
+      // Under Node's permission model, without `--allow-net`, every socket and name lookup is refused, and so is
+      // every write outside the folder `--allow-fs-write` names. `Denials.ts` reports each refusal, even one the
+      // command caught and let go, so the run shows that it tried neither. Reading is allowed everywhere, since the
+      // lookup of the home folder reads each folder above it.
+      const home = realpathSync(mkdtempSync(join(tmpdir(), "xrio-skill-")))
+      chmodSync(home, 0o700)
+      const underPermission = (args: ReadonlyArray<string>) =>
+        spawnSync(
+          process.execPath,
+          ["--permission", "--allow-fs-read=*", `--allow-fs-write=${home}`, "--import", denials, ...args],
+          { cwd: home, env: { PATH: process.env["PATH"] ?? "", HOME: home }, encoding: "utf8" }
+        )
       try {
-        const probe = underPermission([
-          "-e",
-          `require('net').connect(9, '127.0.0.1').on('error', () => {}); try { require('fs').writeFileSync(${
-            JSON.stringify(join(outside, "probe"))
-          }, '') } catch {}`
-        ])
-        assert.include(probe.stderr, `${deniedMark}net`)
-        assert.include(probe.stderr, `${deniedMark}fs`)
+        const ran = underPermission([main, "skill", "install"])
+        assert.strictEqual(ran.status, 0, ran.stderr)
+        assert.notInclude(ran.stderr, deniedMark)
+        assert.deepStrictEqual(entries(home), bothTools)
+        // The model refuses a socket and reports it, and a write outside the folder: checked here, so that the test
+        // fails rather than passes should a later Node stop doing either.
+        // The write goes to a folder of the test's own outside the one allowed, which it removes, whatever is left in it.
+        const outside = realpathSync(mkdtempSync(join(tmpdir(), "xrio-skill-outside-")))
+        try {
+          const probe = underPermission([
+            "-e",
+            `require('net').connect(9, '127.0.0.1').on('error', () => {}); try { require('fs').writeFileSync(${
+              JSON.stringify(join(outside, "probe"))
+            }, '') } catch {}`
+          ])
+          assert.include(probe.stderr, `${deniedMark}net`)
+          assert.include(probe.stderr, `${deniedMark}fs`)
+        } finally {
+          rmSync(outside, { recursive: true, force: true })
+        }
       } finally {
-        rmSync(outside, { recursive: true, force: true })
+        rmSync(home, { recursive: true, force: true })
       }
-    } finally {
-      rmSync(home, { recursive: true, force: true })
     }
-  })
+  )
+})
+
+describe.runIf(process.platform === "win32")("xrio skill install on Windows, by the folders' access lists", () => {
+  /** Everyone, by its security identifier, as `icacls` takes it. */
+  const everyone = "*S-1-1-0"
+
+  it.effect("refuses a folder on the way that lets Everyone delete what it holds, making nothing below it", () =>
+    Effect.gen(function*() {
+      const home = yield* folder
+      mkdirSync(join(home, ".claude"))
+      icacls(join(home, ".claude"), "/grant", `${everyone}:(DC)`)
+      const ran = yield* install(home, ["--tool", "claude"])
+      assert.strictEqual(ran.code, exitCodes.invalid_request)
+      assert.include(
+        ran.stderr,
+        `${join(home, ".claude")}: its access list lets S-1-1-0 (Everyone) rename or delete it or what it holds`
+      )
+      assert.deepStrictEqual(entries(home), ["folder .claude"])
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a skill folder that lets Everyone add a file to it, writing nothing in it", () =>
+    Effect.gen(function*() {
+      const home = yield* folder
+      mkdirSync(join(home, dirname(claude)), { recursive: true })
+      // Adding a file to the folder alone, which a folder above may grant and the skill's own may not.
+      icacls(join(home, dirname(claude)), "/grant", `${everyone}:(WD)`)
+      const ran = yield* install(home, ["--tool", "claude"])
+      assert.strictEqual(ran.code, exitCodes.invalid_request)
+      assert.include(
+        ran.stderr,
+        `${join(home, dirname(claude))}: its access list lets S-1-1-0 (Everyone) add a file or a folder to it`
+      )
+      assert.deepStrictEqual(readdirSync(join(home, dirname(claude))), [])
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a folder it makes that takes Everyone's right to change it from the folder above, writing no file", () =>
+    Effect.gen(function*() {
+      const home = yield* folder
+      // Passed on alone, as a drive's root passes Modify on to Authenticated Users: the home folder itself is taken.
+      icacls(home, "/grant", `${everyone}:(OI)(CI)(IO)(M)`)
+      const ran = yield* install(home, ["--tool", "claude"])
+      assert.strictEqual(ran.code, exitCodes.invalid_request)
+      assert.include(ran.stderr, `${join(home, ".claude")}: its access list lets S-1-1-0 (Everyone)`)
+      assert.deepStrictEqual(entries(home), ["folder .claude"])
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a junction on the way, writing nothing where it leads", () =>
+    Effect.gen(function*() {
+      const home = yield* folder
+      const elsewhere = yield* folder
+      symlinkSync(elsewhere, join(home, ".claude"), "junction")
+      const ran = yield* install(home, ["--tool", "claude"])
+      assert.strictEqual(ran.code, exitCodes.invalid_request)
+      assert.include(
+        ran.stderr,
+        `${join(home, ".claude")} is a link or a junction, which xrio skill install does not follow on Windows`
+      )
+      assert.deepStrictEqual(entries(elsewhere), [])
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a folder on the way, and a file in the file's place, that another account owns", () =>
+    Effect.gen(function*() {
+      const home = yield* folder
+      // LOCAL SERVICE, an account that is neither this user, the system nor the administrators.
+      const localService = "S-1-5-19"
+      mkdirSync(join(home, dirname(codex)), { recursive: true })
+      icacls(join(home, ".agents"), "/setowner", `*${localService}`)
+      const folderOwned = yield* install(home, ["--tool", "codex"])
+      assert.strictEqual(folderOwned.code, exitCodes.invalid_request)
+      assert.include(folderOwned.stderr, `${join(home, ".agents")}: it is owned by ${localService}, another account`)
+      mkdirSync(join(home, dirname(claude)), { recursive: true })
+      writeFileSync(join(home, claude), "another's\n")
+      icacls(join(home, claude), "/setowner", `*${localService}`)
+      const fileOwned = yield* install(home, ["--tool", "claude", "--force"])
+      assert.strictEqual(fileOwned.code, exitCodes.invalid_request)
+      assert.include(fileOwned.stderr, `${join(home, claude)} is another user's`)
+      assert.strictEqual(readFileSync(join(home, claude), "utf8"), "another's\n")
+    }).pipe(Effect.scoped))
 })
 
 describe("the skill file's stamp", () => {
@@ -681,36 +798,39 @@ describe("the skill file's stamp", () => {
 const failure = (code: string) => Object.assign(new Error(code), { code })
 
 describe("xrio skill install, where the system refuses a call that puts the file in place", () => {
-  it.effect("says what it did and the file it left, with its group's warning, when the new file's first name cannot go", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      chmodSync(home, 0o770)
-      const ran = yield* install(home, ["--tool", "claude"]).pipe(
-        Effect.provideService(SkillPlacing, { open, link, rename, unlink: () => Promise.reject(failure("EIO")) })
-      )
-      assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
-      assert.strictEqual(ran.stdout, `Claude Code: wrote ${join(home, claude)}\n`)
-      assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
-      assert.notInclude(ran.stderr, "was not installed")
-      assert.include(
-        ran.stderr,
-        `xrio: ${home} has its group's write bit set: its group can change the skills Claude Code reads there\n`
-      )
-      // The file left, beside the skill file: the line names it by its whole path.
-      const skillFolder = join(home, ".claude", "skills", "xrio")
-      const left = entries(skillFolder).filter((entry) => entry !== "file SKILL.md")
-      assert.lengthOf(left, 1)
-      const name = /^file (\.SKILL\.md\.[0-9a-f]{12})$/u.exec(left[0] ?? "")?.[1] ?? ""
-      assert.notStrictEqual(name, "")
-      assert.isTrue(
-        ran.stderr.endsWith(
-          `xrio: ${join(skillFolder, name)}, the file ${
-            join(skillFolder, "SKILL.md")
-          } was first written to, could not be removed (EIO): remove it\n`
-        ),
-        ran.stderr
-      )
-    }).pipe(Effect.scoped))
+  posixOnly(
+    "says what it did and the file it left, with its group's warning, when the new file's first name cannot go",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        chmodSync(home, 0o770)
+        const ran = yield* install(home, ["--tool", "claude"]).pipe(
+          Effect.provideService(SkillPlacing, { open, link, rename, unlink: () => Promise.reject(failure("EIO")) })
+        )
+        assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
+        assert.strictEqual(ran.stdout, `Claude Code: wrote ${join(home, claude)}\n`)
+        assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
+        assert.notInclude(ran.stderr, "was not installed")
+        assert.include(
+          ran.stderr,
+          `xrio: ${home} has its group's write bit set: its group can change the skills Claude Code reads there\n`
+        )
+        // The file left, beside the skill file: the line names it by its whole path.
+        const skillFolder = join(home, ".claude", "skills", "xrio")
+        const left = entries(skillFolder).filter((entry) => entry !== "file SKILL.md")
+        assert.lengthOf(left, 1)
+        const name = /^file (\.SKILL\.md\.[0-9a-f]{12})$/u.exec(left[0] ?? "")?.[1] ?? ""
+        assert.notStrictEqual(name, "")
+        assert.isTrue(
+          ran.stderr.endsWith(
+            `xrio: ${join(skillFolder, name)}, the file ${
+              join(skillFolder, "SKILL.md")
+            } was first written to, could not be removed (EIO): remove it\n`
+          ),
+          ran.stderr
+        )
+      }).pipe(Effect.scoped)
+  )
 
   it.effect("names the file it left though the line on standard output cannot be written", () =>
     Effect.gen(function*() {
@@ -753,25 +873,30 @@ describe("xrio skill install, where the system refuses a call that puts the file
       assert.deepStrictEqual(entries(join(home, ".claude", "skills", "xrio")), ["file SKILL.md"])
     }).pipe(Effect.scoped))
 
-  it.effect("tries the line naming the file left though a group's warning before it cannot be written", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      chmodSync(home, 0o770)
-      const ran = yield* xrio(["skill", "install", "--tool", "claude"], {
-        place: { home, workingDirectory: home, platform: process.platform },
-        env: { CLAUDE_CONFIG_DIR: undefined },
-        failingStderrWith: "has its group's write bit set"
-      }).pipe(Effect.provideService(SkillPlacing, { open, link, rename, unlink: () => Promise.reject(failure("EIO")) }))
-      assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
-      // The warning could not be written; the line naming the file left is written all the same, and the run then
-      // ends as a line that could not be written ends it, its line on standard output not written.
-      assert.strictEqual(ran.stdout, "")
-      assert.match(
-        ran.stderr,
-        /\nxrio: .*\/\.SKILL\.md\.[0-9a-f]{12}, the file .* could not be removed \(EIO\): remove it\n$/u
-      )
-      assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
-    }).pipe(Effect.scoped))
+  posixOnly(
+    "tries the line naming the file left though a group's warning before it cannot be written",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        chmodSync(home, 0o770)
+        const ran = yield* xrio(["skill", "install", "--tool", "claude"], {
+          place: { home, workingDirectory: home, platform: process.platform },
+          env: { CLAUDE_CONFIG_DIR: undefined },
+          failingStderrWith: "has its group's write bit set"
+        }).pipe(
+          Effect.provideService(SkillPlacing, { open, link, rename, unlink: () => Promise.reject(failure("EIO")) })
+        )
+        assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
+        // The warning could not be written; the line naming the file left is written all the same, and the run then
+        // ends as a line that could not be written ends it, its line on standard output not written.
+        assert.strictEqual(ran.stdout, "")
+        assert.match(
+          ran.stderr,
+          /\nxrio: .*\/\.SKILL\.md\.[0-9a-f]{12}, the file .* could not be removed \(EIO\): remove it\n$/u
+        )
+        assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
+      }).pipe(Effect.scoped)
+  )
 
   // A SIGINT or SIGTERM ends a run with 130 at its next step, and what it would have said may go unsaid; it never
   // leaves the skill file in part, nor replaces a file xrio did not write without --force.
@@ -884,33 +1009,36 @@ describe("xrio skill install, where the system refuses a call that puts the file
       assert.isFalse(existsSync(join(home, claude)))
     }).pipe(Effect.scoped))
 
-  it.effect("ends with 130 at once when stopped as it opens the file at the skill file's place", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      // The look at what is at the skill file's place waits for ever, as on a mount that stops answering.
-      const atPlace = Promise.withResolvers<void>()
-      const ran = yield* xrio(["skill", "install", "--tool", "claude"], {
-        place: { home, workingDirectory: home, platform: process.platform },
-        env: { CLAUDE_CONFIG_DIR: undefined },
-        interruptedAt: atPlace.promise
-      }).pipe(
-        Effect.provideService(SkillPlacing, {
-          open: (path, flags, mode) => {
-            if (!path.endsWith("/SKILL.md")) return open(path, flags, mode)
-            atPlace.resolve()
-            return new Promise(() => {})
-          },
-          link,
-          rename,
-          unlink
-        })
-      )
-      assert.strictEqual(ran.code, 130, ran.stderr)
-      assert.strictEqual(ran.stdout, "")
-      assert.deepStrictEqual(entries(join(home, ".claude", "skills", "xrio")), [])
-    }).pipe(Effect.scoped))
+  posixOnly(
+    "ends with 130 at once when stopped as it opens the file at the skill file's place",
+    () =>
+      Effect.gen(function*() {
+        const home = yield* folder
+        // The look at what is at the skill file's place waits for ever, as on a mount that stops answering.
+        const atPlace = Promise.withResolvers<void>()
+        const ran = yield* xrio(["skill", "install", "--tool", "claude"], {
+          place: { home, workingDirectory: home, platform: process.platform },
+          env: { CLAUDE_CONFIG_DIR: undefined },
+          interruptedAt: atPlace.promise
+        }).pipe(
+          Effect.provideService(SkillPlacing, {
+            open: (path, flags, mode) => {
+              if (!path.endsWith("/SKILL.md")) return open(path, flags, mode)
+              atPlace.resolve()
+              return new Promise(() => {})
+            },
+            link,
+            rename,
+            unlink
+          })
+        )
+        assert.strictEqual(ran.code, 130, ran.stderr)
+        assert.strictEqual(ran.stdout, "")
+        assert.deepStrictEqual(entries(join(home, ".claude", "skills", "xrio")), [])
+      }).pipe(Effect.scoped)
+  )
 
-  it.effect("ends with 130, the skill file whole, when stopped as it warns of its group", () =>
+  posixOnly("ends with 130, the skill file whole, when stopped as it warns of its group", () =>
     Effect.gen(function*() {
       const home = yield* folder
       chmodSync(home, 0o770)
