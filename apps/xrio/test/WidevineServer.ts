@@ -21,13 +21,13 @@ export const id = Crx3.idOfKeyHash(keys.component)
 export const version = "4.10.3112.0"
 export const library = new TextEncoder().encode("a stand-in for the module's library ".repeat(100))
 
-/** A module's archive: its manifest naming `named`, and its library. */
-export const moduleArchive = (named = version) =>
+/** A module's archive: its manifest naming `named`, and `bytes` as its library. */
+export const moduleArchive = (named = version, bytes = library) =>
   zipOf([
     { name: "manifest.json", bytes: new TextEncoder().encode(JSON.stringify({ name: "WidevineCdm", version: named })) },
     { name: "_platform_specific/" },
     { name: "_platform_specific/linux_x64/" },
-    { name: WidevineDownload.libraryPath.join("/"), bytes: library, deflate: true }
+    { name: WidevineDownload.libraryPath.join("/"), bytes, deflate: true }
   ])
 
 /** A CRX3 file of `archive`, signed by `signers`, as the update server serves the module. */

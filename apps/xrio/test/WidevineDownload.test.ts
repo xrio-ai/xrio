@@ -5,9 +5,10 @@ import { ReleaseList } from "@xrio-dev/engine"
 import { Deferred, Effect, Fiber, FileSystem, Layer, Result, Schema } from "effect"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdir } from "node:fs/promises"
+import { mkdir, rename, symlink } from "node:fs/promises"
 import { basename } from "node:path"
 import { joinedAsWritten } from "../src/Folders.ts"
+import * as LinuxMove from "../src/LinuxMove.ts"
 import * as WidevineDownload from "../src/WidevineDownload.ts"
 import { keyOf } from "./Crx3Files.ts"
 import { fileOf, id, library, moduleArchive, publisher, updateServer, version } from "./WidevineServer.ts"
@@ -207,26 +208,112 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         assert.deepStrictEqual(asked.downloads, [])
       }))
 
-    it.effect("leaves what another put in the version's folder after it made it, when its rename onto it fails", () =>
+    it.effect("never replaces a folder of the version made, empty, after the module is unpacked and checked", () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { source } = yield* updateServer(fileOf())
         const folder = yield* widevineFolder
         const target = joinedAsWritten(folder, version)
-        const copied = joinedAsWritten(target, "manifest.json")
-        // Another's copy into the version's folder, between the folder's making and the rename onto it.
-        const copying = Layer.succeed(FileSystem.FileSystem, {
+        // Another's empty folder of the version, made as the check of the unpacked module reads its library, the last
+        // step before the module is put in place: a rename that replaces an empty folder would take its place.
+        const making = Layer.succeed(FileSystem.FileSystem, {
           ...fileSystem,
-          rename: (from, to) =>
-            to === target
-              ? Effect.andThen(fileSystem.writeFileString(copied, "another's copy"), fileSystem.rename(from, to))
-              : fileSystem.rename(from, to)
+          readFile: (path) =>
+            basename(path) === WidevineDownload.libraryPath.at(-1) && path.includes("/.module-")
+              ? Effect.andThen(fileSystem.makeDirectory(target, { mode: 0o700 }), fileSystem.readFile(path))
+              : fileSystem.readFile(path)
         })
-        const failed = yield* Effect.flip(downloadFrom(folder, source).pipe(Effect.provide(copying)))
-        assert.match(failed.message, /^The module could not be put at /)
+        const failed = yield* Effect.flip(downloadFrom(folder, source).pipe(Effect.provide(making)))
+        assert.match(failed.message, /is there and is no module of version 4\.10\.3112\.0/)
         assert.deepStrictEqual(yield* namesIn(folder), [version])
-        assert.deepStrictEqual(yield* namesIn(target), ["manifest.json"])
-        assert.strictEqual(yield* fileSystem.readFileString(copied), "another's copy")
+        assert.deepStrictEqual(yield* namesIn(target), [])
+      }))
+
+    it.effect("refuses to put the module in place where the C library has no renameat2, and never renames otherwise", () =>
+      Effect.gen(function*() {
+        const { source } = yield* updateServer(fileOf())
+        const folder = yield* widevineFolder
+        const failed = yield* Effect.flip(
+          downloadFrom(folder, source).pipe(Effect.provideService(LinuxMove.CLibrary, "libxrio-test-none.so.0"))
+        )
+        assert.match(
+          failed.message,
+          /^The module could not be put at .*: the C library's renameat2 could not be opened/
+        )
+        assert.deepStrictEqual(yield* namesIn(folder), [])
+      }))
+
+    it.effect("refuses a module whose library is empty, before it unpacks it, and a folder whose record gives 0 bytes", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const empty = yield* updateServer(fileOf(moduleArchive(version, new Uint8Array())))
+        const folder = yield* widevineFolder
+        const failed = yield* Effect.flip(downloadFrom(folder, empty.source))
+        assert.match(failed.message, /^The module's archive holds no .*libwidevinecdm\.so with bytes in it/)
+        assert.deepStrictEqual(yield* namesIn(folder), [])
+        // A folder of the version with an empty library and a record that gives it, whole, as one could be written.
+        const { asked, source } = yield* updateServer(fileOf())
+        const module = joinedAsWritten(folder, version)
+        yield* fileSystem.makeDirectory(joinedAsWritten(module, ...WidevineDownload.libraryPath.slice(0, -1)), {
+          recursive: true,
+          mode: 0o700
+        })
+        yield* fileSystem.writeFile(joinedAsWritten(module, ...WidevineDownload.libraryPath), new Uint8Array())
+        yield* fileSystem.writeFileString(joinedAsWritten(module, "manifest.json"), JSON.stringify({ version }))
+        yield* fileSystem.writeFileString(
+          joinedAsWritten(module, WidevineDownload.recordName),
+          JSON.stringify({ length: 0, sha256: createHash("sha256").update(new Uint8Array()).digest("hex") })
+        )
+        const recorded = yield* Effect.flip(downloadFrom(folder, source))
+        assert.match(recorded.message, /is there and is no module of version .*: The module holds no record/)
+        assert.deepStrictEqual(asked.downloads, [])
+      }))
+
+    it.effect("refuses a Widevine folder on a path through a link, a link followed by .. among them, making nothing", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { asked, source } = yield* updateServer(fileOf())
+        const scratch = yield* fileSystem.makeTempDirectoryScoped()
+        const own = joinedAsWritten(scratch, "own")
+        const shared = joinedAsWritten(scratch, "shared")
+        yield* fileSystem.makeDirectory(joinedAsWritten(own, "deep"), { recursive: true, mode: 0o700 })
+        yield* fileSystem.makeDirectory(joinedAsWritten(shared, "deep"), { recursive: true })
+        yield* fileSystem.chmod(shared, 0o777)
+        // `link/..` reads as `own` by its text, and as `shared` to the system, which follows the link first.
+        yield* Effect.promise(() => symlink(joinedAsWritten(shared, "deep"), joinedAsWritten(own, "link")))
+        for (
+          const [path, refusal] of [
+            [joinedAsWritten(own, "link", "..", "widevine"), /its path holds a \.\. part/],
+            [joinedAsWritten(own, "link", "widevine"), /\/own\/link on its path is a link/]
+          ] as const
+        ) {
+          const failed = yield* Effect.flip(downloadFrom(path, source))
+          assert.match(failed.message, refusal, path)
+        }
+        assert.deepStrictEqual(yield* namesIn(shared), ["deep"])
+        assert.deepStrictEqual(yield* namesIn(joinedAsWritten(shared, "deep")), [])
+        assert.strictEqual((yield* fileSystem.stat(shared)).mode & 0o777, 0o777)
+        assert.deepStrictEqual(asked.downloads, [])
+      }))
+
+    it.effect("refuses a folder of the version that is a link to a folder others may write in, holding a whole module", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { asked, source } = yield* updateServer(fileOf())
+        const first = yield* widevineFolder
+        const done = yield* downloadFrom(first, source)
+        // The whole module, moved where others may write, and the version's folder of another Widevine folder a link
+        // to it.
+        const shared = joinedAsWritten(yield* fileSystem.makeTempDirectoryScoped(), "module")
+        yield* Effect.promise(() => rename(done.folder, shared))
+        yield* fileSystem.chmod(shared, 0o777)
+        const folder = yield* widevineFolder
+        yield* fileSystem.makeDirectory(folder, { mode: 0o700 })
+        yield* Effect.promise(() => symlink(shared, joinedAsWritten(folder, version)))
+        const failed = yield* Effect.flip(downloadFrom(folder, source))
+        assert.match(failed.message, /is there and it is a link; it is taken only as a real folder of this user's/)
+        assert.deepStrictEqual(asked.downloads, ["/module.crx3"])
+        assert.deepStrictEqual(yield* namesIn(folder), [version])
       }))
 
     it.effect("never replaces a folder of the version made while it downloads, and refuses one that holds no module", () =>

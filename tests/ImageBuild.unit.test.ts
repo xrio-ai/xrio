@@ -353,6 +353,25 @@ describe("build.sh context", () => {
     assert.strictEqual(packedListing(), "./package.json: {}\n./persona.json: the commit's Persona\n")
   })
 
+  it("checks the package by its own checkout's scanner, so that a commit made before the scanner builds", () => {
+    gitIn(inTree(), "rm", "--quiet", "infra/packages/widevine-marks.sh")
+    const commit = commitTree({})
+    // Back in the checkout build.sh runs from, untracked, as the builder's own; the commit has none.
+    writeTree({ "infra/packages/widevine-marks.sh": commitFiles["infra/packages/widevine-marks.sh"] })
+    const { status, stderr } = contextWith({ commit })
+    assert.strictEqual(status, 0, stderr)
+    assert.strictEqual(packedListing(), "./package.json: {}\n./persona.json: the commit's Persona\n")
+    // A later commit, without the scanner too, whose package names Google's update server: refused all the same.
+    writeTree({ "apps/xrio/download.js": "fetch(\"https://update.googleapis.com/service/update2/json\")" })
+    gitIn(inTree(), "add", "apps/xrio/download.js")
+    gitIn(inTree(), "commit", "--quiet", "--message", "a commit")
+    const marked = gitIn(inTree(), "rev-parse", "HEAD")
+    rmSync(pathOf("context"), { recursive: true, force: true })
+    const refused = contextWith({ commit: marked })
+    assert.strictEqual(refused.status, 1, refused.stderr)
+    assert.include(refused.stderr, "build.sh: the xrio package holds the Widevine download\n")
+  })
+
   it("refuses a package that holds the Widevine download, whatever widevineShips says, and leaves nothing", () => {
     const commit = commitTree({
       "apps/xrio/download.js": "fetch(\"https://update.googleapis.com/service/update2/json\")"
