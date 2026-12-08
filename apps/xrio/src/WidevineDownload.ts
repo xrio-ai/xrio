@@ -19,13 +19,13 @@
  * version the server gave and its library is the one its record gives, so
  * that a browser starting meanwhile finds the module whole or not at all.
  */
-import { ReleaseList, Storage, SystemErrors } from "@xrio-dev/engine"
+import { ReleaseList, SessionPool, Storage, SystemErrors } from "@xrio-dev/engine"
 import { Context, Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
 import type { Stats } from "node:fs"
 import { lstat } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
-import { isAbsolute } from "node:path"
+import { dirname, isAbsolute } from "node:path"
 import * as Crx3 from "./Crx3.ts"
 import { joinedAsWritten } from "./Folders.ts"
 import * as LinuxMove from "./LinuxMove.ts"
@@ -260,12 +260,12 @@ export interface Downloaded {
  * Asks the update server of the source in `UpdateSource` for the module for
  * a browser of `browserVersion` and puts it in `widevineFolder`, in a folder
  * named by its version. The Widevine folder and each version's folder are
- * taken only as real folders (`pathProblem`, `folderProblem`): first, before
- * anything is made, changed or read, each part of the Widevine folder's
- * path that is there is read without following a link, and anything but a
- * real folder, closed to others, is refused and left as it is, so that no
- * other account can change what this download verified, nor put another
- * folder in its place. Then the Widevine folder is opened as the browser
+ * taken only as real folders of this user's, closed to others, read
+ * without following a link (`folderProblem`), and the folders above the
+ * Widevine folder, as the system resolves them, must be closed to others
+ * (`pathProblem`): all read before anything is made, changed or read, and
+ * anything else refused and left as it is, so that no other account can
+ * change what this download verified, nor put another folder in its place. Then the Widevine folder is opened as the browser
  * directory is (`Storage.openStateDirectory`): made, with the folders above
  * it that are missing, and made private. A folder of the version offered
  * there already stands for it where it is a real folder of this user's that
@@ -296,7 +296,7 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
   if (problem !== undefined) {
     return yield* notDownloaded(
       `The Widevine folder ${widevineFolder} cannot be used: ${problem}, so another account could put another folder in `
-        + "its place; it is taken only as a real folder of this user's, on a path of real folders closed to others"
+        + "its place; it is taken only as a real folder of this user's, below folders closed to others"
     )
   }
   const resolved = yield* Storage.openStateDirectory(widevineFolder, { refuseShared: true }).pipe(
@@ -439,38 +439,56 @@ const folderProblem = (entry: Stats): string | undefined =>
     : undefined
 
 /**
- * Why the path of `widevineFolder` could let another account put another
- * folder in its place, or none. The path is taken only as written, whole,
- * with no `..` part, and only where each part of it that is there, read
- * with `lstat` from the root down, is a real folder: no link, anywhere on
- * it, since a link could point the rest of the path where another account
- * writes. Each folder above the Widevine folder must be this user's or the
- * system's (user 0), and closed to the writes of its group and of others
- * unless it is sticky, as `/tmp` is, where no account may rename or remove
- * another's entry; the Widevine folder, where it is there, must be this
- * user's and closed to them (`folderProblem`). The parts still missing are
- * made by this user alone. Anything else is refused, any form of it, rather
- * than read further. Read before anything is made, changed or read. Linux
+ * Why the path of `widevineFolder`, whole, could let another account put
+ * another folder in its place, or none. Read before anything is made,
+ * changed or read, in two stretches:
+ *
+ * - from the Widevine folder down, the bound: the Widevine folder, where it
+ *   is there, is read with `lstat` and taken only as a real folder of this
+ *   user's, closed to others (`folderProblem`), and no `..` is among the
+ *   parts still to be made, which `Storage.openStateDirectory` then makes,
+ *   private;
+ * - above it, the nearest folder of its path that is there, as the system
+ *   resolves it (`SessionPool.resolvedBySystem`), links followed, since a
+ *   link there, as a `/home` that is one, is the system's or this user's
+ *   own: that folder and each above it must be this user's or the
+ *   system's (user 0), and closed to the writes of its group and of others
+ *   unless it is sticky, as `/tmp` is, where no account may rename or
+ *   remove another's entry, so that no other account can point the path
+ *   elsewhere.
+ *
+ * Anything else is refused, any form of it, rather than read further. Linux
  * alone, the one system the download runs on; elsewhere none is read.
  */
 const pathProblem = Effect.fn("WidevineDownload.pathProblem")(function*(widevineFolder: string) {
   if (process.platform === "win32") return undefined
   if (!isAbsolute(widevineFolder)) return "its path is not whole"
   const parts = widevineFolder.split("/").filter((part) => part !== "" && part !== ".")
-  if (parts.includes("..")) return "its path holds a .. part"
+  const name = parts.at(-1)
+  if (name === undefined || name === "..") return "its path does not end in a folder's name"
+  // The parts above the Widevine folder that are there: the most of them whose path the system resolves.
+  let above = parts.length - 1
+  let resolved = yield* SessionPool.resolvedBySystem(`/${parts.slice(0, above).join("/")}`)
+  while (Option.isNone(resolved) && above > 0) {
+    above -= 1
+    resolved = yield* SessionPool.resolvedBySystem(`/${parts.slice(0, above).join("/")}`)
+  }
+  if (Option.isNone(resolved)) return "no folder of its path is there"
+  if (parts.slice(above).includes("..")) return "its path holds a .. part among the folders still to be made"
+  if (above === parts.length - 1) {
+    const entry = yield* entryAt(joinedAsWritten(resolved.value, name))
+    const notReal = Option.isSome(entry) ? folderProblem(entry.value) : undefined
+    if (notReal !== undefined) return notReal
+  }
   const user = process.getuid?.()
-  for (let count = 0; count <= parts.length; count++) {
-    const at = `/${parts.slice(0, count).join("/")}`
+  for (let at = resolved.value;; at = dirname(at)) {
     const entry = yield* entryAt(at)
-    if (Option.isNone(entry)) return undefined
-    if (count === parts.length) return folderProblem(entry.value)
+    if (Option.isNone(entry)) return `${at} above it cannot be read`
     const { mode, uid } = entry.value
-    if (entry.value.isSymbolicLink()) return `${at} on its path is a link`
-    if (!entry.value.isDirectory()) return `${at} on its path is not a folder`
     if (uid !== 0 && uid !== user) return `${at} above it is another user's`
     if ((mode & 0o022) !== 0 && (mode & 0o1000) === 0) return `${at} above it may be changed by other users`
+    if (dirname(at) === at) return undefined
   }
-  return undefined
 })
 
 /** A module's manifest, the field this download reads of it. */

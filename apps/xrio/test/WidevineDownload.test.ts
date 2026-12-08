@@ -269,7 +269,7 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         assert.deepStrictEqual(asked.downloads, [])
       }))
 
-    it.effect("refuses a Widevine folder on a path through a link, a link followed by .. among them, making nothing", () =>
+    it.effect("refuses a Widevine folder whose path, as the system resolves it, runs through a folder others may change", () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { asked, source } = yield* updateServer(fileOf())
@@ -278,21 +278,53 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         const shared = joinedAsWritten(scratch, "shared")
         yield* fileSystem.makeDirectory(joinedAsWritten(own, "deep"), { recursive: true, mode: 0o700 })
         yield* fileSystem.makeDirectory(joinedAsWritten(shared, "deep"), { recursive: true })
+        yield* fileSystem.chmod(joinedAsWritten(shared, "deep"), 0o755)
         yield* fileSystem.chmod(shared, 0o777)
         // `link/..` reads as `own` by its text, and as `shared` to the system, which follows the link first.
         yield* Effect.promise(() => symlink(joinedAsWritten(shared, "deep"), joinedAsWritten(own, "link")))
-        for (
-          const [path, refusal] of [
-            [joinedAsWritten(own, "link", "..", "widevine"), /its path holds a \.\. part/],
-            [joinedAsWritten(own, "link", "widevine"), /\/own\/link on its path is a link/]
-          ] as const
-        ) {
+        for (const path of [joinedAsWritten(own, "link", "..", "widevine"), joinedAsWritten(own, "link", "widevine")]) {
           const failed = yield* Effect.flip(downloadFrom(path, source))
-          assert.match(failed.message, refusal, path)
+          assert.match(
+            failed.message,
+            /\/shared above it may be changed by other users, so another account could put/,
+            path
+          )
         }
         assert.deepStrictEqual(yield* namesIn(shared), ["deep"])
         assert.deepStrictEqual(yield* namesIn(joinedAsWritten(shared, "deep")), [])
         assert.strictEqual((yield* fileSystem.stat(shared)).mode & 0o777, 0o777)
+        assert.deepStrictEqual(asked.downloads, [])
+      }))
+
+    it.effect("takes a home that is a link to a folder of this user's, below folders closed to others", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { source } = yield* updateServer(fileOf())
+        const scratch = yield* fileSystem.makeTempDirectoryScoped()
+        // As a system whose /home is a link elsewhere, as Fedora Silverblue's is: the link is the system's own.
+        const real = joinedAsWritten(scratch, "var-home")
+        yield* fileSystem.makeDirectory(real, { mode: 0o700 })
+        yield* Effect.promise(() => symlink(real, joinedAsWritten(scratch, "home")))
+        const done = yield* downloadFrom(joinedAsWritten(scratch, "home", ".cache", "xrio", "widevine"), source)
+        assert.isFalse(done.inPlaceAlready)
+        assert.deepStrictEqual(yield* namesIn(joinedAsWritten(real, ".cache", "xrio", "widevine")), [version])
+      }))
+
+    it.effect("refuses a home that is a link to a folder below one others may write in, making nothing", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { asked, source } = yield* updateServer(fileOf())
+        const scratch = yield* fileSystem.makeTempDirectoryScoped()
+        const shared = joinedAsWritten(scratch, "shared")
+        const real = joinedAsWritten(shared, "home")
+        yield* fileSystem.makeDirectory(real, { recursive: true, mode: 0o700 })
+        yield* fileSystem.chmod(shared, 0o777)
+        yield* Effect.promise(() => symlink(real, joinedAsWritten(scratch, "home")))
+        const failed = yield* Effect.flip(
+          downloadFrom(joinedAsWritten(scratch, "home", ".cache", "xrio", "widevine"), source)
+        )
+        assert.match(failed.message, /\/shared above it may be changed by other users, so another account could put/)
+        assert.deepStrictEqual(yield* namesIn(real), [])
         assert.deepStrictEqual(asked.downloads, [])
       }))
 
