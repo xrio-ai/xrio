@@ -13,6 +13,7 @@ import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
 import { joinedAsWritten } from "./Folders.ts"
+import * as PathNaming from "./PathNaming.ts"
 
 /** One of these files cannot be read or made, or a lock cannot be had, and why. */
 class OwnFileProblem extends Schema.TaggedError<OwnFileProblem>()("OwnFileProblem", { message: Schema.String }) {}
@@ -144,11 +145,17 @@ const writeAndClose = (handle: FileHandle, bytes: Uint8Array): Promise<void> =>
  * file is the location database, 125,263,009 bytes for DB-IP Lite City of
  * December 2026: a write and sync of that many bytes took 158 to 175 ms in
  * three runs on a Linux server's ext4 disk, about how long a stop then waits.
+ * Its failure, given and recorded on its span, names `file`, and the
+ * system's error, as `naming` names them.
  */
-export const writeSynced = Effect.fn("OwnFiles.writeSynced")(function*(file: string, bytes: Uint8Array) {
+export const writeSynced = Effect.fn("OwnFiles.writeSynced")(function*(
+  file: string,
+  bytes: Uint8Array,
+  naming: PathNaming.PathNaming = PathNaming.asWritten
+) {
   yield* Effect.uninterruptible(Effect.tryPromise({
     try: async () => writeAndClose(await open(file, "wx", 0o600), bytes),
-    catch: (error) => problem(`${file} could not be written: ${reasonOf(error)}`)
+    catch: (error) => problem(`${naming.path(file)} could not be written: ${naming.error(error, reasonOf(error))}`)
   }))
 })
 

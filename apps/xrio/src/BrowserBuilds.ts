@@ -958,7 +958,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     )
   }
   return yield* Effect.gen(function*() {
-    yield* VerifiedDownload.download(url, listUrl, archive, listed, options.quietLimit)
+    yield* VerifiedDownload.download(url, listUrl, archive, listed, { quiet: options.quietLimit })
     // Made in a step a stop does not cut, so that what a stop leaves is a folder the cleanup finds.
     yield* Effect.uninterruptible(Storage.makePrivateDirectory(unpacked)).pipe(
       Effect.mapError((error) => problem(error.message))

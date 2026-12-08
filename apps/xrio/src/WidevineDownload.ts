@@ -25,6 +25,7 @@ import * as Crx3 from "./Crx3.ts"
 import { joinedAsWritten } from "./Folders.ts"
 import * as LinuxMove from "./LinuxMove.ts"
 import * as OwnFiles from "./OwnFiles.ts"
+import * as PathNaming from "./PathNaming.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
 import { libraryPath, notSupplied as notDownloaded, Sha256, Version, WidevineNotSupplied } from "./WidevineFolder.ts"
 import * as WidevineFolder from "./WidevineFolder.ts"
@@ -232,10 +233,13 @@ const post = Effect.fn("WidevineDownload.post")(function*(server: URL, body: str
  * once that step's rename has begun, the module is put in place, whatever
  * stops the download. Whatever fails or stops it before then, nothing of
  * its own is left but the Widevine folder and the folders made above it.
+ * Each path its refusal names, and each step that fails records on its
+ * span, named as `naming` names it.
  */
 export const download = Effect.fn("WidevineDownload.download")(function*(
   widevineFolder: string,
-  browserVersion: string
+  browserVersion: string,
+  naming: PathNaming.PathNaming = PathNaming.asWritten
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const source = yield* UpdateSource
@@ -247,7 +251,7 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
   const offer = offerIn(yield* post(source.server, checkBody(source.keys, browserVersion)), id)
   if (Result.isFailure(offer)) return yield* notDownloaded(`The update server ${offer.failure}`)
   const { version } = offer.success
-  const resolved = yield* WidevineFolder.open(widevineFolder)
+  const resolved = yield* WidevineFolder.open(widevineFolder, naming)
   const folder = joinedAsWritten(resolved, version)
   // Only a module of the very file the server offers, verified when it was downloaded, stands for this download: one
   // copied from Google Chrome carries no signature, and one of another file of the version is not the one offered.
@@ -257,7 +261,7 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
       : record.source.crx3 !== offer.success.sha256
       ? `it was downloaded from another file than the one of SHA-256 ${offer.success.sha256} the update server offers`
       : undefined
-  if (yield* WidevineFolder.inPlace(folder, version, wanted)) {
+  if (yield* WidevineFolder.inPlace(folder, version, wanted, naming)) {
     return { version, folder, inPlaceAlready: true } satisfies WidevineFolder.Placed
   }
   const crxFile = joinedAsWritten(resolved, OwnFiles.scratchName("download"))
@@ -269,8 +273,8 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
         size: offer.success.size,
         sha256: offer.success.sha256,
         from: "the update server's answer"
-      }).pipe(
-        Effect.andThen(VerifiedDownload.readVerified(crxFile, offer.success)),
+      }, { naming }).pipe(
+        Effect.andThen(VerifiedDownload.readVerified(crxFile, offer.success, naming)),
         Effect.result
       )
       yield* Effect.ignore(fileSystem.remove(crxFile, { force: true }))
@@ -302,10 +306,12 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
       manifest: manifestEntry.bytes,
       source: { kind: "download", crx3: offer.success.sha256 },
       wanted,
+      naming,
       write: (staged) =>
         WidevineFolder.writeFiles(
           staged,
-          entries.success.map((entry) => entry.kind === "File" ? entry : { name: entry.name })
+          entries.success.map((entry) => entry.kind === "File" ? entry : { name: entry.name }),
+          naming
         )
     })
   }).pipe(Effect.ensuring(Effect.ignore(fileSystem.remove(crxFile, { force: true }))))
