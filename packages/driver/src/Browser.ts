@@ -1269,8 +1269,9 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * removes the temporary profile. If the launch fails, all of that happens
  * before the error is returned. On Windows the kill is `taskkill.exe`'s, from
  * the system folder, of the browser and its child processes; where that
- * folder cannot be read, Node's own kill stops the browser alone, and its
- * child processes can be left running. First, on Linux and macOS, it removes the
+ * folder cannot be read, or Windows refuses to start `taskkill.exe`, Node's
+ * own kill stops the browser alone, and its child processes can be left
+ * running. First, on Linux and macOS, it removes the
  * temporary profiles left by launchers killed before they could remove them,
  * without waiting for their browsers to close: a profile whose browser is
  * still closing in this PID namespace goes once it has, while this browser
