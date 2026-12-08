@@ -1455,9 +1455,11 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
       yield* finish
       // One that exits while its last stderr lines are awaited leaves its
       // child processes to be waited for too: its kill reaches none of them
-      // once it has exited.
-      if (Option.isNone(exited) && !(yield* handle.isRunning.pipe(Effect.orElseSucceed(() => true)))) {
-        yield* childProcessesEnded([...children], closeTimeout)
+      // once it has exited. Its stderr can end a moment before its exit is
+      // known, so the exit gets `exitCodeWait`.
+      if (Option.isNone(exited)) {
+        const exitedLate = yield* handle.exitCode.pipe(Effect.ignore, Effect.timeoutOption(exitCodeWait))
+        if (Option.isSome(exitedLate)) yield* childProcessesEnded([...children], closeTimeout)
       }
     })
   )

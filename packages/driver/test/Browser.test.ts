@@ -786,6 +786,27 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     { timeout: 15_000 }
   )
 
+  // A browser that exits after its 5 seconds, while its stderr's last lines
+  // are awaited, is not killed, so nothing would end its child processes.
+  it.effect(
+    "waits for a child process of a browser that exits while its last stderr lines are awaited",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const childExited = join(yield* fileSystem.makeTempDirectoryScoped(), "child-exited")
+        // Exits 6 seconds after it closes its connection, and its child 2 seconds after that.
+        const executablePath = yield* standInBrowser(0, 6_000, 2_000)
+        yield* Effect.scoped(Browser.launch({
+          ...options,
+          executablePath,
+          stderrFile: yield* temporaryFile,
+          environment: { ...options.environment, STAND_IN_CHILD_EXITED: childExited }
+        }))
+        assert.isTrue(yield* fileSystem.exists(childExited), "the child ended before the scope closed")
+      }),
+    { timeout: 20_000 }
+  )
+
   // Reading the child processes has a bound of its own, so a browser slow to
   // list them still gets its whole time to close and exit.
   it.effect(
