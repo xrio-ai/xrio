@@ -23,7 +23,10 @@ such as a rescale for a read of pixels, draws in the partition its
 client set. Partition 0, the browser's own work, keeps the shared
 cache. Precompilation fills partition 0 only, and only partition 0's
 pipelines reach the pipeline callback, which keeps pipelines for later
-processes.
+processes. Compute pipelines stay in one cache: drawing compiles them
+only through Vello's compute path renderer, which a build without
+SK_ENABLE_VELLO_SHADERS leaves out; a build with it stops at compile
+time.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
@@ -37,7 +40,7 @@ Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipel
  src/gpu/graphite/DrawContext.h                |  14 ++-
  src/gpu/graphite/DrawPass.cpp                 |   7 ++
  src/gpu/graphite/DrawPass.h                   |   4 +
- src/gpu/graphite/GlobalCache.cpp              | 110 ++++++++++++------
+ src/gpu/graphite/GlobalCache.cpp              | 117 ++++++++++++------
  src/gpu/graphite/GlobalCache.h                |  35 ++++--
  src/gpu/graphite/GraphicsPipelineDesc.h       |  17 ++-
  src/gpu/graphite/PipelineManager.cpp          |   1 +
@@ -47,7 +50,7 @@ Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipel
  .../graphite/dawn/DawnGraphicsPipeline.cpp    |   4 +-
  src/gpu/graphite/dawn/DawnGraphiteUtils.cpp   |  10 +-
  src/gpu/graphite/dawn/DawnGraphiteUtils.h     |   5 +-
- 18 files changed, 225 insertions(+), 72 deletions(-)
+ 18 files changed, 232 insertions(+), 72 deletions(-)
 
 diff --git a/include/gpu/graphite/Context.h b/include/gpu/graphite/Context.h
 index 044507549da51a5b8499f6f83c0b05533510abc4..6ed2734f2be324a4878bec342064987644438724 100644
@@ -304,10 +307,20 @@ index 4ddc51d11f4b9fd1a12fedbc200a6740498a4de1..cb53db9f16aba5375391056d3f223743
      friend class DrawList;      // For the constructor and setStorageResult
      friend class DrawListLayer; // ''
 diff --git a/src/gpu/graphite/GlobalCache.cpp b/src/gpu/graphite/GlobalCache.cpp
-index d0387762da4d12010b73b577157926018c2dabcd..7f659a4f3ece2eebf8f81e008f9cfbb4c4fdf5de 100644
+index d0387762da4d12010b73b577157926018c2dabcd..232c9f12b3e7e5158f9abc129915d1e40553e0c1 100644
 --- a/src/gpu/graphite/GlobalCache.cpp
 +++ b/src/gpu/graphite/GlobalCache.cpp
-@@ -52,7 +52,10 @@ constexpr int kGlobalComputePipelineCacheSizeLimit = 256;
+@@ -49,10 +49,20 @@ constexpr int kGlobalComputePipelineCacheSizeLimit = 256;
+ 
+ } // anonymous namespace
+ 
++// Compute pipelines stay in one cache for the whole process. Drawing compiles them only through
++// Vello's compute path renderer, which a build without SK_ENABLE_VELLO_SHADERS leaves out; keep them
++// per pipeline partition too before building it in.
++#if defined(SK_ENABLE_VELLO_SHADERS)
++#error "Graphite's compute pipelines are not kept per pipeline partition"
++#endif
++
  namespace skgpu::graphite {
  
  GlobalCache::GlobalCache()
@@ -319,7 +332,7 @@ index d0387762da4d12010b73b577157926018c2dabcd..7f659a4f3ece2eebf8f81e008f9cfbb4
          , fComputePipelineCache(kGlobalComputePipelineCacheSizeLimit)
          , fDynamicSamplers({})
  #if defined(SK_ENABLE_SPARSE_STRIPS)
-@@ -63,7 +66,8 @@ GlobalCache::GlobalCache()
+@@ -63,7 +73,8 @@ GlobalCache::GlobalCache()
  GlobalCache::~GlobalCache() {
      // These should have been cleared out earlier by deleteResources().
      SkDEBUGCODE(SkAutoSpinlock lock{fSpinLock});
@@ -329,7 +342,7 @@ index d0387762da4d12010b73b577157926018c2dabcd..7f659a4f3ece2eebf8f81e008f9cfbb4
      SkASSERT(fComputePipelineCache.count() == 0);
      SkASSERT(fStaticResource.empty());
      SkASSERT(fDynamicSamplers[0] == nullptr);
-@@ -103,7 +107,7 @@ void GlobalCache::deleteResources() {
+@@ -103,7 +114,7 @@ void GlobalCache::deleteResources() {
          fDynamicSamplers[i] = nullptr;
      }
  
@@ -338,7 +351,7 @@ index d0387762da4d12010b73b577157926018c2dabcd..7f659a4f3ece2eebf8f81e008f9cfbb4
      fComputePipelineCache.reset();
      fStaticResource.clear();
  }
-@@ -178,6 +182,7 @@ void GlobalCache::LogPurge(void* context, const UniqueKey& key, sk_sp<GraphicsPi
+@@ -178,6 +189,7 @@ void GlobalCache::LogPurge(void* context, const UniqueKey& key, sk_sp<GraphicsPi
  }
  
  sk_sp<GraphicsPipeline> GlobalCache::findGraphicsPipeline(
@@ -346,7 +359,7 @@ index d0387762da4d12010b73b577157926018c2dabcd..7f659a4f3ece2eebf8f81e008f9cfbb4
          const UniqueKey& key,
          SkEnumBitMask<PipelineCreationFlags> pipelineCreationFlags,
          uint32_t *compilationID) {
-@@ -189,13 +194,14 @@ sk_sp<GraphicsPipeline> GlobalCache::findGraphicsPipeline(
+@@ -189,13 +201,14 @@ sk_sp<GraphicsPipeline> GlobalCache::findGraphicsPipeline(
      {
          SkAutoSpinlock lock{fSpinLock};
  
@@ -363,7 +376,7 @@ index d0387762da4d12010b73b577157926018c2dabcd..7f659a4f3ece2eebf8f81e008f9cfbb4
                  return nullptr;
              }
  #if defined(GPU_TEST_UTILS)
-@@ -279,16 +285,22 @@ enum class PipelineCreationRace {
+@@ -279,16 +292,22 @@ enum class PipelineCreationRace {
  #endif // SK_HISTOGRAMS_ENABLED
  
  std::pair<sk_sp<GraphicsPipeline>, bool> GlobalCache::addGraphicsPipeline(
@@ -388,7 +401,7 @@ index d0387762da4d12010b73b577157926018c2dabcd..7f659a4f3ece2eebf8f81e008f9cfbb4
  
  #if defined(GPU_TEST_UTILS)
          ++fStats.fGraphicsCacheAdditions;
-@@ -351,13 +363,23 @@ std::pair<sk_sp<GraphicsPipeline>, bool> GlobalCache::addGraphicsPipeline(
+@@ -351,13 +370,23 @@ std::pair<sk_sp<GraphicsPipeline>, bool> GlobalCache::addGraphicsPipeline(
      }
  }
  
@@ -415,7 +428,7 @@ index d0387762da4d12010b73b577157926018c2dabcd..7f659a4f3ece2eebf8f81e008f9cfbb4
          // Since inCache is ref'ed by GlobalCache, we can safely compare direct addresses and not
          // worry about a new GraphicsPipeline being allocated at an address that was still here.
          if ((*inCache).get() == pipeline) {
-@@ -366,34 +388,37 @@ void GlobalCache::removeGraphicsPipeline(const GraphicsPipeline* pipeline) {
+@@ -366,34 +395,37 @@ void GlobalCache::removeGraphicsPipeline(const GraphicsPipeline* pipeline) {
      });
  
      // The pipeline shouldn't have multiple unique keys, but this is structured to clean up every
@@ -468,7 +481,7 @@ index d0387762da4d12010b73b577157926018c2dabcd..7f659a4f3ece2eebf8f81e008f9cfbb4
  
      // TODO: add purging of Compute Pipelines (b/389073204)
  }
-@@ -403,12 +428,14 @@ void GlobalCache::reportPrecompileStats() {
+@@ -403,12 +435,14 @@ void GlobalCache::reportPrecompileStats() {
  
      uint32_t numUnusedInCache = 0;
  
@@ -489,7 +502,7 @@ index d0387762da4d12010b73b577157926018c2dabcd..7f659a4f3ece2eebf8f81e008f9cfbb4
      });
  
      // From local testing we expect these UMA stats to comfortably fit in the specified ranges.
-@@ -446,9 +473,10 @@ void GlobalCache::reportCacheStats() {
+@@ -446,9 +480,10 @@ void GlobalCache::reportCacheStats() {
      ++fEpochCounter;
      if (!fEpochCounter) {
          // The epoch counter has wrapped around - this should be *very* rare. Reset the cache.
@@ -503,7 +516,7 @@ index d0387762da4d12010b73b577157926018c2dabcd..7f659a4f3ece2eebf8f81e008f9cfbb4
          });
          fEpochCounter = 1;
      }
-@@ -458,21 +486,27 @@ void GlobalCache::reportCacheStats() {
+@@ -458,21 +493,27 @@ void GlobalCache::reportCacheStats() {
  int GlobalCache::numGraphicsPipelines() const {
      SkAutoSpinlock lock{fSpinLock};
  

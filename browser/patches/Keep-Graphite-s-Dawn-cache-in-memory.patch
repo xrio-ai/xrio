@@ -5,15 +5,12 @@ Subject: Keep Graphite's Dawn cache in memory
 
 Graphite's Dawn device kept what it compiled, its translated shaders
 among it, in a cache the browser stored in the user data directory's
-GraphiteDawnCache and loaded into each GPU process it started. Each
-Session's and each window's pipelines are compiled in a partition of
-their own, numbered anew in each GPU process, so a GPU process started
-again within a launch could find what an earlier Session's drawing
-compiled under the number a new Session now has.
+GraphiteDawnCache and loaded into each GPU process it started.
 
 The device now gets a caching interface that keeps what it compiles in
 the GPU process's memory alone, and the browser neither loads that
-cache from disk nor stores it there.
+cache from disk nor stores it there, so what a Session's drawing
+compiles stays with the GPU process that compiled it.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
