@@ -185,8 +185,7 @@ case "$method $url" in
     ;;
   "POST "*/releases)
     if [[ $body == @* ]]; then cp "${body#@}" "$FAKE_LOG/request"; else printf '%s\n' "$body" >"$FAKE_LOG/request"; fi
-    printf '{"id": %s, "draft": %s, "prerelease": %s, "html_url": "https://github.com/o/r/releases/tag/untagged-1", "upload_url": "https://uploads.example/repos/o/r/releases/7/assets{?name,label}"}\n' \
-      "${FAKE_DRAFT_ID:-7}" "${FAKE_DRAFT:-true}" "${FAKE_PRERELEASE:-false}" | answer
+    printf '{"id": %s, "draft": %s, "html_url": "https://github.com/o/r/releases/tag/untagged-1", "upload_url": "https://uploads.example/repos/o/r/releases/7/assets{?name,label}"}\n' "${FAKE_DRAFT_ID:-7}" "${FAKE_DRAFT:-true}" | answer
     ;;
   "POST https://uploads.example/repos/o/r/releases/7/assets?name="*)
     name=${url##*name=}

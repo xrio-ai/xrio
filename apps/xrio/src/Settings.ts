@@ -53,13 +53,11 @@ import {
   defaultStateDirectory,
   inHome,
   joinedAsWritten,
-  nightlyLocationDatabase,
   notUtf8,
   replacementCharacter,
   type UnusableFolder
 } from "./Folders.ts"
 import { valueCut } from "./Output.ts"
-import * as PinnedBuild from "./PinnedBuild.ts"
 import { settingValue } from "./SettingsDigest.ts"
 
 /**
@@ -685,11 +683,8 @@ export const browserDirectoryOf = Effect.fn("Settings.browserDirectoryOf")(funct
  * names a browser and none is installed for this release: where to name one,
  * or how to install one.
  */
-export const nameTheBrowser = (channel?: ReleaseList.Build["channel"]): string =>
-  "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or "
-  + (channel === "next"
-    ? `install the nightly pin with ${PinnedBuild.nightlyInstallCommand}`
-    : "install one for this release with xrio browser update")
+export const nameTheBrowser = "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or "
+  + "install one for this release with xrio browser update"
 
 /** A setting with a flag that the Engine, or nothing, gives a value to when no flag, variable or file does. */
 const optional = <A>(definition: FlaggedDefinition<A>): Flagged<Option.Option<A>> =>
@@ -862,7 +857,6 @@ const flaggedSettings = {
         + "XDG_CACHE_HOME or ~/.cache on Linux, and at xrio\\Cache\\dbip-city-lite.mmdb in LOCALAPPDATA, or in "
         + "AppData\\Local in the profile's folder, on Windows; or any other of your own, under its own terms"
         + relativePathClause
-        + ". Nightly packages use dbip-city-lite-next.mmdb beside the stable default"
     },
     fromFolders(
       defaultLocationDatabase,
@@ -1040,8 +1034,7 @@ const flaggedSettings = {
       + "nothing. Where Sessions present Personas, as on Linux, it installs only a build whose own Persona library "
       + "this release can use, which it loads before anything is installed. Once it has installed one, it fetches "
       + "the location database the list gives that build, as xrio browser update does, where no setting names the "
-      + "location database; a database it cannot fetch leaves the build installed. Nightly Engines skip automatic "
-      + `installation. Install a nightly package's pin with ${PinnedBuild.nightlyInstallCommand}`
+      + "location database; a database it cannot fetch leaves the build installed"
   }, Effect.succeed(false)),
   releaseList: optional({
     key: ["releaseList"],
@@ -1877,16 +1870,10 @@ const fileKeys = allSettings.map((setting) => setting.names.key)
  * `xrio browser apparmor-profile`, which a default build that is refused, as
  * one whose folder is not this user's alone, must not stop. On Windows such a
  * read also leaves the browser directory as written, unresolved, for the
- * same reason. The release pin gives the default channel, except when the
- * caller supplies it. The nightly default must match the package pin.
- * An explicit browser or location database still wins.
+ * same reason.
  */
 export const readSettings = Effect.fn("Settings.read")(
-  function*(
-    config: Option.Option<string>,
-    flags: SettingsFlags,
-    options: { readonly resolveDefault?: boolean; readonly channel?: "stable" | "next" } = {}
-  ) {
+  function*(config: Option.Option<string>, flags: SettingsFlags, options: { readonly resolveDefault?: boolean } = {}) {
     const place = yield* Place
     const files = yield* load(config, fileKeys, place)
     // On Windows, a read without the default build leaves the browser directory as written, unresolved: each command
@@ -1917,18 +1904,6 @@ export const readSettings = Effect.fn("Settings.read")(
       ),
       Effect.provideService(ConfigFile, files)
     )
-    const nightlyPin = options.channel === undefined
-      ? yield* PinnedBuild.readNightly().pipe(Effect.mapError(({ message }) => new SettingProblem({ message })))
-      : undefined
-    const channel = options.channel === "next" ? "next" : nightlyPin?.channel
-    const platform = ReleaseList.thisPlatform()
-    const archive = nightlyPin === undefined ? undefined : PinnedBuild.pinnedFor(nightlyPin, platform)
-    const nightly = archive === undefined || nightlyPin === undefined
-      ? undefined
-      : { version: nightlyPin.version, ...archive }
-    const locationDatabase = channel === "next" && reads.locationDatabase.source._tag === "Default"
-      ? { ...reads.locationDatabase, value: nightlyLocationDatabase(place.platform, reads.locationDatabase.value) }
-      : reads.locationDatabase
     // A browser no setting names is the build `xrio browser install` or `update` made the default for this
     // release, if any, with the path of the file that names it in the browser directory as the system resolves it
     // (`comparable`); none where the browser directory's default cannot be made, as from a relative HOME, since
@@ -1942,8 +1917,8 @@ export const readSettings = Effect.fn("Settings.read")(
           SessionPool.runnableBuilds().pipe(Effect.option)
         ]).pipe(
           Effect.flatMap(([directory, runnable]) =>
-            Option.isSome(directory) && Option.isSome(runnable) && (channel !== "next" || nightly !== undefined)
-              ? BrowserBuilds.current(directory.value, runnable.value, platform, nightly)
+            Option.isSome(directory) && Option.isSome(runnable)
+              ? BrowserBuilds.current(directory.value, runnable.value)
               : Effect.succeedNone
           ),
           Effect.map((installed) =>
@@ -1981,13 +1956,9 @@ export const readSettings = Effect.fn("Settings.read")(
           + "XRIO_SITE_HONOR_RETRY_AFTER or siteLimits.honorRetryAfter in xrio.yaml"
       })
     }
-    const browserRead: typeof browser & {
-      readonly channel?: ReleaseList.Build["channel"]
-      readonly nightly?: BrowserBuilds.NightlyBuild | undefined
-    } = { ...browser, channel, nightly }
     return {
       files: files.map(({ path, role }) => ({ path, role })),
-      reads: { ...reads, browser: browserRead, locationDatabase }
+      reads: { ...reads, browser }
     }
   }
 )
@@ -2067,9 +2038,8 @@ const isTextList = (value: unknown): value is ReadonlyArray<string> =>
  * and `null` with no `engine`; but where no setting names it, the build
  * this release runs by default, by the path of the file that names it
  * (`BrowserBuilds.currentName`) in the browser directory as the system
- * resolves it (`BrowserBuilds.Default.defaultFile`). Nightly defaults
- * identify the package pin by that path. Stable defaults keep the path
- * whichever build they name: once `xrio browser update` or `autoUpdate` has made another
+ * resolves it (`BrowserBuilds.Default.defaultFile`), whichever build that
+ * is: so that once `xrio browser update` or `autoUpdate` has made another
  * build the default, which the next Engine that starts runs, a command
  * still uses the Engine that runs the build before it, as the settings it
  * was started with are the command's, while two browser directories'

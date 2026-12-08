@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Makes a draft for a stable or nightly package tag and uploads the packages of that
+# Makes a draft release of a tag v<version> and uploads the packages of that
 # release of xrio to it:
 #
 #   GITHUB_TOKEN=... upload-package-draft.sh <owner/name> <tag> <commit> <notes> <file>...
@@ -34,12 +34,8 @@ notes=$4
 shift 4
 # shellcheck source=github-api.sh
 source "$(dirname "$0")/github-api.sh"
-# shellcheck source=package-tag.sh
-source "$(dirname "$0")/package-tag.sh"
 github_needs "$repository"
-read_package_tag "$tag" || die "the tag $tag is not v<version> or v<version>-next.<yyyymmdd>"
-prerelease=false
-[[ -z $nightly_date ]] || prerelease=true
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the tag $tag is not v<version>"
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "$commit is not a commit's full SHA-1"
 [[ -f $notes ]] || die "$notes is not a file"
 for file in "$@"; do
@@ -55,7 +51,7 @@ same=$(json 'return value.some((release) => release.tag_name === args[0]) ? "sam
 [[ -z $same ]] || die "$tag has a release already, draft or not: remove it, or release another version"
 tag_names "$repository" "$tag" "$commit" || die "$tag no longer names the commit the packages were built from"
 
-draft=$(create_draft "$repository" "$tag" "$notes" "$prerelease") || die "no draft of $tag was made"
+draft=$(create_draft "$repository" "$tag" "$notes") || die "no draft of $tag was made"
 { read -r id && read -r uploads && read -r address; } <<<"$draft"
 for file in "$@"; do
   upload_asset "$uploads" "$file" "${file##*/}" || die "${file##*/} was not uploaded to the draft $id: remove the draft $address"

@@ -397,7 +397,6 @@ describe("the JSON Schema of xrio.yaml", () => {
         + "xrio/dbip-city-lite.mmdb"
     )
     assert.include(description, "on Windows; or any other of your own, under its own terms; a relative path")
-    assert.include(description, "Nightly packages use dbip-city-lite-next.mmdb beside the stable default")
   })
 
   it("says of proxy, otlpHeaders and webhookSecret that their reference may not name NODE_OPTIONS, which the read refuses", () => {

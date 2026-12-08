@@ -171,6 +171,12 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
       })
     }))
 
+  it.effect("refuses a stable draft list containing a retired nightly build", () =>
+    refuses("The stable draft's list contains a nightly build", {
+      served: signed({ ...draftList(), builds: [{ ...newest(), channel: "next" }] }),
+      earlier: undefined
+    }))
+
   it.effect("refuses every list while this release trusts no key", () =>
     Effect.provideService(
       refuses("this release of xrio trusts no key to sign it yet", { served: signed(draftList()) }),

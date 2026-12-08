@@ -182,9 +182,7 @@ const connectWith = Effect.fn("RunningEngine.connect")(function*(reads: Reads, c
   // The Engine's options as `xrio serve` makes them, for the browser it runs: made before anything starts, so that
   // a browser named alone that no folder of `PATH` holds, or none at all, is refused here and starts nothing, as
   // `xrio serve` would refuse it.
-  if (Option.isNone(settings.browser)) {
-    return yield* new SettingsRefused({ reason: nameTheBrowser(reads.browser.channel) })
-  }
+  if (Option.isNone(settings.browser)) return yield* new SettingsRefused({ reason: nameTheBrowser })
   const options = yield* engineOptionsFor(settings, settings.browser.value).pipe(
     Effect.mapError((unusable) => new SettingsRefused({ reason: unusable.message }))
   )

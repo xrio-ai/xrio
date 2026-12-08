@@ -26,7 +26,6 @@ import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { joinedAsWritten } from "./Folders.ts"
 import * as LocationDatabaseStep from "./LocationDatabaseStep.ts"
 import { printableLine } from "./Output.ts"
-import { nightlyInstallCommand } from "./PinnedBuild.ts"
 import { defaultBuildFile, describeSource, engineBrowserDirectory, type Reads } from "./Settings.ts"
 
 /** The start of the name of each attempt file in the state directory (`begin`). */
@@ -294,8 +293,8 @@ const install = Effect.fn("AutoUpdate.install")(
  * and the Engine runs the build this release runs by default
  * (`defaultBuildFile`): one installed in the browser directory, where
  * `install` installs the next, with its location database where no setting
- * names one. Where a setting names the browser or the package pins the
- * nightly channel, it warns and gives `options` as they were. The
+ * names one. Where a setting names the browser, it says in a warning that
+ * this Engine installs nothing, and gives `options` as they were. The
  * release check is on wherever `autoUpdate` is, as the settings refuse it
  * otherwise.
  */
@@ -305,12 +304,6 @@ export const withAutoUpdate = Effect.fn("AutoUpdate.withAutoUpdate")(function*(
 ) {
   const { releaseCheck } = options
   if (!reads.autoUpdate.value || releaseCheck === undefined) return options
-  if (reads.browser.channel === "next") {
-    yield* Effect.logWarning(
-      `autoUpdate skipped for a nightly package. Install the nightly pin with ${nightlyInstallCommand}`
-    )
-    return options
-  }
   const defaultFile = defaultBuildFile(reads)
   if (Option.isNone(defaultFile)) {
     // A setting names the browser; or, where none does, no default build was found, and there is no setting to

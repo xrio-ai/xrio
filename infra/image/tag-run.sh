@@ -3,7 +3,7 @@
 # Finds, for a published release's tag, the run of image.yml that took and
 # checked its image on the tag's push, and prints, as lines for
 # GITHUB_OUTPUT, that run's ID, the version the tag names, and whether its
-# release may advance the latest or next image alias:
+# release is the repository's newest stable release:
 #
 #   tag-run.sh [--wait-for-artifact <seconds>] <owner/name> <tag> <commit>
 #
@@ -13,19 +13,20 @@
 #
 #   run=<run ID>
 #   version=<version>
-#   alias=latest|next|
+#   latest=true|false
 #
 # The run is the newest that succeeded on the tag's push at <commit>, the
-# commit the release's tag names. It refuses a tag that is not a package release tag,
+# commit the release's tag names. It refuses a tag that is not v<version>,
 # a tag with no such run, and a run whose artifact, kept 3 days, is gone,
 # saying that the tag's run must be made again before its image is pushed.
-# Across all published releases, latest advances by stable version and
-# next by nightly date and base version. Read that channel's order inside the push job's
-# registry turn, so a retry of an older release cannot move its alias.
+# latest is true only when the tag's own release is published and not a prerelease, and no other such release has a tag
+# v<version> of a higher version, so that neither a prerelease nor a push
+# made again for an older release, after a newer one, moves the registries'
+# latest. It is read when the job runs, not when the release was published,
+# since a job made again runs later.
 # It calls GitHub's API with gh, which reads the job's token from GH_TOKEN,
 # and reads the answers with Python on standard input.
 set -euo pipefail
-unset CDPATH
 
 die() {
   echo "::error::$*" >&2
@@ -41,11 +42,8 @@ fi
 (($# == 3)) || die "usage: tag-run.sh [--wait-for-artifact <seconds>] <owner/name> <tag> <commit>"
 repository=$1 tag=$2 commit=$3
 [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "$repository is not a repository name."
-here=$(cd "$(dirname "$0")" && pwd)
-# shellcheck source=../release/package-tag.sh
-source "$here/../release/package-tag.sh"
-read_package_tag "$tag" || die "The tag $tag is not a package release tag."
-version=$npm_version
+[[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "The tag $tag is not v<version>."
+version=${BASH_REMATCH[1]}
 [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || die "$commit is not a commit's full name."
 artifact="xrio-image-$tag"
 
@@ -102,25 +100,21 @@ retained=$(kept_artifact "$run") || die "Could not read the image artifact for $
 [[ -n $retained ]] || die "The run $run of $tag no longer has its artifact $artifact, which is kept 3 days: make that run again, then run this workflow's push jobs again."
 
 releases=$(gh api --paginate --slurp "repos/$repository/releases?per_page=100")
-alias=$(PYTHONPATH="$here" python3 -B -c '
-import json, re, sys
-from nightly_tag import nightly_version
-tag, version, date = sys.argv[1:]
-releases = [release for page in json.load(sys.stdin) for release in page]
-prerelease = bool(date)
-published = [release["tag_name"] for release in releases
-             if release["draft"] is False and release["prerelease"] is prerelease]
-if tag not in published:
-    sys.exit()
-if prerelease:
-    current = nightly_version(tag)
-    if not any(other is not None and other > current for other in map(nightly_version, published)):
-        print("next")
-else:
-    stable = [tuple(map(int, match.groups())) for name in published
-              if (match := re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", name))]
-    if not any(other > tuple(map(int, version.split("."))) for other in stable):
-        print("latest")
-' "$tag" "$version" "$nightly_date" <<<"$releases")
+latest=$(TAG=$tag VERSION=$version python3 -c '
+import json, os, re, sys
+version = tuple(int(part) for part in os.environ["VERSION"].split("."))
+stable = [release for page in json.load(sys.stdin) for release in page
+          if release["draft"] is False and release["prerelease"] is False]
+published = [
+    tuple(int(part) for part in match.groups())
+    for release in stable
+    for match in [re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", release["tag_name"])]
+    if match
+]
+own = any(release["tag_name"] == os.environ["TAG"] for release in stable)
+print("true" if own and not any(other > version for other in published) else "false")
+' <<<"$releases")
 
-printf 'run=%s\nversion=%s\nalias=%s\n' "$run" "$version" "$alias"
+echo "run=$run"
+echo "version=$version"
+echo "latest=$latest"

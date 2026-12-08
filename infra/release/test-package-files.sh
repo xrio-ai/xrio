@@ -50,7 +50,7 @@ fi
 version=$(node -p 'require(process.argv[1]).version' "$root/apps/xrio/package.json")
 next=$(node -p 'const [a, b, c] = process.argv[1].split("."); [a, b, Number(c) + 1].join(".")' "$version")
 printf '# xrio-dev\n\n## %s\n\n### Patch Changes\n\n- Later.\n\n## %s\n\n### Minor Changes\n\n- "The" first.\n\n## %s\n\n- Earlier.\n' \
-  "$next" "$version" "$version-next.20261201" >"$changelog"
+  "$next" "$version" "$version-rc.1" >"$changelog"
 # A draft of the browser release of the Persona library's version, as
 # pin-release.sh writes it, and the same release published, with a list
 # signed by nothing.
@@ -75,10 +75,9 @@ browser=$(node -e "
   console.log(version)
 " "$root/packages/engine/personas" "$work/draft" "$work/published")
 
-package_files=$here/package-files.sh
 run() { # <tag> [<pin>]
   rm -rf "$work/out"
-  bash "$package_files" o/r "$1" "${2:-$work/draft}" "$work/out" "$changelog" >"$work/stdout" 2>"$work/stderr"
+  bash "$here/package-files.sh" o/r "$1" "${2:-$work/draft}" "$work/out" "$changelog" >"$work/stdout" 2>"$work/stderr"
 }
 pin_refused() { # <what the refusal says> <the case> <run's arguments>...
   refused "$@"
@@ -95,6 +94,14 @@ pin_refused() { # <what the refusal says> <the case> <run's arguments>...
 pin_refused "the tag v$version-rc.1 is not v<version>" "a prerelease's tag" "v$version-rc.1"
 pin_refused "has no section for 9.9.9" "a version the changelog lacks" v9.9.9
 pin_refused "apps/xrio/package.json gives $version, not $next" "a version the manifests do not give" "v$next"
+cp -a "$work/draft" "$work/prerelease"
+node -e '
+  const fs = require("node:fs")
+  const path = process.argv[1]
+  const release = JSON.parse(fs.readFileSync(path))
+  fs.writeFileSync(path, JSON.stringify({ ...release, prerelease: true }))
+' "$work/prerelease/release.json"
+pin_refused "browser-$browser has the wrong prerelease flag" "a prerelease browser pin" "v$version" "$work/prerelease"
 pin_refused "the list of browser-$browser is refused" "a published release's list signed by nothing" "v$version" "$work/published"
 rm -rf "$work/out" && mkdir "$work/out"
 if bash "$here/package-files.sh" o/r "v$version" "$work/draft" "$work/out" "$changelog" 2>"$work/stderr"; then fail "Not refused: an <out> that exists"; fi
@@ -128,107 +135,4 @@ if [[ -f $work/checkout-changelog ]]; then
 else
   [[ ! -e $root/apps/xrio/CHANGELOG.md ]] || fail "It created a changelog in the checkout"
 fi
-
-nightly_date=20261208
-nightly_tag=browser-$browser-next.$nightly_date
-nightly_npm=$next-next.$nightly_date
-nightly_python=$next.dev$nightly_date
-mkdir "$work/nightly"
-node --input-type=module -e '
-  import { readFileSync, writeFileSync } from "node:fs"
-  const [source, target, tag, version] = process.argv.slice(1)
-  const document = JSON.parse(readFileSync(source + "/release-list.unsigned.json", "utf8"))
-  const [build] = document.builds
-  build.channel = "next"
-  build.downloads["linux-x64"].sha256 = "e".repeat(64)
-  const list = JSON.stringify(document).replaceAll("/download/browser-" + version + "/", "/download/" + tag + "/")
-  writeFileSync(target + "/release-list.unsigned.json", list)
-  writeFileSync(target + "/release.json", JSON.stringify({ tag_name: tag, draft: true, prerelease: true, assets: [] }))
-' "$work/draft" "$work/nightly" "$nightly_tag" "$browser"
-
-refused "does not match the package release channel and date" "a stable list for nightly packages" "v$nightly_npm"
-# The real verifier runs in the packaging checkout with a key minted by
-# this test, so exercising its CLI cannot use the release signing key.
-checkout=$work/repository
-git clone --quiet --shared --no-checkout -- "$root" "$checkout"
-git -C "$checkout" checkout --quiet --detach "$(git -C "$root" rev-parse HEAD)"
-mkdir "$work/nightly-published"
-# shellcheck disable=SC2016 # The template is evaluated by Node.
-node --input-type=module -e '
-  import { createHash, generateKeyPairSync, sign } from "node:crypto"
-  import { readFileSync, writeFileSync } from "node:fs"
-  const [draft, published, verifier] = process.argv.slice(1)
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519")
-  const raw = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url")
-  const key = createHash("sha256").update(raw).digest("hex").slice(0, 16)
-  const list = readFileSync(draft + "/release-list.unsigned.json", "utf8")
-  const signature = sign(null, Buffer.from(list), privateKey).toString("base64")
-  const badSignature = sign(null, Buffer.from(list), generateKeyPairSync("ed25519").privateKey).toString("base64")
-  writeFileSync(published + "/release-list.unsigned.json", list)
-  writeFileSync(published + "/release-list.json", JSON.stringify({ list, signatures: [{ key, signature }] }))
-  writeFileSync(published + "/invalid.json", JSON.stringify({ list, signatures: [{ key, signature: badSignature }] }))
-  const [build] = JSON.parse(list).builds
-  const assets = [...Object.values(build.downloads), build.locationDatabase].map(({ url, sha256, size }) => ({
-    name: url.split("/").at(-1), digest: "sha256:" + sha256, size
-  }))
-  const release = JSON.parse(readFileSync(draft + "/release.json", "utf8"))
-  writeFileSync(published + "/release.json", JSON.stringify({ ...release, draft: false, assets }))
-  writeFileSync(verifier, `// SPDX-License-Identifier: AGPL-3.0-only
-import { main } from "./PublishedListCheck.ts"
-import { trustedKey } from "../src/ReleaseKeys.ts"
-const key = trustedKey("${raw.toString("base64")}")
-if (key._tag !== "Success") process.exit(2)
-main([key.success])
-`)
-' "$work/nightly" "$work/nightly-published" "$checkout/packages/engine/scripts/check-published-list.ts"
-git -C "$checkout" add packages/engine/scripts/check-published-list.ts
-git -C "$checkout" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false \
-  commit -qm "Trust the test signing key"
-package_files=$checkout/infra/release/package-files.sh
-mkdir "$work/nightly-invalid"
-cp "$work/nightly-published/"{release.json,release-list.unsigned.json} "$work/nightly-invalid/"
-cp "$work/nightly-published/invalid.json" "$work/nightly-invalid/release-list.json"
-refused "its signature does not verify" "a published nightly list with a bad signature" "v$nightly_npm" "$work/nightly-invalid"
-manifests=(":(glob)apps/*/package.json" ":(glob)packages/*/package.json" sdks/python/pyproject.toml sdks/python/uv.lock)
-before=$(git -C "$root" diff HEAD -- "${manifests[@]}")
-cp "$pin_file" "$work/stable-pin"
-for nightly_pin in "$work/nightly" "$work/nightly-published"; do
-  run "v$nightly_npm" "$nightly_pin" || {
-    cat "$work/stdout" "$work/stderr" >&2
-    fail "Refused: ${nightly_pin##*/}"
-  }
-  [[ -f $work/out/files/xrio-dev-$nightly_npm.tgz && -f $work/out/files/xrio-contract-$nightly_npm.tgz &&
-    -f $work/out/files/xrio-sdk-$nightly_npm.tgz && -f $work/out/files/xrio-$nightly_python-py3-none-any.whl &&
-    -f $work/out/files/xrio-$nightly_python.tar.gz ]] || fail "Nightly package filenames give the wrong versions"
-  tar -xzOf "$work/out/files/xrio-dev-$nightly_npm.tgz" package/pinned-build.json |
-    node -e '
-      const pin = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
-      if (pin.channel === "next" && pin.downloads["linux-x64"].sha256 === "e".repeat(64)) process.exit(0)
-      process.exit(1)
-    ' || fail "The command does not pin the nightly build"
-done
-[[ $(git -C "$root" diff HEAD -- "${manifests[@]}") == "$before" ]] ||
-  fail "Nightly packaging changed the source checkout"
-cmp -s "$pin_file" "$work/stable-pin" || fail "Nightly packaging changed the source checkout's pin"
-[[ -z $(git -C "$checkout" status --porcelain) ]] || fail "Nightly packaging changed the tagged checkout"
-
-# The image uses the same package version and pin, from the exported
-# commit. The fixture stands in for downloaded browser and database bytes,
-# not the context builder or the package build.
-commit=$(git -C "$checkout" rev-parse HEAD)
-git -C "$checkout" update-ref refs/remotes/origin/main "$commit"
-printf 'browser\n' >"$work/browser.tar.xz"
-printf 'database\n' | gzip >"$work/database.gz"
-archive_sum=$(sha256sum <"$work/browser.tar.xz")
-database_sum=$(sha256sum <"$work/database.gz")
-bash "$checkout/infra/image/build.sh" context "$work/context" "$commit" \
-  "$work/browser.tar.xz" "${archive_sum%% *}" "$work/database.gz" "${database_sum%% *}" \
-  --release-list "$work/nightly/release-list.unsigned.json" --nightly-tag "v$nightly_npm"
-grep -Fxq "XRIO_VERSION=$nightly_npm" "$work/context/build-args" || fail "The image uses the stable version"
-grep -Fxq "XRIO_REVISION=$commit" "$work/context/build-args" || fail "The image uses another commit"
-tar -xzOf "$work/context/xrio.tgz" package/pinned-build.json >"$work/image-pin.json"
-tar -xzOf "$work/out/files/xrio-dev-$nightly_npm.tgz" package/pinned-build.json |
-  cmp -s "$work/image-pin.json" - || fail "The image and package use different pins"
-[[ -z $(git -C "$checkout" status --porcelain) ]] || fail "Image packaging changed the tagged checkout"
-
 echo "package-files.sh: every case passed"

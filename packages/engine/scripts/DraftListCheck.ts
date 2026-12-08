@@ -203,6 +203,9 @@ export const checkedList = Effect.fn("DraftListCheck.checkedList")(function*(opt
       Effect.mapError((error) => refused(error.message))
     )
   }
+  if (read.success.list.builds.some(({ channel }) => channel === "next")) {
+    return yield* refused("The stable draft's list contains a nightly build")
+  }
   if (read.success.list.builds.length === 0) return yield* refused("The draft's list names no build")
   const builds = rawOf(read.success.text).builds
   const problem = earlierProblem(read.success, earlier.success)

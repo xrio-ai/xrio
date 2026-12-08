@@ -2,8 +2,7 @@
 name: Package release
 
 # A v<version> tag makes a package draft from the commit that introduced
-# that version. A dated nightly tag uses the built main commit without a
-# version commit. Public releases come from main. The draft holds the
+# that version. Public releases come from main. The draft holds the
 # packages, SHA256SUMS, the verified image's SHA-256, its source and the changelog. image.yml
 # takes the image archive for the same tag.
 #
@@ -32,7 +31,6 @@ on:
     # Matched against the whole tag, + as one or more of what goes before it.
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-next.[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]"
 
 # Each job names the permissions it needs; the workflow gives none.
 permissions: {}
@@ -63,7 +61,6 @@ jobs:
       contents: read
     outputs:
       tags: ${{ steps.same.outputs.tags }}
-      nightly-date: ${{ steps.same.outputs.nightly-date }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,10 +73,7 @@ jobs:
           VISIBILITY: ${{ github.event.repository.visibility }}
         run: |
           bash infra/release/check-package-tag.sh "$TAG" "$GITHUB_SHA" "$VISIBILITY"
-          source infra/release/package-tag.sh
-          read_package_tag "$TAG"
-          tags=$(bash infra/release/same-inputs.sh "$GITHUB_SHA" ${nightly_date:+"$nightly_date"})
-          echo "nightly-date=$nightly_date" >>"$GITHUB_OUTPUT"
+          tags=$(bash infra/release/same-inputs.sh "$GITHUB_SHA")
           { echo "tags<<TAGS"; echo "$tags"; echo TAGS; } >>"$GITHUB_OUTPUT"
 
   # The browser release pinned, and its list, handed on as the run's
@@ -107,10 +101,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAGS: ${{ needs.browser-inputs.outputs.tags }}
-          NIGHTLY_DATE: ${{ needs.browser-inputs.outputs.nightly-date }}
           VISIBILITY: ${{ github.event.repository.visibility }}
         run: |
-          tag=$(bash infra/release/pin-release.sh "$GITHUB_REPOSITORY" "$VISIBILITY" "$RUNNER_TEMP/pin" ${NIGHTLY_DATE:+"$NIGHTLY_DATE"} <<<"$TAGS")
+          tag=$(bash infra/release/pin-release.sh "$GITHUB_REPOSITORY" "$VISIBILITY" "$RUNNER_TEMP/pin" <<<"$TAGS")
           echo "::notice::The release pins the build of $tag."
           { echo "sums<<SHA256SUMS"; (cd "$RUNNER_TEMP/pin" && sha256sum -- *); echo SHA256SUMS; } >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -268,9 +261,8 @@ jobs:
           SOURCE_SHA256: ${{ needs.image.outputs.source }}
         run: |
           [[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ && $SOURCE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1
-          source infra/release/package-tag.sh
-          read_package_tag "$TAG"
-          source_name="xrio-image-$npm_version-source.tar.xz"
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          source_name="xrio-image-${TAG#v}-source.tar.xz"
           source_archive="$RUNNER_TEMP/image/$source_name"
           mv -- "$RUNNER_TEMP/image/xrio-image-source.tar.xz" "$source_archive"
           printf '%s  %s\n' "$SOURCE_SHA256" "$source_archive" | sha256sum --check --strict -

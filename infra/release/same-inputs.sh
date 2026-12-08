@@ -4,10 +4,7 @@
 # browser inputs of <commit>, so that a release of xrio pins a build of its
 # own commit's browser:
 #
-#   same-inputs.sh <commit> [<nightly date>]
-#
-# For a nightly date, only the matching browser tag at the same commit
-# qualifies. Its commit already proves the browser inputs match.
+#   same-inputs.sh <commit>
 #
 # A line for each such tag, "<tag> <the commit it names>", in the order Git
 # lists the tags; nothing when none has. A browser release's tag is one
@@ -25,23 +22,11 @@ die() {
   exit 1
 }
 
-(($# == 1 || $# == 2)) || die "usage: same-inputs.sh <commit> [<nightly date>]"
+(($# == 1)) || die "usage: same-inputs.sh <commit>"
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=github-api.sh
 source "$here/github-api.sh"
-commit=$(git rev-parse --verify --quiet "$1^{commit}") || die "$1 is no commit of this checkout"
-if (($# == 2)); then
-  [[ $2 =~ ^[0-9]{8}$ ]] || die "$2 is not a nightly date"
-  version=$(git show "$commit:browser/chromium_version.txt")
-  tag=browser-$version-next.$2
-  browser_release_version "$tag" next >/dev/null || die "$tag is not a nightly browser tag"
-  named=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") || die "$tag is missing: release the browser first"
-  [[ $named == "$commit" ]] || die "$tag does not name $commit"
-  echo "$tag $commit"
-  exit 0
-fi
-
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -56,6 +41,7 @@ hash_of() { # <commit>
     bash "$tree/infra/ci-runner/browser-inputs.sh" "$tree" release win
 }
 
+commit=$(git rev-parse --verify --quiet "$1^{commit}") || die "$1 is no commit of this checkout"
 wanted=$(hash_of "$commit") || die "the browser inputs of $commit cannot be hashed"
 tags=$(git tag --list 'browser-*') || die "the tags of this checkout cannot be read"
 while IFS= read -r tag; do
