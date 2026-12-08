@@ -183,7 +183,8 @@ layer(idleEngine)("The MCP server's sessions", (it) => {
         const busy = await openSession(send)
         const idle = await openSession(send)
         const call = busy.callTool("job", { id: batch })
-        await firstRead
+        const readingStarted = await Promise.race([firstRead.then(() => true), call.then(() => false)])
+        assert.isTrue(readingStarted, "The job call answered before its read started")
         await advance(2 * (sessionIdleMs + sweepEveryMs))
         // The idle one ended, so the sweep ran; the busy one has its call still in flight.
         const idleAfter = await pinged(send, idle)
