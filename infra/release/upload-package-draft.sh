@@ -32,10 +32,11 @@ tag=$2
 commit=$3
 notes=$4
 shift 4
+here=$(dirname "$0")
 # shellcheck source=github-api.sh
-source "$(dirname "$0")/github-api.sh"
+source "$here/github-api.sh"
 github_needs "$repository"
-[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the tag $tag is not v<version>"
+python3 -B "$here/package_tag.py" "$tag" >/dev/null || die "the tag $tag is not v<version>"
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "$commit is not a commit's full SHA-1"
 [[ -f $notes ]] || die "$notes is not a file"
 for file in "$@"; do

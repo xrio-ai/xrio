@@ -19,8 +19,7 @@ here=$(dirname "$0")
 source "$here/github-api.sh"
 github_needs "$repository"
 
-[[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "expected a stable v<version> tag"
-version=${BASH_REMATCH[1]}
+version=$(python3 -B "$here/package_tag.py" "$tag") || die "expected a stable v<version> tag"
 commit=$(git rev-parse --verify "refs/tags/$tag^{commit}") || die "$tag is not in the checkout"
 bash "$here/check-package-tag.sh" "$tag" "$commit" public
 [[ ! -e $out && ! -L $out ]] || die "$out already exists"

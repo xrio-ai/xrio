@@ -105,6 +105,7 @@ for case in \
   "true v0.1.0:false:false v0.0.9:false:false v0.0.10:false:false" \
   "true v0.1.0:false:false v0.2.0:true:false" \
   "true v0.1.0:false:false v0.2.0:false:true" \
+  "true v0.1.0:false:false v0.02.0:false:false" \
   "true v0.1.0:false:false browser-146.0.7680.153:false:false v0.2.0-rc.1:false:false" \
   "false v0.1.0:false:true" \
   "false v0.1.0:false:true v0.0.9:false:false" \
@@ -137,10 +138,10 @@ run v0.3.0 "$commit"
 [[ $status == 1 && $err == *"No run of image.yml succeeded on the push of v0.3.0"* ]] || fail "no run: status $status, err '$err'"
 
 # A tag that is not v<version>, and a commit not given whole, are refused before any call.
-for tag in browser-146.0.7680.153 v0.1 v0.1.0-rc.1 'v0.1.0"'; do
+while IFS= read -r tag; do
   run "$tag" "$commit"
   [[ $status == 1 && $err == *"is not v<version>"* && ! -e $work/answers/asked ]] || fail "the tag $tag: status $status, err '$err'"
-done
+done <"$here/../release/fixtures/invalid-package-tags.txt"
 run v0.1.0 "${commit:0:12}"
 [[ $status == 1 && $err == *"is not a commit's full name"* && ! -e $work/answers/asked ]] || fail "a short commit: status $status, err '$err'"
 

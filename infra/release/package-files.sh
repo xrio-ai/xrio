@@ -51,8 +51,7 @@ out=$4
 shift 4
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-[[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "the tag $tag is not v<version>"
-version=${BASH_REMATCH[1]}
+version=$(python3 -B "$here/package_tag.py" "$tag") || die "the tag $tag is not v<version>"
 # shellcheck source=github-api.sh
 source "$here/github-api.sh"
 # shellcheck source=../packages/pack.sh
