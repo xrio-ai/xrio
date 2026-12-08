@@ -475,8 +475,13 @@ class SourceArchiveTests(unittest.TestCase):
             guide = archive.extractfile("REBUILDING.md").read()
             self.assertIn(b"chrome_pgo_phase = 0", guide)
             self.assertIn(b"autoninja -C out/pgoinstr chrome chromedriver", guide)
-            self.assertIn(b"--enable-field-trial-config=benchmarking", guide)
-            self.assertIn(b"--viewport=headless", guide)
+            self.assertIn(
+                b"-            cmd += ['--enable-field-trial-config=benchmarking']\n"
+                b"+            cmd += ['--viewport=headless']\n"
+                b"             cmd += ['--'] + browser_args",
+                guide,
+            )
+            self.assertIn(b"`unset DISPLAY WAYLAND_DISPLAY`", guide)
             self.assertIn(b"vpython3 tools/pgo/generate_profile.py", guide)
             shortened = self.root / "shortened.tar.xz"
             with tarfile.open(shortened, "w:xz") as incomplete:
