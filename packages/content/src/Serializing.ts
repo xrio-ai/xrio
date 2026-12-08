@@ -261,6 +261,8 @@ export const serializeWithin = (
     const next = entry.node
     if (isText(next)) {
       const text = next.data
+      // HTML and JSON escapes can only increase the length.
+      if (!fits(text.length)) return undefined
       if (measure === "characters" && fits(mostWritten * text.length)) {
         // It fits however its escapes write it, so it is written, then counted.
         const part = entry.inRawText ? text : escapeText(text)
@@ -282,7 +284,9 @@ export const serializeWithin = (
       if (!addAsIs(counted, () => quirks ? quirksDocumentType : `<!DOCTYPE ${next.name}>`)) return undefined
     } else if (isElement(next)) {
       const html = isHtmlIn(next, entry.place)
-      if (measure === "characters" && fits(mostWritten * startTagLengthOf(next, "unescaped"))) {
+      const unescaped = measure === "characters" ? startTagLengthOf(next, "unescaped") : undefined
+      if (unescaped !== undefined && !fits(unescaped)) return undefined
+      if (unescaped !== undefined && fits(mostWritten * unescaped)) {
         // It fits however its escapes write it, so it is written, then counted.
         const tag = startTagOf(next)
         add(tag, tag.length)
