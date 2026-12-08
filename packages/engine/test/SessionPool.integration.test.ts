@@ -176,6 +176,38 @@ const lifecycleReports = (received: ReadonlyArray<{ readonly line: string }>) =>
     return [{ when: report.get("when"), zone: report.get("zone"), froze: report.get("froze") === "true" }]
   })
 
+// A page that reports, as one `/visibility-report` request 3 seconds after it
+// starts, its own `page` parameter, whether it read itself hidden at any of
+// its checks every 50 milliseconds, and how many animation frames it got in
+// its last second. A covered window's page turns hidden about a second after
+// it loads, where the browser follows windows' occlusion, as on macOS. It
+// checks by polling rather than with a `visibilitychange` listener, which
+// leaves what the page runs the same whether or not it turns hidden.
+const visibilityPage = `<!DOCTYPE html><script>
+const start = performance.now()
+let hidden = false
+let frames = 0
+setInterval(() => { if (document.visibilityState !== "visible") hidden = true }, 50)
+const count = (time) => {
+  if (time - start >= 2000) frames++
+  requestAnimationFrame(count)
+}
+requestAnimationFrame(count)
+setTimeout(() => {
+  const page = new URLSearchParams(location.search).get("page")
+  navigator.sendBeacon("/visibility-report?" + new URLSearchParams({ page, hidden: String(hidden), frames: String(frames) }))
+}, 3000)
+</script>`
+
+/** What `/visibility` pages reported to the site, each as its page, whether it was ever hidden and its last second's frames. */
+const visibilityReports = (received: ReadonlyArray<{ readonly line: string }>) =>
+  received.flatMap(({ line }) => {
+    const target = line.split(" ")[1] ?? ""
+    if (!target.startsWith("/visibility-report?")) return []
+    const report = new URLSearchParams(target.slice("/visibility-report?".length))
+    return [{ page: report.get("page"), hidden: report.get("hidden") === "true", frames: Number(report.get("frames")) }]
+  })
+
 // A local IP echo endpoint, and pages that show their timezone and hardware.
 const site = makeTextSite({
   "/trace": { status: 200, body: "h=127.0.0.1\nip=93.184.216.34\nloc=de\n" },
@@ -194,6 +226,7 @@ addEventListener("load", () => setTimeout(() => { const end = Date.now() + 4000;
   "/renderer": { status: 200, body: rendererPage, type: "text/html" },
   "/scopes": { status: 200, body: scopesPage, type: "text/html" },
   "/lifecycle": { status: 200, body: lifecyclePage, type: "text/html" },
+  "/visibility": { status: 200, body: visibilityPage, type: "text/html" },
   "/scopes-frame": {
     status: 200,
     body: `<!DOCTYPE html><script>${reading}parent.postMessage(read(), "*")</script>`,
@@ -710,6 +743,36 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         assert.deepStrictEqual(session.location, { country: germany, city: "Berlin", timezone: "Europe/Berlin" })
         assert.strictEqual(yield* timezoneShown(session, origin), "Europe/Berlin -60")
         assert.isAbove(yield* session.transferred, 0)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "keeps every page of Sessions open at once in one launch visible, with its animation frames, though their windows overlap",
+    () =>
+      Effect.gen(function*() {
+        const { origin, received } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        const sessions = yield* Effect.all(
+          [pool.fresh({ os: machine }), pool.fresh({ os: machine }), pool.fresh({ os: machine })],
+          { concurrency: "unbounded" }
+        )
+        for (const session of sessions) {
+          assert.strictEqual(session.browserContext.connection, sessions[0]?.browserContext.connection)
+        }
+        // Each page's window opens where the one before it did, over it.
+        const pages = yield* Effect.forEach(sessions, (session) => session.openPage)
+        yield* Effect.forEach(
+          pages,
+          (page, index) => Page.navigate(page, `${origin}/visibility?page=${index}`, { maxWait }),
+          { concurrency: "unbounded" }
+        )
+        yield* eventually(() => visibilityReports(received).length === pages.length, maxWait)
+        const reports = visibilityReports(received).toSorted((a, b) => (a.page ?? "").localeCompare(b.page ?? ""))
+        assert.deepStrictEqual(
+          reports.map(({ hidden, page }) => ({ page, hidden })),
+          pages.map((_, index) => ({ page: String(index), hidden: false }))
+        )
+        for (const { frames, page } of reports) assert.isAbove(frames, 0, `page ${page}'s animation frames`)
       })
   )
 
