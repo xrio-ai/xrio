@@ -627,12 +627,14 @@ const existingOnWindows = Effect.fn("SkillCommand.existingOnWindows")(function*(
 
 /**
  * The file system calls an install makes at the skill file's place: the open
- * of what is there and of the new file, and the link, rename and removal that
- * put the new file in place. Node's own, but where a test makes one fail, as an
- * `unlink` with `EIO`, or wait for ever.
+ * of what is there and of the new file, the read of the new file back, and
+ * the link, rename and removal that put the new file in place. Node's own,
+ * but where a test makes one fail, as an `unlink` with `EIO`, or wait for
+ * ever.
  */
 export interface PlacingCalls {
   readonly open: (path: string, flags: number, mode: number) => Promise<FileHandle>
+  readonly readFile: (path: string) => Promise<Uint8Array>
   readonly link: (existing: string, path: string) => Promise<void>
   readonly rename: (from: string, to: string) => Promise<void>
   readonly unlink: (path: string) => Promise<void>
@@ -640,7 +642,7 @@ export interface PlacingCalls {
 
 /** The file system calls an install makes at the skill file's place: Node's own, unless a test gives others. */
 export const SkillPlacing = Context.Reference<PlacingCalls>("xrio/xrio/SkillCommand/SkillPlacing", {
-  defaultValue: () => ({ open, link, rename, unlink })
+  defaultValue: () => ({ open, readFile: (path) => readFile(path), link, rename, unlink })
 })
 
 /**
@@ -663,9 +665,9 @@ export const SkillPlacing = Context.Reference<PlacingCalls>("xrio/xrio/SkillComm
  * file, if it stays, is `.SKILL.md.<twelve hexadecimal digits>` beside the
  * skill file, which no tool reads as a skill and no later run removes.
  *
- * On Windows, the new file is read back before it is put in place
- * (`readsBack`), and removed, as on any failure, when it cannot be read or
- * reads back otherwise.
+ * The new file is read back before it is put in place (`readsBack`), and
+ * removed, as on any failure, when it cannot be read or reads back
+ * otherwise.
  *
  * It is not synced to the disk before it is put in place: a loss of power
  * just after it can leave the file empty, which the next run refuses as a
@@ -747,7 +749,7 @@ const writeWhole = Effect.fn("SkillCommand.writeWhole")(function*(
       Effect.gen(function*() {
         yield* writing(folder, () => file.writeFile(text))
         yield* writing(folder, () => file.close())
-        if (onWindows) yield* readsBack(staged, path, text)
+        yield* readsBack(calls, staged, path, text)
         return yield* putInPlace
       }),
     // Run only once this run's open made the new file: closed, its own failure let go, and removed unless put in
@@ -781,32 +783,42 @@ const writeWhole = Effect.fn("SkillCommand.writeWhole")(function*(
 })
 
 /**
- * On Windows, the new file at `staged`, for the skill file's place `path`,
- * read back whole by a plain open, as the tool opens the skill, with no
- * backup semantics, and compared with `text`, the bytes written: a folder
- * may pass on to a file made in it a list that lets this user write it but
- * not read it, which the lists' checks do not tell, since which groups this
- * user is in is not read. A file this user may not read is a refusal; one
+ * The new file at `staged`, for the skill file's place `path`, read back
+ * whole through `calls` and compared with `text`, the bytes written: on
+ * Windows a folder may pass on to a file made in it a list that lets this
+ * user write it but not read it, which the lists' checks do not tell, since
+ * which groups this user is in is not read; elsewhere a umask may leave it
+ * no read bit for its owner. A file this user may not read is a refusal; one
  * that cannot be read for another reason, or reads back otherwise, a step
  * that failed.
+ *
+ * Node's open, as libuv makes it on Windows, asks for backup semantics on
+ * every file, so that it can open a folder too: a process whose token has
+ * SeBackupPrivilege enabled reads the file past its list, and the read-back
+ * passes there for a file the tool, run without that privilege, cannot
+ * read. That is a stated limit.
  */
-const readsBack = (staged: string, path: string, text: string) =>
-  systemCall(() => readFile(staged)).pipe(
+const readsBack = Effect.fn("SkillCommand.readsBack")(function*(
+  calls: PlacingCalls,
+  staged: string,
+  path: string,
+  text: string
+) {
+  const bytes = yield* systemCall(() => calls.readFile(staged)).pipe(
     Effect.mapError(({ code }) =>
       code === "EACCES" || code === "EPERM"
         ? new SkillRefused({
           reason: `${path}: the file written for it could not be read back by this user${
             codeWords(code)
-          }, as its folder passes on to a file made in it a list that does not let this user read it: ${advice}`
+          }, as the access list or mode it took does not let this user read it: ${advice}`
         })
         : new SkillNotWritten({ reason: `${path}: the file written for it could not be read back${codeWords(code)}` })
-    ),
-    Effect.flatMap((bytes) =>
-      bytes.equals(Buffer.from(text, "utf8"))
-        ? Effect.void
-        : Effect.fail(new SkillNotWritten({ reason: `${path}: the file written for it reads back otherwise` }))
     )
   )
+  if (!Buffer.from(bytes).equals(Buffer.from(text, "utf8"))) {
+    return yield* new SkillNotWritten({ reason: `${path}: the file written for it reads back otherwise` })
+  }
+})
 
 /** What `xrio skill install` did for one tool. */
 type Outcome = "written" | "updated" | "replaced" | "unchanged"

@@ -18,7 +18,7 @@ import {
   symlinkSync,
   writeFileSync
 } from "node:fs"
-import { link, open, rename, unlink } from "node:fs/promises"
+import { link, open, readFile, rename, unlink } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join, sep, win32 } from "node:path"
@@ -715,6 +715,23 @@ const madePassingNothing = Effect.fn("SkillCommand.test.madePassingNothing")(fun
   yield* WindowsSecurity.makeFolder(at, `D:PAI(A;;FA;;;${user})(A;;FA;;;SY)`)
 })
 
+/**
+ * Whether this process's token has SeBackupPrivilege enabled, as Windows'
+ * own `whoami /priv` reads the token it passes on, with the line it gives for
+ * it: a token that has it enabled reads a file past its access list through
+ * Node's open, which asks for backup semantics.
+ */
+const backupPrivilege = (() => {
+  if (process.platform !== "win32") return { enabled: false, line: "" }
+  const shown = spawnSync(
+    join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "whoami.exe"),
+    ["/priv", "/fo", "csv", "/nh"],
+    { windowsHide: true, encoding: "utf8" }
+  )
+  const line = shown.stdout.split(/\r?\n/u).find((each) => each.startsWith(`"SeBackupPrivilege",`)) ?? ""
+  return { enabled: line.endsWith(`,"Enabled"`), line }
+})()
+
 /** Runs Windows' own `subst`, which gives a folder a drive letter, with `args`. */
 const subst = (...args: Array<string>) =>
   spawnSync(join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "subst.exe"), args, { windowsHide: true })
@@ -871,8 +888,13 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       }
     }).pipe(Effect.scoped))
 
-  it.effect("writes no skill file this user could not read back, leaving nothing in its folder", () =>
-    Effect.gen(function*() {
+  it.effect("writes no skill file this user could not read back, leaving nothing in its folder", (context) => {
+    // Node's open asks for backup semantics, as libuv makes it, so such a token reads the file past its list.
+    context.skip(
+      backupPrivilege.enabled,
+      `this process's token has SeBackupPrivilege enabled, as whoami /priv reads it: ${backupPrivilege.line}`
+    )
+    return Effect.gen(function*() {
       const home = yield* folder
       mkdirSync(join(home, ".claude", "skills"), { recursive: true })
       const user = yield* AccessList.user
@@ -885,7 +907,8 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
       assert.include(ran.stderr, `${join(home, claude)}: the file written for it could not be read back by this user`)
       assert.deepStrictEqual(readdirSync(join(home, dirname(claude))), [])
-    }).pipe(Effect.scoped))
+    }).pipe(Effect.scoped)
+  })
 
   it.effect("replaces with --force a file link of this user's, never what it leads to, and refuses it without", () =>
     Effect.gen(function*() {
@@ -1155,6 +1178,40 @@ describe("the skill file's stamp", () => {
 const failure = (code: string) => Object.assign(new Error(code), { code })
 
 describe("xrio skill install, where the system refuses a call that puts the file in place", () => {
+  it.effect("removes the new file and refuses it when it cannot be read back, or reads back otherwise", () =>
+    Effect.gen(function*() {
+      const home = yield* folder
+      const skillFolder = join(home, dirname(claude))
+      const refused = yield* install(home, ["--tool", "claude"]).pipe(
+        Effect.provideService(SkillPlacing, {
+          open,
+          readFile: () => Promise.reject(failure("EACCES")),
+          link,
+          rename,
+          unlink
+        })
+      )
+      assert.strictEqual(refused.code, exitCodes.invalid_request, refused.stderr)
+      assert.include(
+        refused.stderr,
+        `${join(home, claude)}: the file written for it could not be read back by this user (EACCES)`
+      )
+      assert.deepStrictEqual(readdirSync(skillFolder), [])
+      const otherwise = yield* install(home, ["--tool", "claude"]).pipe(
+        Effect.provideService(SkillPlacing, {
+          open,
+          readFile: () => Promise.resolve(new TextEncoder().encode("other\n")),
+          link,
+          rename,
+          unlink
+        })
+      )
+      assert.strictEqual(otherwise.code, exitCodes.internal, otherwise.stderr)
+      assert.include(otherwise.stderr, `${join(home, claude)}: the file written for it reads back otherwise`)
+      assert.deepStrictEqual(readdirSync(skillFolder), [])
+      assert.strictEqual(refused.stdout + otherwise.stdout, "")
+    }).pipe(Effect.scoped))
+
   posixOnly(
     "says what it did and the file it left, with its group's warning, when the new file's first name cannot go",
     () =>
@@ -1162,7 +1219,13 @@ describe("xrio skill install, where the system refuses a call that puts the file
         const home = yield* folder
         chmodSync(home, 0o770)
         const ran = yield* install(home, ["--tool", "claude"]).pipe(
-          Effect.provideService(SkillPlacing, { open, link, rename, unlink: () => Promise.reject(failure("EIO")) })
+          Effect.provideService(SkillPlacing, {
+            open,
+            readFile,
+            link,
+            rename,
+            unlink: () => Promise.reject(failure("EIO"))
+          })
         )
         assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
         assert.strictEqual(ran.stdout, `Claude Code: wrote ${join(home, claude)}\n`)
@@ -1196,7 +1259,15 @@ describe("xrio skill install, where the system refuses a call that puts the file
         place: { home, workingDirectory: home, platform: process.platform },
         env: { CLAUDE_CONFIG_DIR: undefined },
         failingStdout: true
-      }).pipe(Effect.provideService(SkillPlacing, { open, link, rename, unlink: () => Promise.reject(failure("EIO")) }))
+      }).pipe(
+        Effect.provideService(SkillPlacing, {
+          open,
+          readFile,
+          link,
+          rename,
+          unlink: () => Promise.reject(failure("EIO"))
+        })
+      )
       assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
       assert.match(ran.stderr, /could not be removed \(EIO\): remove it\n/u)
       assert.include(ran.stderr, "xrio: cannot write to stdout")
@@ -1206,7 +1277,13 @@ describe("xrio skill install, where the system refuses a call that puts the file
     Effect.gen(function*() {
       const home = yield* folder
       const ran = yield* install(home, ["--tool", "claude"]).pipe(
-        Effect.provideService(SkillPlacing, { open, link: () => Promise.reject(failure("EPERM")), rename, unlink })
+        Effect.provideService(SkillPlacing, {
+          open,
+          readFile,
+          link: () => Promise.reject(failure("EPERM")),
+          rename,
+          unlink
+        })
       )
       assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
       assert.include(ran.stderr, "could not be linked into place (EPERM): its file system may not support hard links")
@@ -1219,6 +1296,7 @@ describe("xrio skill install, where the system refuses a call that puts the file
       const ran = yield* install(home, ["--tool", "claude"]).pipe(
         Effect.provideService(SkillPlacing, {
           open,
+          readFile,
           link,
           rename,
           unlink: (path) => unlink(path).then(() => Promise.reject(failure("ENOENT")))
@@ -1241,7 +1319,13 @@ describe("xrio skill install, where the system refuses a call that puts the file
           env: { CLAUDE_CONFIG_DIR: undefined },
           failingStderrWith: "has its group's write bit set"
         }).pipe(
-          Effect.provideService(SkillPlacing, { open, link, rename, unlink: () => Promise.reject(failure("EIO")) })
+          Effect.provideService(SkillPlacing, {
+            open,
+            readFile,
+            link,
+            rename,
+            unlink: () => Promise.reject(failure("EIO"))
+          })
         )
         assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
         // The warning could not be written; the line naming the file left is written all the same, and the run then
@@ -1269,6 +1353,7 @@ describe("xrio skill install, where the system refuses a call that puts the file
       }).pipe(
         Effect.provideService(SkillPlacing, {
           open,
+          readFile,
           link: () => {
             atLink.resolve()
             return new Promise<void>(() => {})
@@ -1297,6 +1382,7 @@ describe("xrio skill install, where the system refuses a call that puts the file
       }).pipe(
         Effect.provideService(SkillPlacing, {
           open,
+          readFile,
           link: () => {
             atLink.resolve()
             return new Promise<void>(() => {})
@@ -1322,6 +1408,7 @@ describe("xrio skill install, where the system refuses a call that puts the file
         interruptedAt: atOpen.promise
       }).pipe(
         Effect.provideService(SkillPlacing, {
+          readFile,
           open: (path, flags, mode) => {
             opened.push(path)
             if (path.endsWith(`${sep}SKILL.md`)) return open(path, flags, mode)
@@ -1354,6 +1441,7 @@ describe("xrio skill install, where the system refuses a call that puts the file
       }).pipe(
         Effect.provideService(SkillPlacing, {
           open,
+          readFile,
           link: () => Promise.reject(failure("EPERM")),
           rename,
           unlink: () => {
@@ -1380,6 +1468,7 @@ describe("xrio skill install, where the system refuses a call that puts the file
           interruptedAt: atPlace.promise
         }).pipe(
           Effect.provideService(SkillPlacing, {
+            readFile,
             open: (path, flags, mode) => {
               if (!path.endsWith("/SKILL.md")) return open(path, flags, mode)
               atPlace.resolve()
@@ -1423,6 +1512,7 @@ describe("xrio skill install, where the system refuses a call that puts the file
       }).pipe(
         Effect.provideService(SkillPlacing, {
           open,
+          readFile,
           link,
           rename: () => {
             atRename.resolve()
@@ -1456,6 +1546,7 @@ describe("xrio skill install, where the system refuses a call that puts the file
       const ran = yield* install(home, ["--tool", "claude"]).pipe(
         Effect.provideService(SkillPlacing, {
           open,
+          readFile,
           link: () => Promise.reject(failure("EPERM")),
           rename,
           unlink: () => Promise.reject(failure("EACCES"))
