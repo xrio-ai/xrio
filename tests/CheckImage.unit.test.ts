@@ -509,6 +509,14 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
       put(join("package", "package", name), text)
       put(join("image", "root", "opt/xrio/lib/node_modules/xrio-dev", name), text)
     }
+    for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"]) {
+      put(join("image", "root", "licenses", "xrio", name), readFileSync(pathOf("package", "package", name)))
+    }
+    for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.html", "xrio-browser.spdx.json"]) {
+      const text = `browser ${name}\n`
+      put(join("image", "root", "opt", "xrio", "browser", name), text)
+      put(join("image", "root", "licenses", "xrio-browser", name), text)
+    }
 
     put("image/user", "10001:10001\n")
     put("image/entrypoint", "/usr/local/bin/xrio-start\n")
@@ -584,6 +592,21 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
     says: () => string
     waitsOn?: ReadonlyArray<ReadonlyArray<string>>
   }> = [
+    {
+      name: "a missing browser SPDX document in /licenses",
+      breaks: () => rmSync(pathOf("image/root/licenses/xrio-browser/xrio-browser.spdx.json")),
+      says: () => "/licenses/xrio-browser/xrio-browser.spdx.json is missing or empty"
+    },
+    {
+      name: "a different browser notice in /licenses",
+      breaks: () => put("image/root/licenses/xrio-browser/THIRD_PARTY_NOTICES.html", "a different build's notices"),
+      says: () => "/licenses/xrio-browser/THIRD_PARTY_NOTICES.html is not the installed browser's"
+    },
+    {
+      name: "a different command notice in /licenses",
+      breaks: () => put("image/root/licenses/xrio/THIRD_PARTY_NOTICES.txt", "a different package's notices"),
+      says: () => "/licenses/xrio/THIRD_PARTY_NOTICES.txt is not package/THIRD_PARTY_NOTICES.txt"
+    },
     {
       name: "a packed package without its NOTICE",
       breaks: () => rmSync(pathOf("package/package/NOTICE")),

@@ -97,6 +97,8 @@ COPY --from=node /opt/node/LICENSE /licenses/node/LICENSE
 COPY --from=node /opt/xrio /opt/xrio
 COPY --from=browser /opt/xrio/browser /opt/xrio/browser
 COPY --from=browser /opt/xrio/dbip-city-lite.mmdb /opt/xrio/dbip-city-lite.mmdb
+COPY --from=browser /opt/xrio/browser/LICENSE /opt/xrio/browser/NOTICE /opt/xrio/browser/THIRD_PARTY_NOTICES.html /opt/xrio/browser/xrio-browser.spdx.json /licenses/xrio-browser/
+COPY --from=node /opt/xrio/lib/node_modules/xrio-dev/LICENSE /opt/xrio/lib/node_modules/xrio-dev/NOTICE /opt/xrio/lib/node_modules/xrio-dev/THIRD_PARTY_NOTICES.txt /licenses/xrio/
 # The location database's credit, which its license asks to go wherever it
 # does, from the package that carries it.
 COPY --from=node /opt/xrio/lib/node_modules/xrio-dev/LOCATION_DATABASE_NOTICE.txt /licenses/LOCATION_DATABASE_NOTICE.txt
@@ -128,11 +130,17 @@ CMD ["serve"]
 # gzip file build.sh checked and unpacked, which a release's pin names.
 # Last, so that a new commit rebuilds no layer.
 ARG XRIO_REVISION
+ARG XRIO_VERSION
 ARG XRIO_PACKAGE_SHA256
 ARG BROWSER_ARCHIVE_SHA256
 ARG LOCATION_DATABASE_SHA256
 ARG LOCATION_DATABASE_DOWNLOAD_SHA256
 LABEL org.opencontainers.image.revision="${XRIO_REVISION}" \
+  org.opencontainers.image.source="https://github.com/xrio-dev/xrio" \
+  org.opencontainers.image.licenses="AGPL-3.0-only" \
+  com.xrio.source.ghcr="ghcr.io/xrio-dev/xrio:${XRIO_VERSION}-source" \
+  com.xrio.source.docker-hub="docker.io/xriodev/xrio:${XRIO_VERSION}-source" \
+  com.xrio.source.release="https://github.com/xrio-dev/xrio/releases/download/v${XRIO_VERSION}/xrio-image-${XRIO_VERSION}-source.tar.xz" \
   com.xrio.package.sha256="${XRIO_PACKAGE_SHA256}" \
   com.xrio.browser-archive.sha256="${BROWSER_ARCHIVE_SHA256}" \
   com.xrio.location-database.sha256="${LOCATION_DATABASE_SHA256}" \

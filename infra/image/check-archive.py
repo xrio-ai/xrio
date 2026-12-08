@@ -46,6 +46,7 @@ DATABASE = PurePosixPath("opt/xrio/dbip-city-lite.mmdb")
 PLATFORM = "linux-x64"
 
 REVISION_LABEL = "org.opencontainers.image.revision"
+REPOSITORY = "https://github.com/xrio-dev/xrio"
 SUM_LABELS = {
     "package": "com.xrio.package.sha256",
     "browser archive": "com.xrio.browser-archive.sha256",
@@ -243,6 +244,16 @@ def check(path, commit, version, unpinned=False, release_list=None, sha256_file=
         package = read_json(archive, where[PACKAGE_JSON], PACKAGE_JSON)
         if package.get("name") != "xrio-dev" or package.get("version") != version:
             raise Refused(f"the image's package is {package.get('name')} {package.get('version')}, not xrio-dev {version}")
+        source_labels = {
+            "org.opencontainers.image.source": REPOSITORY,
+            "org.opencontainers.image.licenses": "AGPL-3.0-only",
+            "com.xrio.source.ghcr": f"ghcr.io/xrio-dev/xrio:{version}-source",
+            "com.xrio.source.docker-hub": f"docker.io/xriodev/xrio:{version}-source",
+            "com.xrio.source.release": f"{REPOSITORY}/releases/download/v{version}/xrio-image-{version}-source.tar.xz",
+        }
+        for label, expected in source_labels.items():
+            if labels.get(label) != expected:
+                raise Refused(f"the image's label {label} does not name {expected}")
         pinned = where[PIN] is not None
         if not pinned and not unpinned:
             raise Refused("the image's package pins no build of Xrio Browser, as a release's does")

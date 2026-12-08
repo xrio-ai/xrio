@@ -39,6 +39,11 @@ DATABASE_PATH = "opt/xrio/dbip-city-lite.mmdb"
 def labels(**changes):
     values = {
         "org.opencontainers.image.revision": COMMIT,
+        "org.opencontainers.image.source": "https://github.com/xrio-dev/xrio",
+        "org.opencontainers.image.licenses": "AGPL-3.0-only",
+        "com.xrio.source.ghcr": "ghcr.io/xrio-dev/xrio:0.1.0-source",
+        "com.xrio.source.docker-hub": "docker.io/xriodev/xrio:0.1.0-source",
+        "com.xrio.source.release": "https://github.com/xrio-dev/xrio/releases/download/v0.1.0/xrio-image-0.1.0-source.tar.xz",
         "com.xrio.package.sha256": PACKAGE_SUM,
         "com.xrio.browser-archive.sha256": BROWSER_SUM,
         "com.xrio.location-database.sha256": DATABASE_SUM,
@@ -130,6 +135,19 @@ class CheckArchive(unittest.TestCase):
         # The pin's length is the download's, not the unpacked file's, and is not held to it.
         self.assertNotEqual(len(DOWNLOAD), len(DATABASE))
         self.assertIn(f"location database {DATABASE_SUM}, {len(DATABASE)} bytes, unpacked from it", lines)
+
+    def test_refuses_missing_or_different_corresponding_source_labels(self):
+        for label in (
+            "org.opencontainers.image.source",
+            "org.opencontainers.image.licenses",
+            "com.xrio.source.ghcr",
+            "com.xrio.source.docker-hub",
+            "com.xrio.source.release",
+        ):
+            for value in (None, "somewhere-else"):
+                with self.subTest(label=label, value=value):
+                    path = archive(self.folder.name, config_labels=labels(**{label: value}))
+                    self.refused(path, label)
 
     def test_release_list_requires_the_same_build(self):
         path = archive(self.folder.name)

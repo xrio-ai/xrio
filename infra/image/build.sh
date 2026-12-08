@@ -159,6 +159,11 @@ is_commit() {
   [[ $1 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
 }
 
+# Leave room for the source tag's suffix within Docker's 128-character limit.
+is_version() {
+  [[ ${#1} -le 121 && $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+}
+
 context() {
   (($# == 6 || $# == 8)) || usage
   local dir=$1 commit=$2 archive=$3 archive_sum=$4 download=$5 download_sum=$6
@@ -198,8 +203,10 @@ context() {
   }
   # shellcheck source=../packages/pack.sh
   source "$source/infra/packages/pack.sh"
-  local packed
+  local packed version
   packed="$(pack_package "$source/apps/xrio" "$work" "$@")" || die "the xrio package did not build or pack"
+  version="$(node -p 'require(process.argv[1]).version' "$source/apps/xrio/package.json")"
+  is_version "$version" || die "the command package has no version usable in an image tag"
   # No image carries the Widevine download, whatever widevineShips says, as check-image.sh holds too, of the
   # package given to it and of the one installed in the image. The check is this checkout's, the builder's, not the
   # commit's, so that a commit made before it builds, and is checked all the same.
@@ -220,6 +227,7 @@ context() {
   install -m 0755 -- "$source/infra/image/start.sh" "$dir/start.sh"
   printf '%s\n' \
     "XRIO_REVISION=$commit" \
+    "XRIO_VERSION=$version" \
     "XRIO_PACKAGE_SHA256=$(sha256_of "$dir/xrio.tgz")" \
     "BROWSER_ARCHIVE_SHA256=$archive_sum" \
     "LOCATION_DATABASE_SHA256=$(sha256_of "$dir/location-database.mmdb")" \
@@ -237,7 +245,8 @@ image() {
   while IFS= read -r line; do
     [[ $line =~ ^[A-Z][A-Z0-9_]*=[0-9a-f]{64}$ ]] ||
       { [[ $line == XRIO_REVISION=* ]] && is_commit "${line#XRIO_REVISION=}"; } ||
-      die "$dir/build-args holds a line other than NAME=<SHA-256> or XRIO_REVISION=<commit>"
+      { [[ $line == XRIO_VERSION=* ]] && is_version "${line#XRIO_VERSION=}"; } ||
+      die "$dir/build-args holds a line other than a SHA-256, XRIO_REVISION=<commit> or XRIO_VERSION=<version>"
     arguments+=(--build-arg "$line")
   done < "$dir/build-args"
   docker build --quiet --tag "$tag" "${arguments[@]}" "$@" "$dir"

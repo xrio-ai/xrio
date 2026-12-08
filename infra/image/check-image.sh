@@ -186,6 +186,18 @@ for notice in "${notices[@]#./}"; do
   holds "$package/$notice" "$work/packed/package/$notice" "package/$notice of $packed"
 done
 
+for notice in LICENSE NOTICE THIRD_PARTY_NOTICES.txt; do
+  holds "/licenses/xrio/$notice" "$work/packed/package/$notice" "package/$notice of $packed"
+done
+
+for notice in LICENSE NOTICE THIRD_PARTY_NOTICES.html xrio-browser.spdx.json; do
+  copy="/licenses/xrio-browser/$notice"
+  installed="/opt/xrio/browser/$notice"
+  in_image "test -s '$copy' && test -f '$copy' && test ! -L '$copy'" || fail "$copy is missing or empty"
+  in_image "cat -- '$installed'" > "$work/browser-license" || fail "the image cannot read $installed"
+  holds "$copy" "$work/browser-license" "the installed browser's $notice"
+done
+
 in_image_reading 'node --input-type=module-typescript - /opt/xrio/browser/resources.pak' "$here/BrowserCredits.ts" > "$work/credits" 2>&1 ||
   fail "the browser's credits are missing: $(first_lines "$work/credits")"
 
