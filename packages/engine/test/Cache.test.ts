@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import {
+  Array as Arr,
   Cause,
   Clock,
   Context,
@@ -828,10 +829,17 @@ describe("Cache", () => {
       // nothing to do with the order they were stored in.
       yield* Effect.scoped(Effect.gen(function*() {
         const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
-        for (let index = 0; index < 501; index++) {
-          yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at)
-            VALUES (${named({ url: `https://example.com/${index}` }).key}, 0, ${10 * hour})`
-        }
+        // In one statement, so one commit. As 501 commits, each synced to disk,
+        // the rows took over 2 seconds of the case's 3 on a hosted Windows
+        // runner beside the Engine's other tests, whose writes keep the disk
+        // busy; there the case ran past its limit in some runs.
+        yield* sql`INSERT INTO cache_entries ${
+          sql.insert(Arr.makeBy(501, (index) => ({
+            key: named({ url: `https://example.com/${index}` }).key,
+            stored_at: 0,
+            expires_at: 10 * hour
+          })))
+        }`
       }))
       yield* TestClock.setTime(2 * hour)
       const removed = yield* removals
@@ -849,10 +857,13 @@ describe("Cache", () => {
       // 501 results, one more than a batch, stored at an hour and a half and
       // kept 10 hours, now 2 hours on: within the hour this Engine keeps
       // results, so only the lowering brings their times down.
-      for (let index = 0; index < 501; index++) {
-        yield* storage.sql`INSERT INTO cache_entries (key, stored_at, expires_at)
-          VALUES (${named({ url: `https://example.com/${index}` }).key}, ${1.5 * hour}, ${10 * hour})`
-      }
+      yield* storage.sql`INSERT INTO cache_entries ${
+        storage.sql.insert(Arr.makeBy(501, (index) => ({
+          key: named({ url: `https://example.com/${index}` }).key,
+          stored_at: 1.5 * hour,
+          expires_at: 10 * hour
+        })))
+      }`
       yield* TestClock.setTime(2 * hour)
       // Room for the first batch's change above the floor, each written to
       // the log and the database's pages on the file system alone, and none
@@ -891,10 +902,13 @@ describe("Cache", () => {
       const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       // A batch of results kept longer than this Engine's hour, as above.
-      for (let index = 0; index < 500; index++) {
-        yield* storage.sql`INSERT INTO cache_entries (key, stored_at, expires_at)
-          VALUES (${named({ url: `https://example.com/${index}` }).key}, ${1.5 * hour}, ${10 * hour})`
-      }
+      yield* storage.sql`INSERT INTO cache_entries ${
+        storage.sql.insert(Arr.makeBy(500, (index) => ({
+          key: named({ url: `https://example.com/${index}` }).key,
+          stored_at: 1.5 * hour,
+          expires_at: 10 * hour
+        })))
+      }`
       yield* TestClock.setTime(2 * hour)
       // A byte short of the room the batch's change takes above the floor,
       // its log and the database's pages: room that a smaller figure for
@@ -1181,12 +1195,12 @@ describe("Cache", () => {
       const fileSystem = yield* FileSystem.FileSystem
       const directory = yield* newStateDirectory
       // 501 results, expired an hour ago, one more than a batch.
-      const keys = Array.from({ length: 501 }, (_, index) => `expired-${String(index).padStart(3, "0")}`)
+      const keys = Arr.makeBy(501, (index) => `expired-${String(index).padStart(3, "0")}`)
       yield* Effect.scoped(Effect.gen(function*() {
         const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
-        for (const key of keys) {
-          yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${key}, 0, ${hour})`
-        }
+        yield* sql`INSERT INTO cache_entries ${
+          sql.insert(Arr.map(keys, (key) => ({ key, stored_at: 0, expires_at: hour })))
+        }`
       }))
       yield* fileSystem.makeDirectory(`${directory}/cache`)
       for (const key of keys) yield* fileSystem.writeFileString(`${directory}/cache/${key}.json`, "{}")
