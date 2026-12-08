@@ -48,8 +48,8 @@ export const launchScreen = { width: 1920, height: 1080 }
  * `XRIO_BROWSER_PATH`; without it the tests fail
  * rather than skip, since a parity run that checked nothing must not pass.
  *
- * Returns the connection and an `exitCode` effect so a regression can check
- * clean shutdown before leaving its scope.
+ * Returns the connection, an `exitCode` effect so a regression can check
+ * clean shutdown, and the `userDataDir` the browser was started with.
  *
  * `existingUserDataDir` lets a regression prepare installed components before
  * launch. Its caller owns that directory, its `Local State` and `Preferences`
@@ -159,7 +159,7 @@ export const launch = Effect.fn("Launch.launch")(function*(
   )
   // As the driver does, a browser that started is one that answers.
   yield* connection.send("Browser.getVersion", {}, { timeout: Duration.seconds(30) })
-  return { ...connection, exitCode: handle.exitCode }
+  return { ...connection, exitCode: handle.exitCode, userDataDir }
 })
 
 /** A browser `launch` started: its connection, and its exit code once it ends. */
