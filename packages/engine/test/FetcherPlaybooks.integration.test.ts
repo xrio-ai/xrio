@@ -163,7 +163,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             timeoutMs: 10_000 * timeScale,
             retryRules: { waitMs: 15_000 * timeScale }
           })),
-          yield* ended(fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 3_000 }))),
+          // The timeout must leave time to prepare a Session and ask for the
+          // stalled page, so the Playbook has an attempt to count under ASan.
+          yield* ended(fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 3_000 * timeScale }))),
           yield* ended(fetcher.fetch(yield* request({ url: `http://127.0.0.1:${unusedPort}/` }))),
           // Neither a file to download nor a TLS handshake that failed before any
           // request was sent tells anything of the Site.
