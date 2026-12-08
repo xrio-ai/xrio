@@ -4,7 +4,7 @@
 import { personasHere } from "@xrio-dev/engine/test/Presenting"
 import { Effect } from "effect"
 import { beforeEach, inject } from "vitest"
-import { skipReason } from "./NoPersona.ts"
+import { type PersonaRegression, skipReason } from "./NoPersona.ts"
 
 /**
  * The build's refusal of any Persona, from its answer to the project's setup
@@ -20,14 +20,20 @@ import { skipReason } from "./NoPersona.ts"
 export const buildPersonaSkip = skipReason(inject("buildPersonaAnswer") ?? undefined, personasHere)
 
 /**
- * Skips every case of the block it is called in, with the build's answer as
- * the reason, on a build that applies no Persona, and fails each with a
- * `PersonaRegression` where the Engine presents Personas. Called first in a
- * block whose every case needs a Persona.
+ * Skips every case of the block it is called in with the reason `skip` gives,
+ * when it gives one, and fails each with what it fails with.
  */
-export const skipAllWithoutPersonas = (): void => {
+export const skipAllBy = (skip: Effect.Effect<string | undefined, PersonaRegression>): void => {
   beforeEach(async (test) => {
-    const reason = await Effect.runPromise(buildPersonaSkip)
+    const reason = await Effect.runPromise(skip)
     test.skip(reason !== undefined, reason)
   })
 }
+
+/**
+ * Skips every case of the block it is called in, with the build's answer as
+ * the reason, on a build that applies no Persona, and fails each with a
+ * `PersonaRegression` where the Engine presents Personas (`buildPersonaSkip`).
+ * Called first in a block whose every case needs a Persona.
+ */
+export const skipAllWithoutPersonas = (): void => skipAllBy(buildPersonaSkip)

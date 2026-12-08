@@ -37,19 +37,18 @@ export class PersonaRegression extends Schema.TaggedError<PersonaRegression>()("
  * true, so that such a build fails the cases rather than passing them by
  * skipping.
  */
-export const skipReason = (
+export const skipReason = Effect.fn("NoPersona.skipReason")(function*(
   answer: string | undefined,
   personasExpected: boolean
-): Effect.Effect<string | undefined, PersonaRegression> => {
-  if (answer === undefined || !answer.startsWith(noPersonaAnswer)) return Effect.succeed(undefined)
-  return personasExpected
-    ? Effect.fail(
-      new PersonaRegression({
-        message: `The build refuses every Persona on a system where the Engine presents Personas: ${answer}`
-      })
-    )
-    : Effect.succeed(answer)
-}
+) {
+  if (answer === undefined || !answer.startsWith(noPersonaAnswer)) return undefined
+  if (personasExpected) {
+    return yield* new PersonaRegression({
+      message: `The build refuses every Persona on a system where the Engine presents Personas: ${answer}`
+    })
+  }
+  return answer
+})
 
 /**
  * Asks the build at `executablePath` for a Session with an empty Persona, in
