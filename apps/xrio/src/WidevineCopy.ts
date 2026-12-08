@@ -31,7 +31,7 @@ const maxManifestBytes = 64 * 1024
 const maxLibraryBytes = 128 * 1024 * 1024
 
 /** A module as read from a folder: the folder, as the system resolves it, its version, and its two files' bytes. */
-export interface Found {
+interface Found {
   readonly folder: string
   readonly version: string
   readonly manifest: Uint8Array
@@ -97,7 +97,7 @@ const isElfForX64 = (bytes: Uint8Array) =>
  * The module in `folder`, as the module's comment says it is read, or why
  * none can be taken from there: none where `folder` is not there.
  */
-export const readModule = Effect.fn("WidevineCopy.readModule")(function*(folder: string) {
+const readModule = Effect.fn("WidevineCopy.readModule")(function*(folder: string) {
   const resolved = yield* SessionPool.resolvedBySystem(folder)
   if (Option.isNone(resolved)) return Option.none<Found>()
   const chain = yield* WidevineFolder.closedChainProblem(resolved.value, "the folder")
@@ -148,7 +148,7 @@ const compareVersions = (a: string, b: string) => {
  * module found that cannot be taken is passed over for another, and named
  * in the refusal where none can be taken.
  */
-export const found = Effect.fn("WidevineCopy.found")(function*(
+const found = Effect.fn("WidevineCopy.found")(function*(
   named: Option.Option<string>,
   places: { readonly installed: string; readonly updated: string }
 ) {
@@ -186,7 +186,7 @@ export const found = Effect.fn("WidevineCopy.found")(function*(
 })
 
 /** What a copy did: the module put in place, or found there, and the folder it was read from. */
-export interface Copied extends WidevineFolder.Placed {
+interface Copied extends WidevineFolder.Placed {
   readonly from: string
 }
 

@@ -196,7 +196,7 @@ export const open = Effect.fn("WidevineFolder.open")(function*(widevineFolder: s
  * not. Whether the browser can load it is the browser's to judge, as it
  * reads the manifest.
  */
-export const checkModule = Effect.fn("WidevineFolder.checkModule")(function*(folder: string, version: string) {
+const checkModule = Effect.fn("WidevineFolder.checkModule")(function*(folder: string, version: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const manifest = yield* OwnFiles.readOwnFile(joinedAsWritten(folder, "manifest.json")).pipe(
     Effect.map(Option.flatMap(({ text }) => versionInManifest(text))),

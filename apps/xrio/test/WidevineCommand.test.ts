@@ -39,10 +39,10 @@ const collect = (into: Array<string>) => () =>
  * asked for, what was written on standard output and on standard error,
  * how `run` ended, and the module's folder in the default Widevine folder.
  */
-const withUpdateServer = <A, E>(
+const withUpdateServer = <A, E, R>(
   home: string,
   env: Readonly<Record<string, string>>,
-  run: Effect.Effect<A, E, Stdio.Stdio | FileSystem.FileSystem | ConfigProvider.ConfigProvider>
+  run: Effect.Effect<A, E, R>
 ) =>
   Effect.gen(function*() {
     const { asked, source } = yield* updateServer(fileOf())
