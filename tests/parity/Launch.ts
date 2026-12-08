@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
 import { Browser, Connection, PipeTransport } from "@xrio-dev/driver"
-import { Duration, Effect, FileSystem, Schema } from "effect"
+import { Duration, Effect, FileSystem, Schedule, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomUUID } from "node:crypto"
 
@@ -11,6 +11,35 @@ import { randomUUID } from "node:crypto"
 class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySetupError", {
   message: Schema.String
 }) {}
+
+/**
+ * The IDs of the browser's child processes, as `SystemInfo.getProcessInfo`
+ * gives them, or none if the browser does not answer.
+ */
+export const childProcesses = Effect.fn("Launch.childProcesses")(function*(connection: Connection.Connection) {
+  const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {}, { timeout: Duration.seconds(5) })
+  return processInfo.filter((info) => info.type !== "browser").map((info) => info.id)
+}, Effect.orElseSucceed((): ReadonlyArray<number> => []))
+
+/**
+ * Whether a process of this ID has not ended. Node's test sends no signal; on
+ * Windows it reads whether the process has its exit code yet.
+ */
+export const running = (id: number): boolean => {
+  try {
+    process.kill(id, 0)
+    return true
+  } catch (error) {
+    // The process exists, but this user may not signal it.
+    return error instanceof Error && "code" in error && error.code === "EPERM"
+  }
+}
+
+/** Waits until none of the processes `ids` names is running. */
+const ended = (ids: ReadonlyArray<number>) =>
+  Effect.sync(() => ids.some(running)).pipe(
+    Effect.repeat({ until: (left) => !left, schedule: Schedule.spaced("50 millis") })
+  )
 
 /**
  * Selects native eligibility comparison entries while keeping the driver's
@@ -73,8 +102,9 @@ export const launchScreen = { width: 1920, height: 1080 }
  * regression that shows the browser holds without them, as when a user starts
  * it without the Engine.
  *
- * Closing the scope asks the browser to close and waits for it to exit, for
- * `browserExitBound`, before it and its child processes are killed; only then
+ * Closing the scope asks the browser to close and waits for it to exit, and
+ * on Windows for its child processes to end, for `browserExitBound`, before
+ * it and its child processes are killed; only then
  * is a temporary user data directory removed. With `XRIO_BROWSER_LOG_DIR`, each browser's complete
  * stderr goes to a `parity-*.log` file there, which the native-assertion checker
  * reads, and before it is killed the browser gets as long as
@@ -151,12 +181,18 @@ export const launch = Effect.fn("Launch.launch")(function*(
   // killed. Its exit, not its pipe's close: the pipe closes while the browser
   // is still writing its profile, and on Windows a killed browser's files
   // stay open or pending deletion for a time after it ends, so removing the
-  // directory then fails. The stderr reader then records whether every
-  // process closed its end.
+  // directory then fails. On Windows its child processes are waited for too:
+  // nothing ends them with the browser there, and its network service has
+  // still held its files after the browser exited. Elsewhere the spawner
+  // waits for the browser's process group. The stderr reader then records
+  // whether every process closed its end.
   yield* Effect.addFinalizer(() =>
-    connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(
-      Effect.ignore,
-      Effect.andThen(handle.exitCode),
+    Effect.gen(function*() {
+      const children = process.platform === "win32" ? yield* childProcesses(connection) : []
+      yield* connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(Effect.ignore)
+      yield* handle.exitCode
+      yield* ended(children)
+    }).pipe(
       Effect.timeout(browserExitBound),
       Effect.ignore,
       Effect.andThen(stderr === undefined ? Effect.void : stderr.finish)
