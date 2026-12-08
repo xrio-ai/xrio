@@ -9,7 +9,7 @@ import { type EntryJson, executableOfBuildCarrying, forVersion } from "@xrio-dev
 import { buildEpoch } from "@xrio-dev/engine/test/MaxMindDb"
 import { macBundle, macExecutable } from "@xrio-dev/engine/test/ReleaseFiles"
 import { signedList } from "@xrio-dev/engine/test/ReleaseSigning"
-import { Effect, FileSystem } from "effect"
+import { Effect, FileSystem, Schema } from "effect"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createServer, type ServerResponse } from "node:http"
@@ -70,15 +70,33 @@ input.on("data", (chunk) => {
 })
 `
 
+/** A program a Windows archive is made with failed, or ran past its time. */
+class WindowsArchiveFailed extends Schema.TaggedError<WindowsArchiveFailed>()("WindowsArchiveFailed", {
+  message: Schema.String
+}) {}
+
+/** How long each program a Windows archive is made with may take. */
+const windowsArchiveStep = 60_000
+
+/** Runs `command` with `args`, failing typed where it fails or runs past `windowsArchiveStep`. */
+const runStep = (command: string, args: ReadonlyArray<string>) =>
+  Effect.try({
+    try: () => {
+      execFileSync(command, args, { stdio: "ignore", timeout: windowsArchiveStep })
+    },
+    catch: (cause) => new WindowsArchiveFailed({ message: `${command} failed: ${String(cause)}` })
+  })
+
 /**
- * A build's archive for Windows, which starts no script by its `#!` line:
+ * A build's archive for Windows, which starts no script by its `#!` line,
+ * in the form the release's packer gives one, a `.tar.xz` of the PAX format:
  * `chrome.exe` at its top, the stand-in browser (`browserScript`) of
  * `version` made a Node single executable application, beside a file of its
- * resources, packed into a plain `.tar` by the system's own `tar`. It carries
- * no Persona library, as Sessions present none on Windows.
+ * resources, packed by the system's own `tar`. It carries no Persona
+ * library, as Sessions present none on Windows.
  */
-export const windowsArchiveOf = (version: string, probe: Probe = "answers") =>
-  Effect.gen(function*() {
+export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
+  function*(version: string, probe: Probe = "answers") {
     const fileSystem = yield* FileSystem.FileSystem
     const folder = yield* fileSystem.makeTempDirectoryScoped()
     const build = win32.join(folder, "build")
@@ -93,13 +111,14 @@ export const windowsArchiveOf = (version: string, probe: Probe = "answers") =>
       config,
       JSON.stringify({ main: script, output: win32.join(build, "chrome.exe"), disableExperimentalSEAWarning: true })
     )
-    execFileSync(process.execPath, ["--build-sea", config], { stdio: "ignore" })
+    yield* runStep(process.execPath, ["--build-sea", config])
     yield* fileSystem.writeFileString(win32.join(build, "resources.pak"), "x".repeat(4_096))
-    const archive = win32.join(folder, "build.tar")
+    const archive = win32.join(folder, "build.tar.xz")
     const systemTar = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe")
-    execFileSync(systemTar, ["-cf", archive, "-C", build, "chrome.exe", "resources.pak"], { stdio: "ignore" })
-    return yield* fileSystem.readFile(archive).pipe(Effect.map((bytes) => Buffer.from(bytes)))
-  })
+    yield* runStep(systemTar, ["-cJf", archive, "--format", "pax", "-C", build, "chrome.exe", "resources.pak"])
+    return Buffer.from(yield* fileSystem.readFile(archive))
+  }
+)
 
 /** How a test's archive differs from a build's. */
 interface ArchiveOptions {
