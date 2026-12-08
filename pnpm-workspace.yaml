@@ -117,3 +117,26 @@ packageExtensions:
     peerDependenciesMeta:
       redis:
         optional: true
+
+# Fixes in dependencies we cannot wait for, each removed once the dependency
+# ships its own. The xrio package's third-party notices name each patch
+# (apps/xrio/scripts/ThirdPartyNotices.ts).
+patchedDependencies:
+  # Effect's process spawner, which the Engine and xrio start the browser and
+  # every other program through, in two parts:
+  # - Node's spawn throws, rather than emitting "error", for a start it
+  #   refuses at once, as Windows refuses a file that is no program, and the
+  #   spawner called it with no try, so the throw was a defect, not the typed
+  #   failure a launch reports. It goes with the move to Effect 4.2.1 or
+  #   later, whose spawner catches it.
+  # - On Windows the spawner stops a program's process tree with taskkill,
+  #   started by its bare name, which is looked for in the working folder
+  #   first, then on PATH, where another program can answer to it. It is
+  #   started from the system folder by its full path, the folder as Windows
+  #   gives it (GetSystemDirectoryW), not as SystemRoot says; where that read
+  #   fails, the spawner falls back to Node's own kill of the program. The
+  #   read copies apps/xrio/src/WindowsSystem.ts, and its hold of node:ffi's
+  #   warning packages/engine/src/NodeFfi.ts: a change to one is made to the
+  #   patch too. It goes once a release of Effect starts taskkill by a path in
+  #   the system folder not read from the environment.
+  "@effect/platform-node-shared@4.1.4": patches/@effect__platform-node-shared@4.1.4.patch

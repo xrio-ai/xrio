@@ -661,26 +661,32 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       )
     }))
 
-  it.effect("refuses a browser whose file's read never answers within the start's limit, and never starts it", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const marker = path.join(yield* fileSystem.makeTempDirectoryScoped(), "started")
-      const executablePath = yield* browserScript(`touch '${marker}'\nexec sleep 60`)
-      // The file system, but for the browser's file, whose read, as on a share that stalls, never answers.
-      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis" })).pipe(
-        Effect.updateService(FileSystem.FileSystem, (real) =>
-          FileSystem.FileSystem.of({
-            ...real,
-            access: (file, accessOptions) => file === executablePath ? Effect.never : real.access(file, accessOptions)
-          }))
-      )
-      assert.strictEqual(
-        error.message,
-        `Could not start the browser at ${executablePath}: its file could not be read within 200ms`
-      )
-      assert.isFalse(yield* fileSystem.exists(marker), "the browser was started")
-    }), { timeout: 10_000 })
+  it.effect(
+    "refuses a browser whose file's read never answers within the start's limit, and never starts it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const marker = path.join(yield* fileSystem.makeTempDirectoryScoped(), "started")
+        const executablePath = yield* browserScript(`touch '${marker}'\nexec sleep 60`)
+        // The file system, but for the browser's file, whose read, as on a share that stalls, never answers.
+        const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis" }))
+          .pipe(
+            Effect.updateService(FileSystem.FileSystem, (real) =>
+              FileSystem.FileSystem.of({
+                ...real,
+                access: (file, accessOptions) =>
+                  file === executablePath ? Effect.never : real.access(file, accessOptions)
+              }))
+          )
+        assert.strictEqual(
+          error.message,
+          `Could not start the browser at ${executablePath}: its file could not be read within 200ms`
+        )
+        assert.isFalse(yield* fileSystem.exists(marker), "the browser was started")
+      }),
+    { timeout: 10_000 }
+  )
 
   it.effect("stops a browser that never answers before reporting it", () =>
     Effect.gen(function*() {

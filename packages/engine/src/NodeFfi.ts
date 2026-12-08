@@ -31,7 +31,9 @@ const isFfiWarning = (warning: string | Error, rest: ReadonlyArray<unknown>) => 
  * about it. Node emits it while the module loads, through
  * `process.emitWarning`, so only that warning, and only while this loads, is
  * held back; and since Node gives it once a process, no later load prints it
- * either.
+ * either. The workspace's patch of Effect's process spawner copies this hold
+ * (`patchedDependencies` in `pnpm-workspace.yaml`): a change here is made
+ * there too.
  */
 export const load = (): object | undefined => {
   // Put back as it was, the very function, once the module has loaded.
