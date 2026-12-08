@@ -3,10 +3,15 @@
 
 from hashlib import file_digest
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from shutil import copyfileobj
 import sys
 import tarfile
+
+# Release workflows run this reader in isolated mode. Read the packer's
+# resource rule from the same checkout.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "browser/tools"))
+from pack import MAC_SHADER_CACHE
 
 
 def read(path, notices=None, spdx=None):
@@ -16,6 +21,8 @@ def read(path, notices=None, spdx=None):
     files = {}
     with tarfile.open(path, "r|xz") as tar:
         for member in tar:
+            if MAC_SHADER_CACHE.fullmatch(PurePosixPath(member.name).as_posix()):
+                sys.exit(f"{path.name} holds the omitted ANGLE Metal shader cache: {member.name}")
             if member.name not in required:
                 continue
             if member.name in files:

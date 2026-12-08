@@ -176,6 +176,7 @@ cases=(
   "notices-no-text||THIRD_PARTY_NOTICES.txt lists no bundled package with its license's text|awk '/^---- .+ ----\$/ { skip = 1; print; next } /^=+\$/ { skip = 0 } !skip' THIRD_PARTY_NOTICES.txt > cut && mv cut THIRD_PARTY_NOTICES.txt"
   'worker-missing||the package lacks package/dist/Worker.js|rm dist/Worker.js'
   'entry-calls-worker-missing||the package lacks package/dist/EntryCallsWorker.js|rm dist/EntryCallsWorker.js'
+  'output-writer-missing||the package lacks package/dist/OutputWriter.js|rm dist/OutputWriter.js'
   'cmaps-license-missing||the package lacks package/cmaps/LICENSE|rm cmaps/LICENSE'
   "cmaps-license-empty||the package's cmaps/LICENSE is not|: > cmaps/LICENSE"
   "cmaps-license-copyright-only||the package's cmaps/LICENSE is not|grep -m 3 Copyright cmaps/LICENSE > copyright && mv copyright cmaps/LICENSE"

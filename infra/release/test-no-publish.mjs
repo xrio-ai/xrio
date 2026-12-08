@@ -77,7 +77,7 @@ const writeRequest =
   /(?:-X\s*|--(?:method|request)[=\s]+)(?:POST|PUT|PATCH|DELETE)\b|(?:^|\s)-(?:f|F|d)(?:\s|["'])|\s--(?:json|data(?:-ascii|-binary|-raw|-urlencode)?|field|raw-field|input|form(?:-string)?)(?:=|\s)/u
 const releaseCommand = /\bgh\s+release\s+(?:create|edit|upload)\b/u
 const sharedDraftBody =
-  /^\s*console\.log\(JSON\.stringify\(\{ tag_name: tag, name: tag, body, draft: true, prerelease: prerelease === "true" \}\)\)\s*$/u
+  /^\s*console\.log\(JSON\.stringify\(\{ tag_name: tag, name: tag, body, draft: true, prerelease: false \}\)\)\s*$/u
 const shellRedirectionWord = `(?:\\d+|\\{[A-Za-z_]\\w*\\})?(?:${shellRedirection.source})`
 const plainShellWord = /(?:\\.|[^\s"';&|<>\\]+|"(?:\\.|[^"\\])*"|'[^']*')+/u
 const shellArgument = new RegExp(`${shellRedirectionWord}|${plainShellWord.source}`, "gu")
@@ -86,7 +86,7 @@ const npmFixtureCall = [
   "env -i PATH=\"$PATH\" HOME=\"$work/home\"",
   "NPM_CONFIG_REGISTRY=https://registry.invalid/ NPM_CONFIG_OFFLINE=true HTTPS_PROXY=http://127.0.0.1:1",
   "REAL_NPM=\"$real_npm\" NPM_CALLS=\"$work/calls\" NPM_INTEGRITY=\"$1\"",
-  "NPM_STATE=\"${2:-older}\" NPM_LATEST=\"$work/latest\" NPM_NEXT=\"$work/next\" NPM_OLDER_UPLOADS=\"$work/older-uploads\"",
+  "NPM_STATE=\"${2:-older}\" NPM_LATEST=\"$work/latest\" NPM_OLDER_UPLOADS=\"$work/older-uploads\"",
   "bash \"$here/publish-npm.sh\" \"${3:-v0.1.0}\" \"$work/packages\" >\"$work/stdout\" 2>\"$work/stderr\""
 ].join(" ")
 const packageWorkflowTest = "infra/release/test-publish-packages-workflow.mjs"
@@ -269,7 +269,7 @@ const publishingLine = (run, directory, read, gated) => {
       // Ignore the asserted message, keeping any commands after grep.
       .map((line) =>
         path === "infra/release/test-check-draft.sh"
-          ? line.replace(/^(\s*grep -qF )"Every check passed\. Publish the draft now,[^"`$]*\$tag[^"`$]*"/u, "$1\"\"")
+          ? line.replace(/^(\s*grep -qF )"After ancestry passes, publish the draft[^"`$]*\$tag[^"`$]*"/u, "$1\"\"")
           : line
       )
     const script = lines.join("\n")
@@ -486,14 +486,14 @@ const edits = [
   [
     "the draft's helper sending a release as no draft",
     "infra/release/github-api.sh",
-    "body, draft: true, prerelease: prerelease === \"true\"",
-    "body, draft: false, prerelease: prerelease === \"true\""
+    "body, draft: true, prerelease: false",
+    "body, draft: false, prerelease: false"
   ],
   [
     "the draft helper omitting the draft field",
     "infra/release/github-api.sh",
-    "body, draft: true, prerelease: prerelease === \"true\"",
-    "body, prerelease: prerelease === \"true\""
+    "body, draft: true, prerelease: false",
+    "body, prerelease: false"
   ],
   [
     "a release made with REST request fields",

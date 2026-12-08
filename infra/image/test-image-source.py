@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from image_source import browser_source, check_bundle, pins
+from image_source import check_bundle, pins
 from ubuntu_source import SourceError
 
 NODE = b"the pinned Node source bytes"
@@ -52,19 +52,6 @@ def digest(data):
 
 
 class CheckBundle(unittest.TestCase):
-    def test_nightly_image_sources_use_the_same_date(self):
-        version = "146.0.7680.153"
-        root = "https://github.com/xrio-dev/xrio/releases"
-        archive = f"xrio-browser-{version}-linux-x64.tar.xz"
-        identity = {**IDENTITY, "version": "0.1.1-next.20261208", "browser": {"pin": {"version": version}}}
-        browser = identity["browser"]
-        browser["download"] = f"{root}/download/browser-{version}-next.20261208/{archive}"
-        self.assertEqual(browser_source(identity)["release"], f"{root}/tag/browser-{version}-next.20261208")
-        for suffix in ("", "-next.20261207"):
-            browser["download"] = f"{root}/download/browser-{version}{suffix}/{archive}"
-            with self.assertRaisesRegex(SourceError, "no exact release locator"):
-                browser_source(identity)
-
     def setUp(self):
         scratch = TemporaryDirectory()
         self.addCleanup(scratch.cleanup)

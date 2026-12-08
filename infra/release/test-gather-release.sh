@@ -60,38 +60,21 @@ run() { # <tag>
     >"$work/stdout" 2>"$work/stderr"
 }
 
-nightly=browser-$version-next.20261207
-if run "$nightly"; then fail "Nightly release accepted without its macOS archive"; fi
-grep -Fq "missing the darwin-arm64 archive" "$work/stderr" || fail "Wrong missing-platform diagnostic"
-[[ ! -s $work/outputs ]] || fail "Nightly release gave outputs without every platform"
-run "browser-$version" || fail "The stable release refused the Linux archive without macOS"
-cmp -s "$work/packed/$archive" "$work/out/$archive" || fail "The Linux-only release did not gather its archive"
-
-mac_archive=xrio-browser-$version-darwin-arm64.tar.xz
-cp -- "$work/packed/$archive" "$work/packed/$mac_archive"
-python3 "$here/fixtures/release-record.py" "$work/packed/$mac_archive" "$work/repo" "$inputs" ""
-fixture_source_parts "$work/packed" "$version" linux "$work/packed/${archive%.tar.xz}.record.json" \
-  mac "$work/packed/${mac_archive%.tar.xz}.record.json"
-fixture_source_checksum "$work/packed" "$version"
-
-# All three tag forms give release-files.sh their version, which its archive must
+# Both tag forms give release-files.sh their version, which its archive must
 # be of: it writes the release's files and text, the build's arguments to the
 # list's writer are printed, and its SHA256SUMS is the output sums.
-for tag in browser-$version browser-$version-2 "$nightly"; do
+for tag in browser-$version browser-$version-2; do
   run "$tag" || {
     cat "$work/stderr" >&2
     fail "Refused: $tag"
   }
   cmp -s "$work/packed/$archive" "$work/out/$archive" || fail "$tag: the archive was not gathered"
   [[ -s $work/notes.md ]] || fail "$tag: the release's text was not written"
-  printf '%s\n' --security no --location-database "$work/out/$database" \
-    "darwin-arm64=$work/out/$mac_archive" "linux-x64=$work/out/$archive" \
+  printf '%s\n' --security no --location-database "$work/out/$database" "linux-x64=$work/out/$archive" \
     >"$work/expected"
   cmp -s "$work/expected" "$work/stdout" || fail "$tag: the build's arguments are not printed: $(<"$work/stdout")"
   (cd "$work/out" && sha256sum --check --quiet --strict SHA256SUMS) || fail "$tag: SHA256SUMS does not check"
-  channel=stable
-  [[ $tag != *-next.* ]] || channel=next
-  [[ $(<"$work/outputs") == "channel=$channel"$'\n'"sums<<SHA256SUMS"$'\n'"$(<"$work/out/SHA256SUMS")"$'\n'"SHA256SUMS" ]] ||
+  [[ $(<"$work/outputs") == "sums<<SHA256SUMS"$'\n'"$(<"$work/out/SHA256SUMS")"$'\n'"SHA256SUMS" ]] ||
     fail "$tag: the output sums is not SHA256SUMS: $(<"$work/outputs")"
   grep -qF "*$archive" "$work/outputs" || fail "$tag: the output sums does not name $archive"
 done
@@ -104,7 +87,7 @@ grep -qF "is neither an archive of 150.0.7800.13 named" "$work/stderr" ||
 
 for tag in browser-150.0.7800 browser-150.0.7800.12-x browser-150.0.7800.12- v150.0.7800.12 "browser-150.0.7800.12 -2"; do
   if run "$tag"; then fail "Not refused: the tag $tag"; fi
-  grep -qF "the tag $tag is not browser-<version>, browser-<version>-<n>, or browser-<version>-next.<yyyymmdd>" "$work/stderr" ||
+  grep -qF "the tag $tag is not browser-<version> or browser-<version>-<n>" "$work/stderr" ||
     fail "The tag $tag refused without saying why"
   [[ ! -e $work/out && ! -e $work/notes.md ]] || fail "The tag $tag reached release-files.sh"
   [[ ! -s $work/outputs ]] || fail "The output sums was given for the tag $tag"
@@ -117,4 +100,4 @@ grep -qF "holds no file security that says yes or no" "$work/stderr" ||
   fail "A folder release-files.sh refuses was refused without its reason: $(<"$work/stderr")"
 [[ ! -s $work/outputs && ! -s $work/stdout ]] || fail "The output sums or the build's arguments were given though release-files.sh failed"
 
-echo "gather-release.sh: gathers the files for stable and nightly tags and reports their channel and checksums"
+echo "gather-release.sh: takes the two tag forms alone, gives release-files.sh their version, prints its arguments and gives SHA256SUMS as sums"

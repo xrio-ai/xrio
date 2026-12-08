@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds release.yml to the rules its header gives:
-// 1. it starts on a push of a stable browser tag alone, so
-//    that no pull request, a fork's among
+// 1. it starts on a push of a tag of the two forms alone, browser-<version>
+//    and browser-<version>-<n>, so that no pull request, a fork's among
 //    them, no other event and no other tag starts the self-hosted job: its
 //    patterns, read as GitHub reads them, take every tag of those forms
 //    below and none of the others;
@@ -33,7 +33,9 @@
 //    actions get it through their own inputs, which default to it: no test
 //    of this file can see that, and actions/checkout's
 //    persist-credentials: false keeps it out of Git's settings;
-// 6. files and list each gather the files by one step that runs
+// 6. files checks that public tags are on main before gathering.
+//    A private rehearsal may use a scratch branch.
+//    files and list each gather the files by one step that runs
 //    gather-release.sh alone, which checks the tag and runs
 //    release-files.sh; files gives that step's output sums as its own, and
 //    draft gives as its output sums the SHA256SUMS it uploads, by a step
@@ -107,7 +109,7 @@
 //    the release's notes, as the artifact release-files, with a manifest of
 //    their SHA-256s whose own SHA-256 is its output manifest; draft runs on
 //    a runner GitHub hosts after list, once list has passed, uses no action
-//    but checkout, of upload-draft.sh and its helpers alone, and the two
+//    but checkout, of upload-draft.sh and github-api.sh alone, and the two
 //    that move artifacts, and checks what it took before anything else
 //    reads it; and, when the artifact cannot be taken, as when only the
 //    failed jobs are run again after remove-artifacts deleted it, says to
@@ -121,7 +123,7 @@
 //    before sha256sum reads any path the manifest names.
 // Rules 1 to 9 and 11 to 14 each fail here when an edit below breaks them,
 // and rule 10 when a slip below is written into a workflow.
-import { spawnSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   appendFileSync,
@@ -135,7 +137,7 @@ import {
   writeFileSync
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
 import { stringsOf } from "./fixtures/workflow-values.mjs"
@@ -144,6 +146,8 @@ const path = fileURLToPath(new URL("../../.github/workflows/release.yml", import
 const source = readFileSync(path, "utf8")
 const isPublic = "github.event.repository.visibility == 'public'"
 const isPrivate = "github.event.repository.visibility != 'public'"
+const ancestryDepth = `\${{ ${isPublic} && '0' || '1' }}`
+const ancestryStepName = "Check the tag is on main"
 // What sign runs: the check of the list's text, and its two ways to sign.
 const checkRun = [
   "[[ $SHA256 =~ ^[0-9a-f]{64}$ ]] || {",
@@ -200,16 +204,11 @@ const tagPattern = (pattern) => {
   }
   return new RegExp(`^${expression}$`, "u")
 }
-const tagsTaken = [
-  "browser-150.0.7800.12",
-  "browser-1.2.3.4-2",
-  "browser-150.0.7800.12-10",
-  "browser-150.0.7800.12-next.20261207"
-]
+const tagsTaken = ["browser-150.0.7800.12", "browser-1.2.3.4-2", "browser-150.0.7800.12-10"]
+const retiredBrowserTag = "browser-150.0.7800.12-next.20261208"
+const retiredBrowserPattern = "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-next." + "[0-9]".repeat(8)
 const tagsLeft = [
-  "browser-150.0.7800.12-next.2026120",
-  "browser-150.0.7800.12-next.202612070",
-  "browser-150.0.7800.12-next.20261207-1",
+  retiredBrowserTag,
   "browser-150.0.7800.12-typo",
   "browser-150.0.7800",
   "browser-150.0.7800.12.1",
@@ -577,6 +576,19 @@ const problems = (text) => {
   }
 
   // 6. What is gathered, and what is uploaded.
+  const fileSteps = jobs.files?.steps ?? []
+  const tagCheck = fileSteps[1]
+  const gatherStep = fileSteps.find((step) => step.id === "gather")
+  if (
+    !fileSteps[0]?.uses?.startsWith("actions/checkout@")
+    || fileSteps[0].with?.["fetch-depth"] !== ancestryDepth
+    || tagCheck?.name !== ancestryStepName
+    || tagCheck.if !== isPublic
+    || tagCheck.run !== "git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main"
+    || fileSteps.indexOf(gatherStep) <= 1 || gatherStep.if !== undefined
+  ) {
+    found.push("6: public tags must be on main before files are gathered")
+  }
   const runsOf = (name) => (jobs[name]?.steps ?? []).map((step) => step.run ?? "").join("\n")
   const runs = runsOf("list")
   const gatherRun =
@@ -612,10 +624,6 @@ const problems = (text) => {
   if (listPlacedAt === -1 || listWrittenAt <= listPlacedAt || handedAt <= listWrittenAt) {
     found.push("6: list does not write the list once the signed macOS archive is in place, and before the hand-off")
   }
-  const write = listOrder[listWrittenAt]
-  if (write?.env?.CHANNEL !== "${{ steps.gather.outputs.channel }}" || !write?.run.includes("--channel \"$CHANNEL\"")) {
-    found.push("6: the writer does not receive the channel of the gathered build")
-  }
   for (const [name, job] of Object.entries(jobs)) {
     if ((job.steps ?? []).some((step) => (step.run ?? "").includes("release-files.sh"))) {
       found.push(`6: ${name} runs release-files.sh itself, not through gather-release.sh`)
@@ -641,9 +649,8 @@ const problems = (text) => {
     upload.length !== 1 || !upload[0].run.includes("\"$TAG\" \"$GITHUB_SHA\" \"$EARLIER\" \\\n")
     || upload[0].env?.EARLIER !== "${{ needs.list.outputs.earlier }}"
     || jobs.list?.outputs?.earlier !== "${{ steps.earlier.outputs.earlier }}"
-    || earlier.env?.CHANNEL !== "${{ steps.gather.outputs.channel }}"
     || !(earlier.run ?? "").includes(
-      "earlier-list.sh \"$GITHUB_REPOSITORY\" \"$RUNNER_TEMP/earlier-list.json\" \"$CHANNEL\" >\"$RUNNER_TEMP/earlier\"\n"
+      "earlier-list.sh \"$GITHUB_REPOSITORY\" \"$RUNNER_TEMP/earlier-list.json\" >\"$RUNNER_TEMP/earlier\"\n"
         + "echo \"earlier=$(<\"$RUNNER_TEMP/earlier\")\" >>\"$GITHUB_OUTPUT\""
     )
   ) {
@@ -793,16 +800,6 @@ const problems = (text) => {
 
   // 12. The macOS archive's hand-off.
   const files = jobs.files ?? {}
-  const fileSteps = files.steps ?? []
-  const nightlyCheck = fileSteps.findIndex((step) => step.name === "Check the nightly tag is on main")
-  if (
-    nightlyCheck < 1 || nightlyCheck >= fileSteps.findIndex((step) => step.id === "gather")
-    || fileSteps[nightlyCheck].if !== "contains(github.ref_name, '-next.')"
-    || fileSteps[nightlyCheck].run !== "git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main"
-    || fileSteps[0].with?.["fetch-depth"] !== "${{ contains(github.ref_name, '-next.') && '0' || '1' }}"
-  ) {
-    found.push("6: nightly tags must be on main before files are gathered")
-  }
   const unsigned = artifact(files, "upload", "macos-unsigned")
   const named = fileSteps.find((step) => step.id === "macos")?.run ?? ""
   if (
@@ -907,11 +904,10 @@ const problems = (text) => {
   }
   const draftCheckout = draftSteps.find((step) => step.uses?.startsWith("actions/checkout@"))?.with ?? {}
   if (
-    draftCheckout["sparse-checkout"] !==
-      "infra/release/upload-draft.sh\ninfra/release/github-api.sh\ninfra/release/nightly-date.sh\n"
+    draftCheckout["sparse-checkout"] !== "infra/release/upload-draft.sh\ninfra/release/github-api.sh\n"
     || draftCheckout["sparse-checkout-cone-mode"] !== false || draftCheckout["persist-credentials"] !== false
   ) {
-    found.push("14: draft checks out more than upload-draft.sh and its helpers, or keeps the token in Git's settings")
+    found.push("14: draft checks out more than upload-draft.sh and github-api.sh, or keeps the token in Git's settings")
   }
   const handedTaken = artifact(draft, "download", "release-files")
   const handOffCheck = draftSteps.find((step) => step.name === handOffCheckName) ?? {}
@@ -986,7 +982,12 @@ const edits = [
   ["1", "      - \"browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+\"\n", "      - \"browser-[0-9]+.[0-9]+.[0-9]+\"\n"],
   ["7", "  group: release\n", "  group: release-${{ github.ref }}\n"],
   ["7", "  cancel-in-progress: false", "  cancel-in-progress: true"],
+  ["1", "    tags:\n", `    tags:\n      - "${retiredBrowserPattern}"\n`],
   ["1", "    tags:", "    branches: [main]\n    tags:"],
+  ["6", `        if: ${isPublic}\n`, `        if: ${isPrivate}\n`],
+  ["6", `        if: ${isPublic}\n`, ""],
+  ["6", `          fetch-depth: ${ancestryDepth}\n`, "          fetch-depth: 1\n"],
+  ["6", "        id: gather\n", "        id: gather\n        if: always()\n"],
   ["2", "permissions: {}", "permissions:\n  contents: read"],
   ["2", "      contents: write\n", "      contents: write\n      packages: write\n"],
   ["2", "      contents: write\n", "      contents: write\n      id-token: write\n"],
@@ -1416,6 +1417,37 @@ const edits = [
 ]
 
 const failures = problems(source).map((problem) => `release.yml: ${problem}`)
+const ancestryRun = parse(source).jobs.files.steps.find((step) => step.name === ancestryStepName)?.run
+if (ancestryRun) {
+  const cwd = mkdtempSync(join(standIns, "tag-ancestry-"))
+  const env = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "test",
+    GIT_COMMITTER_EMAIL: "test@example.com"
+  }
+  const git = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim()
+  const onMain = "browser-150.0.7800.12"
+  const offMain = "browser-150.0.7800.12-2"
+  git("init", "-q", "-b", "main")
+  git("commit", "-qm", "release commit", "--allow-empty")
+  git("tag", onMain)
+  git("commit", "-qm", "later main commit", "--allow-empty")
+  git("update-ref", "refs/remotes/origin/main", "HEAD")
+  git("switch", "-qc", "scratch", onMain)
+  git("commit", "-qm", "scratch release commit", "--allow-empty")
+  git("tag", offMain)
+  for (const [tag, expected] of [[onMain, 0], [offMain, 1]]) {
+    const GITHUB_SHA = git("rev-parse", tag)
+    const result = spawnSync("bash", ["-e", "-c", ancestryRun], { cwd, env: { ...env, GITHUB_SHA } })
+    if (result.status !== expected) {
+      failures.push(`6: the ancestry check for ${tag} exited ${result.status}, expected ${expected}`)
+    }
+  }
+}
 for (const [index, [rule, from, to]] of edits.entries()) {
   const named = `edit ${index + 1}, for rule ${rule}, of ${JSON.stringify(from)}`
   if (!source.includes(from)) {
@@ -1430,35 +1462,6 @@ for (const name of others) {
   failures.push(
     ...otherProblems(name, readFileSync(join(folder, name), "utf8")).map((problem) => `${name}: ${problem}`)
   )
-}
-// A nightly browser tag starts only the browser draft. The same night's
-// package tag starts both consumers of the checked image handoff.
-const nightlyBrowser = "browser-150.0.7800.12-next.20261207"
-const nightlyPackage = "v0.1.1-next.20261207"
-const nightlyStarts = (events, tag) => {
-  if (typeof events === "string" || Array.isArray(events)) {
-    return [events].flat().some((name) => name === "push" || name === "create")
-  }
-  if (Object.hasOwn(events, "create")) return true
-  if (!Object.hasOwn(events, "push")) return false
-  const push = events.push
-  if (push == null || Object.hasOwn(push, "tags-ignore")) return true
-  return Array.isArray(push.tags)
-    ? push.tags.some((pattern) => tagPattern(pattern).test(tag))
-    : !Array.isArray(push.branches) && !Array.isArray(push["branches-ignore"])
-}
-for (
-  const { tag, expected } of [
-    { tag: nightlyBrowser, expected: ["release.yml"] },
-    { tag: nightlyPackage, expected: ["image.yml", "package-release.yml"] }
-  ]
-) {
-  const starts = [basename(path), ...others].filter((name) =>
-    nightlyStarts(parse(readFileSync(join(folder, name), "utf8")).on ?? {}, tag)
-  ).toSorted((left, right) => left.localeCompare(right))
-  if (starts.join() !== expected.join()) {
-    failures.push(`${tag} starts ${starts.join(", ")}; expected ${expected.join(", ")}`)
-  }
 }
 // A workflow that calls another and runs a step, with <job> among the
 // calling job's keys and <variable> in the step's env.

@@ -1118,10 +1118,10 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         for (const [trusted, signing] of servings) {
           const { directory, folder } = yield* withDefault(older)
           const before = yield* filesOf(folder)
-          const { asked, list } = yield* releases([
-            { version: later, archive: yield* archiveOf(later), channel: "next" },
-            { version: library, archive: yield* archiveOf(library) }
-          ], signing)
+          const { asked, list } = yield* releases(
+            [{ version: library, archive: yield* archiveOf(library) }],
+            signing
+          )
           const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
           const state = yield* stateFolder
           const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, state) }
@@ -1149,7 +1149,6 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
               + "browser path names the default now"
             yield* until(Effect.sync(() => logged.some((line) => line.endsWith(made))), "the warning")
             assert.include(asked, `/${library}.tar.gz`)
-            assert.notInclude(asked, `/${later}.tar.gz`)
             assert.isTrue(logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${library}`)))
             assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, library)
             // The build xrio ran made the default again by hand: what the warning says stays true, and the default
@@ -1349,13 +1348,6 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const notFound = { ...readsOf(true, "/nonexistent/browsers"), browser: { ...unfound, value: Option.none() } }
       assert.strictEqual(yield* withAutoUpdate(options, notFound), options)
       assert.strictEqual(logged.length, 1)
-      const stable = readsOf(true, "/nonexistent/browsers")
-      const nightly = { ...stable, browser: { ...stable.browser, channel: "next" as const } }
-      assert.strictEqual(yield* withAutoUpdate(options, nightly), options)
-      assert.deepStrictEqual(logged.slice(1), [
-        "autoUpdate skipped for a nightly package. Install the nightly pin with "
-        + "xrio browser install --release-list <signed-nightly-list-url>"
-      ])
       // On, with the default build: given.
       assert.isFunction(
         (yield* withAutoUpdate(options, readsOf(true, "/nonexistent/browsers"))).releaseCheck?.autoUpdate

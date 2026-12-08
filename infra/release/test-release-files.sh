@@ -27,7 +27,7 @@ fail() {
 }
 # An archive as pack.py makes one: a build file and a chrome at its top. The
 # build file's text is the one given, or one of the version and inputs given.
-archive() { # <file> <version> <inputs> [<build file text> [<omit> [<empty>]]]
+archive() { # <file> <version> <inputs> [<build file text> [<omit> [<empty> [<extra path>]]]]
   local tree text
   tree=$(mktemp -d "$work/tree.XXXXXX")
   text=$(printf '{"version": "%s", "build": "0123456789abcdef", "inputs": "%s"}' "$2" "$3")
@@ -41,7 +41,12 @@ archive() { # <file> <version> <inputs> [<build file text> [<omit> [<empty>]]]
     if [[ $license != "${6:-}" ]]; then printf 'Fixture for %s\n' "$license" >"$tree/$license"; fi
     licenses+=("$license")
   done
-  tar -cJf "$1" -C "$tree" xrio-build.json chrome "${licenses[@]}"
+  local extra=${7:-}
+  if [[ -n $extra ]]; then
+    mkdir -p "$tree/${extra%/*}"
+    printf 'Precompiled Metal shader cache\n' >"$tree/$extra"
+  fi
+  tar -cJf "$1" -C "$tree" xrio-build.json chrome "${licenses[@]}" ${extra:+"$extra"}
   rm -r "$tree"
 }
 # The record release-build.sh writes beside an archive it packed, as
@@ -153,6 +158,15 @@ cp "$work/repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/notice"
 grep -vF "$credit" "$work/notice" >"$work/repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" || true
 refused "gives no line of DB-IP's credit" "a notice without the credit"
 cp "$work/notice" "$work/repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt"
+
+# A previously packed macOS archive can still match these browser inputs.
+packed
+cache="Chromium.app/Contents/Frameworks/Chromium Framework.framework/Versions/$version/Resources/gpu_shader_cache.bin"
+archive "$mac" "$version" "$inputs" "" "" "" "$cache"
+record "$mac" "$inputs" ""
+fixture_source_parts "$work/packed" "$version" linux "${linux%.tar.xz}.record.json" mac "${mac%.tar.xz}.record.json"
+fixture_source_checksum "$work/packed" "$version"
+refused "holds the omitted ANGLE Metal shader cache" "an older macOS archive with the cache"
 
 # An archive built from other browser inputs than the commit's.
 packed

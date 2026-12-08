@@ -65,7 +65,7 @@ prints() { # <the case> <commit> <what it must print>
   [[ $(<"$work/stdout") == "$3" ]] || fail "It printed '$(<"$work/stdout")', not '$3': $1"
 }
 run() {
-  (cd "$repository" && bash "$here/same-inputs.sh" "$@") >"$work/stdout" 2>"$work/stderr"
+  (cd "$repository" && bash "$here/same-inputs.sh" "$1") >"$work/stdout" 2>"$work/stderr"
 }
 
 prints "a commit beside the inputs" "$outside" "browser-1.0.0.0 $first"$'\n'"browser-1.0.0.0-2 $outside"
@@ -78,11 +78,4 @@ refused "is no commit of this checkout" "a commit the checkout lacks" dddddddddd
 refused "the browser inputs of $broken cannot be hashed" "a commit whose inputs cannot be hashed" "$broken"
 git -C "$repository" tag browser-3.0.0.0 "$broken"
 refused "which browser-3.0.0.0 names, cannot be hashed" "a tag naming a commit whose inputs cannot be hashed" "$head"
-version=$(cat "$repository/browser/chromium_version.txt")
-nightly=browser-$version-next.20261208
-git -C "$repository" tag "$nightly" "$changed"
-passes "the nightly browser tag points at its package commit" "$changed" 20261208
-[[ $(<"$work/stdout") == "$nightly $changed" ]] || fail "The nightly browser tag was not selected"
-refused "$nightly does not name $head" "the nightly tag points at a different commit with the same browser inputs" "$head" 20261208
-refused "is missing: release the browser first" "the date has no nightly browser tag" "$changed" 20261209
 echo "same-inputs.sh: every case passed"

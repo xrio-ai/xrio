@@ -3,7 +3,9 @@ import { assert, describe, it } from "@effect/vitest"
 import * as WorkspaceFiles from "@xrio-dev/content/Files"
 import * as WorkspaceScripts from "@xrio-dev/engine/Scripts"
 import * as BundledFiles from "../scripts/BundledFiles.ts"
+import * as BundledOutputScripts from "../scripts/BundledOutputScripts.ts"
 import * as BundledScripts from "../scripts/BundledScripts.ts"
+import * as WorkspaceOutputScripts from "../src/OutputScripts.ts"
 
 describe("BundledFiles", () => {
   it("exports every name the content package's Files.ts does, and only those, as the bundle holds it in that one's place", () => {
@@ -25,6 +27,19 @@ describe("BundledScripts", () => {
     assert.strictEqual(
       BundledScripts.entryCallsWorkerScript.href,
       new URL("../scripts/EntryCallsWorker.js", import.meta.url).href
+    )
+  })
+})
+
+describe("BundledOutputScripts", () => {
+  it("exports every name the CLI's OutputScripts.ts does, and only those, as the bundle holds it in that one's place", () => {
+    assert.deepStrictEqual(Object.keys(BundledOutputScripts).toSorted(), Object.keys(WorkspaceOutputScripts).toSorted())
+  })
+
+  it("names the writer of standard output and standard error as an entry point of the bundle, beside it", () => {
+    assert.strictEqual(
+      BundledOutputScripts.outputWriterScript.href,
+      new URL("../scripts/OutputWriter.js", import.meta.url).href
     )
   })
 })

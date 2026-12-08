@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 name: Publish packages
 
-# The maintainer starts this run after publishing the GitHub release.
+# The maintainer starts this run after publishing the stable GitHub release.
 # test-publish-packages-workflow.mjs holds the runner and credential boundary.
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Published package release tag, stable or nightly
+        description: Published stable release tag (vMAJOR.MINOR.PATCH)
         required: true
         type: string
 
@@ -69,9 +69,8 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          source infra/release/package-tag.sh
-          read_package_tag "$TAG"
+          version=$(python3 -B infra/release/package_tag.py "$TAG")
           cd "$RUNNER_TEMP/packages"
           uv --no-config publish --trusted-publishing always --no-attestations \
             --publish-url https://upload.pypi.org/legacy/ --check-url https://pypi.org/simple/ \
-            "xrio-$python_version-py3-none-any.whl" "xrio-$python_version.tar.gz"
+            "xrio-$version-py3-none-any.whl" "xrio-$version.tar.gz"

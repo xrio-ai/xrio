@@ -15,7 +15,7 @@ const workflow = parse(source)
 assert.deepEqual(workflow.on, {
   workflow_dispatch: {
     inputs: {
-      tag: { description: "Published package release tag, stable or nightly", required: true, type: "string" }
+      tag: { description: "Published stable release tag (vMAJOR.MINOR.PATCH)", required: true, type: "string" }
     }
   }
 })
@@ -83,9 +83,9 @@ assert.match(
   publishPyPI.run,
   /--publish-url https:\/\/upload\.pypi\.org\/legacy\/ --check-url https:\/\/pypi\.org\/simple\//u
 )
-assert.match(publishPyPI.run, /"xrio-\$python_version-py3-none-any\.whl" "xrio-\$python_version\.tar\.gz"\n$/u)
-for (const [tag, pythonVersion] of [["v0.1.0", "0.1.0"], ["v0.1.1-next.20261208", "0.1.1.dev20261208"]]) {
-  const run = spawnSync("bash", [
+assert.match(publishPyPI.run, /"xrio-\$version-py3-none-any\.whl" "xrio-\$version\.tar\.gz"\n$/u)
+function runPyPI(tag) {
+  return spawnSync("bash", [
     "-e",
     "-c",
     `
@@ -94,15 +94,19 @@ for (const [tag, pythonVersion] of [["v0.1.0", "0.1.0"], ["v0.1.1-next.20261208"
     ${publishPyPI.run}
   `
   ], {
-    cwd: new URL("../..", import.meta.url),
     env: { PATH: process.env.PATH, TAG: tag, RUNNER_TEMP: "/unused" },
     encoding: "utf8"
   })
-  assert.equal(run.status, 0, run.stderr)
-  assert.deepEqual(run.stdout.trim().split("\n"), [
-    `xrio-${pythonVersion}-py3-none-any.whl`,
-    `xrio-${pythonVersion}.tar.gz`
-  ])
+}
+const stablePyPI = runPyPI("v0.1.0")
+assert.equal(stablePyPI.status, 0, stablePyPI.stderr)
+assert.deepEqual(stablePyPI.stdout.trim().split("\n"), ["xrio-0.1.0-py3-none-any.whl", "xrio-0.1.0.tar.gz"])
+const invalidTags = readFileSync(new URL("./fixtures/invalid-package-tags.txt", import.meta.url), "utf8").trimEnd()
+  .split("\n")
+for (const tag of invalidTags) {
+  const refused = runPyPI(tag)
+  assert.equal(refused.status, 1, tag)
+  assert.equal(refused.stdout, "", tag)
 }
 assert.doesNotMatch(source, /\bsecrets\b/iu)
 assert.ok(job.steps.every((step) => step.if === undefined && step["continue-on-error"] === undefined))

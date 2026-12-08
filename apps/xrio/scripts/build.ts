@@ -5,7 +5,7 @@
  * they need bundled into it, so that the package declares no dependencies,
  * and the files they read at run time beside it.
  *
- *   node scripts/build.ts [--release-list LIST] [--nightly]
+ *   node scripts/build.ts [--release-list LIST]
  *
  * - `dist/main.js`, the command, the content package's two worker scripts
  *   and the Engine's, which it starts by path, as entry points of their own,
@@ -46,9 +46,11 @@ import { Console, Effect, FileSystem, Option, Path, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
 import { fileURLToPath } from "node:url"
 import { type Plugin, rolldown } from "rolldown"
+import * as WorkspaceOutputScripts from "../src/OutputScripts.ts"
 import { pinFileName } from "../src/PinnedBuild.ts"
 import { widevineShips } from "../src/WidevineRelease.ts"
 import * as BundledFiles from "./BundledFiles.ts"
+import * as BundledOutputScripts from "./BundledOutputScripts.ts"
 import * as BundledScripts from "./BundledScripts.ts"
 import { pinOfListFile, writePin } from "./PinnedBuildWriter.ts"
 import { noticesFileName, writeThirdPartyNotices } from "./ThirdPartyNotices.ts"
@@ -66,8 +68,9 @@ const outputs = ["dist", "personas", "cmaps", noticesFileName, pinFileName] as c
 /**
  * Each module the bundle takes another in the place of, with that other: the
  * workspace modules of where scripts the bundle starts are, the content
- * package's (`Files.ts`, and `BundledFiles.ts` in its place) and the
- * Engine's (`Scripts.ts`, and `BundledScripts.ts`); and, while
+ * package's (`Files.ts`, and `BundledFiles.ts` in its place), the
+ * Engine's (`Scripts.ts`, and `BundledScripts.ts`) and the CLI's own
+ * (`OutputScripts.ts`, and `BundledOutputScripts.ts`); and, while
  * `widevineShips` is off, the Widevine commands (`WidevineCommand.ts`, and
  * `NoWidevineCommand.ts`).
  */
@@ -80,6 +83,10 @@ const bundledInPlace: ReadonlyMap<string, string> = new Map([
     fileURLToPath(import.meta.resolve("@xrio-dev/engine/Scripts")),
     fileURLToPath(new URL("./BundledScripts.ts", import.meta.url))
   ],
+  [
+    fileURLToPath(new URL("../src/OutputScripts.ts", import.meta.url)),
+    fileURLToPath(new URL("./BundledOutputScripts.ts", import.meta.url))
+  ],
   ...(widevineShips ? [] : [
     [
       fileURLToPath(new URL("../src/WidevineCommand.ts", import.meta.url)),
@@ -91,13 +98,13 @@ const bundledInPlace: ReadonlyMap<string, string> = new Map([
 /**
  * Resolves every import of a module `bundledInPlace` names to the bundle's
  * module in its place. Their imports are written `./Files.ts`,
- * `./Scripts.ts` and `./WidevineCommand.ts`, which the filter matches before
- * the resolution says which module each is.
+ * `./Scripts.ts`, `./OutputScripts.ts` and `./WidevineCommand.ts`, which the
+ * filter matches before the resolution says which module each is.
  */
 const bundledModulesInPlace: Plugin = {
   name: "xrio-bundled-modules",
   resolveId: {
-    filter: { id: /(^|\/)(Files|Scripts|WidevineCommand)\.ts$/ },
+    filter: { id: /(^|\/)(Files|Scripts|OutputScripts|WidevineCommand)\.ts$/ },
     handler: async function(source, importer, options) {
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true })
       const inPlace = resolved === null ? undefined : bundledInPlace.get(resolved.id)
@@ -107,7 +114,8 @@ const bundledModulesInPlace: Plugin = {
 }
 
 const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
-  // An entry point is written as `<name>.js`, by the name `BundledFiles.ts` or `BundledScripts.ts` gives its file.
+  // An entry point is written as `<name>.js`, by the name `BundledFiles.ts`, `BundledScripts.ts` or
+  // `BundledOutputScripts.ts` gives its file.
   const entryName = (bundled: URL) => path.basename(fileURLToPath(bundled), ".js")
   const written = yield* Effect.acquireUseRelease(
     Effect.tryPromise({
@@ -118,7 +126,10 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
             main: path.join(packageFolder, "src", "main.ts"),
             [entryName(BundledFiles.workerScript)]: fileURLToPath(WorkspaceFiles.workerScript),
             [entryName(BundledFiles.memoryWatchScript)]: fileURLToPath(WorkspaceFiles.memoryWatchScript),
-            [entryName(BundledScripts.entryCallsWorkerScript)]: fileURLToPath(WorkspaceScripts.entryCallsWorkerScript)
+            [entryName(BundledScripts.entryCallsWorkerScript)]: fileURLToPath(WorkspaceScripts.entryCallsWorkerScript),
+            [entryName(BundledOutputScripts.outputWriterScript)]: fileURLToPath(
+              WorkspaceOutputScripts.outputWriterScript
+            )
           },
           platform: "node",
           plugins: [bundledModulesInPlace]
@@ -164,15 +175,12 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
   return modules
 })
 
-const build = Effect.fn("build")(function*(input: {
-  readonly releaseList: Option.Option<string>
-  readonly nightly: boolean
-}) {
+const build = Effect.fn("build")(function*(input: { readonly releaseList: Option.Option<string> }) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   // Read and checked first, so that a list among the outputs is read before they are removed, and a list that
   // cannot be pinned leaves the earlier build as it was.
-  const pin = yield* Effect.transposeOption(Option.map(input.releaseList, (list) => pinOfListFile(list, input.nightly)))
+  const pin = yield* Effect.transposeOption(Option.map(input.releaseList, pinOfListFile))
   for (const output of outputs) {
     yield* fileSystem.remove(path.join(packageFolder, output), { recursive: true, force: true })
   }
@@ -188,10 +196,6 @@ const build = Effect.fn("build")(function*(input: {
 })
 
 const command = Command.make("build", {
-  nightly: Flag.Boolean("nightly").pipe(
-    Flag.withDefault(false),
-    Flag.withDescription("Pin a build on the nightly channel")
-  ),
   releaseList: Flag.File("release-list", { mustExist: true }).pipe(
     Flag.optional,
     Flag.withDescription("The release list of this release, whose first build the package pins")

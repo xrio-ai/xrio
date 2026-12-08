@@ -42,7 +42,7 @@ fail() {
 # The repository's layout, as check-draft.sh finds the list's check from its own folder.
 mkdir -p "$work/repo/infra/release" "$work/repo/packages/engine/scripts" "$work/bin"
 ln -s "$here/check-draft.sh" "$here/check-release-compliance.sh" "$here/read-browser-archive.py" \
-  "$here/earlier-list.sh" "$here/github-api.sh" "$here/nightly-date.sh" "$here/release-names.sh" "$work/repo/infra/release/"
+  "$here/earlier-list.sh" "$here/github-api.sh" "$here/release-names.sh" "$work/repo/infra/release/"
 ln -s "$repository/browser" "$work/repo/"
 # The draft list's check, as the script runs it from there: the same check,
 # by this repository's code, trusting the test's key alone, FAKE_RELEASE_KEY,
@@ -238,7 +238,6 @@ releases() {
       const names = fs.readdirSync(folder).sort()
       releases.push({
         id: Number(env.R_RELEASE_ID ?? 7), tag_name: env.R_DRAFT_TAG ?? tag, draft: true, published_at: null,
-        prerelease: env.R_PRERELEASE === "true",
         body: env.R_BODY ?? "The notes.\n" + credit + ".",
         assets: names.map((name, i) => ({
           id: i + Number(env.R_FIRST_ASSET ?? 1), name, updated_at: "2026-12-05T01:00:00Z",
@@ -301,16 +300,23 @@ save() {
   rm -rf "$work/log"
   mkdir "$work/log"
   PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
-    FAKE_RELEASES=${FAKE_RELEASES:-$(R_DRAFT=none releases)} bash "$work/repo/infra/release/check-draft.sh" save o/r "$work/saved" "$@" \
+    FAKE_RELEASES=${FAKE_RELEASES:-$(R_DRAFT=none releases)} bash "$work/repo/infra/release/check-draft.sh" save o/r "$work/saved" \
     >"$work/stdout" 2>"$work/stderr"
 }
 # The check, with the draft as $work/draft holds it, unless FAKE_RELEASES is set.
 # The download folder is $work/folder, or CHECK_FOLDER, a folder named
 # relative to $work, where the check then runs.
 run() {
-  rm -rf "$work/log" "$work/folder"
-  if [[ -n ${CHECK_FOLDER-} ]]; then rm -rf "${work:?}/$CHECK_FOLDER"; fi
+  rm -rf "$work/log"
   mkdir "$work/log"
+  if [[ ${1-} == ancestry ]]; then
+    PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
+      FAKE_RUN=${FAKE_RUN:-$(run_json success)} \
+      bash "$work/repo/infra/release/check-draft.sh" ancestry o/r "$tag" 4242 >"$work/stdout" 2>"$work/stderr"
+    return
+  fi
+  rm -rf "$work/folder"
+  if [[ -n ${CHECK_FOLDER-} ]]; then rm -rf "${work:?}/$CHECK_FOLDER"; fi
   assets
   (cd "$work" && PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
     FAKE_RELEASES=${FAKE_RELEASES:-$(releases)} FAKE_ASSETS_DIR=$work/assets FAKE_RELEASE_KEY=$key FAKE_REPOSITORY=$repository \
@@ -321,12 +327,14 @@ run() {
 
 draft_passes() {
   passes "$@"
-  grep -qF "Every check passed. Publish the draft now, with nothing else first, by gh's stored login of an account that can write the repository's releases: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R o/r --draft=false" \
+  grep -qF "From current main, run bash infra/release/check-draft.sh ancestry o/r $tag 4242." "$work/stdout" ||
+    fail "Passed without requiring the ancestry check: $1"
+  grep -qF "After ancestry passes, publish the draft using gh's stored login: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R o/r --draft=false" \
     "$work/stdout" || fail "Passed without saying how to publish: $1"
 }
 draft_refused() {
   refused "$@"
-  if grep -qF "Every check passed" "$work/stdout"; then fail "Said every check passed: $2"; fi
+  if grep -qF "The draft checks passed" "$work/stdout"; then fail "Said the draft checks passed: $2"; fi
 }
 # Run preparation on the same signed history that the draft check reads.
 fetch_predecessor() {
@@ -341,13 +349,13 @@ with_release() { # <release>
     "$(releases)" "$1"
 }
 
-# The save names the channel and lists its releases in order.
+# The save: the browser releases, a line each, sorted; none for none.
 draft_files
 save || fail "The save was refused: $(<"$work/stderr")"
 printf 'channel stable\n2026-11-30T00:00:00Z\t%s\t6\t500 2026-11-30T00:00:00Z\n' "$earlier" | cmp -s - "$work/saved" ||
   fail "The save did not write the published browser release alone, with its list's id and last change"
 R_PUBLISHED=none save || fail "The save of no release was refused"
-[[ $(<"$work/saved") == "channel stable" ]] || fail "The save of no release wrote a release row"
+[[ $(<"$work/saved") == "channel stable" ]] || fail "The save of no release wrote release lines"
 if FAKE_RELEASES=$(releases) save; then fail "The save went on while a browser tag's draft waits"; fi
 grep -qF "$tag has a draft release not yet published or removed" "$work/stderr" || fail "The save's refusal of a draft is not said"
 [[ ! -e $work/saved ]] || fail "The save refused a draft and wrote its file all the same"
@@ -408,8 +416,24 @@ fi
 # and names each of its files, passes; every attestation is asked for with
 # the workflow, the tag and the run's commit.
 save
+# The tagged checker in older releases reads and requires this exact header.
+IFS= read -r saved_channel <"$work/saved"
+[[ $saved_channel == "channel stable" ]] || fail "An earlier checker would refuse the new snapshot"
 earlier_list
 signed_list "$tag"
+# The initial ancestry check establishes which tagged commit can be run.
+off_main="{\"status\":\"behind\",\"base_commit\":{\"sha\":\"$commit\"},\"merge_base_commit\":{\"sha\":\"$moved\"}}"
+FAKE_MAIN_COMPARISON=$off_main refused "which is not on main's history" "a stable draft off main" ancestry
+FAKE_MAIN_COMPARISON='{"status":"ahead"}' refused "which is not on main's history" "an incomplete comparison" ancestry
+FAKE_MAIN_COMPARISON=unavailable refused "cannot compare $commit with main" "main's history cannot be read" ancestry
+FAKE_RUN=$(run_json success "$tag-2") refused "is not a completed, passed run" "an ancestry check for another tag's run" ancestry
+passes "a stable draft on an ancestor of main" ancestry
+grep -qxF "https://api.example/repos/o/r/compare/$commit...refs%2Fheads%2Fmain?per_page=1" "$work/log/calls" ||
+  fail "The run's commit was not compared with the main branch"
+token_kept "an ancestry check that passed"
+grep -qF "$tag still names $commit from run 4242" "$work/stdout" ||
+  fail "The first ancestry check did not print the verified commit"
+
 draft_passes "a draft that holds what the run made"
 token_kept "a draft that passed" "$work/log/gh"
 tr '\n' ' ' <"$work/log/gh" |
@@ -428,33 +452,13 @@ node -e '
 ' "$work/log/notes-request.json" || fail "The notes were not asked for the probe's tag on the default branch"
 [[ ! -e $work/folder/personas && ! -e $work/folder/xrio-build.json ]] || fail "The archive's library was unpacked into the folder"
 
-# A stable predecessor exists, but the first nightly release has its own
-# list history and check. Its printed command keeps the draft a prerelease.
-nightly_draft() {
-  local tag=$tag-next.20261207
-  signed_list "$tag" none signed 'list.builds[0].channel = "next"'
-  mv "$work/draft/release-list.unsigned.json" "$work/draft/release-list.next.unsigned.json"
-  mv "$work/draft/release-list.json" "$work/draft/release-list.next.json"
-  R_PUBLISHED=none FAKE_RELEASES=$(R_PUBLISHED=none R_PRERELEASE=true releases) save ||
-    fail "The stable save was held by a nightly draft"
-  R_PUBLISHED=none R_PRERELEASE=true draft_refused "snapshot was saved for another release channel" \
-    "a nightly draft checked with a stable save"
-  save next || fail "The nightly history could not be saved"
-  [[ $(<"$work/saved") == "channel next" ]] || fail "The nightly save included the stable release"
-  R_PRERELEASE=true draft_passes "the first nightly draft"
-  grep -qF -- "--draft=false --prerelease --latest=false" "$work/stdout" || fail "The command would publish as a stable release"
-  [[ -f $work/folder/release-list.next.json ]] || fail "The nightly list was not downloaded"
-  if grep -qF "releases/assets/500" "$work/log/calls"; then fail "The stable predecessor was downloaded"; fi
-  draft_refused "has no draft among the browser releases at the start" "a nightly draft whose prerelease flag was removed"
-  rm -- "$work/draft/release-list.next.unsigned.json" "$work/draft/release-list.next.json"
-}
-nightly_draft
-save || fail "The stable history could not be saved again"
-earlier_list 'list.builds[0].channel = "next"'
-signed_list "$tag"
-draft_refused "the draft list does not match the stable channel" "a stable draft carrying a nightly predecessor"
-earlier_list
-signed_list "$tag"
+tail -n +2 "$work/saved" >"$work/earliest-save"
+mv "$work/earliest-save" "$work/saved"
+draft_passes "a stable snapshot saved before the header was introduced"
+
+# The final invocation uses the same tag and run after the files were
+# checked. A moved tag must fail even while that run's commit is on main.
+FAKE_TAG_SHAS=$moved refused "$tag names $moved after the ancestry check, not $commit" "a tag moved between ancestry checks" ancestry
 
 # The served list remains evidence when GitHub's release listing no longer is.
 branch_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

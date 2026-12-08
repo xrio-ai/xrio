@@ -103,8 +103,6 @@ export interface PublishedOptions {
   readonly unsigned: Uint8Array
   /** The version of the build the release is of, as its tag names it. */
   readonly version: string
-  /** Whether to check a nightly list. */
-  readonly nightly?: boolean
   /** The URL of the folder the release's files are downloaded from, which its tag names, ending in `/`. */
   readonly downloadsAt: string
   /** The release's files, as GitHub gives them among its assets: the bytes of their JSON. */
@@ -142,14 +140,7 @@ export const checkedPublished = Effect.fn("PublishedListCheck.checkedPublished")
         + "the version of the release's tag"
     )
   }
-  if (options.nightly === true) {
-    if (options.branch !== undefined) {
-      return yield* refused("A nightly list cannot update the stable release-list branch")
-    }
-    if (read.success.list.builds.some(({ channel }) => channel !== "next")) {
-      return yield* refused("The nightly release's list contains a stable build")
-    }
-  } else if (read.success.list.builds.some(({ channel }) => channel === "next")) {
+  if (read.success.list.builds.some(({ channel }) => channel === "next")) {
     return yield* refused("The stable release's list contains a nightly build")
   }
   const assets = decodeAssets(Buffer.from(options.assets).toString("utf8"))
@@ -183,7 +174,6 @@ const run = Effect.fn("checkPublishedList")(function*(input: {
   readonly version: string
   readonly downloadsAt: string
   readonly assets: string
-  readonly nightly: boolean
   readonly branch: Option.Option<string>
   readonly list: string
 }) {
@@ -191,7 +181,6 @@ const run = Effect.fn("checkPublishedList")(function*(input: {
     served: yield* readFile(input.list),
     unsigned: yield* readFile(input.unsigned),
     version: input.version,
-    nightly: input.nightly,
     downloadsAt: input.downloadsAt,
     assets: yield* readFile(input.assets),
     branch: Option.isSome(input.branch) ? yield* readFile(input.branch.value) : undefined
@@ -214,7 +203,6 @@ const command = Command.make("check-published-list", {
   assets: Flag.String("assets").pipe(
     Flag.withDescription("The release's files, as GitHub gives them among its assets, as JSON")
   ),
-  nightly: Flag.Boolean("nightly").pipe(Flag.withDefault(false), Flag.withDescription("Check a nightly release list")),
   branch: Flag.String("branch").pipe(
     Flag.optional,
     Flag.withDescription("The list the release-list branch serves now, as it is served, signed, if the branch exists")

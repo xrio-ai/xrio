@@ -58,15 +58,6 @@ node -e '
 [[ $(<"$work/log/uploaded") == $'xrio-dev-0.1.0.tgz\nSHA256SUMS\nxrio-image.sha256' ]] || fail "It uploaded $(<"$work/log/uploaded")"
 [[ $(wc -l <"$work/log/tag-reads") == 2 ]] || fail "It read the tag otherwise than before the draft and after the upload"
 token_kept "a tag with no release"
-nightly=v0.1.1-next.20261208
-FAKE_PRERELEASE=true passes "a nightly tag gets a draft prerelease" "$nightly"
-node -e '
-  const request = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
-  if (request.tag_name !== process.argv[2] || request.draft !== true || request.prerelease !== true) process.exit(1)
-' "$work/log/request" "$nightly" || fail "The nightly release was not requested as a draft prerelease"
-refused "is not marked as a prerelease" "a nightly draft whose prerelease flag was removed" "$nightly"
-[[ ! -e $work/log/uploaded ]] || fail "A nightly draft without its prerelease flag received files"
-
 
 FAKE_RELEASES='[{"tag_name": "v0.1.0", "draft": true}]' refused "v0.1.0 has a release already" "a tag with a draft"
 [[ ! -e $work/log/request ]] || fail "A draft was made for a tag with a draft"
@@ -86,8 +77,10 @@ FAKE_TAG_SHAS="$commit dddddddddddddddddddddddddddddddddddddddd" refused "v0.1.0
 FAKE_DRAFT=false refused "is not a draft: unpublish it by hand" "a release GitHub makes as no draft"
 [[ ! -e $work/log/uploaded ]] || fail "A file was uploaded to a release that is no draft"
 FAKE_FAILS=SHA256SUMS refused "SHA256SUMS was not uploaded to the draft 7: remove the draft" "a failed upload"
-refused "the tag browser-150.0.7800.12 is not v<version>" "a browser release's tag" browser-150.0.7800.12
-refused "the tag v0.1 is not v<version>" "a tag of two numbers" v0.1
+while IFS= read -r invalid_tag; do
+  refused "the tag $invalid_tag is not v<version>" "invalid stable package tag $invalid_tag" "$invalid_tag"
+  [[ ! -e $work/log/calls ]] || fail "An invalid tag reached GitHub"
+done <"$here/fixtures/invalid-package-tags.txt"
 refused "is not a commit's full SHA-1" "a commit's short SHA-1" "$tag" cccccccc
 printf 'x' >"$work/files/xrio dev.tgz"
 refused "is not named with letters, digits" "a file whose name holds a space" "$tag" "$commit" "$work/files/xrio dev.tgz"

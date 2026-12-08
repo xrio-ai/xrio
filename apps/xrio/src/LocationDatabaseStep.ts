@@ -99,8 +99,6 @@ export interface Build {
 
 /** The build this release pins (`Build`), with the pin's database. */
 export interface Pinned extends Build {
-  /** The identity of the pinned nightly archive. Stable pins omit it. */
-  readonly nightly?: BrowserBuilds.NightlyBuild | undefined
   /** The database the pin names for it, none where the pin names none. */
   readonly database: PinnedBuild.PinnedDatabase | undefined
 }
@@ -179,10 +177,7 @@ export const take = Effect.fn("LocationDatabaseStep.take")(function*<R>(input: {
   const { setting } = input
   if (setting.source._tag !== "Default") return skipped({ _tag: "OwnFile" })
   const file = setting.value
-  const { pinned } = input
-  const now = yield* BrowserBuilds.current(input.directory, input.runnable, input.platform, pinned?.nightly).pipe(
-    Effect.result
-  )
+  const now = yield* BrowserBuilds.current(input.directory, input.runnable).pipe(Effect.result)
   const found = Result.isSuccess(now) ? Option.getOrUndefined(now.success) : undefined
   // A setting may name the default build's own executable, which then stands for it.
   if (
@@ -208,6 +203,7 @@ export const take = Effect.fn("LocationDatabaseStep.take")(function*<R>(input: {
     version,
     buildEpoch
   })
+  const { pinned } = input
   if (pinned !== undefined) {
     // Another install made another build the default meanwhile: the step is for the pinned build alone.
     if (pinned.version !== version || pinned.build !== build) return skipped({ _tag: "Replaced", version })
@@ -219,8 +215,7 @@ export const take = Effect.fn("LocationDatabaseStep.take")(function*<R>(input: {
   const release = yield* input.release.pipe(Effect.result)
   if (Result.isFailure(release)) return failed(release.failure.message)
   const { list, listUrl } = release.success
-  const channel = pinned?.nightly === undefined ? undefined : "next"
-  const usable = ReleaseList.locationDatabaseOf(list, listUrl, version, build, input.platform, channel)
+  const usable = ReleaseList.locationDatabaseOf(list, listUrl, version, build, input.platform)
   if (Result.isFailure(usable)) return failed(usable.failure)
   const { database } = usable.success
   if (pinned?.database !== undefined && !PinnedBuild.isPinnedDatabase(database, pinned.database)) {

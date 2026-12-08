@@ -11,10 +11,8 @@ die() {
 }
 
 (($# == 2)) || die "usage: publish-npm.sh <tag> <checked-packages>"
-# shellcheck source=package-tag.sh
-source "$(dirname "$0")/package-tag.sh"
-read_package_tag "$1" || die "expected a stable or nightly package release tag"
-version=$npm_version
+here=$(dirname "$0")
+version=$(python3 -B "$here/package_tag.py" "$1") || die "expected a stable v<version> tag"
 cd -- "$2"
 # Let npm exchange GitHub's OIDC identity without loading registry credentials
 # from the runner's npm configuration. npm loads these as distinct files.
@@ -23,32 +21,21 @@ trap 'rm -f -- "$global_config"' EXIT
 export NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG=$global_config
 registry=https://registry.npmjs.org/
 
-channel=latest
-[[ -z $nightly_date ]] || channel=next
 for name in xrio-contract xrio-dev xrio-sdk; do
   archive="./$name-$version.tgz"
-  tag=$channel
-  if ! current=$(npm view "$name" "dist-tags.$channel" --json --prefer-online --registry="$registry"); then
-    # A first release has no registry entry. Other read failures leave
-    # us unable to tell whether approving the stage would move the tag back.
+  tag=latest
+  if ! latest=$(npm view "$name" dist-tags.latest --json --prefer-online --registry="$registry"); then
+    # A package's first release has no registry entry. Other read failures
+    # leave us unable to tell whether approving the stage would move latest backward.
     node -e 'process.exit(JSON.parse(require("node:fs").readFileSync(0, "utf8")).error?.code === "E404" ? 0 : 1)' \
-      <<<"$current" || die "cannot read the $channel npm version of $name"
-    current=
+      <<<"$latest" || die "cannot read the latest npm version of $name"
+    latest=
   fi
-
-  if [[ -n $current && $channel == next ]]; then
-    [[ $current =~ ^\"([0-9]+\.[0-9]+\.[0-9]+)-next\.([0-9]{8})\"$ ]] ||
-      die "invalid next npm version of $name"
-    current_base=${BASH_REMATCH[1]} current_date=${BASH_REMATCH[2]}
-    valid_nightly_date "$current_date" || die "invalid next npm date of $name"
-    if [[ $current_date > $nightly_date ]] ||
-      { [[ $current_date == "$nightly_date" ]] && ! printf '%s\n' "$current_base" "${version%-next.*}" | sort -V -C; }; then
-      tag="release-$version"
-    fi
-  elif [[ -n $current ]]; then
-    [[ $current =~ ^\"([0-9]+\.[0-9]+\.[0-9]+)([-+][0-9A-Za-z.+-]+)?\"$ ]] ||
+  if [[ -n $latest ]]; then
+    [[ $latest =~ ^\"([0-9]+\.[0-9]+\.[0-9]+)([-+][0-9A-Za-z.+-]+)?\"$ ]] ||
       die "invalid latest npm version of $name"
-    if ! printf '%s\n' "${BASH_REMATCH[1]}" "$version" | sort -V -C; then
+    current=${BASH_REMATCH[1]}
+    if ! printf '%s\n' "$current" "$version" | sort -V -C; then
       tag="release-$version"
     fi
   fi

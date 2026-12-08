@@ -25,7 +25,7 @@ case $1 in
     [[ $2 == publish ]]
     [[ $* == *--ignore-scripts* && $* == *--provenance=false* ]]
     archive=${3##*/}
-    if [[ $NPM_STATE == approval-order || $NPM_STATE == nightly ]]; then
+    if [[ $NPM_STATE == approval-order ]]; then
       printf '%s %s\n' "$archive" "$4" >>"$NPM_CALLS"
       exit 0
     fi
@@ -44,12 +44,7 @@ case $1 in
     ;;
   view)
     case $3 in
-      dist-tags.next)
-        [[ $NPM_STATE == nightly ]]
-        [[ ! -s $NPM_NEXT ]] || printf '"%s"\n' "$(<"$NPM_NEXT")"
-        ;;
       dist-tags.latest)
-        [[ $NPM_STATE != nightly ]] || { echo "nightly queried the stable dist-tag" >>"$NPM_CALLS"; exit 1; }
         case $NPM_STATE in
           newer|approval-order) printf '"%s"\n' "$(<"$NPM_LATEST")" ;;
           missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
@@ -91,7 +86,7 @@ run() {
   env -i PATH="$PATH" HOME="$work/home" \
     NPM_CONFIG_REGISTRY=https://registry.invalid/ NPM_CONFIG_OFFLINE=true HTTPS_PROXY=http://127.0.0.1:1 \
     REAL_NPM="$real_npm" NPM_CALLS="$work/calls" NPM_INTEGRITY="$1" \
-    NPM_STATE="${2:-older}" NPM_LATEST="$work/latest" NPM_NEXT="$work/next" NPM_OLDER_UPLOADS="$work/older-uploads" \
+    NPM_STATE="${2:-older}" NPM_LATEST="$work/latest" NPM_OLDER_UPLOADS="$work/older-uploads" \
     bash "$here/publish-npm.sh" "${3:-v0.1.0}" "$work/packages" >"$work/stdout" 2>"$work/stderr"
 }
 echo 0.1.1 >"$work/latest"
@@ -124,28 +119,11 @@ grep -Fq "Check pending stages on npmjs.com before retrying." "$work/stderr" || 
 run "sha512-$hash" missing || fail "could not stage a package with no registry entry"
 if run "sha512-$hash" unavailable; then fail "continued without knowing latest"; fi
 [[ ! -s $work/calls ]] || fail "attempted an upload after a registry read error"
-nightly=0.1.2-next.20261208
-for name in xrio-contract xrio-dev xrio-sdk; do
-  printf '%s\n' "$name" >"$work/packages/$name-$nightly.tgz"
-done
-for registry_version in "" 0.1.1-next.20261208 0.1.2-next.20261208 0.10.0-next.20261207; do
-  printf '%s' "$registry_version" >"$work/next"
-  run "" nightly "v$nightly" || fail "could not stage the nightly for maintainer approval"
-  for name in xrio-contract xrio-dev xrio-sdk; do
-    grep -Fxq "$name-$nightly.tgz --tag=next" "$work/calls" || fail "$name did not stage under next beside $registry_version"
-  done
-  [[ $(wc -l <"$work/calls") == 3 ]] || fail "nightly touched the stable dist-tag"
-done
-# A stage can become stale while it waits. The maintainer rejects it
-# after rechecking the dist-tag and dispatches the older release again.
-for registry_version in 0.1.3-next.20261209 0.10.0-next.20261208; do
-  printf '%s\n' "$registry_version" >"$work/next"
-  run "" nightly "v$nightly" || fail "could not finish the older nightly"
-  for name in xrio-contract xrio-dev xrio-sdk; do
-    grep -Fxq "$name-$nightly.tgz --tag=release-$nightly" "$work/calls" || fail "$name could move next backward beside $registry_version"
-  done
-done
-
+while IFS= read -r tag; do
+  if run "sha512-$hash" older "$tag"; then fail "accepted invalid tag $tag"; fi
+  grep -Fq "expected a stable v<version> tag" "$work/stderr" || fail "wrong tag refusal for $tag"
+  [[ ! -s $work/calls ]] || fail "An invalid tag reached npm"
+done <"$here/fixtures/invalid-package-tags.txt"
 chmod -x "$work/bin/npm"
 if PATH="$work/fallback:$PATH" run "sha512-$hash"; then fail "accepted a non-executable fixture"; fi
 [[ $(<"$work/stderr") == "npm did not resolve to the fixture" && ! -s $work/calls ]] ||

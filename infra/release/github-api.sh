@@ -6,9 +6,6 @@
 # them. GITHUB_API_URL names the API, as in GitHub Actions; by default
 # https://api.github.com.
 
-# shellcheck source=nightly-date.sh
-source "$(dirname "${BASH_SOURCE[0]}")/nightly-date.sh"
-
 # shellcheck disable=SC2034 # read by the scripts that source this file
 api=${GITHUB_API_URL:-https://api.github.com}
 
@@ -106,21 +103,21 @@ upload_asset() { # <uploads> <file> <name>
     "${1%%\{*}?name=$3" >/dev/null
 }
 
-# Makes a draft release of <tag> of <owner/name>, optionally a prerelease, whose text
+# Makes a draft release of <tag> of <owner/name>, no prerelease, whose text
 # is the file <notes>, its final newlines left out, and prints three lines:
 # its id, the address its files are uploaded to, as GitHub gives it with its
 # {?name,label} template, and its address. It fails, saying why on standard
 # error, where GitHub makes none, or makes one that is no draft, which a
 # person must then unpublish by hand.
-create_draft() { # <owner/name> <tag> <notes> [<prerelease: true|false>]
+create_draft() { # <owner/name> <tag> <notes>
   local request release id uploads address
   # The request goes in a file: curl's standard input carries the token.
   request=$(mktemp) || return 1
   if ! node -e '
-    const [tag, notes, prerelease] = process.argv.slice(1)
+    const [tag, notes] = process.argv.slice(1)
     const body = require("node:fs").readFileSync(notes, "utf8").replace(/\n+$/u, "")
-    console.log(JSON.stringify({ tag_name: tag, name: tag, body, draft: true, prerelease: prerelease === "true" }))
-  ' "$2" "$3" "${4:-false}" >"$request" || ! release=$(github --fail-with-body -X POST --data-binary "@$request" "$api/repos/$1/releases"); then
+    console.log(JSON.stringify({ tag_name: tag, name: tag, body, draft: true, prerelease: false }))
+  ' "$2" "$3" >"$request" || ! release=$(github --fail-with-body -X POST --data-binary "@$request" "$api/repos/$1/releases"); then
     rm -f "$request"
     echo "the draft of $2 cannot be made" >&2
     return 1
@@ -130,10 +127,6 @@ create_draft() { # <owner/name> <tag> <notes> [<prerelease: true|false>]
   [[ $id =~ ^[0-9]+$ ]] || { echo "GitHub's answer names the release $id, which is no release's id" >&2; return 1; }
   if ! json 'return value.draft === true ? "draft" : undefined' <<<"$release" >/dev/null; then
     echo "the release $id of $2 is not a draft: unpublish it by hand before anyone reads it" >&2
-    return 1
-  fi
-  if [[ ${4:-false} == true ]] && ! json 'return value.prerelease === true ? "" : undefined' <<<"$release" >/dev/null; then
-    echo "the draft of $2 is not marked as a prerelease: remove the draft $id" >&2
     return 1
   fi
   uploads=$(field upload_url <<<"$release") || { echo "GitHub's answer names no address for uploads" >&2; return 1; }
@@ -146,37 +139,12 @@ create_draft() { # <owner/name> <tag> <notes> [<prerelease: true|false>]
 # still holds a new browser draft back until a maintainer resolves it.
 # A published release may also have been retagged after it served a list.
 browser_tag_prefix='^browser-[0-9]'
-browser_version_prefix='^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)'
-browser_release_pattern="${browser_version_prefix}(-[0-9]+)?$"
-nightly_release_pattern="${browser_version_prefix}"'-next\.[0-9]{8}$'
+browser_release_pattern='^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$'
 
-# The channel of a nightly tag. Other tags use stable rules, which also
-# report malformed stable tags instead of treating them as another channel.
-browser_channel() { # <tag>
-  if [[ $1 =~ $nightly_release_pattern ]]; then echo next; else echo stable; fi
-}
-
-browser_pattern() { # <channel>
-  case $1 in
-    stable) echo "$browser_release_pattern" ;;
-    next) echo "$nightly_release_pattern" ;;
-    *) return 1 ;;
-  esac
-}
-
-# The version of four numbers a browser release's tag names in its channel.
-browser_release_version() { # <tag> [<channel>]
-  local pattern
-  pattern=$(browser_pattern "${2:-stable}") || return 1
-  [[ $1 =~ $pattern ]] || return 1
-  local version=${BASH_REMATCH[1]}
-  if [[ ${2:-stable} == next ]]; then valid_nightly_date "${1##*.}" || return 1; fi
-  echo "$version"
-}
-
-# The signed and unsigned list assets use a channel-specific base name.
-browser_list_name() { # <channel>
-  if [[ $1 == next ]]; then echo release-list.next; else echo release-list; fi
+# The version of four numbers a browser release's tag names.
+browser_release_version() { # <tag>
+  [[ $1 =~ $browser_release_pattern ]] || return 1
+  echo "${BASH_REMATCH[1]}"
 }
 
 # Browser releases in <releases>, in listing order: publication time or
@@ -184,17 +152,11 @@ browser_list_name() { # <channel>
 # tab-separated fields. The asset identities let a saved listing detect
 # a list replaced under the same tag. With tags given, consider only those.
 browser_lines() { # <releases> [<tag>...]
-  browser_channel_lines stable "$@"
-}
-
-browser_channel_lines() { # <channel> <releases> [<tag>...]
-  local list
-  list=$(browser_list_name "$1")
   json '
-    const [channel, prefix, stablePattern, nightlyPattern, list, ...tags] = args
+    const [prefix, pattern, ...tags] = args
     const browserPrefix = new RegExp(prefix, "u")
-    const stableTag = new RegExp(stablePattern, "u")
-    const nightlyTag = new RegExp(nightlyPattern, "u")
+    const stableTag = new RegExp(pattern, "u")
+    const retiredNightlyTag = /^browser-(?:[0-9]+\.){3}[0-9]+-next\.[0-9]{8}$/u
     const lines = []
     for (const release of value) {
       const tag = release.tag_name ?? ""
@@ -203,26 +165,20 @@ browser_channel_lines() { # <channel> <releases> [<tag>...]
       const published = release.draft === false && typeof release.published_at === "string"
         && /^[!-~]+$/u.test(release.published_at)
       if (!draft && !published) continue
-      const prerelease = release.prerelease === true
-      const validNightlyTag = nightlyTag.test(tag)
-      // A damaged tag or the original release title can still identify a
-      // retagged nightly prerelease. Its history must stop at that release.
-      const nightly = prerelease && (validNightlyTag || (browserPrefix.test(tag) && tag.includes("-next"))
-        || nightlyTag.test(release.name ?? ""))
       const assets = release.assets ?? []
-      const hasList = (base) => assets.some((asset) => asset.name === base + ".json" || asset.name === base + ".unsigned.json")
-      const stableList = hasList("release-list")
-      const channelMatchesTag = prerelease ? validNightlyTag : stableTag.test(tag)
-      if (!channelMatchesTag && stableList && hasList("release-list.next")) {
-        console.error(tag + " holds list assets for both channels without a matching tag and prerelease flag")
+      const lists = assets.filter((asset) => asset.name === "release-list.json")
+      const hasList = lists.length > 0 || assets.some((asset) => asset.name === "release-list.unsigned.json")
+      const browserTag = draft ? browserPrefix.test(tag) : tag.startsWith("browser-")
+      // The title and reserved list assets can still identify a stable release after retagging.
+      const title = release.name ?? ""
+      const stableEvidence = hasList || stableTag.test(title)
+      if (release.prerelease === true) {
+        const retired = (retiredNightlyTag.test(tag) || retiredNightlyTag.test(title)) && !stableTag.test(tag)
+        if (!stableEvidence && (retired || !browserTag)) continue
+        console.error(tag + " is not a valid browser release tag for stable history while marked as a prerelease")
         return undefined
       }
-      if (nightly !== (channel === "next")) continue
-      // A reserved stable list can keep a mistyped release visible to the
-      // stable draft and predecessor checks.
-      const browserTag = draft ? browserPrefix.test(tag) : tag.startsWith("browser-")
-      if (!browserTag && !stableList && !nightly) continue
-      const lists = assets.filter((asset) => asset.name === list + ".json")
+      if (!browserTag && !stableEvidence) continue
       if (published && !Number.isSafeInteger(release.id)) return undefined
       lines.push([
         draft ? "draft" : release.published_at,
@@ -232,7 +188,7 @@ browser_channel_lines() { # <channel> <releases> [<tag>...]
       ].join("\t"))
     }
     return lines.join("\n")
-  ' "$1" "$browser_tag_prefix" "$browser_release_pattern" "$nightly_release_pattern" "$list" "${@:3}" <"$2"
+  ' "$browser_tag_prefix" "$browser_release_pattern" "${@:2}" <"$1"
 }
 
 # The tag of the first draft among browser_lines' lines in <lines>, or
@@ -250,12 +206,12 @@ newest_published() { # <lines>
 }
 
 # Refuse to step back to an older release when the newest one was retagged.
-release_predecessor() { # <lines> [<channel>]
+release_predecessor() { # <lines>
   local newest tag
   newest=$(newest_published "$1") || return 1
   [[ -n $newest ]] || return 0
   IFS=$'\t' read -r _ tag _ <<<"$newest"
-  if ! browser_release_version "$tag" "${2:-stable}" >/dev/null; then
+  if [[ ! $tag =~ $browser_release_pattern ]]; then
     echo "$tag is not a valid browser release tag: restore the tag of the newest published browser release" >&2
     return 1
   fi
@@ -284,12 +240,12 @@ release_by_id() { # <releases> <id>
 #   release-list.json, or none>", or nothing with none published.
 # With <newest>, writes the selected release's metadata from that same read
 # so the caller can check its list without another request for metadata.
-browser_releases() { # <owner/name> [<tag>] [<newest>] [<channel>]
-  local folder same pending newest tag id list channel=${4:-stable}
+browser_releases() { # <owner/name> [<tag>] [<newest>]
+  local folder same pending newest tag id list
   folder=$(mktemp -d) || return 1
-  if ! all_releases "$1" "$folder/releases.json" || ! browser_channel_lines "$channel" "$folder/releases.json" >"$folder/lines" ||
+  if ! all_releases "$1" "$folder/releases.json" || ! browser_lines "$folder/releases.json" >"$folder/lines" ||
     ! same=$(json 'return args[0] !== "" && value.some((release) => release.tag_name === args[0]) ? "same" : ""' "${2-}" <"$folder/releases.json") ||
-    ! pending=$(pending_draft "$folder/lines") || ! newest=$(release_predecessor "$folder/lines" "$channel"); then
+    ! pending=$(pending_draft "$folder/lines") || ! newest=$(release_predecessor "$folder/lines"); then
     rm -rf "$folder"
     return 1
   fi
@@ -317,7 +273,8 @@ published_browser_release() { # <id> <tag>
   browser_release_version "$2" >/dev/null || return 1
   json '
     const [id, tag] = args
-    const published = String(value.id) === id && value.draft === false && typeof value.published_at === "string"
+    const published = String(value.id) === id && value.draft === false && value.prerelease !== true
+      && typeof value.published_at === "string"
     return published && value.tag_name === tag ? "" : undefined
   ' "$1" "$2" >/dev/null
 }

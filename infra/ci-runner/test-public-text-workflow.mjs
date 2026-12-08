@@ -66,16 +66,16 @@ const path = fileURLToPath(new URL("../../.github/workflows/public-text.yml", im
 // ls-files -s .github/workflows`). A file changed, made executable, added or
 // removed fails the test until its line here changes in the same pull request.
 const expectedEntries = new Map([
-  ["ci.yml", "100644 d3f4a403d826dc6285769f37d6d11665adbf7254"],
-  ["image.yml", "100644 2482b393db94c4e4760f9b47af8fecde009c066a"],
-  ["package-release.yml", "100644 63973804fbe0862e9f9941111d39cbdc156e0e85"],
-  ["publish-packages.yml", "100644 49f310d45ea46505f2e057a9b984057ecbcd6ea5"],
+  ["ci.yml", "100644 2bb880339c6336dbeed73eff651925b8b35cdd96"],
+  ["image.yml", "100644 d701a85441d1e06f465f92cc0ce5daff148e438b"],
+  ["package-release.yml", "100644 c250acbbfa702d64d559d87da8b2c06621f7c489"],
+  ["publish-packages.yml", "100644 0dbd1b4197338f92827883258d4416df7078c2de"],
   ["public-text.yml", "100644 d6f694156121e7f576e1e86bc1802045efeaa743"],
-  ["release-list.yml", "100644 fa04159f54bdba9ffc560f6beddec87bc61d62a7"],
+  ["release-list.yml", "100644 97f7ece9fae340e528582c9da0cf86fec9ff680c"],
   ["release-note.yml", "100644 010161a388bbec306c9847b508ce8840dcc223a5"],
   ["release-pr.yml", "100644 61938349b8ec22e54d8c8fcceed694f25cd962f1"],
-  ["release.yml", "100644 ee7af862942ccb0f48e78c7c4f7ef7c66c5f2d42"],
-  ["windows.yml", "100644 1ca2ffe97cb4e04a2d3cfecdcc615c9357a20148"]
+  ["release.yml", "100644 94c29103ce5b91e2125d54922c34288ef3506635"],
+  ["windows.yml", "100644 d624ea7f42630cb0522bc243d61b09bf6f60a523"]
 ])
 // The longest the job may run, in minutes.
 const maxMinutes = 5

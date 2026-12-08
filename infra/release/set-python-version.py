@@ -5,8 +5,8 @@ which `changeset version` writes in the npm packages' manifests alone:
     set-python-version.py SDK VERSION
 
 SDK is the SDK's folder, sdks/python; VERSION a release's version,
-MAJOR.MINOR.PATCH, or MAJOR.MINOR.PATCH.devYYYYMMDD in a nightly checkout.
-It writes the [project] table's version in
+MAJOR.MINOR.PATCH, a form PEP 440 reads as the same version, so that PyPI
+and npm show one. It writes the [project] table's version in
 SDK/pyproject.toml, and the version uv's lock records for the SDK itself,
 the package of SDK/uv.lock with its own name and the source { editable =
 "." }, which `uv run --locked` holds to the project's.
@@ -25,7 +25,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\.dev[0-9]{8})?")
+VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 VERSION_LINE = re.compile(r'version = "[^"\\]*"[ \t]*(#.*)?')
 
 
@@ -111,7 +111,7 @@ def main():
         fail("usage: set-python-version.py SDK VERSION")
     sdk, version = Path(sys.argv[1]), sys.argv[2]
     if not VERSION.fullmatch(version):
-        fail(f"{version!r} is not a release's version, MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH.devYYYYMMDD")
+        fail(f"{version!r} is not a release's version, MAJOR.MINOR.PATCH")
     pyproject = sdk / "pyproject.toml"
     _, project = read(pyproject)
     name = project.get("project", {}).get("name")
