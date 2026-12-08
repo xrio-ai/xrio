@@ -223,8 +223,8 @@ const RemovedItems = Schema.Array(Schema.Struct({
  * Moves the clock past `job`'s time to be kept, and waits until its removal
  * has removed all of it, as another connection to the database in
  * `directory` reads what each committed transaction removed: each
- * transaction's rows, and the most its room check counts it may write. That
- * is, as the removal counts it: each item's input, outcome and Site, its key
+ * transaction's rows and its WAL allowance reconstructed from those rows.
+ * The allowance counts each item's input, outcome and Site, its key
  * in its row and its copy as the index of keys gives it up
  * (`Storage.writtenBytesOfRemovedKey`), and a row apart
  * (`Storage.writtenBytesOfApartRow`) for each of its events, and each of its
@@ -1533,7 +1533,7 @@ describe("JobQueue, a job that grows", () => {
   )
 
   it.effect(
-    "removes the items a job's handlers added among other jobs' rows, with their keys, in transactions of as many rows as any items', each writing no more to the log than its room check counts",
+    "removes the items a job's handlers added among other jobs' rows, with their keys, keeping each transaction within its row and WAL limits",
     () =>
       Effect.gen(function*() {
         // Each page but the last adds the next once a job of 100 words has
@@ -1564,7 +1564,11 @@ describe("JobQueue, a job that grows", () => {
           )
           const Word = JobQueue.makeKind("word", { item: Schema.String, result: Schema.Number, error: Schema.String })
           const opened = yield* Deferred.make<JobQueue.JobQueue["Service"]>()
-          const { measured, emptyLog } = yield* measuredStorage(directory)
+          // Advancing the queue's clock must leave Storage's periodic
+          // checkpoint asleep while the test measures the removal.
+          const { measured, emptyLog } = yield* measuredStorage(directory).pipe(
+            Effect.provide(TestClock.layer({ warningDelay: Duration.infinity }))
+          )
           const queue = yield* openQueue(measured, {
             handlers: [
               JobQueue.handle(Grown, (page, context) => {
@@ -1623,7 +1627,7 @@ describe("JobQueue, a job that grows", () => {
             [{ inputs: 0, keys: 0 }]
           )
           assert.instanceOf(yield* Effect.flip(queue.get(job)), JobQueue.JobNotFound)
-          // Each transaction's log, against what its own room check counted.
+          // Reconstruct each transaction's WAL allowance from its removed rows.
           for (const [index, { counted, removedJob, rows, written }] of steps.entries()) {
             const transaction = `keys of ${keyBytes} bytes, words ${others}, transaction ${index}`
             assert.isTrue(rows > 0 || removedJob, `WAL grew without a removal in ${transaction}`)
