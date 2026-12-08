@@ -12,9 +12,9 @@ import * as WidevineDownload from "../src/WidevineDownload.ts"
 import { crx3Of, keyOf, type TestKey, zipOf } from "./Crx3Files.ts"
 
 /** The component's key, and the publisher's, which must have signed a module the server serves. */
-export const component = keyOf("RSA")
+const component = keyOf("RSA")
 export const publisher = keyOf("ECDSA")
-export const keys: Crx3.RequiredKeys = { component: component.sha256, publisher: publisher.sha256 }
+const keys: Crx3.RequiredKeys = { component: component.sha256, publisher: publisher.sha256 }
 export const id = Crx3.idOfKeyHash(keys.component)
 
 /** The module's version the server offers, and its library. */
@@ -64,7 +64,7 @@ const answerOf = (origin: string, file: Uint8Array, paths: ReadonlyArray<string>
 }
 
 /** What the test's update server was asked: each update check's body and headers, and each path asked for. */
-export interface Asked {
+interface Asked {
   readonly checks: Array<{ readonly body: string; readonly headers: IncomingHttpHeaders }>
   readonly downloads: Array<string>
 }

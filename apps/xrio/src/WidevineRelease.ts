@@ -10,6 +10,7 @@
  * `infra/packages`, refuse a package that holds them whatever this says, so
  * that the change that turns it on changes them too: `check-command.sh`'s,
  * of the files a release's draft holds, and `command-check.mjs`'s, of the
- * installed command.
+ * installed command; and those of `infra/image` refuse an image's, as
+ * `build.sh` packs it and as `check-image.sh` finds it given and installed.
  */
 export const widevineShips: boolean = false

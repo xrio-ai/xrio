@@ -354,7 +354,9 @@ describe("build.sh context", () => {
   })
 
   it("refuses a package that holds the Widevine download, whatever widevineShips says, and leaves nothing", () => {
-    const commit = commitTree({ "apps/xrio/download.js": "fetch(\"https://update.googleapis.com/service/update2/json\")" })
+    const commit = commitTree({
+      "apps/xrio/download.js": "fetch(\"https://update.googleapis.com/service/update2/json\")"
+    })
     const { status, stderr } = contextWith({ commit })
     assert.strictEqual(status, 1, stderr)
     assert.include(stderr, "names update.googleapis.com/service/update2: package/files.txt\n")

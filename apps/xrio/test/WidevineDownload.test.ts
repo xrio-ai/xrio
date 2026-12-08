@@ -113,7 +113,10 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         // Cut to its first byte, as a stopped copy may leave it: its manifest still names the version.
         yield* fileSystem.truncate(libraryFile, 1)
         const cut = yield* Effect.flip(downloadFrom(folder, source))
-        assert.match(cut.message, /is there and is no module of version 4\.10\.3112\.0: .* is not the library of \d+ bytes/)
+        assert.match(
+          cut.message,
+          /is there and is no module of version 4\.10\.3112\.0: .* is not the library of \d+ bytes/
+        )
         assert.strictEqual((yield* fileSystem.stat(libraryFile)).size, 1n)
         // Whole again, without its record, as a folder no download wrote.
         yield* fileSystem.writeFile(libraryFile, library)

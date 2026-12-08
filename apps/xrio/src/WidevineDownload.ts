@@ -345,7 +345,9 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
     const entries = ZipArchive.entriesOf(archive.success, maxDownloadBytes * 4)
     if (Result.isFailure(entries)) return yield* notDownloaded(`The module's archive is refused: ${entries.failure}`)
     const libraryEntry = entries.success.find(({ kind, name }) => kind === "File" && name === libraryPath.join("/"))
-    if (libraryEntry === undefined) return yield* notDownloaded(`The module's archive holds no ${libraryPath.join("/")}`)
+    if (libraryEntry === undefined) {
+      return yield* notDownloaded(`The module's archive holds no ${libraryPath.join("/")}`)
+    }
     yield* unpack(unpacked, entries.success)
     const record = { length: libraryEntry.bytes.length, sha256: VerifiedDownload.sha256Of(libraryEntry.bytes) }
     yield* OwnFiles.writeSynced(joinedAsWritten(unpacked, recordName), new TextEncoder().encode(JSON.stringify(record)))
@@ -472,5 +474,7 @@ const checkModule = Effect.fn("WidevineDownload.checkModule")(function*(folder: 
     return yield* notTheLibrary
   }
   const bytes = yield* fileSystem.readFile(libraryFile).pipe(Effect.option)
-  if (Option.isNone(bytes) || VerifiedDownload.sha256Of(bytes.value) !== sha256) return yield* notTheLibrary
+  return yield* Option.isSome(bytes) && VerifiedDownload.sha256Of(bytes.value) === sha256
+    ? Effect.void
+    : Effect.fail(notTheLibrary)
 })
