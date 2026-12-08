@@ -36,7 +36,7 @@ import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { sayDatabaseStep } from "../src/BrowserCommand.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
 import { storageLine } from "../src/EngineLines.ts"
-import { databaseNotFetched, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
+import { databaseNotFetched, engineNotRunning, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
 import * as LocationDatabaseFetch from "../src/LocationDatabaseFetch.ts"
 import * as LocationDatabaseStep from "../src/LocationDatabaseStep.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
@@ -3332,6 +3332,9 @@ describe.skipIf(process.platform === "win32")("nightly browser install", () => {
       assert.strictEqual(corrupted.code, usageError, corrupted.stderr)
       assert.include(corrupted.stderr, "is no pin of a build")
       assert.strictEqual(corrupted.stdout, "")
+      const status = yield* run(["status"], unreadablePin)
+      assert.strictEqual(status.code, engineNotRunning, status.stderr)
+      assert.include(status.stdout + status.stderr, "No Engine runs on")
 
       const anotherPin = yield* pinOf(
         library,
@@ -3357,7 +3360,7 @@ describe.skipIf(process.platform === "win32")("nightly browser install", () => {
         pin
       )
       assert.strictEqual(updatedByNightly.code, 0, updatedByNightly.stderr)
-      assert.include(updatedByNightly.stdout, "made it the stable default")
+      assert.include(updatedByNightly.stdout, "Made it the stable default")
       assert.include(updatedByNightly.stdout, "xrio browser install --release-list <signed-nightly-list-url>")
       assert.notInclude(updatedByNightly.stdout, "xrio runs it from the next Engine")
       assert.strictEqual((yield* run(["browser", "path"], pin)).stdout, nightlyPath.stdout)

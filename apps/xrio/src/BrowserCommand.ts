@@ -363,7 +363,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     if (done.madeCurrentByAnother) {
       return yield* thenDatabase(
         `Xrio Browser ${done.current}, which another install installed meanwhile, is as new, at `
-          + `${printableLine(done.executablePath)}${nightly ? "; it is the stable default" : wins}`,
+          + `${printableLine(done.executablePath)}${nightly ? ". It is the stable default" : wins}`,
         true
       )
     }
@@ -377,7 +377,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       `Installed Xrio Browser ${next.version}${replaces} at `
         + printableLine(done.executablePath)
         + (nightly
-          ? "; made it the stable default"
+          ? ". Made it the stable default"
           : wins === ""
           ? "; xrio runs it from the next Engine that starts"
           : wins),

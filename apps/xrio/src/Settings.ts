@@ -1039,8 +1039,8 @@ const flaggedSettings = {
       + "nothing. Where Sessions present Personas, as on Linux, it installs only a build whose own Persona library "
       + "this release can use, which it loads before anything is installed. Once it has installed one, it fetches "
       + "the location database the list gives that build, as xrio browser update does, where no setting names the "
-      + "location database; a database it cannot fetch leaves the build installed. Nightly packages give the "
-      + `manual install command instead: ${PinnedBuild.nightlyInstallCommand}`
+      + "location database; a database it cannot fetch leaves the build installed. For a nightly package, "
+      + `install its pin with ${PinnedBuild.nightlyInstallCommand}`
   }, Effect.succeed(false)),
   releaseList: optional({
     key: ["releaseList"],
