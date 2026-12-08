@@ -1970,8 +1970,8 @@ const watchDocument = (page: Page) =>
     // the frame stops loading, as it does for a response that is no page, such
     // as a 204 or a download. A navigation within the document, to an anchor or
     // by `pushState`, is none, and neither is a link opened in a new tab or
-    // downloaded. Going back in history makes no request: the browser begins
-    // it at once, and holds the snapshot's read until it commits.
+    // downloaded. `history.back()` starts in a task of the page's own
+    // and makes no frameRequestedNavigation event.
     let navigating = false
     // How many documents the main frame has committed, so that a read can tell one came while it waited.
     let commits = 0
@@ -2087,14 +2087,16 @@ const watchDocument = (page: Page) =>
          * document, which has neither committed nor stopped loading yet. The
          * page asks while it handles the input that leads there, before the
          * browser answers that input's command, though a form's submission may
-         * start only in a later task; a navigation a script starts later, on a
-         * timer, comes later too. While a navigation to another document is
-         * under way, going back in history included, the browser holds the
-         * commands it passes to the page, this read's included, until the
-         * navigation commits or stops, so the read then gives the new
-         * document. It is true too when a document committed during each of
-         * the snapshot's reads of the frame, so that the last one may name a
-         * document the page has already left.
+         * start only in a later task. `history.back()` starts in a task
+         * of the page's own. A read sent right after input can reach the page
+         * first and return the document it is leaving. A caller that needs the
+         * destination waits for it, as with navigation a script starts on a
+         * timer. While a navigation to another document is under way, the
+         * browser can hold the commands it passes to the page, this read
+         * included, until the navigation commits or stops.
+         * The `navigating` flag is also true if a document committed during
+         * each of the snapshot's reads of the frame. In that case, the last
+         * read can name a document the page has already left.
          */
         navigating: navigating || movedOn
       }

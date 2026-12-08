@@ -84,6 +84,12 @@ type Document = Effect.Success<ReturnType<Page.CurrentDocument>>
  * its own, is waited for too; one that stops with no document, such as a 204
  * or a download, leaves the page as it was.
  *
+ * `history.back()` starts in a task of the page's own. When the first read
+ * after input reaches the page before the browser knows of the move, the
+ * action can settle on the departing document. A caller that needs the
+ * destination follows the input with a wait for a condition on that page,
+ * as with navigation a script starts on a timer.
+ *
  * Each read of the page's document is made by `deadline` as `HeldRead.by`
  * makes it. Whether the page settled: not when no read after the input
  * answered by `deadline`, as when the browser holds every read while a
