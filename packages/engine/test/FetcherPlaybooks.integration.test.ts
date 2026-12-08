@@ -4,7 +4,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { Browser } from "@xrio-dev/driver"
-import { Clock, Context, Effect, FileSystem, Layer, Result } from "effect"
+import { Clock, Context, Effect, Fiber, FileSystem, Layer, Result } from "effect"
+import { TestClock } from "effect/testing"
 import { createServer } from "node:http"
 import * as Fetcher from "../src/Fetcher.ts"
 import { Playbooks, type PlaybookSettingsInput } from "../src/Playbook.ts"
@@ -95,12 +96,10 @@ const articleModeOf = (fields: Readonly<Record<string, unknown>>) =>
   Effect.map(fetchPath("/article", fields), ({ meta }) => [meta.mode, meta.verdict, meta.attempts])
 
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
-  layer(
-    fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
-      playbooks: { pinnedModes: { "pinned-only.example": "http" } }
-    }),
-    { excludeTestServices: true }
-  )("and its Playbooks", (it) => {
+  const playbookEngine = fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
+    playbooks: { pinnedModes: { "pinned-only.example": "http" } }
+  })
+  layer(playbookEngine, { excludeTestServices: true })("and its Playbooks", (it) => {
     it.effect("teaches the Site's Playbook how each attempt in http Mode ended, under http", () =>
       Effect.gen(function*() {
         const playbooks = yield* Playbooks
@@ -147,15 +146,26 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         const fetcher = yield* Fetcher.Fetcher
         const { origin } = yield* LocalSite
         const local = Site.Site.make("127.0.0.1")
-        yield* playbooks.reset(local)
         const stalled = yield* makeStalledSite("x")
+        const stallTimeout = Effect.gen(function*() {
+          yield* TestClock.setTime(yield* TestClock.withLive(Clock.currentTimeMillis))
+          const timeoutMs = 3_000
+          const options = yield* request({ url: stalled.origin, timeoutMs })
+          const fetch = yield* Effect.forkChild(ended(fetcher.fetch(options)))
+          // A timeout during Session preparation would never reach the page.
+          while (stalled.requests() === 0) {
+            assert.isUndefined(fetch.pollUnsafe(), "Fetch ended before asking for the stalled page")
+            yield* TestClock.withLive(Effect.sleep("10 millis"))
+          }
+          yield* TestClock.adjust(timeoutMs)
+          return yield* Fiber.join(fetch)
+        }).pipe(Effect.provide(TestClock.layer()))
         const outcomes = [
           // ok, empty and ok after a check that passed, in a frame of another site.
           yield* ended(fetchPath("/article")),
           yield* ended(fetchPath("/blank")),
           yield* ended(fetchPath("/diagnostic-challenge")),
-          // blocked, timeout and error. The block with 10 s, as the refusal
-          // case above has, for the time reading the page keeps after it. Its
+          // The refusal gets 10 s for the time reading the page keeps after it. Its
           // wait, 15 s by default, outlasts that time, so the refusal takes one
           // attempt; scaled with it, so that the longer time under ASan leaves
           // no room for a second.
@@ -163,22 +173,23 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             timeoutMs: 10_000 * timeScale,
             retryRules: { waitMs: 15_000 * timeScale }
           })),
-          yield* ended(fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 3_000 }))),
           yield* ended(fetcher.fetch(yield* request({ url: `http://127.0.0.1:${unusedPort}/` }))),
           // Neither a file to download nor a TLS handshake that failed before any
           // request was sent tells anything of the Site.
           yield* ended(fetchPath("/data.csv")),
-          yield* ended(fetcher.fetch(yield* request({ url: `${origin.replace("http:", "https:")}/article` })))
+          yield* ended(fetcher.fetch(yield* request({ url: `${origin.replace("http:", "https:")}/article` }))),
+          // Run the stalled Fetch last because its test clock can advance the Site's next turn.
+          yield* stallTimeout
         ]
         assert.deepStrictEqual(outcomes, [
           "ok",
           "ok",
           "ok",
           "Blocked",
-          "Timeout",
           "NavigationFailed",
           "InvalidRequest",
-          "NavigationFailed"
+          "NavigationFailed",
+          "Timeout"
         ])
         const playbook = yield* playbooks.show(local)
         assert.deepStrictEqual(playbook.modes, { headless: { attempts: 6, succeeded: 2, successRate: 2 / 6 } })
@@ -187,7 +198,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.strictEqual(playbook.checks?.cleared, 1)
         assert.isAbove(playbook.checks?.longestMs ?? 0, 0)
         assert.isBelow(playbook.checks?.longestMs ?? Infinity, 30_000 * timeScale)
-      }))
+      }).pipe(
+        // Keep the test clock's Site state out of the Engine shared by the other cases.
+        Effect.provide(playbookEngine, { local: true })
+      ))
 
     it.effect("teaches the Site's Playbook how long a check took to clear, though the wall clock steps back meanwhile", () =>
       Effect.gen(function*() {
