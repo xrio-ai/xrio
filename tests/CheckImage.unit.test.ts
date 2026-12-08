@@ -32,6 +32,7 @@ import { createHash } from "node:crypto"
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -53,6 +54,7 @@ const copied = [
   "infra/image/seccomp.json",
   "infra/image/BrowserCredits.ts",
   "infra/packages/license-files.sh",
+  "infra/packages/widevine-marks.sh",
   "apps/xrio/LOCATION_DATABASE_NOTICE.txt"
 ]
 
@@ -587,6 +589,12 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
       says: () => `${packed()} holds no package/NOTICE, or it is empty, which the xrio package holds`
     },
     {
+      name: "a packed package that holds the Widevine download",
+      breaks: () =>
+        put("package/package/dist/main.js", "fetch(\"https://update.googleapis.com/service/update2/json\")\n"),
+      says: () => `${packed()} holds the Widevine download, which no image may`
+    },
+    {
       name: "a packed package that is no archive",
       breaks: () => {
         packs = false
@@ -747,4 +755,13 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
       assert.deepStrictEqual(leftOver(), [])
     })
   }
+
+  it("refuses a packed package that holds the Widevine download before it asks Docker anything, naming the file", () => {
+    put("package/package/dist/main.js", "fetch(\"https://update.googleapis.com/service/update2/json\")\n")
+    const ran = run()
+    assert.strictEqual(ran.status, 1, ran.stderr)
+    assert.include(ran.stderr, "names update.googleapis.com/service/update2: package/dist/main.js")
+    const asked = existsSync(pathOf("state", "calls")) ? calls() : []
+    assert.deepStrictEqual(asked.filter((call) => call[0] === "docker"), [])
+  })
 })
