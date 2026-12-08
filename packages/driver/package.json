@@ -10,7 +10,8 @@
     "./test/ExportedSpans": "./test/ExportedSpans.ts",
     "./test/Processes": "./test/Processes.ts",
     "./test/RestrictedHost": "./test/RestrictedHost.ts",
-    "./test/StandInBrowser": "./test/StandInBrowser.ts"
+    "./test/StandInBrowser": "./test/StandInBrowser.ts",
+    "./test/VisibilityPage": "./test/VisibilityPage.ts"
   },
   "scripts": {
     "generate:protocol": "node scripts/generate-protocol.ts",
