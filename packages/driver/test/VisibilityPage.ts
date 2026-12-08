@@ -10,8 +10,8 @@ export const visibilityReportPath = "/visibility-report"
  * pages whose windows overlap. Where the browser follows windows' occlusion, as
  * on macOS, a covered window's page turns hidden about a second after it
  * loads. It samples rather than listening for `visibilitychange`, so that what
- * it runs is the same whether or not it turns hidden; a hidden spell shorter
- * than one sampling interval goes unseen.
+ * it runs is the same whether or not it turns hidden; a hidden spell that
+ * falls wholly between two samples goes unseen.
  *
  * At 3 seconds it gives what it read twice, for a test that reads the page
  * through DevTools and one that reads only what its site was asked:
