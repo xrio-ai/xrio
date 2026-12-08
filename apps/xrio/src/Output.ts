@@ -624,8 +624,13 @@ export const jsonText = (json: string) => escaped(json, leftRawByJson)
 export const jsonLogger = (write: (line: string) => void, clean: (line: string) => string = (line) => line) =>
   Logger.make((options) => write(jsonText(clean(Logger.formatJson.log(options)))))
 
-/** `text` with each character `notOnOneLine` finds escaped, for `printableLine`. */
-const onOneLine = (text: string) => escaped(text, notOnOneLine)
+/**
+ * `text` with each character `notOnOneLine` finds written as its JavaScript
+ * escape, and nothing else changed: its backslashes left as given, for a
+ * reader with escapes of its own, as `printableLine` doubles them for the
+ * terminal's, and a Markdown header escapes them for CommonMark's.
+ */
+export const onOneLine = (text: string) => escaped(text, notOnOneLine)
 
 /**
  * Whether `text` holds none of what `printableLine` escapes but a backslash:

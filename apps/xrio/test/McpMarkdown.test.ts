@@ -37,7 +37,7 @@ import {
   searched
 } from "../src/McpMarkdown.ts"
 import { maxPartLength, partEnd } from "../src/McpParts.ts"
-import { printableLine } from "../src/Output.ts"
+import { onOneLine, printableLine } from "../src/Output.ts"
 
 /** A token of the tests' own, as `newToken` writes one. */
 const token = "9f3c2a71d04b8e56"
@@ -75,11 +75,10 @@ const linesStarting = (text: string, prefix: string) => text.split("\n").filter(
 describe("A tool's result in Markdown", () => {
   it("escapes a backtick after a message's backslashes, so that the message opens no code span", () => {
     const line = messageLine("not a selector: a\\`b` or c\\\\`d` or e\\\\\\`f`")
-    // Each backslash before a backtick or another backslash escaped, and each backtick: CommonMark reads the run as
-    // written and the backtick as itself.
+    // Each backslash and each backtick escaped: CommonMark reads the run as written and the backtick as itself.
     assert.strictEqual(
       line,
-      "- Message: not a selector: a\\\\\\`b\\` or c\\\\\\\\\\\\\\`d\\` or e\\\\\\\\\\\\\\\\\\\\\\`f\\`"
+      "- Message: not a selector: a\\\\\\`b\\` or c\\\\\\\\\\`d\\` or e\\\\\\\\\\\\\\`f\\`"
     )
     assert.deepStrictEqual(codeSpans(line), [])
   })
@@ -99,17 +98,28 @@ describe("A tool's result in Markdown", () => {
 
   it("shows a message's backslash before punctuation as written, a Windows path among them", () => {
     const message = "Cannot read C:\\(cache)\\notes.txt or div\\.item[ or a\\!b"
-    assert.strictEqual(shown(messageLine(message)), `- Message: ${printableLine(message)}`)
-    assert.include(shown(messageLine(message)), "C:\\(cache)\\notes.txt")
+    assert.strictEqual(shown(messageLine(message)), `- Message: ${message}`)
+  })
+
+  it("leads a message's link where the message names, a backslash in its destination as written", () => {
+    assert.deepStrictEqual(linkDestinations(messageLine("not a selector: [help](/cache\\users)")), ["/cache\\users"])
+    assert.deepStrictEqual(linkDestinations(messageLine("not a selector: [notes](cache\\users.txt)")), [
+      "cache\\users.txt"
+    ])
+  })
+
+  it("shows the escape of a control or format character in a message's link, which leads nowhere else", () => {
+    assert.deepStrictEqual(linkDestinations(messageLine("not a selector: [a](/x\u202Ey)")), ["/x\\u202ey"])
+    assert.deepStrictEqual(linkDestinations(messageLine("not a selector: [a](/x\ty)")), ["/x\\u0009y"])
   })
 
   it.prop(
-    "reads each backslash of any message as itself, as printableLine writes it, opening no code span",
+    "reads any message as itself, its control and format characters as their escapes, opening no code span",
     [Schema.Array(Schema.Literals(["\\", "`", "!", "(", ".", "[", "a", "u", " ", "\t", "\u202E"]))],
     ([pieces]) => {
       const message = pieces.join("")
       const line = messageLine(message)
-      assert.strictEqual(shown(line), `- Message: ${printableLine(message)}`, JSON.stringify(message))
+      assert.strictEqual(shown(line), `- Message: ${onOneLine(message)}`, JSON.stringify(message))
       assert.deepStrictEqual(codeSpans(line), [], JSON.stringify(message))
     }
   )
@@ -117,8 +127,8 @@ describe("A tool's result in Markdown", () => {
   it("writes a message with a long run of backslashes in one pass, within the test's time limit", () => {
     // A pass that scanned the rest of a run again at each backslash would take minutes on this run.
     const run = "\\".repeat(200_000)
-    assert.strictEqual(shown(messageLine(`a${run}b`)), `- Message: ${printableLine(`a${run}b`)}`)
-    assert.strictEqual(shown(messageLine(`a${run}!`)), `- Message: ${printableLine(`a${run}!`)}`)
+    assert.strictEqual(shown(messageLine(`a${run}b`)), `- Message: a${run}b`)
+    assert.strictEqual(shown(messageLine(`a${run}!`)), `- Message: a${run}!`)
   })
 
   it("makes a new token for each result, which a page cannot know", () => {
@@ -421,6 +431,16 @@ const messageLine = (message: string) =>
 
 /** The text a CommonMark reader shows for `markdown` that holds no structure of its own: each backslash escape read. */
 const shown = (markdown: string) => markdown.replace(/\\([!-/:-@[-`{-~])/gu, "$1")
+
+/**
+ * Where each inline link of `markdown` leads, as a CommonMark reader reads its
+ * destination: one with no space or parenthesis, each backslash escape read.
+ */
+const linkDestinations = (markdown: string) =>
+  Array.from(
+    markdown.matchAll(/\[[^\]]*\]\(((?:\\[\s\S]|[^\s()\\])*)\)/gu),
+    ([, destination]) => shown(destination ?? "")
+  )
 
 /** The Search's Markdown with `each` in every place a results page's text goes. */
 const everywhere = (each: string) =>
