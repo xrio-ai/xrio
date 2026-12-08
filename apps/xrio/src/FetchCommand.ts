@@ -376,7 +376,7 @@ const inProcess = Effect.fn("xrio.fetch.inProcess")(
     const settings = valuesOf(reads)
     const refuse = (error: XrioError) => failWith(error, requestId, input.json)
     if (Option.isNone(settings.browser)) {
-      return yield* refuse(new InvalidRequest({ message: nameTheBrowser }))
+      return yield* refuse(new InvalidRequest({ message: nameTheBrowser(reads.browser.channel) }))
     }
     const browser = settings.browser.value
     const { request } = asked

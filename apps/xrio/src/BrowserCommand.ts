@@ -204,9 +204,9 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   const address = yield* requireListAddress
   const listUrl = new URL(address)
   const runnable = yield* SessionPool.runnableBuilds().pipe(Effect.catch(failed))
-  const { source } = reads.browser
-  // The browser a setting names, which wins over the build installed; the default is the build installed itself.
-  const named = source._tag === "Default" ? Option.none<string>() : reads.browser.value
+  const nightly = (yield* PinnedBuild.readNightly()) !== undefined
+  // A nightly package's settings are for its Engine. Manual updates compare against the stable default.
+  const named = nightly || reads.browser.source._tag === "Default" ? Option.none<string>() : reads.browser.value
   const installed = yield* BrowserBuilds.current(directory, runnable).pipe(
     // A named browser stands in for an installed build that cannot be used, which this update then tries to
     // replace where the list gives a build to install for it, and for a browser directory that cannot be used,
@@ -236,8 +236,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       ? yield* SessionPool.buildIdentifierOf(namedFile)
       : Option.getOrUndefined(Option.map(installed, ({ build }) => build))
   }
-  const wins = stillWins(reads.browser)
-  const nightly = (yield* PinnedBuild.packageChannel()) === "next"
+  const wins = nightly ? "" : stillWins(reads.browser)
   const nightlyNote = nightly
     ? `\nThis package has its own nightly default. Install its pin with ${PinnedBuild.nightlyInstallCommand}`
     : ""
@@ -390,11 +389,10 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
 
 const update = Command.make("update", { config: configFlag, settings: settingsFlags }, runUpdate).pipe(
   Command.withDescription(
-    "Install the newest security build of Xrio Browser this release of xrio runs, from a release list signed by a "
-      + "key this release trusts, verified by its SHA-256, when the browser xrio runs is older, is one this release is "
-      + "not made for, or is none; xrio runs it from the next Engine that starts where no setting names a browser. "
-      + "Where no setting names the location database, fetch the one the list gives the build xrio then runs by "
-      + "default, verified the same way, unless the one in its default place is as new"
+    "Update the stable browser default to the newest compatible security build, from a release list signed by "
+      + "a key this release trusts, verified by its SHA-256. Where no setting names the location database, fetch "
+      + "the one the list gives the stable default, unless the one in place is as new. Nightly packages install "
+      + `their pinned build with ${PinnedBuild.nightlyInstallCommand}`
   )
 )
 
@@ -483,12 +481,9 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   const nightly = channel === "next"
     ? yield* Effect.gen(function*() {
       const address = yield* requireListAddress
-      const { list } = yield* ReleaseList.read(address).pipe(
+      const { list } = yield* ReleaseList.readNightly(address).pipe(
         Effect.catch(({ reason }) => notDone(`The release list cannot be read: ${reason}`))
       )
-      if (list.builds.some((build) => build.channel !== "next")) {
-        return yield* notDone("The release list for a nightly install must contain only next builds")
-      }
       const release = { list, listUrl: new URL(address) }
       return { release, usable: yield* downloadIn(release) }
     })
@@ -634,7 +629,7 @@ const runPath = Effect.fn("xrio.browser.path")(function*(input: {
   const { reads } = yield* readSettings(input.config, input.settings).pipe(
     Effect.catch((problem) => refuse(problem.message))
   )
-  if (Option.isNone(reads.browser.value)) return yield* refuse(nameTheBrowser)
+  if (Option.isNone(reads.browser.value)) return yield* refuse(nameTheBrowser(reads.browser.channel))
   const file = yield* browserFileOf(reads.browser.value.value).pipe(
     Effect.catch((problem) => refuse(problem.message))
   )
@@ -713,9 +708,18 @@ const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(i
   // The build this release runs, looked up here alone, since the settings were read without it: one that is refused,
   // or cannot be read, is left out of the profile's note, and the profile is the browser directory's all the same; no
   // other build is judged, as another release installed it and checks it with its own command.
+  const platform = ReleaseList.thisPlatform()
+  const channel = reads.browser.channel
+  const pin = channel === "next" ? yield* PinnedBuild.readNightly() : undefined
   const installed = yield* SessionPool.runnableBuilds().pipe(
-    Effect.flatMap((runnable) => BrowserBuilds.current(directory, runnable, undefined, reads.browser.channel)),
-    Effect.map(Option.getOrUndefined),
+    Effect.flatMap((runnable) => BrowserBuilds.current(directory, runnable, platform, channel)),
+    Effect.map((build) =>
+      Option.getOrUndefined(
+        channel === "next"
+          ? Option.filter(build, (found) => pin !== undefined && PinnedBuild.matchesOn(pin, platform, found))
+          : build
+      )
+    ),
     Effect.orElseSucceed(() => undefined)
   )
   return yield* write({ _tag: "Builds", directory: yield* systemPath(directory) }, installed)

@@ -1353,7 +1353,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const nightly = { ...stable, browser: { ...stable.browser, channel: "next" as const } }
       assert.strictEqual(yield* withAutoUpdate(options, nightly), options)
       assert.deepStrictEqual(logged.slice(1), [
-        "autoUpdate installs stable builds only. Install the nightly pin with "
+        "autoUpdate skipped for a nightly package. Install the nightly pin with "
         + "xrio browser install --release-list <signed-nightly-list-url>"
       ])
       // On, with the default build: given.

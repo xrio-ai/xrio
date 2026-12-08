@@ -685,8 +685,11 @@ export const browserDirectoryOf = Effect.fn("Settings.browserDirectoryOf")(funct
  * names a browser and none is installed for this release: where to name one,
  * or how to install one.
  */
-export const nameTheBrowser = "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or "
-  + "install one for this release with xrio browser update"
+export const nameTheBrowser = (channel?: ReleaseList.Build["channel"]): string =>
+  "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or "
+  + (channel === "next"
+    ? `install the nightly pin with ${PinnedBuild.nightlyInstallCommand}`
+    : "install one for this release with xrio browser update")
 
 /** A setting with a flag that the Engine, or nothing, gives a value to when no flag, variable or file does. */
 const optional = <A>(definition: FlaggedDefinition<A>): Flagged<Option.Option<A>> =>
@@ -1873,7 +1876,8 @@ const fileKeys = allSettings.map((setting) => setting.names.key)
  * one whose folder is not this user's alone, must not stop. On Windows such a
  * read also leaves the browser directory as written, unresolved, for the
  * same reason. The release pin gives the default channel, except when the
- * caller supplies it. An explicit browser or location database still wins.
+ * caller supplies it. The nightly default must match the package pin.
+ * An explicit browser or location database still wins.
  */
 export const readSettings = Effect.fn("Settings.read")(
   function*(
@@ -1911,8 +1915,9 @@ export const readSettings = Effect.fn("Settings.read")(
       ),
       Effect.provideService(ConfigFile, files)
     )
-    const pinChannel = options.channel ?? (yield* PinnedBuild.packageChannel())
-    const channel = pinChannel === "next" ? "next" : undefined
+    const nightlyPin = options.channel === undefined ? yield* PinnedBuild.readNightly() : undefined
+    const channel = options.channel === "next" ? "next" : nightlyPin?.channel
+    const platform = ReleaseList.thisPlatform()
     const locationDatabase = channel === "next" && reads.locationDatabase.source._tag === "Default"
       ? { ...reads.locationDatabase, value: nightlyLocationDatabase(place.platform, reads.locationDatabase.value) }
       : reads.locationDatabase
@@ -1930,11 +1935,14 @@ export const readSettings = Effect.fn("Settings.read")(
         ]).pipe(
           Effect.flatMap(([directory, runnable]) =>
             Option.isSome(directory) && Option.isSome(runnable)
-              ? BrowserBuilds.current(directory.value, runnable.value, undefined, channel)
+              ? BrowserBuilds.current(directory.value, runnable.value, platform, channel)
               : Effect.succeedNone
           ),
-          Effect.map((installed) =>
-            Option.match(installed, {
+          Effect.map((installed) => {
+            const found = nightlyPin === undefined
+              ? installed
+              : Option.filter(installed, (build) => PinnedBuild.matchesOn(nightlyPin, platform, build))
+            return Option.match(found, {
               onNone: () => ({ ...reads.browser, value: Option.none<string>() }),
               onSome: ({ defaultFile, executablePath }) => ({
                 ...reads.browser,
@@ -1942,7 +1950,7 @@ export const readSettings = Effect.fn("Settings.read")(
                 defaultFile
               })
             })
-          ),
+          }),
           Effect.mapError((error) => new SettingProblem({ message: error.message }))
         )
     const { autoUpdate, releaseCheck, releaseList, siteHonorRetryAfter, siteMaxRetryAfterMs } = reads

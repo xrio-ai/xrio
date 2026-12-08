@@ -242,7 +242,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
     const kept = folder === undefined ? Option.none() : yield* KeyFile.read(folder).pipe(Effect.option)
     if (Option.isSome(kept) && isKeyFilesKey(given.value, kept.value)) return yield* refuseSetting(serverKeyIsKeyFiles)
   }
-  if (Option.isNone(settings.browser)) return yield* refuseSetting(nameTheBrowser)
+  if (Option.isNone(settings.browser)) return yield* refuseSetting(nameTheBrowser(reads.browser.channel))
   // An Engine that serves keeps running, so it is the one that installs what its release check finds (`autoUpdate`).
   const base = yield* engineOptionsFor(settings, settings.browser.value).pipe(
     Effect.flatMap((options) => withAutoUpdate(options, reads)),

@@ -2091,10 +2091,10 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
       const none = yield* xrio(args, { connection, env: { XRIO_BROWSER_PATH: undefined } })
       assert.strictEqual(none.code, usageError, none.stderr)
       assert.strictEqual(none.stdout, "")
-      assert.strictEqual(none.stderr, `xrio: invalid_request: ${nameTheBrowser}\n`)
+      assert.strictEqual(none.stderr, `xrio: invalid_request: ${nameTheBrowser()}\n`)
       const noneJson = yield* xrio([...args, "--json"], { connection, env: { XRIO_BROWSER_PATH: undefined } })
       assert.strictEqual(noneJson.code, usageError, noneJson.stderr)
-      assert.strictEqual(readError(noneJson.stdout.trim()).error.message, nameTheBrowser)
+      assert.strictEqual(readError(noneJson.stdout.trim()).error.message, nameTheBrowser())
 
       const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
       const installed = yield* update(list)
@@ -3234,29 +3234,44 @@ describe.skipIf(process.platform === "win32")("nightly browser install", () => {
       assert.deepStrictEqual(stableAsked, ["/releases.json", `/${library}.tar.gz`, "/dbip-city-lite.mmdb.gz"])
       const current = yield* fileSystem.readFileString(join(directory, defaultFile))
 
-      const { asked, list } = yield* releases([{
-        version: library,
-        archive: rebuilt,
-        channel: "next",
-        build: rebuiltBuild,
-        database: { packed: nightly.packed, buildEpoch: buildEpoch + day }
-      }])
+      const { asked, list } = yield* releases(
+        [{
+          version: library,
+          archive: rebuilt,
+          channel: "next",
+          build: rebuiltBuild,
+          database: { packed: nightly.packed, buildEpoch: buildEpoch + day }
+        }],
+        signedList,
+        { "/release-list.next.json": "/releases.json" }
+      )
+      const nightlyList = new URL("release-list.next.json", list).href
       const downloads = { [platform]: { build: rebuiltBuild, sha256: sha256(rebuilt) } }
       const stablePin = yield* pinOf(library, downloads, pinnedDatabaseOf(nightly.packed, buildEpoch + day))
+      const redirectedStable = yield* installAt(home, directory, nightlyList, stablePin)
+      assert.strictEqual(redirectedStable.code, notInstalled, redirectedStable.stderr)
+      assert.include(redirectedStable.stderr, "a redirect, which a release list may not answer")
+      assert.deepStrictEqual(asked, ["/release-list.next.json"])
+      asked.length = 0
       const refused = yield* installAt(home, directory, list, stablePin)
       assert.strictEqual(refused.code, notInstalled, refused.stderr)
       assert.deepStrictEqual(asked, ["/releases.json"])
       asked.length = 0
 
       const pin = yield* pinOf(library, downloads, pinnedDatabaseOf(nightly.packed, buildEpoch + day), "next")
-      const ran = yield* installAt(home, directory, list, pin)
+      const ran = yield* installAt(home, directory, nightlyList, pin)
       assert.strictEqual(ran.code, 0, ran.stderr)
       const nightlyFile = join(dirname(file), "dbip-city-lite-next.mmdb")
       assert.include(ran.stdout, nightlyFile)
       assert.deepStrictEqual(yield* fileSystem.readFile(nightlyFile), new Uint8Array(nightly.bytes))
       assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(stable.bytes))
       assert.strictEqual(yield* fileSystem.readFileString(join(directory, defaultFile)), current)
-      assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`, "/dbip-city-lite.mmdb.gz"])
+      assert.deepStrictEqual(asked, [
+        "/release-list.next.json",
+        "/releases.json",
+        `/${library}.tar.gz`,
+        "/dbip-city-lite.mmdb.gz"
+      ])
 
       const run = (args: ReadonlyArray<string>, pinFile?: string) =>
         xrio([...args, "--browser-directory", directory], {
@@ -3282,15 +3297,28 @@ describe.skipIf(process.platform === "win32")("nightly browser install", () => {
 
       const withoutList = yield* installAt(home, directory, undefined, pin)
       assert.strictEqual(withoutList.code, usageError, withoutList.stderr)
-      const again = yield* installAt(home, directory, list, pin)
+      const again = yield* installAt(home, directory, nightlyList, pin)
       assert.strictEqual(again.code, 0, again.stderr)
       assert.include(again.stdout, "is installed already")
       assert.deepStrictEqual(asked, [
+        "/release-list.next.json",
         "/releases.json",
         `/${library}.tar.gz`,
         "/dbip-city-lite.mmdb.gz",
+        "/release-list.next.json",
         "/releases.json"
       ])
+
+      const anotherPin = yield* pinOf(
+        library,
+        { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+        undefined,
+        "next"
+      )
+      const fromAnotherPackage = yield* run(["browser", "path"], anotherPin)
+      assert.strictEqual(fromAnotherPackage.code, usageError, fromAnotherPackage.stderr)
+      assert.include(fromAnotherPackage.stderr, "xrio browser install --release-list <signed-nightly-list-url>")
+      assert.strictEqual(fromAnotherPackage.stdout, "")
 
       const newer = databaseOf(buildEpoch + 2 * day)
       const { list: updateList } = yield* releases([{
@@ -3298,7 +3326,12 @@ describe.skipIf(process.platform === "win32")("nightly browser install", () => {
         archive: yield* archiveOf(later),
         database: { packed: newer.packed, buildEpoch: buildEpoch + 2 * day }
       }])
-      const updatedByNightly = yield* run(["browser", "update", "--release-list", updateList], pin)
+      const configured = join(home, "newer-nightly")
+      yield* fileSystem.writeFileString(configured, browserScript(newest), { mode: 0o755 })
+      const updatedByNightly = yield* run(
+        ["browser", "update", "--release-list", updateList, "--browser", configured],
+        pin
+      )
       assert.strictEqual(updatedByNightly.code, 0, updatedByNightly.stderr)
       assert.include(updatedByNightly.stdout, "made it the stable default")
       assert.include(updatedByNightly.stdout, "xrio browser install --release-list <signed-nightly-list-url>")
@@ -3320,6 +3353,14 @@ describe.skipIf(process.platform === "win32")("nightly browser install", () => {
         undefined,
         "next"
       )
+      const fresh = yield* xrio(["serve", "--port", "0", "--browser-directory", directory], {
+        env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined },
+        place: { workingDirectory: home, platform: process.platform, home },
+        pinFile: pin
+      })
+      assert.notStrictEqual(fresh.code, 0, fresh.stderr)
+      assert.include(fresh.stderr, "xrio browser install --release-list <signed-nightly-list-url>")
+
       const missing = yield* installAt(home, directory, undefined, pin)
       assert.strictEqual(missing.code, usageError, missing.stderr)
       assert.include(missing.stderr, "--release-list")
@@ -3331,17 +3372,33 @@ describe.skipIf(process.platform === "win32")("nightly browser install", () => {
           [undefined, signedList, "next"]
         ] as const
       ) {
-        const { asked, list } = yield* releases([{
-          version: library,
-          archive,
-          build: pinnedBuild,
-          ...(channel === undefined ? {} : { channel })
-        }], sign)
-        const ran = yield* installAt(home, directory, list, pin)
+        const { asked, list } = yield* releases(
+          [{
+            version: library,
+            archive,
+            build: pinnedBuild,
+            ...(channel === undefined ? {} : { channel })
+          }],
+          sign,
+          { "/release-list.next.json": "/releases.json" }
+        )
+        const ran = yield* installAt(home, directory, new URL("release-list.next.json", list).href, pin)
         assert.strictEqual(ran.code, notInstalled, ran.stderr)
         assert.include(ran.stderr, reason)
-        assert.deepStrictEqual(asked, ["/releases.json"])
+        assert.deepStrictEqual(asked, ["/release-list.next.json", "/releases.json"])
       }
+      const refused = yield* releases([], signedList, { "/hop0": "http://127.0.0.1:1/list" })
+      const refusedHop = yield* installAt(home, directory, new URL("hop0", refused.list).href, pin)
+      assert.strictEqual(refusedHop.code, notInstalled)
+      assert.include(refusedHop.stderr, "it redirected to a URL that cannot be used")
+      assert.deepStrictEqual(refused.asked, ["/hop0"])
+
+      const hops = ["/hop0", "/hop1", "/hop2", "/hop3", "/hop4", "/hop5"]
+      const loop = yield* releases([], signedList, Object.fromEntries(hops.map((path, i) => [path, `/hop${i + 1}`])))
+      const sixth = yield* installAt(home, directory, new URL("hop0", loop.list).href, pin)
+      assert.strictEqual(sixth.code, notInstalled)
+      assert.include(sixth.stderr, "it redirected more than 5 times")
+      assert.deepStrictEqual(loop.asked, hops)
       assert.isFalse(yield* fileSystem.exists(directory))
       assert.isFalse(yield* fileSystem.exists(file))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

@@ -307,7 +307,7 @@ export const withAutoUpdate = Effect.fn("AutoUpdate.withAutoUpdate")(function*(
   if (!reads.autoUpdate.value || releaseCheck === undefined) return options
   if (reads.browser.channel === "next") {
     yield* Effect.logWarning(
-      `autoUpdate installs stable builds only. Install the nightly pin with ${nightlyInstallCommand}`
+      `autoUpdate skipped for a nightly package. Install the nightly pin with ${nightlyInstallCommand}`
     )
     return options
   }
