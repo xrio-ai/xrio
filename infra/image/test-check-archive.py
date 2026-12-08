@@ -213,6 +213,18 @@ class CheckArchive(unittest.TestCase):
         with self.assertRaisesRegex(check_archive.Refused, "pins a different build"):
             check_archive.check(path, COMMIT, VERSION, release_list=release_list)
 
+    def test_refuses_a_legacy_nightly_pin_without_a_release_list(self):
+        layers = release_layers()
+        layers[1] = layer({PACKAGE_JSON: package(), PIN: json.dumps(pin(channel="next")).encode()})
+        self.refused(archive(self.folder.name, layers), "the image's package pins a retired nightly build")
+
+    def test_refuses_a_legacy_nightly_first_build_in_the_release_list(self):
+        path = archive(self.folder.name)
+        release_list = Path(self.folder.name) / "release-list.json"
+        release_list.write_text(json.dumps({"builds": [pin(channel="next")]}), encoding="utf-8")
+        with self.assertRaisesRegex(check_archive.Refused, "the release list's first build is a retired nightly build"):
+            check_archive.check(path, COMMIT, VERSION, release_list=release_list)
+
     def test_release_list_refuses_a_null_first_build(self):
         path = archive(self.folder.name)
         release_list = Path(self.folder.name) / "release-list.json"

@@ -2700,6 +2700,37 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("refuses a retired nightly pin and skips an installed nightly build for a stable pin", () =>
+    Effect.gen(function*() {
+      const { asked, list } = yield* releases([])
+      const { currentFile, directory } = yield* setUp
+      const pinned = { build: pinnedBuild, sha256: "a".repeat(64) }
+      const retiredFile = yield* pinOf(library, { [platform]: pinned })
+      const stableFile = yield* pinOf(library, { [platform]: pinned })
+      writeFileSync(
+        retiredFile,
+        JSON.stringify({ version: library, downloads: { [platform]: pinned }, channel: "next" })
+      )
+      installedBefore(directory, library, pinned, "retired")
+      writeFileSync(
+        `${directory}/retired/.xrio-installed.json`,
+        JSON.stringify({ version: library, ...pinned, executable: "chrome", channel: "next" })
+      )
+      installedBefore(directory, library, { build: rebuiltBuild, sha256: "b".repeat(64) })
+      const before = yield* currentFile()
+
+      const old = yield* install(directory, list, retiredFile)
+      assert.notStrictEqual(old.code, 0, old.stdout)
+      assert.include(old.stderr, "is no pin of a build")
+      assert.deepStrictEqual(asked, [])
+      assert.strictEqual(yield* currentFile(), before)
+
+      const stable = yield* install(directory, list, stableFile)
+      assert.notStrictEqual(stable.code, 0, stable.stdout)
+      assert.deepStrictEqual(asked, ["/releases.json"])
+      assert.strictEqual(yield* currentFile(), before)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("makes a pinned build installed before the default again, downloading nothing", () =>
     Effect.gen(function*() {
       const first = yield* archiveOf(library)

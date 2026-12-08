@@ -105,7 +105,9 @@ const FolderRecord = Schema.Struct({
   version: ReleaseList.BuildVersion,
   build: ReleaseList.BuildIdentifier,
   sha256: ReleaseList.Sha256,
-  executable: ReleaseList.Executable
+  executable: ReleaseList.Executable,
+  // Stable installs can reuse records written without a channel.
+  channel: Schema.optionalKey(Schema.Never)
 })
 type FolderRecord = typeof FolderRecord.Type
 

@@ -84,6 +84,20 @@ assert.match(
   /--publish-url https:\/\/upload\.pypi\.org\/legacy\/ --check-url https:\/\/pypi\.org\/simple\//u
 )
 assert.match(publishPyPI.run, /"xrio-\$version-py3-none-any\.whl" "xrio-\$version\.tar\.gz"\n$/u)
+const stablePyPI = spawnSync("bash", [
+  "-e",
+  "-c",
+  `
+    cd() { :; }
+    uv() { printf '%s\\n' "\${@:10}"; }
+    ${publishPyPI.run}
+  `
+], {
+  env: { PATH: process.env.PATH, TAG: "v0.1.0", RUNNER_TEMP: "/unused" },
+  encoding: "utf8"
+})
+assert.equal(stablePyPI.status, 0, stablePyPI.stderr)
+assert.deepEqual(stablePyPI.stdout.trim().split("\n"), ["xrio-0.1.0-py3-none-any.whl", "xrio-0.1.0.tar.gz"])
 assert.doesNotMatch(source, /\bsecrets\b/iu)
 assert.ok(job.steps.every((step) => step.if === undefined && step["continue-on-error"] === undefined))
 assert.equal(job["continue-on-error"], undefined)

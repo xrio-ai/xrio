@@ -76,6 +76,14 @@ legacy=${legacy/\"draft\":false/\"draft\":false,\"prerelease\":true}
 FAKE_RELEASES="[$newer, $legacy]" passes "stable history alongside a newer retired prerelease"
 [[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "The retired prerelease displaced the stable list"
 
+# Keep evidence of a stable release even after its list and flag are changed.
+prerelease_without_lists=$(release browser-149.0.7700.3 false 2026-12-08T10:00:00Z 50 SHA256SUMS)
+prerelease_without_lists=${prerelease_without_lists/\"draft\":false/\"draft\":false,\"prerelease\":true}
+FAKE_RELEASES="[$newer, $prerelease_without_lists]" list_refused \
+  "is not a valid browser release tag for stable history while marked as a prerelease" \
+  "a newer stable browser tag marked as a prerelease after its list assets were removed"
+[[ ! -e $work/log/downloaded ]] || fail "Fell back to an older stable list"
+
 # When two releases were published together, the release id settles the tie.
 # Deliberately give the greater id to the tag that sorts first.
 tied=$(release browser-149.0.7700.1 false 2026-11-08T10:00:00Z 100 release-list.json)

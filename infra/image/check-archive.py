@@ -188,6 +188,8 @@ def check_pin(pin, sums):
     image was built from."""
     if not isinstance(pin, dict):
         raise Refused("the package's pin is not an object")
+    if pin.get("channel") == "next":
+        raise Refused("the image's package pins a retired nightly build")
     version = pin.get("version")
     if not isinstance(version, str) or version == "":
         raise Refused("the package's pin names no version of Xrio Browser")
@@ -210,6 +212,8 @@ def check_pin(pin, sums):
 
 def pin_of_build(first):
     """Read a release list build in the form the installed package pins it."""
+    if first.get("channel") == "next":
+        raise Refused("the release list's first build is a retired nightly build")
     return {
         "version": first["version"],
         "downloads": {

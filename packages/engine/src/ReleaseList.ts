@@ -91,7 +91,7 @@ export const isNewer = (version: string, than: string): boolean => {
 /** One build of Xrio Browser. */
 export const Build = Schema.Struct({
   version: BuildVersion,
-  /** The nightly channel. Stable builds leave this field absent. */
+  /** Identifies retired nightly entries so stable release consumers can pass over them. */
   channel: Schema.optionalKey(Schema.Literal("next")),
   /** Whether the build fixes a security issue, as each weekly Chromium update does. */
   security: Schema.Boolean,

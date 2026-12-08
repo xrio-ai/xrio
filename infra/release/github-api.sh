@@ -153,8 +153,9 @@ browser_release_version() { # <tag>
 # a list replaced under the same tag. With tags given, consider only those.
 browser_lines() { # <releases> [<tag>...]
   json '
-    const [prefix, ...tags] = args
+    const [prefix, pattern, ...tags] = args
     const browserPrefix = new RegExp(prefix, "u")
+    const stableTag = new RegExp(pattern, "u")
     const lines = []
     for (const release of value) {
       const tag = release.tag_name ?? ""
@@ -169,7 +170,7 @@ browser_lines() { # <releases> [<tag>...]
       if (release.prerelease === true) {
         // The original title survives retagging. Keep retired drafts and lists out of stable history.
         const retired = [tag, release.name ?? ""].some((name) => browserPrefix.test(name) && name.includes("-next."))
-        if (retired || !hasList) continue
+        if (retired || (!hasList && !stableTag.test(tag))) continue
         console.error(tag + " is not a valid browser release tag for stable history while marked as a prerelease")
         return undefined
       }
@@ -185,7 +186,7 @@ browser_lines() { # <releases> [<tag>...]
       ].join("\t"))
     }
     return lines.join("\n")
-  ' "$browser_tag_prefix" "${@:2}" <"$1"
+  ' "$browser_tag_prefix" "$browser_release_pattern" "${@:2}" <"$1"
 }
 
 # The tag of the first draft among browser_lines' lines in <lines>, or

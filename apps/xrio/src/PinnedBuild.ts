@@ -58,7 +58,11 @@ export const PinFile = Context.Reference<string>("xrio/xrio/PinFile", {
 /** This release's pin cannot be read, and why. */
 class PinProblem extends Schema.TaggedError<PinProblem>()("PinProblem", { message: Schema.String }) {}
 
-const decodePin = Schema.decodeUnknownEffect(Schema.fromJsonString(PinnedBuild))
+// The channel field identifies a pin from a retired nightly package.
+const decodePin = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+  ...PinnedBuild.fields,
+  channel: Schema.optionalKey(Schema.Never)
+})))
 
 /**
  * This release's pin, from the file `PinFile` names: none where there is no
