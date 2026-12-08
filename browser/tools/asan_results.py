@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 
-from native_test_results import native_test_statuses
+from native_test_results import native_test_statuses, unmatched_patterns
 
 
 CAPTURE_COMPLETE = "[xrio] ASan stderr kept in full"
@@ -164,10 +164,8 @@ def check_results(root: Path) -> Validation:
                         failures.append("No filter recorded for native phase: " + phase)
                     else:
                         binary, selection = native_filters[phase]
-                        for pattern in (selection.partition("-")[0] or "*").split(":"):
-                            expression = re.escape(pattern).replace(r"\*", ".*").replace(r"\?", ".")
-                            if not any(re.fullmatch(expression, name) for name in results):
-                                failures.append("Native filter matched no tests: " + binary + " " + pattern)
+                        for pattern in unmatched_patterns(selection, results):
+                            failures.append("Native filter matched no tests: " + binary + " " + pattern)
                 else:
                     if phase == "integration":
                         crash_cases = passing_crash_cases(data)

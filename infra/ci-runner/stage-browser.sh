@@ -24,8 +24,9 @@
 # browser/followed_upstream.txt must hold its recorded id in the release
 # (tools/check-followed-upstream.sh). Every line of
 # browser/unit_tests.txt, a test binary and its GoogleTest filter, runs
-# against the unstripped output directory, and a failure, or a filter with no
-# passing test, refuses the build. Runtime skips are counted separately. It is
+# against the unstripped output directory, and a failure, a filter with no
+# passing test, or a pattern of a filter that matched no test, refuses the
+# build. Runtime skips are counted separately. It is
 # staged in <ci-dir>/builds/<hash>, the hash of what the variant is made from
 # (browser-inputs.sh), which CI looks for, with the variant, the native
 # tests' results and the archive's build identifier in its STAGED.txt.
@@ -275,6 +276,12 @@ if [[ -d $builds/$inputs ]]; then
     done <"$builds/$inputs/STAGED.txt"
     $found || die "the build staged for these inputs has no passing result for $binary $filter, which browser/unit_tests.txt lists: $restage"
   done <<<"$entries"
+  if [[ -n $entries ]]; then
+    # A stage made before each pattern was checked may have passed a filter
+    # with one of its suites absent from the build.
+    grep -qxF 'native tests: every pattern matched' "$builds/$inputs/STAGED.txt" ||
+      die "the build staged for these inputs has no check that each pattern of its native filters matched: $restage"
+  fi
   echo "A build of these inputs is staged already."
   exit 0
 fi
@@ -285,8 +292,8 @@ trap 'rm -rf "$next"' EXIT
 
 # Runs each entry of the native test list against the unstripped output
 # directory, as the list's owner measured it, and records each entry's passing
-# and skipped counts and time. A failure, or an entry with no passing test,
-# stops the staging.
+# and skipped counts and time. A failure, an entry with no passing test, or a
+# pattern of an entry's filter that matches no test stops the staging.
 tests=$next/.native-tests.txt
 : >"$tests"
 summary=$next/.summary.json
@@ -301,12 +308,12 @@ while read -r binary filter; do
     tail -n 40 "$next/.native-test.log" >&2
     die "$binary did not pass for the filter $filter: the build is not staged"
   fi
-  counts=$(python3 -B - "$summary" "$next/.native-test.log" "$browser_dir/tools" <<'PY'
+  counts=$(python3 -B - "$summary" "$next/.native-test.log" "$browser_dir/tools" "$filter" <<'PY'
 import json
 import sys
 
 sys.path.insert(0, sys.argv[3])
-from native_test_results import native_test_statuses
+from native_test_results import native_test_statuses, unmatched_patterns
 
 # The test launcher's summary: each test's runs, in its one iteration.
 with open(sys.argv[1]) as summary:
@@ -316,6 +323,12 @@ with open(sys.argv[2], errors="replace") as log:
 failed = sorted(f"{name} ({status})" for name, status in statuses.items() if status not in ("SUCCESS", "SKIPPED"))
 if failed:
     sys.exit("tests that did not pass: " + ", ".join(failed))
+# Each suite the filter names counts on its own: one left out of the build
+# would otherwise pass behind the others. An entry that ran no test at all is
+# refused below as such.
+unmatched = unmatched_patterns(sys.argv[4], statuses) if statuses else []
+if unmatched:
+    sys.exit("patterns of the filter that matched no test: " + ", ".join(unmatched))
 print(list(statuses.values()).count("SUCCESS"), list(statuses.values()).count("SKIPPED"))
 PY
   ) || die "$binary did not pass every test of $filter: the build is not staged"
@@ -391,6 +404,7 @@ fi
   echo "$unpacked$build"
   if [[ -s $tests ]]; then
     echo "native tests: runtime skips counted"
+    echo "native tests: every pattern matched"
     cat "$tests"
   else
     echo "native tests: none listed"

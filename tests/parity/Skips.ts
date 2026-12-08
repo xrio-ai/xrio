@@ -54,6 +54,9 @@ export const withoutDesktopProxySetting =
 /** Why a case that times the GPU process's SwiftShader routines skips where it runs another GL. */
 export const withoutSwiftShader = "the GPU process here does not run SwiftShader, whose routines this case times"
 
+/** Why a case that times ANGLE's Metal shader libraries skips where the GPU process runs another GL. */
+export const withoutMetal = "the GPU process here does not run ANGLE on Metal, whose shader libraries this case times"
+
 /**
  * Skips every case of the block it is called in, with `reason`, unless
  * `condition` holds. Called first in the block, before its cases.

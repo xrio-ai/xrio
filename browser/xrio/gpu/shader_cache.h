@@ -133,8 +133,10 @@ class BrowserContextShaders {
 };
 
 // The cache partition a WebGL context of `browser_context` names when it is
-// created, or 0 where the device under ANGLE keeps no partitions: SwiftShader
-// alone does, under ANGLE's Vulkan backend.
+// created, or 0 where nothing under ANGLE keeps partitions: SwiftShader does,
+// under ANGLE's Vulkan backend, and ANGLE's Metal backend keeps its shader
+// libraries, functions and pipeline states by them, each held until the
+// BrowserContext's entries go and then released with its last context.
 uint32_t WebGLCachePartition(const base::UnguessableToken& browser_context);
 
 // Whether one of `channels` belongs to `browser_context`.

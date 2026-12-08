@@ -2,3 +2,5 @@
 # tools/import.sh. Written by tools/export.sh from the commits of its
 # xrio branch: change the commits, not this file.
 Name-each-context-s-cache-partition-to-Vulkan.patch
+Keep-Metal-libraries-per-cache-partition.patch
+Keep-Metal-pipelines-per-cache-partition.patch
