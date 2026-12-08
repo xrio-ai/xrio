@@ -74,7 +74,7 @@ const expectedEntries = new Map([
   ["release-list.yml", "100644 fa04159f54bdba9ffc560f6beddec87bc61d62a7"],
   ["release-note.yml", "100644 010161a388bbec306c9847b508ce8840dcc223a5"],
   ["release-pr.yml", "100644 61938349b8ec22e54d8c8fcceed694f25cd962f1"],
-  ["release.yml", "100644 dd54ca063401a5e853dbfaf6cc13d0a40c4e33a3"],
+  ["release.yml", "100644 7035aa4adbdcf56dcc346c07ecc45eb6ee121080"],
   ["windows.yml", "100644 8414240b9f192be2ff8d20070cc954c171abf899"]
 ])
 // The longest the job may run, in minutes.

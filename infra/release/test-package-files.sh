@@ -192,19 +192,21 @@ refused "its signature does not verify" "a published nightly list with a bad sig
 manifests=(":(glob)apps/*/package.json" ":(glob)packages/*/package.json" sdks/python/pyproject.toml sdks/python/uv.lock)
 before=$(git -C "$root" diff HEAD -- "${manifests[@]}")
 cp "$pin_file" "$work/stable-pin"
-run "v$nightly_npm" "$work/nightly-published" || {
-  cat "$work/stdout" "$work/stderr" >&2
-  fail "Refused: a nightly release with a trusted signed list"
-}
-[[ -f $work/out/files/xrio-dev-$nightly_npm.tgz && -f $work/out/files/xrio-contract-$nightly_npm.tgz &&
-  -f $work/out/files/xrio-sdk-$nightly_npm.tgz && -f $work/out/files/xrio-$nightly_python-py3-none-any.whl &&
-  -f $work/out/files/xrio-$nightly_python.tar.gz ]] || fail "Nightly package filenames give the wrong versions"
-tar -xzOf "$work/out/files/xrio-dev-$nightly_npm.tgz" package/pinned-build.json |
-  node -e '
-    const pin = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
-    if (pin.downloads["linux-x64"].sha256 === "e".repeat(64)) process.exit(0)
-    process.exit(1)
-  ' || fail "The command does not pin the nightly build"
+for nightly_pin in "$work/nightly" "$work/nightly-published"; do
+  run "v$nightly_npm" "$nightly_pin" || {
+    cat "$work/stdout" "$work/stderr" >&2
+    fail "Refused: ${nightly_pin##*/}"
+  }
+  [[ -f $work/out/files/xrio-dev-$nightly_npm.tgz && -f $work/out/files/xrio-contract-$nightly_npm.tgz &&
+    -f $work/out/files/xrio-sdk-$nightly_npm.tgz && -f $work/out/files/xrio-$nightly_python-py3-none-any.whl &&
+    -f $work/out/files/xrio-$nightly_python.tar.gz ]] || fail "Nightly package filenames give the wrong versions"
+  tar -xzOf "$work/out/files/xrio-dev-$nightly_npm.tgz" package/pinned-build.json |
+    node -e '
+      const pin = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+      if (pin.downloads["linux-x64"].sha256 === "e".repeat(64)) process.exit(0)
+      process.exit(1)
+    ' || fail "The command does not pin the nightly build"
+done
 [[ $(git -C "$root" diff HEAD -- "${manifests[@]}") == "$before" ]] ||
   fail "Nightly packaging changed the source checkout"
 cmp -s "$pin_file" "$work/stable-pin" || fail "Nightly packaging changed the source checkout's pin"
