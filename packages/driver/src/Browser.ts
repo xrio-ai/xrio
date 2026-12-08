@@ -357,6 +357,16 @@ const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
  * - `--password-store=basic`, `--use-mock-keychain`: never ask the operating
  *   system's keyring for access, which would stop a headed browser with a
  *   dialog. Pages cannot observe either.
+ * - `--disable-backgrounding-occluded-windows`: a page whose window another
+ *   window covers stays visible. Each page the driver opens gets a window of
+ *   its own, and every window opens at the same place, so each new one covers
+ *   the one before. Where Chromium follows windows' occlusion, as on macOS,
+ *   headless too, a covered window's page otherwise turns `hidden` about a
+ *   second after it loads, and gets no more animation frames. A real user's
+ *   foreground tab is not covered like that. The switch keeps such a page as
+ *   an uncovered window's is, in what it reads of its visibility, its
+ *   animation frames and its timers. It leaves a page hidden as before
+ *   where Chromium hides it for another reason, as in a minimized window.
  * Xrio Browser's own patch determines `navigator.webdriver`. A launch
  * switch must not hide a missing patch from the Engine or its tests.
  * - `--gpu-sandbox-failures-fatal`: a GPU process whose sandbox cannot start
@@ -398,6 +408,7 @@ export const switches = (
     "--no-proxy-server",
     "--password-store=basic",
     "--use-mock-keychain",
+    "--disable-backgrounding-occluded-windows",
     "--gpu-sandbox-failures-fatal",
     ...(options.webRtcPolicy === "default" ? [] : [`--webrtc-ip-handling-policy=${options.webRtcPolicy}`]),
     `--window-size=${width},${height}`,

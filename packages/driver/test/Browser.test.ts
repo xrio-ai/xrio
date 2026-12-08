@@ -165,6 +165,18 @@ describe("switches", () => {
     }
   })
 
+  it("keeps a covered window's page visible, on every system, headless and with windows", () => {
+    for (const platform of ["linux", "darwin", "win32"] as const) {
+      for (const headless of [true, false]) {
+        assert.include(
+          Browser.switches({ ...options, headless }, "/tmp/p", platform),
+          "--disable-backgrounding-occluded-windows",
+          `${platform}, headless ${headless}`
+        )
+      }
+    }
+  })
+
   it("keeps Crashpad's database in the user data directory", () => {
     assert.include(Browser.switches(options, "/tmp/p"), "--breakpad-dump-location=/tmp/p/Crash Reports")
   })
