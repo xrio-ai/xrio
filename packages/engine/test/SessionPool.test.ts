@@ -650,7 +650,159 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
       const stderr = error._tag === "BrowserLaunchError" ? error.stderr : ""
       assert.include(stderr, "--webrtc-ip-handling-policy=disable_non_proxied_udp")
     }).pipe(Effect.scoped))
+
+  it.effect(
+    "fails its browser's start within the start's limit where a read of the build's files never answers",
+    () =>
+      Effect.gen(function*() {
+        const reads = yield* heldReads
+        let launched = false
+        // The build's identifier, read before the launch, held.
+        yield* Effect.scoped(Effect.gen(function*() {
+          yield* reads.releasedAtEnd
+          const error = yield* Effect.flip(startingOn({
+            launch: () => {
+              launched = true
+              return Effect.die("launched")
+            },
+            buildReads: { identifierOf: () => reads.held(undefined), library: SessionPool.buildLibrary }
+          }))
+          assert.strictEqual(error.message, buildFilesRefused)
+          assert.isFalse(launched, "the browser was launched")
+        }))
+        yield* reads.allFinished
+      }),
+    { timeout: 10_000 }
+  )
+
+  // On Linux, where a started Xrio Browser's library is read.
+  it.effect.runIf(process.platform === "linux")(
+    "fails its browser's start, and closes it, where a read of the build's files after the launch never answers",
+    () =>
+      Effect.gen(function*() {
+        const reads = yield* heldReads
+        yield* Effect.scoped(Effect.gen(function*() {
+          yield* reads.releasedAtEnd
+          const browser = yield* makeStandInBrowser(undefined, { xrioBrowser: true })
+          // Each read after the launch in turn: the library, then the identifier read again once it is loaded.
+          for (
+            const buildReads of [
+              { identifierOf: () => Effect.succeed("build-1"), library: () => reads.held([]) },
+              {
+                identifierOf: (() => {
+                  let read = 0
+                  return () => (read++ === 0 ? Effect.succeed("build-1") : reads.held("build-1"))
+                })(),
+                library: () => Effect.succeed([])
+              }
+            ]
+          ) {
+            let closed = false
+            const error = yield* Effect.flip(startingOn({
+              launch: (options) =>
+                Effect.tap(
+                  browser.launch(options),
+                  () => Effect.addFinalizer(() => Effect.sync(() => (closed = true)))
+                ),
+              buildReads
+            }))
+            assert.strictEqual(error.message, buildFilesRefused)
+            assert.isTrue(closed, "the launched browser was not closed")
+          }
+        }))
+        yield* reads.allFinished
+      }),
+    { timeout: 10_000 }
+  )
 })
+
+/** `value`, given after a while, as a read of a slow disk answers, so that reads asked for together run together. */
+const slowly = <A>(value: A) => Effect.as(Effect.sleep("100 millis"), value)
+
+layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.fresh, both browsers at once", (it) => {
+  // On Linux, where a started Xrio Browser's library is read.
+  it.effect.runIf(process.platform === "linux")(
+    "starts its headless and its headed browser at once, each reading the build's files, none refused",
+    () =>
+      Effect.gen(function*() {
+        // An Xvfb the browser's PATH holds, as a headed Session on Linux needs, which the stand-in never starts.
+        const fileSystem = yield* FileSystem.FileSystem
+        const withXvfb = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.writeFileString(`${withXvfb}/Xvfb`, "#!/bin/sh\n")
+        yield* fileSystem.chmod(`${withXvfb}/Xvfb`, 0o755)
+        let launches = 0
+        const asked = { identifier: 0, library: 0 }
+        const { pool } = yield* poolOn(firstOf(closesPages, echoing("ip=1.1.1.1")), undefined, {
+          xrioBrowser: { executablePath: "/nonexistent/xrio-browser", version: "156.0.8078.80" },
+          environment: { PATH: withXvfb },
+          launchOf: (browser) => (options) =>
+            Effect.tap(browser.launch(options), () => Effect.sync(() => (launches += 1))),
+          buildReads: {
+            identifierOf: () => Effect.andThen(Effect.sync(() => (asked.identifier += 1)), slowly("build-1")),
+            library: () => Effect.andThen(Effect.sync(() => (asked.library += 1)), slowly([]))
+          }
+        })
+        yield* Effect.all([pool.fresh({ checkMaxWait }), pool.fresh({ checkMaxWait, headed: true })], {
+          concurrency: 2
+        })
+        assert.strictEqual(launches, 2)
+        // Each start's three reads, or another's of the same file that it waited on with it.
+        assert.isAtLeast(asked.identifier, 2)
+        assert.isAtLeast(asked.library, 1)
+      }).pipe(Effect.scoped),
+    { timeout: 10_000 }
+  )
+})
+
+/**
+ * Reads of the build's files that, as on a share that stalls, do not answer
+ * until released, and cannot be interrupted, as a read in Node's threads
+ * cannot be. `held` is such a read, giving `value` once released;
+ * `releasedAtEnd` releases them all as its scope closes, however the case
+ * ends; and `allFinished`, after that, waits up to a second for every read
+ * made to finish, and fails should one not.
+ */
+const heldReads = Effect.map(Deferred.make<void>(), (released) => {
+  const finishes: Array<Deferred.Deferred<void>> = []
+  return {
+    held: <A>(value: A) =>
+      Effect.flatMap(Deferred.make<void>(), (finished) => {
+        finishes.push(finished)
+        return Effect.uninterruptible(Deferred.await(released)).pipe(
+          Effect.as(value),
+          Effect.tap(() => Deferred.succeed(finished, undefined))
+        )
+      }),
+    releasedAtEnd: Effect.addFinalizer(() => Deferred.succeed(released, undefined)),
+    allFinished: Effect.suspend(() => Effect.forEach(finishes, Deferred.await)).pipe(Effect.timeout("1 second"))
+  }
+})
+
+/** The error of a start whose read of the build's files did not answer within `startingOn`'s limit. */
+const buildFilesRefused =
+  "Could not start the browser at /nonexistent/xrio-browser: its build's files could not be read within 200ms"
+
+/** Makes a pool, whose browser starts within 200 ms, with `options`' launch and reads, and gives why it failed. */
+const startingOn = (options: Pick<SessionPool.SessionPoolOptions, "launch" | "buildReads">) =>
+  Effect.flatMap(services, (provided) =>
+    SessionPool.make({
+      browser: {
+        executablePath: "/nonexistent/xrio-browser",
+        screen: { width: 1, height: 1 },
+        environment: {},
+        startTimeout: "200 millis"
+      },
+      ...options
+    }).pipe(
+      Effect.provide(provided),
+      Effect.scoped,
+      Effect.flip,
+      Effect.map((error) => {
+        assert.strictEqual(error._tag, "BrowserLaunchError")
+        return error
+      }),
+      Effect.flip
+    ))
 
 /** An answer that holds the answers to the first `times` commands `matches` picks, until `release` runs. */
 const holding = (matches: (command: Command) => boolean, times = 1) =>
@@ -682,6 +834,10 @@ interface PoolOptions {
   readonly xrioBrowser?: { readonly executablePath: string; readonly version: string }
   /** What its location database places: nothing by default. */
   readonly places?: ReadonlyArray<Entry>
+  /** How it reads the build's files beside its browser: the pool's own way by default. */
+  readonly buildReads?: SessionPool.BuildReads
+  /** Its browser's environment: none by default. */
+  readonly environment?: Readonly<Record<string, string>>
 }
 
 /**
@@ -704,12 +860,13 @@ const poolOn = (answer: Answer, proxySource?: SessionPool.ProxySource, options: 
       browser: {
         executablePath: xrioBrowser?.executablePath ?? "/nonexistent/stand-in",
         screen: { width: 1, height: 1 },
-        environment: {}
+        environment: options.environment ?? {}
       },
       launch: options.launchOf?.(browser) ?? browser.launch,
       echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
       browserLimits: { checkIntervalMs: 3_600_000, ...options.browserLimits },
-      ...(proxySource === undefined ? {} : { proxySource })
+      ...(proxySource === undefined ? {} : { proxySource }),
+      ...(options.buildReads === undefined ? {} : { buildReads: options.buildReads })
     }).pipe(Effect.provide(provided))
     return { browser, pool }
   })

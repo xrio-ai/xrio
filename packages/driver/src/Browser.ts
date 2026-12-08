@@ -15,14 +15,15 @@ import {
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
-import { access, constants } from "node:fs/promises"
+import { access, constants, open } from "node:fs/promises"
 import { connect as connectSocket, type Socket } from "node:net"
 import { tmpdir } from "node:os"
+import { basename } from "node:path"
 import * as CallerText from "./CallerText.ts"
 import * as Connection from "./Connection.ts"
 import type { Browser as BrowserDomain } from "./generated/protocol.ts"
 import * as PipeTransport from "./PipeTransport.ts"
-import { releaseOnFailure } from "./Scopes.ts"
+import { oneAtATime, releaseOnFailure, type StepsLeftBehind } from "./Scopes.ts"
 import * as Seccomp from "./Seccomp.ts"
 import * as UserDataDir from "./UserDataDir.ts"
 import * as UserNamespaces from "./UserNamespaces.ts"
@@ -71,7 +72,12 @@ export interface LaunchOptions {
    * out.
    */
   readonly environment: Readonly<Record<string, string>>
-  /** How long to wait for the browser to answer once started. Defaults to 30 seconds. */
+  /**
+   * How long to wait for the browser's file, where `executablePath` names it
+   * by a folder, to be opened and its first byte read before it is started,
+   * and, the same again, for the browser to answer once started. Defaults to
+   * 30 seconds.
+   */
   readonly startTimeout?: Duration.Input
   /**
    * A file to keep the browser's stderr in, which the launch otherwise keeps
@@ -87,6 +93,13 @@ export interface LaunchOptions {
    * ends the connection.
    */
   readonly maxMessageBytes?: Connection.MessageBytes
+  /**
+   * How the browser's file is read before it is started, where
+   * `executablePath` names it by a folder: `readProgramFile` unless given.
+   * Another is for tests of a read that never answers, as one of a share
+   * that stalls, which no file the tests make can be.
+   */
+  readonly readProgramFile?: typeof readProgramFile
 }
 
 /** A running browser and the connection that controls it. */
@@ -486,6 +499,9 @@ const endedBy = (error: PlatformError.PlatformError): string => {
   const signal = /signal: '(SIG[A-Z0-9]+)'/u.exec(cause instanceof Error ? cause.message : "")?.[1]
   return signal === undefined ? "" : `: it was ended by ${signal}`
 }
+
+/** How long a launch waits for the browser's file, and then for the browser to answer, unless told otherwise. */
+export const defaultStartTimeout = Duration.seconds(30)
 
 /** How long a browser that did not answer is waited for to give its exit code, should it have exited. */
 const exitCodeWait = Duration.millis(100)
@@ -1079,8 +1095,83 @@ const connect = Effect.fn("Browser.connect")(function*(
   return { connection, version }
 })
 
+/**
+ * Whether `path` names its file by a folder, as an absolute or a relative
+ * path does, read as this system reads it, rather than by a bare name, which
+ * a spawn looks up on the `PATH` it is given.
+ */
+const namesFolder = (path: string): boolean => basename(path) !== path
+
+/** Effect's reasons for a failure of the file system, by Node's error code, as its own file system gives them. */
+const reasonsByCode: Readonly<Record<string, PlatformError.SystemErrorTag>> = {
+  ENOENT: "NotFound",
+  EACCES: "PermissionDenied",
+  EPERM: "PermissionDenied",
+  EEXIST: "AlreadyExists",
+  EISDIR: "BadResource",
+  ENOTDIR: "BadResource",
+  ELOOP: "BadResource",
+  EBUSY: "Busy"
+}
+
+/** A call of Node's file system on `path`, its failure a `PlatformError` with Effect's reason for Node's code. */
+const fileCall = <A>(method: string, path: string, call: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: call,
+    catch: (cause) =>
+      PlatformError.systemError({
+        _tag: (cause instanceof Error && "code" in cause && typeof cause.code === "string"
+          ? reasonsByCode[cause.code]
+          : undefined) ?? "Unknown",
+        module: "Browser",
+        method,
+        pathOrDescriptor: path,
+        cause
+      })
+  })
+
+/**
+ * Whether the file at `path` is a regular one, read as starting it would:
+ * opened, then, where the open file shows it is a regular one, its first
+ * byte read. It is opened without waiting, so that a named pipe or a device
+ * in its place, even one put there after any earlier look, holds up
+ * nothing: Node's `open` takes the flag that does this, which the platform's
+ * `FileSystem` does not.
+ */
+export const readProgramFile = Effect.fn("Browser.readProgramFile")((path: string) =>
+  Effect.acquireUseRelease(
+    // Undefined where the system has no such flag, as on Windows, where no named pipe is opened by a file's path.
+    fileCall("open", path, () => open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))),
+    (handle) =>
+      Effect.gen(function*() {
+        if (!(yield* fileCall("stat", path, () => handle.stat())).isFile()) return false
+        yield* fileCall("read", path, () => handle.read(Buffer.alloc(1), 0, 1, 0))
+        return true
+      }),
+    (handle) => Effect.ignore(Effect.tryPromise(() => handle.close()))
+  )
+)
+
+/**
+ * The launch error of a start of the browser at `executablePath` that was
+ * refused, since earlier reads of browsers' files, which `refusal` names,
+ * were left behind without an answer (`Scopes.oneAtATime`).
+ */
+export const refusedForReadsLeftBehind = (executablePath: string, refusal: StepsLeftBehind) =>
+  new BrowserLaunchError({
+    message: `Could not start the browser at ${
+      CallerText.withoutPlainTextSecrets(executablePath)
+    }: earlier reads of browser files have not answered: ${refusal.steps.join("; ")}`,
+    stderr: "",
+    cause: undefined
+  })
+
+/** The program reads `launch` waits for, one a path at a time (`Scopes.oneAtATime`). */
+const programReads = oneAtATime<boolean, PlatformError.PlatformError>()
+
 const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const startTimeout = options.startTimeout ?? defaultStartTimeout
 
   // Where `make` puts the launch's directory, and so where earlier ones are.
   const systemTemporaryDirectory = tmpdir()
@@ -1097,6 +1188,65 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   yield* prepareUserDataDir(userDataDir).pipe(
     Effect.mapError(failed("Could not write the browser's Local State and Preferences"))
   )
+  // The path, as a caller gave it, can name a URL, and the cause's message repeats it, so both are cut as a caller's
+  // text is.
+  const notStarted = (cause: PlatformError.PlatformError) =>
+    new BrowserLaunchError({
+      message: `Could not start the browser at ${CallerText.withoutPlainTextSecrets(options.executablePath)}${
+        launchReason(cause)
+      }`,
+      stderr: "",
+      cause: CallerText.withoutPathSecrets(cause, options.executablePath)
+    })
+  // The program's file is opened and read first, within the start's limit:
+  // Node's spawn opens it before it returns, with nothing that can stop it,
+  // so a file on a share that stalls would hold the launch past any limit.
+  // The read runs apart from the launch, so that a read or a close that
+  // never answers is left behind, not waited for, and one a path at a time,
+  // so that launches of a browser on a share that stalls hold no more than
+  // one of Node's threads for files. A file this user may run
+  // but not read, and a bare name, which the spawn looks up on the browser's
+  // `PATH`, are left to the spawn. A share that stalls between this read and
+  // the spawn, or only once the system maps the program, still holds it.
+  if (namesFolder(options.executablePath)) {
+    const read = options.readProgramFile ?? readProgramFile
+    const isFile = yield* programReads(
+      options.executablePath,
+      `the browser's file at ${CallerText.withoutPlainTextSecrets(options.executablePath)}`,
+      read(options.executablePath)
+    ).pipe(
+      Effect.catchTag(
+        "StepsLeftBehind",
+        (refusal) => Effect.fail(refusedForReadsLeftBehind(options.executablePath, refusal))
+      ),
+      Effect.catchTag(
+        "PlatformError",
+        (cause) => cause.reason._tag === "PermissionDenied" ? Effect.succeed(true) : Effect.fail(notStarted(cause))
+      ),
+      Effect.timeoutOrElse({
+        duration: startTimeout,
+        orElse: () =>
+          Effect.fail(
+            new BrowserLaunchError({
+              message: `Could not start the browser at ${
+                CallerText.withoutPlainTextSecrets(options.executablePath)
+              }: its file could not be read within ${Duration.format(Duration.fromInputUnsafe(startTimeout))}`,
+              stderr: "",
+              cause: undefined
+            })
+          )
+      })
+    )
+    if (!isFile) {
+      return yield* new BrowserLaunchError({
+        message: `Could not start the browser at ${
+          CallerText.withoutPlainTextSecrets(options.executablePath)
+        }: it is not a file`,
+        stderr: "",
+        cause: undefined
+      })
+    }
+  }
   // Releasing the scope stops the browser's whole process group, waiting
   // `forceKillAfter` before it escalates to SIGKILL.
   const handle = yield* spawner.spawn(
@@ -1119,19 +1269,7 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
         }
       }
     )
-  ).pipe(
-    // The path, as a caller gave it, can name a URL, and the cause's message repeats it, so both are cut
-    // as a caller's text is.
-    Effect.mapError((cause) =>
-      new BrowserLaunchError({
-        message: `Could not start the browser at ${CallerText.withoutPlainTextSecrets(options.executablePath)}${
-          launchReason(cause)
-        }`,
-        stderr: "",
-        cause: CallerText.withoutPathSecrets(cause, options.executablePath)
-      })
-    )
-  )
+  ).pipe(Effect.mapError(notStarted))
 
   yield* UserDataDir.recordBrowser(launchDirectory, handle.pid).pipe(
     Effect.mapError(failed("Could not record the browser in its launch's directory"))
@@ -1142,7 +1280,6 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
     ? { ...yield* keepStderr(handle.stderr, "browser"), finish: Effect.void }
     : yield* keepStderrIn(handle.stderr, options.stderrFile)
 
-  const startTimeout = options.startTimeout ?? "30 seconds"
   const connected = yield* connect(handle, startTimeout, options.maxMessageBytes).pipe(
     Effect.catch((cause) =>
       Effect.gen(function*() {
@@ -1197,7 +1334,12 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * processes if they have not exited after `closeTimeout`, or with a
  * `stderrFile` after `keepStderrIn` stops waiting for its last lines, and
  * removes the temporary profile. If the launch fails, all of that happens
- * before the error is returned. First, on Linux and macOS, it removes the
+ * before the error is returned. On Windows the kill is `taskkill.exe`'s, from
+ * the system folder, of the browser and its child processes; where that
+ * folder cannot be read, Windows refuses to start `taskkill.exe`, or
+ * `taskkill.exe` exits with an error, Node's own kill stops the browser
+ * alone, and its child processes can be left running. First, on Linux and
+ * macOS, it removes the
  * temporary profiles left by launchers killed before they could remove them,
  * without waiting for their browsers to close: a profile whose browser is
  * still closing in this PID namespace goes once it has, while this browser

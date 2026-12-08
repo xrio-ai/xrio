@@ -2,7 +2,10 @@
 /**
  * Windows' system folder, as Windows itself gives it, through `node:ffi`:
  * for the programs `xrio` starts from it by their full path, which no
- * variable of the user's can then move.
+ * variable of the user's can then move. The workspace's patch of Effect's
+ * process spawner copies this read, for the `taskkill.exe` it stops a
+ * program with (`patchedDependencies` in `pnpm-workspace.yaml`): a change
+ * here is made there too.
  */
 import { NodeFfi } from "@xrio-dev/engine"
 import { Effect, Schema } from "effect"

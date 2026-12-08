@@ -1,0 +1,141 @@
+Patch of @effect/platform-node-shared 4.1.4, by Xrio: see patchedDependencies in pnpm-workspace.yaml.
+License: MIT for the lines of Effect's that it keeps or changes, and for the
+catch of spawn's throw, which follows Effect 4.2.1's own; AGPL-3.0-only for
+the read of the system folder and the hold of node:ffi's warning, which copy
+Xrio's apps/xrio/src/WindowsSystem.ts and packages/engine/src/NodeFfi.ts,
+and for the rest of the taskkill change.
+
+diff --git a/dist/NodeChildProcessSpawner.js b/dist/NodeChildProcessSpawner.js
+index 1e1123a7e7f4df662d656d2128cb9f70349a467f..d44a83b17dfe6647fe9c7c22d7fc07d66e98de30 100644
+--- a/dist/NodeChildProcessSpawner.js
++++ b/dist/NodeChildProcessSpawner.js
+@@ -15,6 +15,7 @@ import * as Scope from "effect/Scope";
+ import * as Sink from "effect/Sink";
+ import * as Stream from "effect/Stream";
+ import * as NodeChildProcess from "node:child_process";
++import { win32 } from "node:path";
+ import { PassThrough } from "node:stream";
+ import { buildSpawnOptions } from "./internal/nodeChildProcessSpawner.js";
+ import { handleErrnoException } from "./internal/utils.js";
+@@ -82,14 +83,86 @@ const isProcessAlive = (command, childProcess) => {
+     return isUnsignallableProcessGroup(error);
+   }
+ };
++// Windows' system folder, as Windows itself gives it, for taskkill.exe:
++// started by its bare name, taskkill would be looked for in the working
++// folder first, then in each folder of PATH, where another program can sit
++// under its name. What follows copies Xrio's own read of the folder
++// (apps/xrio/src/WindowsSystem.ts) and its hold of the warning Node prints
++// as node:ffi first loads (packages/engine/src/NodeFfi.ts); a change to
++// either is made here too. See pnpm-workspace.yaml.
++const isFfiWarning = (warning, rest) => {
++  const [options] = rest;
++  const type = typeof options === "string" ? options : typeof options === "object" && options !== null && "type" in options ? options.type : warning instanceof globalThis.Error ? warning.name : undefined;
++  return type === "ExperimentalWarning" && (warning instanceof globalThis.Error ? warning.message : warning).startsWith("FFI ");
++};
++/** node:ffi, or undefined where this Node has none, loaded without its warning. */
++const loadFfi = () => {
++  const own = Object.getOwnPropertyDescriptor(globalThis.process, "emitWarning");
++  const emitWarning = globalThis.process.emitWarning.bind(globalThis.process);
++  globalThis.process.emitWarning = (warning, ...rest) => {
++    if (!isFfiWarning(warning, rest)) Reflect.apply(emitWarning, globalThis.process, [warning, ...rest]);
++  };
++  try {
++    return globalThis.process.getBuiltinModule("node:ffi");
++  } finally {
++    if (own === undefined) Reflect.deleteProperty(globalThis.process, "emitWarning");else Object.defineProperty(globalThis.process, "emitWarning", own);
++  }
++};
++/** Characters of the system folder's path the read leaves room for. */
++const systemFolderRoom = 512;
++let systemFolderRead;
++/**
++ * The system folder, such as C:\Windows\System32, from GetSystemDirectoryW
++ * of kernel32.dll, which Windows maps from that folder into every process,
++ * not from SystemRoot, which a user may set for one process; or undefined
++ * where it cannot be read, or is not a path from a drive's root. Read once
++ * a process, where it is read.
++ */
++const systemFolder = () => {
++  if (systemFolderRead !== undefined) return systemFolderRead;
++  try {
++    const ffi = loadFfi();
++    if (typeof ffi?.dlopen !== "function") return undefined;
++    const {
++      GetSystemDirectoryW
++    } = ffi.dlopen("kernel32.dll", {
++      GetSystemDirectoryW: {
++        arguments: ["buffer", "uint32"],
++        return: "uint32"
++      }
++    }).functions;
++    const buffer = Buffer.alloc(systemFolderRoom * 2);
++    const length = GetSystemDirectoryW(buffer, systemFolderRoom);
++    if (length === 0 || length >= systemFolderRoom) return undefined;
++    const folder = buffer.toString("utf16le", 0, length * 2);
++    if (!/^[A-Za-z]:\\[^\\]/u.test(folder)) return undefined;
++    systemFolderRead = folder;
++    return folder;
++  } catch {
++    return undefined;
++  }
++};
+ const taskkill = (childProcess, onExit = () => {}) => {
+   if (hasExited(childProcess)) {
+     onExit(null);
+     return;
+   }
+-  NodeChildProcess.execFile("taskkill", ["/pid", String(childProcess.pid), "/T", "/F"], {
+-    windowsHide: true
+-  }, onExit);
++  const folder = systemFolder();
++  if (folder === undefined) {
++    // Never taskkill by its bare name: the caller falls back to Node's own
++    // kill of the process, which leaves its children.
++    onExit(new globalThis.Error("The system folder, where taskkill.exe is, could not be read"));
++    return;
++  }
++  // execFile starts the program before it takes the callback, so a start
++  // Windows refuses at once is thrown, and goes to the same fallback.
++  try {
++    NodeChildProcess.execFile(win32.join(folder, "taskkill.exe"), ["/pid", String(childProcess.pid), "/T", "/F"], {
++      windowsHide: true
++    }, onExit);
++  } catch (error) {
++    onExit(toError(error));
++  }
+ };
+ const make = /*#__PURE__*/Effect.gen(function* () {
+   const fs = yield* FileSystem.FileSystem;
+@@ -336,16 +409,26 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+   };
+   const spawn = (command, spawnOptions) => Effect.callback(resume => {
+     const deferred = Deferred.makeUnsafe();
+-    const handle = NodeChildProcess.spawn(command.command, command.args.map(unwrap), spawnOptions);
+-    handle.on("error", error => {
++    const onError = error => {
++      const err = toError(error);
+       // Node copies the arguments into `spawnargs`.
+       if (command.args.some(Redacted.isRedacted)) {
+-        Object.assign(error, {
++        Object.assign(err, {
+           spawnargs: [command.command, ...command.args.map(arg => Redacted.isRedacted(arg) ? "<redacted>" : arg)]
+         });
+       }
+-      resume(Effect.fail(toPlatformError("spawn", error, command)));
+-    });
++      resume(Effect.fail(toPlatformError("spawn", err, command)));
++    };
++    // Node throws, rather than emitting "error", for a start it refuses at
++    // once, as Windows refuses a file that is no program (`spawn UNKNOWN`).
++    let handle;
++    try {
++      handle = NodeChildProcess.spawn(command.command, command.args.map(unwrap), spawnOptions);
++    } catch (error) {
++      onError(error);
++      return;
++    }
++    handle.on("error", onError);
+     handle.on("exit", (...args) => {
+       Deferred.doneUnsafe(deferred, Exit.succeed(args));
+     });
