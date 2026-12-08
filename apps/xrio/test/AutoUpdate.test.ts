@@ -2,7 +2,7 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { assert, describe, it } from "@effect/vitest"
+import { assert, beforeEach, describe, it } from "@effect/vitest"
 import { Engine, ReleaseCheck, ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-dev/engine"
 import { buildEpoch, maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import { makeTestKey, signedList, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
@@ -24,7 +24,7 @@ import {
   Schema
 } from "effect"
 import { createHash, randomUUID } from "node:crypto"
-import { readFileSync, statSync } from "node:fs"
+import { mkdtempDisposableSync, readFileSync, statSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
@@ -300,6 +300,20 @@ const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
   )
 
 describe.skipIf(process.platform === "win32")("autoUpdate", () => {
+  beforeEach(({ onTestFinished }) => {
+    // A shared root can make launch cleanup wait for another test's launcher.
+    // Keep the root short enough for browser sockets.
+    const previous = process.env["TMPDIR"]
+    const temporaryRoot = mkdtempDisposableSync("/tmp/xrio-")
+    // Vitest discards a setup hook's return value when the hook times out.
+    onTestFinished(() => {
+      if (previous === undefined) delete process.env["TMPDIR"]
+      else process.env["TMPDIR"] = previous
+      temporaryRoot.remove()
+    })
+    process.env["TMPDIR"] = temporaryRoot.path
+  })
+
   // On the live clock, so that the time the default file says is compared with when the archive was asked for.
   it.live("installs the build it is handed beside the one xrio ran, makes it the default, and logs it", () => {
     const { annotations, layer, logged } = warnings()
