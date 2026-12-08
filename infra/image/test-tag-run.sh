@@ -4,9 +4,8 @@
 # a file of this test's and records the endpoints asked for: the newest run
 # of the tag's push is found, another tag's run and a run of another event
 # are not taken, and a tag that is not a package release tag, a tag with no run and a
-# run whose artifact is gone are refused, each saying why; and latest is
-# true only when the tag's own release is published and no prerelease, and
-# no other such release has a higher version.
+# run whose artifact is gone are refused, each saying why. The result
+# selects latest or next only when no newer release belongs to that channel.
 set -euo pipefail
 unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -21,9 +20,19 @@ mkdir "$work/bin" "$work/answers"
 # path it has no answer for.
 cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-[[ $1 == api && $# == 2 ]] || { echo "stand-in gh: unexpected arguments: $*" >&2; exit 2; }
-echo "$2" >>"$ANSWERS/asked"
-file="$ANSWERS/$(sed -e 's/?.*//' -e 's#/#_#g' <<<"$2")"
+[[ $1 == api ]] || exit 2
+shift
+if [[ $1 == --paginate && $2 == --slurp && $# == 3 ]]; then
+  shift 2
+  printf '[%s' "$(<"$ANSWERS/repos_o_r_releases")"
+  if [[ -f $ANSWERS/second-page ]]; then printf ',%s' "$(<"$ANSWERS/second-page")"; fi
+  printf ']'
+  echo "$1" >>"$ANSWERS/asked"
+  exit 0
+fi
+[[ $# == 1 ]] || { echo "stand-in gh: unexpected arguments: $*" >&2; exit 2; }
+echo "$1" >>"$ANSWERS/asked"
+file="$ANSWERS/$(sed -e 's/?.*//' -e 's#/#_#g' <<<"$1")"
 [[ -f $file ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 cat "$file"
 EOF
@@ -82,6 +91,13 @@ grep -qxF "repos/o/r/actions/workflows/image.yml/runs?event=push&status=success&
   fail "the runs asked for are not the tag's push's successes at its commit: $(cat "$work/answers/asked")"
 grep -qxF "repos/o/r/releases?per_page=100" "$work/answers/asked" || fail "the releases were not asked for: $(cat "$work/answers/asked")"
 
+# Busy nightly publication can move a newer stable release to page two.
+releases v0.1.0:false:false
+printf '%s\n' '[{"tag_name":"v0.2.0","draft":false,"prerelease":false}]' >"$work/answers/second-page"
+run v0.1.0 "$commit"
+[[ $status == 0 && $out == *$'\nalias=' ]] || fail "newer stable release on page two: status $status, out '$out', err '$err'"
+rm -- "$work/answers/second-page"
+
 # latest is false beside a published release of a higher version, by
 # number, not by text, where a draft, a prerelease, a browser release and a
 # tag that is not a package release tag do not count; and when the tag's own release is
@@ -120,7 +136,7 @@ artifacts 20 '{"name":"xrio-image-v0.1.1-next.20261208","expired":false,"id":123
 run --wait-for-artifact 0 "$nightly" "$commit"
 [[ $status == 0 && $out == $'run=20\nversion=0.1.1-next.20261208\nartifact=123' ]] ||
   fail "nightly artifact handoff: status $status, out '$out', err '$err'"
-releases "$nightly:false:true" v0.9.0:false:false v0.1.1-next.20261209:true:true
+releases "$nightly:false:true" v0.9.0:false:false v0.1.1-next.20261209:true:true v0.1.1-next.20261239:false:true
 run "$nightly" "$commit"
 [[ $status == 0 && $out == *$'\nalias=next' ]] || fail "nightly alias: status $status, out '$out', err '$err'"
 releases "$nightly:false:true" v0.1.1-next.20261209:false:true

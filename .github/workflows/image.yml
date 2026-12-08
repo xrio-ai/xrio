@@ -22,8 +22,8 @@ name: Image
 #
 # Publishing the tag's release is what pushes it, and only while the
 # repository is public, so that a release published while it is private
-# pushes nothing: the job tag reads the release's tag, and only for a tag
-# v<version> do the jobs ghcr and then docker-hub run. Each runs on a
+# pushes nothing. The job tag checks the stable or nightly package tag
+# and its prerelease flag before ghcr and docker-hub run. Each runs on a
 # GitHub-hosted runner used once, so that a registry's credential never
 # reaches a runner that stays and runs every pull request's code. Each
 # downloads the tag's artifact and verifies the SHA-256 from the package

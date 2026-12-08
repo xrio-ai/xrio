@@ -64,6 +64,8 @@ nightly=browser-$version-next.20261207
 if run "$nightly"; then fail "Nightly release accepted without its macOS archive"; fi
 grep -Fq "missing the darwin-arm64 archive" "$work/stderr" || fail "Wrong missing-platform diagnostic"
 [[ ! -s $work/outputs ]] || fail "Nightly release gave outputs without every platform"
+run "browser-$version" || fail "The stable release refused the Linux archive without macOS"
+cmp -s "$work/packed/$archive" "$work/out/$archive" || fail "The Linux-only release did not gather its archive"
 
 mac_archive=xrio-browser-$version-darwin-arm64.tar.xz
 cp -- "$work/packed/$archive" "$work/packed/$mac_archive"

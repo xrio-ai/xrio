@@ -107,7 +107,7 @@
 //    the release's notes, as the artifact release-files, with a manifest of
 //    their SHA-256s whose own SHA-256 is its output manifest; draft runs on
 //    a runner GitHub hosts after list, once list has passed, uses no action
-//    but checkout, of upload-draft.sh and github-api.sh alone, and the two
+//    but checkout, of upload-draft.sh and its helpers alone, and the two
 //    that move artifacts, and checks what it took before anything else
 //    reads it; and, when the artifact cannot be taken, as when only the
 //    failed jobs are run again after remove-artifacts deleted it, says to
@@ -907,10 +907,11 @@ const problems = (text) => {
   }
   const draftCheckout = draftSteps.find((step) => step.uses?.startsWith("actions/checkout@"))?.with ?? {}
   if (
-    draftCheckout["sparse-checkout"] !== "infra/release/upload-draft.sh\ninfra/release/github-api.sh\n"
+    draftCheckout["sparse-checkout"] !==
+      "infra/release/upload-draft.sh\ninfra/release/github-api.sh\ninfra/release/nightly-date.sh\n"
     || draftCheckout["sparse-checkout-cone-mode"] !== false || draftCheckout["persist-credentials"] !== false
   ) {
-    found.push("14: draft checks out more than upload-draft.sh and github-api.sh, or keeps the token in Git's settings")
+    found.push("14: draft checks out more than upload-draft.sh and its helpers, or keeps the token in Git's settings")
   }
   const handedTaken = artifact(draft, "download", "release-files")
   const handOffCheck = draftSteps.find((step) => step.name === handOffCheckName) ?? {}

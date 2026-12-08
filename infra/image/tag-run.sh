@@ -19,7 +19,7 @@
 # commit the release's tag names. It refuses a tag that is not a package release tag,
 # a tag with no such run, and a run whose artifact, kept 3 days, is gone,
 # saying that the tag's run must be made again before its image is pushed.
-# Within the newest 100 releases, latest advances by stable version and
+# Across all published releases, latest advances by stable version and
 # next by nightly date. Read that channel's order inside the push job's
 # registry turn, so a retry of an older release cannot move its alias.
 # It calls GitHub's API with gh, which reads the job's token from GH_TOKEN,
@@ -99,20 +99,27 @@ print(next((str(run["id"]) for run in runs if run["head_branch"] == os.environ["
 retained=$(kept_artifact "$run") || die "Could not read the image artifact for $tag."
 [[ -n $retained ]] || die "The run $run of $tag no longer has its artifact $artifact, which is kept 3 days: make that run again, then run this workflow's push jobs again."
 
-releases=$(gh api "repos/$repository/releases?per_page=100")
+releases=$(gh api --paginate --slurp "repos/$repository/releases?per_page=100")
 alias=$(python3 -c '
-import json, re, sys
+import datetime, json, re, sys
 tag, version, date = sys.argv[1:]
-releases = json.load(sys.stdin)
+releases = [release for page in json.load(sys.stdin) for release in page]
 prerelease = bool(date)
 published = [release["tag_name"] for release in releases
              if release["draft"] is False and release["prerelease"] is prerelease]
 if tag not in published:
     sys.exit()
 if prerelease:
-    dates = [match[1] for name in published
-             if (match := re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-next\.([0-9]{8})", name))]
-    if not any(other > date for other in dates):
+    def nightly_date(name):
+        match = re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-next\.([1-9][0-9]{7})", name)
+        if match:
+            try:
+                return datetime.date.fromisoformat(match[1])
+            except ValueError:
+                pass
+        return datetime.date.min
+
+    if not any(nightly_date(name) > datetime.date.fromisoformat(date) for name in published):
         print("next")
 else:
     stable = [tuple(map(int, match.groups())) for name in published

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds image.yml to these rules, each shown failing on copies of the
 // workflow edited to break it:
-// 1. it starts on a tag v<version> alone, matched as GitHub matches a tag's
+// 1. it starts on a stable or dated nightly package tag, matched as GitHub matches a tag's
 //    pattern, on a maintainer's request, and on a release being published;
 // 2. the workflow gives no permission, and each job names only those it
 //    needs, with no environment;
 // 3. take runs on our own runner, and never on a release; tag runs on a
 //    GitHub-hosted runner, only on a release of a v tag while the repository
 //    is public, and the push jobs after it, on GitHub-hosted runners, only
-//    for a tag it read as v<version>, and only while the repository is
+//    for a package tag with the matching prerelease flag, and only while the repository is
 //    public;
 // 4. every action is pinned by its commit, and every checkout keeps the
 //    job's token out of Git's settings;
@@ -25,8 +25,8 @@
 // 7. one run at a time for an image, none in progress cancelled;
 // 8. every step runs under bash with pipefail, and none chooses another
 //    shell, so that a check that fails inside a pipeline fails its step;
-// 9. each push job pushes latest only when tag-run.sh found its release the
-//    newest stable one, in a concurrency group of its registry's that every
+// 9. each push job advances latest or next only when tag-run.sh found its
+//    release the newest of its channel, in a registry group that every
 //    version shares, registry-<job>, which no run's group, image-<name>, can
 //    be, none in progress cancelled; and docker-hub runs after ghcr and
 //    pushes only the archive ghcr pushed.

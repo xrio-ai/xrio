@@ -362,7 +362,7 @@ jobs:
   # The release's files uploaded to a draft release, from the artifact list
   # gave, on a runner GitHub hosts and discards after the job, never on our
   # own runners. It installs nothing, and runs nothing of the repository's
-  # but upload-draft.sh and the github-api.sh it sources, with the runner's
+  # but upload-draft.sh and its two helpers, with the runner's
   # Node, which is not pinned, for their JSON. It takes from list the files,
   # each checked against the manifest, which is checked against the SHA-256
   # list gave, a file the manifest does not name failing the job; and the
@@ -390,6 +390,7 @@ jobs:
           sparse-checkout: |
             infra/release/upload-draft.sh
             infra/release/github-api.sh
+            infra/release/nightly-date.sh
           sparse-checkout-cone-mode: false
       - id: take
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

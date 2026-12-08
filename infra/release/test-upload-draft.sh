@@ -96,6 +96,8 @@ node -e '
   if (draft !== true || prerelease !== true) process.exit(1)
 ' "$work/log/request" || fail "The draft was not requested as a prerelease"
 grep -qxF release-list.next.unsigned.json "$work/log/uploaded" || fail "The nightly list used the stable asset name"
+tag=${nightly%.*}.20261239 refused "is not a browser release tag" "an impossible nightly date"
+no_draft "an impossible nightly date"
 tag=$nightly refused "not marked as a prerelease" "GitHub returned a stable draft for a nightly tag"
 [[ ! -e $work/log/uploaded ]] || fail "Files were uploaded to a nightly draft that was not marked as a prerelease"
 mistyped_stable_draft='{"id":6,"tag_name":"brower-150.0.7800.11","draft":true,"assets":[{"name":"release-list.json"}]}'
