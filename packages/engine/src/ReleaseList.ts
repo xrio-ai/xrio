@@ -456,7 +456,7 @@ export const withoutBuilds = (list: ReleaseList, platform: string, builds: Reado
 })
 
 /**
- * What `judge` makes of the first stable build of `version` in `list` whose
+ * What `judge` makes of the first build of `version` and `channel` in `list` whose
  * download for `platform` holds the build identified as `build`, and that it
  * takes, or why none: the reason of the first it refused, where no later one
  * is taken, or else `none`. So a rebuild of the version, and a record of that
@@ -468,11 +468,12 @@ const firstOfBuild = <A>(
   build: string,
   platform: string,
   judge: (listed: Build, record: unknown) => Result.Result<A, string>,
-  none: string
+  none: string,
+  channel: Build["channel"]
 ): Result.Result<A, string> => {
   let refused: Result.Result<A, string> | undefined
   for (const listed of list.builds) {
-    if (listed.channel === "next" || listed.version !== version || !Object.hasOwn(listed.downloads, platform)) continue
+    if (listed.channel !== channel || listed.version !== version || !Object.hasOwn(listed.downloads, platform)) continue
     const record = listed.downloads[platform]
     const identified = decodeIdentified(record)
     if (Option.isNone(identified) || identified.value.build !== build) continue
@@ -484,7 +485,7 @@ const firstOfBuild = <A>(
 }
 
 /**
- * The download for `platform` of the stable build of `version` whose identifier is
+ * The download for `platform` of the build of `version` and `channel` (stable by default) whose identifier is
  * `build` in `list`, the list at `listUrl`, as `xrio browser install` can
  * use it, or why it cannot: the first such download that can be used, as
  * `usableOf` judges each for the install and the update alike, of a
@@ -497,7 +498,8 @@ export const downloadOfBuild = (
   listUrl: URL,
   version: string,
   build: string,
-  platform: string
+  platform: string,
+  channel?: Build["channel"]
 ): Result.Result<Usable, string> =>
   firstOfBuild(
     list,
@@ -505,11 +507,12 @@ export const downloadOfBuild = (
     build,
     platform,
     (_, record) => usableOf(record, listUrl, platform),
-    `the release list gives no download of its build ${build} for ${platform}`
+    `the release list gives no download of its build ${build} for ${platform}`,
+    channel
   )
 
 /**
- * The location database of the stable build of `version` whose download for
+ * The location database of the build of `version` and `channel` (stable by default) whose download for
  * `platform` holds the build identified as `build`, in `list`, the list at
  * `listUrl`, as `xrio browser update` can fetch it, or why it cannot: found
  * as `downloadOfBuild` finds the build (`firstOfBuild`), read as
@@ -521,7 +524,8 @@ export const locationDatabaseOf = (
   listUrl: URL,
   version: string,
   build: string,
-  platform: string
+  platform: string,
+  channel?: Build["channel"]
 ): Result.Result<UsableDatabase, string> =>
   firstOfBuild(
     list,
@@ -543,7 +547,8 @@ export const locationDatabaseOf = (
         url
       }))
     },
-    `the release list gives no download of its build ${build} for ${platform}`
+    `the release list gives no download of its build ${build} for ${platform}`,
+    channel
   )
 
 /**
@@ -1029,7 +1034,8 @@ const maxRedirects = 5
  * first among them, is held to `hopProblem` against the URL before it. Each
  * redirect's request is closed before the next is sent. The wait for each
  * answer is bounded by `maxWait`. What the download holds is the caller's to
- * verify, against the list's SHA-256.
+ * verify, against the list's SHA-256 for an archive or a database, or
+ * against the trusted keys for the explicit nightly list.
  */
 export const openDownload = Effect.fn("ReleaseList.openDownload")(function*(
   url: URL,
@@ -1107,6 +1113,22 @@ const bodyOf = (response: IncomingMessage, maxBytes: number) =>
     return Effect.sync(() => response.destroy())
   })
 
+/** Read the same bounded, signed bytes for every list delivery path. */
+const verifyResponse = Effect.fn("ReleaseList.verifyResponse")(function*(
+  response: IncomingMessage,
+  maxWait: Duration.Input
+) {
+  const body = yield* bodyOf(response, maxListBytes).pipe(
+    Effect.timeoutOrElse({
+      duration: maxWait,
+      orElse: () => Effect.fail(unavailable("its answer did not end in time"))
+    })
+  )
+  // The schema's own message names the field and never the list's URL.
+  const signed = opened(body, yield* ReleaseKeys.Trusted)
+  return Result.isSuccess(signed) ? signed.success : yield* unavailable(signed.failure)
+})
+
 /**
  * Reads the release list at `url`, within `maxWait`, the default if not
  * given, for its answer to begin and again for it to end. It is read where
@@ -1114,7 +1136,9 @@ const bodyOf = (response: IncomingMessage, maxBytes: number) =>
  * request carry back anything of its own, such as an identifier in a path.
  * A list not signed by a key this release trusts (`ReleaseKeys.Trusted`) is
  * none (`opened`). Whether it is earlier than a list read before is the
- * caller's to judge (`VerifiedLists.refusalOf`).
+ * caller's to judge (`VerifiedLists.refusalOf`). Only the explicit nightly
+ * installer uses `readNightly`, because the signed prerelease asset is
+ * served through a redirect.
  */
 export const read = Effect.fn("ReleaseList.read")(
   function*(url: ReleaseListUrl, maxWait: Duration.Input = defaultMaxWait) {
@@ -1129,15 +1153,23 @@ export const read = Effect.fn("ReleaseList.read")(
           : `it answered ${status}`
       )
     }
-    const body = yield* bodyOf(response, maxListBytes).pipe(
-      Effect.timeoutOrElse({
-        duration: maxWait,
-        orElse: () => Effect.fail(unavailable("its answer did not end in time"))
-      })
+    return yield* verifyResponse(response, maxWait)
+  },
+  Effect.scoped
+)
+
+/** Read a signed list for explicit nightly installation, including one served as a prerelease asset. */
+export const readNightly = Effect.fn("ReleaseList.readNightly")(
+  function*(url: ReleaseListUrl, maxWait: Duration.Input = defaultMaxWait) {
+    const address = new URL(url)
+    const response = yield* openDownload(address, address, maxWait).pipe(
+      Effect.timeoutOrElse({ duration: maxWait, orElse: () => Effect.fail(unavailable("it did not answer in time")) })
     )
-    // The schema's own message, which names the field and never the list's URL.
-    const signed = opened(body, yield* ReleaseKeys.Trusted)
-    return Result.isSuccess(signed) ? signed.success : yield* unavailable(signed.failure)
+    const signed = yield* verifyResponse(response, maxWait)
+    if (signed.list.builds.some(({ channel }) => channel !== "next")) {
+      return yield* unavailable("the release list for a nightly install must contain only next builds")
+    }
+    return signed
   },
   Effect.scoped
 )

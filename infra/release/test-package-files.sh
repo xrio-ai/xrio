@@ -203,7 +203,7 @@ for nightly_pin in "$work/nightly" "$work/nightly-published"; do
   tar -xzOf "$work/out/files/xrio-dev-$nightly_npm.tgz" package/pinned-build.json |
     node -e '
       const pin = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
-      if (pin.downloads["linux-x64"].sha256 === "e".repeat(64)) process.exit(0)
+      if (pin.channel === "next" && pin.downloads["linux-x64"].sha256 === "e".repeat(64)) process.exit(0)
       process.exit(1)
     ' || fail "The command does not pin the nightly build"
 done

@@ -80,6 +80,7 @@ const pinOf = (
   }
   const pin: PinnedBuild.PinnedBuild = {
     version,
+    ...(channel === undefined ? {} : { channel }),
     downloads: Object.fromEntries(
       Object.entries(downloads).map(([platform, { build, sha256 }]) => [platform, { build, sha256 }])
     ),
