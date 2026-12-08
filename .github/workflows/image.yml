@@ -8,9 +8,9 @@ name: Image
 # A maintainer builds the image on the build server with
 # infra/image/build.sh, and saves it with build.sh save, which runs
 # infra/image/check-image.sh on it, with Docker as the runners cannot, and
-# only if that passes saves it as xrio-image.tar in ~/xrio/ci/images/<name>/,
+# saves xrio-image.tar and xrio-image-source.tar.xz in ~/xrio/ci/images/<name>/,
 # which the runners mount read-only as /opt/xrio/images/<name>/; for a tag,
-# <name> is the tag. The job take copies the archive once, checks the copy
+# <name> is the tag. The job take copies and checks the pair
 # with infra/image/check-archive.py against the tagged commit, the version
 # and the build its package pins, and keeps it as the run's artifact for 3
 # days. Nothing of it is pushed then. While the repository is public, anyone
@@ -26,7 +26,8 @@ name: Image
 # GitHub-hosted runner used once, so that a registry's credential never
 # reaches a runner that stays and runs every pull request's code. Each
 # downloads the tag's artifact and verifies the SHA-256 from the package
-# release before copying it with
+# release. It verifies the release's source asset, then copies the source
+# to <version>-source and checks its OCI manifest before copying the image with
 # skopeo, from the runner's image, as <version>, and as latest only while
 # its release is the newest stable one, read in the job's own turn among
 # every version's pushes to that registry, so that neither a prerelease nor
@@ -45,7 +46,7 @@ on:
   workflow_dispatch:
     inputs:
       name:
-        description: The folder under the build server's ~/xrio/ci/images/ that holds xrio-image.tar
+        description: The folder under the build server's ~/xrio/ci/images/ that holds the image and its source
         required: true
         type: string
   release:
@@ -100,10 +101,11 @@ jobs:
           fi
           image=$RUNNER_TEMP/image
           rm -rf "$image" && mkdir "$image"
-          cp -- "/opt/xrio/images/$name/xrio-image.tar" "$image/xrio-image.tar"
-          python3 -B infra/image/check-archive.py "${unpinned[@]}" "$image/xrio-image.tar" "$GITHUB_SHA" "$version" >"$image/checked.txt"
+          cp -- "/opt/xrio/images/$name/"{xrio-image.tar,xrio-image-source.tar.xz} "$image/"
+          python3 -B infra/image/check-archive.py "${unpinned[@]}" --source "$image/xrio-image-source.tar.xz" \
+            "$image/xrio-image.tar" "$GITHUB_SHA" "$version" >"$image/checked.txt"
           cat "$image/checked.txt"
-          echo "$(head -n 1 "$image/checked.txt" | cut -d' ' -f1)  xrio-image.tar" >"$image/SHA256SUMS"
+          (cd "$image" && sha256sum -- xrio-image.tar xrio-image-source.tar.xz >SHA256SUMS)
           echo "IMAGE_NAME=$name" >>"$GITHUB_ENV"
       # The repository is read as private, rather than as not public, so
       # that an event that does not say keeps nothing.
@@ -196,11 +198,16 @@ jobs:
         id: check
         env:
           VERSION: ${{ steps.run.outputs.version }}
+          TAG: ${{ github.event.release.tag_name }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           cd "$RUNNER_TEMP/image" && sha256sum --check --strict SHA256SUMS
-          python3 -B "$GITHUB_WORKSPACE/infra/image/check-archive.py" --sha256-file "$RUNNER_TEMP/release-image.sha256" \
-            xrio-image.tar "$GITHUB_SHA" "$VERSION"
-          echo "archive=$(cut -d' ' -f1 SHA256SUMS)" >>"$GITHUB_OUTPUT"
+          checked=$(python3 -B "$GITHUB_WORKSPACE/infra/image/check-archive.py" --sha256-file "$RUNNER_TEMP/release-image.sha256" \
+            --source xrio-image-source.tar.xz xrio-image.tar "$GITHUB_SHA" "$VERSION")
+          printf '%s\n' "$checked"
+          source_sum=$(sha256sum -- xrio-image-source.tar.xz)
+          bash "$GITHUB_WORKSPACE/infra/release/check-image-source-asset.sh" "$GITHUB_REPOSITORY" "$TAG" "${source_sum%% *}"
+          echo "archive=${checked%% *}" >>"$GITHUB_OUTPUT"
       - name: Log in to GitHub's registry
         env:
           TOKEN: ${{ github.token }}
@@ -210,6 +217,15 @@ jobs:
           VERSION: ${{ steps.run.outputs.version }}
           LATEST: ${{ steps.run.outputs.latest }}
         run: |
+          registry=ghcr.io/xrio-dev/xrio
+          source_digest=$(python3 -B infra/image/wrap-source.py "$RUNNER_TEMP/image/xrio-image-source.tar.xz" "$RUNNER_TEMP/source-oci")
+          [[ $source_digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          source_tag="docker://$registry:$VERSION-source"
+          skopeo copy --preserve-digests "oci:$RUNNER_TEMP/source-oci:source" "$source_tag"
+          tagged=$(skopeo inspect --raw "$source_tag" | sha256sum)
+          [[ sha256:${tagged%% *} == "$source_digest" ]]
+          by_digest=$(skopeo inspect --raw "docker://$registry@$source_digest" | sha256sum)
+          [[ sha256:${by_digest%% *} == "$source_digest" ]]
           tags=("$VERSION")
           if [[ $LATEST == true ]]; then tags+=(latest); else echo "::notice::$VERSION is not the newest stable release, so latest stays."; fi
           for tag in "${tags[@]}"; do
@@ -260,11 +276,17 @@ jobs:
         env:
           VERSION: ${{ steps.run.outputs.version }}
           PUSHED: ${{ needs.ghcr.outputs.archive }}
+          TAG: ${{ github.event.release.tag_name }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           cd "$RUNNER_TEMP/image" && sha256sum --check --strict SHA256SUMS
-          python3 -B "$GITHUB_WORKSPACE/infra/image/check-archive.py" xrio-image.tar "$GITHUB_SHA" "$VERSION"
-          archive=$(cut -d' ' -f1 SHA256SUMS)
+          checked=$(python3 -B "$GITHUB_WORKSPACE/infra/image/check-archive.py" \
+            --source xrio-image-source.tar.xz xrio-image.tar "$GITHUB_SHA" "$VERSION")
+          printf '%s\n' "$checked"
+          archive=${checked%% *}
           [[ $archive == "$PUSHED" ]] || { echo "::error::The archive $archive is not the one pushed to GitHub's registry, '$PUSHED': push both from one archive."; exit 1; }
+          source_sum=$(sha256sum -- xrio-image-source.tar.xz)
+          bash "$GITHUB_WORKSPACE/infra/release/check-image-source-asset.sh" "$GITHUB_REPOSITORY" "$TAG" "${source_sum%% *}"
       - name: Log in to Docker Hub
         env:
           TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -274,6 +296,15 @@ jobs:
           VERSION: ${{ steps.run.outputs.version }}
           LATEST: ${{ steps.run.outputs.latest }}
         run: |
+          registry=docker.io/xriodev/xrio
+          source_digest=$(python3 -B infra/image/wrap-source.py "$RUNNER_TEMP/image/xrio-image-source.tar.xz" "$RUNNER_TEMP/source-oci")
+          [[ $source_digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          source_tag="docker://$registry:$VERSION-source"
+          skopeo copy --preserve-digests "oci:$RUNNER_TEMP/source-oci:source" "$source_tag"
+          tagged=$(skopeo inspect --raw "$source_tag" | sha256sum)
+          [[ sha256:${tagged%% *} == "$source_digest" ]]
+          by_digest=$(skopeo inspect --raw "docker://$registry@$source_digest" | sha256sum)
+          [[ sha256:${by_digest%% *} == "$source_digest" ]]
           tags=("$VERSION")
           if [[ $LATEST == true ]]; then tags+=(latest); else echo "::notice::$VERSION is not the newest stable release, so latest stays."; fi
           for tag in "${tags[@]}"; do

@@ -3,8 +3,9 @@
 # Builds the xrio image from a commit of this repository, in three steps,
 # which may run on different machines: context needs a Git checkout that
 # holds the commit, pnpm and the package registry; image needs Docker; and
-# save, which saves a built image for the image workflow, needs Docker and a
-# Git checkout that holds the image's commit.
+# save needs Docker, Python, GnuPG and a Git checkout that holds the image's
+# commit. For an image with a pinned browser, give it the same release list
+# as context so it can identify the browser's source release.
 #
 #   build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
 #   build.sh image <dir> <tag> [<docker build option>...]
@@ -49,9 +50,10 @@
 # names, exports it from this checkout as context does, into <dir>/.export,
 # and runs that commit's check-image.sh on <image> and the packed package it
 # was built from, the context's xrio.tgz: the image is that commit's, so its
-# checks are too. Only if they pass does it save the image in <dir>, which
-# must not exist, with docker save as xrio-image.tar, readable by every
-# user, as .github/workflows/image.yml takes it from the build server's
+# checks are too. If they pass, it saves xrio-image.tar and verifies its
+# Corresponding Source as xrio-image-source.tar.xz in <dir>, which must
+# not exist. Both are readable by every user, as image.yml takes them from
+# the build server's
 # ~/xrio/ci/images/<name>/. It checks and saves the image by its ID, and
 # leaves no folder when either fails or a signal ends it.
 set -euo pipefail
@@ -285,7 +287,7 @@ save() {
   local partial="$dir/xrio-image.tar.partial"
   docker save --output "$partial" "$id" || die "docker save did not save $image ($id), so nothing was saved"
   local version
-  version="$(node -p 'require(process.argv[1]).version' "$(cd "$work" && pwd)/apps/xrio/package.json")"
+  version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$work/apps/xrio/package.json")"
   is_version "$version" || die "the command package has no version usable in an image tag"
   python3 -B "$work/infra/image/check-archive.py" "$@" --write-source "$dir/xrio-image-source.tar.xz" \
     "$partial" "$revision" "$version" || die "$image ($id) has no verified source bundle"

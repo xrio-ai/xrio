@@ -402,6 +402,18 @@ assets_digest() {
   '
 }
 
+# The digest of a unique, nonempty uploaded asset of the release on stdin.
+release_asset_sha256() { # <name>
+  json '
+    const matches = (value.assets ?? []).filter((asset) => asset.name === args[0])
+    if (matches.length !== 1) return undefined
+    const [asset] = matches
+    return asset.state === "uploaded" && Number.isSafeInteger(asset.size) && asset.size > 0
+      && typeof asset.digest === "string" && /^sha256:[0-9a-f]{64}$/u.test(asset.digest)
+      ? asset.digest.slice(7) : undefined
+  ' "$1"
+}
+
 # Downloads the file <name> of the release in <release>, as GitHub gives
 # one, to <out>: the one file of that name, of the SHA-256 GitHub keeps for
 # it, which must be <sha256> where given, checked as downloaded. It prints

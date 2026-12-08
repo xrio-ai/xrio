@@ -105,9 +105,12 @@ const expectedSteps = {
         "cd \"$RUNNER_TEMP/image\"",
         "sha256sum --check --strict SHA256SUMS",
         "checked=$(python3 -B \"$GITHUB_WORKSPACE/infra/image/check-archive.py\" \\",
-        "  --release-list \"$RUNNER_TEMP/pin/release-list.unsigned.json\" xrio-image.tar \"$GITHUB_SHA\" \"$VERSION\")",
+        "  --release-list \"$RUNNER_TEMP/pin/release-list.unsigned.json\" --source xrio-image-source.tar.xz \\",
+        "  xrio-image.tar \"$GITHUB_SHA\" \"$VERSION\")",
         "printf '%s\\n' \"$checked\"",
-        "echo \"archive=${checked%% *}\" >>\"$GITHUB_OUTPUT\""
+        "echo \"archive=${checked%% *}\" >>\"$GITHUB_OUTPUT\"",
+        "source_sum=$(sha256sum -- xrio-image-source.tar.xz)",
+        "echo \"source=${source_sum%% *}\" >>\"$GITHUB_OUTPUT\""
       ].join("\n")
     }
   ],
@@ -135,24 +138,41 @@ const expectedSteps = {
   "draft": [
     { uses: checkout, with: scriptsAlone },
     { uses: download, with: { name: "package-release", path: "${{ runner.temp }}/release" } },
+    {
+      uses: download,
+      with: {
+        "artifact-ids": "${{ needs.image.outputs.artifact }}",
+        "run-id": "${{ needs.image.outputs.run }}",
+        "github-token": "${{ github.token }}",
+        "path": "${{ runner.temp }}/image"
+      }
+    },
     { env: { SUMS: "${{ needs.packages.outputs.sums }}" }, run: checked("release") },
     {
       id: "draft",
       env: {
         GITHUB_TOKEN: "${{ github.token }}",
         TAG: "${{ github.ref_name }}",
-        IMAGE_SHA256: "${{ needs.image.outputs.archive }}"
+        IMAGE_SHA256: "${{ needs.image.outputs.archive }}",
+        SOURCE_SHA256: "${{ needs.image.outputs.source }}"
       },
       run: [
-        "[[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1",
+        "[[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ && $SOURCE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1",
+        "[[ $TAG =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || exit 1",
+        "source_name=\"xrio-image-${TAG#v}-source.tar.xz\"",
+        "source_archive=\"$RUNNER_TEMP/image/$source_name\"",
+        "mv -- \"$RUNNER_TEMP/image/xrio-image-source.tar.xz\" \"$source_archive\"",
+        "printf '%s  %s\\n' \"$SOURCE_SHA256\" \"$source_archive\" | sha256sum --check --strict -",
         "printf '%s\\n' \"$IMAGE_SHA256\" >\"$RUNNER_TEMP/release/xrio-image.sha256\"",
         "release=$(bash infra/release/upload-package-draft.sh \"$GITHUB_REPOSITORY\" \"$TAG\" \"$GITHUB_SHA\" \\",
-        "  \"$RUNNER_TEMP/release/notes.md\" \"$RUNNER_TEMP/release/files\"/* \"$RUNNER_TEMP/release/xrio-image.sha256\")",
+        "  \"$RUNNER_TEMP/release/notes.md\" \"$RUNNER_TEMP/release/files\"/* \"$RUNNER_TEMP/release/xrio-image.sha256\" \"$source_archive\")",
         "[[ $release =~ ^[0-9]+$ ]]",
+        "bash infra/release/check-image-source-asset.sh \"$GITHUB_REPOSITORY\" \"$TAG\" \"$SOURCE_SHA256\" \"$release\"",
         "{",
         "  echo \"manifest<<MANIFEST\"",
         "  printf 'release %s\\n' \"$release\"",
         "  cat \"$RUNNER_TEMP/release/files/SHA256SUMS\"",
+        "  printf '%s  %s\\n' \"$SOURCE_SHA256\" \"$source_name\"",
         "  echo MANIFEST",
         "} >>\"$GITHUB_OUTPUT\""
       ].join("\n")
@@ -188,7 +208,12 @@ const expectedJobs = {
     "runs-on": "ubuntu-24.04",
     "minutes": 30,
     "permissions": { actions: "read", contents: "read" },
-    "outputs": { archive: "${{ steps.image.outputs.archive }}" }
+    "outputs": {
+      archive: "${{ steps.image.outputs.archive }}",
+      source: "${{ steps.image.outputs.source }}",
+      run: "${{ steps.take.outputs.run }}",
+      artifact: "${{ steps.take.outputs.artifact }}"
+    }
   },
   "packages": {
     "needs": "pin",
@@ -200,8 +225,8 @@ const expectedJobs = {
   "draft": {
     "needs": ["packages", "image"],
     "runs-on": "ubuntu-24.04",
-    "minutes": 10,
-    "permissions": { contents: "write" },
+    "minutes": 30,
+    "permissions": { actions: "read", contents: "write" },
     "outputs": { manifest: "${{ steps.draft.outputs.manifest }}" }
   },
   "attest": {
@@ -435,6 +460,8 @@ const edits = [
   ["6", "\"$GITHUB_SHA\" \\\n", "\"$(git rev-parse HEAD)\" \\\n"],
   ["6", "IMAGE_SHA256: ${{ needs.image.outputs.archive }}", "IMAGE_SHA256: ''"],
   ["6", "        id: image\n", ""],
+  ["6", " --source xrio-image-source.tar.xz", ""],
+  ["6", "bash infra/release/check-image-source-asset.sh", "true infra/release/check-image-source-asset.sh"],
   ["6", " --wait-for-artifact 1200", ""],
   ["4", "          artifact-ids: ${{ steps.take.outputs.artifact }}\n", ""],
   ["6", "--workspace \"$GITHUB_WORKSPACE\"", "apps/xrio/CHANGELOG.md"],

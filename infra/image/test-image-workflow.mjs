@@ -201,7 +201,7 @@ const rules = {
     const check = indexOf(
       take,
       runs(
-        /^python3 -B infra\/image\/check-archive\.py "\$\{unpinned\[@\]\}" "\$image\/xrio-image\.tar" "\$GITHUB_SHA" "\$version" >"\$image\/checked\.txt"$/mu
+        /^python3 -B infra\/image\/check-archive\.py "\$\{unpinned\[@\]\}" --source "\$image\/xrio-image-source\.tar\.xz" \\\n  "\$image\/xrio-image\.tar" "\$GITHUB_SHA" "\$version" >"\$image\/checked\.txt"$/mu
       )
     )
     const keep = indexOf(take, usesAction("actions/upload-artifact"))
@@ -214,7 +214,11 @@ const rules = {
       problems.push("order: take keeps its artifact otherwise than for 3 days under its name")
     }
     if (kept.overwrite !== true) problems.push("order: take cannot keep its artifact in a run made again")
-    if (!/cp -- "\/opt\/xrio\/images\/\$name\/xrio-image\.tar"/u.test(take?.steps?.[check]?.run ?? "")) {
+    if (
+      !/cp -- "\/opt\/xrio\/images\/\$name\/"\{xrio-image\.tar,xrio-image-source\.tar\.xz\} "\$image\/"/u.test(
+        take?.steps?.[check]?.run ?? ""
+      )
+    ) {
       problems.push("order: take does not check a copy of its own")
     }
     for (const [name, registry] of [["ghcr", "ghcr.io"], ["docker-hub", "docker.io"]]) {
@@ -231,10 +235,12 @@ const rules = {
           job,
           (step) => {
             const command = name === "ghcr"
-              ? /^python3 -B "\$GITHUB_WORKSPACE\/infra\/image\/check-archive\.py" --sha256-file "\$RUNNER_TEMP\/release-image\.sha256" \\\n  xrio-image\.tar "\$GITHUB_SHA" "\$VERSION"$/mu
-              : /^python3 -B "\$GITHUB_WORKSPACE\/infra\/image\/check-archive\.py" xrio-image\.tar "\$GITHUB_SHA" "\$VERSION"$/mu
+              ? /^checked=\$\(python3 -B "\$GITHUB_WORKSPACE\/infra\/image\/check-archive\.py" --sha256-file "\$RUNNER_TEMP\/release-image\.sha256" \\\n  --source xrio-image-source\.tar\.xz xrio-image\.tar "\$GITHUB_SHA" "\$VERSION"\)$/mu
+              : /^checked=\$\(python3 -B "\$GITHUB_WORKSPACE\/infra\/image\/check-archive\.py" \\\n  --source xrio-image-source\.tar\.xz xrio-image\.tar "\$GITHUB_SHA" "\$VERSION"\)$/mu
             return /^cd "\$RUNNER_TEMP\/image" && sha256sum --check --strict SHA256SUMS$/mu.test(step.run ?? "")
               && command.test(step.run ?? "")
+              && /^bash "\$GITHUB_WORKSPACE\/infra\/release\/check-image-source-asset\.sh" "\$GITHUB_REPOSITORY" "\$TAG" "\$\{source_sum%% \*\}"$/mu
+                .test(step.run ?? "")
           }
         ),
         indexOf(
@@ -247,6 +253,22 @@ const rules = {
         problems.push(
           `order: ${name}'s steps are not find, download, check, log in and push, in order (${steps.join(", ")})`
         )
+      }
+      const push = job?.steps?.[steps[4]]?.run ?? ""
+      const repository = name === "ghcr" ? "ghcr.io/xrio-dev/xrio" : "docker.io/xriodev/xrio"
+      const sourcePush = [
+        "registry=" + repository,
+        "source_digest=$(python3 -B infra/image/wrap-source.py \"$RUNNER_TEMP/image/xrio-image-source.tar.xz\" \"$RUNNER_TEMP/source-oci\")",
+        "[[ $source_digest =~ ^sha256:[0-9a-f]{64}$ ]]",
+        "source_tag=\"docker://$registry:$VERSION-source\"",
+        "skopeo copy --preserve-digests \"oci:$RUNNER_TEMP/source-oci:source\" \"$source_tag\"",
+        "tagged=$(skopeo inspect --raw \"$source_tag\" | sha256sum)",
+        "[[ sha256:${tagged%% *} == \"$source_digest\" ]]",
+        "by_digest=$(skopeo inspect --raw \"docker://$registry@$source_digest\" | sha256sum)",
+        "[[ sha256:${by_digest%% *} == \"$source_digest\" ]]"
+      ].join("\n")
+      if (!push.startsWith(sourcePush + "\n")) {
+        problems.push("order: " + name + " pushes the image before it verifies its source")
       }
       if (name === "ghcr") {
         const digest = indexOf(
@@ -301,7 +323,7 @@ const rules = {
     const pushed = stepNamed(ghcr, "Check the archive again")
     if (
       ghcr?.outputs?.archive !== "${{ steps.check.outputs.archive }}" || pushed?.id !== "check" ||
-      !/^echo "archive=\$\(cut -d' ' -f1 SHA256SUMS\)" >>"\$GITHUB_OUTPUT"$/mu.test(pushed?.run ?? "")
+      !/^echo "archive=\$\{checked%% \*\}" >>"\$GITHUB_OUTPUT"$/mu.test(pushed?.run ?? "")
     ) {
       problems.push("registries: ghcr does not say which archive it pushed")
     }
@@ -463,8 +485,8 @@ const edits = [
     "tokens",
     "Docker Hub's token in the push step",
     replace(
-      "          LATEST: ${{ steps.run.outputs.latest }}\n        run: |\n          tags=(\"$VERSION\")\n          if [[ $LATEST == true ]]; then tags+=(latest); else echo \"::notice::$VERSION is not the newest stable release, so latest stays.\"; fi\n          for tag in \"${tags[@]}\"; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://docker.io",
-      "          LATEST: ${{ steps.run.outputs.latest }}\n          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n        run: |\n          tags=(\"$VERSION\")\n          if [[ $LATEST == true ]]; then tags+=(latest); else echo \"::notice::$VERSION is not the newest stable release, so latest stays.\"; fi\n          for tag in \"${tags[@]}\"; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://docker.io"
+      "        run: |\n          registry=docker.io/xriodev/xrio\n",
+      "          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n        run: |\n          registry=docker.io/xriodev/xrio\n"
     )
   ],
   [
@@ -535,20 +557,38 @@ const edits = [
     "order",
     "the archive checked where it lies",
     replace(
-      "cp -- \"/opt/xrio/images/$name/xrio-image.tar\" \"$image/xrio-image.tar\"",
+      "cp -- \"/opt/xrio/images/$name/\"{xrio-image.tar,xrio-image-source.tar.xz} \"$image/\"",
       "ln -s \"/opt/xrio/images/$name/xrio-image.tar\" \"$image/xrio-image.tar\""
     )
+  ],
+  [
+    "order",
+    "the binary can be pushed without its source",
+    replace(
+      "          skopeo copy --preserve-digests \"oci:$RUNNER_TEMP/source-oci:source\" \"$source_tag\"\n",
+      "",
+      2
+    )
+  ],
+  [
+    "order",
+    "the released source asset is not checked",
+    replace("infra/release/check-image-source-asset.sh", "infra/release/skip-image-source-asset.sh", 2)
   ],
   ["order", "no check again before the push", replace("sha256sum --check --strict SHA256SUMS", "ls SHA256SUMS", 2)],
   [
     "order",
     "a check again that cannot fail",
-    replace("          python3 -B \"$GITHUB_WORKSPACE", "          true python3 -B \"$GITHUB_WORKSPACE", 2)
+    replace("checked=$(python3 -B \"$GITHUB_WORKSPACE", "checked=$(true || python3 -B \"$GITHUB_WORKSPACE", 2)
   ],
   [
     "order",
     "an unpinned image pushed",
-    replace("check-archive.py\" xrio-image.tar", "check-archive.py\" --unpinned xrio-image.tar")
+    replace(
+      "--source xrio-image-source.tar.xz xrio-image.tar",
+      "--unpinned --source xrio-image-source.tar.xz xrio-image.tar",
+      2
+    )
   ],
   [
     "order",

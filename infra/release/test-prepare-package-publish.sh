@@ -46,22 +46,24 @@ npm_archive() {
 for name in xrio-contract xrio-dev xrio-sdk; do npm_archive "$name" false "$name-0.1.0.tgz"; done
 printf 'wheel\n' >"$work/files/${names[3]}"
 printf 'source distribution\n' >"$work/files/${names[4]}"
+source_name=xrio-image-0.1.0-source.tar.xz
+printf 'image source bundle\n' >"$work/files/$source_name"
 release() {
   (
     cd "$work/files"
     sha256sum -- "${names[@]}" >SHA256SUMS
     id=0
-    for name in "${names[@]}" SHA256SUMS; do
+    for name in "${names[@]}" SHA256SUMS "$source_name"; do
       id=$((id + 1))
       cp -- "$name" "$work/assets/$id"
       sum=$(sha256sum <"$name")
-      printf '%s %s %s\n' "$id" "$name" "${sum%% *}"
+      printf '%s %s %s %s\n' "$id" "$name" "${sum%% *}" "$(wc -c <"$name")"
     done
   ) | node -e '
     const lines = require("node:fs").readFileSync(0, "utf8").trim().split("\n")
     const assets = lines.map((line) => {
-      const [id, name, digest] = line.split(" ")
-      return { id: Number(id), name, digest: "sha256:" + digest }
+      const [id, name, digest, size] = line.split(" ")
+      return { id: Number(id), name, digest: "sha256:" + digest, size: Number(size), state: "uploaded" }
     })
     console.log(JSON.stringify({
       id: 7, tag_name: "v0.1.0", draft: false, prerelease: false,
@@ -79,7 +81,11 @@ run() {
     bash "$here/prepare-package-publish.sh" o/r "${1:-v0.1.0}" "$work/out" >"$work/stdout" 2>"$work/stderr"
 }
 published=$(release)
-{ printf 'release 7\n'; cat "$work/files/SHA256SUMS"; } >"$work/attested"
+{
+  printf 'release 7\n'
+  cat "$work/files/SHA256SUMS"
+  (cd "$work/files" && sha256sum -- "$source_name")
+} >"$work/attested"
 cp "$work/files/xrio-dev-0.1.0.tgz" "$work/original.tgz"
 passes "the stable published release even with no retained workflow artifact"
 for name in "${names[@]}"; do
@@ -89,6 +95,28 @@ token_kept "the stable published release"
 authorization_read "the stable published release"
 
 stable=$published
+check_source_asset() {
+  PATH=$work/bin:$PATH GITHUB_API_URL=https://api.example GITHUB_TOKEN=$token FAKE_LOG=$work/log \
+    FAKE_RELEASE="$published" bash "$here/check-image-source-asset.sh" o/r v0.1.0 "$1"
+}
+source_sum=$(sha256sum <"$work/files/$source_name")
+check_source_asset "${source_sum%% *}" || fail "the published image source digest was refused"
+if check_source_asset "$(printf '%064d' 0)" >"$work/stdout" 2>"$work/stderr"; then
+  fail "a different image source digest passed"
+fi
+grep -Fq "differs from the image source that was checked" "$work/stderr" || fail "wrong source digest refusal"
+published=$(node -e '
+  const release = JSON.parse(process.argv[1])
+  release.assets = release.assets.filter(({ name }) => name !== process.argv[2])
+  console.log(JSON.stringify(release))
+' "$stable" "$source_name")
+refused "has no verified image source asset" "missing image source"
+published=$stable
+printf 'substituted image source bundle\n' >"$work/files/$source_name"
+published=$(release)
+refused "no matching attestation" "different image source"
+printf 'image source bundle\n' >"$work/files/$source_name"
+published=$(release)
 published=${stable/\"draft\":false/\"draft\":true}
 refused "has no published stable release" "draft"
 [[ ! -e $work/log/downloaded ]] || fail "a draft's assets were downloaded"
