@@ -158,8 +158,8 @@ const expectedSteps = {
       },
       run: [
         "[[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ && $SOURCE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1",
-        "[[ $TAG =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || exit 1",
-        "source_name=\"xrio-image-${TAG#v}-source.tar.xz\"",
+        "version=$(python3 -B infra/release/package_tag.py \"$TAG\") || exit 1",
+        "source_name=\"xrio-image-$version-source.tar.xz\"",
         "source_archive=\"$RUNNER_TEMP/image/$source_name\"",
         "mv -- \"$RUNNER_TEMP/image/xrio-image-source.tar.xz\" \"$source_archive\"",
         "printf '%s  %s\\n' \"$SOURCE_SHA256\" \"$source_archive\" | sha256sum --check --strict -",

@@ -119,6 +119,11 @@ grep -Fq "Check pending stages on npmjs.com before retrying." "$work/stderr" || 
 run "sha512-$hash" missing || fail "could not stage a package with no registry entry"
 if run "sha512-$hash" unavailable; then fail "continued without knowing latest"; fi
 [[ ! -s $work/calls ]] || fail "attempted an upload after a registry read error"
+while IFS= read -r tag; do
+  if run "sha512-$hash" older "$tag"; then fail "accepted invalid tag $tag"; fi
+  grep -Fq "expected a stable v<version> tag" "$work/stderr" || fail "wrong tag refusal for $tag"
+  [[ ! -s $work/calls ]] || fail "An invalid tag reached npm"
+done <"$here/fixtures/invalid-package-tags.txt"
 chmod -x "$work/bin/npm"
 if PATH="$work/fallback:$PATH" run "sha512-$hash"; then fail "accepted a non-executable fixture"; fi
 [[ $(<"$work/stderr") == "npm did not resolve to the fixture" && ! -s $work/calls ]] ||

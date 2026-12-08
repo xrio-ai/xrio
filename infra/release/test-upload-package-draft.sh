@@ -77,8 +77,10 @@ FAKE_TAG_SHAS="$commit dddddddddddddddddddddddddddddddddddddddd" refused "v0.1.0
 FAKE_DRAFT=false refused "is not a draft: unpublish it by hand" "a release GitHub makes as no draft"
 [[ ! -e $work/log/uploaded ]] || fail "A file was uploaded to a release that is no draft"
 FAKE_FAILS=SHA256SUMS refused "SHA256SUMS was not uploaded to the draft 7: remove the draft" "a failed upload"
-refused "the tag browser-150.0.7800.12 is not v<version>" "a browser release's tag" browser-150.0.7800.12
-refused "the tag v0.1 is not v<version>" "a tag of two numbers" v0.1
+while IFS= read -r invalid_tag; do
+  refused "the tag $invalid_tag is not v<version>" "invalid stable package tag $invalid_tag" "$invalid_tag"
+  [[ ! -e $work/log/calls ]] || fail "An invalid tag reached GitHub"
+done <"$here/fixtures/invalid-package-tags.txt"
 refused "is not a commit's full SHA-1" "a commit's short SHA-1" "$tag" cccccccc
 printf 'x' >"$work/files/xrio dev.tgz"
 refused "is not named with letters, digits" "a file whose name holds a space" "$tag" "$commit" "$work/files/xrio dev.tgz"

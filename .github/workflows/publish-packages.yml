@@ -69,7 +69,7 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          version=${TAG#v}
+          version=$(python3 -B infra/release/package_tag.py "$TAG")
           cd "$RUNNER_TEMP/packages"
           uv --no-config publish --trusted-publishing always --no-attestations \
             --publish-url https://upload.pypi.org/legacy/ --check-url https://pypi.org/simple/ \

@@ -42,8 +42,8 @@ fi
 (($# == 3)) || die "usage: tag-run.sh [--wait-for-artifact <seconds>] <owner/name> <tag> <commit>"
 repository=$1 tag=$2 commit=$3
 [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "$repository is not a repository name."
-[[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "The tag $tag is not v<version>."
-version=${BASH_REMATCH[1]}
+release_tools=$(dirname "$0")/../release
+version=$(python3 -B "$release_tools/package_tag.py" "$tag") || die "The tag $tag is not v<version>."
 [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || die "$commit is not a commit's full name."
 artifact="xrio-image-$tag"
 
@@ -100,20 +100,25 @@ retained=$(kept_artifact "$run") || die "Could not read the image artifact for $
 [[ -n $retained ]] || die "The run $run of $tag no longer has its artifact $artifact, which is kept 3 days: make that run again, then run this workflow's push jobs again."
 
 releases=$(gh api --paginate --slurp "repos/$repository/releases?per_page=100")
-latest=$(TAG=$tag VERSION=$version python3 -c '
-import json, os, re, sys
-version = tuple(int(part) for part in os.environ["VERSION"].split("."))
+latest=$(PYTHONPATH="$release_tools" python3 -B -c '
+import json, sys
+from package_tag import parse_package_tag
+
+def version_parts(version):
+    return tuple(int(part) for part in version.split("."))
+
+tag, version = sys.argv[1:]
+version = version_parts(version)
 stable = [release for page in json.load(sys.stdin) for release in page
           if release["draft"] is False and release["prerelease"] is False]
 published = [
-    tuple(int(part) for part in match.groups())
+    version_parts(candidate)
     for release in stable
-    for match in [re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", release["tag_name"])]
-    if match
+    if (candidate := parse_package_tag(release["tag_name"])) is not None
 ]
-own = any(release["tag_name"] == os.environ["TAG"] for release in stable)
+own = any(release["tag_name"] == tag for release in stable)
 print("true" if own and not any(other > version for other in published) else "false")
-' <<<"$releases")
+' "$tag" "$version" <<<"$releases")
 
 echo "run=$run"
 echo "version=$version"
