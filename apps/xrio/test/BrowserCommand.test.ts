@@ -28,7 +28,7 @@ import {
   writeFileSync
 } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, win32 } from "node:path"
+import { dirname, join, win32 } from "node:path"
 import { gzipSync } from "node:zlib"
 import { ErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
@@ -3810,6 +3810,40 @@ describe.runIf(process.platform === "win32")("the browser directory's own files 
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
+describe("a browser's version", () => {
+  // On the live clock, as the version's limit is waited for on it.
+  it.live(
+    "says no version for a browser whose file's read never answers, and never starts it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        // A browser that says its version, and writes `started` beside itself as it starts.
+        const marker = join(parent, "started")
+        const started = `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")\n`
+        const browser = join(parent, process.platform === "win32" ? "chrome.exe" : "chrome")
+        if (process.platform === "win32") {
+          yield* windowsProgram(browser, `${started}${windowsBrowserScript(later)}`)
+        } else {
+          writeFileSync(browser, browserScript(later).replace("\n", `\n${started}`), { mode: 0o755 })
+        }
+        // The file system, but for the browser's file, whose metadata, as on a share that stalls, never comes.
+        const stalls = (path: string) => path === browser
+        const said = yield* Effect.flip(BrowserBuilds.versionOf(browser)).pipe(
+          Effect.updateService(FileSystem.FileSystem, (real) =>
+            FileSystem.FileSystem.of({
+              ...real,
+              access: (path, options) => stalls(path) ? Effect.never : real.access(path, options),
+              stat: (path) => stalls(path) ? Effect.never : real.stat(path)
+            }))
+        )
+        assert.include(said.message, "does not say its version")
+        assert.isFalse(existsSync(marker), "the browser was started")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 60_000 }
+  )
+})
+
 /**
  * A `tar.exe` in `folder`, which `xrio` must never start in place of the
  * system's own: started, it writes `started` beside itself and ends 1,
@@ -3870,7 +3904,8 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-        // A stand-in that ends 1, saying nothing, when asked with --version, as Chromium on Windows says nothing.
+        // A stand-in that ends 1, saying nothing, when asked with --version, so that a use of the switch fails this case:
+        // Chromium on Windows starts as a browser there.
         const browser = win32.join(parent, "chrome.exe")
         yield* windowsProgram(browser, windowsBrowserScript(later))
         assert.strictEqual(yield* BrowserBuilds.versionOf(browser), later)
@@ -3878,6 +3913,38 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         const silent = win32.join(parent, "silent.exe")
         yield* windowsProgram(silent, "setInterval(() => {}, 1_000)\n")
         assert.include((yield* Effect.flip(BrowserBuilds.versionOf(silent))).message, "does not say its version")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 120_000 }
+  )
+
+  // On the live clock, as the browser's start is waited for on it.
+  it.live(
+    "says no version for a browser that answers past the limit, though its start's own wait is longer",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const browser = win32.join(parent, "chrome.exe")
+        yield* windowsProgram(browser, windowsBrowserScript(later, "answers", { answerAfter: Duration.seconds(15) }))
+        assert.include((yield* Effect.flip(BrowserBuilds.versionOf(browser))).message, "does not say its version")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 120_000 }
+  )
+
+  // On the live clock, as the browser's start is waited for on it.
+  it.live(
+    "reads the version of a browser that says it in time and is slow to close, past the limit",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        // Said at six seconds, and closed some five seconds later, once the close is given up on and it is stopped.
+        const browser = win32.join(parent, "chrome.exe")
+        yield* windowsProgram(
+          browser,
+          windowsBrowserScript(later, "answers", { answerAfter: Duration.seconds(6), ignoresClose: true })
+        )
+        assert.strictEqual(yield* BrowserBuilds.versionOf(browser), later)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 120_000 }
   )

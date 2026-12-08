@@ -484,47 +484,62 @@ const runnableFile = Effect.fn("BrowserBuilds.runnableFile")(function*(path: str
     : Effect.void
 })
 
-/** How long a browser asked for its version may take to say it. */
+/** How long a browser asked for its version may take to say it, its file's read and its start included. */
 const versionLimit = Duration.seconds(10)
 
 /**
- * Starts the browser at `executablePath` as the Engine does (`Browser.launch`),
- * headless, in a fresh temporary profile, with the environment a browser is
- * given and no other, for `use`, within `startTimeout` to answer; closed
- * whatever `use` gives.
+ * How `Browser.launch` starts the browser at `executablePath` as the Engine
+ * does: headless, in a fresh temporary profile, with the environment a
+ * browser is given and no other, within `startTimeout` to answer.
  */
-const launchedFor = <A, E, R>(
+const launchOptions = (executablePath: string, startTimeout: Duration.Duration): Browser.LaunchOptions => ({
+  executablePath,
+  headless: true,
+  screen: { width: 1920, height: 1080 },
+  webRtcPolicy: "disable_non_proxied_udp",
+  environment: Browser.environmentFrom(process.env),
+  startTimeout
+})
+
+/**
+ * Starts the browser at `executablePath` (`launchOptions`) for `use`, within
+ * `startTimeout` to answer; closed whatever `use` gives.
+ */
+const launchedFor = Effect.fn("BrowserBuilds.launchedFor")(function*<A, E, R>(
   executablePath: string,
   startTimeout: Duration.Duration,
   use: (browser: Browser.Browser) => Effect.Effect<A, E, R>
-) =>
-  Effect.scoped(Effect.flatMap(
-    Browser.launch({
-      executablePath,
-      headless: true,
-      screen: { width: 1920, height: 1080 },
-      webRtcPolicy: "disable_non_proxied_udp",
-      environment: Browser.environmentFrom(process.env),
-      startTimeout
-    }),
-    use
-  ))
+) {
+  return yield* Effect.scoped(Effect.flatMap(Browser.launch(launchOptions(executablePath, startTimeout)), use))
+})
 
 /**
  * The version of the browser at `executablePath`, its four numbers, such as
- * `156.0.8078.80`, within `versionLimit`, with the environment a browser is
- * given (`Browser.environmentFrom`) and no other, since it has yet to show
- * it is one. On Linux and macOS, as it says when asked with `--version`, as
- * `Chromium 156.0.8078.80`, without starting as a browser. On Windows,
- * where Chromium answers `--version` only on POSIX systems, and otherwise
- * starts as a browser, with its user's own profile where none is named, as
- * it says over its pipes once started as the Engine starts it, in a fresh
- * temporary profile (`launchedFor`).
+ * `156.0.8078.80`, with the environment a browser is given
+ * (`Browser.environmentFrom`) and no other, since it has yet to show it is
+ * one. On Linux and macOS, as it says when asked with `--version`, as
+ * `Chromium 156.0.8078.80`, without starting as a browser
+ * (`askedVersion`). On Windows, where Chromium answers `--version` only on
+ * POSIX systems, and otherwise starts as a browser, with its user's own
+ * profile where none is named, as it says over its pipes once started as the
+ * Engine starts it, in a fresh temporary profile (`startedVersion`).
+ *
+ * Said within `versionLimit`, or refused: a deadline that covers a read of
+ * the program's file before it is started, so that a program on a share
+ * that stalls is refused without being started, and its start up to its
+ * answer, but not its close, which runs after, so that a browser that
+ * answers in time and closes slowly is not refused. A share that stalls
+ * between that read and the start, which Node makes before it returns, is
+ * waited for past the deadline.
  */
 export const versionOf = Effect.fn("BrowserBuilds.versionOf")(function*(executablePath: string) {
-  const said = process.platform === "win32"
-    ? yield* startedVersion(executablePath)
-    : yield* askedVersion(executablePath)
+  const fileSystem = yield* FileSystem.FileSystem
+  const said = yield* Effect.scoped(
+    Effect.gen(function*() {
+      yield* fileSystem.access(executablePath)
+      return process.platform === "win32" ? yield* startedVersion(executablePath) : yield* askedVersion(executablePath)
+    }).pipe(Effect.timeoutOption(versionLimit))
+  ).pipe(Effect.map(Option.getOrElse(() => "")), Effect.orElseSucceed(() => ""))
   const version = /\b(\d+\.\d+\.\d+\.\d+)\b/u.exec(said)?.[1]
   if (version === undefined || !Schema.is(ReleaseList.BuildVersion)(version)) {
     return yield* problem(`The browser ${executablePath} does not say its version`)
@@ -532,36 +547,32 @@ export const versionOf = Effect.fn("BrowserBuilds.versionOf")(function*(executab
   return version
 })
 
-/** What the browser at `executablePath` says over its pipes, started (`launchedFor`), or nothing. */
-const startedVersion = (executablePath: string) =>
-  launchedFor(executablePath, versionLimit, (browser) => Effect.succeed(browser.version.product)).pipe(
-    Effect.timeoutOption(versionLimit),
-    Effect.map(Option.getOrElse(() => "")),
-    Effect.orElseSucceed(() => "")
-  )
+/**
+ * What the browser at `executablePath` says over its pipes, started
+ * (`launchOptions`), open until the scope closes: given no deadline of its
+ * own, as `versionOf`'s holds the whole read.
+ */
+const startedVersion = Effect.fn("BrowserBuilds.startedVersion")(function*(executablePath: string) {
+  const browser = yield* Browser.launch(launchOptions(executablePath, Duration.infinity))
+  return browser.version.product
+})
 
-/** What the browser at `executablePath` writes when asked with `--version`, or nothing. */
-const askedVersion = Effect.fnUntraced(function*(executablePath: string) {
+/** What the browser at `executablePath` writes when asked with `--version`, once it has ended 0, or nothing. */
+const askedVersion = Effect.fn("BrowserBuilds.askedVersion")(function*(executablePath: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  return yield* Effect.scoped(Effect.gen(function*() {
-    const handle = yield* spawner.spawn(
-      ChildProcess.make(executablePath, ["--version"], {
-        stdin: "ignore",
-        stderr: "ignore",
-        env: Browser.environmentFrom(process.env),
-        extendEnv: false
-      })
-    )
-    const [stdout, exitCode] = yield* Effect.all(
-      [handle.stdout.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode],
-      { concurrency: 2 }
-    )
-    return exitCode === 0 ? stdout : ""
-  })).pipe(
-    Effect.timeoutOption(versionLimit),
-    Effect.map(Option.getOrElse(() => "")),
-    Effect.orElseSucceed(() => "")
+  const handle = yield* spawner.spawn(
+    ChildProcess.make(executablePath, ["--version"], {
+      stdin: "ignore",
+      stderr: "ignore",
+      env: Browser.environmentFrom(process.env),
+      extendEnv: false
+    })
   )
+  const [stdout, exitCode] = yield* Effect.all(
+    [handle.stdout.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode],
+    { concurrency: 2 }
+  )
+  return exitCode === 0 ? stdout : ""
 })
 
 /**
