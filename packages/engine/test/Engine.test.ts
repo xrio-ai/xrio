@@ -330,20 +330,26 @@ describe("cachePartition", () => {
     assert.deepInclude(key, { maxBodyMiB: Fetcher.defaultMaxBodyMiB })
   })
 
-  it.effect("gives the same key whatever the process's locale", () =>
-    Effect.gen(function*() {
-      const keyIn = Effect.fnUntraced(function*(locale: string) {
-        const { printed, exitCode, stderr } = yield* CacheKeyProcess.run(locale)
-        assert.strictEqual(exitCode, 0, stderr)
-        assert.isTrue(Option.isSome(printed), stderr)
-        return Option.getOrThrow(printed)
-      })
-      const english = yield* keyIn("en_US.UTF-8")
-      const estonian = yield* keyIn("et_EE.UTF-8")
-      // The two locales do order the names differently in these processes.
-      assert.notStrictEqual(english.order, estonian.order)
-      assert.strictEqual(english.key, estonian.key)
-    }).pipe(Effect.provide(NodeServices.layer)), 30_000)
+  // Not on Windows, which takes no locale from LC_ALL, so that the two processes there would not order the names
+  // differently and the case would show nothing.
+  it.effect.skipIf(process.platform === "win32")(
+    "gives the same key whatever the process's locale",
+    () =>
+      Effect.gen(function*() {
+        const keyIn = Effect.fnUntraced(function*(locale: string) {
+          const { printed, exitCode, stderr } = yield* CacheKeyProcess.run(locale)
+          assert.strictEqual(exitCode, 0, stderr)
+          assert.isTrue(Option.isSome(printed), stderr)
+          return Option.getOrThrow(printed)
+        })
+        const english = yield* keyIn("en_US.UTF-8")
+        const estonian = yield* keyIn("et_EE.UTF-8")
+        // The two locales do order the names differently in these processes.
+        assert.notStrictEqual(english.order, estonian.order)
+        assert.strictEqual(english.key, estonian.key)
+      }).pipe(Effect.provide(NodeServices.layer)),
+    30_000
+  )
 
   it("parts the results of each set of Sites pinned to http, which auto reads there without httpInAuto, and of no other pin", () => {
     const pinned = (pinnedModes: Playbook.PinnedModesSettings) =>

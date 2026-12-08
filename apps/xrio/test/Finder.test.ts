@@ -3,8 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Storage } from "@xrio-dev/engine"
-import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
+import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { withWallTime } from "@xrio-dev/engine/test/WallClock"
 import { Cause, Clock, Duration, Effect, FileSystem, type Path, Redacted, Scope } from "effect"
 import { execFile, spawn } from "node:child_process"
@@ -19,9 +18,6 @@ import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import * as FinderOptionsProcess from "./FinderOptionsProcess.ts"
 import { handClock, lateClock } from "./LateClock.ts"
 import { withVariable } from "./ProcessVariable.ts"
-
-/** A state directory of the test's own, opened as an Engine opens it, and resolved as Storage resolves one. */
-const stateDirectory = Effect.flatMap(newStateDirectory, (directory) => Storage.openStateDirectory(directory))
 
 /** Runs a process to its end, giving its output. */
 const run = promisify(execFile)
@@ -104,7 +100,7 @@ describe("Finder.findOrStart", () => {
         const folder = yield* fileSystem.makeTempDirectoryScoped()
         // Node reads NODE_DEBUG as it starts: a client that removes it from process.env after is still logged.
         for (const clear of [false, true]) {
-          const directory = yield* stateDirectory
+          const directory = yield* openedStateDirectory
           const written = join(folder, `engine-options-${clear}.json`)
           const { stdout, stderr } = yield* Effect.promise(() =>
             run(process.execPath, [FinderOptionsProcess.path, directory], {
@@ -132,7 +128,7 @@ describe("Finder.findOrStart", () => {
     "says, rather than start an Engine that would exit at once, that XRIO_PORT is no port, and takes one xrio serve takes",
     () =>
       Effect.gen(function*() {
-        const directory = yield* stateDirectory
+        const directory = yield* openedStateDirectory
         const started: Array<number> = []
         const refused = yield* Effect.flip(
           withPort(
@@ -181,7 +177,7 @@ describe("Finder.findOrStart", () => {
 
   it.live("refuses a variable too long for an Engine's environment, naming it, and starts nothing", () =>
     Effect.gen(function*() {
-      const directory = yield* stateDirectory
+      const directory = yield* openedStateDirectory
       for (const name of ["XRIO_ALLOW", "XRIO_ECHO_ENDPOINT"]) {
         const started: Array<number> = []
         const value = "a".repeat(Finder.maxVariableBytes - name.length - 1)
@@ -202,7 +198,7 @@ describe("Finder.findOrStart", () => {
 
   it.live("says why when Node refuses the Engine's launch at once, as for a variable it cannot pass", () =>
     Effect.gen(function*() {
-      const directory = yield* stateDirectory
+      const directory = yield* openedStateDirectory
       // A variable with a NUL in it, which Node refuses as it is given the launch, by throwing an error that quotes it.
       const value = "http://user-session-1:launch-secret@127.0.0.1:9\u0000"
       const refused = yield* Effect.flip(
@@ -217,7 +213,7 @@ describe("Finder.findOrStart", () => {
   it.live("refuses variables for an Engine it starts that name server mode's or the raw CDP endpoint's, and starts nothing", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* stateDirectory
+      const directory = yield* openedStateDirectory
       assert.sameMembers([...Finder.neverPassed], [
         "XRIO_HOST",
         "XRIO_API_KEY",
@@ -260,7 +256,7 @@ describe("Finder.findOrStart", () => {
     "ends the wait at once when the Engine it started exits for another reason than one running",
     () =>
       Effect.gen(function*() {
-        const directory = yield* stateDirectory
+        const directory = yield* openedStateDirectory
         const started: Array<number> = []
         const begun = Date.now()
         const refused = yield* Effect.flip(
@@ -284,7 +280,7 @@ describe("Finder.findOrStart", () => {
     "starts another, up to three in all, when each it started exits for finding one running",
     () =>
       Effect.gen(function*() {
-        const directory = yield* stateDirectory
+        const directory = yield* openedStateDirectory
         const started: Array<number> = []
         const refused = yield* Effect.flip(
           Finder.findOrStart(directory, {
@@ -309,7 +305,7 @@ describe("Finder.findOrStart", () => {
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const directory = yield* stateDirectory
+        const directory = yield* openedStateDirectory
         const lockFile = join(directory, EngineRecord.lockFileName)
         yield* fileSystem.writeFileString(lockFile, "", { mode: 0o600 })
         yield* fileSystem.chmod(lockFile, 0o000)
@@ -328,7 +324,7 @@ describe("Finder.findOrStart", () => {
     "says why the Engine it started exited when that comes during its last pause, not that the wait ran out",
     () =>
       Effect.gen(function*() {
-        const directory = yield* stateDirectory
+        const directory = yield* openedStateDirectory
         const child = { pid: 0 }
         // The pause after the start waits until Node has told of the stand-in's exit with 2 (`exited`), and then
         // ends past the wait's deadline, as a pause on a busy event loop may: the exit came within the last pause.
@@ -352,7 +348,7 @@ describe("Finder.findOrStart", () => {
     "says why the Engine it started exited when that comes during a pause with time left, looking no more",
     () =>
       Effect.gen(function*() {
-        const directory = yield* stateDirectory
+        const directory = yield* openedStateDirectory
         const child = { pid: 0 }
         // Within the pause after the start, this process takes the state directory, which the stand-in does not
         // hold, and puts a record that does not decode in it, and then waits until Node has told of the stand-in's
@@ -379,7 +375,7 @@ describe("Finder.findOrStart", () => {
     "says why the Engine it started exited when that comes after a pass has read how it stands, before its look",
     () =>
       Effect.gen(function*() {
-        const directory = yield* stateDirectory
+        const directory = yield* openedStateDirectory
         const child = { pid: 0 }
         const takeOver = yield* takingOver(directory)
         const { exitNow, xrio } = yield* exitsOnFile
@@ -406,7 +402,7 @@ describe("Finder.findOrStart", () => {
 
   it.live("says when no Engine can be started at all", () =>
     Effect.gen(function*() {
-      const directory = yield* stateDirectory
+      const directory = yield* openedStateDirectory
       const refused = yield* Effect.flip(Finder.findOrStart(directory, { xrio: ["/nonexistent/xrio"] }))
       assert.strictEqual(refused._tag, "EngineNotFound")
       assert.include(refused._tag === "EngineNotFound" ? refused.reason : "", "no Engine could be started")
@@ -414,7 +410,7 @@ describe("Finder.findOrStart", () => {
 
   it.live("keeps to its wait when the system's clock is set back while it waits", () =>
     Effect.gen(function*() {
-      const directory = yield* stateDirectory
+      const directory = yield* openedStateDirectory
       // Held, with no record yet, so that each look finds an Engine still starting and the finder waits it out.
       yield* EngineRecord.hold(directory)
       const wall = Date.now.bind(Date)
@@ -511,7 +507,7 @@ describe("the Engine a client starts", () => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const folder = yield* fileSystem.makeTempDirectoryScoped()
-        const directory = yield* stateDirectory
+        const directory = yield* openedStateDirectory
         const config = join(folder, "node.config.json")
         const written = join(folder, "engine-options.json")
         yield* fileSystem.writeFileString(config, "{}")

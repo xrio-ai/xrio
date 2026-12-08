@@ -23,7 +23,7 @@ import * as SqlClient from "effect/sql/SqlClient"
 import { SqlError, UnknownError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
 import { createHash } from "node:crypto"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { Blocked, type FetchResponse, type Verdict } from "xrio-contract"
 import * as Cache from "../src/Cache.ts"
@@ -32,6 +32,7 @@ import * as Storage from "../src/Storage.ts"
 import { named, request } from "./CacheKeys.ts"
 import { removals } from "./CacheLog.ts"
 import { countingStatements, findNewer, migrateAsNewer, readAsNewer, settledCount } from "./NewerEngine.ts"
+import { newStateDirectory, openedStateDirectory } from "./Paths.ts"
 import { floorFor } from "./SmallDisk.ts"
 import { hour, stepWallClockBack, withWallTime } from "./WallClock.ts"
 
@@ -58,7 +59,7 @@ const loaded = (verdict: Verdict, requestId: string): FetchResponse => ({
  */
 const setUp = (settings: Cache.CacheSettings = {}) =>
   Effect.gen(function*() {
-    const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+    const directory = yield* newStateDirectory
     const cache = yield* open(directory, settings)
     return { directory, ...(yield* fetchingThrough(cache)) }
   })
@@ -255,7 +256,7 @@ describe("Cache", () => {
 
   it.effect("removes nothing more once Storage finds a newer Engine's version of the database", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const counted = countingStatements(storage)
       yield* Cache.layer(directory, { keepCachedForMs: hour }).pipe(
@@ -296,7 +297,7 @@ describe("Cache", () => {
 
   it.effect("refuses a maximum age that is not a whole number of milliseconds of at least 0", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       for (const maxAgeMs of [-1, 1.5, Number.NaN]) {
         const error = yield* Effect.flip(open(directory, { maxAgeMs }))
         assert.strictEqual(error._tag, "InvalidCacheSettings", String(maxAgeMs))
@@ -305,7 +306,7 @@ describe("Cache", () => {
 
   it.effect("refuses a time to keep results that is not a whole number of milliseconds from 0 to a century", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const century = 100 * 365 * 24 * hour
       for (const keepCachedForMs of [-1, 1.5, Number.NaN, Infinity, century + 1]) {
         const error = yield* Effect.flip(open(directory, { keepCachedForMs }))
@@ -319,7 +320,7 @@ describe("Cache", () => {
 
   it.effect("keeps a result for its time, then removes its file and its row, as it opens and every hour", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const removed = yield* removals
       const { fetch, loads } = yield* fetchingThrough(
         yield* removed.logging(open(directory, { keepCachedForMs: 90 * minute }))
@@ -362,7 +363,7 @@ describe("Cache", () => {
 
   it.effect("keeps a result at least as long as the Engine's own maximum age allows it", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const removed = yield* removals
       const cache = yield* removed.logging(open(directory, { maxAgeMs: 3 * hour, keepCachedForMs: hour }))
       const { fetch, loads } = yield* fetchingThrough(cache)
@@ -381,7 +382,7 @@ describe("Cache", () => {
 
   it.effect("keeps each result for the shortest of its own time and each time given to an Engine on the state directory", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const removed = yield* removals
       const keeping = yield* fetchingThrough(yield* removed.logging(open(directory, { keepCachedForMs: 10 * hour })))
       // Another Engine on the same state directory, which keeps results for 30 minutes.
@@ -419,7 +420,7 @@ describe("Cache", () => {
 
   it.effect("removes the results already kept once its setting is lowered, and keeps none longer once it is raised", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const removed = yield* removals
       // An Engine on the state directory given `keepCachedForMs`, open while `effect` runs.
       const withSetting = <E>(
@@ -450,7 +451,7 @@ describe("Cache", () => {
   it.effect("removes the unfinished files of writes killed partway once no write can still be making them", () =>
     run(Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* openedStateDirectory
       const now = Date.UTC(2026, 10, 20)
       yield* TestClock.setTime(now)
       yield* fileSystem.makeDirectory(`${directory}/cache`)
@@ -477,7 +478,6 @@ describe("Cache", () => {
 
   it.effect("never keeps a Fetch waiting for a removal, or fails one, whether removing hangs or fails", () =>
     run(Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
       for (
         const removing of [
           Effect.never,
@@ -491,9 +491,9 @@ describe("Cache", () => {
           )
         ]
       ) {
-        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const changed = yield* changedFileSystem((real) => ({
-          stat: (path) => (path.endsWith("/cache") ? removing : real.stat(path))
+          stat: (path) => (basename(path) === "cache" ? removing : real.stat(path))
         }))
         const removed = yield* removals
         const cache = yield* removed.logging(open(directory)).pipe(
@@ -513,7 +513,7 @@ describe("Cache", () => {
   it.effect("gives a Fetch reading a result as it is removed either that result or a live one", () =>
     run(Effect.gen(function*() {
       for (const readFirst of [false, true]) {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const reading = yield* Deferred.make<void>()
         const resume = yield* Deferred.make<void>()
         // Holds the read of the result's file, before reading it or once it has.
@@ -554,7 +554,7 @@ describe("Cache", () => {
     "takes no file older than its row, such as one a write that failed after indexing its result left",
     () =>
       run(Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         let failing = false
         const changed = yield* changedFileSystem((real) => ({
           rename: (from, to) =>
@@ -595,7 +595,7 @@ describe("Cache", () => {
 
   it.effect("leaves a row that expired as it was indexed until its write has had time to end", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const renaming = yield* Deferred.make<void>()
       const resume = yield* Deferred.make<void>()
       const changed = yield* changedFileSystem((real) => ({
@@ -629,7 +629,7 @@ describe("Cache", () => {
 
   it.effect("removes a result's file whose write outlasted its row, once no write can still be making it", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // The time of this machine's clock, which dates the files the test makes.
       yield* TestClock.setTime(Date.now())
       const writing = yield* Deferred.make<void>()
@@ -664,7 +664,7 @@ describe("Cache", () => {
   it.effect("removes the other stray files past one it cannot remove, and that one later", () =>
     run(Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* openedStateDirectory
       const now = Date.UTC(2026, 10, 20)
       yield* TestClock.setTime(now)
       yield* fileSystem.makeDirectory(`${directory}/cache`)
@@ -681,7 +681,7 @@ describe("Cache", () => {
       let stuck = true
       const changed = yield* changedFileSystem((real) => ({
         remove: (path, options) =>
-          stuck && path.endsWith(`/${strays[0]}`)
+          stuck && basename(path) === strays[0]
             ? Effect.fail(
               PlatformError.systemError({
                 _tag: "Busy",
@@ -705,7 +705,7 @@ describe("Cache", () => {
 
   it.effect("takes no write lock when there is nothing to lower or remove, so another Engine's never holds it up", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storageIn = Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       // Opened first: opening migrates the database, which takes the write lock.
       const storage = yield* storageIn
@@ -745,7 +745,7 @@ describe("Cache", () => {
 
   it.effect("removes at its next pass what another Engine's lock kept a pass from removing past its wait", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const removed = yield* removals
       const cache = yield* removed.logging(open(directory, { keepCachedForMs: hour }))
       assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 0 })
@@ -788,7 +788,7 @@ describe("Cache", () => {
 
   it.effect("lowers nothing in an Engine given no time to keep results, whatever its maximum age", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const removed = yield* removals
       const day = 24 * hour
       // An Engine with `settings`, open while `effect` runs, after a first pass that removed nothing.
@@ -822,7 +822,7 @@ describe("Cache", () => {
 
   it.effect("removes more results past this Engine's time to keep results than one step of a pass takes, in the same pass", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // 501 results, one more than a step takes, stored at 0 and kept 10
       // hours, under keys made as the cache makes them, whose order has
       // nothing to do with the order they were stored in.
@@ -844,7 +844,7 @@ describe("Cache", () => {
 
   it.effect("lowers the times of results kept longer a batch at a time, each checked for room in its own transaction, and waits for room for the rest", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       // 501 results, one more than a batch, stored at an hour and a half and
       // kept 10 hours, now 2 hours on: within the hour this Engine keeps
@@ -888,7 +888,7 @@ describe("Cache", () => {
 
   it.effect("lowers no time in a batch whose room is a byte short of what its rows may write as their index entries move, twice", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       // A batch of results kept longer than this Engine's hour, as above.
       for (let index = 0; index < 500; index++) {
@@ -920,13 +920,12 @@ describe("Cache", () => {
 
   it.effect("lowers no time while the room its rows take is held by a job item running or a file being written", () =>
     run(Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
       const floorBytes = 1_024 * 1_024
       // Just the room three results' change takes above the floor, beside
       // `running` items whose outcomes may take a megabyte, and `pending`
       // bytes of files being written: how many of the three it lowered.
       const lowered = Effect.fn(function*(running: number, pending: number) {
-        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
         for (const word of ["a", "b", "c"]) {
           yield* storage.sql`INSERT INTO cache_entries (key, stored_at, expires_at)
@@ -960,7 +959,7 @@ describe("Cache", () => {
 
   it.effect("removes a result past this Engine's time to keep results though its own time waits to be lowered for room", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // A result stored at 0 and kept 10 hours, 2 hours on: past the hour
       // this Engine keeps results, though its own time is not.
       const key = named({ url: "https://example.com/a" }).key
@@ -981,7 +980,7 @@ describe("Cache", () => {
   it.effect("names a file it could not remove once in its warning, with a time to keep results given", () =>
     run(Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const key = "expired-0"
       yield* Effect.scoped(Effect.gen(function*() {
         const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
@@ -992,7 +991,7 @@ describe("Cache", () => {
       yield* TestClock.setTime(2 * hour)
       const changed = yield* changedFileSystem((real) => ({
         remove: (path, options) =>
-          path.endsWith(`/${key}.json`)
+          basename(path) === `${key}.json`
             ? Effect.fail(
               PlatformError.systemError({
                 _tag: "Busy",
@@ -1012,7 +1011,7 @@ describe("Cache", () => {
 
   it.effect("looks for the results past their time through their indexes, from each cursor in the index's order, with no sort and no condition the index does not hold", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       // The cache's looks for what it removes, as it makes them.
       const looks: Array<readonly [string, ReadonlyArray<unknown>]> = []
@@ -1070,7 +1069,7 @@ describe("Cache", () => {
     () =>
       run(Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         // 1,200 results past their own time but stored within the hour a
         // write may take, more than two batches, and after them, by the time
         // it expired, one stored long before.
@@ -1143,7 +1142,7 @@ describe("Cache", () => {
 
   it.effect("removes what expired before it lowers the times of results kept longer, so the room that frees serves the lowering", () =>
     run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // Three results stored at an hour and a half and kept 10 hours, within
       // the hour this Engine keeps results, and one expired by its own time.
       const keys = ["a", "b", "c"].map((word) => named({ url: `https://example.com/${word}` }).key)
@@ -1180,7 +1179,7 @@ describe("Cache", () => {
   it.effect("removes the rest of what expired, in batches, past a file it cannot remove, and that file later", () =>
     run(Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // 501 results, expired an hour ago, one more than a batch.
       const keys = Array.from({ length: 501 }, (_, index) => `expired-${String(index).padStart(3, "0")}`)
       yield* Effect.scoped(Effect.gen(function*() {
@@ -1197,7 +1196,7 @@ describe("Cache", () => {
       let stuck = true
       const changed = yield* changedFileSystem((real) => ({
         remove: (path, options) =>
-          stuck && path.endsWith(`/${keys[0]}.json`)
+          stuck && basename(path) === `${keys[0]}.json`
             ? Effect.fail(
               PlatformError.systemError({
                 _tag: "Busy",
@@ -1226,7 +1225,7 @@ describe("Cache", () => {
   it.effect("empties when its folder is removed while it is open, and removes the rows as they expire", () =>
     run(Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const removed = yield* removals
       const { fetch, loads } = yield* fetchingThrough(
         yield* removed.logging(open(directory, { keepCachedForMs: 90 * minute }))
@@ -1334,8 +1333,7 @@ describe("Cache", () => {
 
   it.effect("keeps apart the results of Engines whose own settings that change a result differ", () =>
     run(Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const through = (partition: string) => Effect.flatMap(open(directory, { partition }), fetchingThrough)
       const allowing = yield* through("allows 10.0.0.0/8")
       yield* allowing.fetch({ maxAgeMs: minute })
@@ -1362,33 +1360,41 @@ describe("Cache", () => {
       assert.isTrue(!response.meta.cached || (response.meta.ageMs ?? Infinity) <= minute, JSON.stringify(response.meta))
     })))
 
-  it.effect("keeps cached pages readable by this user only", () =>
-    run(Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const { directory, fetch } = yield* setUp()
-      yield* fetch({ maxAgeMs: minute })
-      const folder = `${directory}/cache`
-      const files = yield* fileSystem.readDirectory(folder)
-      assert.deepStrictEqual(files, [`${Cache.keyOf(request())}.json`])
-      assert.strictEqual((yield* fileSystem.stat(folder)).mode & 0o777, 0o700)
-      assert.strictEqual((yield* fileSystem.stat(`${folder}/${files[0]}`)).mode & 0o777, 0o600)
-    })))
+  // Modes, which say nothing on Windows, where the cache's folder takes its access list from the state directory's.
+  it.effect.skipIf(process.platform === "win32")(
+    "keeps cached pages readable by this user only",
+    () =>
+      run(Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory, fetch } = yield* setUp()
+        yield* fetch({ maxAgeMs: minute })
+        const folder = `${directory}/cache`
+        const files = yield* fileSystem.readDirectory(folder)
+        assert.deepStrictEqual(files, [`${Cache.keyOf(request())}.json`])
+        assert.strictEqual((yield* fileSystem.stat(folder)).mode & 0o777, 0o700)
+        assert.strictEqual((yield* fileSystem.stat(`${folder}/${files[0]}`)).mode & 0o777, 0o600)
+      }))
+  )
 
-  it.effect("tightens a cache folder that others can read as it keeps a result", () =>
-    run(Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
-      yield* fileSystem.makeDirectory(`${directory}/cache`, { mode: 0o755 })
-      yield* fileSystem.chmod(`${directory}/cache`, 0o755)
-      const { fetch } = yield* fetchingThrough(yield* open(directory))
-      yield* fetch({ maxAgeMs: minute })
-      assert.strictEqual((yield* fileSystem.stat(`${directory}/cache`)).mode & 0o777, 0o700)
-    })))
+  // A mode, which says nothing on Windows, where the cache's folder takes its access list from the state directory's.
+  it.effect.skipIf(process.platform === "win32")(
+    "tightens a cache folder that others can read as it keeps a result",
+    () =>
+      run(Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const directory = yield* openedStateDirectory
+        yield* fileSystem.makeDirectory(`${directory}/cache`, { mode: 0o755 })
+        yield* fileSystem.chmod(`${directory}/cache`, 0o755)
+        const { fetch } = yield* fetchingThrough(yield* open(directory))
+        yield* fetch({ maxAgeMs: minute })
+        assert.strictEqual((yield* fileSystem.stat(`${directory}/cache`)).mode & 0o777, 0o700)
+      }))
+  )
 
   it.effect("keeps nothing once the state directory is removed", () =>
     run(Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const directory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+      const directory = yield* newStateDirectory
       yield* Effect.scoped(Effect.gen(function*() {
         const { fetch } = yield* fetchingThrough(yield* open(directory))
         yield* fetch({ maxAgeMs: minute })
@@ -1402,8 +1408,7 @@ describe("Cache", () => {
 
   it.effect("keeps its results for the next Engine on the same state directory", () =>
     run(Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       yield* Effect.scoped(Effect.gen(function*() {
         const { fetch } = yield* fetchingThrough(yield* open(directory))
         yield* fetch({ maxAgeMs: minute })
@@ -1457,7 +1462,7 @@ describe("Cache", () => {
   it.effect("leaves a result kept before results carried their attempts unread, and loads live without a warning", () =>
     run(Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // The key the earlier format gave the request: its fields under the number 1.
       const fetched = request()
       const earlierKey = createHash("sha256").update(JSON.stringify([
@@ -1492,7 +1497,7 @@ describe("Cache", () => {
   it.effect("leaves a result kept before a page's Formats were bounded unread, and loads live without a warning", () =>
     run(Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // The key the earlier format gave the request: its fields under the number 5.
       const fetched = request()
       const earlierKey = createHash("sha256").update(JSON.stringify([
@@ -1529,7 +1534,7 @@ describe("Cache", () => {
   it.effect("starts with a cache it cannot use, loads live, and says so only when a request allows a maximum age", () =>
     run(Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* openedStateDirectory
       // A file where the cache's folder belongs.
       yield* fileSystem.writeFileString(`${directory}/cache`, "")
       const { fetch, loads } = yield* fetchingThrough(yield* open(directory))
@@ -1545,8 +1550,7 @@ describe("Cache", () => {
 
   it.effect("keeps no result whose file would leave the disk's free space under the floor, and returns it all the same", () =>
     run(Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // The room as the floor reads it: ten bytes over a floor of a megabyte,
       // fewer than the result's file takes, and a database with free pages of
       // its own, which a cache's file cannot use.
@@ -1562,7 +1566,7 @@ describe("Cache", () => {
       assert.strictEqual(yield* loads, 2)
       assert.deepStrictEqual((yield* keptIn(directory)).files, [])
       // A megabyte more of the file system's free space keeps it.
-      const roomier = yield* fileSystem.makeTempDirectoryScoped()
+      const roomier = yield* newStateDirectory
       const enough = Effect.succeed({ fileSystem: 2 * 1_024 * 1_024, database: 0, running: 0 })
       const kept = yield* fetchingThrough(
         yield* open(roomier, { floor: yield* floorFor(1_024 * 1_024, enough, 1_000) })
@@ -1578,7 +1582,7 @@ describe("Cache", () => {
       const megabyte = 1_024 * 1_024
       // One result's file, kept by a cache of its own: its text's bytes, and
       // its key's, for its row in the index.
-      const measured = yield* fileSystem.makeTempDirectoryScoped()
+      const measured = yield* newStateDirectory
       yield* (yield* fetchingThrough(yield* open(measured))).fetch({ maxAgeMs: minute })
       const { files, keys } = yield* keptIn(measured)
       const textBytes = Number((yield* fileSystem.stat(`${measured}/cache/${files[0]}`)).size)
@@ -1587,7 +1591,7 @@ describe("Cache", () => {
       // text, but a byte short of the text's whole blocks.
       const stored = (blockBytes: number, fileSystemBytes: number) =>
         Effect.gen(function*() {
-          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const directory = yield* newStateDirectory
           const room = Effect.succeed({ fileSystem: fileSystemBytes, database: 0, running: 0, blockBytes })
           const { fetch } = yield* fetchingThrough(yield* open(directory, { floor: yield* floorFor(megabyte, room) }))
           return (yield* logging(fetch({ maxAgeMs: minute }))).messages
@@ -1606,8 +1610,7 @@ describe("Cache", () => {
 
   it.effect("counts the other files the Engine is writing, read before the room, so that one that lands as the room is read counts twice", () =>
     run(Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const megabyte = 1_024 * 1_024
       // A megabyte over the floor: room for this result alone, and not with
       // another megabyte being written. That other file lands, its bytes
@@ -1630,8 +1633,7 @@ describe("Cache", () => {
 
   it.effect("decides a result's room in a transaction of the database, which holds the lock claims and submits take", () =>
     run(Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       // The room reader asks SQLite whether its connection is in a
       // transaction: one cannot begin inside another.
@@ -1656,8 +1658,7 @@ describe("Cache", () => {
 
   it.effect("returns a result whose store failed, though its rollback failed too, and the SQL client gave both as defects", () =>
     run(Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       // A transaction whose rollback fails: the client gives its body's
       // failure and the rollback's error, each as a defect.
@@ -1696,8 +1697,7 @@ describe("Cache", () => {
 
   it.effect("keeps no result whose file would take the room the job items running keep for their outcomes", () =>
     run(Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // The room that kept a result's file above, but with 100 items running,
       // each of which may still write 10,000 bytes, twice.
       const room = Effect.succeed({ fileSystem: 2 * 1_024 * 1_024, database: 0, running: 100 })
