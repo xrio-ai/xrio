@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { AccessList, WindowsEntryCalls } from "@xrio-dev/engine"
+import { AccessList, WindowsEntryCalls, WindowsSecurity } from "@xrio-dev/engine"
 import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { Effect, Option, Schema } from "effect"
 import { spawnSync } from "node:child_process"
@@ -706,9 +706,15 @@ const contentsFailWith = (calls: WindowsEntryCalls.Calls, reason: string): Windo
       : calls.read(path, limit)
 })
 
-/** `at`'s list made its own, this user's and the system's alone, passing nothing on. */
-const passingNothing = (at: string) =>
-  icacls(at, "/inheritance:r", "/grant:r", `${process.env["USERDOMAIN"]}\\${process.env["USERNAME"]}:F`, "*S-1-5-18:F")
+/**
+ * Makes the folder `at` with a list of its own, in the call that makes it,
+ * that gives this user and the system every right on the folder alone and
+ * passes nothing on: exactly that list, as no `icacls` grant is sure to make.
+ */
+const madePassingNothing = Effect.fn("SkillCommand.test.madePassingNothing")(function*(at: string) {
+  const user = yield* AccessList.user
+  yield* WindowsSecurity.makeFolder(at, `D:PAI(A;;FA;;;${user})(A;;FA;;;SY)`)
+})
 
 /** Runs Windows' own `subst`, which gives a folder a drive letter, with `args`. */
 const subst = (...args: Array<string>) =>
@@ -879,8 +885,7 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
   it.effect("makes no folder and writes no file that would take a list from nothing passed on, or a deny", () =>
     Effect.gen(function*() {
       const home = yield* folder
-      mkdirSync(join(home, ".claude"))
-      passingNothing(join(home, ".claude"))
+      yield* madePassingNothing(join(home, ".claude"))
       const folderMade = yield* install(home, ["--tool", "claude"])
       assert.strictEqual(folderMade.code, exitCodes.invalid_request)
       assert.include(
@@ -889,8 +894,8 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       )
       assert.deepStrictEqual(entries(home), ["folder .claude"])
       rmSync(join(home, ".claude"), { recursive: true })
-      mkdirSync(join(home, dirname(claude)), { recursive: true })
-      passingNothing(join(home, dirname(claude)))
+      mkdirSync(join(home, ".claude", "skills"), { recursive: true })
+      yield* madePassingNothing(join(home, dirname(claude)))
       const fileWritten = yield* install(home, ["--tool", "claude"])
       assert.strictEqual(fileWritten.code, exitCodes.invalid_request)
       assert.include(fileWritten.stderr, "it passes on nothing to a file made in it")
@@ -937,7 +942,8 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       )
       const ran = yield* install(home, ["--tool", "claude"], home, `${drive}\\`)
       assert.strictEqual(ran.code, exitCodes.invalid_request)
-      assert.include(ran.stderr, `${parent}: its access list lets S-1-1-0 (Everyone)`)
+      // Named as the drive's folder resolves, its short names long.
+      assert.include(ran.stderr, `${realpathSync.native(parent)}: its access list lets S-1-1-0 (Everyone)`)
       assert.deepStrictEqual(entries(join(parent, "claude")), [])
     }).pipe(Effect.scoped))
 
