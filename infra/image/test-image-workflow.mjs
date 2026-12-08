@@ -821,11 +821,11 @@ if (command === "list-tags") {
         },
         encoding: "utf8"
       })
-      const { tags } = JSON.parse(readFileSync(state, "utf8"))
+      const { tags: nightlyTags } = JSON.parse(readFileSync(state, "utf8"))
       if (
-        nightly.status !== 0 || tags.next !== "new image" || tags[version] !== tags.next
-        || !tags["next-source"] || tags[version + "-source"] !== tags["next-source"]
-        || tags.latest !== initial.latest || tags["latest-source"] !== initial["latest-source"]
+        nightly.status !== 0 || nightlyTags.next !== "new image" || nightlyTags[version] !== nightlyTags.next
+        || !nightlyTags["next-source"] || nightlyTags[version + "-source"] !== nightlyTags["next-source"]
+        || nightlyTags.latest !== initial.latest || nightlyTags["latest-source"] !== initial["latest-source"]
       ) failures.push(`${name} did not preserve stable tags on the nightly push: ${nightly.stderr}`)
       for (const { latest, failedReads, readbacks, restored, inconclusive } of cases) {
         rmSync(join(work, "source-oci"), { recursive: true, force: true })

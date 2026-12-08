@@ -1447,11 +1447,14 @@ const nightlyStarts = (events, tag) => {
     : !Array.isArray(push.branches) && !Array.isArray(push["branches-ignore"])
 }
 for (
-  const [tag, expected] of [[nightlyBrowser, ["release.yml"]], [nightlyPackage, ["image.yml", "package-release.yml"]]]
+  const { tag, expected } of [
+    { tag: nightlyBrowser, expected: ["release.yml"] },
+    { tag: nightlyPackage, expected: ["image.yml", "package-release.yml"] }
+  ]
 ) {
   const starts = [basename(path), ...others].filter((name) =>
     nightlyStarts(parse(readFileSync(join(folder, name), "utf8")).on ?? {}, tag)
-  ).sort()
+  ).toSorted((left, right) => left.localeCompare(right))
   if (starts.join() !== expected.join()) {
     failures.push(`${tag} starts ${starts.join(", ")}; expected ${expected.join(", ")}`)
   }

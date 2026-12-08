@@ -90,7 +90,7 @@ for (const [tag, pythonVersion] of [["v0.1.0", "0.1.0"], ["v0.1.1-next.20261208"
     "-c",
     `
     cd() { :; }
-    uv() { printf '%s\\n' "${"$"}{@:10}"; }
+    uv() { printf '%s\\n' "\${@:10}"; }
     ${publishPyPI.run}
   `
   ], {
