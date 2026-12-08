@@ -1,6 +1,6 @@
 {
   "name": "@xrio-dev/engine",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "The Engine: Fetch, Sessions and their network route, and everything else below the interfaces",
   "license": "AGPL-3.0-only",

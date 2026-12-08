@@ -1,6 +1,6 @@
 {
   "name": "@xrio-dev/driver",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Controls Xrio Browser: our Chrome DevTools Protocol client, browser processes and BrowserContexts",
   "license": "AGPL-3.0-only",

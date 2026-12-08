@@ -1,6 +1,6 @@
 {
   "name": "xrio-dev",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "The xrio command: `xrio serve`, the Engine with its listener; `xrio fetch`, with the Engine running inside it; and `xrio config`",
   "repository": {

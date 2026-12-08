@@ -1,6 +1,6 @@
 {
   "name": "xrio-sdk",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Clients of an Xrio Engine's REST API: one of Promises, and one of Effect",
   "repository": {
