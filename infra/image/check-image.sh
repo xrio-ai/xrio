@@ -5,6 +5,9 @@
 # bridge network with no port published, with 2 GiB of /dev/shm and 256 MiB
 # of /tmp in memory, where the Engine keeps each browser's launch folder.
 # Fails, saying what, unless:
+# - the packed package given holds nothing of the Widevine download
+#   (infra/packages/widevine-marks.sh), whatever widevineShips says, checked
+#   before Docker is asked anything;
 # - the image runs as a user named by a number other than 0, root's, so that
 #   a runtime can tell it is not root;
 # - prlimit, tar, Xvfb, tini, node and xrio are on its PATH;
@@ -63,6 +66,8 @@ root="$(cd "$here/../.." && pwd)"
 readonly here root
 # shellcheck source=infra/packages/license-files.sh source-path=SCRIPTDIR/../..
 source "$root/infra/packages/license-files.sh"
+# shellcheck source=infra/packages/widevine-marks.sh source-path=SCRIPTDIR/../..
+source "$root/infra/packages/widevine-marks.sh"
 (($# == 2)) || {
   echo "usage: check-image.sh <image> <packed xrio package>" >&2
   exit 2
@@ -119,6 +124,8 @@ logs_of() {
 # notices list a bundled package with its license.
 mkdir "$work/packed"
 tar -xzf "$packed" -C "$work/packed" --no-same-owner 2> /dev/null || fail "$packed cannot be unpacked"
+# No image carries the Widevine download, whatever widevineShips says.
+check_no_widevine_download "$work/packed/package" || fail "$packed holds the Widevine download, which no image may"
 required=(LICENSE NOTICE THIRD_PARTY_NOTICES.txt LOCATION_DATABASE_NOTICE.txt)
 [[ ! -e $work/packed/package/cmaps ]] || required+=(cmaps/LICENSE)
 for file in "${required[@]}"; do

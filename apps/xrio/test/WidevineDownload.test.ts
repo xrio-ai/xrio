@@ -2,9 +2,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { ReleaseList } from "@xrio-dev/engine"
-import { Deferred, Effect, Fiber, FileSystem, Result, Schema } from "effect"
+import { Deferred, Effect, Fiber, FileSystem, Layer, Result, Schema } from "effect"
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import { mkdir } from "node:fs/promises"
 import { createServer, type IncomingHttpHeaders } from "node:http"
+import { basename } from "node:path"
 import * as Crx3 from "../src/Crx3.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
 import * as WidevineDownload from "../src/WidevineDownload.ts"
@@ -66,12 +69,14 @@ interface Asked {
  * An update server on 127.0.0.1 for the scope: it answers each update check
  * with `answerOf` its own origin, serves `file` at `/module.crx3`, and at
  * `/held.crx3` sends part of it and then nothing, having completed
- * `held`; any other path is not found.
+ * `held`; at `/gated.crx3` it completes `held` and serves `file` once
+ * `open` is called; any other path is not found.
  */
 const updateServer = (file: Uint8Array, paths: ReadonlyArray<string> = ["/module.crx3"]) =>
   Effect.gen(function*() {
     const asked: Asked = { checks: [], downloads: [] }
     const held = yield* Deferred.make<void>()
+    const gate = Promise.withResolvers<void>()
     let origin = ""
     const server = createServer((request, response) => {
       const chunks: Array<Buffer> = []
@@ -85,6 +90,11 @@ const updateServer = (file: Uint8Array, paths: ReadonlyArray<string> = ["/module
         asked.downloads.push(request.url ?? "")
         if (request.url === "/module.crx3") {
           response.end(file)
+          return
+        }
+        if (request.url === "/gated.crx3") {
+          Deferred.doneUnsafe(held, Effect.void)
+          void gate.promise.then(() => response.end(file))
           return
         }
         if (request.url === "/held.crx3") {
@@ -109,7 +119,7 @@ const updateServer = (file: Uint8Array, paths: ReadonlyArray<string> = ["/module
     const address = server.address()
     origin = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}`
     const source: WidevineDownload.Source = { server: new URL(`${origin}/service/update2/json`), keys }
-    return { asked, source, held }
+    return { asked, source, held, open: gate.resolve }
   })
 
 /** A CRX3 file of `archive`, signed by `signers`, as the update server serves the module. */
@@ -232,6 +242,86 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         }
       }))
 
+    it.effect("refuses a folder of the version whose library is empty, or whose manifest is a named pipe, at once", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { asked, source } = yield* updateServer(fileOf())
+        for (const manifest of ["file", "pipe"] as const) {
+          const folder = yield* widevineFolder
+          const module = joinedAsWritten(folder, version)
+          yield* fileSystem.makeDirectory(joinedAsWritten(module, ...WidevineDownload.libraryPath.slice(0, -1)), {
+            recursive: true,
+            mode: 0o700
+          })
+          yield* fileSystem.writeFile(joinedAsWritten(module, ...WidevineDownload.libraryPath), new Uint8Array())
+          if (manifest === "pipe") execFileSync("mkfifo", [joinedAsWritten(module, "manifest.json")])
+          else yield* fileSystem.writeFileString(joinedAsWritten(module, "manifest.json"), JSON.stringify({ version }))
+          const failed = yield* Effect.flip(WidevineDownload.download(folder, browserVersion, source))
+          assert.match(failed.message, /is there and is no module of version 4\.10\.3112\.0/, manifest)
+        }
+        assert.deepStrictEqual(asked.downloads, [])
+      }))
+
+    it.effect("refuses a Widevine folder of this user's below a folder other users may change", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { asked, source } = yield* updateServer(fileOf())
+        const shared = joinedAsWritten(yield* fileSystem.makeTempDirectoryScoped(), "shared")
+        yield* fileSystem.makeDirectory(shared)
+        yield* fileSystem.chmod(shared, 0o777)
+        const failed = yield* Effect.flip(
+          WidevineDownload.download(joinedAsWritten(shared, "widevine"), browserVersion, source)
+        )
+        assert.match(failed.message, /shared above it may be changed by other users, so another account could put/)
+        assert.deepStrictEqual(asked.downloads, [])
+      }))
+
+    it.effect("never replaces a folder of the version made while it downloads, and refuses one that holds no module", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { held, open, source } = yield* updateServer(fileOf(), ["/gated.crx3"])
+        const folder = yield* widevineFolder
+        const fiber = yield* Effect.forkChild(WidevineDownload.download(folder, browserVersion, source))
+        yield* Deferred.await(held)
+        yield* fileSystem.makeDirectory(joinedAsWritten(folder, version), { mode: 0o700 })
+        open()
+        const failed = yield* Effect.flip(Fiber.join(fiber))
+        assert.match(failed.message, /is there and is no module of version 4\.10\.3112\.0/)
+        assert.deepStrictEqual(yield* namesIn(folder), [version])
+        assert.deepStrictEqual(yield* namesIn(joinedAsWritten(folder, version)), [])
+      }))
+
+    it.effect("leaves no staging folder when stopped while making one, though the system makes it after the stop", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { source } = yield* updateServer(fileOf())
+        const folder = yield* widevineFolder
+        // The staging folder's making, held: as Node's own, it goes on once started, whether the fiber waits or not.
+        const reached = yield* Deferred.make<void>()
+        const released = Promise.withResolvers<void>()
+        let made: Promise<unknown> = Promise.resolve()
+        const held = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          makeDirectory: (path, options) =>
+            basename(path).startsWith(".module-")
+              ? Effect.promise(() => {
+                Deferred.doneUnsafe(reached, Effect.void)
+                made = released.promise.then(() => mkdir(path, { mode: options?.mode ?? 0o777 }))
+                return made
+              }).pipe(Effect.asVoid)
+              : fileSystem.makeDirectory(path, options)
+        })
+        const fiber = yield* Effect.forkChild(
+          WidevineDownload.download(folder, browserVersion, source).pipe(Effect.provide(held))
+        )
+        yield* Deferred.await(reached)
+        const stopping = yield* Effect.forkChild(Fiber.interrupt(fiber))
+        released.resolve()
+        yield* Fiber.join(stopping)
+        yield* Effect.promise(() => made.catch(() => undefined))
+        assert.deepStrictEqual(yield* namesIn(folder), [])
+      }))
+
     it.effect("leaves nothing of its own when stopped during the download", () =>
       Effect.gen(function*() {
         const { held, source } = yield* updateServer(fileOf(), ["/held.crx3"])
@@ -322,6 +412,50 @@ describe("WidevineDownload.offerIn", () => {
         operations.length === 2 && operations[0]?.type === "download" && operations[1]?.type === "crx3"
         && operations[0].out?.sha256 === taken && operations[1].in?.sha256 === taken && operations[0].size === size
       )
+    )
+  })
+
+  it.prop("takes a valid pipeline after one it cannot run, and refuses it once any one rule is broken", [
+    Schema.Struct({
+      size: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 * 1024 * 1024 })),
+      sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
+      host: Schema.String.check(Schema.isPattern(/^[a-z]{1,12}\.example$/u))
+    }),
+    Schema.Literals([
+      "none",
+      "size zero",
+      "size over",
+      "hash in capitals",
+      "hashes differ",
+      "plain http elsewhere",
+      "a third step",
+      "no address",
+      "version"
+    ])
+  ], ([valid, broken]) => {
+    const url = broken === "plain http elsewhere" ? `http://${valid.host}/m.crx3` : `https://${valid.host}/m.crx3`
+    const size = broken === "size zero" ? 0 : broken === "size over" ? 128 * 1024 * 1024 + 1 : valid.size
+    const out = broken === "hash in capitals" ? valid.sha256.toUpperCase() : valid.sha256
+    const download = { type: "download", size, out: { sha256: out }, urls: broken === "no address" ? [] : [{ url }] }
+    const crx3 = { type: "crx3", in: { sha256: broken === "hashes differ" ? "f".repeat(64) : out } }
+    const offer = WidevineDownload.offerIn(
+      answerWith({
+        status: "ok",
+        nextversion: broken === "version" ? "4.10" : version,
+        pipelines: [
+          { operations: [download, { type: "xz" }, crx3] },
+          { operations: broken === "a third step" ? [download, crx3, { type: "run" }] : [download, crx3] }
+        ]
+      }),
+      id
+    )
+    if (broken !== "none" || valid.sha256 === "f".repeat(64)) {
+      if (broken !== "none") assert.isTrue(Result.isFailure(offer), broken)
+      return
+    }
+    assert.deepStrictEqual(
+      Result.map(offer, ({ urls, ...rest }) => ({ ...rest, urls: urls.map(String) })),
+      Result.succeed({ version, size: valid.size, sha256: valid.sha256, urls: [url] })
     )
   })
 

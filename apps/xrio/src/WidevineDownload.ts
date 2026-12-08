@@ -22,6 +22,7 @@ import { ReleaseList, Storage } from "@xrio-dev/engine"
 import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
+import { dirname } from "node:path"
 import * as Crx3 from "./Crx3.ts"
 import { joinedAsWritten } from "./Folders.ts"
 import * as OwnFiles from "./OwnFiles.ts"
@@ -237,15 +238,21 @@ export interface Downloaded {
  * `browserVersion` and puts it in `widevineFolder`, in a folder named by its
  * version. The Widevine folder is opened as the browser directory is
  * (`Storage.openStateDirectory`): refused where it is not this user's own or
- * others may write in it, before anything in it is read, so that no other
- * account can change what this download verified; otherwise made, with the
- * folders above it that are missing, and made private. A folder of the
- * version offered there already stands for it where it holds a module of
- * that version (`checkModule`), and nothing is downloaded; one that does not
- * is refused, and left as it is. Otherwise the offer's addresses are tried
- * in turn, each download verified as the module's comment says; whatever
- * fails or stops it, nothing of its own is left but the Widevine folder
- * itself.
+ * others may write in it, before anything in it is read; otherwise made,
+ * with the folders above it that are missing, and made private. Each folder
+ * above it must be this user's or the system's, and closed to others' writes
+ * unless sticky (`sharedAbove`), so that no other account can change what
+ * this download verified, nor put another folder in its place. A folder of
+ * the version offered there already stands for it where it holds a module
+ * of that version (`checkModule`), and nothing is downloaded; one that does
+ * not is refused, and left as it is. Otherwise the offer's addresses are
+ * tried in turn, each download verified as the module's comment says. The
+ * module is put in place by making its version's folder, which fails where
+ * one is there, and renaming the unpacked module onto that empty folder of
+ * its own, both in one step a stop does not cut: so it never replaces a
+ * folder another made meanwhile, and once that step has begun the module is
+ * put in place, whatever stops the download. Whatever fails or stops it
+ * before then, nothing of its own is left but the Widevine folder itself.
  */
 export const download = Effect.fn("WidevineDownload.download")(function*(
   widevineFolder: string,
@@ -260,6 +267,12 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
   const resolved = yield* Storage.openStateDirectory(widevineFolder, { refuseShared: true }).pipe(
     Effect.mapError((error) => notDownloaded(`The Widevine folder ${error.path} cannot be used: ${error.reason}`))
   )
+  const shared = yield* sharedAbove(resolved)
+  if (shared !== undefined) {
+    return yield* notDownloaded(
+      `The Widevine folder ${resolved} cannot be used: ${shared}, so another account could put another folder in its place`
+    )
+  }
   const folder = joinedAsWritten(resolved, version)
   const placed = (inPlaceAlready: boolean): Downloaded => ({ version, folder, inPlaceAlready })
   const failed = (what: string) => (error: { readonly message: string }) => notDownloaded(`${what}: ${error.message}`)
@@ -306,12 +319,20 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
     if (Result.isFailure(entries)) return yield* notDownloaded(`The module's archive is refused: ${entries.failure}`)
     yield* unpack(unpacked, entries.success)
     yield* checkModule(unpacked, version)
-    // In a step a stop does not cut, so that the cleanup below runs after the rename, never beside it.
-    const moved = yield* Effect.uninterruptible(fileSystem.rename(unpacked, folder)).pipe(Effect.result)
-    if (Result.isSuccess(moved)) return placed(false)
-    // Another download put the same version in place meanwhile: the rename of a folder onto one that holds files fails.
-    if (yield* inPlace.pipe(Effect.orElseSucceed(() => false))) return placed(true)
-    return yield* failed(`The module could not be put at ${folder}`)(moved.failure)
+    // One step a stop does not cut, so that the cleanup below runs after it, never beside it: the version's folder made,
+    // which fails where another made one meanwhile, and the module renamed onto that empty folder of this download's.
+    const published = yield* Effect.uninterruptible(Effect.gen(function*() {
+      const claimed = yield* Effect.result(fileSystem.makeDirectory(folder, { mode: 0o700 }))
+      if (Result.isFailure(claimed)) return Result.fail(claimed.failure)
+      const moved = yield* Effect.result(fileSystem.rename(unpacked, folder))
+      if (Result.isSuccess(moved)) return Result.succeed(true)
+      yield* Effect.ignore(fileSystem.remove(folder, { recursive: true }))
+      return yield* failed(`The module could not be put at ${folder}`)(moved.failure)
+    }))
+    if (Result.isSuccess(published)) return placed(false)
+    // Another download, or anything else, made the version's folder meanwhile: it stands only where it holds the module.
+    if (yield* inPlace) return placed(true)
+    return yield* failed(`The module could not be put at ${folder}`)(published.failure)
   })
   return yield* putInPlace.pipe(
     Effect.ensuring(Effect.ignore(fileSystem.remove(crxFile, { force: true }))),
@@ -346,21 +367,51 @@ const unpack = Effect.fn("WidevineDownload.unpack")(function*(
 })
 
 /**
- * Checks that `folder` holds a module of `version`: its `manifest.json`
- * names that version, and its library (`libraryPath`) is a file. Whether the
- * browser can load it is the browser's to judge, as it reads the manifest.
+ * Why a folder above `resolved`, the Widevine folder as the system resolves
+ * it, could let another account put another folder in its place, or none:
+ * each one up to the root must be this user's or the system's (user 0), and
+ * closed to the writes of its group and of others unless it is sticky, as
+ * `/tmp` is, where no account may rename or remove another's entry. Linux
+ * alone, the one system the download runs on; elsewhere none is read.
+ */
+const sharedAbove = Effect.fn("WidevineDownload.sharedAbove")(function*(resolved: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  if (process.platform === "win32") return undefined
+  const user = process.getuid?.()
+  for (let above = dirname(resolved);; above = dirname(above)) {
+    const info = yield* fileSystem.stat(above).pipe(Effect.option)
+    if (Option.isNone(info)) return `${above} above it cannot be read`
+    const owner = Option.getOrUndefined(info.value.uid)
+    if (owner !== 0 && owner !== user) return `${above} above it is another user's`
+    if ((info.value.mode & 0o022) !== 0 && (info.value.mode & 0o1000) === 0) {
+      return `${above} above it may be changed by other users`
+    }
+    if (dirname(above) === above) return undefined
+  }
+})
+
+/** A module's manifest, the field this download reads of it. */
+const Manifest = Schema.fromJsonString(Schema.Struct({ version: Schema.String }))
+
+/**
+ * Checks that `folder` holds a module of `version`: its `manifest.json`, a
+ * regular file read as `OwnFiles.readOwnFile` reads one, so that a named
+ * pipe or a long file in its place holds up nothing, names that version,
+ * and its library (`libraryPath`) is a regular file that holds bytes, as one
+ * cut short by a stopped copy may not. Whether the browser can load it is
+ * the browser's to judge, as it reads the manifest.
  */
 const checkModule = Effect.fn("WidevineDownload.checkModule")(function*(folder: string, version: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const manifest = yield* fileSystem.readFileString(joinedAsWritten(folder, "manifest.json")).pipe(
-    Effect.map(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ version: Schema.String })))),
+  const manifest = yield* OwnFiles.readOwnFile(joinedAsWritten(folder, "manifest.json")).pipe(
+    Effect.map(Option.flatMap(({ text }) => Schema.decodeUnknownOption(Manifest)(text))),
     Effect.orElseSucceed(() => Option.none())
   )
   if (Option.isNone(manifest) || manifest.value.version !== version) {
     return yield* notDownloaded(`The module's manifest does not name version ${version}, which the server gave`)
   }
   const library = yield* fileSystem.stat(joinedAsWritten(folder, ...libraryPath)).pipe(Effect.option)
-  return yield* Option.isSome(library) && library.value.type === "File"
+  return yield* Option.isSome(library) && library.value.type === "File" && Number(library.value.size) > 0
     ? Effect.void
-    : Effect.fail(notDownloaded(`The module holds no ${libraryPath.join("/")}`))
+    : Effect.fail(notDownloaded(`The module holds no ${libraryPath.join("/")} with bytes in it`))
 })

@@ -23,7 +23,8 @@
 # top from its root, through a `..` too, though a comment that names one
 # passes; code that does not parse; code that names Google's component update
 # server, or the SHA-256 of Widevine's key, as only the Widevine download
-# does; a dependency of any kind, a script run at
+# does, which check-image.sh refuses too, before it asks Docker anything; a
+# dependency of any kind, a script run at
 # install, a command that is the source's rather than the bundle's, or a name
 # other than `xrio-dev`, the one it is published under. Each is the packed
 # package with its manifest, or its files, changed. And the package as it is
@@ -220,6 +221,29 @@ for case in "${cases[@]}"; do
   says "$name" "$fixture/$name.log" "$expected" "the check of the xrio package packed broken"
   echo "ok: $name fails the check, which says: $expected"
 done
+
+# check-image.sh, which checks the xrio package an image was built from, refuses one that holds the Widevine download,
+# by the same check, before it asks Docker anything: a package of a bundle alone that names Google's update server is
+# refused for it, and the same bundle without it for what the package lacks instead. A docker on PATH that fails,
+# saying it was asked, shows that neither reached Docker.
+mkdir -p "$fixture/no-docker" "$fixture/image-widevine/package/dist" "$fixture/image-plain/package/dist"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "docker was asked" >&2' 'exit 1' > "$fixture/no-docker/docker"
+chmod +x "$fixture/no-docker/docker"
+echo 'fetch("https://update.googleapis.com/service/update2/json")' > "$fixture/image-widevine/package/dist/main.js"
+echo 'console.log("no download here")' > "$fixture/image-plain/package/dist/main.js"
+for kind in widevine plain; do
+  tar -czf "$fixture/image-$kind.tgz" -C "$fixture/image-$kind" package
+  if PATH="$fixture/no-docker:$PATH" bash "$root/infra/image/check-image.sh" xrio-test-no-image "$fixture/image-$kind.tgz" \
+    > "$fixture/image-$kind.log" 2>&1; then
+    cat "$fixture/image-$kind.log"
+    fail "check-image.sh passes a package of a bundle alone ($kind)"
+  fi
+  ! grep -qF "docker was asked" "$fixture/image-$kind.log" || fail "check-image.sh asked Docker of a package it refuses ($kind)"
+done
+says image-widevine "$fixture/image-widevine.log" "holds the Widevine download, which no image may" "check-image.sh"
+says image-widevine "$fixture/image-widevine.log" "names update.googleapis.com/service/update2: package/dist/main.js" "check-image.sh"
+says image-plain "$fixture/image-plain.log" "holds no package/LICENSE" "check-image.sh"
+echo "ok: check-image.sh refuses a package that holds the Widevine download before it asks Docker anything"
 
 # The package as it is, with a tar that lists and reads its files but fails to unpack it, as a full disk would: the
 # check fails rather than pass with its code unread.

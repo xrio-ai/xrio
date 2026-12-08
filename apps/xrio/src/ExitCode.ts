@@ -75,10 +75,9 @@ export const databaseNotFetched = 1
 
 /**
  * `xrio browser widevine download` put no module in place: this is not
- * Linux x64, this release is made for no one version of Xrio Browser, the
- * default Widevine folder cannot be made, the update server offers no module
- * that can be taken, or the module could not be downloaded, verified or put
- * in place. It is 1, as for any command that fails for a reason of its own
+ * Linux x64, the browser's version cannot be told, the Widevine folder
+ * cannot be made or used, the update server offers no module that can be
+ * taken, or the module could not be downloaded, verified or put in place. It is 1, as for any command that fails for a reason of its own
  * rather than the request's.
  */
 export const widevineNotDownloaded = 1
