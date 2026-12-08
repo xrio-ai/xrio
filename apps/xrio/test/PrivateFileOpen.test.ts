@@ -20,10 +20,7 @@ import * as PrivateFile from "../src/PrivateFile.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { xrio } from "./Xrio.ts"
 
-/**
- * How long each open waits before Node's own, while `slow` is set, unless
- * `opens.delay` is set, which then replaces it: a file system slow to answer.
- */
+/** How long each open waits before Node's own, while `slow` is set: a file system slow to answer. */
 const openDelay = 500
 
 /**
@@ -38,7 +35,6 @@ const hang = Duration.seconds(5)
 const opens = vi.hoisted(() => {
   const state = {
     slow: false,
-    delay: 0,
     /** While set, only opens of a path in this folder wait while `slow` is set, or are held while `openHold` is. */
     slowWithin: undefined as string | undefined,
     /** While set, each open, of a path in `slowWithin` alone when that is set, waits for it before Node's own. */
@@ -119,7 +115,7 @@ const opens = vi.hoisted(() => {
 })
 
 // Node's `open`, recording each open's path and counting it as it begins, then held while `opens.openHold` is set,
-// then made to wait `opens.delay`, or `openDelay` when that is 0, while `opens.slow` is set, both for a path in
+// then made to wait `openDelay` while `opens.slow` is set, both for a path in
 // `opens.slowWithin` alone when that is set; with each handle's `close` held while `opens.closeHold` is; counting the handles it gives,
 // those closed and the opens that failed, each count waking the cases' waits, so that a case waits for what it
 // checks, such as a handle that came after its read ended to be closed, not for a time it guesses long enough. The
@@ -133,7 +129,7 @@ vi.mock("node:fs/promises", async (original) => {
       opens.began(String(args[0]))
       if (opens.openHold !== undefined && slowedAt(String(args[0]))) await opens.openHold
       if (opens.slow && slowedAt(String(args[0]))) {
-        await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
+        await new Promise((resolve) => setTimeout(resolve, openDelay))
       }
       const handle = await actual.open(...args).catch((cause: unknown) => {
         opens.failed++
@@ -171,7 +167,7 @@ const heldReads: WindowsEntryCalls.ReadThroughOneHandle = (path, limit) =>
     void (async () => {
       opens.began(path)
       if (opens.openHold !== undefined && slowedAt(path)) await opens.openHold
-      if (opens.slow && slowedAt(path)) await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
+      if (opens.slow && slowedAt(path)) await new Promise((resolve) => setTimeout(resolve, openDelay))
       const read = await Effect.runPromise(Effect.exit(throughWorker.read(path, limit)))
       opens.opened++
       opens.changed()
@@ -213,7 +209,6 @@ const settle = (delay: Duration.Input = Duration.zero) =>
   until(opens.settled, "every handle given closed", Duration.sum(Duration.fromInputUnsafe(delay), hang)).pipe(
     Effect.ensuring(Effect.sync(() => {
       opens.slow = false
-      opens.delay = 0
     }))
   )
 
@@ -390,9 +385,17 @@ describe("xrio serve, refused, on a file system slow to open", () => {
         })
         yield* Effect.addFinalizer(() => Effect.sync(releaseLook))
         yield* until(() => recordReads() === 2, "the look's read of the record begun")
-        // The look at the record's URL has the 1 s left: the run ends once the clock reaches the window's end,
-        // with the look's read of the record still held. Given a time of its own, it would still wait.
-        yield* clock.adjust(Duration.seconds(1))
+        // The look at the record's URL has the 1 s left: the run still waits 1 ms before the window's end, and ends
+        // once the clock reaches it, with the look's read of the record still held. Given less time, it would have
+        // ended before; given a time of its own, it would still wait. Nothing but the clock can end the run there,
+        // so the second the case waits for no end costs a run that ends at the window's end nothing, and a run that
+        // ended early is seen unless its refusal takes longer than that second to write.
+        yield* clock.adjust(Duration.millis(999))
+        const early = yield* Fiber.await(serving).pipe(
+          Effect.timeoutOrElse({ duration: Duration.seconds(1), orElse: () => Effect.succeed(undefined) })
+        )
+        assert.isUndefined(early, "the refusal came before the 3 s window's end")
+        yield* clock.adjust(Duration.millis(1))
         const ran = yield* Fiber.join(serving).pipe(orHang("the refusal at the 3 s window's end"))
         assert.strictEqual(ran.code, engineRunning, ran.stderr)
         assert.include(ran.stderr, "was not found running at its record's URL yet")
