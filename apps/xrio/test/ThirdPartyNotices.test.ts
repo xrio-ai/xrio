@@ -254,6 +254,10 @@ const outerMapped = (sourceRoot: string | undefined, sources: ReadonlyArray<stri
   "kept/outer@1.0.0/work/LICENSE": "MIT, as kept\n"
 })
 
+/** `pieces`, as lines, joined by line feeds: none holds one, and one that would start as a diff is moved off it. */
+const textOf = (pieces: ReadonlyArray<ReadonlyArray<string>>) =>
+  pieces.map((line) => line.join("").replaceAll("\n", " ").replace(/^diff --git /u, "x$&")).join("\n")
+
 describe("patchHeaderOf", () => {
   /** Lines of text that no diff starts, with what ends a line elsewhere, and a diff's start, among their pieces. */
   const lines = Schema.Array(
@@ -261,10 +265,6 @@ describe("patchHeaderOf", () => {
       Schema.Union([Schema.String.check(Schema.isMaxLength(20)), Schema.Literals(["diff --git ", "\r", "\u2028", " "])])
     ).check(Schema.isMaxLength(6))
   ).check(Schema.isMaxLength(6))
-
-  /** `pieces`, as lines, joined by line feeds: none holds one, and one that would start as a diff is moved off it. */
-  const textOf = (pieces: ReadonlyArray<ReadonlyArray<string>>) =>
-    pieces.map((line) => line.join("").replaceAll("\n", " ").replace(/^diff --git /u, "x$&")).join("\n")
 
   it.prop(
     "gives the text before the first line that starts a diff, trimmed, or nothing for none",
