@@ -6,125 +6,17 @@ import { Deferred, Effect, Fiber, FileSystem, Layer, Result, Schema } from "effe
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdir } from "node:fs/promises"
-import { createServer, type IncomingHttpHeaders } from "node:http"
 import { basename } from "node:path"
-import * as Crx3 from "../src/Crx3.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
 import * as WidevineDownload from "../src/WidevineDownload.ts"
-import { crx3Of, keyOf, type TestKey, zipOf } from "./Crx3Files.ts"
+import { keyOf } from "./Crx3Files.ts"
+import { fileOf, id, library, moduleArchive, publisher, updateServer, version } from "./WidevineServer.ts"
 
-const component = keyOf("RSA")
-const publisher = keyOf("ECDSA")
-const keys: Crx3.RequiredKeys = { component: component.sha256, publisher: publisher.sha256 }
-const id = Crx3.idOfKeyHash(keys.component)
 const browserVersion = "156.0.8078.80"
-const version = "4.10.3112.0"
-const library = new TextEncoder().encode("a stand-in for the module's library ".repeat(100))
 
-/** A module's archive: its manifest naming `named`, and its library. */
-const moduleArchive = (named = version) =>
-  zipOf([
-    { name: "manifest.json", bytes: new TextEncoder().encode(JSON.stringify({ name: "WidevineCdm", version: named })) },
-    { name: "_platform_specific/" },
-    { name: "_platform_specific/linux_x64/" },
-    { name: WidevineDownload.libraryPath.join("/"), bytes: library, deflate: true }
-  ])
-
-/** The update check's answer, offering `file` at each of `paths` of `origin`, after a pipeline this download cannot run. */
-const answerOf = (origin: string, file: Uint8Array, paths: ReadonlyArray<string>) => {
-  const sha256 = createHash("sha256").update(file).digest("hex")
-  const download = {
-    type: "download",
-    size: file.length,
-    out: { sha256 },
-    urls: paths.map((path) => ({ url: origin + path }))
-  }
-  return ")]}'\n" + JSON.stringify({
-    response: {
-      server: "test",
-      protocol: "4.0",
-      apps: [{
-        appid: id,
-        status: "ok",
-        updatecheck: {
-          status: "ok",
-          nextversion: version,
-          pipelines: [
-            { pipeline_id: "patch", operations: [download, { type: "xz" }, { type: "crx3", in: { sha256 } }] },
-            { pipeline_id: "full", operations: [download, { type: "crx3", in: { sha256 } }] }
-          ]
-        }
-      }]
-    }
-  })
-}
-
-/** What the test's update server was asked: each update check's body and headers, and each path asked for. */
-interface Asked {
-  readonly checks: Array<{ readonly body: string; readonly headers: IncomingHttpHeaders }>
-  readonly downloads: Array<string>
-}
-
-/**
- * An update server on 127.0.0.1 for the scope: it answers each update check
- * with `answerOf` its own origin, serves `file` at `/module.crx3`, and at
- * `/held.crx3` sends part of it and then nothing, having completed
- * `held`; at `/gated.crx3` it completes `held` and serves `file` once
- * `open` is called; any other path is not found.
- */
-const updateServer = (file: Uint8Array, paths: ReadonlyArray<string> = ["/module.crx3"]) =>
-  Effect.gen(function*() {
-    const asked: Asked = { checks: [], downloads: [] }
-    const held = yield* Deferred.make<void>()
-    const gate = Promise.withResolvers<void>()
-    let origin = ""
-    const server = createServer((request, response) => {
-      const chunks: Array<Buffer> = []
-      request.on("data", (chunk: Buffer) => chunks.push(chunk))
-      request.on("end", () => {
-        if (request.method === "POST" && request.url === "/service/update2/json") {
-          asked.checks.push({ body: Buffer.concat(chunks).toString(), headers: request.headers })
-          response.end(answerOf(origin, file, paths))
-          return
-        }
-        asked.downloads.push(request.url ?? "")
-        if (request.url === "/module.crx3") {
-          response.end(file)
-          return
-        }
-        if (request.url === "/gated.crx3") {
-          Deferred.doneUnsafe(held, Effect.void)
-          void gate.promise.then(() => response.end(file))
-          return
-        }
-        if (request.url === "/held.crx3") {
-          response.write(file.subarray(0, 100))
-          Deferred.doneUnsafe(held, Effect.void)
-          return
-        }
-        response.statusCode = 404
-        response.end()
-      })
-    })
-    yield* Effect.acquireRelease(
-      Effect.callback<void>((resume) => {
-        server.listen(0, "127.0.0.1", () => resume(Effect.void))
-      }),
-      () =>
-        Effect.callback<void>((resume) => {
-          server.closeAllConnections()
-          server.close(() => resume(Effect.void))
-        })
-    )
-    const address = server.address()
-    origin = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}`
-    const source: WidevineDownload.Source = { server: new URL(`${origin}/service/update2/json`), keys }
-    return { asked, source, held, open: gate.resolve }
-  })
-
-/** A CRX3 file of `archive`, signed by `signers`, as the update server serves the module. */
-const fileOf = (archive = moduleArchive(), signers: ReadonlyArray<TestKey> = [component, publisher]) =>
-  crx3Of({ archive, signers, crxId: component.sha256.slice(0, 32) })
+/** The download into `folder`, from `source`'s update server, for a browser of `browserVersion`. */
+const downloadFrom = (folder: string, source: WidevineDownload.Source) =>
+  WidevineDownload.download(folder, browserVersion).pipe(Effect.provideService(WidevineDownload.UpdateSource, source))
 
 /** The names in `folder`, sorted. */
 const namesIn = (folder: string) =>
@@ -148,7 +40,7 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         const fileSystem = yield* FileSystem.FileSystem
         const { asked, source } = yield* updateServer(fileOf())
         const folder = yield* widevineFolder
-        const done = yield* WidevineDownload.download(folder, browserVersion, source)
+        const done = yield* downloadFrom(folder, source)
         assert.deepStrictEqual(done, { version, folder: joinedAsWritten(folder, version), inPlaceAlready: false })
         assert.deepStrictEqual(yield* namesIn(folder), [version])
         assert.deepStrictEqual(
@@ -158,6 +50,13 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         assert.strictEqual((yield* fileSystem.stat(folder)).mode & 0o777, 0o700)
         assert.strictEqual((yield* fileSystem.stat(done.folder)).mode & 0o777, 0o700)
         assert.strictEqual((yield* fileSystem.stat(joinedAsWritten(done.folder, "manifest.json"))).mode & 0o777, 0o600)
+        // The record of the library, which a later run checks the library against.
+        const record = joinedAsWritten(done.folder, WidevineDownload.recordName)
+        assert.deepStrictEqual(JSON.parse(yield* fileSystem.readFileString(record)), {
+          length: library.length,
+          sha256: createHash("sha256").update(library).digest("hex")
+        })
+        assert.strictEqual((yield* fileSystem.stat(record)).mode & 0o777, 0o600)
         // All the update check says, written out here rather than by the code under test.
         assert.deepStrictEqual(asked.checks.map(({ body }) => JSON.parse(body)), [{
           request: {
@@ -185,8 +84,8 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
       Effect.gen(function*() {
         const { asked, source } = yield* updateServer(fileOf())
         const folder = yield* widevineFolder
-        yield* WidevineDownload.download(folder, browserVersion, source)
-        const again = yield* WidevineDownload.download(folder, browserVersion, source)
+        yield* downloadFrom(folder, source)
+        const again = yield* downloadFrom(folder, source)
         assert.isTrue(again.inPlaceAlready)
         assert.deepStrictEqual(asked.downloads, ["/module.crx3"])
       }))
@@ -197,11 +96,32 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         const { asked, source } = yield* updateServer(fileOf())
         const folder = yield* widevineFolder
         yield* fileSystem.makeDirectory(joinedAsWritten(folder, version), { recursive: true, mode: 0o700 })
-        const failed = yield* Effect.flip(WidevineDownload.download(folder, browserVersion, source))
+        const failed = yield* Effect.flip(downloadFrom(folder, source))
         assert.match(failed.message, /is there and is no module of version 4\.10\.3112\.0: .*remove it, and run again/)
         assert.deepStrictEqual(yield* namesIn(folder), [version])
         assert.deepStrictEqual(yield* namesIn(joinedAsWritten(folder, version)), [])
         assert.deepStrictEqual(asked.downloads, [])
+      }))
+
+    it.effect("refuses a module in place whose library is cut short, or that holds no record, and leaves it as it is", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { asked, source } = yield* updateServer(fileOf())
+        const folder = yield* widevineFolder
+        const done = yield* downloadFrom(folder, source)
+        const libraryFile = joinedAsWritten(done.folder, ...WidevineDownload.libraryPath)
+        // Cut to its first byte, as a stopped copy may leave it: its manifest still names the version.
+        yield* fileSystem.truncate(libraryFile, 1)
+        const cut = yield* Effect.flip(downloadFrom(folder, source))
+        assert.match(cut.message, /is there and is no module of version 4\.10\.3112\.0: .* is not the library of \d+ bytes/)
+        assert.strictEqual((yield* fileSystem.stat(libraryFile)).size, 1n)
+        // Whole again, without its record, as a folder no download wrote.
+        yield* fileSystem.writeFile(libraryFile, library)
+        yield* fileSystem.remove(joinedAsWritten(done.folder, WidevineDownload.recordName))
+        const unrecorded = yield* Effect.flip(downloadFrom(folder, source))
+        assert.match(unrecorded.message, /is there and is no module of version .*: The module holds no record/)
+        assert.deepStrictEqual(yield* namesIn(done.folder), ["_platform_specific", "manifest.json"])
+        assert.deepStrictEqual(asked.downloads, ["/module.crx3"])
       }))
 
     it.effect("refuses a Widevine folder other users may write in, before it reads anything in it", () =>
@@ -211,7 +131,7 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         const folder = yield* widevineFolder
         yield* fileSystem.makeDirectory(folder)
         yield* fileSystem.chmod(folder, 0o777)
-        const failed = yield* Effect.flip(WidevineDownload.download(folder, browserVersion, source))
+        const failed = yield* Effect.flip(downloadFrom(folder, source))
         assert.match(failed.message, /^The Widevine folder .* cannot be used: /)
         assert.strictEqual((yield* fileSystem.stat(folder)).mode & 0o777, 0o777)
         assert.deepStrictEqual(yield* namesIn(folder), [])
@@ -222,7 +142,7 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
       Effect.gen(function*() {
         const { asked, source } = yield* updateServer(fileOf(), ["/gone.crx3", "/module.crx3"])
         const folder = yield* widevineFolder
-        assert.isFalse((yield* WidevineDownload.download(folder, browserVersion, source)).inPlaceAlready)
+        assert.isFalse((yield* downloadFrom(folder, source)).inPlaceAlready)
         assert.deepStrictEqual(asked.downloads, ["/gone.crx3", "/module.crx3"])
       }))
 
@@ -236,7 +156,7 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         ) {
           const { source } = yield* updateServer(file)
           const folder = yield* widevineFolder
-          const failed = yield* Effect.flip(WidevineDownload.download(folder, browserVersion, source))
+          const failed = yield* Effect.flip(downloadFrom(folder, source))
           assert.match(failed.message, refusal)
           assert.deepStrictEqual(yield* namesIn(folder), [])
         }
@@ -256,24 +176,54 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
           yield* fileSystem.writeFile(joinedAsWritten(module, ...WidevineDownload.libraryPath), new Uint8Array())
           if (manifest === "pipe") execFileSync("mkfifo", [joinedAsWritten(module, "manifest.json")])
           else yield* fileSystem.writeFileString(joinedAsWritten(module, "manifest.json"), JSON.stringify({ version }))
-          const failed = yield* Effect.flip(WidevineDownload.download(folder, browserVersion, source))
+          const failed = yield* Effect.flip(downloadFrom(folder, source))
           assert.match(failed.message, /is there and is no module of version 4\.10\.3112\.0/, manifest)
         }
         assert.deepStrictEqual(asked.downloads, [])
       }))
 
-    it.effect("refuses a Widevine folder of this user's below a folder other users may change", () =>
+    it.effect("refuses a Widevine folder below a folder other users may change before it makes or changes anything", () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { asked, source } = yield* updateServer(fileOf())
         const shared = joinedAsWritten(yield* fileSystem.makeTempDirectoryScoped(), "shared")
         yield* fileSystem.makeDirectory(shared)
         yield* fileSystem.chmod(shared, 0o777)
-        const failed = yield* Effect.flip(
-          WidevineDownload.download(joinedAsWritten(shared, "widevine"), browserVersion, source)
-        )
-        assert.match(failed.message, /shared above it may be changed by other users, so another account could put/)
+        const widevine = joinedAsWritten(shared, "widevine")
+        // Missing: it is not made.
+        const missing = yield* Effect.flip(downloadFrom(widevine, source))
+        assert.match(missing.message, /shared above it may be changed by other users, so another account could put/)
+        assert.deepStrictEqual(yield* namesIn(shared), [])
+        // There, this user's and closed to others' writes: its mode is left as it is, not made private.
+        yield* fileSystem.makeDirectory(widevine)
+        yield* fileSystem.chmod(widevine, 0o755)
+        const there = yield* Effect.flip(downloadFrom(widevine, source))
+        assert.match(there.message, /shared above it may be changed by other users, so another account could put/)
+        assert.strictEqual((yield* fileSystem.stat(widevine)).mode & 0o777, 0o755)
+        assert.deepStrictEqual(yield* namesIn(widevine), [])
         assert.deepStrictEqual(asked.downloads, [])
+      }))
+
+    it.effect("leaves what another put in the version's folder after it made it, when its rename onto it fails", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { source } = yield* updateServer(fileOf())
+        const folder = yield* widevineFolder
+        const target = joinedAsWritten(folder, version)
+        const copied = joinedAsWritten(target, "manifest.json")
+        // Another's copy into the version's folder, between the folder's making and the rename onto it.
+        const copying = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          rename: (from, to) =>
+            to === target
+              ? Effect.andThen(fileSystem.writeFileString(copied, "another's copy"), fileSystem.rename(from, to))
+              : fileSystem.rename(from, to)
+        })
+        const failed = yield* Effect.flip(downloadFrom(folder, source).pipe(Effect.provide(copying)))
+        assert.match(failed.message, /^The module could not be put at /)
+        assert.deepStrictEqual(yield* namesIn(folder), [version])
+        assert.deepStrictEqual(yield* namesIn(target), ["manifest.json"])
+        assert.strictEqual(yield* fileSystem.readFileString(copied), "another's copy")
       }))
 
     it.effect("never replaces a folder of the version made while it downloads, and refuses one that holds no module", () =>
@@ -281,7 +231,7 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         const fileSystem = yield* FileSystem.FileSystem
         const { held, open, source } = yield* updateServer(fileOf(), ["/gated.crx3"])
         const folder = yield* widevineFolder
-        const fiber = yield* Effect.forkChild(WidevineDownload.download(folder, browserVersion, source))
+        const fiber = yield* Effect.forkChild(downloadFrom(folder, source))
         yield* Deferred.await(held)
         yield* fileSystem.makeDirectory(joinedAsWritten(folder, version), { mode: 0o700 })
         open()
@@ -312,7 +262,7 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
               : fileSystem.makeDirectory(path, options)
         })
         const fiber = yield* Effect.forkChild(
-          WidevineDownload.download(folder, browserVersion, source).pipe(Effect.provide(held))
+          downloadFrom(folder, source).pipe(Effect.provide(held))
         )
         yield* Deferred.await(reached)
         // Released only after a stop that did not wait for it would have run its cleanup, so that such a stop's cleanup
@@ -327,7 +277,7 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
       Effect.gen(function*() {
         const { held, source } = yield* updateServer(fileOf(), ["/held.crx3"])
         const folder = yield* widevineFolder
-        const fiber = yield* Effect.forkChild(WidevineDownload.download(folder, browserVersion, source))
+        const fiber = yield* Effect.forkChild(downloadFrom(folder, source))
         yield* Deferred.await(held)
         yield* Fiber.interrupt(fiber)
         assert.deepStrictEqual(yield* namesIn(folder), [])
