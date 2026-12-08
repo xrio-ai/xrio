@@ -292,30 +292,51 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }
         }))
 
-      it.effect("fails a Fetch of a refusal that never replaces itself with Blocked once its time is up, within the request's", () =>
+      it.effect("returns Blocked when a refusal's wait expires or Chrome shows its own error page", () =>
         Effect.gen(function*() {
           const timeoutMs = 5_000 * timeScale
           const startedAt = yield* Clock.currentTimeMillis
-          // Blocked rather than Timeout: the Fetch ended within `timeoutMs`.
-          const refused = yield* Effect.flip(fetchPath("/diagnostic-refusal", { timeoutMs }))
+          const refusalWithBody = yield* waitsOf(() => Effect.flip(fetchPath("/diagnostic-refusal", { timeoutMs })))
+          const refused = refusalWithBody.value
           assert.deepStrictEqual(
             [refused._tag, refused._tag === "Blocked" ? refused.verdict : undefined],
             ["Blocked", "blocked"]
           )
-          // It waited until the time the request gives the page ran out: all
-          // of it but the tenth kept for reading and rendering.
+          // This measures the whole Fetch, including Session setup. The page's
+          // deadline leaves a tenth of the request budget for reading and rendering.
           assert.isAtLeast((yield* Clock.currentTimeMillis) - startedAt, timeoutMs * 0.9)
-          // Chrome's own error page for a refusal without a body is not waited for.
+          const { began, waits, attempts, started } = refusalWithBody
+          assert.deepStrictEqual(
+            began.map(({ attempt, verdict }) => ({ attempt, verdict })),
+            waits.map(({ attempt, verdict }) => ({ attempt, verdict })),
+            "wait starts and ends match by attempt and Verdict"
+          )
+          const lastAttempt = started.at(-1)?.["attempt"]
+          assert.isNumber(lastAttempt)
+          assert.deepInclude(waits.at(-1), { attempt: lastAttempt, verdict: "blocked", outcome: "expired" })
+          // A browser failure can end an earlier wait before the Fetch starts a fresh Session.
+          const failedAttempts = new Set(
+            attempts
+              .filter(({ action, attempt, reason }) =>
+                action === "new-session" && attempt !== lastAttempt && reason !== undefined
+              )
+              .map(({ attempt }) => attempt)
+          )
+          for (const { attempt, outcome } of waits.slice(0, -1)) {
+            assert.include(["failed", "interrupted"], outcome)
+            assert.isTrue(failedAttempts.delete(attempt), "each earlier wait belongs to a distinct failed attempt")
+          }
+          // Chrome's own error page runs no site code that could replace it.
           const fetcher = yield* Fetcher.Fetcher
           const blockSite = yield* makeBlockSite
           const bodilessRequest = yield* request({
             url: `${blockSite.origin}/refused-without-body`,
             timeoutMs: 30_000 * timeScale
           })
-          const bodilessStartedAt = yield* Clock.currentTimeMillis
-          const bodiless = yield* Effect.flip(fetcher.fetch(bodilessRequest))
-          assert.strictEqual(bodiless._tag, "Blocked")
-          assert.isBelow((yield* Clock.currentTimeMillis) - bodilessStartedAt, 10_000 * timeScale)
+          const bodiless = yield* waitsOf(() => Effect.flip(fetcher.fetch(bodilessRequest)))
+          assert.strictEqual(bodiless.value._tag, "Blocked")
+          assert.isEmpty(bodiless.began, "Chrome's error page should not start a Retry Rules wait")
+          assert.isEmpty(bodiless.waits)
         }))
 
       it.effect("fails with Blocked, not Timeout, when the time is up during a retry of a refused page that has not answered", () =>
@@ -697,7 +718,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               verdict: "captcha"
             }]
           )
-          assert.deepStrictEqual(expired.began, [{ drawn: true, verdict: "captcha" }, {
+          assert.deepStrictEqual(expired.began, [{ attempt: 1, drawn: true, verdict: "captcha" }, {
+            attempt: 2,
             drawn: true,
             verdict: "captcha"
           }])
@@ -733,7 +755,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             interrupted.waits.map(({ drawn, outcome, verdict }) => ({ drawn, outcome, verdict })),
             [{ drawn: false, outcome: "interrupted", verdict: "blocked" }]
           )
-          assert.deepStrictEqual(interrupted.began, [{ drawn: false, verdict: "blocked" }])
+          assert.deepStrictEqual(interrupted.began, [{ attempt: 1, drawn: false, verdict: "blocked" }])
           // Its attempt, which began, is logged as stopped, not left as one that never ran.
           assert.deepStrictEqual(interrupted.started.map(({ attempt, mode }) => ({ attempt, mode })), [{
             attempt: 1,
