@@ -9,6 +9,7 @@ import { gpuFeatureStatus, gpuProcessId } from "./GpuProcess.ts"
 import { closeBrowser, launch, type Launched, launchScreen } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { listen } from "./Server.ts"
+import { differBeyond, median } from "./Timings.ts"
 
 // Kinds of content a page draws, each a box with CSS features of its own.
 // Where the GPU process draws pages, it compiles the pipelines a kind needs
@@ -508,26 +509,20 @@ const restartGpuProcess = Effect.fn("RasterPipelines.restartGpuProcess")(
   }
 )
 
-const median = (values: ReadonlyArray<number>): number => {
-  const sorted = values.toSorted((a, b) => a - b)
-  const middle = sorted.length / 2
-  return Number.isInteger(middle)
-    ? ((sorted[middle - 1] ?? Number.NaN) + (sorted[middle] ?? Number.NaN)) / 2
-    : sorted[Math.floor(middle)] ?? Number.NaN
-}
-
 // The readings of a kind, or of a conversion, taken each way: in half the
 // trials each.
 const readingsEachWay = trials / 2
 
 // A kind's readings after another Session drew it, and where no page had,
-// differ where their medians are more than `noiseBound` apart, either way. On
-// an Apple silicon Mac a compile costs 125 ms or more, and with each Session's
+// differ where their medians lie more than `noiseBound` apart, either way, or
+// a reading of either lies more than that outside the other's range. On an
+// Apple silicon Mac a compile costs 125 ms or more, and with each Session's
 // pipelines kept apart the two medians of a kind stayed within 18 ms of each
-// other, and those of a WebGL conversion within 17 ms.
+// other, and those of a WebGL conversion within 17 ms; a kind's reading lay
+// at most 31 ms outside the other's range, and a conversion's 23 ms.
 const noiseBound = 40
 const differBeyondNoise = (afterOther: ReadonlyArray<number>, fresh: ReadonlyArray<number>): boolean =>
-  Math.abs(median(fresh) - median(afterOther)) > noiseBound
+  differBeyond(noiseBound, afterOther, fresh)
 
 // Where the GPU process composites pages, a third of the kinds read over
 // 50 ms where no page had drawn them, so that the case is seen to time the
