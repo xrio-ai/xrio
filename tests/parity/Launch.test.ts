@@ -4,9 +4,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
-import { Effect, FileSystem, Scope, Stream } from "effect"
+import { Effect, Exit, FileSystem, Logger, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { browserEventBound, childProcesses, launch, running } from "./Launch.ts"
+import { browserEventBound, childProcesses, launch, removeProfile, running } from "./Launch.ts"
 import { serveBlankPage } from "./Server.ts"
 
 /**
@@ -25,6 +25,54 @@ const standIn = Effect.fn("standIn")(function*(file: string, lifetime: number, s
   assert.deepEqual(said._tag === "Some" ? said.value : undefined, "open", "the stand-in holds its file")
   return handle
 })
+
+/**
+ * On Windows, a process of the test's own that opens `file` sharing nothing,
+ * so that removing it fails as busy, says so, and lets go of it `lifetime`
+ * milliseconds later. Windows PowerShell, from the system folder, opens it:
+ * Node opens every file it may delete.
+ */
+const exclusiveHolder = Effect.fn("exclusiveHolder")(function*(file: string, lifetime: number) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const powershell = `${process.env["SystemRoot"]}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+  const script = `$held = [System.IO.File]::Open('${file}', 'OpenOrCreate', 'ReadWrite', 'None'); `
+    + `[Console]::Out.WriteLine('open'); [Console]::Out.Flush(); `
+    + `[System.Threading.Thread]::Sleep(${lifetime}); $held.Close()`
+  const handle = yield* spawner.spawn(
+    ChildProcess.make(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore"
+    })
+  )
+  const said = yield* handle.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead)
+  assert.deepEqual(said._tag === "Some" ? said.value.trim() : undefined, "open", "the holder holds its file")
+  return handle
+})
+
+/**
+ * A temporary directory holding one file, `held`, for `exclusiveHolder`, which
+ * goes with the scope once the holder has let go.
+ */
+const heldProfile = Effect.gen(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const directory = yield* Effect.acquireRelease(
+    fileSystem.makeTempDirectory({ prefix: "xrio-parity-held-" }),
+    (created) => Effect.ignore(removeProfile(created))
+  )
+  return { directory, file: `${directory}\\held` }
+})
+
+/** Runs `effect`, and gives how it ended and the messages it logged at the warning level. */
+const warnings = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function*() {
+    const logged: Array<string> = []
+    const logger = Logger.make((entry) => {
+      if (entry.logLevel === "Warn") logged.push(String(entry.message))
+    })
+    const result = yield* Effect.exit(effect.pipe(Effect.provide(Logger.layer([logger]))))
+    return { result, logged }
+  })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Launch", (it) => {
   // Closing the scope once waited only for the browser's pipe to close, which
@@ -71,4 +119,38 @@ layer(NodeServices.layer, { excludeTestServices: true })("Launch", (it) => {
       assert.strictEqual(yield* browser.exitCode, 0)
       assert.isFalse(yield* (yield* FileSystem.FileSystem).exists(browser.userDataDir), "its profile is removed")
     }))
+
+  // On Windows, a file a browser wrote as it closed has still been held, now
+  // and then, after every one of its processes ended, by something outside
+  // them. A process of the test's own holds one here instead.
+  it.effect.skipIf(process.platform !== "win32")(
+    "on Windows, a profile held for less than five seconds is removed when tried again, with a warning",
+    () =>
+      Effect.gen(function*() {
+        const { directory, file } = yield* heldProfile
+        yield* exclusiveHolder(file, 1_500)
+        const { result, logged } = yield* warnings(removeProfile(directory))
+        assert.isTrue(Exit.isSuccess(result), "the removal succeeded")
+        assert.isDefined(Exit.isSuccess(result) ? result.value : undefined, "it was tried again")
+        assert.isFalse(yield* (yield* FileSystem.FileSystem).exists(directory), "the profile is removed")
+        assert.include(logged, "A browser's profile was removed only when tried again")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "on Windows, a profile still held after five seconds fails its removal as busy",
+    () =>
+      Effect.gen(function*() {
+        const { directory, file } = yield* heldProfile
+        yield* exclusiveHolder(file, 60_000)
+        const started = Date.now()
+        const { result } = yield* warnings(removeProfile(directory))
+        const took = Date.now() - started
+        assert.isTrue(Exit.isFailure(result), "the removal failed")
+        assert.isAtLeast(took, 5_000, "after the five seconds of tries")
+        assert.isBelow(took, 30_000)
+        const error = yield* Effect.flip(result)
+        assert.strictEqual(error.reason._tag, "Busy")
+      })
+  )
 })

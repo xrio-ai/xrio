@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
 import { Browser, Connection, PipeTransport } from "@xrio-dev/driver"
-import { Duration, Effect, FileSystem, Option, Schedule, Schema } from "effect"
+import { Clock, Duration, Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomUUID } from "node:crypto"
 
@@ -76,6 +76,62 @@ export const processesEnded = Effect.fn("Launch.processesEnded")(function*(
 })
 
 /**
+ * Whether a removal failed on Windows because something still held a file:
+ * the file busy (`EBUSY`), or pending deletion (`EPERM`).
+ */
+const heldOnWindows = (error: PlatformError.PlatformError): boolean => {
+  const cause = error.reason._tag === "BadArgument" ? undefined : error.reason.cause
+  return process.platform === "win32" && cause instanceof Error && "code" in cause
+    && (cause.code === "EBUSY" || cause.code === "EPERM")
+}
+
+/**
+ * Removes a browser's profile, once the browser and every process the scope
+ * waits for have ended, and returns the first failure that was tried again,
+ * if one was. On Windows, a file the browser wrote as it closed has still been
+ * held after every one of its processes ended, by something outside them: in
+ * one run of the parity project on a hosted runner, 6 removals of about 150
+ * failed so, and in another, none of 134. So there, on a file busy or pending
+ * deletion alone, the removal is tried again every 100 ms for 5 seconds, with
+ * a warning when it was needed, and fails as before after that.
+ */
+export const removeProfile = Effect.fn("Launch.removeProfile")(function*(directory: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const started = yield* Clock.currentTimeMillis
+  let held: PlatformError.PlatformError | undefined
+  yield* fileSystem.remove(directory, { recursive: true, force: true }).pipe(
+    Effect.tapError((error) =>
+      Effect.sync(() => {
+        if (held === undefined && heldOnWindows(error)) held = error
+      })
+    ),
+    Effect.retry({ while: heldOnWindows, schedule: Schedule.spaced("100 millis"), times: 50 })
+  )
+  if (held !== undefined) {
+    yield* Effect.logWarning("A browser's profile was removed only when tried again").pipe(
+      Effect.annotateLogs({
+        directory,
+        first: held.message,
+        took: `${(yield* Clock.currentTimeMillis) - started} ms`
+      })
+    )
+  }
+  return held
+})
+
+/**
+ * A temporary directory for a browser's profile, which `removeProfile`
+ * removes with the scope.
+ */
+const temporaryProfile = (prefix: string) =>
+  Effect.acquireRelease(
+    Effect.gen(function*() {
+      return yield* (yield* FileSystem.FileSystem).makeTempDirectory({ prefix })
+    }),
+    (directory) => Effect.orDie(removeProfile(directory))
+  )
+
+/**
  * Selects native eligibility comparison entries while keeping the driver's
  * other request settings. Empty lists use Chromium's eligibility defaults.
  */
@@ -142,7 +198,9 @@ export const launchScreen = { width: 1920, height: 1080 }
  * `browserExitBound`, before it and its child processes are killed. Once it
  * has exited, the processes in `waited` are waited for, for as long again;
  * any still running then fail the close with `BrowserProcessesLeft`. Only
- * then is a temporary user data directory removed. With `XRIO_BROWSER_LOG_DIR`, each browser's complete
+ * then is a temporary user data directory removed, by `removeProfile`, which
+ * on Windows tries again for a few seconds on a file still held. With
+ * `XRIO_BROWSER_LOG_DIR`, each browser's complete
  * stderr goes to a `parity-*.log` file there, which the native-assertion checker
  * reads, and before it is killed the browser gets as long as
  * `Browser.keepStderrIn` waits for its processes to close their stderr.
@@ -159,7 +217,6 @@ export const launch = Effect.fn("Launch.launch")(function*(
   stderrDirectory?: string,
   droppedDriverSwitches: ReadonlyArray<string> = []
 ) {
-  const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
   if (executablePath === undefined) {
@@ -175,7 +232,7 @@ export const launch = Effect.fn("Launch.launch")(function*(
     environment: Browser.environmentFrom({ ...process.env, ...environmentOverrides })
   }
   const userDataDir = existingUserDataDir ??
-    (yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-" }).pipe(
+    (yield* temporaryProfile("xrio-parity-").pipe(
       Effect.tap((created) => Browser.prepareUserDataDir(created))
     ))
   const nativeScreen = extraSwitches.some((argument) => argument.startsWith("--screen-info="))
@@ -299,7 +356,7 @@ export const launchWithPreferences = Effect.fn("Launch.launchWithPreferences")(f
   extraSwitches: ReadonlyArray<string> = []
 ) {
   const fileSystem = yield* FileSystem.FileSystem
-  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-preferences-" })
+  const directory = yield* temporaryProfile("xrio-parity-preferences-")
   yield* fileSystem.makeDirectory(`${directory}/Default`)
   yield* fileSystem.writeFileString(`${directory}/Default/Preferences`, JSON.stringify(preferences))
   return yield* launch(extraSwitches, directory)
