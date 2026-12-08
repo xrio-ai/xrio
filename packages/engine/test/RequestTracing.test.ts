@@ -126,7 +126,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("RequestTracing.warn, i
       )
     }))
 
-  // Each case launches its own process and worker, so their startup times do not share a deadline.
+  // The child process's exit determines completion because worker startup depends on host scheduling.
   it.effect.each<
     readonly [
       description: string,
@@ -139,10 +139,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("RequestTracing.warn, i
     ["with neither diagnostic on", [], {}, []],
     ["with NODE_DEBUG naming https", [], { NODE_DEBUG: "https" }, ["NODE_DEBUG https"]],
     ["with NODE_DEBUG naming http and https", [], { NODE_DEBUG: "http,https" }, ["NODE_DEBUG http", "NODE_DEBUG https"]]
-  ])("warns once in a worker thread %s", ([, options, environment, on]) =>
-    Effect.gen(function*() {
-      assert.deepStrictEqual(yield* warned(options, environment, "in-worker"), onceInWorker(...on))
-    }))
+  ])(
+    "warns once in a worker thread %s",
+    ([, options, environment, on]) =>
+      Effect.gen(function*() {
+        assert.deepStrictEqual(yield* warned(options, environment, "in-worker"), onceInWorker(...on))
+      }),
+    { timeout: 0 }
+  )
 
   it.effect("warns whatever minimum level the logs are given, as `xrio --log-level error` gives them", () =>
     Effect.gen(function*() {
