@@ -996,8 +996,11 @@ def linux_files(src, out, record):
 
 
 def taken_from_build(src, out, record):
-    """The files and links the archive takes from the build in OUT, whose
-    record is RECORD, by their paths in it, by its system's list."""
+    """List OUT's build files and links for verification against RECORD.
+
+    The system's list gives their paths in the build. archive_payload
+    selects the entries that ship.
+    """
     files = record.system.taken(src, out, record)
     refuse_microsoft_files(files)
     refuse_profiles(files)
