@@ -210,6 +210,24 @@ describe.runIf(onWindows)(
     )
 
     it.effect(
+      "refuses a path that holds a NUL at each way in, naming the NUL, before Windows' reading of what comes before it",
+      () =>
+        Effect.gen(function*() {
+          // Windows reads the path up to the NUL, a folder that is there, and a part ending in a period before it
+          // would be refused as one, by another reason, were the NUL not refused first.
+          const base = yield* folder
+          for (const given of [`${base}\\\0\\state`, `${base}\\state.\0`, `${base}\0`]) {
+            yield* refusedAtEachWayIn(given, () => "it holds a NUL character, which no path may hold")
+            assert.strictEqual(
+              yield* Storage.windowsProblemOf(given),
+              "it holds a NUL character, which no path may hold"
+            )
+          }
+          assert.deepStrictEqual(readdirSync(base), [])
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
       "refuses a pipe reached by a .. in the extended form, which Windows reads as written on a drive or a share and Node out of it, at each way in, connecting to none",
       () =>
         Effect.gen(function*() {

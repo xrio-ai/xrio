@@ -98,9 +98,8 @@ jobs:
             # there before and is not private; modes, which Node gives
             # as 0666 for a file it may write on Windows, held to 0700 and
             # 0600; a path given in its short form compared with the long one
-            # the Engine resolves; symbolic links, which the door refuses on
-            # Windows; and a path with a NUL in it, which the Engine refuses
-            # there by a reason that does not name the NUL.
+            # the Engine resolves; and symbolic links, which the door refuses
+            # on Windows.
             packages/engine/test/Storage.test.ts
             # A stand-in browser that is a script started by its #! line, which
             # Windows does not start; a Persona library looked for as on
@@ -206,13 +205,11 @@ jobs:
             # there before and is not private; modes, which Node
             # gives as 0666 for a file it may write on Windows, held to 0600
             # and 0644; an owner by user id; a folder named with a colon,
-            # which Windows does not allow; a path in a message, which xrio
-            # writes with each backslash doubled and the test looks for as
-            # given; a folder removed, or renamed, while an entry in it is
-            # open, and a lock, a key file or a record replaced while it is
-            # read, which Windows does not let another open do as Linux does;
-            # and a socket's buffering, which on Windows orders the frames
-            # read otherwise.
+            # which Windows does not allow; a folder removed, or renamed,
+            # while an entry in it is open, and a lock, a key file or a record
+            # replaced while it is read, which Windows does not let another
+            # open do as Linux does; and a socket's buffering, which on
+            # Windows orders the frames read otherwise.
             apps/xrio/test/CdpEndpoint.test.ts
             apps/xrio/test/EngineCommands.test.ts
             apps/xrio/test/EngineOffLoopback.test.ts
@@ -225,7 +222,7 @@ jobs:
             # refuses as not fully qualified; PATH joined with :; a home such
             # as /home/user; the hosted runner's size, whose warning that the
             # Content workers could take more than half its memory comes
-            # before the line read; and a path in a message, as above.
+            # before the line read.
             apps/xrio/test/Cli.test.ts
             apps/xrio/test/ConfigFile.test.ts
             apps/xrio/test/Settings.test.ts
