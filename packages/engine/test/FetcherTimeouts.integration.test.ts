@@ -5,7 +5,6 @@ import { Clock, Effect, Exit, FileSystem, Option } from "effect"
 import { TestClock } from "effect/testing"
 import ChildProcess from "node:child_process"
 import { syncBuiltinESMExports } from "node:module"
-import { fileURLToPath } from "node:url"
 import { vi } from "vitest"
 import * as Fetcher from "../src/Fetcher.ts"
 import { ArticleSite, engineLayer as articleEngineLayer } from "./ArticleSite.ts"
@@ -25,7 +24,7 @@ import { timeScale } from "./TimeScale.ts"
 
 /**
  * How far past its `timeoutMs` a Fetch may answer, as these tests time it,
- * when its own time ends it: it answers as its timer fires, and the Engine's
+ * in the wall-clock script cases. It answers as its timer fires, and the Engine's
  * thread runs the timer, and the answer after it, late while other work
  * holds the thread, as other Fetches' work does here. Twice the largest time
  * past `timeoutMs`, as the tests time it, among the Fetches the Fetch's own
@@ -38,7 +37,7 @@ import { timeScale } from "./TimeScale.ts"
 const answerLatenessMs = 2 * 7
 
 const spawn = ChildProcess.spawn
-const holdRender = fileURLToPath(new URL("./HoldFormatsRender.ts", import.meta.url))
+const holdRender = new URL("./HoldFormatsRender.ts", import.meta.url).href
 
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
