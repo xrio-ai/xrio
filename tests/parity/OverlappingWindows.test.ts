@@ -4,33 +4,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
-import { Effect, Schema } from "effect"
+import { visibilityPage, VisibilityReading } from "@xrio-dev/driver/test/VisibilityPage"
+import { Effect } from "effect"
 import { createServer } from "node:http"
 import { evaluate } from "./GraphicsPages.ts"
 import { browserEventBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
-
-// A page whose `window.reading` resolves 3 seconds after it starts to whether
-// it read itself hidden at any of its checks every 50 milliseconds, and how
-// many animation frames it got in its last second. A covered window's page
-// turns hidden about a second after it loads, where the browser follows
-// windows' occlusion, as on macOS. It checks by polling rather than with a
-// `visibilitychange` listener, so that what the page runs is the same whether
-// or not it turns hidden.
-const visibilityPage = `<!doctype html><script>
-const start = performance.now()
-let hidden = false
-let frames = 0
-setInterval(() => { if (document.visibilityState !== "visible") hidden = true }, 50)
-const count = (time) => {
-  if (time - start >= 2000) frames++
-  requestAnimationFrame(count)
-}
-requestAnimationFrame(count)
-window.reading = new Promise((resolve) => setTimeout(() => resolve({ hidden, frames }), 3000))
-</script>`
-
-const Reading = Schema.Struct({ hidden: Schema.Boolean, frames: Schema.Number })
 
 /**
  * Opens a page in each of three BrowserContexts of one browser, as the
@@ -52,7 +31,7 @@ const readOverlappingPages = Effect.fn("readOverlappingPages")(function*() {
   yield* Effect.forEach(pages, (page) => Page.navigate(page, url, { maxWait: browserEventBound }), {
     concurrency: "unbounded"
   })
-  return yield* Effect.forEach(pages, (page) => evaluate(page, "window.reading", Reading), {
+  return yield* Effect.forEach(pages, (page) => evaluate(page, "window.reading", VisibilityReading), {
     concurrency: "unbounded"
   })
 })

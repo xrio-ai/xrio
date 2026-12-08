@@ -13,6 +13,7 @@ import {
   Page,
   type Protocol
 } from "@xrio-dev/driver"
+import { visibilityPage, VisibilityReport, visibilityReportPath } from "@xrio-dev/driver/test/VisibilityPage"
 import {
   Clock,
   Duration,
@@ -176,47 +177,12 @@ const lifecycleReports = (received: ReadonlyArray<{ readonly line: string }>) =>
     return [{ when: report.get("when"), zone: report.get("zone"), froze: report.get("froze") === "true" }]
   })
 
-// A page that reports, as one `/visibility-report` request 3 seconds after it
-// starts, the number its URL's fragment gives it, which the site never sees,
-// whether it read itself hidden at any of its checks every 50 milliseconds,
-// and how many animation frames it got in its last second. A covered
-// window's page turns hidden about a second after it loads, where the
-// browser follows windows' occlusion, as on macOS. It checks by polling
-// rather than with a `visibilitychange` listener, which leaves what the page
-// runs the same whether or not it turns hidden.
-const visibilityPage = `<!DOCTYPE html><script>
-const start = performance.now()
-let hidden = false
-let frames = 0
-setInterval(() => { if (document.visibilityState !== "visible") hidden = true }, 50)
-const count = (time) => {
-  if (time - start >= 2000) frames++
-  requestAnimationFrame(count)
-}
-requestAnimationFrame(count)
-setTimeout(() => {
-  const page = location.hash.slice(1)
-  navigator.sendBeacon("/visibility-report?" + new URLSearchParams({ page, hidden: String(hidden), frames: String(frames) }))
-}, 3000)
-</script>`
-
-/**
- * A `/visibility` page's report: its number, whether it read itself hidden,
- * and its last second's frames. A report missing a field, or with a value the
- * page never sends, fails to decode rather than reading as visible.
- */
-const VisibilityReport = Schema.Struct({
-  page: Schema.String,
-  hidden: Schema.Literals(["true", "false"]),
-  frames: Schema.FiniteFromString
-})
-
 /** The fields of each report `/visibility` pages sent the site, not yet decoded. */
 const visibilityReports = (received: ReadonlyArray<{ readonly line: string }>) =>
   received.flatMap(({ line }) => {
     const target = line.split(" ")[1] ?? ""
-    return target.startsWith("/visibility-report?")
-      ? [Object.fromEntries(new URLSearchParams(target.slice("/visibility-report?".length)))]
+    return target.startsWith(`${visibilityReportPath}?`)
+      ? [Object.fromEntries(new URLSearchParams(target.slice(visibilityReportPath.length + 1)))]
       : []
   })
 
