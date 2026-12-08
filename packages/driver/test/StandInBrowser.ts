@@ -15,7 +15,8 @@ export const browserScript = Effect.fn("StandInBrowser.browserScript")(function*
  * A browser that answers on the DevTools pipes what a launch and a launcher
  * ask of it, prints a line as it starts, closes the pipes when asked to
  * close and, `shutsDownIn` milliseconds later, prints another line and exits,
- * as a process asserting while the browser shuts down does. Once its pipes
+ * as a process asserting while the browser shuts down does, first creating
+ * the file `STAND_IN_EXITED` names in its environment, if it names one. Once its pipes
  * close without being asked to close, as when the process that launched it
  * has ended, it exits after `lingers` milliseconds, or never, or, if it
  * `writes late`, once its user data directory is no longer a directory,
@@ -38,6 +39,11 @@ export const standInBrowser = (lingers: number | "forever" | "writes late" = 0, 
     "  \"SystemInfo.getProcessInfo\": { processInfo: [{ type: \"browser\", id: process.pid, cpuTime: 0 }] }",
     "}",
     "let closing = false",
+    // Its exit after a close, noted where the environment names a file, so a test can tell it from a kill.
+    "const exit = () => {",
+    "  if (process.env.STAND_IN_EXITED) require(\"node:fs\").writeFileSync(process.env.STAND_IN_EXITED, \"\")",
+    "  process.exit(0)",
+    "}",
     "let pending = \"\"",
     "process.stderr.write(\"Starting\\n\")",
     "commands.on(\"data\", (chunk) => {",
@@ -48,7 +54,7 @@ export const standInBrowser = (lingers: number | "forever" | "writes late" = 0, 
     "    replies.write(JSON.stringify({ id, result: results[method] ?? {} }) + \"\\0\")",
     "    if (method === \"Browser.close\") {",
     "      closing = true",
-    `      replies.end(() => setTimeout(() => process.stderr.write("Asserted while shutting down\\n", () => process.exit(0)), ${shutsDownIn}))`,
+    `      replies.end(() => setTimeout(() => process.stderr.write("Asserted while shutting down\\n", exit), ${shutsDownIn}))`,
     "    }",
     "  }",
     "})",

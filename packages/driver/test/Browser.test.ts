@@ -741,6 +741,29 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     { timeout: 15_000 }
   )
 
+  // Closing the scope once waited only for the browser to close its
+  // connection, which it does while it is still writing its profile, and then
+  // killed it. On Windows, the killed browser's files then held its launch's
+  // directory, which was left.
+  it.effect(
+    "lets a browser that closes its connection before it exits exit by itself, then removes its directory",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const exited = join(yield* fileSystem.makeTempDirectoryScoped(), "exited")
+        // Exits 2 seconds after it closes its connection, within the 5 seconds it gets.
+        const executablePath = yield* standInBrowser(0, 2_000)
+        const { userDataDir } = yield* Effect.scoped(Browser.launch({
+          ...options,
+          executablePath,
+          environment: { ...options.environment, STAND_IN_EXITED: exited }
+        }))
+        assert.isTrue(yield* fileSystem.exists(exited), "the browser exited by itself, not by a kill")
+        assert.isFalse(yield* fileSystem.exists(dirname(userDataDir)), "its launch's directory is removed")
+      }),
+    { timeout: 15_000 }
+  )
+
   it.effect("ends its stderr file as incomplete when a write fails, and keeps reading", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
