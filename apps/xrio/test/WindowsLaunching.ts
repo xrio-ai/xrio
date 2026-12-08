@@ -33,8 +33,14 @@ export const decoyTaskkill = Effect.fn("WindowsLaunching.decoyTaskkill")(functio
   return () => existsSync(marker)
 })
 
-/** How long a stand-in these cases start lives, at most, should nothing stop it. */
-const standInLife = 120_000
+/**
+ * How long a stand-in these cases start lives, should nothing stop it: past
+ * the 5 s a case waits for its browser to answer, so that one the stop
+ * missed still runs when the case looks, and short, since nothing else ends
+ * it. No case stops one by its process id, which Windows may by then have
+ * given another process.
+ */
+const standInLife = 30_000
 
 /** Whether the process numbered `pid` still runs. */
 export const running = (pid: number) => {
@@ -46,27 +52,13 @@ export const running = (pid: number) => {
   }
 }
 
-/**
- * The process ids a stand-in wrote to `file`, read once it has, stopped when
- * the scope closes where still running, by those ids, which are the
- * stand-ins' own, so that none outlives its case, whatever the case found.
- */
-const startedIn = Effect.fn("WindowsLaunching.startedIn")(function*(file: string) {
-  const read = () => existsSync(file) ? readFileSync(file, "utf8").split(" ").map(Number) : []
-  yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
-      for (const pid of read()) {
-        if (running(pid)) process.kill(pid)
-      }
-    })
-  )
-  return read
-})
+/** The process ids a stand-in wrote to `file`, none before it has. */
+const idsIn = (file: string) => () => existsSync(file) ? readFileSync(file, "utf8").split(" ").map(Number) : []
 
 /**
  * A browser in `folder` that never answers, and ends by itself after
- * `standInLife`. Gives its path, and its process id, read once it has
- * started; stopped when the scope closes, should it still run.
+ * `standInLife`. Gives its path, and its process id, which it writes as it
+ * starts: none before then.
  */
 export const silent = Effect.fn("WindowsLaunching.silent")(function*(folder: string) {
   const ids = win32.join(folder, "ids")
@@ -76,16 +68,16 @@ export const silent = Effect.fn("WindowsLaunching.silent")(function*(folder: str
     `require("node:fs").writeFileSync(${JSON.stringify(ids)}, String(process.pid))\n`
       + `setTimeout(() => process.exit(0), ${standInLife})\n`
   )
-  const read = yield* startedIn(ids)
-  return { browser, started: () => read()[0] ?? 0 }
+  const read = idsIn(ids)
+  return { browser, started: (): number | undefined => read()[0] }
 })
 
 /**
  * A browser in `folder` that never answers, and starts a child, as a
  * browser starts its own processes, each ending by itself after
  * `standInLife`. Gives its path, and the two process ids, the browser's and
- * its child's, read once it has started them; both stopped when the scope
- * closes, should either still run.
+ * its child's, which it writes once it has started the child: none before
+ * then.
  */
 export const silentWithChild = Effect.fn("WindowsLaunching.silentWithChild")(function*(folder: string) {
   const child = win32.join(folder, "child.exe")
@@ -100,12 +92,12 @@ export const silentWithChild = Effect.fn("WindowsLaunching.silentWithChild")(fun
       }, \`\${process.pid} \${started.pid}\`))\n`
       + `setTimeout(() => process.exit(0), ${standInLife})\n`
   )
-  const read = yield* startedIn(ids)
+  const read = idsIn(ids)
   return {
     browser,
-    started: () => {
-      const [browserId = 0, childId = 0] = read()
-      return { browser: browserId, child: childId }
+    started: (): { readonly browser: number; readonly child: number } | undefined => {
+      const [browserId, childId] = read()
+      return browserId === undefined || childId === undefined ? undefined : { browser: browserId, child: childId }
     }
   }
 })

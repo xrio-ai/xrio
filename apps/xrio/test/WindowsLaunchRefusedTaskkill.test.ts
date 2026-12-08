@@ -31,7 +31,9 @@ describe.runIf(process.platform === "win32")("a browser's stop on Windows where 
           Effect.flip(Effect.scoped(Browser.launch(launchOptions(browser, "5 seconds"))))
         )
         assert.include(error.message, "did not answer after starting")
-        assert.isFalse(running(started()), "the browser still runs")
+        const id = started()
+        assert.isDefined(id, "the browser did not write its id")
+        assert.isFalse(running(id), "the browser still runs")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 120_000 }
   )

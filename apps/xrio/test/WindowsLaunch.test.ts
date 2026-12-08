@@ -45,8 +45,10 @@ describe.runIf(process.platform === "win32")("a browser's start on Windows", () 
         )
         assert.include(error.message, "did not answer after starting")
         assert.isFalse(decoyStarted(), "the taskkill.exe PATH finds first was started")
-        // Both ended: the child too, which only a kill of the browser's process tree ends.
+        // Both started and wrote their ids, and both ended: the child too, which only a kill of the browser's process
+        // tree ends.
         const ids = started()
+        assert.isDefined(ids, "the browser and its child did not both write their ids")
         assert.isFalse(running(ids.browser), "the browser still runs")
         assert.isFalse(running(ids.child), "the browser's child still runs")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
