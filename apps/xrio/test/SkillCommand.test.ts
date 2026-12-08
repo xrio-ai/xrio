@@ -21,12 +21,11 @@ import {
 import { link, open, rename, unlink } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
-import { dirname, join, sep } from "node:path"
+import { dirname, join, sep, win32 } from "node:path"
 import { fileURLToPath } from "node:url"
 import { homeVariableOf, RelativeHome } from "xrio-contract"
-import { contentsUnopened } from "xrio-contract/windows"
 import { exitCodes } from "../src/ExitCode.ts"
-import { SkillPlacing, skillSource, stamped, writtenBy, writtenUnchanged } from "../src/SkillCommand.ts"
+import { rootOf, SkillPlacing, skillSource, stamped, writtenBy, writtenUnchanged } from "../src/SkillCommand.ts"
 import { deniedMark } from "./Denials.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -720,6 +719,19 @@ const madePassingNothing = Effect.fn("SkillCommand.test.madePassingNothing")(fun
 const subst = (...args: Array<string>) =>
   spawnSync(join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "subst.exe"), args, { windowsHide: true })
 
+/** A drive letter `subst` gives `backing`, a free one, as `X:`, taken away again when the scope closes. */
+const substituted = (backing: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const letter = ["X", "W", "V", "U", "T", "S", "R", "Q"].find((each) => !existsSync(`${each}:\\`))
+      assert.isDefined(letter)
+      const drive = `${letter ?? "X"}:`
+      assert.strictEqual(subst(drive, backing).status, 0)
+      return drive
+    }),
+    (drive) => Effect.sync(() => subst(drive, "/D"))
+  )
+
 describe.runIf(process.platform === "win32")("xrio skill install on Windows, by the folders' access lists", () => {
   /** Everyone, by its security identifier, as `icacls` takes it. */
   const everyone = "*S-1-1-0"
@@ -830,39 +842,49 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       assert.strictEqual(again.stdout, `Claude Code: ${join(home, claude)} is up to date\n`)
     }).pipe(Effect.scoped))
 
-  it.effect("replaces with --force a file whose contents could not be opened, told from its entry, and refuses it without", () =>
-    Effect.gen(function*() {
-      const home = yield* folder
-      mkdirSync(join(home, dirname(claude)), { recursive: true })
-      writeFileSync(join(home, claude), "unopened\n")
-      const calls = contentsFailWith(yield* WindowsEntryCalls.Calls, contentsUnopened)
-      const kept = yield* install(home, ["--tool", "claude"]).pipe(
-        Effect.provideService(WindowsEntryCalls.Calls, calls)
-      )
-      assert.strictEqual(kept.code, exitCodes.invalid_request)
-      assert.include(kept.stderr, `${join(home, claude)} is not a skill file xrio skill install wrote`)
-      const forced = yield* install(home, ["--tool", "claude", "--force"]).pipe(
-        Effect.provideService(WindowsEntryCalls.Calls, calls)
-      )
-      assert.strictEqual(forced.code, 0, forced.stderr)
-      assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
-    }).pipe(Effect.scoped))
-
-  it.effect("keeps a file whose read failed otherwise than at the open, with --force too, saying why", () =>
+  it.effect("keeps a file whose contents could not be read, with --force too, saying what to do", () =>
     Effect.gen(function*() {
       const home = yield* folder
       mkdirSync(join(home, dirname(claude)), { recursive: true })
       writeFileSync(join(home, claude), "kept\n")
-      const calls = contentsFailWith(yield* WindowsEntryCalls.Calls, "reading its contents failed")
-      const ran = yield* install(home, ["--tool", "claude", "--force"]).pipe(
-        Effect.provideService(WindowsEntryCalls.Calls, calls)
+      // The read's refusal of the open, as for a file whose data this user may not read or one in use, and a failure
+      // once open: neither tells a refusal of the data from a sharing violation, so neither is replaced unread.
+      for (
+        const reason of [
+          "it is there, but it could not be opened to read its owner, access list and contents, plainly or with backup "
+          + "semantics",
+          "reading its contents failed"
+        ]
+      ) {
+        const calls = contentsFailWith(yield* WindowsEntryCalls.Calls, reason)
+        for (const args of [["--tool", "claude"], ["--tool", "claude", "--force"]]) {
+          const ran = yield* install(home, args).pipe(Effect.provideService(WindowsEntryCalls.Calls, calls))
+          assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
+          assert.include(
+            ran.stderr,
+            `${join(home, claude)}: its owner, access list and contents could not be read: ${reason}: move it away, `
+              + "or make it readable to this user, and run xrio skill install again"
+          )
+          assert.strictEqual(readFileSync(join(home, claude), "utf8"), "kept\n")
+          assert.deepStrictEqual(readdirSync(join(home, dirname(claude))), ["SKILL.md"])
+        }
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("writes no skill file this user could not read back, leaving nothing in its folder", () =>
+    Effect.gen(function*() {
+      const home = yield* folder
+      mkdirSync(join(home, ".claude", "skills"), { recursive: true })
+      const user = yield* AccessList.user
+      // Every right on the folder itself, and a write alone passed on to a file made in it: every list's check passes.
+      yield* WindowsSecurity.makeFolder(
+        join(home, dirname(claude)),
+        `D:PAI(A;;FA;;;${user})(A;OIIO;GW;;;${user})(A;;FA;;;SY)`
       )
-      assert.strictEqual(ran.code, exitCodes.internal)
-      assert.include(
-        ran.stderr,
-        `${join(home, claude)}: its owner and access list could not be read: reading its contents failed`
-      )
-      assert.strictEqual(readFileSync(join(home, claude), "utf8"), "kept\n")
+      const ran = yield* install(home, ["--tool", "claude"])
+      assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
+      assert.include(ran.stderr, `${join(home, claude)}: the file written for it could not be read back by this user`)
+      assert.deepStrictEqual(readdirSync(join(home, dirname(claude))), [])
     }).pipe(Effect.scoped))
 
   it.effect("replaces with --force a file link of this user's, never what it leads to, and refuses it without", () =>
@@ -926,25 +948,40 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       assert.deepStrictEqual(readdirSync(join(claudeFolder, "State")), [])
     }).pipe(Effect.scoped))
 
-  it.effect("walks the folders a substituted drive stands for, and refuses one another account may change", () =>
+  it.effect("refuses a substituted drive, by its folder or through a junction above it, writing nothing", () =>
     Effect.gen(function*() {
       const home = yield* folder
       const parent = yield* folder
-      mkdirSync(join(parent, "claude"))
-      // Everyone may delete what the folder above the drive's folder holds, and so put another folder in its place.
-      icacls(parent, "/grant", `${everyone}:(DC)`)
-      const letter = ["X", "W", "V", "U", "T", "S", "R", "Q"].find((each) => !existsSync(`${each}:\\`))
-      assert.isDefined(letter)
-      const drive = `${letter ?? "X"}:`
-      yield* Effect.acquireRelease(
-        Effect.sync(() => assert.strictEqual(subst(drive, join(parent, "claude")).status, 0)),
-        () => Effect.sync(() => subst(drive, "/D"))
+      mkdirSync(join(parent, "target", "claude"), { recursive: true })
+      // A junction above the drive's folder, which a walk from the drive's own root does not see.
+      symlinkSync(join(parent, "target"), join(parent, "junction"), "junction")
+      for (const backing of [join(parent, "target", "claude"), join(parent, "junction", "claude")]) {
+        const drive = yield* substituted(backing)
+        const ran = yield* install(home, ["--tool", "claude"], home, `${drive}\\`)
+        assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
+        assert.include(ran.stderr, `${drive}\\: its drive stands for ${realpathSync.native(join(parent, "target"))}`)
+        assert.include(ran.stderr, "name the folder by its own path")
+        assert.deepStrictEqual(entries(join(parent, "target", "claude")), [])
+        yield* Effect.sync(() => subst(drive, "/D"))
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("installs by a short name, as RUNNER~1, on the drive it names", () =>
+    Effect.gen(function*() {
+      const home = yield* folder
+      const long = join(home, "a long folder name")
+      mkdirSync(long)
+      // Windows' own short name of the folder, as `cmd` gives it.
+      const shown = spawnSync(
+        join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "cmd.exe"),
+        ["/d", "/c", `for %I in ("${long}") do @echo %~sI`],
+        { windowsHide: true, encoding: "utf8" }
       )
-      const ran = yield* install(home, ["--tool", "claude"], home, `${drive}\\`)
-      assert.strictEqual(ran.code, exitCodes.invalid_request)
-      // Named as the drive's folder resolves, its short names long.
-      assert.include(ran.stderr, `${realpathSync.native(parent)}: its access list lets S-1-1-0 (Everyone)`)
-      assert.deepStrictEqual(entries(join(parent, "claude")), [])
+      const short = shown.stdout.trim()
+      assert.include(win32.basename(short), "~", shown.stderr)
+      const ran = yield* install(home, ["--tool", "claude"], home, short)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(readFileSync(join(long, "skills", "xrio", "SKILL.md"), "utf8"), installed)
     }).pipe(Effect.scoped))
 
   it.effect("refuses a junction on the way, writing nothing where it leads", () =>
@@ -1052,6 +1089,32 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       assert.strictEqual(ran.stdout, "")
       assert.deepStrictEqual(entries(join(home, ".claude", "skills", "xrio")), [])
     }).pipe(Effect.scoped))
+})
+
+/** A server's or a share's name, or a part of a path: no separator, which Windows' reading of a name excludes. */
+const Name = Schema.String.check(Schema.isPattern(/^[^\\/]+$/u))
+
+describe("the root of a path on Windows", () => {
+  it.prop(
+    "is a share's server and name in either device form, whatever its separators at the end and the parts below",
+    [Name, Name, Schema.Boolean, Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })), Schema.Array(Name)],
+    ([server, shareName, dot, ending, below]) => {
+      const share = `\\\\${dot ? "." : "?"}\\UNC\\${server}\\${shareName}`
+      const path = `${share}${"\\".repeat(ending)}${below.map((part) => `\\${part}`).join("")}`
+      const root = rootOf(path)
+      assert.strictEqual(root.replace(/\\$/u, ""), share)
+      assert.isTrue(root === share || root === `${share}\\`, root)
+    }
+  )
+
+  it.prop(
+    "is a drive path's root as Node's win32.parse gives it",
+    [Schema.String.check(Schema.isPattern(/^[A-Za-z]$/u)), Schema.Array(Name)],
+    ([letter, below]) => {
+      const path = `${letter}:\\${below.join("\\")}`
+      assert.strictEqual(rootOf(path), win32.parse(path).root)
+    }
+  )
 })
 
 describe("the skill file's stamp", () => {

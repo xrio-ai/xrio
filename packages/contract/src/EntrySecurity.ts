@@ -435,15 +435,6 @@ const unopened = (contents: boolean) =>
   }, plainly or with backup semantics`
 
 /**
- * Why a read of an entry with its contents is refused when neither open gave
- * a handle (`unopened`), word for word: the open itself was refused, as when
- * this account may not read the entry's data, and not a read once open. A
- * caller that may go on with the entry's owner and list alone, read again
- * without its contents, tells this refusal from any other by it.
- */
-export const contentsUnopened = unopened(true)
-
-/**
  * The start of a name in Windows' extended form that names a drive, as
  * `\\?\C:\`, or a share, as `\\?\UNC\server\share`, with the share as its
  * group, and the separator after the share where there is one. The server's and

@@ -19,7 +19,6 @@ import {
 import { win32 } from "node:path"
 import { fileURLToPath } from "node:url"
 import { isFullyQualifiedOn } from "xrio-contract"
-import { contentsUnopened } from "xrio-contract/windows"
 import { parse } from "yaml"
 import { Place } from "./ConfigFile.ts"
 import { Exit, exitCodes } from "./ExitCode.ts"
@@ -347,7 +346,17 @@ const deviceShareRoot = /^\\\\[?.]\\UNC\\[^\\]+\\[^\\]+\\?/iu
 const withoutEndingSeparator = (path: string) => path.replace(/\\+$/u, "")
 
 /** The root of `path`'s drive or share, `path` a full path as Node resolves it: a share's as a device path too. */
-const rootOf = (path: string) => deviceShareRoot.exec(path)?.[0] ?? win32.parse(path).root
+export const rootOf = (path: string) => deviceShareRoot.exec(path)?.[0] ?? win32.parse(path).root
+
+/**
+ * The drive or share `root`, a root as `rootOf` gives it, names, so that two
+ * spellings of one root compare equal: without a device path's prefix, a
+ * share's `\\?\UNC\` read as `\\`, without the separators that end it,
+ * and in upper case, as Windows reads a drive's letter and a share's name.
+ */
+const rootKey = (root: string) =>
+  withoutEndingSeparator(root).replace(/^\\\\[?.]\\UNC\\/iu, "\\\\").replace(/^\\\\[?.]\\(?=[A-Za-z]:)/u, "")
+    .toUpperCase()
 
 /** Every folder from the root of `path`'s drive or share (`rootOf`) down to `path`, the root first. */
 const foldersDownTo = (path: string) => {
@@ -386,11 +395,13 @@ const foldersDownTo = (path: string) => {
  * period or a space (`AccessList.readAsAnotherName`), which Windows drops
  * from the part when a prefix of the path that ends there is read, so that
  * the walk would read another folder than the one the install goes through.
- * The folders below the root `base` resolves to are walked too, where it
- * differs from `base` by more than its letters' case, as a drive letter that
- * `subst` gives a folder, or one that names a share, resolves to the folder
- * it stands for: whoever may change a folder above that one may change where
- * the drive letter leads.
+ * It is refused, too, where the file system resolves `base` on another
+ * drive or share than the one it names, as through a drive letter `subst`
+ * gives a folder, or one that names a share: whoever may change a folder
+ * above that one, or a junction on the way to it, which the walk from the
+ * drive's own root does not see, may change where the drive letter leads.
+ * Only the root is compared, so a short name, as `RUNNER~1`, or another
+ * case of a name below it, is taken.
  *
  * A missing folder is first judged by the list the folder above would give
  * it (`AccessList.passedToFolder`), so that one that would be refused is not
@@ -439,10 +450,14 @@ const ownFoldersOnWindows = Effect.fn("SkillCommand.ownFoldersOnWindows")(functi
   })
   let above: AccessList.Read | undefined
   for (const folder of foldersDownTo(resolved)) above = yield* judged(folder, yield* readAt(folder), "Above", false)
-  // The folder a drive letter stands for, or a share a drive letter names, as the file system resolves `base`.
+  // A drive letter that stands for a folder, or names a share, resolves on another drive or share.
   const real = yield* systemCall(() => realpath(resolved)).pipe(Effect.mapError(({ code }) => lookupFailed(base, code)))
-  if (withoutEndingSeparator(real).toUpperCase() !== withoutEndingSeparator(resolved).toUpperCase()) {
-    for (const folder of foldersDownTo(real)) yield* judged(folder, yield* readAt(folder), "Above", false)
+  if (rootKey(rootOf(real)) !== rootKey(rootOf(resolved))) {
+    return yield* new SkillRefused({
+      reason: `${base}: its drive stands for ${real}, as a drive subst gives a folder or one that names a share does, `
+        + "and whoever may change a folder or a junction on the way to that one may change where it leads: name the "
+        + "folder by its own path"
+    })
   }
   let folder = resolved
   for (const [index, part] of parts.entries()) {
@@ -583,15 +598,20 @@ const fileOf = (bytes: Uint8Array): Existing => {
  * it holds may change after it is read: one `--force` replaces with a file
  * that takes its folder's list. A file whose contents could not be opened,
  * as one whose data this user may not read, though its entry could be, is
- * one `xrio` did not write too, told from that entry; told by the read's own
- * refusal of the open (`contentsUnopened`), so that any other failure, as of
- * a read once the file is open, ends the run and keeps the file.
+ * A file whose contents could not be read, as one whose data this user may
+ * not read, ends the run and is kept, `--force` or not, since the read
+ * cannot tell a refusal of its data from a sharing violation of a file in
+ * use, which `--force` must not replace unread.
  */
 const existingOnWindows = Effect.fn("SkillCommand.existingOnWindows")(function*(path: string) {
   const calls = yield* WindowsEntryCalls.Calls
   const found = yield* calls.read(path, mostRead).pipe(
-    Effect.catch((error) => error.reason === contentsUnopened ? calls.read(path) : Effect.fail(error)),
-    Effect.mapError(unread(path))
+    Effect.mapError((error) =>
+      new SkillNotWritten({
+        reason: `${path}: its owner, access list and contents could not be read: ${error.reason}: move it away, or `
+          + "make it readable to this user, and run xrio skill install again"
+      })
+    )
   )
   if (found === undefined) return { _tag: "Nothing" } satisfies Existing
   const user = yield* AccessList.user.pipe(Effect.mapError(unread(path)))
@@ -643,6 +663,10 @@ export const SkillPlacing = Context.Reference<PlacingCalls>("xrio/xrio/SkillComm
  * file, if it stays, is `.SKILL.md.<twelve hexadecimal digits>` beside the
  * skill file, which no tool reads as a skill and no later run removes.
  *
+ * On Windows, the new file is read back before it is put in place
+ * (`readsBack`), and removed, as on any failure, when it cannot be read or
+ * reads back otherwise.
+ *
  * It is not synced to the disk before it is put in place: a loss of power
  * just after it can leave the file empty, which the next run refuses as a
  * file it did not write, until it is run with `--force`. That keeps the
@@ -667,9 +691,10 @@ const writeWhole = Effect.fn("SkillCommand.writeWhole")(function*(
   folder: string,
   text: string,
   replace: boolean,
-  separator: string
+  onWindows: boolean
 ) {
   const calls = yield* SkillPlacing
+  const separator = onWindows ? win32.sep : "/"
   const path = `${folder}${separator}${skillFileName}`
   const staged = `${folder}${separator}.${skillFileName}.${randomBytes(6).toString("hex")}`
   // Windows has no `O_NOFOLLOW`, which Node leaves undefined there: an exclusive create takes no name already there,
@@ -722,6 +747,7 @@ const writeWhole = Effect.fn("SkillCommand.writeWhole")(function*(
       Effect.gen(function*() {
         yield* writing(folder, () => file.writeFile(text))
         yield* writing(folder, () => file.close())
+        if (onWindows) yield* readsBack(staged, path, text)
         return yield* putInPlace
       }),
     // Run only once this run's open made the new file: closed, its own failure let go, and removed unless put in
@@ -753,6 +779,34 @@ const writeWhole = Effect.fn("SkillCommand.writeWhole")(function*(
   )
   return { path, left }
 })
+
+/**
+ * On Windows, the new file at `staged`, for the skill file's place `path`,
+ * read back whole by a plain open, as the tool opens the skill, with no
+ * backup semantics, and compared with `text`, the bytes written: a folder
+ * may pass on to a file made in it a list that lets this user write it but
+ * not read it, which the lists' checks do not tell, since which groups this
+ * user is in is not read. A file this user may not read is a refusal; one
+ * that cannot be read for another reason, or reads back otherwise, a step
+ * that failed.
+ */
+const readsBack = (staged: string, path: string, text: string) =>
+  systemCall(() => readFile(staged)).pipe(
+    Effect.mapError(({ code }) =>
+      code === "EACCES" || code === "EPERM"
+        ? new SkillRefused({
+          reason: `${path}: the file written for it could not be read back by this user${
+            codeWords(code)
+          }, as its folder passes on to a file made in it a list that does not let this user read it: ${advice}`
+        })
+        : new SkillNotWritten({ reason: `${path}: the file written for it could not be read back${codeWords(code)}` })
+    ),
+    Effect.flatMap((bytes) =>
+      bytes.equals(Buffer.from(text, "utf8"))
+        ? Effect.void
+        : Effect.fail(new SkillNotWritten({ reason: `${path}: the file written for it reads back otherwise` }))
+    )
+  )
 
 /** What `xrio skill install` did for one tool. */
 type Outcome = "written" | "updated" | "replaced" | "unchanged"
@@ -822,7 +876,7 @@ const placeIn = Effect.fn("SkillCommand.placeIn")(function*(
         : `${place} is not a skill file xrio skill install wrote: give --force to replace it, or move it away`
     })
   }
-  const { path, left } = yield* writeWhole(folder, text, existing._tag !== "Nothing", onWindows ? win32.sep : "/")
+  const { path, left } = yield* writeWhole(folder, text, existing._tag !== "Nothing", onWindows)
   const outcome: Outcome = existing._tag === "Nothing" ? "written" : ours ? "updated" : "replaced"
   return { path, outcome, groupWritable, left }
 })
