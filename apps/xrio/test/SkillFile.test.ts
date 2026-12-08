@@ -9,6 +9,7 @@ import { xrio } from "../src/Cli.ts"
 import { engineNotRunning, engineRunning, engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import { fileJsonSchema } from "../src/Settings.ts"
 import { skillFolders, skillSource, stamped, writtenBy, writtenUnchanged } from "../src/SkillCommand.ts"
+import { widevineShips } from "../src/WidevineRelease.ts"
 import { commandsOf, settingsFlagNames, typed } from "./CommandFlags.ts"
 import { xrio as runXrio } from "./Xrio.ts"
 
@@ -147,8 +148,17 @@ interface Surface {
 const settings = settingsFlagNames
 
 /**
- * Every command below a tree's root, by its path, as `CommandSpec` resolves
- * it, with the flags every command takes, those the root itself takes of
+ * Whether a package carries the subcommand `name` of the command at `path`:
+ * every one but `xrio browser widevine` while `widevineShips` keeps the
+ * Widevine commands out of packages, since the skill file is packed with the
+ * command and describes the command as packed.
+ */
+const carried = (path: ReadonlyArray<string>, name: string) =>
+  widevineShips || path.join(" ") !== "browser" || name !== "widevine"
+
+/**
+ * Every command below a tree's root that a package carries (`carried`), by
+ * its path, as `CommandSpec` resolves it, with the flags every command takes, those the root itself takes of
  * its own, which a test holds to none for `xrio`, every negation any
  * command takes, the names and negations of every flag that makes the
  * parser act at once, before it judges the rest of the line, which an
@@ -194,10 +204,12 @@ const surfacesOf = (tree: Command.Command.Any) => {
         takesSettings: taken.length > 0,
         settingsTaken: taken.length,
         negations: new Set(accepted.flatMap((flag) => flag.negation === undefined ? [] : [`--${flag.negation}`])),
-        subcommands: spec.subcommands.map((subcommand) => subcommand.name)
+        subcommands: spec.subcommands.map((subcommand) => subcommand.name).filter((name) => carried(path, name))
       })
     }
-    for (const subcommand of spec.subcommands) walk([...path, subcommand.name])
+    for (const subcommand of spec.subcommands) {
+      if (carried(path, subcommand.name)) walk([...path, subcommand.name])
+    }
   }
   walk([])
   return { commands: found, globals: shared, rootOwn: own, negations, actions, choices, longAliases }
