@@ -31,8 +31,7 @@
 //    be, none in progress cancelled; and docker-hub runs after ghcr and
 //    pushes only the archive ghcr pushed.
 import { spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -695,24 +694,27 @@ for (const [rule, what, edit] of edits) {
   }
 }
 
-// Run the publish steps against a file-backed registry. The latest copy can
-// fail before the registry changes its tag or after the change takes effect.
-const manifestDigest = (manifest) => "sha256:" + createHash("sha256").update(manifest).digest("hex")
+// Run the publish steps against a file-backed registry. It reads the OCI
+// layout that the real wrapper produces and can fail the latest copy or reads.
 const registryFixture = () => {
   const work = mkdtempSync(join(tmpdir(), "image-source-promotion-"))
   const state = join(work, "tags.json")
   const initial = { latest: "old image", "latest-source": "old source" }
+  // An empty XZ stream is enough for the wrapper, which moves bytes from a checked bundle.
+  const bundle = Buffer.from("/Td6WFoAAATm1rRGAAAAABzfRCEFfllZ", "base64")
   try {
-    writeFileSync(join(work, "python3"), "#!/bin/sh\nprintf '%s\\n' '" + manifestDigest("new source") + "'\n", {
-      mode: 0o755
-    })
+    mkdirSync(join(work, "image"))
+    writeFileSync(join(work, "image", "xrio-image-source.tar.xz"), bundle)
     writeFileSync(
       join(work, "skopeo"),
       `#!/usr/bin/env node
 const { readFileSync, writeFileSync } = require("node:fs")
 const { createHash } = require("node:crypto")
+const { join } = require("node:path")
 const state = process.env.FIXTURE_TAGS
-const tags = JSON.parse(readFileSync(state, "utf8"))
+const registry = JSON.parse(readFileSync(state, "utf8"))
+const { tags } = registry
+const save = () => writeFileSync(state, JSON.stringify(registry))
 const [command, ...args] = process.argv.slice(2)
 const manifestOf = (ref) => ref.includes("@")
   ? Object.values(tags).concat("old source").find((value) =>
@@ -721,32 +723,59 @@ const manifestOf = (ref) => ref.includes("@")
 if (command === "list-tags") {
   console.log(JSON.stringify({ Tags: Object.keys(tags) }))
 } else if (command === "inspect") {
-  const manifest = manifestOf(args.at(-1))
+  const ref = args.at(-1)
+  if (ref.endsWith(":latest") && registry.promotionFailed) {
+    registry.readbacks += 1
+    save()
+    if (registry.readbacks <= Number(process.env.FIXTURE_FAILED_READS)) process.exit(1)
+  }
+  const manifest = manifestOf(ref)
   if (manifest === undefined) process.exit(1)
   process.stdout.write(manifest)
 } else if (command === "copy") {
   const [from, to] = args.slice(-2)
   const tag = to.split(":").at(-1)
-  if (tag === "latest" && process.env.FIXTURE_COPY_REACHED_REGISTRY === "false") process.exit(1)
-  tags[tag] = from.startsWith("oci:") ? "new source" : from.startsWith("docker-archive:") ? "new image" : manifestOf(from)
-  writeFileSync(state, JSON.stringify(tags))
-  if (tag === "latest") process.exit(1)
+  if (tag === "latest") {
+    tags.latest = process.env.FIXTURE_LATEST_AFTER_COPY
+    registry.promotionFailed = true
+    save()
+    process.exit(1)
+  }
+  if (from.startsWith("oci:")) {
+    const [, layout, ref] = from.split(":")
+    const { manifests } = JSON.parse(readFileSync(join(layout, "index.json"), "utf8"))
+    const descriptor = manifests.find((entry) => entry.annotations["org.opencontainers.image.ref.name"] === ref)
+    tags[tag] = readFileSync(join(layout, "blobs", "sha256", descriptor.digest.split(":")[1]), "utf8")
+  } else {
+    tags[tag] = from.startsWith("docker-archive:") ? "new image" : manifestOf(from)
+  }
+  save()
 } else {
   process.exit(1)
 }
 `,
       { mode: 0o755 }
     )
+    const cases = [
+      { latest: "old image", failedReads: 0, readbacks: 1, restored: true, inconclusive: false },
+      { latest: "new image", failedReads: 0, readbacks: 1, restored: false, inconclusive: false },
+      { latest: "old image", failedReads: 1, readbacks: 2, restored: true, inconclusive: false },
+      { latest: "new image", failedReads: 1, readbacks: 2, restored: false, inconclusive: false },
+      { latest: "new image", failedReads: 2, readbacks: 2, restored: false, inconclusive: true },
+      { latest: "another image", failedReads: 1, readbacks: 2, restored: false, inconclusive: true }
+    ]
     for (const name of ["ghcr", "docker-hub"]) {
       const step = stepNamed(parse(text).jobs[name], "Push the image")
-      for (const reachedRegistry of [false, true]) {
-        writeFileSync(state, JSON.stringify(initial))
+      for (const { latest, failedReads, readbacks, restored, inconclusive } of cases) {
+        rmSync(join(work, "source-oci"), { recursive: true, force: true })
+        writeFileSync(state, JSON.stringify({ tags: initial, promotionFailed: false, readbacks: 0 }))
         const run = spawnSync("bash", ["-e", "-o", "pipefail", "-c", step.run], {
           env: {
             ...process.env,
             PATH: work + ":" + process.env.PATH,
             FIXTURE_TAGS: state,
-            FIXTURE_COPY_REACHED_REGISTRY: String(reachedRegistry),
+            FIXTURE_LATEST_AFTER_COPY: latest,
+            FIXTURE_FAILED_READS: String(failedReads),
             LATEST: "true",
             VERSION: "0.2.0",
             REGISTRY: step.env.REGISTRY,
@@ -754,14 +783,20 @@ if (command === "list-tags") {
           },
           encoding: "utf8"
         })
-        const tags = JSON.parse(readFileSync(state, "utf8"))
-        const expected = reachedRegistry ? { latest: "new image", "latest-source": "new source" } : initial
+        const registry = JSON.parse(readFileSync(state, "utf8"))
+        const { tags } = registry
+        const source = tags["0.2.0-source"]
+        const expectedSource = restored ? initial["latest-source"] : source
+        const diagnosed = run.stdout.includes("Could not confirm the registry's latest image digest after promotion.")
         if (
-          run.status !== 1 || tags.latest !== expected.latest || tags["latest-source"] !== expected["latest-source"]
-          || tags["0.2.0"] !== "new image" || tags["0.2.0-source"] !== "new source"
+          run.status !== 1 || registry.readbacks !== readbacks || diagnosed !== inconclusive
+          || tags.latest !== latest || tags["latest-source"] !== expectedSource
+          || tags["0.2.0"] !== "new image" || !source?.includes("application/vnd.oci.image.manifest.v1+json")
         ) {
           failures.push(
-            name + " did not preserve the matching latest tags on a failed promotion: " + JSON.stringify(tags)
+            name + " did not preserve the matching latest tags on a failed promotion"
+              + " (latest after copy: " + latest + ", failed reads: " + failedReads + "): "
+              + JSON.stringify(registry) + "\n" + run.stdout + run.stderr
           )
         }
       }

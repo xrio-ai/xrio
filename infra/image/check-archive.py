@@ -272,9 +272,13 @@ def check(path, commit, version, unpinned=False, release_list=None, sha256_file=
         first = None
         if release_list is not None:
             with open(release_list, encoding="utf-8") as stream:
-                first = json.load(stream)["builds"][0]
-        if first is not None and pin != pin_of_build(first):
-            raise Refused("the image's package pins a different build than the release list's first build")
+                try:
+                    first = json.load(stream)["builds"][0]
+                    expected_pin = pin_of_build(first)
+                except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                    raise Refused("the release list has no valid first build") from None
+            if pin != expected_pin:
+                raise Refused("the image's package pins a different build than the release list's first build")
         files, stream = open_file(archive, where[DATABASE], DATABASE)
         with files:
             database_sum, database_size = sha256_of(stream)

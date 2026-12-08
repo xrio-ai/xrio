@@ -213,6 +213,18 @@ class CheckArchive(unittest.TestCase):
         with self.assertRaisesRegex(check_archive.Refused, "pins a different build"):
             check_archive.check(path, COMMIT, VERSION, release_list=release_list)
 
+    def test_release_list_refuses_a_null_first_build(self):
+        path = archive(self.folder.name)
+        release_list = Path(self.folder.name) / "release-list.json"
+        release_list.write_text(json.dumps({"builds": [None, pin()]}), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-B", str(TOOL), "--release-list", str(release_list), str(path), COMMIT, VERSION],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("the release list has no valid first build", result.stderr)
+
     def test_refuses_a_replacement_image_for_the_same_release(self):
         original = archive(self.folder.name)
         digest = Path(self.folder.name) / "xrio-image.sha256"
