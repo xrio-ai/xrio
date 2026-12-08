@@ -10,6 +10,7 @@ import { basename } from "node:path"
 import { joinedAsWritten } from "../src/Folders.ts"
 import * as LinuxMove from "../src/LinuxMove.ts"
 import * as WidevineDownload from "../src/WidevineDownload.ts"
+import * as WidevineFolder from "../src/WidevineFolder.ts"
 import { keyOf } from "./Crx3Files.ts"
 import { fileOf, id, library, moduleArchive, publisher, updateServer, version } from "./WidevineServer.ts"
 
@@ -45,14 +46,14 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         assert.deepStrictEqual(done, { version, folder: joinedAsWritten(folder, version), inPlaceAlready: false })
         assert.deepStrictEqual(yield* namesIn(folder), [version])
         assert.deepStrictEqual(
-          yield* fileSystem.readFile(joinedAsWritten(done.folder, ...WidevineDownload.libraryPath)),
+          yield* fileSystem.readFile(joinedAsWritten(done.folder, ...WidevineFolder.libraryPath)),
           library
         )
         assert.strictEqual((yield* fileSystem.stat(folder)).mode & 0o777, 0o700)
         assert.strictEqual((yield* fileSystem.stat(done.folder)).mode & 0o777, 0o700)
         assert.strictEqual((yield* fileSystem.stat(joinedAsWritten(done.folder, "manifest.json"))).mode & 0o777, 0o600)
         // The record of the library, which a later run checks the library against.
-        const record = joinedAsWritten(done.folder, WidevineDownload.recordName)
+        const record = joinedAsWritten(done.folder, WidevineFolder.recordName)
         assert.deepStrictEqual(JSON.parse(yield* fileSystem.readFileString(record)), {
           length: library.length,
           sha256: createHash("sha256").update(library).digest("hex")
@@ -110,7 +111,7 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         const { asked, source } = yield* updateServer(fileOf())
         const folder = yield* widevineFolder
         const done = yield* downloadFrom(folder, source)
-        const libraryFile = joinedAsWritten(done.folder, ...WidevineDownload.libraryPath)
+        const libraryFile = joinedAsWritten(done.folder, ...WidevineFolder.libraryPath)
         // Cut to its first byte, as a stopped copy may leave it: its manifest still names the version.
         yield* fileSystem.truncate(libraryFile, 1)
         const cut = yield* Effect.flip(downloadFrom(folder, source))
@@ -121,7 +122,7 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         assert.strictEqual((yield* fileSystem.stat(libraryFile)).size, 1n)
         // Whole again, without its record, as a folder no download wrote.
         yield* fileSystem.writeFile(libraryFile, library)
-        yield* fileSystem.remove(joinedAsWritten(done.folder, WidevineDownload.recordName))
+        yield* fileSystem.remove(joinedAsWritten(done.folder, WidevineFolder.recordName))
         const unrecorded = yield* Effect.flip(downloadFrom(folder, source))
         assert.match(unrecorded.message, /is there and is no module of version .*: The module holds no record/)
         assert.deepStrictEqual(yield* namesIn(done.folder), ["_platform_specific", "manifest.json"])
@@ -173,11 +174,11 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         for (const manifest of ["file", "pipe"] as const) {
           const folder = yield* widevineFolder
           const module = joinedAsWritten(folder, version)
-          yield* fileSystem.makeDirectory(joinedAsWritten(module, ...WidevineDownload.libraryPath.slice(0, -1)), {
+          yield* fileSystem.makeDirectory(joinedAsWritten(module, ...WidevineFolder.libraryPath.slice(0, -1)), {
             recursive: true,
             mode: 0o700
           })
-          yield* fileSystem.writeFile(joinedAsWritten(module, ...WidevineDownload.libraryPath), new Uint8Array())
+          yield* fileSystem.writeFile(joinedAsWritten(module, ...WidevineFolder.libraryPath), new Uint8Array())
           if (manifest === "pipe") execFileSync("mkfifo", [joinedAsWritten(module, "manifest.json")])
           else yield* fileSystem.writeFileString(joinedAsWritten(module, "manifest.json"), JSON.stringify({ version }))
           const failed = yield* Effect.flip(downloadFrom(folder, source))
@@ -219,7 +220,7 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         const making = Layer.succeed(FileSystem.FileSystem, {
           ...fileSystem,
           readFile: (path) =>
-            basename(path) === WidevineDownload.libraryPath.at(-1) && path.includes("/.module-")
+            basename(path) === WidevineFolder.libraryPath.at(-1) && path.includes("/.module-")
               ? Effect.andThen(fileSystem.makeDirectory(target, { mode: 0o700 }), fileSystem.readFile(path))
               : fileSystem.readFile(path)
         })
@@ -254,14 +255,14 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         // A folder of the version with an empty library and a record that gives it, whole, as one could be written.
         const { asked, source } = yield* updateServer(fileOf())
         const module = joinedAsWritten(folder, version)
-        yield* fileSystem.makeDirectory(joinedAsWritten(module, ...WidevineDownload.libraryPath.slice(0, -1)), {
+        yield* fileSystem.makeDirectory(joinedAsWritten(module, ...WidevineFolder.libraryPath.slice(0, -1)), {
           recursive: true,
           mode: 0o700
         })
-        yield* fileSystem.writeFile(joinedAsWritten(module, ...WidevineDownload.libraryPath), new Uint8Array())
+        yield* fileSystem.writeFile(joinedAsWritten(module, ...WidevineFolder.libraryPath), new Uint8Array())
         yield* fileSystem.writeFileString(joinedAsWritten(module, "manifest.json"), JSON.stringify({ version }))
         yield* fileSystem.writeFileString(
-          joinedAsWritten(module, WidevineDownload.recordName),
+          joinedAsWritten(module, WidevineFolder.recordName),
           JSON.stringify({ length: 0, sha256: createHash("sha256").update(new Uint8Array()).digest("hex") })
         )
         const recorded = yield* Effect.flip(downloadFrom(folder, source))

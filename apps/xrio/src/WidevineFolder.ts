@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * The Widevine folder (`Folders.defaultWidevineFolder`), where `xrio browser
+ * widevine` puts Google's Widevine module, downloaded (`WidevineDownload`)
+ * or copied from Google Chrome (`WidevineCopy`), in a folder of its own,
+ * named by its version: how the folder is opened (`open`), how a module
+ * there is told whole (`checkModule`, `inPlace`), and how one is put there
+ * (`putInPlace`), the same way whichever way it came.
+ *
+ * The Widevine folder and each version's folder are taken only as real
+ * folders of this user's, closed to others, read without following a link,
+ * and the folders above the Widevine folder, as the system resolves them,
+ * must be closed to others: all read before anything is made, changed or
+ * read, and anything else refused and left as it is, so that no other
+ * account can change a module once it is checked, nor put another folder in
+ * its place.
+ */
+import { SessionPool, Storage, SystemErrors } from "@xrio-dev/engine"
+import { Effect, FileSystem, Option, Schema } from "effect"
+import type { Stats } from "node:fs"
+import { lstat } from "node:fs/promises"
+import { dirname, isAbsolute } from "node:path"
+import { joinedAsWritten } from "./Folders.ts"
+import * as LinuxMove from "./LinuxMove.ts"
+import * as OwnFiles from "./OwnFiles.ts"
+import * as VerifiedDownload from "./VerifiedDownload.ts"
+
+/** No module was put in place, downloaded or copied, and why. */
+export class WidevineNotSupplied extends Schema.TaggedError<WidevineNotSupplied>()("WidevineNotSupplied", {
+  message: Schema.String
+}) {}
+
+/** The refusal `message` gives. */
+export const notSupplied = (message: string) => new WidevineNotSupplied({ message })
+
+/**
+ * Where, within a module's folder, its library for Linux x64 is, as
+ * Chromium looks for it (`widevine_cdm_common.h`'s `kWidevineCdmLibraryName`
+ * under `_platform_specific/linux_x64`).
+ */
+export const libraryPath = ["_platform_specific", "linux_x64", "libwidevinecdm.so"] as const
+
+/**
+ * The record `putInPlace` writes in a module's folder, before it puts the
+ * folder in place: the length and SHA-256 of the module's library, as the
+ * verified download or the copy read it. A folder of a version counts as
+ * that version's module only where its library is the one its record gives,
+ * so that one cut short or changed since is never taken for it.
+ */
+export const recordName = ".xrio-module.json"
+
+/** A SHA-256, written as the update protocol writes one: 64 lowercase hexadecimal digits. */
+export const Sha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))
+
+const ModuleRecord = Schema.Struct({ length: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)), sha256: Sha256 })
+
+/**
+ * A module's version as the updater and the module's manifest write one,
+ * four numbers, which also names the module's folder, so that no other
+ * text, as one holding a `/` or `..`, ever does.
+ */
+export const Version = Schema.String.check(Schema.isPattern(/^\d{1,9}(\.\d{1,9}){3}$/u))
+
+/** A module's manifest, the field read of it. */
+const Manifest = Schema.fromJsonString(Schema.Struct({ version: Schema.String }))
+
+/** The version `text`, a module's `manifest.json`, names, where it names one `Version` takes. */
+export const versionInManifest = (text: string): Option.Option<string> =>
+  Schema.decodeUnknownOption(Manifest)(text).pipe(
+    Option.flatMap(({ version }) => Schema.decodeUnknownOption(Version)(version))
+  )
+
+/** What is at `path`, read without following a link, or none where nothing is. */
+export const entryAt = (path: string) =>
+  Effect.tryPromise({
+    try: () =>
+      lstat(path).then(
+        Option.some,
+        (error: unknown) => SystemErrors.isMissing(error) ? Option.none<Stats>() : Promise.reject(error)
+      ),
+    catch: (error) => notSupplied(`${path} cannot be read: ${String(error)}`)
+  })
+
+/**
+ * Why `entry`, the Widevine folder or a version's folder as `lstat` reads
+ * it, is not a real folder of this user's closed to others, or none: a link,
+ * anything but a folder, another account's folder, or one whose group or
+ * others may write in it.
+ */
+const folderProblem = (entry: Stats): string | undefined =>
+  entry.isSymbolicLink()
+    ? "it is a link"
+    : !entry.isDirectory()
+    ? "it is not a folder"
+    : entry.uid !== process.getuid?.()
+    ? "it is another user's"
+    : (entry.mode & 0o022) !== 0
+    ? "others may write in it"
+    : undefined
+
+/**
+ * Why `folder`, a whole path as the system resolves it, or any folder above
+ * it, could be changed by another account, or none: each must be this
+ * user's or the system's (user 0), and closed to the writes of its group and
+ * of others, unless it is sticky, as `/tmp` is, where no account may rename
+ * or remove another's entry. Where `own` names `folder`, as "the folder the
+ * module is copied from" does, `folder` itself is held to that without the
+ * sticky exception, and is called so in the reason; otherwise it counts as
+ * one above what the caller reads, as each folder above it does.
+ */
+export const closedChainProblem = Effect.fn("WidevineFolder.closedChainProblem")(
+  function*(folder: string, own?: string) {
+    const user = process.getuid?.()
+    for (let at = folder;; at = dirname(at)) {
+      const isOwn = own !== undefined && at === folder
+      const named = isOwn ? `${own} ${at}` : `${at} above it`
+      const entry = yield* entryAt(at)
+      if (Option.isNone(entry)) return `${named} cannot be read`
+      const { mode, uid } = entry.value
+      if (uid !== 0 && uid !== user) return `${named} is another user's`
+      if ((mode & 0o022) !== 0 && (isOwn || (mode & 0o1000) === 0)) return `${named} may be changed by other users`
+      if (dirname(at) === at) return undefined
+    }
+  }
+)
+
+/**
+ * Why the path of `widevineFolder`, whole, could let another account put
+ * another folder in its place, or none. Read before anything is made,
+ * changed or read, in two stretches:
+ *
+ * - from the Widevine folder down, the bound: the Widevine folder, where it
+ *   is there, is read with `lstat` and taken only as a real folder of this
+ *   user's, closed to others (`folderProblem`), and no `..` is among the
+ *   parts still to be made, which `Storage.openStateDirectory` then makes,
+ *   private;
+ * - above it, the nearest folder of its path that is there, as the system
+ *   resolves it (`SessionPool.resolvedBySystem`), links followed, since a
+ *   link there, as a `/home` that is one, is the system's or this user's
+ *   own: that folder and each above it must be closed to others
+ *   (`closedChainProblem`), so that no other account can point the path
+ *   elsewhere.
+ *
+ * Anything else is refused, any form of it, rather than read further. Linux
+ * alone, the one system a module is put in place on; elsewhere none is read.
+ */
+const pathProblem = Effect.fn("WidevineFolder.pathProblem")(function*(widevineFolder: string) {
+  if (process.platform === "win32") return undefined
+  if (!isAbsolute(widevineFolder)) return "its path is not whole"
+  const parts = widevineFolder.split("/").filter((part) => part !== "" && part !== ".")
+  const name = parts.at(-1)
+  if (name === undefined || name === "..") return "its path does not end in a folder's name"
+  // The parts above the Widevine folder that are there: the most of them whose path the system resolves.
+  let above = parts.length - 1
+  let resolved = yield* SessionPool.resolvedBySystem(`/${parts.slice(0, above).join("/")}`)
+  while (Option.isNone(resolved) && above > 0) {
+    above -= 1
+    resolved = yield* SessionPool.resolvedBySystem(`/${parts.slice(0, above).join("/")}`)
+  }
+  if (Option.isNone(resolved)) return "no folder of its path is there"
+  if (parts.slice(above).includes("..")) return "its path holds a .. part among the folders still to be made"
+  if (above === parts.length - 1) {
+    const entry = yield* entryAt(joinedAsWritten(resolved.value, name))
+    const notReal = Option.isSome(entry) ? folderProblem(entry.value) : undefined
+    if (notReal !== undefined) return notReal
+  }
+  return yield* closedChainProblem(resolved.value)
+})
+
+/**
+ * Opens `widevineFolder` to put a module in, after reading its path
+ * (`pathProblem`): as the browser directory is opened
+ * (`Storage.openStateDirectory`), made, with the folders above it that are
+ * missing, and made private. Gives its path as the system resolves it.
+ */
+export const open = Effect.fn("WidevineFolder.open")(function*(widevineFolder: string) {
+  const problem = yield* pathProblem(widevineFolder)
+  if (problem !== undefined) {
+    return yield* notSupplied(
+      `The Widevine folder ${widevineFolder} cannot be used: ${problem}, so another account could put another folder in `
+        + "its place; it is taken only as a real folder of this user's, below folders closed to others"
+    )
+  }
+  return yield* Storage.openStateDirectory(widevineFolder, { refuseShared: true }).pipe(
+    Effect.mapError((error) => notSupplied(`The Widevine folder ${error.path} cannot be used: ${error.reason}`))
+  )
+})
+
+/**
+ * Checks that `folder` holds a module of `version`: its `manifest.json`, a
+ * regular file read as `OwnFiles.readOwnFile` reads one, so that a named
+ * pipe or a long file in its place holds up nothing, names that version;
+ * its record (`recordName`), read the same way, gives a length and a
+ * SHA-256; and its library (`libraryPath`) is a regular file of that length
+ * and SHA-256, as one cut short by a stopped copy, or changed since, is
+ * not. Whether the browser can load it is the browser's to judge, as it
+ * reads the manifest.
+ */
+export const checkModule = Effect.fn("WidevineFolder.checkModule")(function*(folder: string, version: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const manifest = yield* OwnFiles.readOwnFile(joinedAsWritten(folder, "manifest.json")).pipe(
+    Effect.map(Option.flatMap(({ text }) => versionInManifest(text))),
+    Effect.orElseSucceed(() => Option.none())
+  )
+  if (Option.isNone(manifest) || manifest.value !== version) {
+    return yield* notSupplied(`The module's manifest does not name version ${version}`)
+  }
+  const record = yield* OwnFiles.readOwn(joinedAsWritten(folder, recordName)).pipe(
+    Effect.map(Option.flatMap(Schema.decodeUnknownOption(Schema.fromJsonString(ModuleRecord)))),
+    Effect.orElseSucceed(() => Option.none())
+  )
+  if (Option.isNone(record)) {
+    return yield* notSupplied(`The module holds no record of its library (${recordName}) that xrio wrote`)
+  }
+  const { length, sha256 } = record.value
+  const libraryFile = joinedAsWritten(folder, ...libraryPath)
+  const notTheLibrary = notSupplied(
+    `The module's ${libraryPath.join("/")} is not the library of ${length} bytes its record gives`
+  )
+  // Read without following a link, so that a link in the library's place is refused.
+  const library = yield* entryAt(libraryFile).pipe(Effect.orElseSucceed(() => Option.none<Stats>()))
+  if (Option.isNone(library) || !library.value.isFile() || library.value.size !== length) return yield* notTheLibrary
+  const bytes = yield* fileSystem.readFile(libraryFile).pipe(Effect.option)
+  return yield* Option.isSome(bytes) && VerifiedDownload.sha256Of(bytes.value) === sha256
+    ? Effect.void
+    : Effect.fail(notTheLibrary)
+})
+
+/**
+ * Whether `folder`, a version's folder, is there and is a real folder of
+ * this user's (`folderProblem`) that holds a module of `version`
+ * (`checkModule`): false where nothing is there, and a refusal of one there
+ * that is not, or does not, which is left as it is.
+ */
+export const inPlace = Effect.fn("WidevineFolder.inPlace")(function*(folder: string, version: string) {
+  const entry = yield* entryAt(folder)
+  if (Option.isNone(entry)) return false
+  const notReal = folderProblem(entry.value)
+  if (notReal !== undefined) {
+    return yield* notSupplied(
+      `${folder} is there and ${notReal}; it is taken only as a real folder of this user's; remove it, and run again`
+    )
+  }
+  yield* checkModule(folder, version).pipe(
+    Effect.mapError((error) =>
+      notSupplied(
+        `${folder} is there and is no module of version ${version}: ${error.message}; remove it, and run again`
+      )
+    )
+  )
+  return true
+})
+
+/** What was put in place: the module's version, and its folder, which was put there or found there already. */
+export interface Placed {
+  readonly version: string
+  readonly folder: string
+  readonly inPlaceAlready: boolean
+}
+
+/**
+ * Puts a module of `version`, whose library is `library`, in its version's
+ * folder in `widevineFolder`, a Widevine folder as `open` gave it, that
+ * `inPlace` found no module in: `write` writes the module's files into a
+ * new folder of this call's own, private, in steps a stop does not cut, as
+ * `OwnFiles.writeSynced` and a folder made uninterruptibly are; then the
+ * record of `library` (`recordName`) is written beside them, and the folder
+ * is checked as a module of `version` (`checkModule`). It is put in place
+ * by renaming it to its version's folder only where nothing has that name
+ * (`LinuxMove.renameWithoutReplacing`), in a step a stop does not cut: so it
+ * never replaces a folder another made meanwhile, empty or not, and once
+ * that step has begun the module is put in place, whatever stops the call.
+ * Where that rename cannot be made, it is refused, and never falls back to
+ * one that could replace. Whatever fails or stops it before then, nothing
+ * of its own is left in the Widevine folder.
+ */
+export const putInPlace = Effect.fn("WidevineFolder.putInPlace")(function*<E, R>(input: {
+  readonly widevineFolder: string
+  readonly version: string
+  readonly library: Uint8Array
+  readonly write: (folder: string) => Effect.Effect<void, E, R>
+}) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const { widevineFolder, version, library } = input
+  const folder = joinedAsWritten(widevineFolder, version)
+  const placed = (inPlaceAlready: boolean): Placed => ({ version, folder, inPlaceAlready })
+  const failed = (what: string) => (error: { readonly message: string }) => notSupplied(`${what}: ${error.message}`)
+  if (library.length === 0) return yield* notSupplied(`The module's ${libraryPath.join("/")} has no bytes in it`)
+  const staged = joinedAsWritten(widevineFolder, OwnFiles.scratchName("module"))
+  return yield* Effect.gen(function*() {
+    yield* Effect.uninterruptible(fileSystem.makeDirectory(staged, { mode: 0o700 })).pipe(
+      Effect.mapError(failed("The module's folder could not be made"))
+    )
+    yield* input.write(staged)
+    const record = { length: library.length, sha256: VerifiedDownload.sha256Of(library) }
+    yield* OwnFiles.writeSynced(joinedAsWritten(staged, recordName), new TextEncoder().encode(JSON.stringify(record)))
+      .pipe(Effect.mapError(failed("The module's record could not be written")))
+    yield* checkModule(staged, version)
+    // One step a stop does not cut, so that the cleanup below runs after it, never beside it: the module renamed to the
+    // version's folder only where nothing has that name.
+    const taken = yield* LinuxMove.renameWithoutReplacing(staged, folder).pipe(
+      Effect.as(false),
+      Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.succeed(true)),
+      Effect.mapError(failed(`The module could not be put at ${folder}`)),
+      Effect.uninterruptible
+    )
+    if (!taken) return placed(false)
+    // Another call, or anything else, made the version's folder meanwhile: it stands only where it holds the module.
+    if (yield* inPlace(folder, version)) return placed(true)
+    return yield* notSupplied(`The module could not be put at ${folder}: a folder there was gone once looked at`)
+  }).pipe(Effect.ensuring(Effect.ignore(fileSystem.remove(staged, { recursive: true, force: true }))))
+})
+
+/** Why the module's files could not be written. */
+const notWritten = (error: { readonly message: string }) =>
+  notSupplied(`The module's files could not be written: ${error.message}`)
+
+/**
+ * Writes `files`, each a path within a module's folder and its bytes, into
+ * `folder`, a new folder only this user can open, each file only this
+ * user's. Each folder is made in a step a stop does not cut, as each file
+ * is (`OwnFiles.writeSynced`), so that a stop leaves nothing made after the
+ * caller's cleanup has removed `folder`. A path's folders are made before
+ * its file; a path of no bytes ending in `/` is a folder alone.
+ */
+export const writeFiles = Effect.fn("WidevineFolder.writeFiles")(function*(
+  folder: string,
+  files: ReadonlyArray<{ readonly name: string; readonly bytes?: Uint8Array }>
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  for (const { name, bytes } of files) {
+    const parts = name.split("/").filter((part) => part !== "")
+    const parent = joinedAsWritten(folder, ...(bytes === undefined ? parts : parts.slice(0, -1)))
+    yield* Effect.uninterruptible(fileSystem.makeDirectory(parent, { recursive: true, mode: 0o700 })).pipe(
+      Effect.mapError(notWritten)
+    )
+    if (bytes !== undefined) {
+      yield* OwnFiles.writeSynced(joinedAsWritten(folder, ...parts), bytes).pipe(Effect.mapError(notWritten))
+    }
+  }
+})

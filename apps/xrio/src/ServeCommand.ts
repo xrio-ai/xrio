@@ -37,6 +37,8 @@ import {
   valuesOf
 } from "./Settings.ts"
 import * as SteadyClock from "./SteadyClock.ts"
+import { widevineAtStart } from "./WidevineCommand.ts"
+import { widevineShips } from "./WidevineRelease.ts"
 
 const serveFlags = {
   host: Flag.String("host").pipe(
@@ -431,6 +433,16 @@ export const serveCommand = Command.make("serve", serveFlags, (input) =>
     // directory, so their refusal comes first.
     const running = yield* engineOn(valuesOf(reads).stateDirectory)
     if (running !== undefined) return yield* refuseRunning(running)
+    // Google's Widevine module, downloaded before the Engine starts where XRIO_WIDEVINE_DOWNLOAD asks, as in the
+    // image, so that the Engine finds it from its browser's first launch; only where widevineShips says so, run from a
+    // package or from its source.
+    if (widevineShips) {
+      yield* widevineAtStart(reads).pipe(
+        Effect.catch((error) =>
+          error._tag === "WidevineNotSupplied" ? refuse(error.message) : refuseSetting(error.message)
+        )
+      )
+    }
     return yield* run(input, reads).pipe(
       // The state directory's hold lasts the Engine's life, and is let go as the command ends.
       Effect.scoped,

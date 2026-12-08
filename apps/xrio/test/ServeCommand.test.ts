@@ -42,6 +42,20 @@ describe("xrio serve, refusing what it can before anything starts", () => {
       assert.isFalse(yield* fileSystem.exists(stateDirectory))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("takes no notice of XRIO_WIDEVINE_DOWNLOAD while widevineShips is off, run from its source", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+      // A value a serve that read the variable would refuse before it asked anything of an update server, and a host
+      // that ends the start before the Engine's: refused for the host alone, so the variable was not read.
+      const ran = yield* xrio(["serve", ...noBrowser, "--host", "192.0.2.1"], {
+        env: { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_WIDEVINE_DOWNLOAD: "maybe" }
+      })
+      assert.strictEqual(ran.code, usageError)
+      assert.include(ran.stderr, "--host 192.0.2.1 is not an IP address of this machine's loopback interface")
+      assert.notInclude(ran.stderr, "XRIO_WIDEVINE_DOWNLOAD")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("refuses a browser named alone that no folder holds with code 2, as xrio fetch does, naming it", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

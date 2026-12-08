@@ -147,14 +147,19 @@ const userProblems = (text: string): ReadonlyArray<string> => {
   return Number(user.split(":")[0]) === 0 ? ["the image's user is 0, root"] : []
 }
 
-/** The variables that open the Engine or hold a secret, which a container is given when it starts. */
+/**
+ * The variables that open the Engine, hold a secret, or opt in to the
+ * download of Google's Widevine module as `xrio serve` starts, which a
+ * container is given when it starts, by the one who starts it.
+ */
 const openingVariables = [
   "XRIO_API_KEY",
   "XRIO_NO_AUTHENTICATION",
   "XRIO_CDP_PORT",
   "XRIO_PROXY",
   "XRIO_WEBHOOK_SECRET",
-  "XRIO_OTLP_HEADERS"
+  "XRIO_OTLP_HEADERS",
+  "XRIO_WIDEVINE_DOWNLOAD"
 ]
 
 /** The flags that open the Engine; its secrets have none. */
@@ -279,7 +284,7 @@ describe("The image's Dockerfile", () => {
     assert.isNotEmpty(userProblems(withAfter(/^CMD /u, "USER root")))
   })
 
-  it("sets no setting that opens the Engine or holds a secret, as a variable or a flag", () => {
+  it("sets no setting that opens the Engine, holds a secret or opts in to Widevine's download, as a variable or a flag", () => {
     assert.deepStrictEqual(settingProblems(dockerfile), [])
     for (const name of openingVariables) {
       // After EXPOSE, a line of its own, so that each copy is a whole Dockerfile broken one way.

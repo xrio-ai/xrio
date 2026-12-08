@@ -24,7 +24,12 @@
 //   `widevineShips` in apps/xrio/src/WidevineRelease.ts says, until the
 //   change that turns it on changes this check too. With no subcommand of
 //   its own, a package that carried them by mistake would give only their
-//   help, and download nothing here.
+//   help, and download nothing here;
+// - `xrio serve` takes no notice of `XRIO_WIDEVINE_DOWNLOAD`, the opt-in to
+//   the download it would make as it starts, for the same reason: given the
+//   value `maybe`, which a serve that read the variable would refuse before
+//   it asked anything of Google, and a host off loopback with no server's
+//   key, it is refused for that host alone, with code 2, and starts nothing.
 // Every fetch runs in the command's own process, so that the check leaves
 // no Engine running, and starts the browser, in http mode too.
 // The command runs with this folder as its home and every folder it reads
@@ -173,9 +178,13 @@ const check = async (name, args, expected, extra = {}) => {
  * Runs the command with `args`, and says whether it is refused as a
  * command line it cannot read, with code 2, saying `expected`, by `name`.
  */
-const refused = async (name, args, expected) => {
+const refused = async (name, args, expected, extra = {}) => {
   try {
-    const { stdout } = await promisify(execFile)(executable, args, { cwd: folder, env: environment, timeout: 120_000 })
+    const { stdout } = await promisify(execFile)(executable, args, {
+      cwd: folder,
+      env: { ...environment, ...extra },
+      timeout: 120_000
+    })
     process.stderr.write(`FAIL: ${name} ran where it should be refused:\n${stdout}\n`)
   } catch (error) {
     const said = `${error.stdout ?? ""}${error.stderr ?? ""}`
@@ -215,6 +224,12 @@ try {
     "xrio browser widevine, which no package carries",
     ["browser", "widevine"],
     "Unknown subcommand \"widevine\""
+  )
+  await refused(
+    "xrio serve, which takes no notice of XRIO_WIDEVINE_DOWNLOAD",
+    ["serve", "--host", "192.0.2.1"],
+    "is not an IP address of this machine's loopback interface",
+    { XRIO_WIDEVINE_DOWNLOAD: "maybe" }
   )
   await check("xrio fetch of an article, in http mode", fetchIn("http", "/article"), article)
   await check("xrio fetch of a PDF, in http mode", fetchIn("http", "/rivers.pdf"), [

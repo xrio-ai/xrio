@@ -154,10 +154,12 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
       return yield* new BuildFailed({ reason: `the bundle lacks ${bundledModule}` })
     }
   }
-  // The download itself, should another module than the commands import it.
-  const widevineDownload = fileURLToPath(new URL("../src/WidevineDownload.ts", import.meta.url))
-  if (!widevineShips && modules.includes(widevineDownload)) {
-    return yield* new BuildFailed({ reason: `the bundle holds ${widevineDownload}, while widevineShips is off` })
+  // The download, the copy and the folder they put a module in, should another module than the commands import one.
+  for (const name of ["WidevineDownload.ts", "WidevineCopy.ts", "WidevineFolder.ts"]) {
+    const widevineModule = fileURLToPath(new URL(`../src/${name}`, import.meta.url))
+    if (!widevineShips && modules.includes(widevineModule)) {
+      return yield* new BuildFailed({ reason: `the bundle holds ${widevineModule}, while widevineShips is off` })
+    }
   }
   return modules
 })
