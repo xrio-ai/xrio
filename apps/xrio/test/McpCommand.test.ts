@@ -137,6 +137,38 @@ describe("xrio mcp's end", () => {
     { timeout: 20_000 }
   )
 
+  it.live.runIf(process.platform === "win32")(
+    "ends with its refusal's code, on Windows, when its refusal is longer than standard error holds and is not read",
+    () =>
+      Effect.gen(function*() {
+        const folder = mkdtempSync(join(tmpdir(), "xrio-mcp-"))
+        yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(folder, { recursive: true, force: true })))
+        // An explicit key of 128 KiB, which the refusal names whole: more than the pipe holds. Its line waits for the
+        // reader no longer than 2 s, and the end's own wait then ends the process, with the refusal's code.
+        const config = join(folder, "xrio.yaml")
+        writeFileSync(config, `? ${"k".repeat(128 * 1024)}\n: 1\n`)
+        const refused = yield* ran([main, "mcp", "--config", config], { held: "stderr" })
+        assert.strictEqual(refused.code, usageError)
+      }).pipe(Effect.scoped),
+    { timeout: 20_000 }
+  )
+
+  it.live.runIf(process.platform === "win32")(
+    "ends with 1, on Windows, when its short refusal cannot be written to standard error its reader has closed",
+    () =>
+      Effect.gen(function*() {
+        const folder = mkdtempSync(join(tmpdir(), "xrio-mcp-"))
+        yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(folder, { recursive: true, force: true })))
+        // Its line waits for the worker's write, so its failure is heard: a line standard error cannot take ends
+        // `xrio` with 1, as on Linux and macOS, not with the refusal's code.
+        const config = join(folder, "xrio.yaml")
+        writeFileSync(config, "noSuchSetting: 1\n")
+        const refused = yield* ran([main, "mcp", "--config", config], { closed: "stderr" })
+        assert.strictEqual(refused.code, exitCodes.internal)
+      }).pipe(Effect.scoped),
+    { timeout: 20_000 }
+  )
+
   it.live(
     "says every line on standard error past what it holds at once, as a reader takes them, and ends with 0",
     () =>
@@ -180,9 +212,10 @@ describe("xrio mcp's end", () => {
     "ends a process whose standard output is a pipe held open and not read, once its wait has passed",
     () =>
       Effect.gen(function*() {
-        // 130 only as `xrio mcp`'s own end gives up on standard output after a signal: a process whose write had
-        // come through would exit 0. On Windows its end is TerminateProcess, with the same code.
-        assert.strictEqual(yield* stuckExit("stdout"), 130)
+        // The process ends of itself, with no failure, which Effect's runtime ends no process on, and its held line keeps
+        // it running: only the end's own wait, past its 2 s, ends it, with that end's code, 0. On Windows its end is
+        // TerminateProcess, with the same code.
+        assert.strictEqual(yield* stuckExit("stdout"), 0)
       }),
     { timeout: 20_000 }
   )
@@ -192,7 +225,7 @@ describe("xrio mcp's end", () => {
     () =>
       Effect.gen(function*() {
         // Node writes standard error synchronously too there: routed through a worker, the end still comes.
-        assert.strictEqual(yield* stuckExit("stderr"), 130)
+        assert.strictEqual(yield* stuckExit("stderr"), 0)
       }),
     { timeout: 20_000 }
   )

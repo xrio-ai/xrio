@@ -10,8 +10,9 @@ import { makeLineWriter, withStandardStreams } from "../src/McpCommand.ts"
  * read: within the streams `xrio mcp` runs in (`withStandardStreams`), the
  * command's own, it writes a line longer than the pipe holds, as `xrio mcp`
  * writes an answer, or a log line through Node's standard error, then ends
- * as on a signal, so that the end gives up on the line past its 2 s with 130,
- * a code only that path gives here.
+ * of itself, with no failure. Effect's runtime ends no process that ends so,
+ * and the line still held keeps it running, so that only the end's own wait
+ * ends it, past its 2 s, with that end's code, 0.
  */
 const program = withStandardStreams((output) =>
   Effect.gen(function*() {
@@ -24,7 +25,6 @@ const program = withStandardStreams((output) =>
       yield* Effect.forkChild(write(long))
       yield* Effect.yieldNow
     }
-    return yield* Effect.interrupt
   })
 )
 

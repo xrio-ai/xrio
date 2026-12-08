@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Fiber } from "effect"
 import { spawn } from "node:child_process"
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { getDefaultHighWaterMark, PassThrough, Writable } from "node:stream"
 import { vi } from "vitest"
 import {
+  diagnosticOutput,
   endProcess,
   outputQueueBytes,
   standardErrorHeldBytes,
@@ -161,6 +162,53 @@ describe("standard error's write through a worker's stream", () => {
         write("later\n", "utf8", (cause) => resume(Effect.succeed(cause)))
       })
       assert.deepStrictEqual([first?.message, later?.message], ["write EPIPE", "write EPIPE"])
+    }))
+})
+
+describe("xrio's own lines on standard error through a worker's stream", () => {
+  it.live("are kept where log lines are let go, against the same full stream", () =>
+    Effect.gen(function*() {
+      const { stream, given, letGo } = holding(100)
+      const logged = standardErrorWrite(stream, () => undefined, 100)
+      const own = diagnosticOutput(stream, 60_000)
+      // The stream holds past the bound: a log line now is let go, and a line of `xrio`'s own is not.
+      for (const line of ["0 filled\n", "1 filled\n", `2 ${"e".repeat(100)}\n`]) logged(line)
+      logged("dropped\n")
+      const written = Effect.callback<Error | null | undefined>((resume) => {
+        own.write("own\n", (cause) => resume(Effect.succeed(cause)))
+      })
+      const fiber = yield* Effect.forkChild(written)
+      while (!given.includes("own\n")) {
+        letGo()
+        yield* Effect.sleep(1)
+      }
+      letGo()
+      assert.isUndefined((yield* Fiber.join(fiber)) ?? undefined)
+      assert.notInclude(given, "dropped\n")
+    }))
+
+  it.live("waits for each line's write, and is told of its failure", () =>
+    Effect.gen(function*() {
+      const failing = new Writable({ write: (_chunk, _encoding, done) => done(new Error("write EPIPE")) })
+      failing.on("error", () => undefined)
+      const own = diagnosticOutput(failing, 60_000)
+      own.on("error", () => undefined)
+      const failed = yield* Effect.callback<Error | null | undefined>((resume) => {
+        own.write("own\n", (cause) => resume(Effect.succeed(cause)))
+      })
+      assert.strictEqual(failed?.message, "write EPIPE")
+    }))
+
+  it.live("goes on past its wait while the stream still holds the line, as for a reader that reads no more", () =>
+    Effect.gen(function*() {
+      const { stream } = holding()
+      stream.write("held\n")
+      const own = diagnosticOutput(stream, 20)
+      const ended = yield* Effect.callback<Error | null | undefined>((resume) => {
+        own.write("own\n", (cause) => resume(Effect.succeed(cause)))
+      })
+      assert.isUndefined(ended ?? undefined)
+      assert.strictEqual(stream.writableLength, "held\nown\n".length)
     }))
 })
 

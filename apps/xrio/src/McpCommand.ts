@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Cause, Effect, Exit, type FileSystem, Option, type Path, type Stdio } from "effect"
+import * as NodeSink from "@effect/platform-node/NodeSink"
+import { Cause, Effect, Exit, type FileSystem, Option, type Path, Stdio } from "effect"
 import { Command } from "effect/cli"
+import { systemError } from "effect/PlatformError"
 import type { Readable, Writable } from "node:stream"
 import { type EngineOutdated, errorInfo } from "xrio-contract"
 import { configFlag } from "./ConfigFile.ts"
@@ -14,7 +16,7 @@ import { endWith, warn } from "./Output.ts"
 import * as RunningEngine from "./RunningEngine.ts"
 import { engineVariables, readSettings, settingsFlags, valuesOf } from "./Settings.ts"
 import { settingsDifferLine } from "./ThroughEngine.ts"
-import { endProcess, isPipeOnWindows, standardErrorWrite, workerOutput } from "./WorkerOutput.ts"
+import { diagnosticOutput, endProcess, isPipeOnWindows, standardErrorWrite, workerOutput } from "./WorkerOutput.ts"
 
 const mcpFlags = { config: configFlag, settings: settingsFlags }
 
@@ -141,19 +143,52 @@ const endOutput = Effect.fn("McpCommand.endOutput")(function*(
 })
 
 /**
+ * `stdio` with its standard error written to `diagnostics`, as Node's own
+ * `Stdio` writes it to `process.stderr`, and all else as it is.
+ */
+const withDiagnostics = (stdio: Stdio.Stdio, diagnostics: Writable) =>
+  Stdio.make({
+    args: stdio.args,
+    stdinIsTerminal: stdio.stdinIsTerminal,
+    stdoutIsTerminal: stdio.stdoutIsTerminal,
+    stderrIsTerminal: stdio.stderrIsTerminal,
+    stdin: stdio.stdin,
+    stdout: (options) => stdio.stdout(options),
+    stderr: (options) =>
+      NodeSink.fromWritable({
+        evaluate: () => diagnostics,
+        onError: (cause) => systemError({ module: "Stdio", method: "stderr", _tag: "Unknown", cause }),
+        endOnDone: options?.endOnDone ?? false
+      })
+  })
+
+/**
  * Runs `body` with standard output and standard error as `xrio mcp` writes
  * them (`standardOutput`, `standardError`), given before anything is read or
  * written, so that a refusal as it starts goes through them too; and, however
  * `body` ends, with a refusal, a failure, a signal or not, ends them
  * (`endOutput`), after whatever `body` ends of its own, as the relay's end.
- * `body` is given standard output.
+ * `body` is given standard output. Where standard error goes through a
+ * worker, `xrio`'s own lines, which Effect's `Stdio` writes, take a stream
+ * of their own onto it (`WorkerOutput.diagnosticOutput`), so that none is let
+ * go and none waits on a reader that reads no more past the end's own wait,
+ * while the log lines go through Node's standard error.
  */
-export const withStandardStreams = <A, E, R>(body: (output: Writable) => Effect.Effect<A, E, R>) =>
-  Effect.gen(function*() {
-    const errors = yield* standardError()
-    const output = yield* standardOutput()
-    return yield* body(output).pipe(Effect.onExit((exit) => endOutput(exit, [output, ...errors])))
-  })
+export const withStandardStreams = Effect.fn("McpCommand.withStandardStreams")(function*<A, E, R>(
+  body: (output: Writable) => Effect.Effect<A, E, R>
+) {
+  const errors = yield* standardError()
+  const output = yield* standardOutput()
+  const stdio = yield* Effect.serviceOption(Stdio.Stdio)
+  const routed = errors[0] === undefined || Option.isNone(stdio)
+    ? body(output)
+    : Effect.provideService(
+      body(output),
+      Stdio.Stdio,
+      withDiagnostics(stdio.value, diagnosticOutput(errors[0], outputWaitMs))
+    )
+  return yield* routed.pipe(Effect.onExit((exit) => endOutput(exit, [output, ...errors])))
+})
 
 /**
  * Reads standard input to its end, handing each line to `relay` in turn: one

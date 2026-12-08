@@ -88,14 +88,17 @@ export const standardErrorHeldBytes = 16 * outputQueueBytes
  * Node's takes, `(chunk, callback)` and `(chunk, encoding, callback)`.
  *
  * A chunk goes to `errors`, and the answer is `errors`'s, so that a writer
- * that waits once it is told to, as Effect's standard error does, waits as
- * on Linux and macOS; and `drained` is called on each `drain` of `errors`,
- * which `xrio mcp` gives as a `drain` of Node's standard error, the stream
- * such a writer waits on. A writer that does not wait, as Node's console,
- * could hold ever more: a chunk that comes while `errors` holds `heldBytes`,
- * {@link standardErrorHeldBytes} unless a test gives another, or more is not
- * written, its callback called as if it were, and the count of those is
- * said on standard error once `errors` has drained. A failure of `errors`,
+ * that waits once it is told to waits as on Linux and macOS; and `drained`
+ * is called on each `drain` of `errors`, which `xrio mcp` gives as a `drain`
+ * of Node's standard error, the stream such a writer waits on. `xrio`'s own
+ * lines do not come this way in `xrio mcp` (`diagnosticOutput`). A writer
+ * that does not wait, as Node's console, which the log lines go through,
+ * could hold ever more: a chunk that comes while `errors` already holds
+ * `heldBytes`, {@link standardErrorHeldBytes} unless a test gives another,
+ * or more is not written, its callback called as if it were, and the count
+ * of those is said on standard error once `errors` has drained. The bound is
+ * looked at before a chunk is taken, so the chunk that crosses it is taken
+ * whole, and `errors` may then hold up to that chunk's bytes past it. A failure of `errors`,
  * as once the reader has closed standard error, is held, so that no `error`
  * event goes unheard and ends the process, and every later chunk is let go,
  * its callback given that failure.
@@ -136,6 +139,35 @@ export const standardErrorWrite = (
     return errors.write(chunk, encoding, done)
   }
 }
+
+/**
+ * A stream for `xrio`'s own lines on standard error, written to `errors`, a
+ * stream of `workerOutput`'s, beside the log lines `standardErrorWrite`
+ * takes: none is ever let go, whatever `errors` holds. Each write waits for
+ * `errors` to have written it, so that a writer that waits, as Effect's
+ * standard error does, is told of a failure, as once the reader has closed
+ * standard error, and fails as on Linux and macOS; but for no longer than
+ * `waitMs`, past which it goes on while `errors` still holds the line, so
+ * that a reader that reads no more cannot keep a line from ending, a refusal
+ * as `xrio mcp` starts among them, past that wait, and the end's own wait
+ * then bounds the rest (`McpCommand.endOutput`).
+ */
+export const diagnosticOutput = (errors: Writable, waitMs: number): Writable =>
+  new Writable({
+    // One byte: every write says to wait, so that the writer waits for each line's end, its failure among them.
+    highWaterMark: 1,
+    write: (chunk: Buffer, _encoding, callback) => {
+      let ended = false
+      const end = (error?: Error | null) => {
+        if (ended) return
+        ended = true
+        clearTimeout(timer)
+        callback(error)
+      }
+      const timer = setTimeout(() => end(), waitMs)
+      errors.write(chunk, end)
+    }
+  })
 
 // What `node:ffi` takes for the functions of `kernel32.dll` used here: a standard handle's, by its number as a
 // `DWORD`; a handle's type; this process's own handle, and its end with a code.
