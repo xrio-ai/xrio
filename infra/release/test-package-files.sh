@@ -127,4 +127,43 @@ if [[ -f $work/checkout-changelog ]]; then
 else
   [[ ! -e $root/apps/xrio/CHANGELOG.md ]] || fail "It created a changelog in the checkout"
 fi
+
+nightly_date=20261208
+nightly_tag=browser-$browser-next.$nightly_date
+nightly_npm=$next-next.$nightly_date
+nightly_python=$next.dev$nightly_date
+mkdir "$work/nightly"
+node --input-type=module -e '
+  import { readFileSync, writeFileSync } from "node:fs"
+  const [source, target, tag, version] = process.argv.slice(1)
+  const document = JSON.parse(readFileSync(source + "/release-list.unsigned.json", "utf8"))
+  const [build] = document.builds
+  build.channel = "next"
+  build.downloads["linux-x64"].sha256 = "e".repeat(64)
+  const list = JSON.stringify(document).replaceAll("/download/browser-" + version + "/", "/download/" + tag + "/")
+  writeFileSync(target + "/release-list.unsigned.json", list)
+  writeFileSync(target + "/release.json", JSON.stringify({ tag_name: tag, draft: true, prerelease: true, assets: [] }))
+' "$work/draft" "$work/nightly" "$nightly_tag" "$browser"
+
+refused "does not match the package release channel and date" "a stable list for nightly packages" "v$nightly_npm"
+manifests=(":(glob)apps/*/package.json" ":(glob)packages/*/package.json" sdks/python/pyproject.toml sdks/python/uv.lock)
+before=$(git -C "$root" diff HEAD -- "${manifests[@]}")
+cp "$pin_file" "$work/stable-pin"
+run "v$nightly_npm" "$work/nightly" || {
+  cat "$work/stdout" "$work/stderr" >&2
+  fail "Refused: a nightly draft"
+}
+[[ -f $work/out/files/xrio-dev-$nightly_npm.tgz && -f $work/out/files/xrio-contract-$nightly_npm.tgz &&
+  -f $work/out/files/xrio-sdk-$nightly_npm.tgz && -f $work/out/files/xrio-$nightly_python-py3-none-any.whl &&
+  -f $work/out/files/xrio-$nightly_python.tar.gz ]] || fail "Nightly package filenames give the wrong versions"
+tar -xzOf "$work/out/files/xrio-dev-$nightly_npm.tgz" package/pinned-build.json |
+  node -e '
+    const pin = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+    if (pin.downloads["linux-x64"].sha256 === "e".repeat(64)) process.exit(0)
+    process.exit(1)
+  ' || fail "The command does not pin the nightly build"
+[[ $(git -C "$root" diff HEAD -- "${manifests[@]}") == "$before" ]] ||
+  fail "Nightly packaging changed the source checkout"
+cmp -s "$pin_file" "$work/stable-pin" || fail "Nightly packaging changed the source checkout's pin"
+
 echo "package-files.sh: every case passed"

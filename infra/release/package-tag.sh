@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 
+# shellcheck disable=SC2034 # The calling scripts read the parsed versions.
 # Parse one release tag into the registry versions and, for nightly tags, its UTC date.
 read_package_tag() {
   local pattern='^v([0-9]+\.[0-9]+\.[0-9]+)(-next\.([0-9]{8}))?$'

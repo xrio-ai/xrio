@@ -43,7 +43,8 @@ lists() { # <id> <tag> [<version>] [<folder>]
     const download = { url: at + "xrio-browser-" + version + "-linux-x64.tar.xz", sha256: "a".repeat(64), size: 10,
       executable: "chrome", build: "0123456789abcdef", personaSchema: 1 }
     const database = { url: at + "dbip-city-lite.mmdb.gz", sha256: "c".repeat(64), size: 20, buildEpoch: 1764547200 }
-    const text = JSON.stringify({ issuedAt: 1, builds: [{ version, security: true, downloads: { "linux-x64": download },
+    const channel = tag.includes("-next.") ? "next" : undefined
+    const text = JSON.stringify({ issuedAt: 1, builds: [{ version, security: true, channel, downloads: { "linux-x64": download },
       locationDatabase: database }] })
     writeFileSync(assets + "/" + id, text)
     writeFileSync(assets + "/" + (Number(id) + 1), JSON.stringify({ list: text, signatures: [] }))
@@ -70,9 +71,11 @@ release() { # <id> <tag> <draft> <made> [<published>]
     }))
     const sums = parts.map(({ name, digest }) => digest.slice(7) + " *" + name).join("\n") + "\n"
     writeFileSync(assets + "/" + (unsigned + 5), sums)
-    console.log(JSON.stringify({ id: Number(id), tag_name: tag, draft: draft === "true", created_at: made,
-      published_at: published || null, assets: [asset("release-list.unsigned.json", unsigned),
-        asset("release-list.json", unsigned + 1), ...downloads.slice(0, -1),
+    const prerelease = tag.includes("-next.")
+    const list = prerelease ? "release-list.next" : "release-list"
+    console.log(JSON.stringify({ id: Number(id), tag_name: tag, draft: draft === "true", created_at: made, prerelease,
+      published_at: published || null, assets: [asset(list + ".unsigned.json", unsigned),
+        asset(list + ".json", unsigned + 1), ...downloads.slice(0, -1),
         asset("SHA256SUMS", unsigned + 5), ...parts, downloads.at(-1)] }))
   ' "$work/assets" "$@"
 }
@@ -100,18 +103,19 @@ releases() {
 given="browser-150.0.7800.12 $commit
 browser-150.0.7800.12-2 $commit
 browser-150.0.7800.12-3 $commit"
-run() { # <visibility> [<standard input>]
+run() { # <visibility> [<standard input>] [<nightly date>]
   rm -rf "$work/log" "$work/out"
   mkdir "$work/log"
   local runs jobs
   runs=$(node -e '
-    const [head_sha, conclusion] = process.argv.slice(1)
+    const [head_sha, conclusion, nightly] = process.argv.slice(1)
     const tags = ["browser-150.0.7800.12", "browser-150.0.7800.12-2", "browser-150.0.7800.12-3"]
+    if (nightly) tags.push(nightly)
     const workflow_runs = tags.map((head_branch) => ({ id: 1, run_attempt: 1, path: ".github/workflows/release.yml",
       head_branch, head_sha, conclusion, status: "completed", event: "push",
       run_started_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:30:00Z" }))
     console.log(JSON.stringify({ total_count: workflow_runs.length, workflow_runs }))
-  ' "${RUN_COMMIT:-$commit}" "${RUN_CONCLUSION:-success}")
+  ' "${RUN_COMMIT:-$commit}" "${RUN_CONCLUSION:-success}" "${NIGHTLY_TAG-}")
   jobs=$(node -e '
     const [attestation, upload] = process.argv.slice(1)
     console.log(JSON.stringify({ total_count: 3, jobs: [
@@ -121,7 +125,7 @@ run() { # <visibility> [<standard input>]
     ] }))
   ' "$([[ $1 == public ]] && echo success || echo skipped)" "${UPLOAD_CONCLUSION:-success}")
   PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ASSETS_DIR=$work/assets GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
-    FAKE_RUNS=$runs FAKE_JOBS=$jobs bash "$here/pin-release.sh" o/r "$1" "$work/out" <<<"${2-$given}" >"$work/stdout" 2>"$work/stderr"
+    FAKE_RUNS=$runs FAKE_JOBS=$jobs bash "$here/pin-release.sh" o/r "$1" "$work/out" "${@:3}" <<<"${2-$given}" >"$work/stdout" 2>"$work/stderr"
 }
 took() { # <the case> <tag> <release's id> <the files downloaded, by id>
   [[ $(<"$work/stdout") == "$2" ]] || fail "It printed $(<"$work/stdout"), not $2: $1"
@@ -192,4 +196,16 @@ if PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ASSETS_DIR=$work/assets GITHUB_T
 fi
 grep -qF "cannot be made: name a new folder" "$work/stderr" || fail "Refused without saying why: an <out> that exists"
 token_kept "the refusals"
+night=20261208
+nightly_tag=browser-150.0.7800.12-next.$night
+lists 151 "$nightly_tag"
+nightly=$(release 15 "$nightly_tag" false 2026-12-01T00:00:00Z 2026-12-02T00:00:00Z)
+original=$FAKE_RELEASES
+FAKE_RELEASES="[${original:1:-1},$nightly]" NIGHTLY_TAG=$nightly_tag \
+  passes "a nightly package selects the published nightly list" public "$nightly_tag $commit" "$night"
+took "a public nightly list" "$nightly_tag" 15 "151 152 156 "
+NIGHTLY_TAG=$nightly_tag refused "is not a browser tag for 20261209" "a browser tag from the previous day" \
+  public "$nightly_tag $commit" 20261209
+FAKE_RELEASES="[${original:1:-1},$nightly]" refused "is not a browser release's tag and the commit it names" \
+  "a stable package offered a nightly list" public "$nightly_tag $commit"
 echo "pin-release.sh: every case passed"

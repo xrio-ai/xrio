@@ -58,6 +58,15 @@ node -e '
 [[ $(<"$work/log/uploaded") == $'xrio-dev-0.1.0.tgz\nSHA256SUMS\nxrio-image.sha256' ]] || fail "It uploaded $(<"$work/log/uploaded")"
 [[ $(wc -l <"$work/log/tag-reads") == 2 ]] || fail "It read the tag otherwise than before the draft and after the upload"
 token_kept "a tag with no release"
+nightly=v0.1.1-next.20261208
+FAKE_PRERELEASE=true passes "a nightly tag gets a draft prerelease" "$nightly"
+node -e '
+  const request = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
+  if (request.tag_name !== process.argv[2] || request.draft !== true || request.prerelease !== true) process.exit(1)
+' "$work/log/request" "$nightly" || fail "The nightly release was not requested as a draft prerelease"
+refused "is not marked as a prerelease" "a nightly draft whose prerelease flag was removed" "$nightly"
+[[ ! -e $work/log/uploaded ]] || fail "A nightly draft without its prerelease flag received files"
+
 
 FAKE_RELEASES='[{"tag_name": "v0.1.0", "draft": true}]' refused "v0.1.0 has a release already" "a tag with a draft"
 [[ ! -e $work/log/request ]] || fail "A draft was made for a tag with a draft"

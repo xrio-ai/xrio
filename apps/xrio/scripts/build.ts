@@ -188,7 +188,10 @@ const build = Effect.fn("build")(function*(input: {
 })
 
 const command = Command.make("build", {
-  nightly: Flag.Boolean("nightly").pipe(Flag.withDefault(false), Flag.withDescription("Pin a build on the nightly channel")),
+  nightly: Flag.Boolean("nightly").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription("Pin a build on the nightly channel")
+  ),
   releaseList: Flag.File("release-list", { mustExist: true }).pipe(
     Flag.optional,
     Flag.withDescription("The release list of this release, whose first build the package pins")

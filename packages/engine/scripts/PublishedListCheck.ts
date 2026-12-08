@@ -143,7 +143,9 @@ export const checkedPublished = Effect.fn("PublishedListCheck.checkedPublished")
     )
   }
   if (options.nightly === true) {
-    if (options.branch !== undefined) return yield* refused("A nightly list cannot update the stable release-list branch")
+    if (options.branch !== undefined) {
+      return yield* refused("A nightly list cannot update the stable release-list branch")
+    }
     if (read.success.list.builds.some(({ channel }) => channel !== "next")) {
       return yield* refused("The nightly release's list contains a stable build")
     }
