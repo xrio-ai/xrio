@@ -11,8 +11,10 @@ die() {
 }
 
 (($# == 2)) || die "usage: publish-npm.sh <tag> <checked-packages>"
-[[ $1 =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "expected a stable v<version> tag"
-version=${BASH_REMATCH[1]}
+# shellcheck source=package-tag.sh
+source "$(dirname "$0")/package-tag.sh"
+read_package_tag "$1" || die "expected a stable or nightly package release tag"
+version=$npm_version
 cd -- "$2"
 # Let npm exchange GitHub's OIDC identity without loading registry credentials
 # from the runner's npm configuration. npm loads these as distinct files.
@@ -23,20 +25,24 @@ registry=https://registry.npmjs.org/
 
 for name in xrio-contract xrio-dev xrio-sdk; do
   archive="./$name-$version.tgz"
-  tag=latest
-  if ! latest=$(npm view "$name" dist-tags.latest --json --prefer-online --registry="$registry"); then
-    # A package's first release has no registry entry. Other read failures
-    # leave us unable to tell whether approving the stage would move latest backward.
-    node -e 'process.exit(JSON.parse(require("node:fs").readFileSync(0, "utf8")).error?.code === "E404" ? 0 : 1)' \
-      <<<"$latest" || die "cannot read the latest npm version of $name"
-    latest=
-  fi
-  if [[ -n $latest ]]; then
-    [[ $latest =~ ^\"([0-9]+\.[0-9]+\.[0-9]+)([-+][0-9A-Za-z.+-]+)?\"$ ]] ||
-      die "invalid latest npm version of $name"
-    current=${BASH_REMATCH[1]}
-    if ! printf '%s\n' "$current" "$version" | sort -V -C; then
-      tag="release-$version"
+  if [[ -n $nightly_date ]]; then
+    tag=next
+  else
+    tag=latest
+    if ! latest=$(npm view "$name" dist-tags.latest --json --prefer-online --registry="$registry"); then
+      # A package's first release has no registry entry. Other read failures
+      # leave us unable to tell whether approving the stage would move latest backward.
+      node -e 'process.exit(JSON.parse(require("node:fs").readFileSync(0, "utf8")).error?.code === "E404" ? 0 : 1)' \
+        <<<"$latest" || die "cannot read the latest npm version of $name"
+      latest=
+    fi
+    if [[ -n $latest ]]; then
+      [[ $latest =~ ^\"([0-9]+\.[0-9]+\.[0-9]+)([-+][0-9A-Za-z.+-]+)?\"$ ]] ||
+        die "invalid latest npm version of $name"
+      current=${BASH_REMATCH[1]}
+      if ! printf '%s\n' "$current" "$version" | sort -V -C; then
+        tag="release-$version"
+      fi
     fi
   fi
   if npm stage publish "$archive" --tag="$tag" --registry="$registry" --access=public --ignore-scripts --provenance=false; then

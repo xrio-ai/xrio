@@ -37,6 +37,11 @@ source "$here/github-api.sh"
 channel=$(browser_channel "$tag")
 version=$(browser_release_version "$tag" "$channel") ||
   die "the tag $tag is not browser-<version>, browser-<version>-<n>, or browser-<version>-next.<yyyymmdd>"
+if [[ $channel == next ]]; then
+  for platform in linux-x64 darwin-arm64; do
+    [[ -f $folder/xrio-browser-$version-$platform.tar.xz ]] || die "the nightly release is missing the $platform archive"
+  done
+fi
 bash "$here/release-files.sh" . "$version" "$folder" "$out" "$notes"
 {
   echo "channel=$channel"

@@ -212,4 +212,23 @@ done
 cmp -s "$pin_file" "$work/stable-pin" || fail "Nightly packaging changed the source checkout's pin"
 [[ -z $(git -C "$checkout" status --porcelain) ]] || fail "Nightly packaging changed the tagged checkout"
 
+# The image uses the same package version and pin, from the exported
+# commit. The fixture stands in for downloaded browser and database bytes,
+# not the context builder or the package build.
+commit=$(git -C "$checkout" rev-parse HEAD)
+git -C "$checkout" update-ref refs/remotes/origin/main "$commit"
+printf 'browser\n' >"$work/browser.tar.xz"
+printf 'database\n' | gzip >"$work/database.gz"
+archive_sum=$(sha256sum <"$work/browser.tar.xz")
+database_sum=$(sha256sum <"$work/database.gz")
+bash "$checkout/infra/image/build.sh" context "$work/context" "$commit" \
+  "$work/browser.tar.xz" "${archive_sum%% *}" "$work/database.gz" "${database_sum%% *}" \
+  --release-list "$work/nightly/release-list.unsigned.json" --nightly-tag "v$nightly_npm"
+grep -Fxq "XRIO_VERSION=$nightly_npm" "$work/context/build-args" || fail "The image uses the stable version"
+grep -Fxq "XRIO_REVISION=$commit" "$work/context/build-args" || fail "The image uses another commit"
+tar -xzOf "$work/context/xrio.tgz" package/pinned-build.json >"$work/image-pin.json"
+tar -xzOf "$work/out/files/xrio-dev-$nightly_npm.tgz" package/pinned-build.json |
+  cmp -s "$work/image-pin.json" - || fail "The image and package use different pins"
+[[ -z $(git -C "$checkout" status --porcelain) ]] || fail "Image packaging changed the tagged checkout"
+
 echo "package-files.sh: every case passed"

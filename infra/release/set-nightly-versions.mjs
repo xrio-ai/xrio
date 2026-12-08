@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { execFileSync } from "node:child_process"
-import { readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { releaseGroup } from "./fixed-group.mjs"
 
 const [version] = process.argv.slice(2)
@@ -16,9 +15,11 @@ if (inGroup === undefined) {
   process.exit(1)
 }
 
-const paths = execFileSync("git", ["ls-files", "-z", ":(glob)apps/*/package.json", ":(glob)packages/*/package.json"], {
-  encoding: "utf8"
-}).split("\0").filter(Boolean)
+const paths = ["apps", "packages"].flatMap((folder) =>
+  readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) =>
+    `${folder}/${entry.name}/package.json`
+  ).filter((file) => existsSync(file))
+)
 for (const file of paths) {
   const manifest = JSON.parse(readFileSync(file, "utf8"))
   if (!inGroup(manifest.name)) continue

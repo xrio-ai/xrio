@@ -3,7 +3,7 @@
 # Checks tag-run.sh against a stand-in for gh that answers each endpoint from
 # a file of this test's and records the endpoints asked for: the newest run
 # of the tag's push is found, another tag's run and a run of another event
-# are not taken, and a tag that is not v<version>, a tag with no run and a
+# are not taken, and a tag that is not a package release tag, a tag with no run and a
 # run whose artifact is gone are refused, each saying why; and latest is
 # true only when the tag's own release is published and no prerelease, and
 # no other such release has a higher version.
@@ -77,14 +77,14 @@ cat >"$runs" <<'EOF'
 EOF
 artifacts 20 '{"name": "xrio-image-v0.1.0", "expired": true, "id": 122}, {"name": "xrio-image-v0.1.0", "expired": false, "id": 123}'
 run v0.1.0 "$commit"
-[[ $status == 0 && $out == $'run=20\nversion=0.1.0\nlatest=true' ]] || fail "the tag's newest run: status $status, out '$out', err '$err'"
+[[ $status == 0 && $out == $'run=20\nversion=0.1.0\nalias=latest' ]] || fail "the tag's newest run: status $status, out '$out', err '$err'"
 grep -qxF "repos/o/r/actions/workflows/image.yml/runs?event=push&status=success&head_sha=$commit&per_page=100" "$work/answers/asked" ||
   fail "the runs asked for are not the tag's push's successes at its commit: $(cat "$work/answers/asked")"
 grep -qxF "repos/o/r/releases?per_page=100" "$work/answers/asked" || fail "the releases were not asked for: $(cat "$work/answers/asked")"
 
 # latest is false beside a published release of a higher version, by
 # number, not by text, where a draft, a prerelease, a browser release and a
-# tag that is not v<version> do not count; and when the tag's own release is
+# tag that is not a package release tag do not count; and when the tag's own release is
 # a prerelease, a draft, or not listed.
 for case in \
   "false v0.1.0:false:false v0.1.1:false:false" \
@@ -103,13 +103,30 @@ for case in \
   # shellcheck disable=SC2086 # each release is one word
   releases $given
   run v0.1.0 "$commit"
-  [[ $status == 0 && $out == *$'\nlatest='"$expected" ]] || fail "latest with releases '$given': status $status, out '$out', err '$err'"
+  alias=
+  [[ $expected != true ]] || alias=latest
+  [[ $status == 0 && $out == *$'\nalias='"$alias" ]] || fail "latest with releases '$given': status $status, out '$out', err '$err'"
 done
 # By number: v0.10.0 is newer than v0.2.0, though not as text.
 artifacts 30 '{"name": "xrio-image-v0.2.0", "expired": false, "id": 123}'
 releases v0.2.0:false:false v0.10.0:false:false
 run v0.2.0 "$commit"
-[[ $status == 0 && $out == *$'\nlatest=false' ]] || fail "v0.2.0 beside v0.10.0: status $status, out '$out', err '$err'"
+[[ $status == 0 && $out == *$'\nalias=' ]] || fail "v0.2.0 beside v0.10.0: status $status, out '$out', err '$err'"
+nightly=v0.1.1-next.20261208
+cp "$runs" "$work/stable-runs"
+printf '{"workflow_runs":[{"id":20,"head_branch":"%s","head_sha":"%s","event":"push","status":"completed","conclusion":"success"}]}\n' \
+  "$nightly" "$commit" >"$runs"
+artifacts 20 '{"name":"xrio-image-v0.1.1-next.20261208","expired":false,"id":123}'
+run --wait-for-artifact 0 "$nightly" "$commit"
+[[ $status == 0 && $out == $'run=20\nversion=0.1.1-next.20261208\nartifact=123' ]] ||
+  fail "nightly artifact handoff: status $status, out '$out', err '$err'"
+releases "$nightly:false:true" v0.9.0:false:false v0.1.1-next.20261209:true:true
+run "$nightly" "$commit"
+[[ $status == 0 && $out == *$'\nalias=next' ]] || fail "nightly alias: status $status, out '$out', err '$err'"
+releases "$nightly:false:true" v0.1.1-next.20261209:false:true
+run "$nightly" "$commit"
+[[ $status == 0 && $out == *$'\nalias=' ]] || fail "older nightly alias: status $status, out '$out', err '$err'"
+mv "$work/stable-runs" "$runs"
 releases v0.1.0:false:false
 
 # A run whose artifact is gone, or never was, is refused, saying to make it again.
@@ -124,10 +141,10 @@ done
 run v0.3.0 "$commit"
 [[ $status == 1 && $err == *"No run of image.yml succeeded on the push of v0.3.0"* ]] || fail "no run: status $status, err '$err'"
 
-# A tag that is not v<version>, and a commit not given whole, are refused before any call.
+# A tag that is not a package release tag, and a commit not given whole, are refused before any call.
 for tag in browser-146.0.7680.153 v0.1 v0.1.0-rc.1 'v0.1.0"'; do
   run "$tag" "$commit"
-  [[ $status == 1 && $err == *"is not v<version>"* && ! -e $work/answers/asked ]] || fail "the tag $tag: status $status, err '$err'"
+  [[ $status == 1 && $err == *"is not a package release tag"* && ! -e $work/answers/asked ]] || fail "the tag $tag: status $status, err '$err'"
 done
 run v0.1.0 "${commit:0:12}"
 [[ $status == 1 && $err == *"is not a commit's full name"* && ! -e $work/answers/asked ]] || fail "a short commit: status $status, err '$err'"

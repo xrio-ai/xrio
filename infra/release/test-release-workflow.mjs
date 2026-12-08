@@ -203,10 +203,10 @@ const tagPattern = (pattern) => {
 const tagsTaken = [
   "browser-150.0.7800.12",
   "browser-1.2.3.4-2",
-  "browser-150.0.7800.12-10"
+  "browser-150.0.7800.12-10",
+  "browser-150.0.7800.12-next.20261207"
 ]
 const tagsLeft = [
-  "browser-150.0.7800.12-next.20261207",
   "browser-150.0.7800.12-next.2026120",
   "browser-150.0.7800.12-next.202612070",
   "browser-150.0.7800.12-next.20261207-1",
@@ -797,11 +797,11 @@ const problems = (text) => {
   const nightlyCheck = fileSteps.findIndex((step) => step.name === "Check the nightly tag is on main")
   if (
     nightlyCheck < 1 || nightlyCheck >= fileSteps.findIndex((step) => step.id === "gather")
-    || fileSteps[nightlyCheck].if !== isPublic + " && contains(github.ref_name, '-next.')"
+    || fileSteps[nightlyCheck].if !== "contains(github.ref_name, '-next.')"
     || fileSteps[nightlyCheck].run !== "git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main"
     || fileSteps[0].with?.["fetch-depth"] !== "${{ contains(github.ref_name, '-next.') && '0' || '1' }}"
   ) {
-    found.push("6: public nightly tags must be on main before files are gathered")
+    found.push("6: nightly tags must be on main before files are gathered")
   }
   const unsigned = artifact(files, "upload", "macos-unsigned")
   const named = fileSteps.find((step) => step.id === "macos")?.run ?? ""
@@ -1430,28 +1430,30 @@ for (const name of others) {
     ...otherProblems(name, readFileSync(join(folder, name), "utf8")).map((problem) => `${name}: ${problem}`)
   )
 }
-// Keep tag-triggered workflows on stable tags until the nightly pipeline lands.
-const stableTagFilters = new Set([
-  "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+",
-  "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-[0-9]+",
-  "v[0-9]+.[0-9]+.[0-9]+"
-])
-const keepsNightlyOff = (events) => {
+// A nightly browser tag starts only the browser draft. The same night's
+// package tag starts both consumers of the checked image handoff.
+const nightlyBrowser = "browser-150.0.7800.12-next.20261207"
+const nightlyPackage = "v0.1.1-next.20261207"
+const nightlyStarts = (events, tag) => {
   if (typeof events === "string" || Array.isArray(events)) {
-    const names = [events].flat()
-    return !names.includes("push") && !names.includes("create")
+    return [events].flat().some((name) => name === "push" || name === "create")
   }
-  if (Object.hasOwn(events, "create")) return false
-  if (!Object.hasOwn(events, "push")) return true
+  if (Object.hasOwn(events, "create")) return true
+  if (!Object.hasOwn(events, "push")) return false
   const push = events.push
-  if (push == null || Object.hasOwn(push, "tags-ignore")) return false
+  if (push == null || Object.hasOwn(push, "tags-ignore")) return true
   return Array.isArray(push.tags)
-    ? push.tags.every((tag) => stableTagFilters.has(tag))
-    : Array.isArray(push.branches) || Array.isArray(push["branches-ignore"])
+    ? push.tags.some((pattern) => tagPattern(pattern).test(tag))
+    : !Array.isArray(push.branches) && !Array.isArray(push["branches-ignore"])
 }
-for (const name of [basename(path), ...others]) {
-  if (!keepsNightlyOff(parse(readFileSync(join(folder, name), "utf8")).on)) {
-    failures.push(`${name}: a nightly tag can start a workflow before its pipeline is enabled`)
+for (
+  const [tag, expected] of [[nightlyBrowser, ["release.yml"]], [nightlyPackage, ["image.yml", "package-release.yml"]]]
+) {
+  const starts = [basename(path), ...others].filter((name) =>
+    nightlyStarts(parse(readFileSync(join(folder, name), "utf8")).on ?? {}, tag)
+  ).sort()
+  if (starts.join() !== expected.join()) {
+    failures.push(`${tag} starts ${starts.join(", ")}; expected ${expected.join(", ")}`)
   }
 }
 // A workflow that calls another and runs a step, with <job> among the

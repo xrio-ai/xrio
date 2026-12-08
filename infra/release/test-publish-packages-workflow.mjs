@@ -15,7 +15,7 @@ const workflow = parse(source)
 assert.deepEqual(workflow.on, {
   workflow_dispatch: {
     inputs: {
-      tag: { description: "Published stable release tag (vMAJOR.MINOR.PATCH)", required: true, type: "string" }
+      tag: { description: "Published package release tag, stable or nightly", required: true, type: "string" }
     }
   }
 })
@@ -83,7 +83,27 @@ assert.match(
   publishPyPI.run,
   /--publish-url https:\/\/upload\.pypi\.org\/legacy\/ --check-url https:\/\/pypi\.org\/simple\//u
 )
-assert.match(publishPyPI.run, /"xrio-\$version-py3-none-any\.whl" "xrio-\$version\.tar\.gz"\n$/u)
+assert.match(publishPyPI.run, /"xrio-\$python_version-py3-none-any\.whl" "xrio-\$python_version\.tar\.gz"\n$/u)
+for (const [tag, pythonVersion] of [["v0.1.0", "0.1.0"], ["v0.1.1-next.20261208", "0.1.1.dev20261208"]]) {
+  const run = spawnSync("bash", [
+    "-e",
+    "-c",
+    `
+    cd() { :; }
+    uv() { printf '%s\\n' "${"$"}{@:10}"; }
+    ${publishPyPI.run}
+  `
+  ], {
+    cwd: new URL("../..", import.meta.url),
+    env: { PATH: process.env.PATH, TAG: tag, RUNNER_TEMP: "/unused" },
+    encoding: "utf8"
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(run.stdout.trim().split("\n"), [
+    `xrio-${pythonVersion}-py3-none-any.whl`,
+    `xrio-${pythonVersion}.tar.gz`
+  ])
+}
 assert.doesNotMatch(source, /\bsecrets\b/iu)
 assert.ok(job.steps.every((step) => step.if === undefined && step["continue-on-error"] === undefined))
 assert.equal(job["continue-on-error"], undefined)

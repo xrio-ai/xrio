@@ -60,17 +60,30 @@ run() { # <tag>
     >"$work/stdout" 2>"$work/stderr"
 }
 
+nightly=browser-$version-next.20261207
+if run "$nightly"; then fail "Nightly release accepted without its macOS archive"; fi
+grep -Fq "missing the darwin-arm64 archive" "$work/stderr" || fail "Wrong missing-platform diagnostic"
+[[ ! -s $work/outputs ]] || fail "Nightly release gave outputs without every platform"
+
+mac_archive=xrio-browser-$version-darwin-arm64.tar.xz
+cp -- "$work/packed/$archive" "$work/packed/$mac_archive"
+python3 "$here/fixtures/release-record.py" "$work/packed/$mac_archive" "$work/repo" "$inputs" ""
+fixture_source_parts "$work/packed" "$version" linux "$work/packed/${archive%.tar.xz}.record.json" \
+  mac "$work/packed/${mac_archive%.tar.xz}.record.json"
+fixture_source_checksum "$work/packed" "$version"
+
 # All three tag forms give release-files.sh their version, which its archive must
 # be of: it writes the release's files and text, the build's arguments to the
 # list's writer are printed, and its SHA256SUMS is the output sums.
-for tag in browser-$version browser-$version-2 browser-$version-next.20261207; do
+for tag in browser-$version browser-$version-2 "$nightly"; do
   run "$tag" || {
     cat "$work/stderr" >&2
     fail "Refused: $tag"
   }
   cmp -s "$work/packed/$archive" "$work/out/$archive" || fail "$tag: the archive was not gathered"
   [[ -s $work/notes.md ]] || fail "$tag: the release's text was not written"
-  printf '%s\n' --security no --location-database "$work/out/$database" "linux-x64=$work/out/$archive" \
+  printf '%s\n' --security no --location-database "$work/out/$database" \
+    "darwin-arm64=$work/out/$mac_archive" "linux-x64=$work/out/$archive" \
     >"$work/expected"
   cmp -s "$work/expected" "$work/stdout" || fail "$tag: the build's arguments are not printed: $(<"$work/stdout")"
   (cd "$work/out" && sha256sum --check --quiet --strict SHA256SUMS) || fail "$tag: SHA256SUMS does not check"

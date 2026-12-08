@@ -64,7 +64,7 @@ const patternOf = (glob) => {
   return new RegExp(`^${source}$`, "u")
 }
 
-const startingTags = ["v0.1.0", "v12.30.456"]
+const startingTags = ["v0.1.0", "v12.30.456", "v0.1.1-next.20261208"]
 const otherTags = [
   "v0.1",
   "v0.1.0-rc.1",
@@ -84,6 +84,31 @@ const usesAction = (action) => (step) => (step.uses ?? "").startsWith(`${action}
 const tagCondition =
   "github.event_name == 'release' && github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'v')"
 /** Where a push job runs: a tag that tag read as v<version>, while the repository is public. */
+const tagCasesPass = (script) => {
+  if (!script) return false
+  const cases = [
+    ["v0.1.0", "false", "0.1.0"],
+    ["v0.1.0", "true", ""],
+    ["v0.1.1-next.20261208", "true", "0.1.1-next.20261208"],
+    ["v0.1.1-next.20261208", "false", ""],
+    ["v0.1.1-next.2026120", "true", ""],
+    ["v0.1.1-rc.1", "true", ""]
+  ]
+  const work = mkdtempSync(join(tmpdir(), "image-release-tag-"))
+  const output = join(work, "output")
+  try {
+    return cases.every(([TAG, PRERELEASE, version]) => {
+      writeFileSync(output, "")
+      const result = spawnSync("bash", ["-e", "-c", script], {
+        env: { TAG, PRERELEASE, GITHUB_OUTPUT: output },
+        encoding: "utf8"
+      })
+      return result.status === 0 && readFileSync(output, "utf8") === (version === "" ? "" : `version=${version}\n`)
+    })
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
 const pushCondition = "github.event.repository.visibility == 'public' && needs.tag.outputs.version != ''"
 
 /** Each rule's problems with the workflow `source`, as lines. */
@@ -136,9 +161,13 @@ const rules = {
     const read = stepNamed(tag, "Read the tag")
     if (
       tag?.outputs?.version !== "${{ steps.read.outputs.version }}" || read?.id !== "read" ||
-      !(read?.run ?? "").includes("if [[ $TAG =~ ^v([0-9]+\\.[0-9]+\\.[0-9]+)$ ]]; then\n")
+      !same(read?.env, {
+        TAG: "${{ github.event.release.tag_name }}",
+        PRERELEASE: "${{ github.event.release.prerelease }}"
+      }) ||
+      !tagCasesPass(read?.run)
     ) {
-      problems.push("where: tag does not give a version for v<version> alone")
+      problems.push("where: tag does not require a package release tag with the matching prerelease flag")
     }
     if (!same(ghcr?.needs, "tag")) problems.push(`where: ghcr needs ${JSON.stringify(ghcr?.needs)}`)
     if (take?.if !== "github.event_name == 'push' || github.event_name == 'workflow_dispatch'") {
@@ -270,7 +299,7 @@ const rules = {
           "push_source \"$source\" \"$VERSION-source\" \"$source_digest\"\nskopeo copy \"$image\" \"docker://$REGISTRY:$VERSION\""
         ) ||
         !run.includes(
-          "if push_source \"$source\" latest-source \"$source_digest\" &&\n  skopeo copy \"$image\" \"docker://$REGISTRY:latest\"; then"
+          "if push_source \"$source\" \"$ALIAS-source\" \"$source_digest\" &&\n  skopeo copy \"$image\" \"docker://$REGISTRY:$ALIAS\"; then"
         )
       ) {
         problems.push("order: " + name + " pushes an image tag before it verifies that tag's source")
@@ -318,10 +347,17 @@ const rules = {
       const push = stepNamed(job, "Push the image")
       const run = push?.run ?? ""
       if (
-        push?.env?.LATEST !== "${{ steps.run.outputs.latest }}" ||
-        !run.includes("skopeo copy \"$image\" \"docker://$REGISTRY:$VERSION\"\nif [[ $LATEST != true ]]; then") ||
-        run.indexOf("skopeo copy \"$image\" \"docker://$REGISTRY:latest\"") <
-          run.indexOf("if [[ $LATEST != true ]]; then")
+        push?.env?.ALIAS !== "${{ steps.run.outputs.alias }}" ||
+        !run.includes([
+          "case \"$ALIAS\" in",
+          "  \"\") exit 0 ;;",
+          "  latest) [[ $VERSION != *-next.* ]] || exit 1 ;;",
+          "  next) [[ $VERSION == *-next.* ]] || exit 1 ;;",
+          "  *) exit 1 ;;",
+          "esac"
+        ].join("\n")) ||
+        !run.includes("skopeo copy \"$image\" \"docker://$REGISTRY:$VERSION\"\ncase \"$ALIAS\" in") ||
+        run.includes("skopeo copy \"$image\" \"docker://$REGISTRY:latest\"")
       ) {
         problems.push(`registries: ${name} pushes latest whatever the newest release is`)
       }
@@ -432,7 +468,10 @@ const edits = [
   [
     "where",
     "tag gives any v tag's version",
-    replace("if [[ $TAG =~ ^v([0-9]+\\.[0-9]+\\.[0-9]+)$ ]]; then", "if [[ $TAG =~ ^v(.+)$ ]]; then")
+    replace(
+      "[[ $PRERELEASE == true && $TAG =~ ^v([0-9]+\\.[0-9]+\\.[0-9]+-next\\.[0-9]{8})$ ]]",
+      "[[ $PRERELEASE == true && $TAG =~ ^v(.+)$ ]]"
+    )
   ],
   [
     "where",
@@ -575,7 +614,7 @@ const edits = [
   [
     "order",
     "the latest image lacks a matching source tag",
-    replace("if push_source \"$source\" latest-source", "if push_source \"$source\" \"$VERSION-source\"")
+    replace("if push_source \"$source\" \"$ALIAS-source\"", "if push_source \"$source\" \"$VERSION-source\"")
   ],
   [
     "order",
@@ -635,7 +674,7 @@ const edits = [
   [
     "registries",
     "latest pushed whatever the newest release",
-    replace("if [[ $LATEST != true ]]; then", "if false; then")
+    replace("latest) [[ $VERSION != *-next.* ]] || exit 1 ;;", "latest) : ;;")
   ],
   [
     "registries",
@@ -735,7 +774,7 @@ if (command === "list-tags") {
 } else if (command === "copy") {
   const [from, to] = args.slice(-2)
   const tag = to.split(":").at(-1)
-  if (tag === "latest") {
+  if (tag === "latest" && process.env.FIXTURE_LATEST_AFTER_COPY !== undefined) {
     tags.latest = process.env.FIXTURE_LATEST_AFTER_COPY
     registry.promotionFailed = true
     save()
@@ -766,6 +805,28 @@ if (command === "list-tags") {
     ]
     for (const name of ["ghcr", "docker-hub"]) {
       const step = stepNamed(parse(text).jobs[name], "Push the image")
+      // A successful nightly push sets the dated and next tags in both
+      // registries while preserving the existing stable image and source.
+      const version = "0.2.0-next.20261208"
+      rmSync(join(work, "source-oci"), { recursive: true, force: true })
+      writeFileSync(state, JSON.stringify({ tags: initial }))
+      const nightly = spawnSync("bash", ["-e", "-o", "pipefail", "-c", step.run], {
+        env: {
+          PATH: work + ":" + process.env.PATH,
+          FIXTURE_TAGS: state,
+          ALIAS: "next",
+          VERSION: version,
+          REGISTRY: step.env.REGISTRY,
+          RUNNER_TEMP: work
+        },
+        encoding: "utf8"
+      })
+      const { tags } = JSON.parse(readFileSync(state, "utf8"))
+      if (
+        nightly.status !== 0 || tags.next !== "new image" || tags[version] !== tags.next
+        || !tags["next-source"] || tags[version + "-source"] !== tags["next-source"]
+        || tags.latest !== initial.latest || tags["latest-source"] !== initial["latest-source"]
+      ) failures.push(`${name} did not preserve stable tags on the nightly push: ${nightly.stderr}`)
       for (const { latest, failedReads, readbacks, restored, inconclusive } of cases) {
         rmSync(join(work, "source-oci"), { recursive: true, force: true })
         writeFileSync(state, JSON.stringify({ tags: initial, promotionFailed: false, readbacks: 0 }))
@@ -776,7 +837,7 @@ if (command === "list-tags") {
             FIXTURE_TAGS: state,
             FIXTURE_LATEST_AFTER_COPY: latest,
             FIXTURE_FAILED_READS: String(failedReads),
-            LATEST: "true",
+            ALIAS: "latest",
             VERSION: "0.2.0",
             REGISTRY: step.env.REGISTRY,
             RUNNER_TEMP: work

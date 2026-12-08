@@ -111,7 +111,9 @@ def browser_source(identity):
     prefix = "https://github.com/xrio-dev/xrio/releases"
     release = re.escape(prefix + "/download/")
     archive = rf"xrio-browser-{version}-linux-x64\.tar\.xz"
-    match = re.fullmatch(rf"{release}(browser-{version}(?:-[0-9]+)?)/{archive}", browser["download"] or "")
+    nightly = re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-next\.([0-9]{8})", identity["version"])
+    suffix = rf"-next\.{nightly[1]}" if nightly else r"(?:-[0-9]+)?"
+    match = re.fullmatch(rf"{release}(browser-{version}{suffix})/{archive}", browser["download"] or "")
     if not match:
         raise SourceError("the pinned browser has no exact release locator for its source")
     tag = match[1]
