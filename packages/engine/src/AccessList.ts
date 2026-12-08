@@ -421,16 +421,47 @@ export const fileChangeProblem = (list: AccessList, user: string): string | unde
 }
 
 /**
+ * Why an entry of `kind` made in a folder that passes it `passed` would not
+ * take a list this module can judge from the folder alone, or `undefined`
+ * when it would: with nothing passed on, Windows gives it the default list of
+ * the process that makes it, which is not read here; and an entry that
+ * denies, whoever it names, may keep this user, or the tool reading as this
+ * user, from what is made, since which groups this user is in is not read.
+ */
+const passedProblem = (passed: ReadonlyArray<Entry>, kind: "file" | "folder"): string | undefined =>
+  passed.length === 0
+    ? `it passes on nothing to a ${kind} made in it, so Windows would give the ${kind} the default access list of the `
+      + "process that makes it, which is not read"
+    : passed.some((entry) => entry.type === "Deny")
+    ? `it passes on to a ${kind} made in it an entry that denies, which may keep this user from reading it`
+    : undefined
+
+/**
  * Why a file made in a folder with `list` would let another account change
- * it (`fileChangeProblem`), by the entries the folder passes on to a file
- * (`passedOn`), or `undefined` when it would not. Such a grant holds for no
- * folder on the way, so `changeListProblem` passes it over; and a file made
- * in the folder, as the skill file is, takes it.
+ * it, or might not be readable by this user, or `undefined` when neither:
+ * judged by the entries the folder passes on to a file (`passedOn`), which
+ * must be some, and none that denies (`passedProblem`), and must let no
+ * other account change the file (`fileChangeProblem`). Such a grant holds for
+ * no folder on the way, so `changeListProblem` passes it over; and a file
+ * made in the folder, as the skill file is, takes it.
  */
 export const passedToFileProblem = (list: AccessList, user: string): string | undefined => {
   if (list.entries === undefined) return fileChangeProblem(list, user)
-  const problem = fileChangeProblem({ protected: false, entries: passedOn(list.entries, "File") }, user)
+  const passed = passedOn(list.entries, "File")
+  const problem = passedProblem(passed, "file") ?? fileChangeProblem({ protected: false, entries: passed }, user)
   return problem === undefined ? undefined : `what it passes on to a file made in it: ${problem}`
+}
+
+/**
+ * The list a folder made in a folder with `list` takes (`passedOn`), as
+ * `changeListProblem` and `passedToFileProblem` judge it, or why it would
+ * take none this module can judge (`passedProblem`): so that a folder that
+ * would be refused once made is not made.
+ */
+export const passedToFolder = (list: AccessList): AccessList | string => {
+  if (list.entries === undefined) return list
+  const passed = passedOn(list.entries, "Folder")
+  return passedProblem(passed, "folder") ?? { protected: false, entries: passed }
 }
 
 /**

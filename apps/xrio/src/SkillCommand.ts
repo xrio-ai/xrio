@@ -4,10 +4,22 @@ import { Config, Context, Effect, Exit as EffectExit, Option, Ref, Result, Schem
 import { Command, Flag } from "effect/cli"
 import { createHash, randomBytes } from "node:crypto"
 import { type BigIntStats, constants } from "node:fs"
-import { type FileHandle, link, lstat, mkdir, open, readFile, readlink, rename, unlink } from "node:fs/promises"
+import {
+  type FileHandle,
+  link,
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  unlink
+} from "node:fs/promises"
 import { win32 } from "node:path"
 import { fileURLToPath } from "node:url"
 import { isFullyQualifiedOn } from "xrio-contract"
+import { contentsUnopened } from "xrio-contract/windows"
 import { parse } from "yaml"
 import { Place } from "./ConfigFile.ts"
 import { Exit, exitCodes } from "./ExitCode.ts"
@@ -324,19 +336,22 @@ const ownFolders = Effect.fn("SkillCommand.ownFolders")(function*(base: string, 
 const unread = (path: string) => (error: AccessList.AccessListUnavailable) =>
   new SkillNotWritten({ reason: `${path}: its owner and access list could not be read: ${error.reason}` })
 
-/** The root of a share named in the extended form, `\\?\UNC\server\share`, which Node's `win32.parse` does not give. */
-const extendedShareRoot = /^\\\\\?\\UNC\\[^\\]+\\[^\\]+\\?/iu
+/**
+ * The root of a share named as a device path, `\\?\UNC\server\share` or
+ * `\\.\UNC\server\share`, which Node's `win32.parse` gives as `\\?\UNC\`
+ * alone, the name of no share.
+ */
+const deviceShareRoot = /^\\\\[?.]\\UNC\\[^\\]+\\[^\\]+\\?/iu
 
 /** `path` without the separators that end it, as two spellings of a root are compared. */
 const withoutEndingSeparator = (path: string) => path.replace(/\\+$/u, "")
 
-/**
- * Every folder from the root of `path`'s drive or share down to `path`, a
- * full path as Node resolves it, the root first: a share's root in the
- * extended form too, which Node would walk past to its server's name.
- */
+/** The root of `path`'s drive or share, `path` a full path as Node resolves it: a share's as a device path too. */
+const rootOf = (path: string) => deviceShareRoot.exec(path)?.[0] ?? win32.parse(path).root
+
+/** Every folder from the root of `path`'s drive or share (`rootOf`) down to `path`, the root first. */
 const foldersDownTo = (path: string) => {
-  const root = extendedShareRoot.exec(path)?.[0] ?? win32.parse(path).root
+  const root = rootOf(path)
   const folders: Array<string> = []
   for (let folder = path; withoutEndingSeparator(folder).length > withoutEndingSeparator(root).length;) {
     folders.unshift(folder)
@@ -359,17 +374,28 @@ const foldersDownTo = (path: string) => {
  * when its access list lets another account change it or what it holds,
  * and for the tool's skills folder and the skill's own, which the tool
  * lists, add to it (`AccessList.changeListProblem`); and, for the skill's
- * own, when it passes on to a file made in it a grant that lets another
- * account change the file (`AccessList.passedToFileProblem`). Which groups
- * this user is in is not read, so a grant of those rights to any group but
- * the administrators refuses the folder, and no folder is named as one its
- * group may write in. `base` is first held to how Windows reads it and Node
- * opens it (`Storage.windowsProblemOf`), so that a pipe's or a device's
- * name is refused before anything opens it. A missing folder is first
- * judged by the entries the folder above would pass on to it
- * (`AccessList.passedOn`), so that one that would be refused is not made;
- * then it is made as `mkdir` makes it, and judged again as made. `xrio`
- * changes no folder's list.
+ * own, when a file made in it would take a list that lets another account
+ * change it, that denies, or none of the folder's (`AccessList.passedToFileProblem`).
+ * Which groups this user is in is not read, so a grant of those rights to
+ * any group but the administrators refuses the folder, and no folder is named
+ * as one its group may write in.
+ *
+ * `base` is first held to how Windows reads it and Node opens it
+ * (`Storage.windowsProblemOf`), so that a pipe's or a device's name is
+ * refused before anything opens it; and refused when a part of it ends in a
+ * period or a space (`AccessList.readAsAnotherName`), which Windows drops
+ * from the part when a prefix of the path that ends there is read, so that
+ * the walk would read another folder than the one the install goes through.
+ * The folders below the root `base` resolves to are walked too, where it
+ * differs from `base` by more than its letters' case, as a drive letter that
+ * `subst` gives a folder, or one that names a share, resolves to the folder
+ * it stands for: whoever may change a folder above that one may change where
+ * the drive letter leads.
+ *
+ * A missing folder is first judged by the list the folder above would give
+ * it (`AccessList.passedToFolder`), so that one that would be refused is not
+ * made; then it is made as `mkdir` makes it, and judged again as made.
+ * `xrio` changes no folder's list.
  */
 const ownFoldersOnWindows = Effect.fn("SkillCommand.ownFoldersOnWindows")(function*(
   base: string,
@@ -377,12 +403,23 @@ const ownFoldersOnWindows = Effect.fn("SkillCommand.ownFoldersOnWindows")(functi
 ) {
   const problem = yield* Storage.windowsProblemOf(base)
   if (problem !== undefined) return yield* new SkillRefused({ reason: `${base}: ${problem}` })
+  const resolved = win32.resolve(base)
+  const dropped = resolved.slice(rootOf(resolved).length).split(win32.sep).find(AccessList.readAsAnotherName)
+  if (dropped !== undefined) {
+    return yield* new SkillRefused({
+      reason: `${base}: its part ${JSON.stringify(dropped)} ends in a period or a space, which Windows drops where the `
+        + "part ends a path, so that a folder on the way could not be read as itself: name it without that end"
+    })
+  }
   const user = yield* AccessList.user.pipe(Effect.mapError(unread(base)))
   const calls = yield* WindowsEntryCalls.Calls
   /** Why a folder at `folder`, as `where` places it, whose list is `list`, may not be on the way, if it may not. */
   const listProblem = (list: AccessList.AccessList, where: AccessList.WayFolder, last: boolean) =>
     AccessList.changeListProblem(list, user, where) ?? (last ? AccessList.passedToFileProblem(list, user) : undefined)
   const refused = (folder: string, why: string) => new SkillRefused({ reason: `${folder}: ${why}: ${advice}` })
+  const readAt = Effect.fn("SkillCommand.readAt")(function*(folder: string) {
+    return yield* calls.read(folder).pipe(Effect.mapError(unread(folder)))
+  })
   const judged = Effect.fn("SkillCommand.judged")(function*(
     folder: string,
     read: AccessList.Read | undefined,
@@ -400,10 +437,13 @@ const ownFoldersOnWindows = Effect.fn("SkillCommand.ownFoldersOnWindows")(functi
     const why = listProblem(read.list, where, last) ?? AccessList.wayOwnerProblemOf(read.owner, user)
     return why === undefined ? read : yield* refused(folder, why)
   })
-  const readAt = (folder: string) => calls.read(folder).pipe(Effect.mapError(unread(folder)))
-  const resolved = win32.resolve(base)
   let above: AccessList.Read | undefined
   for (const folder of foldersDownTo(resolved)) above = yield* judged(folder, yield* readAt(folder), "Above", false)
+  // The folder a drive letter stands for, or a share a drive letter names, as the file system resolves `base`.
+  const real = yield* systemCall(() => realpath(resolved)).pipe(Effect.mapError(({ code }) => lookupFailed(base, code)))
+  if (withoutEndingSeparator(real).toUpperCase() !== withoutEndingSeparator(resolved).toUpperCase()) {
+    for (const folder of foldersDownTo(real)) yield* judged(folder, yield* readAt(folder), "Above", false)
+  }
   let folder = resolved
   for (const [index, part] of parts.entries()) {
     const next = win32.join(folder, part)
@@ -412,9 +452,9 @@ const ownFoldersOnWindows = Effect.fn("SkillCommand.ownFoldersOnWindows")(functi
     const last = index === parts.length - 1
     const found = yield* readAt(next)
     if (found === undefined && above !== undefined) {
-      // What `mkdir` would make it take: refused before it is made, rather than made and left.
-      const wouldTake = { protected: false, entries: AccessList.passedOn(above.list.entries ?? [], "Folder") }
-      const why = listProblem(wouldTake, where, last)
+      // What `mkdir` would give it: refused before it is made, rather than made and left.
+      const wouldTake = AccessList.passedToFolder(above.list)
+      const why = typeof wouldTake === "string" ? wouldTake : listProblem(wouldTake, where, last)
       if (why !== undefined) return yield* refused(next, `as made, ${why}`)
       yield* systemCall(() => mkdir(next)).pipe(
         Effect.catch(({ code }) =>
@@ -541,13 +581,16 @@ const fileOf = (bytes: Uint8Array): Existing => {
  * `xrio` did not write. So is a file whose access list lets another account
  * change it (`AccessList.fileChangeProblem`), whatever it holds, since what
  * it holds may change after it is read: one `--force` replaces with a file
- * that takes its folder's list. A file this user may not read, but whose
- * entry it may, is one `xrio` did not write too, told from that entry.
+ * that takes its folder's list. A file whose contents could not be opened,
+ * as one whose data this user may not read, though its entry could be, is
+ * one `xrio` did not write too, told from that entry; told by the read's own
+ * refusal of the open (`contentsUnopened`), so that any other failure, as of
+ * a read once the file is open, ends the run and keeps the file.
  */
 const existingOnWindows = Effect.fn("SkillCommand.existingOnWindows")(function*(path: string) {
   const calls = yield* WindowsEntryCalls.Calls
   const found = yield* calls.read(path, mostRead).pipe(
-    Effect.catch(() => calls.read(path)),
+    Effect.catch((error) => error.reason === contentsUnopened ? calls.read(path) : Effect.fail(error)),
     Effect.mapError(unread(path))
   )
   if (found === undefined) return { _tag: "Nothing" } satisfies Existing

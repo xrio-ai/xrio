@@ -459,6 +459,43 @@ describe("AccessList.fileChangeProblem and passedToFileProblem, of a file that h
     assert.isUndefined(AccessList.passedToFileProblem(withEntry("(A;CIIO;FA;;;WD)"), user))
     assert.isUndefined(AccessList.passedToFileProblem(withEntry("(A;OIIO;FR;;;WD)"), user))
   })
+
+  it("refuses a folder that passes nothing on to a file or a folder made in it, or an entry that denies", () => {
+    // Protected, with nothing passed on: Windows would give what is made the maker's default list.
+    const passesNothing = parsed(`D:PAI(A;;FA;;;${user})(A;;FA;;;SY)`)
+    assert.isUndefined(AccessList.changeListProblem(passesNothing, user, "Read"))
+    assert.strictEqual(
+      AccessList.passedToFileProblem(passesNothing, user),
+      "what it passes on to a file made in it: it passes on nothing to a file made in it, so Windows would give the "
+        + "file the default access list of the process that makes it, which is not read"
+    )
+    assert.strictEqual(
+      AccessList.passedToFolder(passesNothing),
+      "it passes on nothing to a folder made in it, so Windows would give the folder the default access list of the "
+        + "process that makes it, which is not read"
+    )
+    // A deny passed on, of reading a file's data or of anything to a folder, whoever it names.
+    assert.include(
+      AccessList.passedToFileProblem(withEntry("(D;OIIO;0x1;;;WD)"), user),
+      "it passes on to a file made in it an entry that denies"
+    )
+    assert.include(AccessList.passedToFolder(withEntry("(D;CIIO;FA;;;WD)")), "a folder made in it an entry that denies")
+    // A deny of the folder itself alone is passed on to nothing.
+    assert.isUndefined(AccessList.passedToFileProblem(withEntry("(D;;FA;;;WD)"), user))
+  })
+
+  it("gives the list a folder made in a folder takes, as Windows passes it on", () => {
+    const made = AccessList.passedToFolder(withEntry("(A;OICIIO;FR;;;BU)"))
+    assert.notStrictEqual(typeof made, "string")
+    if (typeof made === "string") return
+    assert.isFalse(made.protected)
+    assert.isUndefined(AccessList.changeListProblem(made, user, "Read"))
+    assert.isUndefined(AccessList.passedToFileProblem(made, user))
+    const modify = AccessList.passedToFolder(withEntry("(A;OICIIO;0x1301bf;;;WD)"))
+    assert.notStrictEqual(typeof modify, "string")
+    if (typeof modify === "string") return
+    assert.include(AccessList.changeListProblem(modify, user, "Above"), "S-1-1-0 (Everyone)")
+  })
 })
 
 describe("AccessList.ownerProblemOf", () => {
