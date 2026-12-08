@@ -278,6 +278,23 @@ grep -qxF "folder $work/./releases/browser-$version" "$src/$output/XRIO_RELEASE_
   die "the folder it made does not name the release's folder"
 check_record "$folder" "$run"
 
+# Reviewing an inventory changes release policy, independently of the
+# compile inputs that source staging compares for this existing build.
+inventory=$work/browser/license-inventory/linux-x64.json
+python3 - "$inventory" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+reviewed = json.loads(path.read_text())
+reviewed["findings"].append({"component": "Retired fixture", "license": "CDDL-1.0",
+                             "evidence": "0" * 64, "proposal": "remove"})
+path.write_text(json.dumps(reviewed))
+PY
+python3 -B "$tools/pack.py" --require-inventory "$src" "$work" "$src/$output" "$work/reviewed.tar.xz"
+cmp "$folder/$name.tar.xz" "$work/reviewed.tar.xz"
+
 # Interrupt the stage after it splits the source and publishes a part, while
 # the archive and the split copy still occupy scratch and the checksum is absent.
 stage_source=$repo/infra/release/stage-source.sh

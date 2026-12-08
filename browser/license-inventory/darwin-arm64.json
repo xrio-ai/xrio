@@ -5,37 +5,88 @@
       "component": "Crashpad SDK input exc.defs",
       "license": "APSL-2.0",
       "evidence": "57e98c00636fef68f0dd9a373e92ba15947a40ac263b036d6b94e3ae70ca727a",
-      "proposal": "permission"
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "macos-apsl-interface-material"
     },
     {
       "component": "Crashpad SDK input mach_exc.defs",
       "license": "APSL-2.0",
       "evidence": "3ddbd5d01091643dab842d6b153fe3ae0de65498f28fb4afc51dd3c6d6637b4d",
-      "proposal": "permission"
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "macos-apsl-interface-material"
     },
     {
       "component": "Crashpad SDK input notify.defs",
       "license": "APSL-2.0",
       "evidence": "84168a4578177d0036d380033ebb54c47ca156af0fa9019b95fcc2dde8f443e2",
-      "proposal": "permission"
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "macos-apsl-interface-material"
     },
     {
-      "component": "base/allocator/partition_allocator/src/partition_alloc/third_party/apple_apsl",
+      "component": "base/allocator/partition_allocator/src/partition_alloc/third_party/apple_apsl/CFBase.h",
       "license": "APSL-2.0",
-      "evidence": "eb89bbc7272fdaba90cf2691f92b098dbb76ffca72eb5444f7f683f374215025",
-      "proposal": "permission"
+      "evidence": "cca65f50ab7fb1f699b942f42ef297ff450753abf5b90a95fda41d4cd8229e59",
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "macos-apsl-interface-material"
     },
     {
-      "component": "third_party/apple_apsl",
+      "component": "base/allocator/partition_allocator/src/partition_alloc/third_party/apple_apsl/CFRuntime.h",
+      "license": "APSL-2.0",
+      "evidence": "6ec4bf95a60f1e958821dfea31389fd196f9b58fe2e0504bc23609ab7a1ccf70",
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "macos-apsl-interface-material"
+    },
+    {
+      "component": "base/allocator/partition_allocator/src/partition_alloc/third_party/apple_apsl/malloc.h",
+      "license": "APSL-2.0",
+      "evidence": "932e189f9b41579bce2fc3b1c216832c7d404835d259df11df892e9c055c7b93",
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "macos-apsl-interface-material"
+    },
+    {
+      "component": "base/allocator/partition_allocator/src/partition_alloc/third_party/apple_apsl: CF",
       "license": "APSL-2.0",
       "evidence": "eb89bbc7272fdaba90cf2691f92b098dbb76ffca72eb5444f7f683f374215025",
-      "proposal": "permission"
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "macos-apsl-interface-material"
+    },
+    {
+      "component": "base/allocator/partition_allocator/src/partition_alloc/third_party/apple_apsl: Darwin",
+      "license": "APSL-2.0",
+      "evidence": "eb89bbc7272fdaba90cf2691f92b098dbb76ffca72eb5444f7f683f374215025",
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "macos-apsl-interface-material"
+    },
+    {
+      "component": "third_party/apple_apsl/dnsinfo.h",
+      "license": "APSL-2.0",
+      "evidence": "0969e1c9a7fe30e75637feda1fad60d4772d4a38e230bd99c713f812a8a9e14e",
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "macos-apsl-interface-material"
+    },
+    {
+      "component": "third_party/apple_apsl: Darwin configd",
+      "license": "APSL-2.0",
+      "evidence": "eb89bbc7272fdaba90cf2691f92b098dbb76ffca72eb5444f7f683f374215025",
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "macos-apsl-interface-material"
     },
     {
       "component": "ui/gl/resources/angle-metal/gpu_shader_cache.bin",
       "license": "Precompiled shader cache, terms unclear",
       "evidence": "d3fc3a27c1d9a651f5d470e0f6ef2e06094ec5ad58c68b497b22b312442fdb8d",
-      "proposal": "remove"
+      "proposal": "remove",
+      "status": "pending-verification"
     }
   ]
 }

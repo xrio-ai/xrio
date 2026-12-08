@@ -3,7 +3,8 @@
 the form `xrio browser update` downloads and unpacks. The release list
 carries Linux and macOS archives so far: its writer refuses a Windows one.
 
-    pack.py [--variant VARIANT] SRC REPO OUT ARCHIVE
+    pack.py [--variant VARIANT] [--require-inventory] SRC REPO OUT ARCHIVE
+    pack.py --inventory-only SRC REPO OUT
     pack.py --list SRC OUT
     pack.py --library REPO FOLDER
     pack.py --signed UNSIGNED SIGNED ARCHIVE
@@ -17,6 +18,11 @@ release, the default, or dcheck, the browser/args file the build was made
 with: no user gets a DCHECK build, but infra/ci-runner/stage-browser.sh
 stages each build CI tests as it unpacks it from its archive, so that
 pack.py alone decides what a stage holds and how its binaries are stripped.
+
+For releases, use --require-inventory with the capture from build.sh
+--source-manifest. Windows release archives always require that capture.
+--inventory-only prints findings and license declarations from the same
+build and packing plan without writing an archive.
 
 With --list, it prints the files of OUT the archive takes from the build
 itself, including the generated credits and SPDX file. On macOS it lists
@@ -1950,11 +1956,12 @@ def release_inventory(src, repo, out, record, files, *, report=False):
         if isinstance(entry, File) and entry.source.is_relative_to(out) and name not in LICENSE_OUTPUTS
     }
     try:
-        findings = inventory(src, out, system, record.text, paths)
+        findings, declarations = inventory(src, out, system, record.text, paths)
         if report:
-            print(json.dumps({"platform": platform, "findings": [asdict(item) for item in findings]}, indent=2))
+            print(json.dumps({"platform": platform, "findings": [asdict(item) for item in findings],
+                              "declarations": [asdict(item) for item in declarations]}, indent=2))
         else:
-            check_inventory(repo, platform, findings)
+            check_inventory(repo, platform, findings, declarations)
     except InventoryError as error:
         raise PackError(str(error)) from None
 
@@ -1972,7 +1979,7 @@ def pack(src, repo, out, archive, variant="release", *, require_inventory=False)
         raise PackError(f"{out} holds a build of the inputs {record.inputs}, not {repo}'s {inputs}: build again")
     check_graph(out, record.written, record.system)
     files = plan(src, repo, out, record)
-    if require_inventory or (out / "xrio-source-manifest.json").exists():
+    if require_inventory or (record.system is WINDOWS and variant == "release") or (out / "xrio-source-manifest.json").exists():
         release_inventory(src, repo, out, record, files)
     # Beside the archive, which may be large, and gone however packing ends.
     with tempfile.TemporaryDirectory(prefix=".packing-", dir=archive.parent) as scratch:

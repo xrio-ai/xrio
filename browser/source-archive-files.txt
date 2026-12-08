@@ -16,9 +16,6 @@ browser/fonts/ubuntu-24.04.fonts.conf
 browser/fonts/ubuntu-24.04.packages
 browser/fonts/ubuntu-26.04.fonts.conf
 browser/fonts/ubuntu-26.04.packages
-browser/license-inventory/darwin-arm64.json
-browser/license-inventory/linux-x64.json
-browser/license-inventory/win-x64.json
 browser/optimization_profiles.txt
 browser/required-credits.json
 browser/tools/.shellcheckrc

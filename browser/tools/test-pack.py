@@ -190,6 +190,25 @@ class Fixture:
         with tarfile.open(archive, "r:xz") as tar:
             return json.load(tar.extractfile("xrio-build.json"))
 
+    def write_capture(self, platform, files, targets, tools=None):
+        """Record the fixture's source paths and answer Siso's target query."""
+        record = self.out / "XRIO_CHROME_BUILD.txt"
+        capture = {
+            "target": platform,
+            "chromeBuild": sha256(record.read_bytes()),
+            "args": (self.out / "args.gn").read_text(),
+            "files": {name: sha256((self.src / name).read_bytes()) for name in files},
+            "repositories": {".": self.source()},
+            "trees": {".": self.git("rev-parse", "HEAD^{tree}")},
+            "fetched": {},
+            "tools": tools or {},
+        }
+        self.write(self.out / "xrio-source-manifest.json", json.dumps(capture).encode())
+        siso = self.src / "third_party/siso/cipd/siso"
+        listing = "".join(f"{name}: {'solink' if name == 'dxcompiler.dll' else 'target'}\n" for name in sorted(targets))
+        self.write(siso, f"#!/bin/sh\ncat <<'TARGETS'\n{listing}TARGETS\n".encode())
+        siso.chmod(0o755)
+
 
 class LinuxFixture(Fixture):
     """A Linux build: an output directory with what Chromium's installer
@@ -377,6 +396,23 @@ def links_of(archive):
         return {member.name: member.linkname for member in tar if member.issym()}
 
 
+class LicenseEvidenceTest(unittest.TestCase):
+    def test_reads_spdx_headers_with_varied_comment_syntax_and_spacing(self):
+        from license_inventory import header_terms, leading_comment
+
+        generator = random.Random(71)
+        for expression in ("MIT", "CDDL-1.0", "MIT OR EPL-2.0"):
+            for opening, close, declaration in (
+                ("//", "", ""), (";", "", ""), ("/*", " */", ""),
+                ("<!--", " -->", '<?xml version="1.0" encoding="UTF-8"?>\n'),
+            ):
+                for _ in range(5):
+                    indent = " " * generator.randrange(8)
+                    header = f"{declaration}{indent}{opening}{indent}SPDX-License-Identifier: {expression}{close}\nsource"
+                    with self.subTest(header=header):
+                        self.assertEqual(header_terms(leading_comment(header.encode())), [expression])
+
+
 class PackTest(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -431,22 +467,13 @@ class PackTest(unittest.TestCase):
         """Write a source capture and the Siso target listing for this build."""
         for name, contents in files.items():
             self.fixture.write(self.fixture.src / name, contents)
-        record = self.fixture.out / "XRIO_CHROME_BUILD.txt"
-        capture = {
-            "target": "linux",
-            "chromeBuild": sha256(record.read_bytes()),
-            "args": (self.fixture.out / "args.gn").read_text(),
-            "files": {name: sha256(contents) for name, contents in files.items()},
-            "fetched": {},
-            "tools": {},
-        }
-        (self.fixture.out / "xrio-source-manifest.json").write_text(json.dumps(capture))
-        siso = self.fixture.src / "third_party/siso/cipd/siso"
-        listing = "".join(f"{name}: target\n" for name in sorted(targets))
-        self.fixture.write(siso, f"#!/bin/sh\ncat <<'TARGETS'\n{listing}TARGETS\n".encode())
-        siso.chmod(0o755)
+        self.fixture.git("add", "--", *files)
+        self.fixture.commit()
+        self.fixture.write_capture("linux", files, targets)
         reviewed = {"platform": "linux-x64", "findings": []}
-        self.fixture.write(self.fixture.repo / "browser/license-inventory/linux-x64.json", json.dumps(reviewed).encode())
+        path = self.fixture.repo / "browser/license-inventory/linux-x64.json"
+        if not path.exists():
+            self.fixture.write(path, json.dumps(reviewed).encode())
 
     def test_release_pack_refuses_an_unreviewed_incompatible_header(self):
         header = "embedded/permission.h"
@@ -483,13 +510,78 @@ class PackTest(unittest.TestCase):
         self.capture_license_inputs(sources)
         inventory = self.fixture.repo / "browser/license-inventory/linux-x64.json"
         inventory.write_text(json.dumps({"platform": "linux-x64", "findings": [{
-            "component": path, "license": "CDDL-1.0", "evidence": sha256(b"CDDL-1.0\0" + terms),
-            "proposal": "permission",
+            "component": f"{path}: Example", "license": "CDDL-1.0", "evidence": sha256(b"CDDL-1.0\0" + terms),
+            "proposal": "permission", "status": "pending-counsel", "counselEntry": "example-cddl",
         }]}))
         self.assertTrue(self.fixture.pack().is_file())
-        (self.fixture.src / path / "LICENSE").write_bytes(terms + b"New restriction.\n")
+        self.capture_license_inputs(sources | {f"{path}/LICENSE": terms + b"New restriction.\n"})
         with self.assertRaisesRegex(pack.PackError, "unreviewed license findings"):
             self.fixture.pack("changed.tar.xz")
+
+    def test_release_pack_cannot_hide_a_license_by_editing_the_checkout(self):
+        header = "embedded/permission.h"
+        self.capture_license_inputs({header: b"// SPDX-License-Identifier: CDDL-1.0\nint value;\n"})
+        self.fixture.write(self.fixture.src / header, b"// SPDX-License-Identifier: MIT\nint value;\n")
+        with self.assertRaisesRegex(pack.PackError, "CDDL-1.0"):
+            self.fixture.pack()
+
+    def test_release_pack_checks_assembly_terms(self):
+        self.capture_license_inputs({"embedded/instructions.asm": b"; SPDX-License-Identifier: CDDL-1.0\n"})
+        with self.assertRaisesRegex(pack.PackError, "CDDL-1.0.*instructions.asm"):
+            self.fixture.pack()
+
+    def test_release_pack_checks_an_inline_license_change_under_the_same_name(self):
+        name = "embedded/legacy.h"
+        original = "/* Common Public License. */"
+        self.capture_license_inputs({name: original.encode()})
+        inventory = self.fixture.repo / "browser/license-inventory/linux-x64.json"
+        inventory.write_text(json.dumps({"platform": "linux-x64", "findings": [{
+            "component": name, "license": "CPL", "evidence": sha256(original.encode()), "proposal": "remove",
+        }]}))
+        self.assertTrue(self.fixture.pack().is_file())
+        self.capture_license_inputs({name: b"/* Common Public License. Separate consent is required. */"})
+        with self.assertRaisesRegex(pack.PackError, "CPL.*embedded/legacy.h"):
+            self.fixture.pack("changed.tar.xz")
+
+    def test_release_pack_does_not_apply_one_component_approval_to_another(self):
+        root = "third_party/examples"
+        metadata = f"{root}/README.chromium"
+        first = b"Name: First\nLicense: CDDL-1.0\nShipped: yes\n"
+        self.capture_license_inputs({metadata: first, f"{root}/file.bin": b"data"})
+        inventory = self.fixture.repo / "browser/license-inventory/linux-x64.json"
+        inventory.write_text(json.dumps({"platform": "linux-x64", "findings": [{
+            "component": f"{root}: First", "license": "CDDL-1.0", "evidence": sha256(b"CDDL-1.0"),
+            "proposal": "remove",
+        }]}))
+        self.assertTrue(self.fixture.pack().is_file())
+        second = b"-------------------- DEPENDENCY DIVIDER --------------------\n" + first.replace(b"First", b"Second")
+        self.capture_license_inputs({metadata: first + second, f"{root}/file.bin": b"data"})
+        with self.assertRaisesRegex(pack.PackError, "CDDL-1.0.*file.bin"):
+            self.fixture.pack("added.tar.xz")
+
+    def test_release_pack_keeps_package_terms_with_a_compatible_wrapper_header(self):
+        root = "third_party/example"
+        self.capture_license_inputs({
+            f"{root}/README.chromium": b"Name: Example\nLicense: CDDL-1.0\nShipped: yes\n",
+            f"{root}/wrapper.h": b"// SPDX-License-Identifier: BSD-3-Clause\n",
+        })
+        with self.assertRaisesRegex(pack.PackError, "CDDL-1.0.*wrapper.h"):
+            self.fixture.pack()
+
+    def test_release_pack_does_not_report_a_host_only_generator(self):
+        root = "third_party/fixture-generator"
+        self.capture_license_inputs({
+            f"{root}/README.chromium": b"Name: Generator\nLicense: CDDL-1.0\nShipped: no\n",
+            f"{root}/generator.cc": b"// SPDX-License-Identifier: CDDL-1.0\n",
+        })
+        self.assertTrue(self.fixture.pack().is_file())
+
+    def test_release_pack_refuses_an_inventory_whose_findings_are_not_a_list(self):
+        self.capture_license_inputs({"chrome/input.cc": b"int value;\n"})
+        reviewed = self.fixture.repo / "browser/license-inventory/linux-x64.json"
+        reviewed.write_text('{"platform":"linux-x64","findings":{}}')
+        with self.assertRaisesRegex(pack.PackError, "wrong reviewed inventory"):
+            self.fixture.pack()
 
     def test_release_pack_checks_an_installed_asset_without_a_build_target(self):
         asset = "default_apps/external_extensions.json"
@@ -1196,10 +1288,22 @@ class WindowsFixture(Fixture):
 
     def build(self):
         self.write(self.src / "chrome/installer/mini_installer/chrome.release", RELEASE_LIST.encode())
+        self.dxc = "third_party/dawn/third_party/directx-shader-compiler"
+        self.dxc_source = f"{self.dxc}/src/compiler.cpp"
+        terms = b"the fixture compiler license text\n"
+        self.write(self.src / self.dxc_source, b"int compiler;\n")
+        self.write(self.src / self.dxc / "LICENSE", terms)
+        self.write(self.src / self.dxc / "README.chromium",
+                   b"Name: DirectX Shader Compiler\nLicense: MIT\nLicense File: LICENSE\nShipped: yes\n")
+        self.git("add", "--", self.dxc)
         self.commit(record=False)
+        declaration = {"component": "DirectX Shader Compiler", "license": "MIT",
+                       "evidence": sha256(b"MIT\0" + terms), "path": "dxcompiler.dll"}
+        reviewed = {"platform": "win-x64", "findings": [], "declarations": [declaration]}
+        self.write(self.repo / "browser/license-inventory/win-x64.json", json.dumps(reviewed).encode())
         for name in WINDOWS_MADE | set(MICROSOFT_TEN) | set(START_TILE):
             self.write(self.out / name, f"MZ {name}".encode())
-        for name, data in {"args.gn": b'target_os = "win"', "build.ninja": b"rule gn"}.items():
+        for name, data in {"args.gn": b'target_os = "win"\nis_component_build = true\n', "build.ninja": b"rule gn"}.items():
             self.write(self.out / name, data)
         self.write_step(ARCHIVE_OPTIONS)
         self.write_windows_deps(WINDOWS_MADE)
@@ -1251,6 +1355,11 @@ class WindowsFixture(Fixture):
             f"chrome_dll {sha256((self.out / 'chrome.dll').read_bytes())}\n"
         )
         self.write(self.out / "XRIO_CHROME_BUILD.txt", (text + self.license_record()).encode())
+        self.write_capture("win", [self.dxc_source], self.targets())
+
+    def targets(self):
+        """Output paths in the stand-in's Ninja graph."""
+        return {path.relative_to(self.out).as_posix() for path in self.out.rglob("*") if path.is_file()}
 
 
 class WindowsPackTest(unittest.TestCase):
@@ -1272,6 +1381,21 @@ class WindowsPackTest(unittest.TestCase):
     def test_the_list_is_chromiums_installer_list_less_what_the_packer_names_with_the_library_and_build_file(self):
         self.assertEqual(set(pack.LEFT_OUT_ON_WINDOWS), {"d3dcompiler_47.dll", "Logo.png", "SmallLogo.png"})
         self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED | ARCHIVE_LICENSES)
+
+    def test_release_pack_requires_the_windows_capture(self):
+        (self.fixture.out / "xrio-source-manifest.json").unlink()
+        with self.assertRaisesRegex(pack.PackError, "xrio-source-manifest.json"):
+            self.fixture.pack()
+
+    def test_release_pack_checks_a_copied_sdk_asset_even_with_a_ninja_target(self):
+        asset = "dxil.dll"
+        self.fixture.rebuilt(asset, b"MZ SDK copy")
+        self.fixture.write_list([f"{asset}: %(VersionDir)s\\"])
+        self.fixture.write_windows_deps(WINDOWS_MADE | {asset})
+        tools = {"Windows toolchain": {"files": {f"SDK/bin/{asset}": sha256(b"MZ SDK copy")}}}
+        self.fixture.write_capture("win", [self.fixture.dxc_source], self.fixture.targets(), tools)
+        with self.assertRaisesRegex(pack.PackError, r"Copied toolchain asset.*SDK/bin/dxil.dll"):
+            self.fixture.pack()
 
     def test_leaves_out_the_start_tiles_images_by_name_though_the_build_writes_them(self):
         packed = set(files_of(self.fixture.pack()))
@@ -2358,6 +2482,33 @@ class MacPackTest(unittest.TestCase):
         self.assertEqual(set(files_of(archive)), MAC_EXPECTED)
         self.assertEqual(links_of(archive), MAC_LINKS)
         self.assertEqual(pack.MACOS.left_out, {})
+
+    def test_release_inventory_tracks_the_shader_cache_only_when_the_archive_carries_it(self):
+        from source_inputs import ANGLE_METAL_CACHE
+
+        name = f"{VERSIONED}/Resources/gpu_shader_cache.bin"
+        cache = b"precompiled shader cache"
+        self.fixture.rebuilt(name, cache)
+        targets = MAC_FILES | {name}
+        self.fixture.write_capture("mac", ["chrome/VERSION"], targets)
+        capture_path = self.fixture.out / "xrio-source-manifest.json"
+
+        def record_fetched():
+            capture = json.loads(capture_path.read_text())
+            capture["fetched"] = {ANGLE_METAL_CACHE: {"sha256": sha256(cache)}}
+            capture_path.write_text(json.dumps(capture))
+
+        record_fetched()
+        reviewed = self.fixture.repo / "browser/license-inventory/darwin-arm64.json"
+        reviewed.write_text('{"platform":"darwin-arm64","findings":[]}')
+        with self.assertRaisesRegex(pack.PackError, "Precompiled shader cache"):
+            self.fixture.pack()
+
+        (self.fixture.out / name).unlink()
+        self.fixture.record()
+        self.fixture.write_capture("mac", ["chrome/VERSION"], MAC_FILES)
+        record_fetched()
+        self.assertNotIn(name, files_of(self.fixture.pack()))
 
     def test_unpacks_into_the_bundle_the_build_made_less_its_symbols(self):
         unpacked = self.unpacked(self.fixture.pack())

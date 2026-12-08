@@ -5,7 +5,17 @@
       "component": "Microsoft C runtime",
       "license": "Microsoft redistribution terms",
       "evidence": "7e35181d113225deefa69d78f71199868c572a3cae1f11f02cc1c43eb74aa7ad",
-      "proposal": "permission"
+      "proposal": "permission",
+      "status": "pending-counsel",
+      "counselEntry": "windows-static-microsoft-runtime"
+    }
+  ],
+  "declarations": [
+    {
+      "component": "DirectX-Shader-Compiler",
+      "license": "bcrypt-solar-designer, bsd-3-clause, gpl-2.0-with-autoconf-exception, isc, mit, ncsa, spencer-86, unicode_org, unlicense",
+      "evidence": "55643188e83ad86cc1b8ce3cecaae96465c3e9c75564bdb71222b6f80a061886",
+      "path": "dxcompiler.dll"
     }
   ]
 }
