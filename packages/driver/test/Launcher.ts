@@ -33,11 +33,14 @@ const decodeLaunched = Schema.decodeUnknownEffect(Schema.fromJsonString(Launched
  * does, headless or, given `headed`, with windows, opens the test server's
  * `/stores` page in a BrowserContext of its own, which Xrio Browser keeps on
  * disk as a Session's, waits until the page has stored its data, and keeps
- * both until it is stopped. On SIGTERM, it closes them.
+ * both until it is stopped. On SIGTERM, it closes them. On a line on its
+ * standard input, it ends at once, running no finalizer, as a kill leaves
+ * it, closing nothing (`endAtOnce`).
  */
 const main = Effect.gen(function*() {
   const [executablePath, mode] = process.argv.slice(2)
   if (executablePath === undefined) return yield* Effect.die("usage: node Launcher.ts <browser> [headed]")
+  process.stdin.once("data", () => process.exit(137))
   const { connection, userDataDir } = yield* Browser.launch({
     executablePath,
     headless: mode !== "headed",
@@ -121,6 +124,10 @@ export const start = Effect.fn("Launcher.start")(function*(
   // have the start of the process given it read for it, a stated limit.
   const started: Started = {
     ...launched,
+    endAtOnce: Stream.run(Stream.make(new TextEncoder().encode("end\n")), handle.stdin).pipe(
+      Effect.andThen(untilEnded(launched.launcher)),
+      Effect.asVoid
+    ),
     parent: neverCollected ? handle.pid : process.pid,
     launcherStarted: startOf(launched.launcher),
     browserStarted: startOf(launched.browser)
@@ -130,10 +137,15 @@ export const start = Effect.fn("Launcher.start")(function*(
 
 /**
  * A launcher `start` started: what it printed; the process that is its
- * parent, the one that collects it once it ends; and, on Linux, when the
- * launcher and its browser started, as `start` read them.
+ * parent, the one that collects it once it ends; on Linux, when the
+ * launcher and its browser started, as `start` read them; and `endAtOnce`,
+ * which ends the launcher alone, as a kill of it would, by a line on its
+ * standard input rather than a signal by its process id, which Windows
+ * could have given another process, and waits until it has ended. Its
+ * browser outlives it if it can.
  */
 export type Started = typeof Launched.Type & {
+  readonly endAtOnce: Effect.Effect<void, unknown, FileSystem.FileSystem>
   readonly parent: number
   readonly launcherStarted: string | undefined
   readonly browserStarted: string | undefined
@@ -234,12 +246,12 @@ export const killBrowser = Effect.fn("Launcher.killBrowser")(function*(launched:
 
 /**
  * A temporary directory of the test's own, removed with its scope, and an
- * environment whose `TMPDIR` names it, for launchers whose launches only
- * this test's should see.
+ * environment whose `TMPDIR`, and on Windows `TEMP` and `TMP`, name it, for
+ * launchers whose launches only this test's should see.
  */
 export const temporaryDirectory = Effect.gen(function*() {
   const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-  return { directory, environment: { ...process.env, TMPDIR: directory } }
+  return { directory, environment: { ...process.env, TMPDIR: directory, TEMP: directory, TMP: directory } }
 })
 
 /** Where a launch's directory is moved before it is removed. */

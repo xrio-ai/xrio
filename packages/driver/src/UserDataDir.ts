@@ -70,7 +70,7 @@ const releasedAfter = Duration.minutes(1)
  * How long the removal of a launcher's own directory on Windows is tried
  * again, every 100 ms, while a file in it is held (`removeOwn`).
  */
-const ownRemovalRetries = Schedule.both(Schedule.spaced("100 millis"), Schedule.during("5 seconds"))
+const ownRemovalRetries = Schedule.spaced("100 millis").pipe(Schedule.upTo({ duration: "5 seconds" }))
 
 /**
  * Who uses a launch's directory: the host, by its name and, on Linux, its
@@ -216,8 +216,8 @@ const heldOnWindows = (error: PlatformError.PlatformError) =>
  * browser wrote as it ended were still held, in a few launches in a hundred,
  * by a process outside those it lists, for which nothing can wait. So there
  * a removal refused for a held file is tried again for up to 5 s
- * (`ownRemovalRetries`), and a warning says when that was needed, naming the
- * file first held and how long it took.
+ * (`ownRemovalRetries`), and a warning says when that was needed, with the first
+ * refusal, which names the path held, and how long it took.
  */
 const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   launchDirectory: string,
@@ -229,17 +229,21 @@ const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   yield* (yield* FileSystem.FileSystem).remove(path, { recursive: true, force: true }).pipe(
     Effect.tapError((error) => Effect.sync(() => void (firstHeld ??= error))),
     Effect.retry({ while: heldOnWindows, schedule: ownRemovalRetries }),
-    Effect.tap(() =>
-      firstHeld === undefined ? Effect.void : Effect.gen(function*() {
-        yield* Effect.logWarning("The launch's directory was removed only once a file in it was let go").pipe(
-          Effect.annotateLogs({
-            directory: path,
-            held: firstHeld.message,
-            waited: Duration.format(Duration.millis((yield* Clock.currentTimeMillis) - firstTry))
-          })
-        )
-      })
-    ),
+    Effect.andThen(Effect.suspend(() => {
+      const held = firstHeld
+      if (held === undefined) return Effect.void
+      return Effect.flatMap(
+        Clock.currentTimeMillis,
+        (now) =>
+          Effect.logWarning("The launch's directory was removed only on a later try, once nothing held it").pipe(
+            Effect.annotateLogs({
+              directory: path,
+              held: held.message,
+              waited: Duration.format(Duration.millis(now - firstTry))
+            })
+          )
+      )
+    })),
     Effect.catch((error) =>
       Effect.logWarning("Could not remove the launch's directory").pipe(
         Effect.annotateLogs({ directory: path, reason: error.message })
@@ -325,7 +329,9 @@ export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
     ).pipe(Effect.catch(unheld(launchDirectory)))
   } else {
     // Closed with the scope, before the directory's own release removes it.
-    yield* fileSystem.open(join(launchDirectory, launcherHold), { flag: "w" }).pipe(Effect.catch(unheld(launchDirectory)))
+    yield* fileSystem.open(join(launchDirectory, launcherHold), { flag: "w" }).pipe(
+      Effect.catch(unheld(launchDirectory))
+    )
   }
   const directories: Directories = {
     launchDirectory,

@@ -21,7 +21,9 @@ const launchOf = (
   browserContextId: "context",
   ...processes,
   launcherStarted: starts.launcherStarted ?? startOf(processes.launcher),
-  browserStarted: starts.browserStarted ?? startOf(processes.browser)
+  browserStarted: starts.browserStarted ?? startOf(processes.browser),
+  // No case here ends one this way.
+  endAtOnce: Effect.die("a launch no launcher started")
 })
 
 /**

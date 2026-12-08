@@ -335,7 +335,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       assert.deepStrictEqual(yield* fileSystem.readDirectory(temporaryDirectory), [])
       assert.deepStrictEqual(
         (yield* fileSystem.readDirectory(launchDirectory)).toSorted(),
-        process.platform === "win32" ? ["tmp", "user-data"] : ["tmp", "user-data", "xrio-browser.json", "xrio-launcher"]
+        process.platform === "win32"
+          ? ["tmp", "user-data", "xrio-launcher"]
+          : ["tmp", "user-data", "xrio-browser.json", "xrio-launcher"]
       )
     }))
 
