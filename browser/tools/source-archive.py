@@ -73,10 +73,23 @@ Copy the platform's `args.gn` into `out/pgoinstr` under `src`. Set
 `chrome_pgo_phase = 1`, `v8_enable_builtins_optimization = false`,
 `enable_resource_allowlist_generation = false` and `symbol_level = 0`.
 Run `gn gen --fail-on-unused-args out/pgoinstr` and
-`autoninja -C out/pgoinstr chrome`. From `src`, run
+`autoninja -C out/pgoinstr chrome chromedriver`. Crossbench uses the
+ChromeDriver from the instrumented build's output directory.
+
+In the desktop Crossbench command in `tools/pgo/generate_profile.py`, remove
+the line that appends `--enable-field-trial-config=benchmarking`. Xrio's
+build excludes the field trial testing config and exits when that flag is
+passed. On Linux without a display, append `--viewport=headless` in its place,
+before the `--` that precedes Chrome's flags. Run without `DISPLAY` or
+`WAYLAND_DISPLAY` so Crossbench does not probe Xvfb's zero refresh rate.
+Keep the browser sandbox enabled and the benchmark listeners on loopback.
+
+From `src`, run
 `vpython3 tools/pgo/generate_profile.py -C out/pgoinstr --run-public-benchmarks-only`.
 That runs Speedometer and JetStream and writes `out/pgoinstr/profile.profdata`.
-See Chromium's profile-guided optimization guide for platform prerequisites.
+Use the matching benchmark files and LLVM coverage tools from the Chromium
+revision in the archive. See Chromium's profile-guided optimization guide
+for platform prerequisites.
 For a Windows cross-build, copy the unpacked instrumented browser output
 to `src/out/pgoinstr` on a Windows machine with the same source and tools
 for profile training. Run the profile generator on Windows from that

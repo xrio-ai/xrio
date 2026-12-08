@@ -474,7 +474,10 @@ class SourceArchiveTests(unittest.TestCase):
             self.assertIn("infra/ci-runner/browser-inputs.sh", archive.getnames())
             guide = archive.extractfile("REBUILDING.md").read()
             self.assertIn(b"chrome_pgo_phase = 0", guide)
-            self.assertIn(b"generate_profile.py", guide)
+            self.assertIn(b"autoninja -C out/pgoinstr chrome chromedriver", guide)
+            self.assertIn(b"--enable-field-trial-config=benchmarking", guide)
+            self.assertIn(b"--viewport=headless", guide)
+            self.assertIn(b"vpython3 tools/pgo/generate_profile.py", guide)
             shortened = self.root / "shortened.tar.xz"
             with tarfile.open(shortened, "w:xz") as incomplete:
                 for member in archive:
