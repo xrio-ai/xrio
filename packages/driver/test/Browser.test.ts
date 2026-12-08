@@ -764,6 +764,51 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     { timeout: 15_000 }
   )
 
+  // On Windows nothing ends a browser's child processes once it has exited,
+  // and its network service has held its profile's files after that exit.
+  it.effect(
+    "waits for a child process the browser listed that outlives it, then removes its directory",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const childExited = join(yield* fileSystem.makeTempDirectoryScoped(), "child-exited")
+        // Its child ends 2 seconds after it, within the 5 seconds they get.
+        const executablePath = yield* standInBrowser(0, 300, 2_000)
+        const { userDataDir } = yield* Effect.scoped(Browser.launch({
+          ...options,
+          executablePath,
+          environment: { ...options.environment, STAND_IN_CHILD_EXITED: childExited }
+        }))
+        assert.isTrue(yield* fileSystem.exists(childExited), "the child ended before the scope closed")
+        assert.isFalse(yield* fileSystem.exists(dirname(userDataDir)), "its launch's directory is removed")
+      }),
+    { timeout: 15_000 }
+  )
+
+  // Reading the child processes has a bound of its own, so a browser slow to
+  // list them still gets its whole time to close and exit.
+  it.effect(
+    "gives a browser that never lists its processes its whole time to exit by itself",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const exited = join(yield* fileSystem.makeTempDirectoryScoped(), "exited")
+        // Exits 4 seconds after it closes its connection, within the 5 seconds it gets.
+        const executablePath = yield* standInBrowser(0, 4_000, undefined, 60_000)
+        yield* Effect.scoped(Effect.gen(function*() {
+          const browser = yield* Browser.launch({
+            ...options,
+            executablePath,
+            environment: { ...options.environment, STAND_IN_EXITED: exited }
+          })
+          // From here on, it lists its processes late.
+          yield* browser.connection.send("Target.createTarget", { url: "about:blank" })
+        }))
+        assert.isTrue(yield* fileSystem.exists(exited), "the browser exited by itself, not by a kill")
+      }),
+    { timeout: 20_000 }
+  )
+
   it.effect("ends its stderr file as incomplete when a write fails, and keeps reading", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

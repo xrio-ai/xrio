@@ -478,7 +478,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
 
         // Closing the scope asks the browser to close and gives it 5 seconds to
         // exit, then closes the driver's end of the connection and kills it,
-        // so the connection tells whether the browser closed itself.
+        // so the connection tells whether the browser closed its end itself;
+        // whether it then exited by itself is the stand-in's case in
+        // Browser.test.ts.
         // Nothing is timed: the browser's process ends once its profile is
         // synced to disk, which on a host busy writing waits seconds.
         yield* Scope.close(scope, Exit.void)

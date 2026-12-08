@@ -136,8 +136,8 @@ const closeTimeout = Duration.seconds(5)
 
 /**
  * How long a kept stderr waits for every one of the browser's processes to
- * close it, once the browser has exited or the `closeTimeout` it gets for
- * that has run out. They exit only once the browser's shutdown
+ * close it, once the browser and its child processes have ended or the
+ * `closeTimeout`s they get for that have run out. They exit only once the browser's shutdown
  * has synced its profile's files to disk, and on a host whose disk other
  * writes keep busy, each sync waits for the file system's journal. On the
  * build server, whose disk builds write to, shutdowns took a tenth of a
@@ -586,8 +586,8 @@ export const stderrKeptInFull = "[xrio] stderr kept in full"
  * arrives: the native log lines of all its processes, renderers included. A
  * failed write leaves the reading going. Returns the browser's last lines on
  * stderr, for a launch error, whether it said its sandbox could not start
- * (`sandboxUnusable`), and `finish`, to run once the browser has
- * exited, or `closeTimeout` has run out without it, and before
+ * (`sandboxUnusable`), and `finish`, to run once the browser and its child
+ * processes have ended, or the `closeTimeout`s they get have run out, and before
  * it is killed: it waits up to `stderrEndTimeout` for the last lines, an
  * assertion while shutting down among them, then ends the file with
  * `stderrKeptInFull`, or with what may be missing.
@@ -1058,34 +1058,49 @@ export const prepareUserDataDir = Effect.fn("Browser.prepareUserDataDir")(functi
 })
 
 /**
- * The ids of the browser's child processes, as `SystemInfo.getProcessInfo`
- * gives them, or none if the browser does not answer within `timeout`.
+ * How long reading the browser's child processes may take, apart from the
+ * `closeTimeout` its close and exit get, so that a browser slow to list them
+ * still gets all of that.
  */
-const childProcessIds = Effect.fn("Browser.childProcessIds")(
-  function*(connection: Connection.Connection, timeout: Duration.Input) {
-    const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {}, { timeout })
-    return processInfo.filter((info) => info.type !== "browser").map((info) => info.id)
+const childListTimeout = Duration.seconds(1)
+
+/**
+ * Adds the ids of the browser's child processes, as `SystemInfo.getProcessInfo`
+ * gives them, to `ids`; adds none if the browser does not answer within
+ * `childListTimeout`.
+ */
+const readChildProcesses = Effect.fn("Browser.readChildProcesses")(
+  function*(connection: Connection.Connection, ids: Set<number>) {
+    const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {}, { timeout: childListTimeout })
+    for (const info of processInfo) if (info.type !== "browser") ids.add(info.id)
   },
-  Effect.orElseSucceed((): ReadonlyArray<number> => [])
+  (effect) => Effect.ignore(effect)
 )
 
 /**
  * Waits up to `timeout` for each process `ids` names to end, as a closed
- * browser's child processes do once it has exited. Those still running then
- * are logged and left: the browser's kill, which ends its child processes
- * with it, reaches none once the browser has exited, and the removal of its
- * launch's directory, which comes next, logs what they still hold. On
- * Windows, where a process's id is told running by whether it has its exit
- * code yet; elsewhere none is given.
+ * browser's child processes do once it has exited. Those still running then,
+ * by the last look, are logged and left: the browser's kill, which ends its
+ * child processes with it, reaches none once the browser has exited, and the
+ * removal of its launch's directory, which comes next, logs what they still
+ * hold. A process is told running by `UserDataDir.isRunning`, so an id
+ * given to another process meanwhile counts as running, which costs at most
+ * the wait.
  */
 const childProcessesEnded = Effect.fn("Browser.childProcessesEnded")(
   function*(ids: ReadonlyArray<number>, timeout: Duration.Input) {
     if (ids.length === 0) return
-    const stillRunning = Effect.forEach(ids, (id) => Effect.map(UserDataDir.isRunning(id), (running) => [id, running]))
-      .pipe(Effect.map((found) => found.flatMap(([id, running]) => running ? [id] : [])))
-    const left = yield* stillRunning.pipe(
-      Effect.repeat({ until: (running) => running.length === 0, schedule: Schedule.spaced("50 millis") }),
-      Effect.timeoutOrElse({ duration: timeout, orElse: () => stillRunning })
+    let left = ids
+    yield* Effect.gen(function*() {
+      const found = yield* Effect.forEach(
+        left,
+        (id) => Effect.map(UserDataDir.isRunning(id), (running) => ({ id, running }))
+      )
+      left = found.flatMap(({ id, running }) => running ? [id] : [])
+      return left.length === 0
+    }).pipe(
+      Effect.repeat({ until: (ended) => ended, schedule: Schedule.spaced("50 millis") }),
+      Effect.timeoutOption(timeout)
     )
     if (left.length > 0) {
       yield* Effect.logWarning("Child processes of the browser were still running after it exited").pipe(
@@ -1391,27 +1406,32 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   )
   const browser: Browser = { ...connected, userDataDir }
 
+  // Its child processes, read once it answers and again as it closes, so
+  // that those known before a lost connection are still waited for.
+  const children = new Set<number>()
+  yield* readChildProcesses(browser.connection, children)
+
   // Added last, so it runs first: the browser closes itself while the
   // connection is still open, and its own exit is waited for before it would
   // be killed. Its exit, not its connection's close: the browser closes the
   // connection while it is still writing its profile, and on Windows a killed
   // browser's files stay open, or pending deletion, for a time after it ends,
-  // so the removal of its launch's directory failed and left it. On Windows,
-  // nothing ends a browser's child processes once it has exited, and its
-  // network service has held the profile's files after that exit, so they are
-  // read before the close and waited for after it (`childProcessesEnded`). Its
-  // processes' last lines, an assertion while shutting down among them, reach
-  // the stderr file before the reading stops.
+  // so the removal of its launch's directory failed and left it. Then its
+  // child processes are waited for (`childProcessesEnded`): on Windows nothing
+  // ends them once the browser has exited, and its network service has held
+  // the profile's files after that exit. Its processes' last lines, an
+  // assertion while shutting down among them, reach the stderr file before
+  // the reading stops.
   yield* Effect.addFinalizer(() =>
     Effect.gen(function*() {
-      let children: ReadonlyArray<number> = []
-      const exited = yield* Effect.gen(function*() {
-        if (process.platform === "win32") children = yield* childProcessIds(browser.connection, closeTimeout)
-        yield* browser.connection.send("Browser.close", {}, { timeout: closeTimeout }).pipe(Effect.ignore)
+      yield* readChildProcesses(browser.connection, children)
+      const exited = yield* browser.connection.send("Browser.close", {}, { timeout: closeTimeout }).pipe(
+        Effect.ignore,
         // Ended either way, by itself or, as a test's stand-in can be, by a signal.
-        yield* handle.exitCode.pipe(Effect.ignore)
-      }).pipe(Effect.timeoutOption(closeTimeout))
-      if (Option.isSome(exited)) yield* childProcessesEnded(children, closeTimeout)
+        Effect.andThen(Effect.ignore(handle.exitCode)),
+        Effect.timeoutOption(closeTimeout)
+      )
+      if (Option.isSome(exited)) yield* childProcessesEnded([...children], closeTimeout)
     }).pipe(Effect.andThen(finish))
   )
 
@@ -1424,9 +1444,10 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * closing the scope asks the browser to close, waits for it to exit, kills
  * it and its child processes if it has not exited after `closeTimeout`, or
  * with a `stderrFile` after `keepStderrIn` stops waiting for its last lines,
- * and removes the temporary profile. On Windows, once it has exited, it waits
- * up to `closeTimeout` again for its child processes to end before the
- * removal, and logs any still running then. If the launch fails, all of that happens
+ * and removes the temporary profile. Once it has exited, it waits up to
+ * `closeTimeout` again for the child processes it listed, when it answered
+ * and as it closed, to end before the removal, and logs any still running
+ * then. If the launch fails, the browser is stopped and the profile removed
  * before the error is returned. On Windows the kill is `taskkill.exe`'s, from
  * the system folder, of the browser and its child processes; where that
  * folder cannot be read, Windows refuses to start `taskkill.exe`, or

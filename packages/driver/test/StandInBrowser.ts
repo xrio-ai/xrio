@@ -16,14 +16,25 @@ export const browserScript = Effect.fn("StandInBrowser.browserScript")(function*
  * ask of it, prints a line as it starts, closes the pipes when asked to
  * close and, `shutsDownIn` milliseconds later, prints another line and exits,
  * as a process asserting while the browser shuts down does, first creating
- * the file `STAND_IN_EXITED` names in its environment, if it names one. Once its pipes
+ * the file `STAND_IN_EXITED` names in its environment, if it names one.
+ * With `childOutlives`, it starts a child process in a group of its own,
+ * which it lists in `SystemInfo.getProcessInfo` and which ends that many
+ * milliseconds after it, creating the file `STAND_IN_CHILD_EXITED` names
+ * first. With `listsIn`, once a target has been made, it answers
+ * `SystemInfo.getProcessInfo` that many milliseconds late: before, the
+ * launch's own reads are answered at once. Once its pipes
  * close without being asked to close, as when the process that launched it
  * has ended, it exits after `lingers` milliseconds, or never, or, if it
  * `writes late`, once its user data directory is no longer a directory,
  * after writing a file into it as a writer that finishes late does, making
  * the directories of its file first.
  */
-export const standInBrowser = (lingers: number | "forever" | "writes late" = 0, shutsDownIn = 300) =>
+export const standInBrowser = (
+  lingers: number | "forever" | "writes late" = 0,
+  shutsDownIn = 300,
+  childOutlives?: number,
+  listsIn = 0
+) =>
   browserScript([
     "exec node -e '",
     // Sockets, which never block a thread on the pipes, so that the process can exit.
@@ -38,7 +49,26 @@ export const standInBrowser = (lingers: number | "forever" | "writes late" = 0, 
     "  \"Target.getTargetInfo\": { targetInfo: { targetId: \"target\", type: \"page\", title: \"Stored\", url: \"\", attached: false, canAccessOpener: false } },",
     "  \"SystemInfo.getProcessInfo\": { processInfo: [{ type: \"browser\", id: process.pid, cpuTime: 0 }] }",
     "}",
+    ...(childOutlives === undefined ? [] : [
+      // A child in a process group of its own, which no kill of the browser's
+      // group reaches, as nothing reaches a browser's children on Windows once
+      // it has exited. It ends `childOutlives` milliseconds after the browser,
+      // creating the file `STAND_IN_CHILD_EXITED` names first.
+      "const childCode = `const parent = Number(process.argv[1])",
+      "const alive = () => { try { process.kill(parent, 0); return true } catch { return false } }",
+      "const timer = setInterval(() => {",
+      "  if (alive()) return",
+      "  clearInterval(timer)",
+      "  setTimeout(() => {",
+      "    if (process.env.STAND_IN_CHILD_EXITED) require(\"node:fs\").writeFileSync(process.env.STAND_IN_CHILD_EXITED, \"\")",
+      "  }, " + String(childOutlives) + ")",
+      "}, 10)`",
+      "const child = require(\"node:child_process\").spawn(process.execPath, [\"-e\", childCode, String(process.pid)], { detached: true, stdio: \"ignore\" })",
+      "child.unref()",
+      "results[\"SystemInfo.getProcessInfo\"].processInfo.push({ type: \"utility\", id: child.pid, cpuTime: 0 })"
+    ]),
     "let closing = false",
+    "let targetMade = false",
     // Its exit after a close, noted where the environment names a file, so a test can tell it from a kill.
     "const exit = () => {",
     "  if (process.env.STAND_IN_EXITED) require(\"node:fs\").writeFileSync(process.env.STAND_IN_EXITED, \"\")",
@@ -51,7 +81,10 @@ export const standInBrowser = (lingers: number | "forever" | "writes late" = 0, 
     "  for (let end = pending.indexOf(\"\\0\"); end >= 0; end = pending.indexOf(\"\\0\")) {",
     "    const { id, method } = JSON.parse(pending.slice(0, end))",
     "    pending = pending.slice(end + 1)",
-    "    replies.write(JSON.stringify({ id, result: results[method] ?? {} }) + \"\\0\")",
+    "    const reply = () => replies.write(JSON.stringify({ id, result: results[method] ?? {} }) + \"\\0\")",
+    `    if (method === "Target.createTarget") targetMade = true`,
+    `    if (method === "SystemInfo.getProcessInfo" && targetMade && ${listsIn} > 0) setTimeout(reply, ${listsIn})`,
+    "    else reply()",
     "    if (method === \"Browser.close\") {",
     "      closing = true",
     `      replies.end(() => setTimeout(() => process.stderr.write("Asserted while shutting down\\n", exit), ${shutsDownIn}))`,
