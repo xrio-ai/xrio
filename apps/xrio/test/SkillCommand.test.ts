@@ -971,11 +971,12 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       const home = yield* folder
       const long = join(home, "a long folder name")
       mkdirSync(long)
-      // Windows' own short name of the folder, as `cmd` gives it.
+      // Windows' own short name of the folder, as `cmd` gives it: its line given as written, since Node would escape
+      // the quotes around the path in a way `cmd` does not read.
       const shown = spawnSync(
         join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "cmd.exe"),
         ["/d", "/c", `for %I in ("${long}") do @echo %~sI`],
-        { windowsHide: true, encoding: "utf8" }
+        { windowsHide: true, windowsVerbatimArguments: true, encoding: "utf8" }
       )
       const short = shown.stdout.trim()
       assert.include(win32.basename(short), "~", shown.stderr)
