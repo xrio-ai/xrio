@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
 import { Browser, Connection, PipeTransport } from "@xrio-dev/driver"
-import { Clock, Duration, Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
+import { NodeFfi } from "@xrio-dev/engine"
+import { Clock, Deferred, Duration, Effect, Exit, FileSystem, PlatformError, Schedule, Schema, Scope } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomUUID } from "node:crypto"
 
@@ -13,8 +14,8 @@ class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySet
 }) {}
 
 /**
- * Processes a browser's scope waited for were still running when the wait
- * ended, after the browser's own exit. Nothing else would end them: the
+ * Processes a browser's close waited for were still running when the wait
+ * ended, after the browser's own end. Nothing else would end them: the
  * spawner ends a browser's child processes only while the browser runs.
  */
 class BrowserProcessesLeft extends Schema.TaggedError<BrowserProcessesLeft>()("BrowserProcessesLeft", {
@@ -26,6 +27,12 @@ export interface ChildProcessInfo {
   readonly id: number
   /** What the process is, such as `renderer`, `gpu-process` or a utility's service. */
   readonly type: string
+}
+
+/** A process a browser's close waits for, followed by `follow` since it was listed. */
+export interface Followed extends ChildProcessInfo {
+  /** Whether the process has ended. */
+  readonly ended: () => boolean
 }
 
 /**
@@ -51,23 +58,80 @@ export const running = (id: number): boolean => {
   }
 }
 
+// What `node:ffi` takes for the functions of `kernel32.dll` that follow a
+// process by a handle, in their C order. A handle is a pointer, which it
+// gives and takes as a bigint.
+const processSignatures = {
+  OpenProcess: { arguments: ["uint32", "int32", "uint32"], return: "pointer" },
+  WaitForSingleObject: { arguments: ["pointer", "uint32"], return: "uint32" },
+  CloseHandle: { arguments: ["pointer"], return: "int32" }
+} as const
+
+/** The functions of `kernel32.dll` that open a process, tell whether it has ended, and close the handle. */
+interface ProcessFunctions {
+  readonly OpenProcess: (access: number, inherit: number, id: number) => bigint
+  readonly WaitForSingleObject: (handle: bigint, milliseconds: number) => number
+  readonly CloseHandle: (handle: bigint) => number
+}
+
+/** The part of `node:ffi` used here, which Node 24's types, the ones the packages compile against, do not declare. */
+interface ProcessFfi {
+  readonly dlopen: (path: string, signatures: typeof processSignatures) => { readonly functions: ProcessFunctions }
+}
+
+const isProcessFfi = (module: object | undefined): module is ProcessFfi => NodeFfi.offers(module)
+
+/** The right to wait for a process, all a handle here needs. */
+const SYNCHRONIZE = 0x00100000
+/** What `WaitForSingleObject` gives for a process that has ended. */
+const WAIT_OBJECT_0 = 0
+
+let processFunctions: ProcessFunctions | undefined
+
+/** The functions above, opened once, or undefined where this Node has no `node:ffi`. */
+const windowsProcesses = (): ProcessFunctions | undefined => {
+  if (processFunctions === undefined) {
+    const module = NodeFfi.load()
+    if (isProcessFfi(module)) processFunctions = module.dlopen("kernel32.dll", processSignatures).functions
+  }
+  return processFunctions
+}
+
 /**
- * Waits until none of `processes` is running, for `bound`, and fails naming
- * those still running after it, each with its type.
+ * Follows the process `info` names, from now until the scope closes. On
+ * Windows, which gives an ended process's ID to another, it is followed by a
+ * handle opened now, so that it reads as ended once it has, whatever process
+ * takes its ID; a process that ended between its listing and this open
+ * leaves its ID free for those few milliseconds. Elsewhere, and where
+ * Windows does not open it, it is followed by its ID.
+ */
+export const follow = Effect.fn("Launch.follow")(function*(info: ChildProcessInfo) {
+  const functions = process.platform === "win32" ? windowsProcesses() : undefined
+  const handle = functions === undefined ? 0n : functions.OpenProcess(SYNCHRONIZE, 0, info.id)
+  if (functions === undefined || handle === 0n) {
+    return { ...info, ended: () => !running(info.id) } satisfies Followed
+  }
+  yield* Effect.addFinalizer(() => Effect.sync(() => functions.CloseHandle(handle)))
+  return { ...info, ended: () => functions.WaitForSingleObject(handle, 0) === WAIT_OBJECT_0 } satisfies Followed
+})
+
+/**
+ * Waits until every one of `processes` has ended, for `bound`, and fails
+ * naming those still running after it, each with its type.
  */
 export const processesEnded = Effect.fn("Launch.processesEnded")(function*(
-  processes: ReadonlyArray<ChildProcessInfo>,
+  processes: ReadonlyArray<Followed>,
   bound: Duration.Input
 ) {
-  yield* Effect.sync(() => !processes.some(({ id }) => running(id))).pipe(
+  yield* Effect.sync(() => processes.every((followed) => followed.ended())).pipe(
     Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("50 millis") }),
     Effect.timeoutOrElse({
       duration: bound,
       orElse: () =>
         Effect.fail(
           new BrowserProcessesLeft({
-            message: `Still running ${Duration.format(Duration.fromInputUnsafe(bound))} after the browser's exit: ${
-              processes.filter(({ id }) => running(id)).map(({ id, type }) => `${id} (${type})`).join(", ")
+            message: `Still running ${Duration.format(Duration.fromInputUnsafe(bound))} after the browser's end: ${
+              processes.filter((followed) => !followed.ended()).map(({ id, type }) => `${id} (${type})`).join(", ")
             }`
           })
         )
@@ -76,38 +140,85 @@ export const processesEnded = Effect.fn("Launch.processesEnded")(function*(
 })
 
 /**
- * Whether a removal failed on Windows because something still held a file:
- * the file busy (`EBUSY`), or pending deletion (`EPERM`).
+ * What closing a launched browser takes, each part narrow, so that a test
+ * can stand in for the browser.
  */
-const heldOnWindows = (error: PlatformError.PlatformError): boolean => {
-  const cause = error.reason._tag === "BadArgument" ? undefined : error.reason.cause
-  return process.platform === "win32" && cause instanceof Error && "code" in cause
-    && (cause.code === "EBUSY" || cause.code === "EPERM")
+export interface Closing {
+  /**
+   * Reads the browser's child processes where they are waited for, and gives
+   * the latest read that listed any, or none.
+   */
+  readonly children: Effect.Effect<ReadonlyArray<Followed>>
+  /** Asks the browser to close. A failed ask is left to the exit wait. */
+  readonly close: Effect.Effect<void>
+  /** Waits for the browser's exit. */
+  readonly exit: Effect.Effect<void>
+  /** Waits, for a bound of its own, for the browser's processes to close their stderr. */
+  readonly drain: Effect.Effect<void>
+  /** Kills the browser, and waits for its end. */
+  readonly kill: Effect.Effect<void>
+  /** The processes of a test's own that the close waits for, beside the browser's children. */
+  readonly waited: () => ReadonlyArray<Followed>
 }
 
 /**
- * Removes a browser's profile, once the browser and every process the scope
- * waits for have ended, and returns the first failure that was tried again,
- * if one was. On Windows, a file the browser wrote as it closed has still been
- * held after every one of its processes ended, by something outside them: in
- * one run of the parity project on a hosted runner, 6 removals of about 150
- * failed so, and in another, none of 134. So there, on a file busy or pending
- * deletion alone, the removal is tried again every 100 ms until 5 seconds have
- * passed since its first failure, with a warning when it was needed, and fails
- * as before after that.
+ * Closes a browser: reads its child processes, asks it to close, waits for
+ * its exit for `bound`, and lets its stderr drain. A browser that has not
+ * exited by then is killed. Once it has ended, whether by itself during the
+ * wait or the drain or by the kill, its children as last read and the
+ * processes in `waited` are waited for, for `bound` again, and any still
+ * running fail the close with `BrowserProcessesLeft`: the spawner ends them
+ * only while the browser runs, and on Windows only where it reaches
+ * `taskkill.exe`, without which Node kills the browser alone.
  */
-export const removeProfile = Effect.fn("Launch.removeProfile")(function*(directory: string) {
+export const closeLaunched = Effect.fn("Launch.closeLaunched")(function*(closing: Closing, bound: Duration.Input) {
+  const children = yield* closing.children
+  yield* closing.close
+  const exited = yield* Deferred.make<void>()
+  yield* closing.exit.pipe(Effect.andThen(Deferred.succeed(exited, undefined)), Effect.forkChild)
+  yield* Deferred.await(exited).pipe(Effect.timeoutOption(bound))
+  yield* closing.drain
+  if (!(yield* Deferred.isDone(exited))) yield* closing.kill
+  yield* processesEnded([...children, ...closing.waited()], bound)
+})
+
+/**
+ * Whether a removal failed because something still held a file: the file
+ * busy (`EBUSY`), or, on Windows, pending deletion (`EPERM`).
+ */
+const heldFile = (error: PlatformError.PlatformError): boolean => {
+  const cause = error.reason._tag === "BadArgument" ? undefined : error.reason.cause
+  return cause instanceof Error && "code" in cause && (cause.code === "EBUSY" || cause.code === "EPERM")
+}
+
+/**
+ * Removes a browser's profile, and returns the first failure that was tried
+ * again, if one was. On Windows, removals have failed on files the browser
+ * wrote as it closed, after every process the close waits for had ended: in
+ * one run of the parity project on a hosted runner, 6 of about 150. In
+ * another, which recorded each launch, every one of 134 browsers exited by
+ * itself, each of their child processes ended, and every removal succeeded
+ * at once. What held the files was not found. So with `retryHeld`, by
+ * default on Windows alone, a removal that fails on a held file is tried
+ * again every 100 ms until 5 seconds have passed since its first failure,
+ * with a warning when it was needed, and fails as before after that.
+ */
+export const removeProfile = Effect.fn("Launch.removeProfile")(function*(
+  directory: string,
+  retryHeld: boolean = process.platform === "win32"
+) {
   const fileSystem = yield* FileSystem.FileSystem
   const started = yield* Clock.currentTimeMillis
+  const triedAgain = (error: PlatformError.PlatformError) => retryHeld && heldFile(error)
   let held: PlatformError.PlatformError | undefined
   yield* fileSystem.remove(directory, { recursive: true, force: true }).pipe(
     Effect.tapError((error) =>
       Effect.sync(() => {
-        if (held === undefined && heldOnWindows(error)) held = error
+        if (held === undefined && triedAgain(error)) held = error
       })
     ),
     Effect.retry({
-      while: heldOnWindows,
+      while: triedAgain,
       schedule: Schedule.spaced("100 millis").pipe(Schedule.upTo({ duration: "5 seconds" }))
     })
   )
@@ -127,13 +238,13 @@ export const removeProfile = Effect.fn("Launch.removeProfile")(function*(directo
  * A temporary directory for a browser's profile, which `removeProfile`
  * removes with the scope.
  */
-const temporaryProfile = (prefix: string) =>
-  Effect.acquireRelease(
-    Effect.gen(function*() {
-      return yield* (yield* FileSystem.FileSystem).makeTempDirectory({ prefix })
-    }),
+const temporaryProfile = Effect.fn("Launch.temporaryProfile")(function*(prefix: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  return yield* Effect.acquireRelease(
+    fileSystem.makeTempDirectory({ prefix }),
     (directory) => Effect.orDie(removeProfile(directory))
   )
+})
 
 /**
  * Selects native eligibility comparison entries while keeping the driver's
@@ -173,8 +284,9 @@ export const launchScreen = { width: 1920, height: 1080 }
  *
  * Returns the connection, an `exitCode` effect so a regression can check
  * clean shutdown, the `userDataDir` the browser was started with, and
- * `waited`, the IDs of processes of a test's own that the scope waits for
- * after the browser's exit, beside the browser's child processes on Windows.
+ * `waitFor`, which follows a process of a test's own, by its ID and a type
+ * to name it by, for the scope to wait for after the browser's end, beside
+ * the browser's child processes on Windows.
  *
  * `existingUserDataDir` lets a regression prepare installed components before
  * launch. Its caller owns that directory, its `Local State` and `Preferences`
@@ -198,19 +310,20 @@ export const launchScreen = { width: 1920, height: 1080 }
  * regression that shows the browser holds without them, as when a user starts
  * it without the Engine.
  *
- * Closing the scope asks the browser to close and waits for it to exit, for
- * `browserExitBound`, before it and its child processes are killed. Once it
- * has exited, its child processes on Windows, as it listed them just before
- * it closed, and the processes in `waited` are waited for, for as long again;
- * any still running then fail the close with `BrowserProcessesLeft`. Only
- * then is a temporary user data directory removed, by `removeProfile`, which
- * on Windows tries again for a few seconds on a file still held. With
- * `XRIO_BROWSER_LOG_DIR`, each browser's complete
- * stderr goes to a `parity-*.log` file there, which the native-assertion checker
- * reads, and before it is killed the browser gets as long as
- * `Browser.keepStderrIn` waits for its processes to close their stderr.
- * Without it, stderr is ignored and a failed launch must be run by hand to see
- * its output.
+ * Closing the scope closes the browser as `closeLaunched` says, with
+ * `browserExitBound`: it asks the browser to close, waits for its exit, and
+ * kills it if it has not exited; once it has ended, its child processes on
+ * Windows, as it listed them just before it was asked to close, and the
+ * processes given to `waitFor` are waited for, and any still running fail
+ * the close with `BrowserProcessesLeft`. A temporary user data directory is
+ * then removed by `removeProfile`, which on Windows tries again for a few
+ * seconds on a file still held; its removal is a finalizer of its own, run
+ * whether the close succeeded or not. With `XRIO_BROWSER_LOG_DIR`, each
+ * browser's complete stderr goes to a `parity-*.log` file there, which the
+ * native-assertion checker reads, and before it is killed the browser gets
+ * as long as `Browser.keepStderrIn` waits for its processes to close their
+ * stderr. Without it, stderr is ignored and a failed launch must be run by
+ * hand to see its output.
  */
 export const launch = Effect.fn("Launch.launch")(function*(
   extraSwitches: ReadonlyArray<string> = [],
@@ -279,44 +392,52 @@ export const launch = Effect.fn("Launch.launch")(function*(
   // network service has still held its files after the browser exited. They
   // are read just before the browser is asked to close: whenever a test asks
   // it, and as the scope closes, when it may already have closed. Only the
-  // latest read is kept: Windows gives a process's ID to another soon after
-  // it ends, and an earlier read's renderers may have ended long before.
-  // Elsewhere the spawner waits for the browser's process group.
-  let children: ReadonlyArray<ChildProcessInfo> = []
-  const waited = new Set<number>()
+  // latest read is kept, since an earlier read's renderers may have ended
+  // long before. Each is followed from its read, so that Windows giving its
+  // ID to another process cannot make it look alive. Elsewhere the spawner
+  // waits for the browser's process group. The handles go after the close,
+  // with a scope of their own, since the close's own reads add to it.
+  const handles = yield* Scope.make()
+  yield* Effect.addFinalizer(() => Scope.close(handles, Exit.void))
+  let children: ReadonlyArray<Followed> = []
+  const waited: Array<Followed> = []
   const readChildren = process.platform === "win32"
-    ? childProcesses(connection).pipe(Effect.map((read) => {
-      if (read.length > 0) children = read
-    }))
-    : Effect.void
+    ? childProcesses(connection).pipe(
+      Effect.flatMap((read) => Effect.forEach(read, follow)),
+      Scope.provide(handles),
+      Effect.map((followed) => {
+        if (followed.length > 0) children = followed
+        return children
+      })
+    )
+    : Effect.sync(() => children)
   const send: Connection.Connection["send"] = (method, ...rest) =>
     method === "Browser.close"
       ? Effect.andThen(readChildren, connection.send(method, ...rest))
       : connection.send(method, ...rest)
+  const waitFor = Effect.fn("Launch.waitFor")(function*(id: number, type: string) {
+    waited.push(yield* follow({ id, type }).pipe(Scope.provide(handles)))
+  })
   // Added last, so it runs first: the browser closes itself while the
   // connection is still open, and its exit is waited for before it would be
   // killed. Its exit, not its pipe's close: the pipe closes while the browser
   // is still writing its profile, and on Windows a killed browser's files
   // stay open or pending deletion for a time after it ends, so removing the
-  // directory then fails. A browser that has not exited is killed with its
-  // child processes; one that has is followed by its child processes, and
-  // any still running then fail the close. The stderr reader records whether
-  // every process closed its end, either way.
+  // directory then fails. The stderr reader records whether every process
+  // closed its end, either way.
   yield* Effect.addFinalizer(() =>
-    Effect.gen(function*() {
-      yield* send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(Effect.ignore)
-      const exited = yield* handle.exitCode.pipe(Effect.ignore, Effect.timeoutOption(browserExitBound))
-      if (Option.isSome(exited)) {
-        yield* processesEnded([...children, ...[...waited].map((id) => ({ id, type: "a test's" }))], browserExitBound)
-      }
-    }).pipe(
-      Effect.ensuring(stderr === undefined ? Effect.void : stderr.finish),
-      Effect.orDie
-    )
+    closeLaunched({
+      children: readChildren,
+      close: connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(Effect.ignore),
+      exit: Effect.ignore(handle.exitCode),
+      drain: stderr === undefined ? Effect.void : stderr.finish,
+      kill: Effect.ignore(handle.kill({ forceKillAfter: Duration.seconds(5) })),
+      waited: () => waited
+    }, browserExitBound).pipe(Effect.orDie)
   )
   // As the driver does, a browser that started is one that answers.
   yield* connection.send("Browser.getVersion", {}, { timeout: Duration.seconds(30) })
-  return { ...connection, send, exitCode: handle.exitCode, userDataDir, waited }
+  return { ...connection, send, exitCode: handle.exitCode, userDataDir, waitFor }
 })
 
 /** A browser `launch` started: its connection, and its exit code once it ends. */

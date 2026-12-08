@@ -7,23 +7,24 @@ import { BrowserContext, Page } from "@xrio-dev/driver"
 import { NodeFfi } from "@xrio-dev/engine"
 import { Duration, Effect, Exit, FileSystem, Logger, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { browserEventBound, childProcesses, launch, removeProfile, running } from "./Launch.ts"
+import { browserEventBound, childProcesses, follow, launch, processesEnded, removeProfile, running } from "./Launch.ts"
 import { serveBlankPage } from "./Server.ts"
 
 /**
- * A process of the test's own that opens `file`, says so on its standard
- * output, and ends `lifetime` milliseconds later, holding the file open until
- * then: on Windows, a profile that holds it cannot be removed meanwhile.
+ * A process of the test's own, in `scope`, that says so on its standard
+ * output once it runs, and ends `lifetime` milliseconds later.
  */
-const standIn = Effect.fn("standIn")(function*(file: string, lifetime: number, scope: Scope.Scope) {
+const standIn = Effect.fn("standIn")(function*(lifetime: number, scope: Scope.Scope) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const script = "require('node:fs').openSync(process.argv[1], 'w'); console.log('open'); "
-    + `setTimeout(() => {}, ${lifetime})`
   const handle = yield* spawner.spawn(
-    ChildProcess.make(process.execPath, ["-e", script, file], { stdin: "ignore", stdout: "pipe", stderr: "ignore" })
+    ChildProcess.make(process.execPath, ["-e", `console.log("running"); setTimeout(() => {}, ${lifetime})`], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore"
+    })
   ).pipe(Scope.provide(scope))
   const said = yield* handle.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead)
-  assert.deepEqual(said._tag === "Some" ? said.value : undefined, "open", "the stand-in holds its file")
+  assert.deepEqual(said._tag === "Some" ? said.value : undefined, "running", "the stand-in runs")
   return handle
 })
 
@@ -84,7 +85,7 @@ const exclusiveHold = Effect.fn("exclusiveHold")(function*(file: string, lifetim
  * A temporary directory holding one file, `held`, for `exclusiveHold`, which
  * goes with the scope once the file is let go.
  */
-const heldProfile = Effect.gen(function*() {
+const heldProfile = Effect.fn("heldProfile")(function*() {
   const fileSystem = yield* FileSystem.FileSystem
   const directory = yield* Effect.acquireRelease(
     fileSystem.makeTempDirectory({ prefix: "xrio-parity-held-" }),
@@ -94,15 +95,14 @@ const heldProfile = Effect.gen(function*() {
 })
 
 /** Runs `effect`, and gives how it ended and the messages it logged at the warning level. */
-const warnings = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.gen(function*() {
-    const logged: Array<string> = []
-    const logger = Logger.make((entry) => {
-      if (entry.logLevel === "Warn") logged.push(String(entry.message))
-    })
-    const result = yield* Effect.exit(effect.pipe(Effect.provide(Logger.layer([logger]))))
-    return { result, logged }
+const warnings = Effect.fn("warnings")(function*<A, E, R>(effect: Effect.Effect<A, E, R>) {
+  const logged: Array<string> = []
+  const logger = Logger.make((entry) => {
+    if (entry.logLevel === "Warn") logged.push(String(entry.message))
   })
+  const result = yield* Effect.exit(effect.pipe(Effect.provide(Logger.layer([logger]))))
+  return { result, logged }
+})
 
 layer(NodeServices.layer, { excludeTestServices: true })("Launch", (it) => {
   // Closing the scope once waited only for the browser's pipe to close, which
@@ -112,12 +112,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Launch", (it) => {
   it.effect("closing a launch's scope lets its browser exit by itself, then removes its profile", () =>
     Effect.gen(function*() {
       const url = yield* serveBlankPage()
+      const outer = yield* Effect.scope
       const { browser, children } = yield* Effect.scoped(Effect.gen(function*() {
         const launched = yield* launch()
         const page = yield* Page.open(yield* BrowserContext.make(launched))
         const navigation = yield* Page.navigate(page, url, { maxWait: browserEventBound })
         assert.strictEqual(navigation.response?.status, 200, "the page")
-        return { browser: launched, children: yield* childProcesses(launched) }
+        const listed = yield* Effect.forEach(yield* childProcesses(launched), follow).pipe(Scope.provide(outer))
+        return { browser: launched, children: listed }
       }))
       assert.strictEqual(yield* browser.exitCode, 0, "the browser exited by itself, not by a kill")
       assert.isFalse(yield* (yield* FileSystem.FileSystem).exists(browser.userDataDir), "its profile is removed")
@@ -126,7 +128,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Launch", (it) => {
       // Linux, a child the browser left is reaped by whoever adopts it, which
       // in a container may never happen, so its ID alone says nothing.
       if (process.platform === "win32") {
-        assert.deepEqual(children.filter(({ id }) => running(id)), [], "every child process has ended")
+        assert.deepEqual(children.filter((child) => !child.ended()), [], "every child process has ended")
       }
     }))
 
@@ -141,25 +143,51 @@ layer(NodeServices.layer, { excludeTestServices: true })("Launch", (it) => {
         const launched = yield* launch()
         // Longer than a browser's exit has taken, so that a close that does not
         // wait for it ends first.
-        const held = yield* standIn(`${launched.userDataDir}/held`, 10_000, outer)
-        launched.waited.add(held.pid)
-        return { browser: launched, holder: held }
+        const held = yield* standIn(10_000, outer)
+        yield* launched.waitFor(held.pid, "stand-in")
+        return {
+          browser: launched,
+          holder: yield* follow({ id: held.pid, type: "stand-in" }).pipe(Scope.provide(outer))
+        }
       }))
       // As the scope waits for it: by Windows, the process has its exit code, before Node may have
       // read its end.
-      assert.isFalse(running(holder.pid), "the stand-in ended before the scope closed")
+      assert.isTrue(holder.ended(), "the stand-in ended before the scope closed")
       assert.strictEqual(yield* browser.exitCode, 0)
       assert.isFalse(yield* (yield* FileSystem.FileSystem).exists(browser.userDataDir), "its profile is removed")
     }))
 
-  // On Windows, a file a browser wrote as it closed has still been held, now
-  // and then, after every one of its processes ended, by something outside
-  // them. The test holds one here instead.
+  // Windows gives an ended process's ID to another. A process followed from
+  // its listing reads as ended once it has, though its ID now names a running
+  // process, this one.
+  it.effect.skipIf(process.platform !== "win32")(
+    "on Windows, a followed process reads as ended once it has, whatever process takes its ID",
+    () =>
+      Effect.gen(function*() {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        const ending = yield* spawner.spawn(
+          ChildProcess.make(process.execPath, ["-e", "setTimeout(() => {}, 1000)"], {
+            stdin: "ignore",
+            stdout: "ignore",
+            stderr: "ignore"
+          })
+        )
+        const followed = yield* follow({ id: ending.pid, type: "renderer" })
+        assert.isFalse(followed.ended(), "it runs as it is followed")
+        yield* ending.exitCode
+        assert.isTrue(running(process.pid))
+        yield* processesEnded([{ ...followed, id: process.pid }], "1 second")
+      })
+  )
+
+  // On Windows, removals have failed on files a browser wrote as it closed,
+  // after every process the close waits for had ended. The test holds one
+  // here instead.
   it.effect.skipIf(process.platform !== "win32")(
     "on Windows, a profile held for less than five seconds is removed when tried again, with a warning",
     () =>
       Effect.gen(function*() {
-        const { directory, file } = yield* heldProfile
+        const { directory, file } = yield* heldProfile()
         yield* exclusiveHold(file, "1500 millis")
         const { result, logged } = yield* warnings(removeProfile(directory))
         assert.isTrue(Exit.isSuccess(result), Exit.isFailure(result) ? String(result.cause) : "the removal succeeded")
@@ -173,7 +201,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Launch", (it) => {
     "on Windows, a profile still held after five seconds fails its removal as busy",
     () =>
       Effect.gen(function*() {
-        const { directory, file } = yield* heldProfile
+        const { directory, file } = yield* heldProfile()
         yield* exclusiveHold(file, "60 seconds")
         const started = Date.now()
         const { result } = yield* warnings(removeProfile(directory))
