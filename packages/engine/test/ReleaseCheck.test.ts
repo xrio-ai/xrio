@@ -10,7 +10,6 @@ import {
   Duration,
   Effect,
   Fiber,
-  FileSystem,
   Layer,
   Logger,
   References,
@@ -32,6 +31,7 @@ import * as VerifiedLists from "../src/VerifiedLists.ts"
 import { executableOfBuildCarrying } from "./BuildFolder.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
+import { newStateDirectory } from "./Paths.ts"
 import { type Answer, listOf, serveReleases } from "./ReleaseServer.ts"
 import { makeTestKey, signedList, type TestKey, testKey, trusting } from "./ReleaseSigning.ts"
 import { makeFakeProxy } from "./Servers.ts"
@@ -231,8 +231,7 @@ const readingClock = (onRead: () => void) =>
  * that transaction has ended.
  */
 const lockedByAnother = Effect.gen(function*() {
-  const fileSystem = yield* FileSystem.FileSystem
-  const directory = yield* fileSystem.makeTempDirectoryScoped()
+  const directory = yield* newStateDirectory
   const [ours, theirs] = [yield* opened(Storage.layer(directory)), yield* opened(Storage.layer(directory))]
   const release = yield* Deferred.make<void>()
   const held = yield* Deferred.make<void>()
@@ -537,7 +536,7 @@ describe("ReleaseCheck", () => {
   it.effect("reads nothing, and so claims and sends nothing, when a newer Engine migrated the database before it started", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const server = yield* serveReleases(() => [200, json, list])
       const storage = yield* opened(Storage.layer(directory))
       yield* migrateAsNewer(directory)
@@ -553,7 +552,7 @@ describe("ReleaseCheck", () => {
   it.effect("ends once Storage finds a newer Engine's version of the database, its wait cut short, and claims nothing more", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const server = yield* serveReleases(() => [200, json, list])
       const storage = yield* opened(Storage.layer(directory))
       const fiber = yield* checking(storage, `${server.origin}/releases.json`)
@@ -1202,7 +1201,7 @@ describe("ReleaseCheck", () => {
   it.live("refuses its claim, and sends nothing, when a newer Engine's migration commits while the claim waits for its lock", () => {
     const { layer, logged, reasons } = warnings()
     return Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const ours = yield* opened(Storage.layer(directory))
       // A newer Engine, migrating the database in a transaction of its own,
       // which holds the write lock from its start, as a migration's does.
@@ -1625,7 +1624,6 @@ describe("ReleaseCheck", () => {
   it.live("reads the list over this machine's own connection, not through the Engine's Proxy Source", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
       // The Engine's Proxy Source, which takes each connection that reaches it and keeps each request's head.
       const proxy = yield* makeFakeProxy()
       // Xrio Browser, as the release check reads only for it, of the one version the Persona library is for.
@@ -1650,9 +1648,12 @@ describe("ReleaseCheck", () => {
         },
         launch: browser.launch,
         locationDatabase: yield* temporaryFile(maxMindDb([])),
-        stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+        stateDirectory: yield* newStateDirectory,
         allow: [],
         jobs: { concurrency: 0 },
+        // Pages read on the Engine's own thread, so that no warning of the Content workers' memory, which a machine
+        // of little memory gives, joins the release check's.
+        contentWorkers: 0,
         proxySource: { url: `http://user-session-route:secret@127.0.0.1:${proxy.port}` },
         releaseCheck: { list: urlOf(`${server.origin}/releases.json`) }
       }))
@@ -1676,7 +1677,6 @@ describe("ReleaseCheck", () => {
     "gives notRead for Xrio Browser until a read is known, and off for another browser, which it reads nothing for",
     () =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
         const [libraryVersion = ""] = new Set(
           (yield* PersonaLibrary.read(personaLibraryFolder)).map(([, entry]) => entry.device.browserVersion)
         )
@@ -1699,7 +1699,7 @@ describe("ReleaseCheck", () => {
               },
               launch: browser.launch,
               locationDatabase: yield* temporaryFile(maxMindDb([])),
-              stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+              stateDirectory: yield* newStateDirectory,
               allow: [],
               jobs: { concurrency: 0 },
               releaseCheck: { list: urlOf(`${server.origin}/releases.json`) }
@@ -1720,7 +1720,7 @@ describe("ReleaseCheck", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
       const other = makeTestKey()
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // Each release's Engines on a connection of their own, as Engines of two releases on one state directory.
       const [ours, theirs] = [yield* opened(Storage.layer(directory)), yield* opened(Storage.layer(directory))]
       // The first day's list names .95, signed by both keys; the next day's, issued later, names .99, signed by the
@@ -1925,7 +1925,7 @@ describe("ReleaseCheck", () => {
   it.effect("refuses a list issued before the newest it kept, still warns from that one, and does so after a restart", () => {
     const { layer, logged, reasons } = warnings()
     return Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // First a list issued at 2 that names .95; from then on one issued at 1 that names .90 alone, as an earlier
       // list served again.
       const later = signedList({

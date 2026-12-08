@@ -2,6 +2,7 @@
 import { Effect, FileSystem } from "effect"
 import { realpath } from "node:fs/promises"
 import { join } from "node:path"
+import * as Storage from "../src/Storage.ts"
 
 /**
  * `path` as the system resolves it, as the Engine opens a state directory
@@ -21,4 +22,15 @@ export const systemPath = (path: string) => Effect.promise(() => realpath(path))
 export const newStateDirectory = Effect.map(
   Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
   (folder) => join(folder, "state")
+)
+
+/**
+ * A state directory Storage has made, as `newStateDirectory` gives it, and
+ * as the system resolves it: for a case that puts something in it before
+ * the Engine opens it, which on Windows takes only what a private folder
+ * holds.
+ */
+export const openedStateDirectory = Effect.flatMap(
+  newStateDirectory,
+  (directory) => Storage.openStateDirectory(directory)
 )

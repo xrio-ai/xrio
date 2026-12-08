@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Option, Predicate, Result } from "effect"
 import { readFileSync } from "node:fs"
-import { win32 } from "node:path"
+import { parse, sep, win32 } from "node:path"
 import {
   defaultBrowserDirectory,
   defaultLocationDatabase,
@@ -351,8 +351,14 @@ describe("userConfigFiles", () => {
 
 describe("joinedAsWritten", () => {
   it("joins as written, keeping a .. for the system to read after a link, and adds no second separator at the root", () => {
-    assert.strictEqual(joinedAsWritten("/work/link/..", "xrio", "xrio.yaml"), "/work/link/../xrio/xrio.yaml")
-    assert.strictEqual(joinedAsWritten("/", "xrio.yaml"), "/xrio.yaml")
-    assert.strictEqual(joinedAsWritten("/srv/", "xrio"), "/srv/xrio")
+    // Each part after the first by this system's separator, and a root and a folder ending in a separator written as
+    // this system writes them, this process's own drive's root on Windows.
+    assert.strictEqual(
+      joinedAsWritten("/work/link/..", "xrio", "xrio.yaml"),
+      ["/work/link/..", "xrio", "xrio.yaml"].join(sep)
+    )
+    const root = parse(process.cwd()).root
+    assert.strictEqual(joinedAsWritten(root, "xrio.yaml"), `${root}xrio.yaml`)
+    assert.strictEqual(joinedAsWritten(`${root}srv${sep}`, "xrio"), `${root}srv${sep}xrio`)
   })
 })

@@ -20,9 +20,11 @@ const engine = join(import.meta.dirname, "..")
 
 const root = join(engine, "..", "..")
 
-const tsc = join(root, "node_modules", ".bin", "tsc")
+// Each started by its own entry through this Node, as `node_modules/.bin`'s
+// names are `.cmd` files on Windows, which no program starts without a shell.
+const tsc = join(root, "node_modules", "typescript", "bin", "tsc")
 
-const oxlint = join(root, "node_modules", ".bin", "oxlint")
+const oxlint = join(root, "node_modules", "oxlint", "bin", "oxlint")
 
 /**
  * The time a case has, in place of the unit project's five seconds: a case
@@ -70,7 +72,7 @@ const errorsOf = (config: string, text: string): ReadonlyArray<string> => {
         include: []
       })
     )
-    const run = spawnSync(tsc, ["-p", "tsconfig.json"], { cwd: folder, encoding: "utf8" })
+    const run = spawnSync(process.execPath, [tsc, "-p", "tsconfig.json"], { cwd: folder, encoding: "utf8" })
     if (run.error !== undefined) throw run.error
     const output = `${run.stdout}${run.stderr}`
     const errors = [...output.matchAll(/error (TS\d+)/g)].map(([, code]) => code ?? "")
@@ -119,7 +121,7 @@ const refusedImportsIn = (files: Readonly<Record<string, string>>): ReadonlyArra
       mkdirSync(dirname(join(folder, path)), { recursive: true })
       writeFileSync(join(folder, path), text)
     }
-    const run = spawnSync(oxlint, ["--format", "json", "."], { cwd: folder, encoding: "utf8" })
+    const run = spawnSync(process.execPath, [oxlint, "--format", "json", "."], { cwd: folder, encoding: "utf8" })
     if (run.error !== undefined) throw run.error
     return decodeLintReport(run.stdout).diagnostics
       .filter(({ code }) => code === "xrio(kept-modules)")

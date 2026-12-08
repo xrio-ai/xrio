@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
-import { Clock, Duration, Effect, FileSystem } from "effect"
+import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
+import { Clock, Duration, Effect } from "effect"
 import { spawn } from "node:child_process"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -12,16 +12,10 @@ import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { engineAt } from "./FoundEngines.ts"
 import { lateClock } from "./LateClock.ts"
 
-/** A state directory of the test's own, resolved as Storage resolves one. */
-const stateDirectory = Effect.flatMap(
-  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  systemPath
-)
-
 describe("EngineCommands.settled, the wait of xrio status and xrio stop for an Engine to answer", () => {
   it.live("looks no more once a pause has ended past its deadline, and gives the last look's finding", () =>
     Effect.gen(function*() {
-      const directory = yield* stateDirectory
+      const directory = yield* openedStateDirectory
       // Held in this process, with no record yet: the first look finds an Engine still starting.
       yield* EngineRecord.hold(directory)
       // During the pause, which ends 200 ms late, past the 150 ms wait, a record that does not decode takes the

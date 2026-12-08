@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { AccessList, Storage, WindowsEntryCalls } from "@xrio-dev/engine"
+import { AccessList, WindowsEntryCalls } from "@xrio-dev/engine"
 import { entryCallsWorkerScript } from "@xrio-dev/engine/Scripts"
 import { icacls } from "@xrio-dev/engine/test/Icacls"
-import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
+import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect, Fiber, FileSystem } from "effect"
 import { randomBytes } from "node:crypto"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
@@ -208,13 +208,6 @@ const settle = (delay: Duration.Input = Duration.zero) =>
       opens.delay = 0
     }))
   )
-
-/**
- * A new state directory, removed when the scope closes, opened as an Engine
- * opens it before it holds one, so that the lock and the record it makes
- * are private as an Engine's are, on Windows by what the folder passes on.
- */
-const openedStateDirectory = Effect.flatMap(newStateDirectory, (directory) => Storage.openStateDirectory(directory))
 
 describe("PrivateFile.read, interrupted", () => {
   it.live(
