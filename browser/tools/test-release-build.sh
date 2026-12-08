@@ -91,6 +91,12 @@ case "$1 $2" in
   'version -online=false') echo 'siso v1.6.3' ;;
   'query inputs') printf '%s\n' chrome ../../chrome/VERSION ../../xrio/common/new_source.cc ;;
   'query targets') printf '%s: target\n' chrome chrome_crashpad_handler libffmpeg.so resources.pak icudtl.dat locales/en-US.pak ;;
+  'query graph')
+    printf '%s\n' '{"output":"chrome","rule":"link","inputs":["../../chrome/VERSION","../../xrio/common/new_source.cc"]}'
+    for output in chrome_crashpad_handler libffmpeg.so resources.pak icudtl.dat locales/en-US.pak; do
+      printf '{"output":"%s","rule":"copy"}\n' "$output"
+    done
+    ;;
   'query deps' | 'query commands') ;;
   'fs export') echo '{"entries":[]}' ;;
   *) exit 1 ;;

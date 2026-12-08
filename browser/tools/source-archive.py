@@ -98,7 +98,8 @@ series. Compare the checkout's Git trees with the manifest before building.
 Copy the platform's generated source overlay into that checkout. Apply the
 profile settings you chose above to `browser/args/release.gn` in your
 extracted tools, and for training use the profile at the relative path
-that setting names.
+that setting names. It is recorded separately from downloaded profiles and
+its bytes are left out of the source archive.
 
 Run `bash browser/tools/build.sh --out rebuilt /path/to/chromium/src release chrome`.
 For a Windows cross-build, put `--target-os win --source-manifest` before `--out` and set up

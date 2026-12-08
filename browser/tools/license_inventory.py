@@ -9,8 +9,11 @@ from pathlib import PurePosixPath
 import posixpath
 import re
 import subprocess
+import sys
 
-from source_inputs import ANGLE_METAL_CACHE, MANIFEST, SOURCE_FILES, digest_file
+from source_inputs import (
+    ANGLE_METAL_CACHE, MANIFEST, SOURCE_FILES, digest_file, recorded_dependencies,
+)
 
 
 class InventoryError(Exception):
@@ -24,7 +27,7 @@ NOT_CONTENT = {
 }
 TEXT_CONTENT = {
     ".asm", ".c", ".cc", ".cpp", ".css", ".cxx", ".defs", ".h", ".hh", ".hpp", ".html", ".idl",
-    ".hxx", ".inc", ".js", ".m", ".mm", ".rs", ".s", ".svg", ".ts", ".xml",
+    ".grd", ".grdp", ".hxx", ".inc", ".js", ".m", ".mjs", ".mm", ".rs", ".s", ".svg", ".ts", ".xml",
 }
 COPYRIGHT_TEXT = (
     (r"Apple Public Source License(?: Version)?[, ]+2\.0", "APSL-2.0"),
@@ -50,11 +53,11 @@ COMPATIBLE = frozenset("""
     opus-patent-bsd-3-clause webm-project-patent bcrypt-solar-designer spencer-86
     blessing dtoa licenseref-public-domain-spandsp licenseref-takuya-ooura
     gpl-2.0-or-later gpl-2.0+ gpl-3.0 gpl-3.0-only gpl-3.0-or-later
-""".lower().split()) | {"bsd", "public domain", "apache 2.0", "http://www.unicode.org/copyright.html"}
+""".lower().split()) | {"bsd", "mit license", "public domain", "apache 2.0", "http://www.unicode.org/copyright.html"}
 SPDX_HEADER = re.compile(
     r"(?m)^\s*(?://+|/\*+|\*|#|;|<!--)\s*SPDX-License-Identifier:\s*(.+?)(?:\s*(?:\*/|-->)|$)"
 )
-MD_DIVIDER = re.compile(r"(?m)^-{20} DEPENDENCY DIVIDER -{20}$")
+MD_DIVIDER = re.compile(r"(?m)^-{20} DEPENDENCY DIVIDER -{20}[ \t]*$")
 MOZILLA_ALTERNATIVE = re.compile(
     r"(?:alternatively, the contents of this file may be used under the terms of"
     r".{0,200}GNU (?:Lesser )?General Public License Version (?:2 or later|2\.1 or later)"
@@ -69,6 +72,9 @@ MAC_MIG_OUTPUT = "gen/third_party/crashpad/crashpad/util/mach/"
 RUST_ROOT = PurePosixPath("third_party/rust")
 RUST_VENDOR = RUST_ROOT / "chromium_crates_io/vendor"
 WINDOWS_CRT = {"libcmt.lib", "libvcruntime.lib", "libucrt.lib"}
+# The version check writes a build stamp. Its script never enters the payload
+# through this action, even when a packed target depends on the stamp.
+HOST_ONLY_ACTIONS = {"gen/third_party/node/check_version_result.txt"}
 NATIVE_BINARIES = {".bin", ".dll", ".dylib", ".exe", ".so"}
 DXC_METADATA = PurePosixPath("third_party/dawn/third_party/directx-shader-compiler/README.chromium")
 DXC_DECLARATION = ("bcrypt-solar-designer, bsd-3-clause, gpl-2.0-with-autoconf-exception, "
@@ -228,7 +234,7 @@ def compatible_metadata(path, license):
     return (path == DXC_METADATA and license == DXC_DECLARATION) or compatible(license)
 
 
-def metadata_terms(checkout, path):
+def metadata_terms(checkout, path, *, contributes=False):
     """Read the terms and named license files for each distinct metadata entry."""
     text = checkout.contents(path).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     terms = []
@@ -248,13 +254,14 @@ def metadata_terms(checkout, path):
                     and "LGPL-2.1-or-later" in header_terms(leading_comment(grant))):
                 license = "MPL-1.1 OR LGPL-2.1-or-later"
         texts = []
-        read_terms = shipped and (path == DXC_METADATA or not compatible_metadata(path, license))
+        read_terms = (shipped or contributes) and (path == DXC_METADATA or not compatible_metadata(path, license))
         license_paths = values.get("license file", "") if read_terms else ""
         for name in license_paths.split(","):
             name = name.strip()
             if not name or name == "NOT_SHIPPED":
                 continue
-            location = PurePosixPath(posixpath.normpath(name[2:] if name.startswith("//") else str(path.parent / name)))
+            relative = name.lstrip("/") if name.startswith("/") else str(path.parent / name)
+            location = PurePosixPath(posixpath.normpath(relative))
             if location.is_absolute() or ".." in location.parts:
                 raise InventoryError(f"license file is outside the captured checkout: {path}: {name}")
             contents = checkout.contents(location)
@@ -286,27 +293,28 @@ def header_terms(header):
     return terms
 
 
-def source_findings(checkout, inputs, copied_digests):
+def source_findings(checkout, inputs, copied_digests, linked, host_only):
     """Use captured graph inputs to select metadata and file-level terms."""
     directories, metadata = {}, {}
     findings = {}
     for name, digest in sorted(inputs.items()):
         path = PurePosixPath(name)
         copied = digest in copied_digests
-        if ((path.suffix.lower() in NOT_CONTENT and not copied) or path.name in (*METADATA_NAMES, "BUILD")
-                or re.match(r"^(LICENSE|NOTICE|COPYING)(\.|$)", path.name, re.I)):
+        contributes = copied or name in linked
+        if not copied and (name in host_only or path.suffix.lower() in NOT_CONTENT):
+            continue
+        if path.name in (*METADATA_NAMES, "BUILD") or re.match(r"^(LICENSE|NOTICE|COPYING)(\.|$)", path.name, re.I):
             continue
         origin = nearest_metadata(checkout, path.parent, directories)
         if path.is_relative_to(RUST_VENDOR):
             # gnrt writes the metadata beside the crate's GN target, outside its sources.
             crate, _, epoch = path.relative_to(RUST_VENDOR).parts[0].rpartition("-")
             origin = RUST_ROOT / crate.replace("-", "_") / epoch / "README.chromium"
-        if origin not in metadata:
-            metadata[origin] = metadata_terms(checkout, origin) if origin else []
-        declared = metadata[origin]
-        if declared and not copied and not any(row.shipped for row in declared):
-            # A host generator's executable stays on the build machine. Bytes
-            # copied into the payload are checked even when its metadata says no.
+        metadata_key = (origin, contributes)
+        if metadata_key not in metadata:
+            metadata[metadata_key] = metadata_terms(checkout, origin, contributes=contributes) if origin else []
+        declared = metadata[metadata_key]
+        if declared and not contributes and not any(row.shipped for row in declared):
             continue
         is_text = path.suffix.lower() in TEXT_CONTENT or (copied and path.suffix.lower() in NOT_CONTENT)
         contents = checkout.source_contents(name, digest, is_text)
@@ -318,7 +326,7 @@ def source_findings(checkout, inputs, copied_digests):
         # Only a file that actually carries one supersedes the broad metadata.
         own_grant = terms and all(map(compatible, terms))
         for row in declared:
-            if not (row.shipped or copied) or compatible_metadata(origin, row.license):
+            if not (row.shipped or contributes) or compatible_metadata(origin, row.license):
                 continue
             if own_grant and ((origin, row.name, row.license) in MOZILLA_ALTERNATIVES or (
                 origin == WIDEVINE_DECLARATIONS and path.name == "widevine_cdm_common.h"
@@ -348,12 +356,77 @@ def siso_query(src, out, query, *arguments):
     return result.stdout.splitlines()
 
 
-def built_targets(src, out):
-    """Read actual Ninja target names to check provenance of archive members."""
-    targets = dict(line.rsplit(": ", 1) for line in siso_query(src, out, "targets", "-all") if ": " in line)
-    if not targets:
-        raise InventoryError("Siso lists no build targets")
-    return targets
+def build_graph(src, out):
+    """Read producer rules and inputs without splitting paths on whitespace."""
+    siso = src / "third_party/siso/cipd/siso"
+    command = [str(siso), "query", "graph", "-C", str(out.relative_to(src))]
+    targets, graph = {}, {}
+    with subprocess.Popen(command, cwd=src, stdout=subprocess.PIPE, text=True) as process:
+        for line in process.stdout:
+            edge = json.loads(line)
+            outputs = [edge["output"], *edge.get("extra_outputs", ()), *edge.get("implicit_outputs", ())]
+            # Order-only edges schedule producers. A file read by a compiler
+            # also appears in its dependency log, which is added below.
+            inputs = tuple(map(sys.intern, [*edge.get("inputs", ()), *edge.get("implicit_inputs", ())]))
+            for output in outputs:
+                output = sys.intern(output)
+                graph[output] = inputs
+                targets[output] = edge["rule"]
+        if process.wait() or not graph:
+            raise InventoryError("Siso could not read the build graph")
+    return targets, graph
+
+
+def packaged_targets(out, platform, paths, targets, packed_digests):
+    """Find the Ninja outputs behind the selected payload, including bundle copies."""
+    result = {}
+    for name, source in paths.items():
+        if source in targets:
+            result[name] = source
+        elif platform == "mac":
+            framework = MAC_BUNDLE_PREFIX.sub("", source)
+            helper = MAC_HELPER_PREFIX.sub("", framework)
+            policy = source.removeprefix("Chromium.app/Contents/Resources/") if source.startswith(MAC_POLICY_PREFIX) else source
+            for candidate in (framework, helper, policy):
+                if (candidate != source and candidate in targets and (out / candidate).is_file()
+                        and digest_file(out / candidate) == packed_digests[name]):
+                    result[name] = candidate
+                    break
+    return result
+
+
+def packed_graph(src, out, roots, targets, graph):
+    """Follow producers and compiler deps, stopping at build-only executables."""
+    if not roots:
+        return set(), set()
+    siso = src / "third_party/siso/cipd/siso"
+    for output, dependencies in recorded_dependencies(src, out, siso, graph):
+        graph[output] = (*graph[output], *map(sys.intern, dependencies))
+
+    reachable, host_tools = set(), set()
+    pending = list(roots)
+    while pending:
+        output = pending.pop()
+        if output in reachable:
+            continue
+        reachable.add(output)
+        for dependency in graph.get(output, ()):
+            build_tool = targets.get(dependency) == "link" and targets.get(output) != "copy"
+            if dependency not in roots and (build_tool or dependency in HOST_ONLY_ACTIONS):
+                # An executable run by a build action contributes its output,
+                # while its own implementation stays on the build machine.
+                host_tools.add(dependency)
+            else:
+                pending.append(dependency)
+
+    host_only = set()
+    pending = list(host_tools)
+    while pending:
+        output = pending.pop()
+        if output not in reachable and output not in host_only:
+            host_only.add(output)
+            pending.extend(graph.get(output, ()))
+    return reachable, host_only
 
 
 def windows_sdk_copies(src, out, paths, targets, capture):
@@ -378,7 +451,7 @@ def windows_sdk_copies(src, out, paths, targets, capture):
     return findings
 
 
-def asset_findings(src, out, capture, paths, targets, packed_digests):
+def asset_findings(src, out, capture, paths, targets, packed_digests, producers, graph, reachable):
     """Check packed paths that need separate asset or toolchain provenance."""
     findings = []
     empty = hashlib.sha256(b"").hexdigest()
@@ -386,25 +459,15 @@ def asset_findings(src, out, capture, paths, targets, packed_digests):
         digest: path for details in capture["tools"].values() for path, digest in details["files"].items()
         if digest != empty
     }
-    for name, source in sorted(paths.items()):
+    for name in sorted(paths):
         digest = packed_digests[name]
         if origin := tool_inputs.get(digest):
             # A Ninja output can be a byte-for-byte copy of closed SDK code.
             findings.append(Finding(name, "Copied toolchain asset, terms unclear", digest, origin))
             continue
         # The font set is independently pinned and verified by the packer.
-        if source in targets or name.startswith("xrio_fonts/"):
+        if name in producers or name.startswith("xrio_fonts/"):
             continue
-        if capture["target"] == "mac":
-            copied = MAC_BUNDLE_PREFIX.sub("", source)
-            helper = MAC_HELPER_PREFIX.sub("", copied)
-            policy = source.removeprefix("Chromium.app/Contents/Resources/") if source.startswith(MAC_POLICY_PREFIX) else source
-            # The outer app copies the completed framework and policy bundles.
-            # Ninja names the leaf outputs by their paths before that copy.
-            if any(candidate in targets and (out / candidate).is_file()
-                   and digest_file(out / source) == digest_file(out / candidate)
-                   for candidate in {copied, helper, policy} - {source}):
-                continue
         license = "No build target for packed asset"
         findings.append(Finding(name, license, digest, name))
     fetched = capture.get("fetched", {})
@@ -412,7 +475,8 @@ def asset_findings(src, out, capture, paths, targets, packed_digests):
         digest for member, digest in packed_digests.items()
         if PurePosixPath(member).name == PurePosixPath(ANGLE_METAL_CACHE).name
     }
-    if named_cache and ANGLE_METAL_CACHE not in fetched:
+    cache_input = any(os.path.normpath(out / path) == str(src / ANGLE_METAL_CACHE) for path in reachable)
+    if (named_cache or cache_input) and ANGLE_METAL_CACHE not in fetched:
         raise InventoryError(f"packed shader cache has no captured input: {ANGLE_METAL_CACHE}")
     for name, asset in fetched.items():
         if not (
@@ -421,7 +485,7 @@ def asset_findings(src, out, capture, paths, targets, packed_digests):
         ):
             raise InventoryError(f"invalid fetched asset record: {name}")
         if name == ANGLE_METAL_CACHE:
-            if named_cache - {asset["sha256"]}:
+            if named_cache - {asset["sha256"]} or (cache_input and asset["sha256"] not in packed_digests.values()):
                 raise InventoryError(f"packed asset differs from the captured input: {name}")
             if asset["sha256"] not in packed_digests.values():
                 continue
@@ -439,17 +503,21 @@ def asset_findings(src, out, capture, paths, targets, packed_digests):
         findings.append(Finding("Microsoft C runtime", "Microsoft redistribution terms", evidence, "chrome.dll"))
     if capture["target"] == "mac":
         sdk = capture["tools"].get("macOS SDK", {}).get("files", {})
-        for name in sorted(targets):
-            match = MAC_MIG_INPUT.fullmatch(name)
-            if not match or f"{MAC_MIG_OUTPUT}{match[1]}Server.c" not in targets:
+        for output in sorted(reachable):
+            if not (output.startswith(MAC_MIG_OUTPUT) and output.endswith("Server.c")):
                 continue
-            expected = sdk.get(f"usr/include/mach/{match[1]}.defs")
-            contents = (out / name).read_bytes()
-            if hashlib.sha256(contents).hexdigest() != expected:
-                raise InventoryError(f"SDK license input differs from the build capture: {name}")
-            for license in header_terms(leading_comment(contents)):
-                if not compatible(license):
-                    findings.append(Finding(f"Crashpad SDK input {match[1]}.defs", license, expected, name))
+            definition = PurePosixPath(output).name.removesuffix("Server.c")
+            for name in graph.get(output, ()):
+                match = MAC_MIG_INPUT.fullmatch(posixpath.normpath(name))
+                if not match or match[1] != definition:
+                    continue
+                expected = sdk.get(f"usr/include/mach/{definition}.defs")
+                contents = (out / name).read_bytes()
+                if hashlib.sha256(contents).hexdigest() != expected:
+                    raise InventoryError(f"SDK license input differs from the build capture: {name}")
+                for license in header_terms(leading_comment(contents)):
+                    if not compatible(license):
+                        findings.append(Finding(f"Crashpad SDK input {definition}.defs", license, expected, name))
     for font_set in sorted({
         path.parts[1] for name in paths if (path := PurePosixPath(name)).parts[:1] == ("xrio_fonts",)
         and path.parts[2:7] == ("usr", "share", "fonts", "truetype", "ubuntu")
@@ -486,12 +554,16 @@ def inventory(src, out, platform, record, paths):
     """List the findings and required declarations for the selected payload."""
     try:
         capture = read_capture(out, platform, record)
-        targets = built_targets(src, out)
+        targets, graph = build_graph(src, out)
         checkout = CapturedCheckout(src, out / SOURCE_FILES, capture["trees"])
         inputs = capture["files"]
         packed = {name: digest_file(out / path) for name, path in paths.items()}
-        findings = source_findings(checkout, inputs, set(packed.values()))
-        findings.extend(asset_findings(src, out, capture, paths, targets, packed))
+        producers = packaged_targets(out, platform, paths, targets, packed)
+        reachable, host_only = packed_graph(src, out, set(producers.values()), targets, graph)
+        linked = {os.path.relpath(out / path, src) for path in reachable}
+        host_sources = {os.path.relpath(out / path, src) for path in host_only}
+        findings = source_findings(checkout, inputs, set(packed.values()), linked, host_sources)
+        findings.extend(asset_findings(src, out, capture, paths, targets, packed, producers, graph, reachable))
         declarations = shipped_compiler(checkout, out, paths, inputs, targets)
         return sorted(findings, key=lambda item: (item.component, item.license, item.path)), declarations
     except (KeyError, TypeError, OSError, ValueError, subprocess.CalledProcessError) as error:

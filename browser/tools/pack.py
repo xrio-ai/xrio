@@ -21,6 +21,12 @@ pack.py alone decides what a stage holds and how its binaries are stripped.
 
 For releases, use --require-inventory with the capture from build.sh
 --source-manifest. Windows release archives always require that capture.
+The check classifies every file in the packed targets' recorded input and
+dependency graph, including compiler depfiles, with host-only tools excluded.
+It reads Chromium license metadata and its named license files, opening SPDX
+and license comments in C-family, assembly, Rust, IDL, GRIT, JavaScript
+(including modules), TypeScript, CSS, HTML, SVG and XML sources, and the
+captured terms and provenance of packed assets and SDK inputs.
 --inventory-only prints findings and license declarations from the same
 build and packing plan without writing an archive.
 
