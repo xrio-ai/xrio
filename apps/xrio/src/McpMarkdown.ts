@@ -67,21 +67,24 @@ const plural = (count: number, noun: string) => `${counted(count)} ${noun}${coun
 /**
  * What `headerText` escapes with a backslash: a backslash before an ASCII
  * punctuation character, which CommonMark would otherwise read as that
- * character's escape and drop, and each backtick.
+ * character's escape and drop; one at the text's end, which a line break
+ * follows in a header, and which CommonMark would otherwise read as a hard
+ * line break and drop; and each backtick.
  */
-const headerEscapes = /\\(?=[!-/:-@[-`{-~])|`/gu
+const headerEscapes = /\\(?=[!-/:-@[-`{-~]|$)|`/gu
 
 /**
  * A header's value as a line's text: on one line, as `xrio`'s own output
  * writes text from outside (`printableLine`), its line breaks escaped, so
  * that no value can start a line of its own; then each backtick, and each
- * backslash before an ASCII punctuation character, escaped with a
- * backslash, in one pass, so that a CommonMark reader shows the text as
- * `printableLine` wrote it, a path such as `C:\(cache)\notes.txt` whole. So
- * no value opens a code span, as the URL an error's message names could,
- * whose host may hold backticks: a message has no bound, and a part ends
- * within a line longer than half a part (`partEnd`), so it could end inside
- * one.
+ * backslash a CommonMark reader would read as an escape or a line break
+ * (`headerEscapes`), escaped with a backslash, in one pass, so that the
+ * reader takes each backslash of the text as itself, a path such as
+ * `C:\(cache)\notes.txt` with both. Other Markdown in the text, such as
+ * emphasis or a link, is still read as Markdown. So no value opens a code
+ * span, as the URL an error's message names could, whose host may hold
+ * backticks: a message has no bound, and a part ends within a line longer
+ * than half a part (`partEnd`), so it could end inside one.
  */
 const headerText = (text: string) => printableLine(text).replace(headerEscapes, (mark) => `\\${mark}`)
 

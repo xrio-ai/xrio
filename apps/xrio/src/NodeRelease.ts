@@ -40,7 +40,7 @@ export const FfiHost = Context.Reference<{ readonly windows: boolean; readonly l
  */
 export const skipVariable = "XRIO_SKIP_NODE_CHECK"
 
-/** What goes wrong on a release outside the range, in a sentence, with no backslash, which standard error doubles. */
+/** What goes wrong on a release outside the range, in a sentence, with no backslash, which standard error may double. */
 const reason = "JSON.parse can read a key written as one escaped character as a backslash, which gives wrong data and "
   + "no error"
 

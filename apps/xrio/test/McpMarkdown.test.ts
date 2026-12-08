@@ -84,6 +84,19 @@ describe("A tool's result in Markdown", () => {
     assert.deepStrictEqual(codeSpans(line), [])
   })
 
+  it("keeps a backslash at the end of a message's line, which CommonMark would read as a line break", () => {
+    const { text } = failure(
+      "https://example.com/",
+      toErrorBody(new InvalidRequest({ message: "not a selector: a[\\\nb" }), "request-16"),
+      token
+    )
+    const lines = text.split("\n")
+    const at = lines.findIndex((each) => each.startsWith("- Message: "))
+    // The backslash escaped, so that the line ends in a backslash a reader shows, and its next line is its own.
+    assert.deepStrictEqual(lines.slice(at, at + 2), ["- Message: not a selector: a[\\\\", "    b"])
+    assert.strictEqual(shown(lines[at] ?? ""), "- Message: not a selector: a[\\")
+  })
+
   it("shows a message's backslash before punctuation as written, a Windows path among them", () => {
     const message = "Cannot read C:\\(cache)\\notes.txt or div\\.item[ or a\\!b"
     assert.strictEqual(shown(messageLine(message)), `- Message: ${printableLine(message)}`)
@@ -91,7 +104,7 @@ describe("A tool's result in Markdown", () => {
   })
 
   it.prop(
-    "shows any message as printableLine writes it, opening no code span",
+    "reads each backslash of any message as itself, as printableLine writes it, opening no code span",
     [Schema.Array(Schema.Literals(["\\", "`", "!", "(", ".", "[", "a", "u", " ", "\t", "\u202E"]))],
     ([pieces]) => {
       const message = pieces.join("")
