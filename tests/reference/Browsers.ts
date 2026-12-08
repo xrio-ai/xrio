@@ -34,7 +34,7 @@ export interface Reading {
 export type Route = "Direct" | "ProxySource"
 
 /** The screen every browser has, as the Engine gives Xrio Browser's. */
-const screen = { width: 1920, height: 1080 }
+export const screen = { width: 1920, height: 1080 }
 
 /**
  * Fails unless everything of a reading came the way it should. Direct, the

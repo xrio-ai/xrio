@@ -6,41 +6,91 @@ import { listen } from "../parity/Server.ts"
 /** Widevine's key system, as pages name it. */
 export const widevine = "com.widevine.alpha"
 
+const video = "video/mp4; codecs=\"avc1.42E01E\""
+const audio = "audio/mp4; codecs=\"mp4a.40.2\""
+
+/** Widevine's robustness levels, from software to hardware, besides the empty one. */
+const robustnessLevels = [
+  "SW_SECURE_CRYPTO",
+  "SW_SECURE_DECODE",
+  "HW_SECURE_CRYPTO",
+  "HW_SECURE_DECODE",
+  "HW_SECURE_ALL"
+]
+
+/** H.264 video and AAC audio, in a CENC stream, with no robustness asked for. */
+const plain = {
+  initDataTypes: ["cenc"],
+  videoCapabilities: [{ contentType: video }],
+  audioCapabilities: [{ contentType: audio }]
+}
+
+const withVideo = (capability: Readonly<Record<string, string>>) => ({
+  ...plain,
+  videoCapabilities: [{ contentType: video, ...capability }]
+})
+
+const withAudio = (capability: Readonly<Record<string, string>>) => ({
+  ...plain,
+  audioCapabilities: [{ contentType: audio, ...capability }]
+})
+
+/** The persistent license configuration, which the page also asks for `MediaKeys` and a session of its type. */
+const persistentLicense = { ...plain, persistentState: "required", sessionTypes: ["persistent-license"] }
+
+/**
+ * The configurations a page asks Widevine for, by name: each robustness level
+ * for H.264 video and for AAC audio, VP9, AV1 and Opus with none, each
+ * encryption scheme and other init data types for H.264, and persistence.
+ */
+const configurations = {
+  plain,
+  ...Object.fromEntries(robustnessLevels.map((robustness) => [`video ${robustness}`, withVideo({ robustness })])),
+  ...Object.fromEntries(robustnessLevels.map((robustness) => [`audio ${robustness}`, withAudio({ robustness })])),
+  "video vp09": {
+    ...plain,
+    videoCapabilities: [{ contentType: "video/webm; codecs=\"vp09.00.10.08\"" }],
+    audioCapabilities: []
+  },
+  "video av01": withVideo({ contentType: "video/mp4; codecs=\"av01.0.04M.08\"" }),
+  "audio opus": {
+    ...plain,
+    videoCapabilities: [],
+    audioCapabilities: [{ contentType: "audio/webm; codecs=\"opus\"" }]
+  },
+  ...Object.fromEntries(
+    ["cenc", "cbcs", "cbcs-1-9"].map((
+      encryptionScheme
+    ) => [`scheme ${encryptionScheme}`, withVideo({ encryptionScheme })])
+  ),
+  "init data webm": { ...plain, initDataTypes: ["webm"] },
+  "init data keyids": { ...plain, initDataTypes: ["keyids"] },
+  "persistent state": { ...plain, persistentState: "required" },
+  "distinctive identifier": { ...plain, distinctiveIdentifier: "required" },
+  "persistent license": persistentLicense
+}
+
+/** The other key systems a page asks for the plain configuration: one Chrome grants elsewhere, and Clear Key. */
+const otherKeySystems = ["com.widevine.alpha.experiment", "org.w3.clearkey"]
+
+/** The robustness levels Media Capabilities is asked about, by name, the empty one as `plain`. */
+const decodingRobustness = { plain: "", SW_SECURE_DECODE: "SW_SECURE_DECODE", HW_SECURE_ALL: "HW_SECURE_ALL" }
+
 /**
  * What a page asks of Encrypted Media Extensions when it checks for
  * Widevine, each answered as one value: the configuration a query is granted,
- * or the name of the error that refused it. A page that plays protected video
- * asks for the robustness levels it needs, for its codecs and encryption
- * schemes, and for persistence, then creates `MediaKeys` and a session, and
- * asks Media Capabilities about decoding with a key system. A session's
- * message is kept by its type and whether it has bytes alone: its bytes are a
- * license request, made by the module, which no answer keeps. Each answer is
- * read one at a time, in this order, so that none waits on another.
+ * or the name of the error that refused it. Then, where Widevine grants the
+ * plain configuration, `MediaKeys` of it, HDCP policies, and a temporary
+ * session's request; a persistent-license session of `MediaKeys` the
+ * persistent license configuration grants, where it does; and Media
+ * Capabilities about decoding with Widevine. A session's message is kept by
+ * its type and whether it has bytes alone: its bytes are a license request,
+ * made by the module, which no answer keeps. Each answer is read one at a
+ * time, in this order, so that none waits on another.
  */
 const queries = `async () => {
   const widevine = ${JSON.stringify(widevine)}
-  const video = 'video/mp4; codecs="avc1.42E01E"'
-  const audio = 'audio/mp4; codecs="mp4a.40.2"'
-  const plain = { initDataTypes: ["cenc"], videoCapabilities: [{ contentType: video }], audioCapabilities: [{ contentType: audio }] }
-  const withVideo = (capability) => ({ ...plain, videoCapabilities: [{ contentType: video, ...capability }] })
-  const withAudio = (capability) => ({ ...plain, audioCapabilities: [{ contentType: audio, ...capability }] })
-  const configurations = {
-    plain,
-    ...Object.fromEntries(["SW_SECURE_CRYPTO", "SW_SECURE_DECODE", "HW_SECURE_CRYPTO", "HW_SECURE_DECODE", "HW_SECURE_ALL"]
-      .map((robustness) => ["video " + robustness, withVideo({ robustness })])),
-    ...Object.fromEntries(["SW_SECURE_CRYPTO", "HW_SECURE_CRYPTO"]
-      .map((robustness) => ["audio " + robustness, withAudio({ robustness })])),
-    "video vp09": { ...plain, videoCapabilities: [{ contentType: 'video/webm; codecs="vp09.00.10.08"' }], audioCapabilities: [] },
-    "video av01": withVideo({ contentType: 'video/mp4; codecs="av01.0.04M.08"' }),
-    "audio opus": { ...plain, videoCapabilities: [], audioCapabilities: [{ contentType: 'audio/webm; codecs="opus"' }] },
-    ...Object.fromEntries(["cenc", "cbcs", "cbcs-1-9"]
-      .map((encryptionScheme) => ["scheme " + encryptionScheme, withVideo({ encryptionScheme })])),
-    "init data webm": { ...plain, initDataTypes: ["webm"] },
-    "init data keyids": { ...plain, initDataTypes: ["keyids"] },
-    "persistent state": { ...plain, persistentState: "required" },
-    "distinctive identifier": { ...plain, distinctiveIdentifier: "required" },
-    "persistent license": { ...plain, persistentState: "required", sessionTypes: ["persistent-license"] }
-  }
+  const configurations = ${JSON.stringify(configurations)}
   const settled = async (promise) => {
     try {
       return await promise
@@ -53,8 +103,12 @@ const queries = `async () => {
   for (const [name, configuration] of Object.entries(configurations)) {
     answers.keySystems[name] = granted(await settled(navigator.requestMediaKeySystemAccess(widevine, [configuration])))
   }
-  for (const keySystem of ["com.widevine.alpha.experiment", "org.w3.clearkey"]) {
-    answers.keySystems[keySystem] = granted(await settled(navigator.requestMediaKeySystemAccess(keySystem, [plain])))
+  for (const keySystem of ${JSON.stringify(otherKeySystems)}) {
+    answers.keySystems[keySystem] = granted(await settled(navigator.requestMediaKeySystemAccess(keySystem, [configurations.plain])))
+  }
+  const mediaKeysOf = async (configuration) => {
+    const access = await settled(navigator.requestMediaKeySystemAccess(widevine, [configuration]))
+    return typeof access === "string" ? access : await settled(access.createMediaKeys())
   }
   // A Widevine PSSH box for one key ID, as a page's cenc init data carries it.
   const keyId = Array.from({ length: 16 }, (_, index) => index + 1)
@@ -62,8 +116,7 @@ const queries = `async () => {
   const pssh = new Uint8Array([0, 0, 0, 32 + psshData.length, 0x70, 0x73, 0x73, 0x68, 0, 0, 0, 0,
     0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed,
     0, 0, 0, psshData.length, ...psshData])
-  const access = await settled(navigator.requestMediaKeySystemAccess(widevine, [plain]))
-  const mediaKeys = typeof access === "string" ? access : await settled(access.createMediaKeys())
+  const mediaKeys = await mediaKeysOf(configurations.plain)
   answers.mediaKeys.create = typeof mediaKeys === "string" ? mediaKeys : "created"
   if (typeof mediaKeys !== "string") {
     for (const minHdcpVersion of ["1.0", "2.2"]) {
@@ -77,33 +130,78 @@ const queries = `async () => {
     const request = await settled(session.generateRequest("cenc", pssh))
     answers.mediaKeys["temporary session"] = typeof request === "string" ? request : await message
     await settled(session.close())
+  }
+  const persistentKeys = await mediaKeysOf(configurations["persistent license"])
+  if (typeof persistentKeys === "string") {
+    answers.mediaKeys["persistent-license session"] = persistentKeys
+  } else {
     try {
-      mediaKeys.createSession("persistent-license")
+      persistentKeys.createSession("persistent-license")
       answers.mediaKeys["persistent-license session"] = "created"
     } catch (error) {
       answers.mediaKeys["persistent-license session"] = error.name
     }
   }
-  for (const robustness of ["", "SW_SECURE_DECODE", "HW_SECURE_ALL"]) {
+  for (const [name, robustness] of Object.entries(${JSON.stringify(decodingRobustness)})) {
     const info = await settled(navigator.mediaCapabilities.decodingInfo({
       type: "media-source",
-      video: { contentType: video, width: 1280, height: 720, bitrate: 2000000, framerate: 30 },
+      video: { contentType: configurations.plain.videoCapabilities[0].contentType, width: 1280, height: 720, bitrate: 2000000, framerate: 30 },
       keySystemConfiguration: { keySystem: widevine, video: { robustness } }
     }))
-    answers.decodingInfo[robustness || "plain"] = typeof info === "string"
+    answers.decodingInfo[name] = typeof info === "string"
       ? info
       : { supported: info.supported, smooth: info.smooth, powerEfficient: info.powerEfficient, keySystemAccess: info.keySystemAccess !== null }
   }
   return answers
 }`
 
+/** What Media Capabilities answered about decoding with Widevine, or the name of the error it gave. */
+const DecodingInfo = Schema.Union([
+  Schema.String,
+  Schema.Struct({
+    supported: Schema.Boolean,
+    smooth: Schema.Boolean,
+    powerEfficient: Schema.Boolean,
+    keySystemAccess: Schema.Boolean
+  })
+])
+
 /** What a page was answered, by query, as `queries` reads it. */
-export const Answers = Schema.Struct({
+const Answers = Schema.Struct({
   keySystems: Schema.Record(Schema.String, Schema.String),
   mediaKeys: Schema.Record(Schema.String, Schema.String),
-  decodingInfo: Schema.Record(Schema.String, Schema.Unknown)
+  decodingInfo: Schema.Record(Schema.String, DecodingInfo)
 })
 export type Answers = typeof Answers.Type
+
+/** The names `queries` answers in each part of `Answers`; `mediaKeys` holds all five only where `MediaKeys` were made. */
+export const queryNames = {
+  keySystems: [...Object.keys(configurations), ...otherKeySystems],
+  mediaKeys: ["create", "policy 1.0", "policy 2.2", "temporary session", "persistent-license session"],
+  decodingInfo: Object.keys(decodingRobustness)
+}
+
+/** The page's answers do not name each of its queries, so that a comparison of them could miss one. */
+class KeySystemsError extends Schema.TaggedError<KeySystemsError>()("KeySystemsError", {
+  message: Schema.String
+}) {}
+
+/** Fails unless `answers` names each query `queries` asks, and no other. */
+const answeredEach = (answers: Answers) => {
+  const made = answers.mediaKeys["create"] === "created"
+  const expected = {
+    ...queryNames,
+    mediaKeys: made ? queryNames.mediaKeys : ["create", "persistent-license session"]
+  }
+  const wrong = (["keySystems", "mediaKeys", "decodingInfo"] as const).filter((part) =>
+    Object.keys(answers[part]).join("\n") !== expected[part].join("\n")
+  )
+  return wrong.length === 0
+    ? Effect.succeed(answers)
+    : Effect.fail(
+      new KeySystemsError({ message: `The page did not answer each of its queries in ${wrong.join(", ")}` })
+    )
+}
 
 /** The page that runs `queries` as it loads, and posts their answers to `/answers`. */
 const page = `<!doctype html><title>Key systems</title><script>
@@ -116,8 +214,8 @@ const page = `<!doctype html><title>Key systems</title><script>
 /**
  * Serves the page on loopback, a secure context as Encrypted Media
  * Extensions need, and gives its address and `answersOf`, which runs a load
- * of it and gives the answers that load posts. Each load is served anew,
- * never from a cache.
+ * of it and gives the answers that load posts, once they name each query.
+ * Each load is served anew, never from a cache.
  */
 export const serve = Effect.fn("KeySystems.serve")(function*() {
   let posted = Deferred.makeUnsafe<string>()
@@ -134,12 +232,12 @@ export const serve = Effect.fn("KeySystems.serve")(function*() {
     }
   })
   const port = yield* listen(server)
-  const answersOf = <E, R>(load: Effect.Effect<unknown, E, R>) =>
-    Effect.gen(function*() {
-      posted = Deferred.makeUnsafe<string>()
-      const awaited = posted
-      yield* load
-      return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Answers))(yield* Deferred.await(awaited))
-    })
+  const answersOf = Effect.fn("KeySystems.answersOf")(function*<E, R>(load: Effect.Effect<unknown, E, R>) {
+    posted = Deferred.makeUnsafe<string>()
+    const awaited = posted
+    yield* load
+    const answers = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Answers))(yield* Deferred.await(awaited))
+    return yield* answeredEach(answers)
+  })
   return { url: `http://127.0.0.1:${port}/`, answersOf }
 })
