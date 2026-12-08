@@ -86,19 +86,23 @@ const readReference = Effect.fn("Widevine.readReference")(function*(answersOf: A
 /**
  * Copies Google's module from beside Chrome for Testing into a new
  * Widevine folder, as `xrio browser widevine copy --from` copies one, runs
- * `use` with the folder of the copy, and removes the Widevine folder by its
- * path however `use` ends, so that the module never stays on the machine
- * past the test, and is never anywhere but on it.
+ * `use` with the folder of the copy, and removes both copies by the path of
+ * the folder that holds them however `use` ends, so that the module never
+ * stays on the machine past the test, and is never anywhere but on it.
  */
 const withCopiedModule = <A, E, R>(use: (module: string) => Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const reference = yield* executable("XRIO_REFERENCE_PATH", "Chrome for Testing of the same version")
-    const widevineFolder = yield* fileSystem.makeTempDirectory({ prefix: "xrio-reference-widevine-module-" })
-    const removed = fileSystem.remove(widevineFolder, { recursive: true }).pipe(Effect.orDie)
+    const copies = yield* fileSystem.makeTempDirectory({ prefix: "xrio-reference-widevine-module-" })
+    const removed = fileSystem.remove(copies, { recursive: true }).pipe(Effect.orDie)
     const result = yield* Effect.gen(function*() {
-      const source = join(dirname(reference), "WidevineCdm")
-      const copied = yield* WidevineCopy.copy(widevineFolder, Option.some(source), {
+      // The copy takes only a folder of this user's or the system's, and in
+      // `isolated.sh`'s user namespace the system's files are no one's: the
+      // module is copied as it is, first, into a folder of the test's own.
+      const source = `${copies}/chrome/WidevineCdm`
+      yield* fileSystem.copy(join(dirname(reference), "WidevineCdm"), source)
+      const copied = yield* WidevineCopy.copy(`${copies}/widevine`, Option.some(source), {
         installed: source,
         updated: Effect.fail(notSupplied("The harness copies from Chrome for Testing alone"))
       }).pipe(
@@ -110,7 +114,7 @@ const withCopiedModule = <A, E, R>(use: (module: string) => Effect.Effect<A, E, 
       )
       return yield* use(copied.folder)
     }).pipe(Effect.ensuring(removed))
-    assert.isFalse(yield* fileSystem.exists(widevineFolder), "the copy of the module is gone once the test ends")
+    assert.isFalse(yield* fileSystem.exists(copies), "the copies of the module are gone once the test ends")
     return result
   })
 
