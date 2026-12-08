@@ -4,8 +4,11 @@
 // starts a child, and stand-ins for node:ffi as the patched process spawner
 // loads it to read the system folder.
 import { Browser } from "@xrio-dev/driver"
+import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect } from "effect"
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { win32 } from "node:path"
 import { windowsProgram } from "./ServedBuilds.ts"
 
@@ -42,6 +45,54 @@ export const decoyTaskkill = Effect.fn("WindowsLaunching.decoyTaskkill")(functio
  */
 const standInLife = 30_000
 
+/**
+ * How long, past `standInLife`, the end of a case waits for the stand-ins it
+ * started to end, so that one the stop missed has ended by itself before its
+ * folder is removed.
+ */
+const endedBound = standInLife + 10_000
+
+/**
+ * How many times Node's `rm` tries the folder's removal again, waiting 100 ms
+ * longer each time, about 11 s in all: Windows refuses to delete a program's
+ * file for a while after its process has ended, while it releases the image,
+ * or while a scanner reads a new program.
+ */
+const removalRetries = 10
+
+/**
+ * A new folder for a case's stand-in programs, by the path the system
+ * resolves it to, removed when the scope closes, with Node's `rm` trying
+ * again on `EPERM` and `EBUSY` within `removalRetries`: never skipped, so
+ * that a folder still refused then fails the case. Finalizers added after it,
+ * as `silent` and `silentWithChild` add one that waits for their stand-ins to
+ * end, run before it.
+ */
+export const programFolder = Effect.acquireRelease(
+  Effect.promise(() => mkdtemp(win32.join(tmpdir(), "xrio-launch-"))).pipe(Effect.flatMap(systemPath)),
+  (folder) => Effect.promise(() => rm(folder, { recursive: true, maxRetries: removalRetries, retryDelay: 100 }))
+)
+
+/**
+ * Waits until no process whose id is in `ids` runs, looked at by its id
+ * every 100 ms, within `endedBound`, past which it ends the case with a
+ * defect naming one that still runs: no case stops a stand-in by its id,
+ * which Windows may by then have given another process.
+ */
+const ended = (ids: ReadonlyArray<number>) =>
+  Effect.gen(function*() {
+    const deadline = Date.now() + endedBound
+    for (const id of ids) {
+      while (running(id)) {
+        if (Date.now() > deadline) {
+          return yield* Effect.die(new Error(`the stand-in of process ${id} still runs ${endedBound} ms on`))
+        }
+        yield* Effect.sleep("100 millis")
+      }
+    }
+    return undefined
+  })
+
 /** Whether the process numbered `pid` still runs. */
 export const running = (pid: number) => {
   try {
@@ -58,7 +109,8 @@ const idsIn = (file: string) => () => existsSync(file) ? readFileSync(file, "utf
 /**
  * A browser in `folder` that never answers, and ends by itself after
  * `standInLife`. Gives its path, and its process id, which it writes as it
- * starts: none before then.
+ * starts: none before then. When the scope closes, it waits for the process
+ * whose id it wrote to end (`ended`), before the folder's removal.
  */
 export const silent = Effect.fn("WindowsLaunching.silent")(function*(folder: string) {
   const ids = win32.join(folder, "ids")
@@ -69,6 +121,7 @@ export const silent = Effect.fn("WindowsLaunching.silent")(function*(folder: str
       + `setTimeout(() => process.exit(0), ${standInLife})\n`
   )
   const read = idsIn(ids)
+  yield* Effect.addFinalizer(() => ended(read()))
   return { browser, started: (): number | undefined => read()[0] }
 })
 
@@ -77,7 +130,8 @@ export const silent = Effect.fn("WindowsLaunching.silent")(function*(folder: str
  * browser starts its own processes, each ending by itself after
  * `standInLife`. Gives its path, and the two process ids, the browser's and
  * its child's, which it writes once it has started the child: none before
- * then.
+ * then. When the scope closes, it waits for both to end (`ended`), before the
+ * folder's removal.
  */
 export const silentWithChild = Effect.fn("WindowsLaunching.silentWithChild")(function*(folder: string) {
   const child = win32.join(folder, "child.exe")
@@ -93,6 +147,7 @@ export const silentWithChild = Effect.fn("WindowsLaunching.silentWithChild")(fun
       + `setTimeout(() => process.exit(0), ${standInLife})\n`
   )
   const read = idsIn(ids)
+  yield* Effect.addFinalizer(() => ended(read()))
   return {
     browser,
     started: (): { readonly browser: number; readonly child: number } | undefined => {

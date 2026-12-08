@@ -11,7 +11,7 @@ import { writeFileSync } from "node:fs"
 import { win32 } from "node:path"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { withVariable } from "./ProcessVariable.ts"
-import { decoyTaskkill, launchOptions, running, silentWithChild } from "./WindowsLaunching.ts"
+import { decoyTaskkill, launchOptions, programFolder, running, silentWithChild } from "./WindowsLaunching.ts"
 
 describe.runIf(process.platform === "win32")("a browser's start on Windows", () => {
   it.effect("refuses a file that is no program as a launch error, not a defect, naming its path", () =>
@@ -33,8 +33,7 @@ describe.runIf(process.platform === "win32")("a browser's start on Windows", () 
     "stops a browser that never answers, and its child, by the system's own taskkill, never one PATH finds first",
     () =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
-        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const parent = yield* programFolder
         const decoys = win32.join(parent, "path")
         const decoyStarted = yield* decoyTaskkill(decoys)
         const { browser, started } = yield* silentWithChild(parent)
