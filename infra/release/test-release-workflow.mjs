@@ -33,7 +33,9 @@
 //    actions get it through their own inputs, which default to it: no test
 //    of this file can see that, and actions/checkout's
 //    persist-credentials: false keeps it out of Git's settings;
-// 6. files and list each gather the files by one step that runs
+// 6. files checks that public and nightly tags are on main before gathering.
+//    A private stable rehearsal may use a scratch branch.
+//    files and list each gather the files by one step that runs
 //    gather-release.sh alone, which checks the tag and runs
 //    release-files.sh; files gives that step's output sums as its own, and
 //    draft gives as its output sums the SHA256SUMS it uploads, by a step
@@ -121,7 +123,7 @@
 //    before sha256sum reads any path the manifest names.
 // Rules 1 to 9 and 11 to 14 each fail here when an edit below breaks them,
 // and rule 10 when a slip below is written into a workflow.
-import { spawnSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   appendFileSync,
@@ -144,6 +146,10 @@ const path = fileURLToPath(new URL("../../.github/workflows/release.yml", import
 const source = readFileSync(path, "utf8")
 const isPublic = "github.event.repository.visibility == 'public'"
 const isPrivate = "github.event.repository.visibility != 'public'"
+const isNightly = "contains(github.ref_name, '-next.')"
+const checkTagAncestry = `${isPublic} || ${isNightly}`
+const ancestryDepth = `\${{ (${checkTagAncestry}) && '0' || '1' }}`
+const ancestryStepName = "Check the tag is on main"
 // What sign runs: the check of the list's text, and its two ways to sign.
 const checkRun = [
   "[[ $SHA256 =~ ^[0-9a-f]{64}$ ]] || {",
@@ -577,6 +583,19 @@ const problems = (text) => {
   }
 
   // 6. What is gathered, and what is uploaded.
+  const fileSteps = jobs.files?.steps ?? []
+  const tagCheck = fileSteps[1]
+  const gatherStep = fileSteps.find((step) => step.id === "gather")
+  if (
+    !fileSteps[0]?.uses?.startsWith("actions/checkout@")
+    || fileSteps[0].with?.["fetch-depth"] !== ancestryDepth
+    || tagCheck?.name !== ancestryStepName
+    || tagCheck.if !== checkTagAncestry
+    || tagCheck.run !== "git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main"
+    || fileSteps.indexOf(gatherStep) <= 1 || gatherStep.if !== undefined
+  ) {
+    found.push("6: public and nightly tags must be on main before files are gathered")
+  }
   const runsOf = (name) => (jobs[name]?.steps ?? []).map((step) => step.run ?? "").join("\n")
   const runs = runsOf("list")
   const gatherRun =
@@ -793,16 +812,6 @@ const problems = (text) => {
 
   // 12. The macOS archive's hand-off.
   const files = jobs.files ?? {}
-  const fileSteps = files.steps ?? []
-  const nightlyCheck = fileSteps.findIndex((step) => step.name === "Check the nightly tag is on main")
-  if (
-    nightlyCheck < 1 || nightlyCheck >= fileSteps.findIndex((step) => step.id === "gather")
-    || fileSteps[nightlyCheck].if !== "contains(github.ref_name, '-next.')"
-    || fileSteps[nightlyCheck].run !== "git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main"
-    || fileSteps[0].with?.["fetch-depth"] !== "${{ contains(github.ref_name, '-next.') && '0' || '1' }}"
-  ) {
-    found.push("6: nightly tags must be on main before files are gathered")
-  }
   const unsigned = artifact(files, "upload", "macos-unsigned")
   const named = fileSteps.find((step) => step.id === "macos")?.run ?? ""
   if (
@@ -987,6 +996,11 @@ const edits = [
   ["7", "  group: release\n", "  group: release-${{ github.ref }}\n"],
   ["7", "  cancel-in-progress: false", "  cancel-in-progress: true"],
   ["1", "    tags:", "    branches: [main]\n    tags:"],
+  ["6", `        if: ${checkTagAncestry}\n`, `        if: ${isNightly}\n`],
+  ["6", `        if: ${checkTagAncestry}\n`, `        if: ${isPublic}\n`],
+  ["6", `        if: ${checkTagAncestry}\n`, ""],
+  ["6", `          fetch-depth: ${ancestryDepth}\n`, "          fetch-depth: 1\n"],
+  ["6", "        id: gather\n", "        id: gather\n        if: always()\n"],
   ["2", "permissions: {}", "permissions:\n  contents: read"],
   ["2", "      contents: write\n", "      contents: write\n      packages: write\n"],
   ["2", "      contents: write\n", "      contents: write\n      id-token: write\n"],
@@ -1416,6 +1430,37 @@ const edits = [
 ]
 
 const failures = problems(source).map((problem) => `release.yml: ${problem}`)
+const ancestryRun = parse(source).jobs.files.steps.find((step) => step.name === ancestryStepName)?.run
+if (ancestryRun) {
+  const cwd = mkdtempSync(join(standIns, "tag-ancestry-"))
+  const env = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "test",
+    GIT_COMMITTER_EMAIL: "test@example.com"
+  }
+  const git = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim()
+  const onMain = "browser-150.0.7800.12"
+  const offMain = "browser-150.0.7800.12-2"
+  git("init", "-q", "-b", "main")
+  git("commit", "-qm", "release commit", "--allow-empty")
+  git("tag", onMain)
+  git("commit", "-qm", "later main commit", "--allow-empty")
+  git("update-ref", "refs/remotes/origin/main", "HEAD")
+  git("switch", "-qc", "scratch", onMain)
+  git("commit", "-qm", "scratch release commit", "--allow-empty")
+  git("tag", offMain)
+  for (const [tag, expected] of [[onMain, 0], [offMain, 1]]) {
+    const GITHUB_SHA = git("rev-parse", tag)
+    const result = spawnSync("bash", ["-e", "-c", ancestryRun], { cwd, env: { ...env, GITHUB_SHA } })
+    if (result.status !== expected) {
+      failures.push(`6: the ancestry check for ${tag} exited ${result.status}, expected ${expected}`)
+    }
+  }
+}
 for (const [index, [rule, from, to]] of edits.entries()) {
   const named = `edit ${index + 1}, for rule ${rule}, of ${JSON.stringify(from)}`
   if (!source.includes(from)) {

@@ -6,6 +6,8 @@ name: Release
 # version, on the commit the build was made from. A nightly browser tag
 # browser-<version>-next.<yyyymmdd> prepares the browser draft first.
 # The dated package tag follows for the same built main commit.
+# Public and nightly tags must point to commits on main. A stable tag
+# in a private repository can point to a scratch commit for rehearsal.
 # Anyone with write access to
 # the repository can push such a tag; a fork cannot, and no pull request
 # starts this workflow. Before the tag, a maintainer packs the build on the
@@ -114,10 +116,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ contains(github.ref_name, '-next.') && '0' || '1' }}
+          fetch-depth: ${{ (github.event.repository.visibility == 'public' || contains(github.ref_name, '-next.')) && '0' || '1' }}
           persist-credentials: false
-      - name: Check the nightly tag is on main
-        if: contains(github.ref_name, '-next.')
+      - name: Check the tag is on main
+        if: github.event.repository.visibility == 'public' || contains(github.ref_name, '-next.')
         run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
       - name: Remove what earlier jobs left in /tmp
         run: bash infra/ci-runner/cleanup-tmp.sh
