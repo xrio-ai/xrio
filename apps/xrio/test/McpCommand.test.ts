@@ -2,12 +2,20 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber } from "effect"
 import { spawn } from "node:child_process"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
+import { fileURLToPath } from "node:url"
 import { EngineOutdated } from "xrio-contract"
 import { EngineNotReached, SettingsDiffer } from "../src/EngineConnection.ts"
-import { endCodeOf, foundEngineProblem, makeLineWriter, readInput, settleOutput } from "../src/McpCommand.ts"
+import { Exit as CliExit, exitCodes, usageError } from "../src/ExitCode.ts"
+import { endCodeOf, endedWith, foundEngineProblem, makeLineWriter, readInput, settleOutput } from "../src/McpCommand.ts"
 import type { ReadLine } from "../src/McpRelay.ts"
+import * as StandardErrorProcess from "./StandardErrorProcess.ts"
 import * as StuckOutputProcess from "./StuckOutputProcess.ts"
+
+const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))
 
 describe("xrio mcp's writing of standard output", () => {
   it.live("fails a line with OutputClosed once a write has failed, the stream's error heard, not thrown", () =>
@@ -49,6 +57,41 @@ describe("xrio mcp's writing of standard output", () => {
     }))
 })
 
+/**
+ * How a process of `args`, run by Node, ended within 10 s, its standard
+ * output and standard error pipes, each read unless `held` names it, held
+ * open and never read, or `closed` names it, whose reading end is closed at
+ * once: its exit code, or still running, and its standard error, as read.
+ */
+const ran = (
+  args: ReadonlyArray<string>,
+  options: { readonly held?: "stdout" | "stderr"; readonly closed?: "stderr" } = {}
+) =>
+  Effect.promise(() => {
+    const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] })
+    let stderr = ""
+    for (const stream of ["stdout", "stderr"] as const) {
+      if (stream === options.held) child[stream].pause()
+      else if (stream === options.closed) child[stream].destroy()
+      else child[stream].on("data", (chunk: Buffer) => void (stream === "stderr" && (stderr += chunk.toString())))
+    }
+    return Promise.race([
+      new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code))),
+      new Promise<"still running">((resolve) => setTimeout(() => resolve("still running"), 10_000))
+    ]).then((code) => {
+      if (code === "still running") child.kill("SIGKILL")
+      return { code, stderr }
+    })
+  })
+
+/**
+ * How `StuckOutputProcess` ended within 10 s, its standard output, or its
+ * standard error with `stream` so, a pipe held open and never read, so that
+ * its write of a long line waits on it: its exit code, or still running.
+ */
+const stuckExit = (stream: "stdout" | "stderr") =>
+  Effect.map(ran([StuckOutputProcess.path, stream], { held: stream }), ({ code }) => code)
+
 describe("xrio mcp's end", () => {
   it.live("gives up on standard output past its wait when a write is still pending, as to a client that reads no more", () =>
     Effect.gen(function*() {
@@ -58,33 +101,152 @@ describe("xrio mcp's end", () => {
       yield* Effect.forkChild(write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"))
       yield* Effect.yieldNow
       let gaveUp = false
-      yield* settleOutput(stuck, 50, () => {
+      yield* settleOutput([stuck], 50, () => {
         gaveUp = true
       })
       assert.isTrue(gaveUp)
     }))
 
-  it("gives the end's exit code, 130 once the relay has ended on a signal and 0 otherwise", () => {
-    assert.deepStrictEqual([endCodeOf(Exit.interrupt()), endCodeOf(Exit.void)], [130, 0])
+  it("gives the end's exit code: 130 on a signal, a refusal's own, 1 for another failure, and 0 otherwise", () => {
+    assert.deepStrictEqual(
+      [
+        endCodeOf(Exit.interrupt()),
+        endCodeOf(Exit.fail(new CliExit({ code: 3 }))),
+        endCodeOf(Exit.fail("broke")),
+        endCodeOf(Exit.die(new Error("broke"))),
+        endCodeOf(Exit.void)
+      ],
+      [130, 3, exitCodes.internal, exitCodes.internal, 0]
+    )
   })
+
+  it("ends a refusal whose line on standard error was never written with 1, and anything else as it ended", () => {
+    const refusal = new CliExit({ code: usageError })
+    assert.deepStrictEqual(
+      [endedWith(refusal, true), endedWith(refusal, false), endedWith("broke", true)],
+      [new CliExit({ code: exitCodes.internal }), refusal, "broke"]
+    )
+  })
+
+  it.live(
+    "says why it cannot start, through the command, and exits with the refusal's code",
+    () =>
+      Effect.gen(function*() {
+        const folder = mkdtempSync(join(tmpdir(), "xrio-mcp-"))
+        yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(folder, { recursive: true, force: true })))
+        // A key no setting has: refused as the settings are read, before any Engine is sought. On Windows the line goes
+        // through standard error's worker, and the end waits for it before the process ends.
+        const config = join(folder, "xrio.yaml")
+        writeFileSync(config, "noSuchSetting: 1\n")
+        const refused = yield* ran([main, "mcp", "--config", config])
+        assert.strictEqual(refused.code, usageError, refused.stderr)
+        assert.include(refused.stderr, `The config file ${config} cannot be used`)
+      }).pipe(Effect.scoped),
+    { timeout: 20_000 }
+  )
+
+  it.live.runIf(process.platform === "win32")(
+    "ends with its refusal's code, on Windows, when its refusal is longer than standard error holds and is not read",
+    () =>
+      Effect.gen(function*() {
+        const folder = mkdtempSync(join(tmpdir(), "xrio-mcp-"))
+        yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(folder, { recursive: true, force: true })))
+        // An explicit key of 128 KiB, which the refusal names whole: more than the pipe holds. Its line waits for the
+        // reader no longer than 2 s, and the end's own wait then ends the process, with the refusal's code.
+        const config = join(folder, "xrio.yaml")
+        writeFileSync(config, `? ${"k".repeat(128 * 1024)}\n: 1\n`)
+        const refused = yield* ran([main, "mcp", "--config", config], { held: "stderr" })
+        assert.strictEqual(refused.code, usageError)
+      }).pipe(Effect.scoped),
+    { timeout: 20_000 }
+  )
+
+  it.live.runIf(process.platform === "win32")(
+    "ends, on Windows, when its command line is refused at length into standard error that is not read",
+    () =>
+      Effect.gen(function*() {
+        // An unknown option of 20,000 zero-width spaces, within the 32,767 characters a Windows command line holds,
+        // which the refusal quotes, each as its six-character escape, with the help: some 137 KB, more than the pipe
+        // holds. `xrio` gives `xrio mcp` its streams before the command line is read, so the end's own wait ends it.
+        const refused = yield* ran([main, "mcp", `--${"\u200B".repeat(20_000)}`], { held: "stderr" })
+        assert.strictEqual(refused.code, usageError)
+      }),
+    { timeout: 20_000 }
+  )
+
+  it.live.runIf(process.platform === "win32")(
+    "ends with 1, on Windows, when its short refusal cannot be written to standard error its reader has closed",
+    () =>
+      Effect.gen(function*() {
+        const folder = mkdtempSync(join(tmpdir(), "xrio-mcp-"))
+        yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(folder, { recursive: true, force: true })))
+        // Its line waits for the worker's write, so its failure is heard: a line standard error cannot take ends
+        // `xrio` with 1, as on Linux and macOS, not with the refusal's code.
+        const config = join(folder, "xrio.yaml")
+        writeFileSync(config, "noSuchSetting: 1\n")
+        const refused = yield* ran([main, "mcp", "--config", config], { closed: "stderr" })
+        assert.strictEqual(refused.code, exitCodes.internal)
+      }).pipe(Effect.scoped),
+    { timeout: 20_000 }
+  )
+
+  it.live(
+    "says every line on standard error past what it holds at once, as a reader takes them, and ends with 0",
+    () =>
+      Effect.gen(function*() {
+        const said = yield* ran([StandardErrorProcess.path])
+        assert.strictEqual(said.code, 0, said.stderr.slice(-500))
+        const numbers = said.stderr.split("\n").flatMap((line) => /^xrio: (\d+) /u.exec(line)?.[1] ?? [])
+        assert.deepStrictEqual(numbers, Array.from({ length: StandardErrorProcess.lines.count }, (_, at) => `${at}`))
+        assert.include(said.stderr, "the last line")
+      }),
+    { timeout: 20_000 }
+  )
+
+  it.live(
+    "says every log line on standard error through the console, as a reader takes them, and ends with 0",
+    () =>
+      Effect.gen(function*() {
+        const said = yield* ran([StandardErrorProcess.path, "console"])
+        assert.strictEqual(said.code, 0, said.stderr.slice(-500))
+        const numbers = said.stderr.split("\n").flatMap((line) => /^xrio: (\d+) /u.exec(line)?.[1] ?? [])
+        assert.deepStrictEqual(numbers, Array.from({ length: StandardErrorProcess.lines.count }, (_, at) => `${at}`))
+      }),
+    { timeout: 20_000 }
+  )
+
+  it.live.runIf(process.platform === "win32")(
+    "goes on to its end, on Windows, once the reader has closed standard error",
+    () =>
+      Effect.gen(function*() {
+        // Each write to standard error's worker then fails: held, not thrown, so log lines, which take no failure, go
+        // on to an end with 0; while a line of `xrio`'s own that standard error cannot take ends it with 1, as on
+        // Linux and macOS.
+        const logged = yield* ran([StandardErrorProcess.path, "console"], { closed: "stderr" })
+        const own = yield* ran([StandardErrorProcess.path], { closed: "stderr" })
+        assert.deepStrictEqual([logged.code, own.code], [0, exitCodes.internal])
+      }),
+    { timeout: 30_000 }
+  )
 
   it.live(
     "ends a process whose standard output is a pipe held open and not read, once its wait has passed",
     () =>
       Effect.gen(function*() {
-        const child = spawn(process.execPath, [StuckOutputProcess.path], { stdio: ["ignore", "pipe", "pipe"] })
-        // Held open, and never read: the pipe fills, and the process's write of its long line waits on it.
-        child.stdout.pause()
-        const exited = yield* Effect.promise(() =>
-          Promise.race([
-            new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code))),
-            new Promise<"still running">((resolve) => setTimeout(() => resolve("still running"), 10_000))
-          ])
-        )
-        if (exited === "still running") child.kill("SIGKILL")
-        // 130 only as `xrio mcp`'s own end gives up on standard output after a signal: a process whose write had
-        // come through would exit 0.
-        assert.strictEqual(exited, 130)
+        // The process ends of itself, with no failure, which Effect's runtime ends no process on, and its held line keeps
+        // it running: only the end's own wait, past its 2 s, ends it, with that end's code, 0. On Windows its end is
+        // TerminateProcess, with the same code.
+        assert.strictEqual(yield* stuckExit("stdout"), 0)
+      }),
+    { timeout: 20_000 }
+  )
+
+  it.live.runIf(process.platform === "win32")(
+    "ends a process whose standard error is a pipe held open and not read, on Windows, once its wait has passed",
+    () =>
+      Effect.gen(function*() {
+        // Node writes standard error synchronously too there: routed through a worker, the end still comes.
+        assert.strictEqual(yield* stuckExit("stderr"), 0)
       }),
     { timeout: 20_000 }
   )
@@ -97,7 +259,7 @@ describe("xrio mcp's end", () => {
       const written = yield* Effect.forkChild(write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"))
       yield* Effect.yieldNow
       let gaveUp = false
-      yield* settleOutput(slow, 2_000, () => {
+      yield* settleOutput([slow], 2_000, () => {
         gaveUp = true
       })
       yield* Fiber.join(written)

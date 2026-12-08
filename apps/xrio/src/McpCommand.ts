@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, Exit, type FileSystem, type Path, type Stdio } from "effect"
+import * as NodeSink from "@effect/platform-node/NodeSink"
+import { Cause, Effect, Exit, type FileSystem, Option, type Path, Stdio } from "effect"
 import { Command } from "effect/cli"
+import { systemError } from "effect/PlatformError"
 import type { Readable, Writable } from "node:stream"
 import { type EngineOutdated, errorInfo } from "xrio-contract"
 import { configFlag } from "./ConfigFile.ts"
 import type { EngineNotReached, SettingsDiffer } from "./EngineConnection.ts"
 import * as EngineLines from "./EngineLines.ts"
-import { engineUnavailable, exitCodes, usageError } from "./ExitCode.ts"
+import { engineUnavailable, Exit as CliExit, exitCodes, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
 import { exchangeWith } from "./McpExchange.ts"
 import * as McpRelay from "./McpRelay.ts"
@@ -14,6 +16,14 @@ import { endWith, warn } from "./Output.ts"
 import * as RunningEngine from "./RunningEngine.ts"
 import { engineVariables, readSettings, settingsFlags, valuesOf } from "./Settings.ts"
 import { settingsDifferLine } from "./ThroughEngine.ts"
+import {
+  type DiagnosticOutput,
+  diagnosticOutput,
+  endProcess,
+  isPipeOnWindows,
+  standardErrorWrite,
+  workerOutput
+} from "./WorkerOutput.ts"
 
 const mcpFlags = { config: configFlag, settings: settingsFlags }
 
@@ -45,45 +55,188 @@ export const makeLineWriter = Effect.fn("McpCommand.makeLineWriter")(function*(o
   })
 })
 
+/**
+ * Standard output as `xrio mcp` writes it: on Windows, where it is a pipe,
+ * through a worker of its own (`WorkerOutput.workerOutput`), since Node
+ * writes such a pipe synchronously, so that a client that keeps it open and
+ * reads no more holds the worker and never the main thread, with its timers
+ * and signal handlers; Node's own standard output otherwise.
+ */
+const standardOutput = Effect.fn("McpCommand.standardOutput")(function*() {
+  return yield* Effect.sync((): Writable => isPipeOnWindows(1) ? workerOutput(1) : process.stdout)
+})
+
+/**
+ * On Windows, where standard error is a pipe, Node's standard error written
+ * through a worker of its own as standard output is (`standardOutput`), its
+ * `write` taken by `WorkerOutput.standardErrorWrite`, so that every line of
+ * `xrio`'s own and every log line goes there, and a client that reads it no
+ * more cannot hold the main thread either, nor make it hold more than a
+ * bound: the stream that writes, which `endOutput` waits for too. Nothing, and nothing changed, otherwise, where
+ * `endOutput` waits for standard output alone, as before.
+ */
+const standardError = Effect.fn("McpCommand.standardError")(function*() {
+  return yield* Effect.sync((): ReadonlyArray<Writable> => {
+    if (!isPipeOnWindows(2)) return []
+    const errors = workerOutput(2)
+    // Its `drain` given as standard error's, which a writer told to wait, as Effect's standard error, waits on.
+    process.stderr.write = standardErrorWrite(errors, () => process.stderr.emit("drain"))
+    return [errors]
+  })
+})
+
 /** How long `xrio mcp`'s end waits for standard output's writes still pending, as to a client that reads no more. */
 const outputWaitMs = 2_000
 
 /**
- * Waits up to `waitMs` for `output`'s writes still pending, then, if some
- * still are, calls `stuck`. Node's own standard output is never closed by
- * `destroy`, and a write it holds keeps the process alive, so `xrio mcp`
- * gives a `stuck` that ends the process (`endOutput`),
+ * Waits up to `waitMs` for the writes still pending of each of `outputs`,
+ * then, if one still holds some, calls `stuck` with it. Node's own standard
+ * output is never closed by `destroy`, and a write it holds keeps the process
+ * alive, so `xrio mcp` gives a `stuck` that ends the process (`endOutput`),
  * so that a client that keeps standard output open but reads no more cannot
- * keep it from ending. `output` is standard output but in a test.
+ * keep it from ending. `outputs` are standard output and standard error but in
+ * a test.
  */
 export const settleOutput = Effect.fn("McpCommand.settleOutput")(function*(
-  output: Writable,
+  outputs: ReadonlyArray<Writable>,
   waitMs: number,
-  stuck: () => void
+  stuck: (output: Writable) => void
 ) {
-  const pending = () => !output.destroyed && output.writableLength > 0
+  const pending = () => outputs.find((output) => !output.destroyed && output.writableLength > 0)
   yield* Effect.gen(function*() {
-    while (pending()) yield* Effect.sleep(10)
-  }).pipe(Effect.timeoutOrElse({ duration: waitMs, orElse: () => Effect.sync(stuck) }))
+    while (pending() !== undefined) yield* Effect.sleep(10)
+  }).pipe(Effect.timeoutOrElse({
+    duration: waitMs,
+    orElse: () =>
+      Effect.sync(() => {
+        const held = pending()
+        if (held !== undefined) stuck(held)
+      })
+  }))
 })
 
 /**
- * Ends the process with `code`, as `xrio mcp`'s end does when standard
- * output still holds a write past its wait: Node never closes its own
- * standard output, and a write it holds keeps the process alive.
+ * The code `xrio mcp` exits with once it has ended as `exit` says: 130 on a
+ * signal; the code of an `Exit` it failed with, as a refusal as it starts
+ * ends it; 1, an internal failure, for any other failure; else 0.
  */
-const exitWith = (code: number) => () => process.exit(code)
-
-/** The code `xrio mcp` exits with once the relay has ended as `exit` says: 130 on a signal, else 0. */
-export const endCodeOf = (exit: Exit.Exit<unknown, unknown>) => Exit.hasInterrupts(exit) ? 130 : 0
+export const endCodeOf = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.hasInterrupts(exit)
+    ? 130
+    : Exit.isSuccess(exit)
+    ? 0
+    : Option.match(Cause.findErrorOption(exit.cause), {
+      onNone: () => exitCodes.internal,
+      onSome: (error) => error instanceof CliExit ? error.code : exitCodes.internal
+    })
 
 /**
- * `xrio mcp`'s end of standard output, once the relay has ended as `exit`
- * says: up to `waitMs`, 2 s, for its writes still pending, then the process
- * ended with `endCodeOf(exit)` if some still are.
+ * `xrio mcp`'s end of `outputs`, standard output and standard error as it
+ * writes them, once it has ended as `exit` says: up to `waitMs`, 2 s, for
+ * their writes still pending, a line that says why it could not start among
+ * them, then the process ended with `endCodeOf(exit)` if one still holds
+ * some (`WorkerOutput.endProcess`): by `process.exit`, but on Windows where a
+ * worker still holds a write, which `process.exit` would wait for, by
+ * `TerminateProcess`. Where a relay was made, it runs after the relay's own
+ * end (`withStandardStreams`), which has tried to end the session, and may
+ * have given up on that.
  */
-export const endOutput = (exit: Exit.Exit<unknown, unknown>, waitMs: number = outputWaitMs) =>
-  settleOutput(process.stdout, waitMs, exitWith(endCodeOf(exit)))
+const endOutput = Effect.fn("McpCommand.endOutput")(function*(
+  exit: Exit.Exit<unknown, unknown>,
+  outputs: ReadonlyArray<Writable>,
+  waitMs: number = outputWaitMs
+) {
+  yield* settleOutput(outputs, waitMs, (held) => endProcess(endCodeOf(exit), held))
+})
+
+/**
+ * `stdio` with its standard error written to `diagnostics`, as Node's own
+ * `Stdio` writes it to `process.stderr`, and all else as it is.
+ */
+const withDiagnostics = (stdio: Stdio.Stdio, diagnostics: Writable) =>
+  Stdio.make({
+    args: stdio.args,
+    stdinIsTerminal: stdio.stdinIsTerminal,
+    stdoutIsTerminal: stdio.stdoutIsTerminal,
+    stderrIsTerminal: stdio.stderrIsTerminal,
+    stdin: stdio.stdin,
+    stdout: (options) => stdio.stdout(options),
+    stderr: (options) =>
+      NodeSink.fromWritable({
+        evaluate: () => diagnostics,
+        onError: (cause) => systemError({ module: "Stdio", method: "stderr", _tag: "Unknown", cause }),
+        endOnDone: options?.endOnDone ?? false
+      })
+  })
+
+/** Standard output, standard error where it goes through a worker, and `xrio`'s own lines' stream onto it. */
+interface StandardStreams {
+  readonly output: Writable
+  readonly errors: ReadonlyArray<Writable>
+  readonly diagnostics: DiagnosticOutput | undefined
+}
+
+/** The streams `standardStreams` made, once a process. */
+let made: StandardStreams | undefined
+
+/**
+ * Standard output and standard error as `xrio mcp` writes them
+ * (`standardOutput`, `standardError`), and, where standard error goes
+ * through a worker, the stream `xrio`'s own lines take onto it
+ * (`WorkerOutput.diagnosticOutput`): made once a process, so that `xrio`
+ * when it runs `xrio mcp` (`Cli.run`) and the command itself have the same,
+ * and Node's standard error is taken once.
+ */
+const standardStreams = Effect.fn("McpCommand.standardStreams")(function*() {
+  if (made !== undefined) return made
+  const errors = yield* standardError()
+  const output = yield* standardOutput()
+  const first = errors[0]
+  made = { output, errors, diagnostics: first === undefined ? undefined : diagnosticOutput(first, outputWaitMs) }
+  return made
+})
+
+/**
+ * The failure `body` ended with, as `withStandardStreams` gives it: a
+ * refusal (`Exit`) whose line on standard error was never written, as when
+ * the reader closed standard error during the end's own wait, ends `xrio`
+ * with 1, as a line standard error cannot take does everywhere, in place of
+ * the refusal's code; anything else as it is.
+ */
+export const endedWith = <E>(error: E, lineFailed: boolean): E | CliExit =>
+  lineFailed && error instanceof CliExit ? new CliExit({ code: exitCodes.internal }) : error
+
+/**
+ * Runs `body` with standard output and standard error as `xrio mcp` writes
+ * them (`standardStreams`), given before anything is read or written, so
+ * that a refusal as it starts goes through them too; and, however `body`
+ * ends, with a refusal, a failure, a signal or not, ends them (`endOutput`),
+ * after whatever `body` ends of its own, as the relay's end. `body` is given
+ * standard output.
+ *
+ * Where standard error goes through a worker, `xrio`'s own lines, which
+ * Effect's `Stdio` writes, take a stream of their own onto it
+ * (`WorkerOutput.diagnosticOutput`), so that none is let go and none waits
+ * on a reader that reads no more past the end's own wait, while the log lines
+ * go through Node's standard error. A line's text still held without its line
+ * break is written before the end, and a refusal whose line failed ends with
+ * 1 (`endedWith`).
+ */
+export const withStandardStreams = Effect.fn("McpCommand.withStandardStreams")(function*<A, E, R>(
+  body: (output: Writable) => Effect.Effect<A, E, R>
+) {
+  const { output, errors, diagnostics } = yield* standardStreams()
+  const stdio = yield* Effect.serviceOption(Stdio.Stdio)
+  const routed = diagnostics === undefined || Option.isNone(stdio)
+    ? body(output)
+    : Effect.provideService(body(output), Stdio.Stdio, withDiagnostics(stdio.value, diagnostics.stream))
+  return yield* routed.pipe(
+    Effect.onExit((exit) =>
+      Effect.andThen(Effect.sync(() => diagnostics?.flush()), endOutput(exit, [output, ...errors]))
+    ),
+    Effect.mapError((error) => endedWith(error, diagnostics?.failed() === true))
+  )
+})
 
 /**
  * Reads standard input to its end, handing each line to `relay` in turn: one
@@ -169,64 +322,71 @@ export const foundEngineProblem = (problem: SettingsDiffer | EngineOutdated | En
  * the same way once standard output cannot be written. Either way it waits
  * up to 2 s for standard output's writes still pending (`settleOutput`). On
  * SIGINT or SIGTERM it ends the session too, and exits 130, as
- * Effect's runtime ends a program a signal interrupts. With no Engine found
+ * Effect's runtime ends a program a signal interrupts. On Windows, where
+ * standard output or standard error is a pipe, it writes it from a worker
+ * (`standardOutput`, `standardError`), since Node writes such a pipe
+ * synchronously; its end waits for both, and one still held past the wait
+ * ends the process by `TerminateProcess` (`endOutput`). There a signal from
+ * another process is `TerminateProcess` itself; an end on a console Ctrl+C
+ * is not shown, as a hosted runner's Ctrl+C reached no SIGINT handler. With no Engine found
  * or started within the finder's wait, a state directory, key file or
  * Engine's record it cannot use, or an Engine found as it starts that signs
  * with another webhooks' secret, it exits with `engineUnavailable`, 3.
  */
-export const mcpCommand = Command.make("mcp", mcpFlags, (input) =>
-  Effect.gen(function*() {
-    const { reads } = yield* readSettings(input.config, input.settings).pipe(
-      Effect.catch((problem) => endWith(problem.message, usageError))
-    )
-    const stateDirectory = valuesOf(reads).stateDirectory
-    // The caller's settings, for an Engine it starts, as its variables: the config file as it was named, which the
-    // Engine, started in this working directory, reads as this process read it, and each flag as it was given.
-    const variables = engineVariables(input.config, reads)
-    // The finder's own services, the file system's and paths', from the command's, for each time it is run.
-    const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
-    // An Engine it starts is named on standard error as it starts, by its process, so that one that never comes
-    // to answer can be found and stopped.
-    const runInBackground = Effect.runForkWith(yield* Effect.context<Stdio.Stdio>())
-    const onStart = (pid: number) =>
-      void runInBackground(Effect.ignore(warn(EngineLines.startedInBackground(stateDirectory, pid))))
-    // An Engine it finds is used with its own settings, but for the webhooks' secret, when this command sets one,
-    // which the Engine's MCP server signs an agent's Crawls with, and not at all when it is older than its state
-    // directory's database (`RunningEngine.foundEngineVerdict`): checked at each connection, a reconnection's too.
-    const connect = Finder.findOrStart(stateDirectory, { variables, onStart }).pipe(
-      Effect.provideContext(services),
-      Effect.mapError((problem) =>
-        new McpRelay.EngineGone({ reason: EngineLines.notFoundLine(problem), mayHaveArrived: false })
-      ),
-      Effect.tap((found) =>
-        RunningEngine.foundEngineVerdict(found, reads).pipe(
-          Effect.mapError(foundEngineProblem)
+export const mcpCommand = Command.make(
+  "mcp",
+  mcpFlags,
+  (input) =>
+    withStandardStreams((output) =>
+      Effect.gen(function*() {
+        const { reads } = yield* readSettings(input.config, input.settings).pipe(
+          Effect.catch((problem) => endWith(problem.message, usageError))
         )
-      ),
-      Effect.map(exchangeWith)
-    )
-    const write = yield* makeLineWriter()
-    const relay = yield* McpRelay.make({ connect, write }).pipe(
-      Effect.catchTags({
-        EngineGone: (gone) => endWith(gone.reason, engineUnavailable),
-        EngineRefused: (refused) =>
-          endWith(refused.reason, refused.type === undefined ? engineUnavailable : exitCodes[refused.type])
-      })
-    )
-    // Standard output that cannot be written ends the relay as the end of standard input does.
-    // Standard output still held past the end's waits ends the process with the code it would have: 130 on a
-    // signal, else 0.
-    return yield* Effect.raceFirst(readInput(relay), Effect.ignore(relay.closed)).pipe(
-      Effect.onExit((exit) =>
-        Effect.andThen(
-          relay.end,
-          endOutput(exit)
+        const stateDirectory = valuesOf(reads).stateDirectory
+        // The caller's settings, for an Engine it starts, as its variables: the config file as it was named, which the
+        // Engine, started in this working directory, reads as this process read it, and each flag as it was given.
+        const variables = engineVariables(input.config, reads)
+        // The finder's own services, the file system's and paths', from the command's, for each time it is run.
+        const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
+        // An Engine it starts is named on standard error as it starts, by its process, so that one that never comes
+        // to answer can be found and stopped.
+        const runInBackground = Effect.runForkWith(yield* Effect.context<Stdio.Stdio>())
+        const onStart = (pid: number) =>
+          void runInBackground(Effect.ignore(warn(EngineLines.startedInBackground(stateDirectory, pid))))
+        // An Engine it finds is used with its own settings, but for the webhooks' secret, when this command sets one,
+        // which the Engine's MCP server signs an agent's Crawls with, and not at all when it is older than its state
+        // directory's database (`RunningEngine.foundEngineVerdict`): checked at each connection, a reconnection's too.
+        const connect = Finder.findOrStart(stateDirectory, { variables, onStart }).pipe(
+          Effect.provideContext(services),
+          Effect.mapError((problem) =>
+            new McpRelay.EngineGone({ reason: EngineLines.notFoundLine(problem), mayHaveArrived: false })
+          ),
+          Effect.tap((found) =>
+            RunningEngine.foundEngineVerdict(found, reads).pipe(
+              Effect.mapError(foundEngineProblem)
+            )
+          ),
+          Effect.map(exchangeWith)
         )
-      )
+        const write = yield* makeLineWriter(output)
+        const relay = yield* McpRelay.make({ connect, write }).pipe(
+          Effect.catchTags({
+            EngineGone: (gone) => endWith(gone.reason, engineUnavailable),
+            EngineRefused: (refused) =>
+              endWith(refused.reason, refused.type === undefined ? engineUnavailable : exitCodes[refused.type])
+          })
+        )
+        // Standard output that cannot be written ends the relay as the end of standard input does. The relay's end comes
+        // first; standard output or standard error still held past the end's waits then ends the process with the code
+        // it would have: 130 on a signal, else 0 (`withStandardStreams`).
+        return yield* Effect.raceFirst(readInput(relay), Effect.ignore(relay.closed)).pipe(
+          Effect.onExit(() => relay.end)
+        )
+      }).pipe(Effect.scoped)
     )
-  }).pipe(Effect.scoped)).pipe(
-    Command.withDescription(
-      "Serve the MCP server over stdio, relayed to the Engine, which it finds or starts, an Engine it starts given "
-        + "these settings"
-    )
+).pipe(
+  Command.withDescription(
+    "Serve the MCP server over stdio, relayed to the Engine, which it finds or starts, an Engine it starts given "
+      + "these settings"
   )
+)
