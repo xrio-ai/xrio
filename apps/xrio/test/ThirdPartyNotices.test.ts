@@ -6,7 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Path, Result, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join, resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseSync } from "rolldown/utils"
 import {
@@ -673,7 +673,7 @@ describe("writeThirdPartyNotices", () => {
       })
       const blankFailed = yield* failure(blank.files, blank.modules)
       assert.include(blankFailed?.message, `the license text of ${qcms}, `)
-      assert.include(blankFailed?.message, "/wasm/LICENSE_PDFJS_QCMS, holds no text")
+      assert.include(blankFailed?.message, `${sep}${join("wasm", "LICENSE_PDFJS_QCMS")}, holds no text`)
       // A license text the host is said to ship, and does not.
       const unshipped = embedding(tree.hostVersion, [`${external}jbig2/jbig2.js`])
       const unshippedFailed = yield* failure(unshipped.files, unshipped.modules)
@@ -735,7 +735,7 @@ describe("writeThirdPartyNotices", () => {
         const blank = yield* failure(outerEmbedding([source], " \n\t\n"), outerModules, { record: outerRecord("MIT") })
         assert.instanceOf(blank, NoticesProblem)
         assert.include(blank?.message, `the license text of ${named}, `)
-        assert.include(blank?.message, `/${kept}, holds no text`)
+        assert.include(blank?.message, `${sep}${join(kept)}, holds no text`)
       }
     }))
 
@@ -1070,7 +1070,7 @@ describe("writeThirdPartyNotices", () => {
       })
       assert.instanceOf(blank, NoticesProblem)
       assert.include(blank?.message, "the license text of project, adapted in borrower 1.0.0, lender 1.0.0, ")
-      assert.include(blank?.message, "/kept/adapted/project/LICENSE, holds no text")
+      assert.include(blank?.message, `${sep}${join("kept", "adapted", "project", "LICENSE")}, holds no text`)
       const otherNotices: ReadonlyArray<AdaptedCode["notice"]> = [
         projectNotice("ISC"),
         { _tag: "None", reason: "the origin is borrower's own repository" }
@@ -1988,7 +1988,7 @@ const productionPackages = (): ReadonlyArray<string> => {
     }
   }
   visit(command)
-  return [...found].filter((folder) => folder.includes("/node_modules/"))
+  return [...found].filter((folder) => folder.includes(`${sep}node_modules${sep}`))
 }
 
 /** A source map, as the case on real dependencies reads one. */
