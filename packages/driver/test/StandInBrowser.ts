@@ -111,7 +111,9 @@ export const standInBrowser = (
       // A child in the browser's process group, which runs in the user data
       // directory and ends `childOutlives` milliseconds after the browser,
       // creating the file `STAND_IN_CHILD_EXITED` names first, unless it is
-      // killed before.
+      // killed before. Detached on Windows, where Node puts a child it does not
+      // detach in a job that Windows ends with its parent, which the browser's
+      // own child processes outlive.
       "const childCode = `const parent = Number(process.argv[1])",
       "const alive = () => { try { process.kill(parent, 0); return true } catch { return false } }",
       "const timer = setInterval(() => {",
@@ -124,7 +126,7 @@ export const standInBrowser = (
       // Node itself, since a Windows program's own `process.execPath` is that program.
       `const child = require("node:child_process").spawn(${
         JSON.stringify(process.execPath)
-      }, ["-e", childCode, String(process.pid)], { stdio: "ignore", cwd: userDataDir })`,
+      }, ["-e", childCode, String(process.pid)], { stdio: "ignore", cwd: userDataDir, detached: process.platform === "win32" })`,
       "child.unref()",
       "results[\"SystemInfo.getProcessInfo\"].processInfo.push({ type: \"utility\", id: child.pid, cpuTime: 0 })"
     ]),

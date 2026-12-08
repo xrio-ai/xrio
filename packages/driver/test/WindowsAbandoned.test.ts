@@ -44,31 +44,55 @@ const sweepAfter = (directory: string, after: Duration.Input) =>
   )
 
 /**
- * A launcher of a stand-in browser that, once its launcher has gone, runs
- * until the case lets it end. When the scope closes, the browser is let end
- * and waited for, before the case's directory is removed.
+ * A launcher's directory once the launcher has ended at once, as a kill
+ * leaves it. Its browser has ended with it: Node puts a child it does not
+ * detach, as the driver's spawner does not on Windows, in a job that Windows
+ * ends with its parent.
  */
-const launchedWithBrowserRunning = Effect.fn("launchedWithBrowserRunning")(function*(
-  environment: Readonly<Record<string, string | undefined>>
-) {
+const endedLaunch = Effect.fn("endedLaunch")(function*(environment: Readonly<Record<string, string | undefined>>) {
+  const launched = yield* Launcher.start(yield* standInBrowser(), environment)
+  yield* launched.endAtOnce
+  assert.isFalse(yield* UserDataDir.isRunning(launched.browser), "its browser ended with it")
+  return launched
+})
+
+/**
+ * A stand-in browser that this process starts itself, detached, so that
+ * nothing ends it but the case, in a launch's directory of its own in
+ * `directory`, with no launcher. It keeps its profile's `lockfile` open, as
+ * Chromium does, and once its pipes are closed runs until the case lets it
+ * end, which `letEnd` does, waiting for its exit. So does the scope's close.
+ */
+const runningBrowser = Effect.fn("runningBrowser")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const stop = join(yield* fileSystem.makeTempDirectoryScoped(), "stop")
-  const launched = yield* Launcher.start(yield* standInBrowser({ until: stop }), environment)
-  const letEnd = fileSystem.writeFileString(stop, "").pipe(Effect.andThen(Launcher.untilEnded(launched.browser)))
+  const program = yield* standInBrowser({ until: stop })
+  const launchDirectory = yield* fileSystem.makeTempDirectory({ directory, prefix: "xrio-browser-" })
+  yield* fileSystem.makeDirectory(join(launchDirectory, "user-data"))
+  const browser = spawn(program, [`--user-data-dir=${join(launchDirectory, "user-data")}`], {
+    stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
+    detached: true
+  })
+  const exited = new Promise<void>((resolve) => browser.once("exit", () => resolve()))
+  // Its first line comes once it holds its lockfile.
+  yield* Effect.promise(() => new Promise<void>((resolve) => browser.stderr?.once("data", () => resolve())))
+  for (const pipe of [browser.stdio[3], browser.stdio[4]]) if (pipe !== null && pipe !== undefined) pipe.destroy()
+  const letEnd = fileSystem.writeFileString(stop, "").pipe(
+    Effect.andThen(Effect.promise(() => exited)),
+    Effect.timeout("10 seconds")
+  )
   yield* Effect.addFinalizer(() => Effect.orDie(letEnd))
-  return { launched, letEnd }
+  return { launchDirectory, letEnd }
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Windows", (it) => {
   it.effect.skipIf(process.platform !== "win32")(
-    "removes a directory a minute old whose launcher and browser have ended, as after a kill of both",
+    "removes a directory a minute old whose launcher has ended, and its browser with it, as after a kill",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { directory, environment } = yield* Launcher.temporaryDirectory
-        const { launched, letEnd } = yield* launchedWithBrowserRunning(environment)
-        yield* launched.endAtOnce
-        yield* letEnd
+        const launched = yield* endedLaunch(environment)
         assert.isTrue(yield* fileSystem.exists(launched.launchDirectory), "left behind by the ended launcher")
 
         yield* sweepAfter(directory, "61 seconds")
@@ -83,9 +107,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { directory, environment } = yield* Launcher.temporaryDirectory
-        const { launched, letEnd } = yield* launchedWithBrowserRunning(environment)
-        yield* launched.endAtOnce
-        yield* letEnd
+        const launched = yield* endedLaunch(environment)
 
         yield* sweepAfter(directory, "50 seconds")
         assert.isTrue(yield* fileSystem.exists(launched.launchDirectory))
@@ -94,18 +116,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
-    "leaves a directory whose browser still runs once its launcher has ended",
+    "leaves a directory whose browser still runs, with no launcher, and removes it once the browser has ended",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
-        const { launched, letEnd } = yield* launchedWithBrowserRunning(environment)
-        yield* launched.endAtOnce
+        const { directory } = yield* Launcher.temporaryDirectory
+        const { launchDirectory, letEnd } = yield* runningBrowser(directory)
 
         yield* sweepAfter(directory, "61 seconds")
-        assert.isTrue(yield* fileSystem.exists(launched.launchDirectory), "kept while its browser runs")
+        assert.isTrue(yield* fileSystem.exists(launchDirectory), "kept while its browser runs")
 
-        // The same directory goes once its browser has ended.
         yield* letEnd
         yield* sweepAfter(directory, "61 seconds")
         assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
@@ -163,9 +183,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("make on Windows", (it) => {
-  // A process running in the directory, which keeps Windows from removing
-  // it, as a file another process keeps open there without sharing its
-  // removal does, and which ends by itself 1.5 s later.
+  // A process whose working folder is the directory, which keeps Windows
+  // from removing it, as a file another process keeps open there without
+  // sharing its removal does, and which ends by itself 1.5 s later.
   it.effect.skipIf(process.platform !== "win32")(
     "tries the removal of its own directory again while something holds it, and says so",
     () =>
@@ -176,9 +196,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("make on Windows", (it)
         const logger = Logger.make((entry) => void logged.push(String(entry.message)))
         yield* Effect.scoped(Effect.gen(function*() {
           const { launchDirectory } = yield* UserDataDir.make(directory)
+          // Its working folder is opened as it starts to run, after Node's spawn event; its line comes once it runs.
           yield* Effect.callback<void>((resume) => {
-            spawn(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], { cwd: launchDirectory, stdio: "ignore" })
-              .once("spawn", () => resume(Effect.void))
+            spawn(process.execPath, ["-e", "console.log('running'); setTimeout(() => {}, 1500)"], {
+              cwd: launchDirectory,
+              stdio: ["ignore", "pipe", "ignore"]
+            }).stdout?.once("data", () => resume(Effect.void))
           })
         })).pipe(Effect.provide(Logger.layer([logger])), Effect.provideService(References.MinimumLogLevel, "All"))
 

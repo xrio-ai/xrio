@@ -561,9 +561,12 @@ const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(pat
  * user's directories, never a link, that are at least a minute old and that
  * Windows lets it rename: one whose launcher still holds it, whose browser
  * still runs, or in which any other process keeps a file open, it leaves
- * (`removeIfReleased`). A directory moved aside, `xrio-removed-*`, it
- * removes as on Linux and macOS. The temporary directory is the user's own
- * there, so another user's directories are not in it.
+ * (`removeIfReleased`). A launcher's browser seldom outlives it there:
+ * Node puts a child it does not detach, as the spawner does not detach the
+ * browser on Windows, in a job that Windows ends with its parent. A
+ * directory moved aside, `xrio-removed-*`, it removes as on Linux and macOS.
+ * The temporary directory is the user's own there, so another user's
+ * directories are not in it.
  */
 export const removeAbandoned = Effect.fn("UserDataDir.removeAbandoned")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
