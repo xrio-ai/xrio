@@ -34,6 +34,55 @@ const options: Browser.LaunchOptions = {
   environment: Browser.environmentFrom(process.env)
 }
 
+/**
+ * A read of a browser's file in `folder` that holds one of Node's threads for
+ * files until released, as a read of a share that stalls does: an open of
+ * the named pipe `name`, made there, with no writer, which waits for one.
+ * `release` opens the pipe's writer, which lets the read go on and end, and
+ * waits up to 5 s for it to; it runs as the scope closes too, however the
+ * case ends.
+ */
+const heldRead = Effect.fn("heldRead")(function*(folder: string, name: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const pipe = join(folder, name)
+  execFileSync("mkfifo", [pipe])
+  const finished = yield* Deferred.make<void>()
+  // A writer that cannot be opened, as once the read has ended and no reader has the pipe open, is not needed.
+  const release = Effect.ignore(Effect.try(() => closeSync(openSync(pipe, writeNow)))).pipe(
+    Effect.andThen(Deferred.await(finished)),
+    Effect.timeout("5 seconds")
+  )
+  yield* Effect.addFinalizer(() => Effect.ignore(release))
+  const read = () =>
+    Effect.scoped(Effect.flatMap(fileSystem.open(pipe), (file) => file.readAlloc(1))).pipe(
+      Effect.as(true),
+      Effect.ensuring(Deferred.succeed(finished, undefined))
+    )
+  return { read, release }
+})
+
+/** Why a launch of the browser at `executablePath` failed, its file read by `readProgramFile`, within 200 ms. */
+const launchedReading = (executablePath: string, readProgramFile: typeof Browser.readProgramFile) =>
+  Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis", readProgramFile }))
+
+/**
+ * Two launches of two browsers in `folder`, each refused once its read of the
+ * browser's file (`heldRead`) has waited past its limit, and so left behind.
+ * Gives each read, with the path of its browser.
+ */
+const leftBehindReads = Effect.fn("leftBehindReads")(function*(folder: string) {
+  const leftBehind = Effect.fn(function*(name: string) {
+    const executablePath = join(folder, name)
+    const held = yield* heldRead(folder, `${name}-pipe`)
+    assert.strictEqual(
+      (yield* launchedReading(executablePath, held.read)).message,
+      `Could not start the browser at ${executablePath}: its file could not be read within 200ms`
+    )
+    return { ...held, executablePath }
+  })
+  return [yield* leftBehind("first"), yield* leftBehind("second")] as const
+})
+
 /** What a browser `launch` starts finds at `path` in its user data directory, or `none`. */
 const userDataFile = (path: string) =>
   Effect.gen(function*() {
@@ -676,14 +725,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const executablePath = yield* browserScript(`touch '${marker}'\nexec sleep 60`)
         // A read of the browser's file that, as on a share that stalls, does not answer until released, and cannot be
         // interrupted, as a read in Node's threads cannot be; released as the case ends, however it ends, and then
-        // read for real, so that it finishes.
+        // read for real, so that it finishes, which the case waits for, so that it leaves no read behind.
         const released = yield* Deferred.make<void>()
-        yield* Effect.addFinalizer(() => Deferred.succeed(released, undefined))
+        const finished = yield* Deferred.make<void>()
+        yield* Effect.addFinalizer(() =>
+          Deferred.succeed(released, undefined).pipe(
+            Effect.andThen(Deferred.await(finished)),
+            Effect.timeout("5 seconds"),
+            Effect.ignore
+          )
+        )
         let reads = 0
         const readProgramFile = (file: string) =>
           Effect.sync(() => (reads += 1)).pipe(
             Effect.andThen(Effect.uninterruptible(Deferred.await(released))),
-            Effect.andThen(Browser.readProgramFile(file))
+            Effect.andThen(Browser.readProgramFile(file)),
+            Effect.ensuring(Deferred.succeed(finished, undefined))
           )
         const launched = Effect.flip(
           Browser.launch({ ...options, executablePath, startTimeout: "200 millis", readProgramFile })
@@ -697,6 +754,53 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       }),
     { timeout: 10_000 }
   )
+
+  it.effect(
+    "refuses a launch at once, naming them, while two earlier reads of browser files are left behind, which leave "
+      + "other file work running",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        const [first, second] = yield* leftBehindReads(folder)
+        // A third browser's launch, whose read would wait as long, is refused at once, before its limit: it reads
+        // nothing.
+        const third = path.join(folder, "third")
+        const refused = yield* launchedReading(third, (yield* heldRead(folder, "third-pipe")).read).pipe(
+          Effect.timeoutOrElse({
+            duration: "150 millis",
+            orElse: () => Effect.die("the third launch was not refused at once")
+          })
+        )
+        assert.strictEqual(
+          refused.message,
+          `Could not start the browser at ${third}: earlier reads of browser files have not answered: the browser's `
+            + `file at ${first.executablePath}; the browser's file at ${second.executablePath}`
+        )
+        // And the rest of the process's file work goes on, as the removal of a launch's profile does.
+        const profile = path.join(folder, "profile")
+        yield* fileSystem.makeDirectory(path.join(profile, "Default"), { recursive: true })
+        yield* fileSystem.remove(profile, { recursive: true }).pipe(Effect.timeout("2 seconds"))
+        assert.isFalse(yield* fileSystem.exists(profile), "the profile was not removed")
+      }),
+    { timeout: 15_000 }
+  )
+
+  it.effect("reads a browser's file again once one of two reads left behind has ended", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      const [first] = yield* leftBehindReads(folder)
+      yield* first.release
+      // Read, and found to be no file, rather than refused.
+      const third = path.join(folder, "third")
+      assert.strictEqual(
+        (yield* launchedReading(third, () => Effect.succeed(false))).message,
+        `Could not start the browser at ${third}: it is not a file`
+      )
+    }), { timeout: 15_000 })
 
   it.effect("refuses a browser path that names no file, as a named pipe, without waiting on it", () =>
     Effect.gen(function*() {

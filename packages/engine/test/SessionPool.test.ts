@@ -716,6 +716,44 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
   )
 })
 
+/** `value`, given after a while, as a read of a slow disk answers, so that reads asked for together run together. */
+const slowly = <A>(value: A) => Effect.as(Effect.sleep("100 millis"), value)
+
+layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.fresh, both browsers at once", (it) => {
+  // On Linux, where a started Xrio Browser's library is read.
+  it.effect.runIf(process.platform === "linux")(
+    "starts its headless and its headed browser at once, each reading the build's files, none refused",
+    () =>
+      Effect.gen(function*() {
+        // An Xvfb the browser's PATH holds, as a headed Session on Linux needs, which the stand-in never starts.
+        const fileSystem = yield* FileSystem.FileSystem
+        const withXvfb = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.writeFileString(`${withXvfb}/Xvfb`, "#!/bin/sh\n")
+        yield* fileSystem.chmod(`${withXvfb}/Xvfb`, 0o755)
+        let launches = 0
+        const asked = { identifier: 0, library: 0 }
+        const { pool } = yield* poolOn(firstOf(closesPages, echoing("ip=1.1.1.1")), undefined, {
+          xrioBrowser: { executablePath: "/nonexistent/xrio-browser", version: "156.0.8078.80" },
+          environment: { PATH: withXvfb },
+          launchOf: (browser) => (options) =>
+            Effect.tap(browser.launch(options), () => Effect.sync(() => (launches += 1))),
+          buildReads: {
+            identifierOf: () => Effect.andThen(Effect.sync(() => (asked.identifier += 1)), slowly("build-1")),
+            library: () => Effect.andThen(Effect.sync(() => (asked.library += 1)), slowly([]))
+          }
+        })
+        yield* Effect.all([pool.fresh({ checkMaxWait }), pool.fresh({ checkMaxWait, headed: true })], {
+          concurrency: 2
+        })
+        assert.strictEqual(launches, 2)
+        // Each start's three reads, or another's of the same file that it waited on with it.
+        assert.isAtLeast(asked.identifier, 2)
+        assert.isAtLeast(asked.library, 1)
+      }).pipe(Effect.scoped),
+    { timeout: 10_000 }
+  )
+})
+
 /**
  * Reads of the build's files that, as on a share that stalls, do not answer
  * until released, and cannot be interrupted, as a read in Node's threads
@@ -796,6 +834,10 @@ interface PoolOptions {
   readonly xrioBrowser?: { readonly executablePath: string; readonly version: string }
   /** What its location database places: nothing by default. */
   readonly places?: ReadonlyArray<Entry>
+  /** How it reads the build's files beside its browser: the pool's own way by default. */
+  readonly buildReads?: SessionPool.BuildReads
+  /** Its browser's environment: none by default. */
+  readonly environment?: Readonly<Record<string, string>>
 }
 
 /**
@@ -818,12 +860,13 @@ const poolOn = (answer: Answer, proxySource?: SessionPool.ProxySource, options: 
       browser: {
         executablePath: xrioBrowser?.executablePath ?? "/nonexistent/stand-in",
         screen: { width: 1, height: 1 },
-        environment: {}
+        environment: options.environment ?? {}
       },
       launch: options.launchOf?.(browser) ?? browser.launch,
       echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
       browserLimits: { checkIntervalMs: 3_600_000, ...options.browserLimits },
-      ...(proxySource === undefined ? {} : { proxySource })
+      ...(proxySource === undefined ? {} : { proxySource }),
+      ...(options.buildReads === undefined ? {} : { buildReads: options.buildReads })
     }).pipe(Effect.provide(provided))
     return { browser, pool }
   })

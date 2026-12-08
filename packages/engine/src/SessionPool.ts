@@ -976,37 +976,50 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const reads = options.buildReads ?? { identifierOf: buildIdentifierOf, library: buildLibrary }
   const { executablePath } = options.browser
   const startTimeout = options.browser.startTimeout ?? Browser.defaultStartTimeout
-  // Each read of the build's own files one a path at a time (`Scopes.oneAtATime`), so that starts of a browser on a
-  // share that stalls hold no more than one of Node's threads for files a read.
+  // Each read of the build's own files one a path at a time, and none while others are left behind
+  // (`Scopes.oneAtATime`), so that starts of a browser on a share that stalls hold few of Node's threads for files.
   const identifierReads = Scopes.oneAtATime<string | undefined, never>()
   type LibraryRead = ReturnType<BuildReads["library"]>
   const libraryReads = Scopes.oneAtATime<Effect.Success<LibraryRead>, Effect.Error<LibraryRead>>()
+  /** The name of a read of the build's files beside the browser, `what` it reads, in a refusal (`Scopes.oneAtATime`). */
+  const readName = (what: string) => `${what} beside ${CallerText.withoutPlainTextSecrets(executablePath)}`
   /**
    * `read`, of the build's own files beside the browser, run apart from the
    * start (`identifierReads`, `libraryReads`), within the launch's own limit,
    * or a launch error: such a read waits on the file system, as the launch's
    * own read of the browser's file does, and a share that stalls would
-   * otherwise hold the browser's start past any limit.
+   * otherwise hold the browser's start past any limit. One refused while
+   * other reads are left behind is a launch error too.
    */
-  const withinStart = Effect.fn("SessionPool.withinStart")(function*<A, E, R>(read: Effect.Effect<A, E, R>) {
-    return yield* read.pipe(Effect.timeoutOrElse({
-      duration: startTimeout,
-      orElse: () =>
-        Effect.fail(
-          new Browser.BrowserLaunchError({
-            message: `Could not start the browser at ${
-              CallerText.withoutPlainTextSecrets(executablePath)
-            }: its build's files could not be read within ${Duration.format(Duration.fromInputUnsafe(startTimeout))}`,
-            stderr: "",
-            cause: undefined
-          })
-        )
-    }))
+  const withinStart = Effect.fn("SessionPool.withinStart")(function*<A, E, R>(
+    read: Effect.Effect<A, E | Scopes.StepsLeftBehind, R>
+  ) {
+    return yield* read.pipe(
+      Effect.catchIf(
+        (error): error is Scopes.StepsLeftBehind => error instanceof Scopes.StepsLeftBehind,
+        (refusal) => Effect.fail(Browser.refusedForReadsLeftBehind(executablePath, refusal))
+      ),
+      Effect.timeoutOrElse({
+        duration: startTimeout,
+        orElse: () =>
+          Effect.fail(
+            new Browser.BrowserLaunchError({
+              message: `Could not start the browser at ${
+                CallerText.withoutPlainTextSecrets(executablePath)
+              }: its build's files could not be read within ${Duration.format(Duration.fromInputUnsafe(startTimeout))}`,
+              stderr: "",
+              cause: undefined
+            })
+          )
+      })
+    )
   })
 
   const startBrowser = Effect.fn("SessionPool.startBrowser")(function*(headed: boolean) {
     // Read before the launch and again once the browser answers (`browserBuild` below).
-    const buildBefore = yield* withinStart(identifierReads(executablePath, reads.identifierOf(executablePath)))
+    const buildBefore = yield* withinStart(
+      identifierReads(executablePath, readName("the build's identifier"), reads.identifierOf(executablePath))
+    )
     // Set after the caller's options, which a value of a wider type than this
     // one's can carry, so that every launch of the Engine's has this WebRTC
     // policy and the display of its kind.
@@ -1023,13 +1036,19 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     // version it runs.
     const library = xrioBrowser && presentsPersonasOn(process.platform)
       ? yield* withinStart(
-        libraryReads(`${executablePath}\0${browserVersion}`, reads.library(executablePath, browserVersion))
+        libraryReads(
+          `${executablePath}\0${browserVersion}`,
+          readName(`the Persona library for ${browserVersion}`),
+          reads.library(executablePath, browserVersion)
+        )
       )
       : undefined
     // The two reads agree unless a link to the build was changed while it started, as to another build: which of
     // the two runs cannot then be told, and none is given, so that the browser is compared by its version alone.
     const browserBuild = xrioBrowser && buildBefore !== undefined
-        && (yield* withinStart(identifierReads(executablePath, reads.identifierOf(executablePath)))) === buildBefore
+        && (yield* withinStart(
+            identifierReads(executablePath, readName("the build's identifier"), reads.identifierOf(executablePath))
+          )) === buildBefore
       ? buildBefore
       : undefined
     // One per connection, since it owns the browser's auto-attach there.

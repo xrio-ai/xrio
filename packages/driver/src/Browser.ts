@@ -23,7 +23,7 @@ import * as CallerText from "./CallerText.ts"
 import * as Connection from "./Connection.ts"
 import type { Browser as BrowserDomain } from "./generated/protocol.ts"
 import * as PipeTransport from "./PipeTransport.ts"
-import { oneAtATime, releaseOnFailure } from "./Scopes.ts"
+import { oneAtATime, releaseOnFailure, type StepsLeftBehind } from "./Scopes.ts"
 import * as Seccomp from "./Seccomp.ts"
 import * as UserDataDir from "./UserDataDir.ts"
 import * as UserNamespaces from "./UserNamespaces.ts"
@@ -1152,6 +1152,20 @@ export const readProgramFile = Effect.fn("Browser.readProgramFile")((path: strin
   )
 )
 
+/**
+ * The launch error of a start of the browser at `executablePath` that was
+ * refused, since earlier reads of browsers' files, which `refusal` names,
+ * were left behind without an answer (`Scopes.oneAtATime`).
+ */
+export const refusedForReadsLeftBehind = (executablePath: string, refusal: StepsLeftBehind) =>
+  new BrowserLaunchError({
+    message: `Could not start the browser at ${
+      CallerText.withoutPlainTextSecrets(executablePath)
+    }: earlier reads of browser files have not answered: ${refusal.steps.join("; ")}`,
+    stderr: "",
+    cause: undefined
+  })
+
 /** The program reads `launch` waits for, one a path at a time (`Scopes.oneAtATime`). */
 const programReads = oneAtATime<boolean, PlatformError.PlatformError>()
 
@@ -1196,9 +1210,18 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   // the spawn, or only once the system maps the program, still holds it.
   if (namesFolder(options.executablePath)) {
     const read = options.readProgramFile ?? readProgramFile
-    const isFile = yield* programReads(options.executablePath, read(options.executablePath)).pipe(
-      Effect.catch((cause) =>
-        cause.reason._tag === "PermissionDenied" ? Effect.succeed(true) : Effect.fail(notStarted(cause))
+    const isFile = yield* programReads(
+      options.executablePath,
+      `the browser's file at ${CallerText.withoutPlainTextSecrets(options.executablePath)}`,
+      read(options.executablePath)
+    ).pipe(
+      Effect.catchTag(
+        "StepsLeftBehind",
+        (refusal) => Effect.fail(refusedForReadsLeftBehind(options.executablePath, refusal))
+      ),
+      Effect.catchTag(
+        "PlatformError",
+        (cause) => cause.reason._tag === "PermissionDenied" ? Effect.succeed(true) : Effect.fail(notStarted(cause))
       ),
       Effect.timeoutOrElse({
         duration: startTimeout,
