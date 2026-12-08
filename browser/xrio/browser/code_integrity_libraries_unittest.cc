@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "xrio/browser/code_integrity_libraries.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <string_view>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "build/build_config.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "xrio/browser/codecs_buildflags.h"
@@ -64,7 +64,7 @@ TEST(CodeIntegrityLibrariesTest, AdmitsNothingToAnyOtherProcessType) {
        value <= static_cast<int32_t>(Sandbox::kMaxValue); ++value) {
     const auto sandbox_type = static_cast<Sandbox>(value);
     if (!sandbox::mojom::IsKnownEnumValue(sandbox_type) ||
-        base::Contains(loading, sandbox_type)) {
+        std::ranges::contains(loading, sandbox_type)) {
       continue;
     }
     EXPECT_TRUE(Admitted(sandbox_type).empty()) << sandbox_type;
