@@ -8,6 +8,7 @@ import {
   Deferred,
   Effect,
   Exit,
+  Fiber,
   FileSystem,
   Layer,
   Logger,
@@ -794,7 +795,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const fileSystem = yield* FileSystem.FileSystem
         const exited = join(yield* fileSystem.makeTempDirectoryScoped(), "exited")
         // Exits 4 seconds after it closes its connection, within the 5 seconds it gets.
-        const executablePath = yield* standInBrowser(0, 4_000, undefined, 60_000)
+        const executablePath = yield* standInBrowser(0, 4_000, undefined, { by: 60_000, from: "target" })
         yield* Effect.scoped(Effect.gen(function*() {
           const browser = yield* Browser.launch({
             ...options,
@@ -807,6 +808,29 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         assert.isTrue(yield* fileSystem.exists(exited), "the browser exited by itself, not by a kill")
       }),
     { timeout: 20_000 }
+  )
+
+  // The child processes are read once the browser answers, which takes up
+  // to a second; a launch given up meanwhile, as a Session that runs out of
+  // time gives up its browser's, still closes the browser.
+  it.effect(
+    "lets a browser exit by itself when its launch is interrupted while its processes are read",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const exited = join(yield* fileSystem.makeTempDirectoryScoped(), "exited")
+        const executablePath = yield* standInBrowser(0, 2_000, undefined, { by: 60_000, from: "start" })
+        const launching = yield* Effect.forkChild(Effect.scoped(Browser.launch({
+          ...options,
+          executablePath,
+          environment: { ...options.environment, STAND_IN_EXITED: exited }
+        })))
+        // Once it has answered, within the second its processes' read takes.
+        yield* Effect.sleep("600 millis")
+        yield* Fiber.interrupt(launching)
+        assert.isTrue(yield* fileSystem.exists(exited), "the browser exited by itself, not by a kill")
+      }),
+    { timeout: 15_000 }
   )
 
   it.effect("ends its stderr file as incomplete when a write fails, and keeps reading", () =>

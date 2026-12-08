@@ -1083,10 +1083,29 @@ const readChildProcesses = Effect.fn("Browser.readChildProcesses")(
  * by the last look, are logged and left: the browser's kill, which ends its
  * child processes with it, reaches none once the browser has exited, and the
  * removal of its launch's directory, which comes next, logs what they still
- * hold. A process is told running by `UserDataDir.isRunning`, so an id
- * given to another process meanwhile counts as running, which costs at most
- * the wait.
+ * hold. A process is told running by `childRunning`, so an id given to
+ * another process meanwhile counts as running, which costs at most the wait.
  */
+/**
+ * Whether a child process of the browser's has not ended. On Windows, by
+ * whether it has its exit code yet, asked of Windows with no file read
+ * (Node's signal 0); elsewhere by `UserDataDir.isRunning`, which on Linux
+ * counts a zombie as ended, and on macOS counts one as running until it is
+ * collected.
+ */
+const childRunning = (id: number): Effect.Effect<boolean, never, FileSystem.FileSystem> =>
+  process.platform === "win32"
+    ? Effect.sync(() => {
+      try {
+        process.kill(id, 0)
+        return true
+      } catch (error) {
+        // EPERM: another user's, still running.
+        return error instanceof Error && "code" in error && error.code === "EPERM"
+      }
+    })
+    : UserDataDir.isRunning(id)
+
 const childProcessesEnded = Effect.fn("Browser.childProcessesEnded")(
   function*(ids: ReadonlyArray<number>, timeout: Duration.Input) {
     if (ids.length === 0) return
@@ -1094,7 +1113,7 @@ const childProcessesEnded = Effect.fn("Browser.childProcessesEnded")(
     yield* Effect.gen(function*() {
       const found = yield* Effect.forEach(
         left,
-        (id) => Effect.map(UserDataDir.isRunning(id), (running) => ({ id, running }))
+        (id) => Effect.map(childRunning(id), (running) => ({ id, running }))
       )
       left = found.flatMap(({ id, running }) => running ? [id] : [])
       return left.length === 0
@@ -1407,9 +1426,10 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const browser: Browser = { ...connected, userDataDir }
 
   // Its child processes, read once it answers and again as it closes, so
-  // that those known before a lost connection are still waited for.
+  // that those known before a lost connection are still waited for. One that
+  // starts after the first read, as a network service started again does,
+  // is not known once the connection is lost.
   const children = new Set<number>()
-  yield* readChildProcesses(browser.connection, children)
 
   // Added last, so it runs first: the browser closes itself while the
   // connection is still open, and its own exit is waited for before it would
@@ -1432,8 +1452,18 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
         Effect.timeoutOption(closeTimeout)
       )
       if (Option.isSome(exited)) yield* childProcessesEnded([...children], closeTimeout)
-    }).pipe(Effect.andThen(finish))
+      yield* finish
+      // One that exits while its last stderr lines are awaited leaves its
+      // child processes to be waited for too: its kill reaches none of them
+      // once it has exited.
+      if (Option.isNone(exited) && !(yield* handle.isRunning.pipe(Effect.orElseSucceed(() => true)))) {
+        yield* childProcessesEnded([...children], closeTimeout)
+      }
+    })
   )
+  // Read once the finalizer is in place, so that a launch interrupted
+  // meanwhile still closes the browser as above.
+  yield* readChildProcesses(browser.connection, children)
 
   if (process.platform === "linux") yield* checkNetworkServiceSandbox(browser.connection, startTimeout)
   return browser
@@ -1447,8 +1477,8 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * and removes the temporary profile. Once it has exited, it waits up to
  * `closeTimeout` again for the child processes it listed, when it answered
  * and as it closed, to end before the removal, and logs any still running
- * then. If the launch fails, the browser is stopped and the profile removed
- * before the error is returned. On Windows the kill is `taskkill.exe`'s, from
+ * then. If the launch fails, the browser is stopped and the profile's
+ * removal attempted before the error is returned. On Windows the kill is `taskkill.exe`'s, from
  * the system folder, of the browser and its child processes; where that
  * folder cannot be read, Windows refuses to start `taskkill.exe`, or
  * `taskkill.exe` exits with an error, Node's own kill stops the browser

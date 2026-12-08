@@ -20,9 +20,9 @@ export const browserScript = Effect.fn("StandInBrowser.browserScript")(function*
  * With `childOutlives`, it starts a child process in a group of its own,
  * which it lists in `SystemInfo.getProcessInfo` and which ends that many
  * milliseconds after it, creating the file `STAND_IN_CHILD_EXITED` names
- * first. With `listsIn`, once a target has been made, it answers
- * `SystemInfo.getProcessInfo` that many milliseconds late: before, the
- * launch's own reads are answered at once. Once its pipes
+ * first. With `listsLate`, it answers `SystemInfo.getProcessInfo` `by`
+ * milliseconds late, from its start or once a target has been made, before
+ * which the launch's own reads are answered at once. Once its pipes
  * close without being asked to close, as when the process that launched it
  * has ended, it exits after `lingers` milliseconds, or never, or, if it
  * `writes late`, once its user data directory is no longer a directory,
@@ -33,7 +33,7 @@ export const standInBrowser = (
   lingers: number | "forever" | "writes late" = 0,
   shutsDownIn = 300,
   childOutlives?: number,
-  listsIn = 0
+  listsLate?: { readonly by: number; readonly from: "start" | "target" }
 ) =>
   browserScript([
     "exec node -e '",
@@ -68,7 +68,7 @@ export const standInBrowser = (
       "results[\"SystemInfo.getProcessInfo\"].processInfo.push({ type: \"utility\", id: child.pid, cpuTime: 0 })"
     ]),
     "let closing = false",
-    "let targetMade = false",
+    `let listsLate = ${listsLate?.from === "start"}`,
     // Its exit after a close, noted where the environment names a file, so a test can tell it from a kill.
     "const exit = () => {",
     "  if (process.env.STAND_IN_EXITED) require(\"node:fs\").writeFileSync(process.env.STAND_IN_EXITED, \"\")",
@@ -82,8 +82,8 @@ export const standInBrowser = (
     "    const { id, method } = JSON.parse(pending.slice(0, end))",
     "    pending = pending.slice(end + 1)",
     "    const reply = () => replies.write(JSON.stringify({ id, result: results[method] ?? {} }) + \"\\0\")",
-    `    if (method === "Target.createTarget") targetMade = true`,
-    `    if (method === "SystemInfo.getProcessInfo" && targetMade && ${listsIn} > 0) setTimeout(reply, ${listsIn})`,
+    `    if (method === "Target.createTarget") listsLate = ${listsLate !== undefined}`,
+    `    if (method === "SystemInfo.getProcessInfo" && listsLate) setTimeout(reply, ${listsLate?.by ?? 0})`,
     "    else reply()",
     "    if (method === \"Browser.close\") {",
     "      closing = true",
