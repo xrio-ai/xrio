@@ -93,8 +93,8 @@ jobs:
           NAME: ${{ inputs.name }}
         run: |
           if [[ $EVENT == push ]]; then
-            [[ $TAG =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "::error::The tag $TAG is not v<version>."; exit 1; }
-            name=$TAG version=${BASH_REMATCH[1]} unpinned=()
+            version=$(python3 -B infra/release/package_tag.py "$TAG") || { echo "::error::The tag $TAG is not v<version>."; exit 1; }
+            name=$TAG unpinned=()
           else
             [[ $NAME =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "::error::The name '$NAME' is not a folder's name."; exit 1; }
             name=$NAME version=$(node -p 'require("./apps/xrio/package.json").version') unpinned=(--unpinned)
@@ -122,24 +122,30 @@ jobs:
           overwrite: true
 
   # Read the published release's tag before either push job runs. Only a
-  # stable release tagged v<version> can push an image. This job reads no token.
+  # stable release tagged v<version> can push an image.
   tag:
     name: the release's tag, read
     if: github.event_name == 'release' && github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.read.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/release/package_tag.py
+          sparse-checkout-cone-mode: false
       - name: Read the tag
         id: read
         env:
           TAG: ${{ github.event.release.tag_name }}
           PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
-          if [[ $PRERELEASE == false && $TAG =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            echo "version=${BASH_REMATCH[1]}" >>"$GITHUB_OUTPUT"
+          if [[ $PRERELEASE == false ]] && version=$(python3 -B infra/release/package_tag.py "$TAG"); then
+            echo "version=$version" >>"$GITHUB_OUTPUT"
           else
             echo "::notice::The tag $TAG does not identify a stable package release, so no image is pushed."
           fi

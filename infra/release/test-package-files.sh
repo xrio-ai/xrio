@@ -91,7 +91,9 @@ pin_refused() { # <what the refusal says> <the case> <run's arguments>...
   fi
 }
 
-pin_refused "the tag v$version-rc.1 is not v<version>" "a prerelease's tag" "v$version-rc.1"
+while IFS= read -r tag; do
+  pin_refused "the tag $tag is not v<version>" "invalid stable package tag $tag" "$tag"
+done <"$here/fixtures/invalid-package-tags.txt"
 pin_refused "has no section for 9.9.9" "a version the changelog lacks" v9.9.9
 pin_refused "apps/xrio/package.json gives $version, not $next" "a version the manifests do not give" "v$next"
 cp -a "$work/draft" "$work/prerelease"

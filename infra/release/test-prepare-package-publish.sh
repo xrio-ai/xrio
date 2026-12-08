@@ -97,7 +97,7 @@ authorization_read "the stable published release"
 stable=$published
 check_source_asset() {
   PATH=$work/bin:$PATH GITHUB_API_URL=https://api.example GITHUB_TOKEN=$token FAKE_LOG=$work/log \
-    FAKE_RELEASE="$published" bash "$here/check-image-source-asset.sh" o/r v0.1.0 "$1"
+    FAKE_RELEASE="$published" bash "$here/check-image-source-asset.sh" o/r "${2:-v0.1.0}" "$1"
 }
 source_sum=$(sha256sum <"$work/files/$source_name")
 check_source_asset "${source_sum%% *}" || fail "the published image source digest was refused"
@@ -123,7 +123,14 @@ refused "has no published stable release" "draft"
 published=${stable/\"prerelease\":false/\"prerelease\":true}
 refused "has no published stable release" "prerelease"
 published=$stable
-refused "expected a stable v<version> tag" "other tag" browser-1.2.3.4
+while IFS= read -r tag; do
+  refused "expected a stable v<version> tag" "invalid stable package tag $tag" "$tag"
+  if check_source_asset "${source_sum%% *}" "$tag" >"$work/stdout" 2>"$work/stderr"; then
+    fail "accepted an image source for invalid tag $tag"
+  fi
+  grep -Fq "invalid tag or digest" "$work/stderr" || fail "wrong source tag refusal for $tag"
+  [[ ! -e $work/log/calls ]] || fail "An invalid tag reached GitHub"
+done <"$here/fixtures/invalid-package-tags.txt"
 git update-ref refs/remotes/origin/main "$commit^"
 refused "is not on origin/main" "tag outside main"
 git update-ref refs/remotes/origin/main "$commit"

@@ -40,6 +40,10 @@ import { parse } from "yaml"
 const path = fileURLToPath(new URL("../../.github/workflows/image.yml", import.meta.url))
 const text = readFileSync(path, "utf8")
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const invalidTags = readFileSync(new URL("../release/fixtures/invalid-package-tags.txt", import.meta.url), "utf8")
+  .trimEnd().split("\n")
+const stableTagCheck =
+  "if [[ $PRERELEASE == false ]] && version=$(python3 -B infra/release/package_tag.py \"$TAG\"); then"
 
 /**
  * A tag pattern as GitHub reads it, as a regular expression of the whole
@@ -114,7 +118,7 @@ const rules = {
     if (!same(workflow.permissions, {})) problems.push("permissions: the workflow gives some")
     const expected = {
       take: { contents: "read" },
-      tag: {},
+      tag: { contents: "read" },
       ghcr: { actions: "read", contents: "read", packages: "write" },
       "docker-hub": { actions: "read", contents: "read" }
     }
@@ -136,10 +140,14 @@ const rules = {
     if (tag?.if !== tagCondition) problems.push(`where: tag runs if ${tag?.if}`)
     if (tag?.["runs-on"] !== "ubuntu-24.04") problems.push("where: tag is not on a GitHub-hosted runner")
     const read = stepNamed(tag, "Read the tag")
+    const checkout = tag?.steps?.[0]
     if (
       tag?.outputs?.version !== "${{ steps.read.outputs.version }}" || read?.id !== "read" ||
       read?.env?.PRERELEASE !== "${{ github.event.release.prerelease }}" ||
-      !(read?.run ?? "").includes("if [[ $PRERELEASE == false && $TAG =~ ^v([0-9]+\\.[0-9]+\\.[0-9]+)$ ]]; then\n")
+      !checkout || !usesAction("actions/checkout")(checkout) ||
+      checkout.with?.["sparse-checkout"] !== "infra/release/package_tag.py" ||
+      checkout.with?.["sparse-checkout-cone-mode"] !== false ||
+      !(read?.run ?? "").includes(stableTagCheck)
     ) {
       problems.push("where: tag does not give a version for a stable v<version> release alone")
     }
@@ -389,15 +397,15 @@ const edits = [
   ],
   [
     "permissions",
-    "tag reads contents",
-    replace("    permissions: {}\n    outputs:", "    permissions:\n      contents: read\n    outputs:")
+    "tag writes contents",
+    replace("      contents: read\n    outputs:\n", "      contents: write\n    outputs:\n")
   ],
   [
     "permissions",
     "take writes packages",
     replace(
-      "    permissions:\n      contents: read\n",
-      "    permissions:\n      contents: read\n      packages: write\n"
+      "    permissions:\n      contents: read\n    steps:\n",
+      "    permissions:\n      contents: read\n      packages: write\n    steps:\n"
     )
   ],
   [
@@ -441,14 +449,14 @@ const edits = [
     "where",
     "tag gives any v tag's version",
     replace(
-      "if [[ $PRERELEASE == false && $TAG =~ ^v([0-9]+\\.[0-9]+\\.[0-9]+)$ ]]; then",
-      "if [[ $PRERELEASE == false && $TAG =~ ^v(.+)$ ]]; then"
+      stableTagCheck,
+      "if [[ $PRERELEASE == false && $TAG == v* ]]; then"
     )
   ],
   [
     "where",
     "tag accepts a prerelease with a stable version",
-    replace("$PRERELEASE == false && ", "")
+    replace("[[ $PRERELEASE == false ]] && ", "")
   ],
   [
     "where",
@@ -502,7 +510,7 @@ const edits = [
       2
     )
   ],
-  ["pinned", "a checkout that keeps the token", replace("persist-credentials: false", "persist-credentials: true", 3)],
+  ["pinned", "a checkout that keeps the token", replace("persist-credentials: false", "persist-credentials: true", 4)],
   [
     "tokens",
     "Docker Hub's token in the push step",
@@ -823,6 +831,55 @@ if (command === "list-tags") {
     rmSync(work, { recursive: true, force: true })
   }
 }
+function tagFixture() {
+  const work = mkdtempSync(join(tmpdir(), "xrio-image-tag-"))
+  try {
+    const { tag, take } = parse(text).jobs
+    const read = stepNamed(tag, "Read the tag")
+    const archive = stepNamed(take, "Check the image's archive")
+    const output = join(work, "output")
+    for (
+      const [given, prerelease, expected] of [
+        ["v0.1.0", "false", "version=0.1.0"],
+        ["v10.21.32", "false", "version=10.21.32"],
+        ["v0.1.0", "true", ""],
+        ...invalidTags.map((invalid) => [invalid, "false", ""])
+      ]
+    ) {
+      writeFileSync(output, "")
+      const run = spawnSync("bash", ["-e", "-o", "pipefail", "-c", read.run], {
+        env: { ...process.env, TAG: given, PRERELEASE: prerelease, GITHUB_OUTPUT: output },
+        encoding: "utf8"
+      })
+      if (run.status !== 0 || readFileSync(output, "utf8").trim() !== expected) {
+        failures.push("The release tag step gave the wrong version for " + given + "\n" + run.stdout + run.stderr)
+      }
+      if (prerelease === "true") continue
+      // Stop at the copy from the runner's staged-image volume.
+      const takeRun = spawnSync("bash", ["-e", "-o", "pipefail", "-c", "cp() { exit 95; }\n" + archive.run], {
+        env: {
+          ...process.env,
+          EVENT: "push",
+          TAG: given,
+          RUNNER_TEMP: work,
+          GITHUB_SHA: "a".repeat(40),
+          GITHUB_ENV: join(work, "environment")
+        },
+        encoding: "utf8"
+      })
+      const accepted = takeRun.status === 95
+      const refused = takeRun.status === 1 && takeRun.stdout.includes("is not v<version>.")
+      if (expected ? !accepted : !refused) {
+        failures.push(
+          "The image archive step gave the wrong result for " + given + "\n" + takeRun.stdout + takeRun.stderr
+        )
+      }
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
+tagFixture()
 registryFixture()
 
 if (failures.length > 0) {

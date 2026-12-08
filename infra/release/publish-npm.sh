@@ -11,8 +11,8 @@ die() {
 }
 
 (($# == 2)) || die "usage: publish-npm.sh <tag> <checked-packages>"
-[[ $1 =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "expected a stable v<version> tag"
-version=${BASH_REMATCH[1]}
+here=$(dirname "$0")
+version=$(python3 -B "$here/package_tag.py" "$1") || die "expected a stable v<version> tag"
 cd -- "$2"
 # Let npm exchange GitHub's OIDC identity without loading registry credentials
 # from the runner's npm configuration. npm loads these as distinct files.

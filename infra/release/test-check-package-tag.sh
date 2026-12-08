@@ -33,6 +33,9 @@ release=$(git rev-parse HEAD)
 git commit -q --allow-empty -m "after the release"
 git update-ref refs/remotes/origin/main HEAD
 bash "$here/check-package-tag.sh" v0.1.0 "$release" public
+while IFS= read -r tag; do
+  refused "is not v<version>" "invalid stable package tag $tag" "$tag" "$release" public
+done <"$here/fixtures/invalid-package-tags.txt"
 refused "must name the commit that introduced 0.1.0" "a commit after the version change" v0.1.0 HEAD public
 git switch -qc scratch
 version 0.1.1

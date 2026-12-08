@@ -84,20 +84,30 @@ assert.match(
   /--publish-url https:\/\/upload\.pypi\.org\/legacy\/ --check-url https:\/\/pypi\.org\/simple\//u
 )
 assert.match(publishPyPI.run, /"xrio-\$version-py3-none-any\.whl" "xrio-\$version\.tar\.gz"\n$/u)
-const stablePyPI = spawnSync("bash", [
-  "-e",
-  "-c",
-  `
+function runPyPI(tag) {
+  return spawnSync("bash", [
+    "-e",
+    "-c",
+    `
     cd() { :; }
     uv() { printf '%s\\n' "\${@:10}"; }
     ${publishPyPI.run}
   `
-], {
-  env: { PATH: process.env.PATH, TAG: "v0.1.0", RUNNER_TEMP: "/unused" },
-  encoding: "utf8"
-})
+  ], {
+    env: { PATH: process.env.PATH, TAG: tag, RUNNER_TEMP: "/unused" },
+    encoding: "utf8"
+  })
+}
+const stablePyPI = runPyPI("v0.1.0")
 assert.equal(stablePyPI.status, 0, stablePyPI.stderr)
 assert.deepEqual(stablePyPI.stdout.trim().split("\n"), ["xrio-0.1.0-py3-none-any.whl", "xrio-0.1.0.tar.gz"])
+const invalidTags = readFileSync(new URL("./fixtures/invalid-package-tags.txt", import.meta.url), "utf8").trimEnd()
+  .split("\n")
+for (const tag of invalidTags) {
+  const refused = runPyPI(tag)
+  assert.equal(refused.status, 1, tag)
+  assert.equal(refused.stdout, "", tag)
+}
 assert.doesNotMatch(source, /\bsecrets\b/iu)
 assert.ok(job.steps.every((step) => step.if === undefined && step["continue-on-error"] === undefined))
 assert.equal(job["continue-on-error"], undefined)

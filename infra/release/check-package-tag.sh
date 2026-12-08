@@ -13,8 +13,8 @@ die() {
 tag=$1
 commit=$2
 visibility=$3
-[[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "$tag is not v<version>"
-version=${BASH_REMATCH[1]}
+here=$(dirname "$0")
+version=$(python3 -B "$here/package_tag.py" "$tag") || die "$tag is not v<version>"
 manifest_version() {
   git show "$1:apps/xrio/package.json" | node --input-type=module -e '
     import { readFileSync } from "node:fs"
