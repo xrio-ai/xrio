@@ -9,8 +9,8 @@ import { type EntryJson, executableOfBuildCarrying, forVersion } from "@xrio-dev
 import { buildEpoch } from "@xrio-dev/engine/test/MaxMindDb"
 import { macBundle, macExecutable } from "@xrio-dev/engine/test/ReleaseFiles"
 import { signedList } from "@xrio-dev/engine/test/ReleaseSigning"
-import { Effect, FileSystem, Schema } from "effect"
-import { execFileSync } from "node:child_process"
+import { Duration, Effect, FileSystem, Schema } from "effect"
+import { execFile, execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createServer, type ServerResponse } from "node:http"
 import { dirname, win32 } from "node:path"
@@ -70,30 +70,69 @@ input.on("data", (chunk) => {
 })
 `
 
-/** A program a Windows archive is made with failed, or ran past its time. */
-class WindowsArchiveFailed extends Schema.TaggedError<WindowsArchiveFailed>()("WindowsArchiveFailed", {
+/** A program a Windows test's file is made with failed, or ran past its time. */
+class WindowsProgramFailed extends Schema.TaggedError<WindowsProgramFailed>()("WindowsProgramFailed", {
   message: Schema.String
 }) {}
 
-/** How long each program a Windows archive is made with may take. */
-const windowsArchiveStep = 60_000
+/** How long each program a Windows test's file is made with may take. */
+const windowsStep = Duration.seconds(60)
 
-/** Runs `command` with `args`, failing typed where it fails or runs past `windowsArchiveStep`. */
-const runStep = (command: string, args: ReadonlyArray<string>) =>
-  Effect.try({
-    try: () => {
-      execFileSync(command, args, { stdio: "ignore", timeout: windowsArchiveStep })
-    },
-    catch: (cause) => new WindowsArchiveFailed({ message: `${command} failed: ${String(cause)}` })
-  })
+/** Runs `command` with `args`, stopped where the test is, failing typed where it fails or runs past `windowsStep`. */
+const runStep = Effect.fn("ServedBuilds.runStep")(function*(command: string, args: ReadonlyArray<string>) {
+  yield* Effect.callback<void, WindowsProgramFailed>((resume) => {
+    const child = execFile(command, args, (error) =>
+      resume(
+        error === null
+          ? Effect.void
+          : Effect.fail(new WindowsProgramFailed({ message: `${command} failed: ${error.message}` }))
+      ))
+    return Effect.sync(() => child.kill())
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: windowsStep,
+      orElse: () =>
+        Effect.fail(new WindowsProgramFailed({ message: `${command} ran past ${Duration.format(windowsStep)}` }))
+    })
+  )
+})
 
 /**
- * A build's archive for Windows, which starts no script by its `#!` line,
- * in the form the release's packer gives one, a `.tar.xz` of the PAX format:
- * `chrome.exe` at its top, the stand-in browser (`browserScript`) of
- * `version` made a Node single executable application, beside a file of its
- * resources, packed by the system's own `tar`. It carries no Persona
- * library, as Sessions present none on Windows.
+ * A program Windows starts, at `executable`, that runs `script`: a Node
+ * single executable application, made with `node --build-sea`, as Windows
+ * starts no script by its `#!` line.
+ */
+export const windowsProgram = Effect.fn("ServedBuilds.windowsProgram")(function*(executable: string, script: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const folder = yield* fileSystem.makeTempDirectoryScoped()
+  const main = win32.join(folder, "main.js")
+  yield* fileSystem.writeFileString(main, script)
+  const config = win32.join(folder, "sea.json")
+  yield* fileSystem.writeFileString(
+    config,
+    JSON.stringify({ main, output: executable, disableExperimentalSEAWarning: true })
+  )
+  yield* runStep(process.execPath, ["--build-sea", config])
+})
+
+/**
+ * The stand-in browser (`browserScript`) of `version` as a Windows program
+ * runs it, which, as Chromium on Windows, says nothing when asked with
+ * `--version`, and ends 1: on Windows a browser's version is the one it
+ * says started.
+ */
+export const windowsBrowserScript = (version: string, probe: Probe = "answers") =>
+  `if (process.argv.includes("--version")) process.exit(1)
+const version = ${JSON.stringify(version)}
+const probe = ${JSON.stringify(probe)}
+${standIn}`
+
+/**
+ * A build's archive for Windows, in the form the release's packer gives
+ * one, a `.tar.xz` of the PAX format: `chrome.exe` at its top, the stand-in
+ * browser of `version` as a Windows program (`windowsBrowserScript`),
+ * beside a file of its resources, packed by the system's own `tar`. It
+ * carries no Persona library, as Sessions present none on Windows.
  */
 export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
   function*(version: string, probe: Probe = "answers") {
@@ -101,17 +140,7 @@ export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
     const folder = yield* fileSystem.makeTempDirectoryScoped()
     const build = win32.join(folder, "build")
     yield* fileSystem.makeDirectory(build)
-    const script = win32.join(folder, "chrome.js")
-    yield* fileSystem.writeFileString(
-      script,
-      `const version = ${JSON.stringify(version)}\nconst probe = ${JSON.stringify(probe)}\n${standIn}`
-    )
-    const config = win32.join(folder, "sea.json")
-    yield* fileSystem.writeFileString(
-      config,
-      JSON.stringify({ main: script, output: win32.join(build, "chrome.exe"), disableExperimentalSEAWarning: true })
-    )
-    yield* runStep(process.execPath, ["--build-sea", config])
+    yield* windowsProgram(win32.join(build, "chrome.exe"), windowsBrowserScript(version, probe))
     yield* fileSystem.writeFileString(win32.join(build, "resources.pak"), "x".repeat(4_096))
     const archive = win32.join(folder, "build.tar.xz")
     const systemTar = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe")

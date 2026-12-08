@@ -488,26 +488,62 @@ const runnableFile = Effect.fn("BrowserBuilds.runnableFile")(function*(path: str
 const versionLimit = Duration.seconds(10)
 
 /**
+ * Starts the browser at `executablePath` as the Engine does (`Browser.launch`),
+ * headless, in a fresh temporary profile, with the environment a browser is
+ * given and no other, for `use`, within `startTimeout` to answer; closed
+ * whatever `use` gives.
+ */
+const launchedFor = <A, E, R>(
+  executablePath: string,
+  startTimeout: Duration.Duration,
+  use: (browser: Browser.Browser) => Effect.Effect<A, E, R>
+) =>
+  Effect.scoped(Effect.flatMap(
+    Browser.launch({
+      executablePath,
+      headless: true,
+      screen: { width: 1920, height: 1080 },
+      webRtcPolicy: "disable_non_proxied_udp",
+      environment: Browser.environmentFrom(process.env),
+      startTimeout
+    }),
+    use
+  ))
+
+/**
  * The version of the browser at `executablePath`, its four numbers, such as
- * `156.0.8078.80`. On Linux and macOS, as it says when asked with
- * `--version`, as `Chromium 156.0.8078.80`: it runs with the environment a
- * browser is given (`Browser.environmentFrom`) and no other, since it has yet
- * to show it is one, for `versionLimit` at most. On Windows, where Chromium
- * answers `--version` by starting as a browser, with the user's own profile
- * when none is named, it is not started: its version is the file version its
- * version resource gives (`WindowsSystem.fileVersion`), as Chromium's
- * `chrome.exe` carries its own.
+ * `156.0.8078.80`, within `versionLimit`, with the environment a browser is
+ * given (`Browser.environmentFrom`) and no other, since it has yet to show
+ * it is one. On Linux and macOS, as it says when asked with `--version`, as
+ * `Chromium 156.0.8078.80`, without starting as a browser. On Windows,
+ * where Chromium answers `--version` only on POSIX systems, and otherwise
+ * starts as a browser, with its user's own profile where none is named, as
+ * it says over its pipes once started as the Engine starts it, in a fresh
+ * temporary profile (`launchedFor`).
  */
 export const versionOf = Effect.fn("BrowserBuilds.versionOf")(function*(executablePath: string) {
-  if (process.platform === "win32") {
-    const given = yield* WindowsSystem.fileVersion(executablePath).pipe(Effect.orElseSucceed(() => undefined))
-    if (given === undefined || !Schema.is(ReleaseList.BuildVersion)(given)) {
-      return yield* problem(`The browser ${executablePath} does not say its version`)
-    }
-    return given
+  const said = process.platform === "win32"
+    ? yield* startedVersion(executablePath)
+    : yield* askedVersion(executablePath)
+  const version = /\b(\d+\.\d+\.\d+\.\d+)\b/u.exec(said)?.[1]
+  if (version === undefined || !Schema.is(ReleaseList.BuildVersion)(version)) {
+    return yield* problem(`The browser ${executablePath} does not say its version`)
   }
+  return version
+})
+
+/** What the browser at `executablePath` says over its pipes, started (`launchedFor`), or nothing. */
+const startedVersion = (executablePath: string) =>
+  launchedFor(executablePath, versionLimit, (browser) => Effect.succeed(browser.version.product)).pipe(
+    Effect.timeoutOption(versionLimit),
+    Effect.map(Option.getOrElse(() => "")),
+    Effect.orElseSucceed(() => "")
+  )
+
+/** What the browser at `executablePath` writes when asked with `--version`, or nothing. */
+const askedVersion = Effect.fnUntraced(function*(executablePath: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const said = yield* Effect.scoped(Effect.gen(function*() {
+  return yield* Effect.scoped(Effect.gen(function*() {
     const handle = yield* spawner.spawn(
       ChildProcess.make(executablePath, ["--version"], {
         stdin: "ignore",
@@ -526,11 +562,6 @@ export const versionOf = Effect.fn("BrowserBuilds.versionOf")(function*(executab
     Effect.map(Option.getOrElse(() => "")),
     Effect.orElseSucceed(() => "")
   )
-  const version = /\b(\d+\.\d+\.\d+\.\d+)\b/u.exec(said)?.[1]
-  if (version === undefined || !Schema.is(ReleaseList.BuildVersion)(version)) {
-    return yield* problem(`The browser ${executablePath} does not say its version`)
-  }
-  return version
 })
 
 /**
@@ -643,19 +674,14 @@ const startsAs = Effect.fn("BrowserBuilds.startsAs")(function*(
   version: string,
   startTimeout: Duration.Duration
 ) {
-  const started = yield* Effect.scoped(
-    Effect.gen(function*() {
-      const browser = yield* Browser.launch({
-        executablePath,
-        headless: true,
-        screen: { width: 1920, height: 1080 },
-        webRtcPolicy: "disable_non_proxied_udp",
-        environment: Browser.environmentFrom(process.env),
-        startTimeout
-      })
-      const xrio = yield* SessionPool.isXrioBrowser(browser.connection, startTimeout)
-      return { says: Browser.versionOfProduct(browser.version.product), xrio }
-    })
+  const started = yield* launchedFor(
+    executablePath,
+    startTimeout,
+    (browser) =>
+      Effect.map(
+        SessionPool.isXrioBrowser(browser.connection, startTimeout),
+        (xrio) => ({ says: Browser.versionOfProduct(browser.version.product), xrio })
+      )
   ).pipe(Effect.mapError((error) => problem(`its browser does not start as the Engine starts it: ${error.message}`)))
   if (started.says !== version) {
     return yield* problem(`its browser, started, says it is ${started.says}, where the list gives ${version}`)

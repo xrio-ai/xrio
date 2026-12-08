@@ -15,7 +15,7 @@ import { Duration, Effect, Exit, Fiber, FileSystem, Option, Result, Schema, Sink
 import { execFileSync, spawnSync } from "node:child_process"
 import {
   chmodSync,
-  copyFileSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -41,7 +41,6 @@ import * as LocationDatabaseStep from "../src/LocationDatabaseStep.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
 import type * as PinnedBuild from "../src/PinnedBuild.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
-import * as WindowsSystem from "../src/WindowsSystem.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import {
   archiveOf,
@@ -51,7 +50,9 @@ import {
   platform,
   releases,
   sha256,
-  windowsArchiveOf
+  windowsArchiveOf,
+  windowsBrowserScript,
+  windowsProgram
 } from "./ServedBuilds.ts"
 import { defaultDatabaseIn, xrio } from "./Xrio.ts"
 
@@ -3809,20 +3810,26 @@ describe.runIf(process.platform === "win32")("the browser directory's own files 
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
-/** A program of Windows' own, which `xrio` must never start in place of its `tar`, copied as `tar.exe`. */
-const decoyTar = (folder: string) => {
-  mkdirSync(folder)
-  copyFileSync(
-    win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "whoami.exe"),
-    win32.join(folder, "tar.exe")
+/**
+ * A `tar.exe` in `folder`, which `xrio` must never start in place of the
+ * system's own: started, it writes `started` beside itself and ends 1,
+ * unpacking nothing. Gives whether it was started, read when asked.
+ */
+const decoyTar = Effect.fn("decoyTar")(function*(folder: string) {
+  mkdirSync(folder, { recursive: true })
+  const marker = win32.join(folder, "started")
+  yield* windowsProgram(
+    win32.join(folder, "tar.exe"),
+    `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")\nprocess.exit(1)\n`
   )
-  return folder
-}
+  return () => existsSync(marker)
+})
 
 describe.runIf(process.platform === "win32")("the browser's install on Windows", () => {
-  // On the live clock, as the build's start is waited for on it; long, as the stand-in is a copy of Node.
+  // On the live clock, as the build's start is waited for on it; long, as the stand-in and the decoys are copies of
+  // Node.
   it.live(
-    "installs a build in the release's archive form by the system's own tar, never one PATH finds first, and runs it by default",
+    "installs a build in the release's archive form by the system's own tar, never one PATH or SystemRoot names, and runs it by default",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -3831,14 +3838,18 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         const archive = yield* windowsArchiveOf(library)
         const { list } = yield* releases([{ version: library, archive, executable: "chrome.exe" }])
         const { listUrl, runnable, usable } = yield* usableOf(list, library)
-        // First on PATH, a tar.exe that unpacks nothing, as the GNU tar of Git for Windows unpacks nothing from an
-        // archive at C:\: started in place of the system's own, it would leave the install no executable.
-        const path = `${decoyTar(win32.join(parent, "decoy"))};${process.env["PATH"] ?? ""}`
+        // First on PATH, and in the System32 of the folder SystemRoot names for this process, a tar.exe that records
+        // its start, as the GNU tar of Git for Windows, first on PATH in its shell, unpacks nothing from C:\.
+        const fromPath = yield* decoyTar(win32.join(parent, "path"))
+        const otherRoot = win32.join(parent, "root")
+        const fromRoot = yield* decoyTar(win32.join(otherRoot, "System32"))
         const done = yield* withVariable(
           "PATH",
-          path,
-          BrowserBuilds.install(directory, library, usable, listUrl, runnable)
+          `${win32.join(parent, "path")};${process.env["PATH"] ?? ""}`,
+          withVariable("SystemRoot", otherRoot, BrowserBuilds.install(directory, library, usable, listUrl, runnable))
         )
+        assert.isFalse(fromPath(), "the tar.exe PATH finds first was started")
+        assert.isFalse(fromRoot(), "the tar.exe in the System32 SystemRoot names was started")
         assert.strictEqual(done.current, library)
         assert.isFalse(done.madeCurrentByAnother)
         const resolved = realpathSync.native(directory)
@@ -3849,31 +3860,27 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         assert.strictEqual(installed.build, listedBuild)
         assert.deepStrictEqual(readdirSync(directory).toSorted(), [library, defaultFile].toSorted())
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 120_000 }
+    { timeout: 180_000 }
   )
 
-  it.effect("finds tar.exe in the system folder Windows gives, whatever SystemRoot says", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const system = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32")
-      const elsewhere = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-      decoyTar(win32.join(elsewhere, "System32"))
-      const folder = yield* withVariable("SystemRoot", elsewhere, WindowsSystem.systemFolder())
-      assert.strictEqual(folder.toLowerCase(), system.toLowerCase())
-      assert.isTrue(statSync(win32.join(folder, "tar.exe")).isFile())
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
-
-  it.effect("reads a browser's version from its version resource, without starting it", () =>
-    Effect.gen(function*() {
-      // Node's own executable, whose version resource gives its version and a fourth number, 0.
-      assert.strictEqual(yield* BrowserBuilds.versionOf(process.execPath), `${process.versions.node}.0`)
-      const fileSystem = yield* FileSystem.FileSystem
-      const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-      // A file with no version resource says no version.
-      const plain = win32.join(parent, "chrome.exe")
-      writeFileSync(plain, "x")
-      assert.include((yield* Effect.flip(BrowserBuilds.versionOf(plain))).message, "does not say its version")
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  // On the live clock, as the browser's start is waited for on it.
+  it.live(
+    "reads a browser's version as it says it started, never asking with --version, which starts Chromium there",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        // A stand-in that ends 1, saying nothing, when asked with --version, as Chromium on Windows says nothing.
+        const browser = win32.join(parent, "chrome.exe")
+        yield* windowsProgram(browser, windowsBrowserScript(later))
+        assert.strictEqual(yield* BrowserBuilds.versionOf(browser), later)
+        // A file that does not start says no version.
+        const plain = win32.join(parent, "plain.exe")
+        writeFileSync(plain, "x")
+        assert.include((yield* Effect.flip(BrowserBuilds.versionOf(plain))).message, "does not say its version")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 120_000 }
+  )
 
   it.effect("reads a build whose executable Node gives no execute bit as the default, as a file to run", () =>
     Effect.gen(function*() {
