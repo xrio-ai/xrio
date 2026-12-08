@@ -118,14 +118,20 @@ const withCopiedModule = Effect.fn("Widevine.withCopiedModule")(function*<A, E, 
   }).pipe(Effect.ensuring(removed))
 })
 
-/** Fails unless Xrio Browser and the reference are the same version: answers of two versions compare nothing. */
-const sameVersion = (xrio: string, reference: string) =>
-  xrio === reference ? Effect.void : Effect.fail(
+/**
+ * Fails unless each of Xrio Browser's launches is the reference's version:
+ * answers of two versions compare nothing.
+ */
+const sameVersion = (xrio: ReadonlyArray<string>, reference: string) => {
+  const other = xrio.find((version) => version !== reference)
+  return other === undefined ? Effect.void : Effect.fail(
     new ReferenceSetupError({
-      message: `Xrio Browser is version ${xrio} and Chrome for Testing ${reference}: the case compares only browsers ` +
+      message:
+        `Xrio Browser is version ${other} and Chrome for Testing ${reference}: the case compares only browsers ` +
         "of the same version"
     })
   )
+}
 
 /** Each of the page's answers in a browser with no Widevine, Clear Key's as `clearKey` gives it. */
 const withoutWidevine = (clearKey: string): Answers => ({
@@ -136,7 +142,7 @@ const withoutWidevine = (clearKey: string): Answers => ({
   decodingInfo: Object.fromEntries(
     queryNames.decodingInfo.map((robustness) => [
       robustness,
-      { supported: false, smooth: false, powerEfficient: false, keySystemAccess: false }
+      { supported: false, smooth: false, powerEfficient: false, keySystemAccess: null }
     ])
   )
 })
@@ -160,7 +166,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Widevine", (it) => {
             windows: readXrio(answersOf, url, module, "windows")
           }, { concurrency: 1 })
         )
-        yield* sameVersion(xrio.machine.version, reference.version)
+        yield* sameVersion([xrio.machine.version, xrio.windows.version], reference.version)
         assert.deepStrictEqual(xrio.machine.answers, reference.answers)
         assert.deepStrictEqual(xrio.windows.answers, reference.answers)
       })

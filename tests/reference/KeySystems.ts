@@ -148,21 +148,36 @@ const queries = `async () => {
       video: { contentType: configurations.plain.videoCapabilities[0].contentType, width: 1280, height: 720, bitrate: 2000000, framerate: 30 },
       keySystemConfiguration: { keySystem: widevine, video: { robustness } }
     }))
+    // The access a page is given, read as a granted one is: its key system and configuration.
+    const access = typeof info === "string" ? null : info.keySystemAccess
     answers.decodingInfo[name] = typeof info === "string"
       ? info
-      : { supported: info.supported, smooth: info.smooth, powerEfficient: info.powerEfficient, keySystemAccess: info.keySystemAccess !== null }
+      : {
+        supported: info.supported,
+        smooth: info.smooth,
+        powerEfficient: info.powerEfficient,
+        keySystemAccess: access === null
+          ? null
+          : access instanceof MediaKeySystemAccess
+          ? access.keySystem + " " + JSON.stringify(access.getConfiguration())
+          : "not a MediaKeySystemAccess"
+      }
   }
   return answers
 }`
 
-/** What Media Capabilities answered about decoding with Widevine, or the name of the error it gave. */
+/**
+ * What Media Capabilities answered about decoding with Widevine, with the key
+ * system and configuration of the access it gave, or null where it gave none;
+ * or the name of the error it gave.
+ */
 const DecodingInfo = Schema.Union([
   Schema.String,
   Schema.Struct({
     supported: Schema.Boolean,
     smooth: Schema.Boolean,
     powerEfficient: Schema.Boolean,
-    keySystemAccess: Schema.Boolean
+    keySystemAccess: Schema.NullOr(Schema.String)
   })
 ])
 
