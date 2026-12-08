@@ -135,6 +135,8 @@ archive takes may be newer than the record or change while it is copied,
 and the record must read the same once every file is copied. So an output
 directory with a browser left from another version or other patches is
 refused, and so is one that a build started while it packs changes.
+The macOS archive omits the precompiled ANGLE Metal shader cache from
+the framework resources. The build record still covers the whole app.
 
 What a build's archive takes is its target system's description, LINUX,
 WINDOWS or MACOS, each a System: its executable and the record's lines
@@ -427,6 +429,12 @@ RECORD_HEAD = ("inputs", "variant", "target_os", "source", "dependency", "toolch
 # its executable, which only loads the framework inside it.
 MAC_BUNDLE = "Chromium.app"
 MAC_EXECUTABLE = f"{MAC_BUNDLE}/Contents/MacOS/Chromium"
+# ANGLE can compile the shaders on demand, and the precompiled cache
+# has no established redistribution terms.
+MAC_SHADER_CACHE = re.compile(
+    r"Chromium\.app/Contents/Frameworks/Chromium Framework\.framework/"
+    r"Versions/[0-9]+(?:\.[0-9]+){3}/Resources/gpu_shader_cache\.bin"
+)
 # The folder Chromium's chrome/installer/mac:copies writes beside the bundle:
 # the scripts and entitlements files that sign it.
 MAC_PACKAGING = "Chromium Packaging"
@@ -824,6 +832,8 @@ def folder_files(out, folder):
                 )
             if not path.exists():
                 raise PackError(f"{name} links to {target}, which is nothing in {folder}")
+            if MAC_SHADER_CACHE.fullmatch(f"{folder}/{resolved.relative_to(resolved_folder).as_posix()}"):
+                raise PackError(f"{name} links to the omitted ANGLE Metal shader cache")
             if resolved.is_dir() and not holds_anything(resolved):
                 raise PackError(
                     f"{name} links to {target}, a folder that holds nothing, which the archive cannot hold, "
@@ -992,6 +1002,11 @@ def taken_from_build(src, out, record):
     refuse_microsoft_files(files)
     refuse_profiles(files)
     return files
+
+
+def archive_payload(files):
+    """Select the files and links that ship from the build list."""
+    return {name: entry for name, entry in files.items() if not MAC_SHADER_CACHE.fullmatch(name)}
 
 
 def named_as_profile(name):
@@ -1987,14 +2002,15 @@ def pack(src, repo, out, archive, variant="release", *, require_inventory=False)
         raise PackError(f"{out} holds a build of the inputs {record.inputs}, not {repo}'s {inputs}: build again")
     check_graph(out, record.written, record.system)
     files = plan(src, repo, out, record)
+    payload = archive_payload(files)
     if require_inventory or (record.system is WINDOWS and variant == "release") or (out / "xrio-source-manifest.json").exists():
-        release_inventory(src, repo, out, record, files)
+        release_inventory(src, repo, out, record, payload)
     # Beside the archive, which may be large, and gone however packing ends.
     with tempfile.TemporaryDirectory(prefix=".packing-", dir=archive.parent) as scratch:
         tree = Path(scratch) / "tree"
         built, persona_schema = copy_and_check(files, tree, src, repo, out, record, version)
-        modes = {name: entry.mode for name, entry in files.items() if isinstance(entry, File)}
-        links = {name: entry.target for name, entry in files.items() if isinstance(entry, Link)}
+        modes = {name: entry.mode for name, entry in payload.items() if isinstance(entry, File)}
+        links = {name: entry.target for name, entry in payload.items() if isinstance(entry, Link)}
         build = payload_identifier(inputs, tree, modes, links)
         build_file = {
             "version": version,
@@ -2652,7 +2668,7 @@ def build_paths(src, out):
     archive, as a macOS build's every path is."""
     record = read_record(out, variant=None)
     check_graph(out, record.written, record.system)
-    files = taken_from_build(src, out, record)
+    files = archive_payload(taken_from_build(src, out, record))
     files.update(license_outputs(out))
     return sorted(
         name if isinstance(entry, Link) else entry.source.relative_to(out).as_posix() for name, entry in files.items()
@@ -2756,7 +2772,8 @@ def main(arguments):
         if options.inventory_only:
             record = read_record(out, options.variant)
             check_graph(out, record.written, record.system)
-            release_inventory(src, repo, out, record, plan(src, repo, out, record), report=True)
+            payload = archive_payload(plan(src, repo, out, record))
+            release_inventory(src, repo, out, record, payload, report=True)
             return 0
         build, sizes, executable, built = pack(src, repo, out, options.archive, options.variant,
                                                require_inventory=options.require_inventory)

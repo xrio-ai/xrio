@@ -2807,47 +2807,60 @@ class MacPackTest(unittest.TestCase):
         self.assertEqual(links_of(archive), MAC_LINKS)
         self.assertEqual(pack.MACOS.left_out, {})
 
-    def test_release_inventory_tracks_the_shader_cache_only_when_the_archive_carries_it(self):
+    def test_release_pack_omits_the_framework_shader_cache(self):
         from source_inputs import ANGLE_METAL_CACHE
 
         name = f"{VERSIONED}/Resources/gpu_shader_cache.bin"
         cache = b"precompiled shader cache"
         self.fixture.rebuilt(name, cache)
-        targets = MAC_FILES | {name}
-        self.fixture.write_capture("mac", ["chrome/VERSION"], targets)
+        self.fixture.write_capture("mac", ["chrome/VERSION"], MAC_FILES | {name})
         capture_path = self.fixture.out / "xrio-source-manifest.json"
+        capture = json.loads(capture_path.read_text())
+        capture["fetched"] = {ANGLE_METAL_CACHE: {"sha256": sha256(cache)}}
+        capture_path.write_text(json.dumps(capture))
 
-        def record_fetched():
-            capture = json.loads(capture_path.read_text())
-            capture["fetched"] = {ANGLE_METAL_CACHE: {"sha256": sha256(cache)}}
-            capture_path.write_text(json.dumps(capture))
+        archive = self.fixture.pack()
+        self.assertEqual(set(files_of(archive)), MAC_EXPECTED)
+        self.assertEqual(links_of(archive), MAC_LINKS)
+        paths, status, error = self.list_paths()
+        self.assertEqual(status, 0, error)
+        self.assertNotIn(name, paths)
+        self.assertEqual((self.fixture.out / name).read_bytes(), cache)
 
-        record_fetched()
-        reviewed = self.fixture.repo / "browser/license-inventory/darwin-arm64.json"
-        reviewed.write_text('{"platform":"darwin-arm64","findings":[]}')
-        self.fixture.write_capture("mac", ["chrome/VERSION"], targets)
-        with self.assertRaisesRegex(pack.PackError, "packed shader cache has no captured input"):
+    def test_release_pack_still_checks_the_recorded_shader_cache(self):
+        name = f"{VERSIONED}/Resources/gpu_shader_cache.bin"
+        self.fixture.rebuilt(name, b"precompiled shader cache")
+        changed = self.fixture.out / name
+        changed.write_bytes(b"different shader cache")
+        os.utime(changed, (1_000_000_000, 1_000_000_000))
+        with self.assertRaisesRegex(pack.PackError, "Chromium.app is not the one build.sh recorded"):
             self.fixture.pack()
-        record_fetched()
-        with self.assertRaisesRegex(pack.PackError, "Precompiled shader cache"):
+
+    def test_release_pack_refuses_a_link_to_the_omitted_shader_cache(self):
+        resource = f"{VERSIONED}/Resources"
+        cache = "gpu_shader_cache.bin"
+        self.fixture.rebuilt(f"{resource}/{cache}", b"precompiled shader cache")
+        (self.fixture.out / f"{resource}/cache-link").symlink_to(cache)
+        self.fixture.record()
+        with self.assertRaisesRegex(pack.PackError, "links to the omitted ANGLE Metal shader cache"):
             self.fixture.pack()
+
+    def test_release_inventory_refuses_a_renamed_shader_cache(self):
+        from source_inputs import ANGLE_METAL_CACHE
 
         renamed = f"{VERSIONED}/Resources/other_cache.bin"
-        (self.fixture.out / name).rename(self.fixture.out / renamed)
-        self.fixture.record()
+        cache = b"precompiled shader cache"
+        self.fixture.rebuilt(renamed, cache)
         self.fixture.write_capture("mac", ["chrome/VERSION"], MAC_FILES | {renamed},
                                    inputs={renamed: ["generated/cache.bin"], "generated/cache.bin": [f"../../{ANGLE_METAL_CACHE}"]})
         with self.assertRaisesRegex(pack.PackError, "packed shader cache has no captured input"):
             self.fixture.pack()
-        record_fetched()
+        capture_path = self.fixture.out / "xrio-source-manifest.json"
+        capture = json.loads(capture_path.read_text())
+        capture["fetched"] = {ANGLE_METAL_CACHE: {"sha256": sha256(cache)}}
+        capture_path.write_text(json.dumps(capture))
         with self.assertRaisesRegex(pack.PackError, "Precompiled shader cache"):
             self.fixture.pack()
-
-        (self.fixture.out / renamed).unlink()
-        self.fixture.record()
-        self.fixture.write_capture("mac", ["chrome/VERSION"], MAC_FILES)
-        record_fetched()
-        self.assertNotIn(name, files_of(self.fixture.pack()))
 
     def test_release_pack_refuses_a_changed_sdk_definition(self):
         sdk_path = "usr/include/mach/exc.defs"
