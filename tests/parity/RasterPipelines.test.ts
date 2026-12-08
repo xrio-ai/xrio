@@ -95,8 +95,7 @@ const finish = (reading) => {
   document.body.append(report);
 };
 const hidden = () => finish({ shown: 0, error: 'the page was hidden' });
-if (document.visibilityState !== 'visible') hidden();
-document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') hidden(); });
+setInterval(() => { if (document.visibilityState !== 'visible') hidden(); }, 200);
 (async () => {
   for (let i = 0; i < 5; i++) await frame();
   for (const html of contents) {
@@ -135,8 +134,7 @@ const finish = (reading) => {
   document.body.append(report);
 };
 const hidden = () => finish({ settled: false, quiet: -1, reads: [], error: 'the page was hidden' });
-if (document.visibilityState !== 'visible') hidden();
-document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') hidden(); });
+setInterval(() => { if (document.visibilityState !== 'visible') hidden(); }, 200);
 (async () => {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 8;
@@ -182,11 +180,76 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 })().catch((error) => finish({ settled: false, quiet: -1, reads: [], error: String(error) }));
 </script>`
 
+/**
+ * A page that copies a canvas into a WebGL texture, timing each copy to the
+ * end of a pixel read: a plain copy, then, where `converts`, one that
+ * converts the canvas to Display P3. WebGL makes such copies on a GL context
+ * of its own, which compiles a program for each conversion the first time:
+ * on an Apple silicon Mac, a conversion to Display P3 first costs 150 ms or
+ * more, and a few once compiled.
+ */
+const copyingPage = (converts: boolean) =>
+  `<!doctype html>
+<body style="background:#fff"><p>Xrio</p><script>
+const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+let finished = false;
+const finish = (reading) => {
+  if (finished) return;
+  finished = true;
+  const report = document.createElement('pre');
+  report.id = 'report';
+  report.setAttribute('data-reading', JSON.stringify(reading));
+  document.body.append(report);
+};
+const hidden = () => finish({ plain: -1, converted: -1, error: 'the page was hidden' });
+setInterval(() => { if (document.visibilityState !== 'visible') hidden(); }, 200);
+(async () => {
+  const source = document.createElement('canvas');
+  source.width = source.height = 256;
+  const context = source.getContext('2d');
+  const gradient = context.createLinearGradient(0, 0, 256, 256);
+  gradient.addColorStop(0, 'rgba(200,40,40,0.6)');
+  gradient.addColorStop(1, 'rgba(40,40,200,0.9)');
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 256, 256);
+  const target = document.createElement('canvas');
+  target.width = target.height = 8;
+  document.body.append(target);
+  const gl = target.getContext('webgl2');
+  if (gl === null) return finish({ plain: -1, converted: -1, error: 'no WebGL 2 context' });
+  const pixels = new Uint8Array(4);
+  const sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  const copy = (space) => {
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.unpackColorSpace = space;
+    const started = performance.now();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    sync();
+    const time = performance.now() - started;
+    gl.deleteTexture(texture);
+    return time;
+  };
+  for (let i = 0; i < 20; i++) {
+    await frame();
+    sync();
+  }
+  const plain = copy('srgb');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  finish({ plain, converted: ${converts} ? copy('display-p3') : -1, error: '' });
+})().catch((error) => finish({ plain: -1, converted: -1, error: String(error) }));
+</script>`
+
 /** Indexes of `kinds` read from a query's `show`, such as `0,5,9`. */
 const shownIn = (url: URL): ReadonlyArray<number> =>
   (url.searchParams.get("show") ?? "").split(",").filter((index) => index !== "").map(Number)
 
-/** Serves the drawing page at `draw`, the reading page at `read` and an empty page elsewhere, on 127.0.0.1. */
+/**
+ * Serves the drawing page at `draw`, the reading page at `read`, the copying
+ * page at `copy`, converting where `convert` is `1`, and an empty page
+ * elsewhere, on 127.0.0.1.
+ */
 const serve = Effect.fn("RasterPipelines.serve")(function*() {
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1")
@@ -194,6 +257,8 @@ const serve = Effect.fn("RasterPipelines.serve")(function*() {
       ? drawingPage(shownIn(url))
       : url.pathname === "/read"
       ? readingPage(shownIn(url))
+      : url.pathname === "/copy"
+      ? copyingPage(url.searchParams.get("convert") === "1")
       : "<!doctype html><body>"
     response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(body)
   })
@@ -201,6 +266,8 @@ const serve = Effect.fn("RasterPipelines.serve")(function*() {
 })
 
 const Drawn = Schema.Struct({ shown: Schema.Int, error: Schema.String })
+
+const Copied = Schema.Struct({ plain: Schema.Finite, converted: Schema.Finite, error: Schema.String })
 
 const KindRead = Schema.Struct({ name: Schema.String, read: Schema.Finite, gap: Schema.Finite })
 type KindRead = typeof KindRead.Type
@@ -304,6 +371,32 @@ const trial = Effect.fn("RasterPipelines.trial")(
   Effect.scoped
 )
 
+/**
+ * One copying trial in `connection`'s browser, its pages served from `base`:
+ * a Session's page copies a canvas into WebGL, converting it to Display P3
+ * where `converts`, then stays open on an empty page; another Session's page
+ * then times its own first conversion. Returns that time.
+ */
+const copyTrial = Effect.fn("RasterPipelines.copyTrial")(
+  function*(connection: Launched, base: string, converts: boolean) {
+    const gpu = yield* gpuProcessId(connection)
+    const copying = yield* Page.open(yield* BrowserContext.make(connection))
+    yield* placeWindow(connection, copying, 0)
+    yield* Page.navigate(copying, `${base}copy?convert=${converts ? 1 : 0}`, navigateOptions)
+    const made = yield* reportOf(copying, Copied, { attribute: "data-reading" })
+    assert.strictEqual(made.error, "", "the copying page made its copies")
+    yield* Page.navigate(copying, `${base}blank`, navigateOptions)
+    const reading = yield* Page.open(yield* BrowserContext.make(connection))
+    yield* placeWindow(connection, reading, 1)
+    yield* Page.navigate(reading, `${base}copy?convert=1`, navigateOptions)
+    const read = yield* reportOf(reading, Copied, { attribute: "data-reading" })
+    assert.strictEqual(read.error, "", "the reading page made its copies")
+    assert.strictEqual(yield* gpuProcessId(connection), gpu, "one GPU process ran the whole trial")
+    return read.converted
+  },
+  Effect.scoped
+)
+
 const median = (values: ReadonlyArray<number>): number => {
   const sorted = values.toSorted((a, b) => a - b)
   return sorted[Math.floor(sorted.length / 2)] ?? Number.NaN
@@ -368,5 +461,36 @@ layer(NodeServices.layer, { excludeTestServices: true })("raster pipelines", (it
         }
       }),
     900_000
+  )
+
+  // Trials alternate: in half, the first Session's page converts a copy to
+  // Display P3, and in the other half it makes only a plain copy.
+  it.effect(
+    "a WebGL copy's conversion another Session's page made first costs a Session's page what a new one does",
+    () =>
+      Effect.gen(function*() {
+        const base = yield* serve()
+        const afterOther: Array<number> = []
+        const fresh: Array<number> = []
+        for (let index = 0; index < trials; index++) {
+          const converts = index % 2 === 0
+          const connection = yield* launch()
+          const converted = yield* copyTrial(connection, base, converts)
+          yield* closeBrowser(connection)
+          ;(converts ? afterOther : fresh).push(converted)
+        }
+        const table = JSON.stringify({ afterOther, fresh })
+        assert.isFalse(
+          warmerAfterOther(afterOther, fresh),
+          `a conversion read warm after another Session's page made one, in ms: ${table}`
+        )
+        // On macOS, where WebGL draws on Metal, a new conversion reads over
+        // 50 ms, so that the case is seen to time the compile: on an Apple
+        // silicon Mac, 150 to 190 ms.
+        if (process.platform === "darwin") {
+          assert.isAbove(median(fresh), compiledBound, `on macOS, the reads see the conversion compile: ${table}`)
+        }
+      }),
+    300_000
   )
 })
