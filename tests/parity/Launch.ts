@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
 import { Browser, Connection, PipeTransport } from "@xrio-dev/driver"
-import { Duration, Effect, FileSystem, Schedule, Schema } from "effect"
+import { Duration, Effect, FileSystem, Option, Schedule, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomUUID } from "node:crypto"
 
@@ -13,13 +13,29 @@ class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySet
 }) {}
 
 /**
- * The IDs of the browser's child processes, as `SystemInfo.getProcessInfo`
- * gives them, or none if the browser does not answer.
+ * Processes a browser's scope waited for were still running when the wait
+ * ended, after the browser's own exit. Nothing else would end them: the
+ * spawner ends a browser's child processes only while the browser runs.
+ */
+class BrowserProcessesLeft extends Schema.TaggedError<BrowserProcessesLeft>()("BrowserProcessesLeft", {
+  message: Schema.String
+}) {}
+
+/** One of the browser's child processes, as `SystemInfo.getProcessInfo` gives it. */
+export interface ChildProcessInfo {
+  readonly id: number
+  /** What the process is, such as `renderer`, `gpu-process` or a utility's service. */
+  readonly type: string
+}
+
+/**
+ * The browser's child processes, as `SystemInfo.getProcessInfo` gives them,
+ * or none if the browser does not answer.
  */
 export const childProcesses = Effect.fn("Launch.childProcesses")(function*(connection: Connection.Connection) {
   const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {}, { timeout: Duration.seconds(5) })
-  return processInfo.filter((info) => info.type !== "browser").map((info) => info.id)
-}, Effect.orElseSucceed((): ReadonlyArray<number> => []))
+  return processInfo.filter((info) => info.type !== "browser").map(({ id, type }) => ({ id, type }))
+}, Effect.orElseSucceed((): ReadonlyArray<ChildProcessInfo> => []))
 
 /**
  * Whether a process of this ID has not ended. Node's test sends no signal; on
@@ -35,11 +51,29 @@ export const running = (id: number): boolean => {
   }
 }
 
-/** Waits until none of the processes `ids` names is running. */
-const ended = (ids: ReadonlyArray<number>) =>
-  Effect.sync(() => ids.some(running)).pipe(
-    Effect.repeat({ until: (left) => !left, schedule: Schedule.spaced("50 millis") })
+/**
+ * Waits until none of the processes `ids` names is running, for `bound`, and
+ * fails naming those still running after it.
+ */
+export const processesEnded = Effect.fn("Launch.processesEnded")(function*(
+  ids: ReadonlyArray<number>,
+  bound: Duration.Input
+) {
+  yield* Effect.sync(() => !ids.some(running)).pipe(
+    Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("50 millis") }),
+    Effect.timeoutOrElse({
+      duration: bound,
+      orElse: () =>
+        Effect.fail(
+          new BrowserProcessesLeft({
+            message: `Still running ${Duration.format(Duration.fromInputUnsafe(bound))} after the browser's exit: ${
+              ids.filter(running).join(", ")
+            }`
+          })
+        )
+    })
   )
+})
 
 /**
  * Selects native eligibility comparison entries while keeping the driver's
@@ -78,7 +112,9 @@ export const launchScreen = { width: 1920, height: 1080 }
  * rather than skip, since a parity run that checked nothing must not pass.
  *
  * Returns the connection, an `exitCode` effect so a regression can check
- * clean shutdown, and the `userDataDir` the browser was started with.
+ * clean shutdown, the `userDataDir` the browser was started with, and
+ * `waited`, the IDs of the processes the scope waits for after the browser's
+ * exit: on Windows, its child processes, and any process a test adds.
  *
  * `existingUserDataDir` lets a regression prepare installed components before
  * launch. Its caller owns that directory, its `Local State` and `Preferences`
@@ -102,10 +138,11 @@ export const launchScreen = { width: 1920, height: 1080 }
  * regression that shows the browser holds without them, as when a user starts
  * it without the Engine.
  *
- * Closing the scope asks the browser to close and waits for it to exit, and
- * on Windows for its child processes to end, for `browserExitBound`, before
- * it and its child processes are killed; only then
- * is a temporary user data directory removed. With `XRIO_BROWSER_LOG_DIR`, each browser's complete
+ * Closing the scope asks the browser to close and waits for it to exit, for
+ * `browserExitBound`, before it and its child processes are killed. Once it
+ * has exited, the processes in `waited` are waited for, for as long again;
+ * any still running then fail the close with `BrowserProcessesLeft`. Only
+ * then is a temporary user data directory removed. With `XRIO_BROWSER_LOG_DIR`, each browser's complete
  * stderr goes to a `parity-*.log` file there, which the native-assertion checker
  * reads, and before it is killed the browser gets as long as
  * `Browser.keepStderrIn` waits for its processes to close their stderr.
@@ -176,31 +213,42 @@ export const launch = Effect.fn("Launch.launch")(function*(
   )
   const stderr = stderrFile === undefined ? undefined : yield* Browser.keepStderrIn(handle.stderr, stderrFile)
   const connection = yield* Connection.make(yield* PipeTransport.make(handle))
+  // On Windows nothing ends a browser's child processes with it, and its
+  // network service has still held its files after the browser exited. They
+  // are read while the browser answers: once it starts, whenever a test asks
+  // it to close, and as the scope closes, since by then a test may have
+  // closed it. Elsewhere the spawner waits for the browser's process group.
+  const waited = new Set<number>()
+  const readChildren = process.platform === "win32"
+    ? childProcesses(connection).pipe(Effect.map((children) => children.forEach(({ id }) => waited.add(id))))
+    : Effect.void
+  const send: Connection.Connection["send"] = (method, ...rest) =>
+    method === "Browser.close"
+      ? Effect.andThen(readChildren, connection.send(method, ...rest))
+      : connection.send(method, ...rest)
   // Added last, so it runs first: the browser closes itself while the
   // connection is still open, and its exit is waited for before it would be
   // killed. Its exit, not its pipe's close: the pipe closes while the browser
   // is still writing its profile, and on Windows a killed browser's files
   // stay open or pending deletion for a time after it ends, so removing the
-  // directory then fails. On Windows its child processes are waited for too:
-  // nothing ends them with the browser there, and its network service has
-  // still held its files after the browser exited. Elsewhere the spawner
-  // waits for the browser's process group. The stderr reader then records
-  // whether every process closed its end.
+  // directory then fails. A browser that has not exited is killed with its
+  // child processes; one that has is followed by its child processes, and
+  // any still running then fail the close. The stderr reader records whether
+  // every process closed its end, either way.
   yield* Effect.addFinalizer(() =>
     Effect.gen(function*() {
-      const children = process.platform === "win32" ? yield* childProcesses(connection) : []
-      yield* connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(Effect.ignore)
-      yield* handle.exitCode
-      yield* ended(children)
+      yield* send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(Effect.ignore)
+      const exited = yield* handle.exitCode.pipe(Effect.ignore, Effect.timeoutOption(browserExitBound))
+      if (Option.isSome(exited)) yield* processesEnded([...waited], browserExitBound)
     }).pipe(
-      Effect.timeout(browserExitBound),
-      Effect.ignore,
-      Effect.andThen(stderr === undefined ? Effect.void : stderr.finish)
+      Effect.ensuring(stderr === undefined ? Effect.void : stderr.finish),
+      Effect.orDie
     )
   )
   // As the driver does, a browser that started is one that answers.
   yield* connection.send("Browser.getVersion", {}, { timeout: Duration.seconds(30) })
-  return { ...connection, exitCode: handle.exitCode, userDataDir }
+  yield* readChildren
+  return { ...connection, send, exitCode: handle.exitCode, userDataDir, waited }
 })
 
 /** A browser `launch` started: its connection, and its exit code once it ends. */
