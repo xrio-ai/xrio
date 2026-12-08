@@ -15,7 +15,7 @@ import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { killNetworkService } from "./NetworkService.ts"
 import { listen } from "./Server.ts"
-import { personasHere, withoutPersonas } from "./Skips.ts"
+import { buildPersonaSkip, personasHere, withoutPersonas } from "./Skips.ts"
 
 class FixtureFailure extends Schema.TaggedError<FixtureFailure>()("FixtureFailure", { cause: Schema.Unknown }) {}
 
@@ -512,8 +512,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
 
   it.effect.skipIf(!implemented.has("operatingSystemAdmission"))(
     "refuses macOS Personas before allocating a context",
-    () =>
+    (test) =>
       Effect.gen(function*() {
+        const noPersona = yield* buildPersonaSkip
+        test.skip(noPersona !== undefined, noPersona)
         const connection = yield* launch()
         const { product } = yield* connection.send("Browser.getVersion", {})
         const base = windowsSession(product.slice(product.indexOf("/") + 1))
@@ -552,8 +554,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       }
     }).pipe(Effect.scoped))
 
-  it.effect("refuses a Linux Persona without its desktop, or with what Chrome on Linux started without switches does not give pages, before allocating a context", () =>
+  it.effect("refuses a Linux Persona without its desktop, or with what Chrome on Linux started without switches does not give pages, before allocating a context", (test) =>
     Effect.gen(function*() {
+      const noPersona = yield* buildPersonaSkip
+      test.skip(noPersona !== undefined, noPersona)
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
@@ -604,8 +608,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
 
   it.effect.skipIf(!implemented.has("operatingSystemAdmission"))(
     "refuses a Linux desktop on a Persona of another operating system before allocating a context",
-    () =>
+    (test) =>
       Effect.gen(function*() {
+        const noPersona = yield* buildPersonaSkip
+        test.skip(noPersona !== undefined, noPersona)
         const connection = yield* launch()
         const { product } = yield* connection.send("Browser.getVersion", {})
         const base = windowsSession(product.slice(product.indexOf("/") + 1))

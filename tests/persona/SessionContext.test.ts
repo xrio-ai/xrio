@@ -5,11 +5,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import { launch, read, runningVersion, windowsSession } from "./Sessions.ts"
 import { serve } from "./Site.ts"
 
 layer(NodeServices.layer, { excludeTestServices: true })("Xrio.createSessionContext", (it) => {
+  skipAllWithoutPersonas()
+
   const run = it.effect.skipIf(!implemented.has("sessionContext"))
 
   run("creates a Session's context, in which the probe page loads", () =>

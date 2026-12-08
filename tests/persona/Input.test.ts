@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import { windowsUsKeyboardLayout } from "./Measured.ts"
 import { usKeyboardLayout } from "./MeasuredLinux.ts"
@@ -17,6 +18,8 @@ import {
 import { windowScopes } from "./Site.ts"
 
 layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
+  skipAllWithoutPersonas()
+
   it.effect.skipIf(!implemented.has("input"))(
     "every window reports its own Session's pointer and touch points",
     () =>

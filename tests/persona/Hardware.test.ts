@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import { linuxMeasuredFor } from "./MeasuredLinux.ts"
 import {
@@ -41,6 +42,8 @@ const assertHardware = (results: ReadonlyArray<SessionRead>) => {
 }
 
 layer(NodeServices.layer, { excludeTestServices: true })("Hardware", (it) => {
+  skipAllWithoutPersonas()
+
   const run = it.effect.skipIf(!implemented.has("hardware"))
 
   run("every scope reports its own Session's cores, memory and CPU tier", () =>

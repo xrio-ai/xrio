@@ -4,11 +4,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import { readOperatingSystemSessions } from "./Sessions.ts"
 import { windowScopes } from "./Site.ts"
 
 layer(NodeServices.layer, { excludeTestServices: true })("Battery", (it) => {
+  skipAllWithoutPersonas()
+
   it.effect.skipIf(!implemented.has("battery"))(
     "every window reports a battery on mains power and full, never the host's own",
     () =>

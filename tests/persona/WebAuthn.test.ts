@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import type { BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import {
   launch,
@@ -134,6 +135,8 @@ const assertEachSystem = (sessionsFor: (version: string) => ReadonlyArray<Browse
   })
 
 layer(NodeServices.layer, { excludeTestServices: true })("WebAuthn", (it) => {
+  skipAllWithoutPersonas()
+
   it.effect.skipIf(!implemented.has("webAuthn"))(
     "each Windows Session answers WebAuthn's capability checks as Chrome on Windows does but for the payment extension, in its page and a cross-site frame, and a BrowserContext without a Persona as Chrome on its Linux host",
     () => assertEachSystem(operatingSystemSessionsFor).pipe(Effect.scoped)

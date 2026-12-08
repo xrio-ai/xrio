@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { expectedPlatform, expectedUserAgent, operatingSystemRefusal } from "./Expected.ts"
 import { assertUnload } from "./FieldTrials.ts"
 import { implemented } from "./implemented.ts"
@@ -22,6 +23,8 @@ import {
 import { headerValue, scopes } from "./Site.ts"
 
 layer(NodeServices.layer, { excludeTestServices: true })("Operating system", (it) => {
+  skipAllWithoutPersonas()
+
   const run = it.effect.skipIf(!implemented.has("operatingSystem"))
 
   it.effect.skipIf(!implemented.has("operatingSystemAdmission"))(

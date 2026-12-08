@@ -6,7 +6,7 @@ import { Effect, Schema } from "effect"
 import { windowsSession } from "../persona/Sessions.ts"
 import { serve } from "../persona/Site.ts"
 import { launch } from "./Launch.ts"
-import { personasHere, withoutPersonas } from "./Skips.ts"
+import { buildPersonaSkip, personasHere, withoutPersonas } from "./Skips.ts"
 
 const availabilitySchema = Schema.Tuple([Schema.Boolean, Schema.Boolean, Schema.Boolean])
 
@@ -81,8 +81,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session admission", (i
       }
     ] as const
   ) {
-    it.effect(`refuses ${name} before allocation and leaves ordinary contexts usable`, () =>
+    it.effect(`refuses ${name} before allocation and leaves ordinary contexts usable`, (test) =>
       Effect.gen(function*() {
+        const noPersona = yield* buildPersonaSkip
+        test.skip(noPersona !== undefined, noPersona)
         const connection = yield* launch(switches)
         const { product } = yield* connection.send("Browser.getVersion", {})
         const ordinary = yield* BrowserContext.make(connection)

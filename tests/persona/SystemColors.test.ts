@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import { linuxSystemColors, windowsSystemColors } from "./Measured.ts"
 import { linuxMeasuredFor } from "./MeasuredLinux.ts"
@@ -38,6 +39,8 @@ const readSystemColorSessions = Effect.gen(function*() {
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("SystemColors", (it) => {
+  skipAllWithoutPersonas()
+
   const run = it.effect.skipIf(!implemented.has("systemColors"))
 
   run(

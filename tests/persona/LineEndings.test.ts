@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import type { BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import {
   launch,
@@ -58,6 +59,8 @@ const assertEachSystem = (sessionsFor: (version: string) => ReadonlyArray<Browse
   })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Native line endings", (it) => {
+  skipAllWithoutPersonas()
+
   it.effect.skipIf(!implemented.has("lineEndings"))(
     "each scope of a Windows Session ends lines as Chrome on Windows does, and a BrowserContext without a Persona as its Linux host",
     () => assertEachSystem(operatingSystemSessionsFor).pipe(Effect.scoped)

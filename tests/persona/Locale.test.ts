@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import { launch, read, readBothSessions, requestHeaders, runningVersion, windowsSession } from "./Sessions.ts"
 import { headerValue, scopes, serve } from "./Site.ts"
@@ -20,6 +21,8 @@ const readWithoutSettings = Effect.gen(function*() {
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Timezone and languages", (it) => {
+  skipAllWithoutPersonas()
+
   it.effect.skipIf(!implemented.has("timezone"))(
     "every scope keeps its own Session's time zone",
     () =>

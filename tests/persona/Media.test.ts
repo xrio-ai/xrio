@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import type { BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import { windowsMedia } from "./Measured.ts"
 import { linuxMedia } from "./MeasuredLinux.ts"
@@ -137,6 +138,8 @@ const readMediaSessions = readEachSession(mediaSessionsFor, readMedia)
 const mediaScopes = ["page", "frame", "worker"] as const
 
 layer(NodeServices.layer, { excludeTestServices: true })("Media", (it) => {
+  skipAllWithoutPersonas()
+
   it.effect.skipIf(!implemented.has("mediaDevices"))(
     "every window lists one blank entry for each kind of device its Session has, and refuses capture without permission",
     () =>

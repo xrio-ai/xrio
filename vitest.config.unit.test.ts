@@ -118,4 +118,14 @@ describe("the configuration", () => {
     assert.isUndefined(unitFilesAtOnce(16, ["--project", "unit", "--project", "ratios", "-t", "run"]))
     assert.isUndefined(unitFilesAtOnce(16, ["run", "--project", "unit", "--project", "ratios", "--watch"]))
   })
+
+  it("asks the build whether it applies Personas before the parity and Persona projects, and before no other", () => {
+    const projects =
+      configFor(16, ["run"]).test?.projects?.flatMap((project) =>
+        typeof project === "object" && "test" in project && project.test !== undefined ? [project.test] : []
+      ) ?? []
+    const asking = projects.filter((project) => project.globalSetup !== undefined)
+    assert.sameMembers(asking.map((project) => project.name), ["parity", "persona"])
+    for (const project of asking) assert.deepStrictEqual(project.globalSetup, ["tests/NoPersonaSetup.ts"])
+  })
 })

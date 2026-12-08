@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import type { BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import { googleNetworkVoices } from "./Measured.ts"
 import { linuxSessionsFor, readEachSession, readSound, speechSessionsFor } from "./Sessions.ts"
@@ -28,6 +29,8 @@ const expectedVoices = (session: BrowserContext.SessionSettings) =>
   }))
 
 layer(NodeServices.layer, { excludeTestServices: true })("Speech", (it) => {
+  skipAllWithoutPersonas()
+
   const run = it.effect.skipIf(!implemented.has("speech"))
 
   run("every window lists its own Session's voices, then Google Chrome's network voices", () =>

@@ -204,6 +204,8 @@ export const configFor = (threads: number, startedWith: ReadonlyArray<string>) =
           test: {
             name: "parity",
             setupFiles,
+            // Asks the build whether it applies Personas (tests/NoPersonaSetup.ts).
+            globalSetup: ["tests/NoPersonaSetup.ts"],
             include: ["tests/parity/**/*.test.ts"],
             exclude: ["tests/parity/**/*.unit.test.ts", "**/node_modules/**"],
             // Twelve files at once: the tests mostly wait on their browsers'
@@ -272,6 +274,8 @@ export const configFor = (threads: number, startedWith: ReadonlyArray<string>) =
           test: {
             name: "persona",
             setupFiles,
+            // Asks the build whether it applies Personas (tests/NoPersonaSetup.ts).
+            globalSetup: ["tests/NoPersonaSetup.ts"],
             include: ["tests/persona/**/*.test.ts"],
             exclude: ["tests/persona/**/*.unit.test.ts", "**/node_modules/**"],
             // Four files at once, so that the suite's memory is bounded by its

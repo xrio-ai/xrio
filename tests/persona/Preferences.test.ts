@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
+import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import { hintedRequests, preferenceSessionsFor, readSessions, requestHeaders } from "./Sessions.ts"
 import { headerValue, windowScopes } from "./Site.ts"
@@ -16,6 +17,8 @@ const chromeAccentColor = "#0075ff"
 const reduce = (on: boolean) => on ? "reduce" : "no-preference"
 
 layer(NodeServices.layer, { excludeTestServices: true })("Preferences", (it) => {
+  skipAllWithoutPersonas()
+
   const run = it.effect.skipIf(!implemented.has("preferences"))
 
   run(
