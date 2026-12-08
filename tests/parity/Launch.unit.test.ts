@@ -24,16 +24,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("Launch's wait for a br
     Effect.gen(function*() {
       const sleeping = yield* sleeper(1_000)
       assert.isTrue(running(sleeping.pid), "the process runs as the wait starts")
-      yield* processesEnded([sleeping.pid], "30 seconds")
+      yield* processesEnded([{ id: sleeping.pid, type: "sleeper" }], "30 seconds")
       assert.isFalse(running(sleeping.pid))
     }))
 
   it.effect("fails naming the processes still running at its bound", () =>
     Effect.gen(function*() {
       const sleeping = yield* sleeper(60_000)
-      const error = yield* Effect.flip(processesEnded([sleeping.pid], "200 millis"))
+      const error = yield* Effect.flip(processesEnded([{ id: sleeping.pid, type: "sleeper" }], "200 millis"))
       assert.strictEqual(error._tag, "BrowserProcessesLeft")
-      assert.include(error.message, String(sleeping.pid))
+      assert.include(error.message, `${sleeping.pid} (sleeper)`)
     }))
 
   it.effect("returns at once with nothing to wait for", () => processesEnded([], "1 second"))
