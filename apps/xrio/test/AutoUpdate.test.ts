@@ -300,17 +300,18 @@ const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
   )
 
 describe.skipIf(process.platform === "win32")("autoUpdate", () => {
-  beforeEach(() => {
+  beforeEach(({ onTestFinished }) => {
     // A shared root can make launch cleanup wait for another test's launcher.
-    // Use a short path for browser sockets and set it before the hook can time out.
+    // Keep the root short enough for browser sockets.
     const previous = process.env["TMPDIR"]
     const temporaryRoot = mkdtempDisposableSync("/tmp/xrio-")
-    process.env["TMPDIR"] = temporaryRoot.path
-    return () => {
+    // Vitest discards a setup hook's return value when the hook times out.
+    onTestFinished(() => {
       if (previous === undefined) delete process.env["TMPDIR"]
       else process.env["TMPDIR"] = previous
       temporaryRoot.remove()
-    }
+    })
+    process.env["TMPDIR"] = temporaryRoot.path
   })
 
   // On the live clock, so that the time the default file says is compared with when the archive was asked for.
