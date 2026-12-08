@@ -259,7 +259,7 @@ describe("xrio search", () => {
             url: "https://example.com/?q=a\\b",
             title: "Rivers\n\n2. Forged\u001b[31m",
             snippet: "Line\u2028Break \u202Eright",
-            sitelinks: [{ title: "Back\\slash", url: "https://example.com/a?q=\\" }]
+            sitelinks: [{ title: "Back\\slash, \\u2028 as text", url: "https://example.com/a?q=\\" }]
           }],
           peopleAlsoAsk: ["Why\r?"],
           relatedSearches: []
@@ -277,7 +277,8 @@ describe("xrio search", () => {
           // A URL as the parser writes it, its backslash kept one, so that it leads where the result does.
           "   https://example.com/?q=a\\b",
           "   Line\\u2028Break \\u202eright",
-          "   - Back\\\\slash: https://example.com/a?q=\\",
+          // A backslash kept one before an `s`, and doubled before a `u`, where the text of an escape follows it.
+          "   - Back\\slash, \\\\u2028 as text: https://example.com/a?q=\\",
           "",
           "People also ask:",
           "- Why\\u000d?",
