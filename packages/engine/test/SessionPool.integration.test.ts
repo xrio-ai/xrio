@@ -179,10 +179,11 @@ const lifecycleReports = (received: ReadonlyArray<{ readonly line: string }>) =>
 // A page that reports, as one `/visibility-report` request 3 seconds after it
 // starts, the number its URL's fragment gives it, which the site never sees,
 // whether it read itself hidden at any of its checks every 50 milliseconds,
-// and how many animation frames it got in its last second. A covered window's page turns hidden about a second after
-// it loads, where the browser follows windows' occlusion, as on macOS. It
-// checks by polling rather than with a `visibilitychange` listener, which
-// leaves what the page runs the same whether or not it turns hidden.
+// and how many animation frames it got in its last second. A covered
+// window's page turns hidden about a second after it loads, where the
+// browser follows windows' occlusion, as on macOS. It checks by polling
+// rather than with a `visibilitychange` listener, which leaves what the page
+// runs the same whether or not it turns hidden.
 const visibilityPage = `<!DOCTYPE html><script>
 const start = performance.now()
 let hidden = false
@@ -759,7 +760,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         for (const session of sessions) {
           assert.strictEqual(session.browserContext.connection, sessions[0]?.browserContext.connection)
         }
-        // Each page's window opens where the one before it did, over it.
+        // Each page's window opens where the one before it did.
         const pages = yield* Effect.forEach(sessions, (session) => session.openPage)
         yield* Effect.forEach(
           pages,

@@ -35,7 +35,7 @@ const Reading = Schema.Struct({ hidden: Schema.Boolean, frames: Schema.Number })
 /**
  * Opens a page in each of three BrowserContexts of one browser, as the
  * Engine opens its Sessions' pages: each page's window opens where the one
- * before it did, over it. Returns each page's reading, in the order opened.
+ * before it did. Returns each page's reading, in the order opened.
  */
 const readOverlappingPages = Effect.fn("readOverlappingPages")(function*() {
   const server = createServer((_request, response) => {
@@ -59,7 +59,7 @@ const readOverlappingPages = Effect.fn("readOverlappingPages")(function*() {
 
 layer(NodeServices.layer, { excludeTestServices: true })("Overlapping windows", (it) => {
   // The driver's switch `--disable-backgrounding-occluded-windows`.
-  it.effect("each page stays visible and gets its animation frames while later pages' windows cover its own", () =>
+  it.effect("each page stays visible and gets its animation frames while their windows overlap", () =>
     Effect.gen(function*() {
       const readings = yield* readOverlappingPages()
       assert.deepStrictEqual(readings.map(({ hidden }) => hidden), [false, false, false])

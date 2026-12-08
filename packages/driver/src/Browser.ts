@@ -359,10 +359,11 @@ const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
  *   dialog. Pages cannot observe either.
  * - `--disable-backgrounding-occluded-windows`: a page whose window another
  *   window covers stays visible. Each page the driver opens gets a window of
- *   its own, and every window opens at the same place, so each new one covers
- *   the one before. Where Chromium follows windows' occlusion, as on macOS,
- *   headless too, a covered window's page otherwise turns `hidden` about a
- *   second after it loads, and gets no more animation frames. A real user's
+ *   its own, and every window opens at the same place, so they overlap.
+ *   Where Chromium follows windows' occlusion, as on macOS, headless too, it
+ *   counts a window opened where another is open as covered, and that
+ *   window's page otherwise turns `hidden` about a second after it loads,
+ *   and gets no more animation frames. A real user's
  *   foreground tab is not covered like that. The switch keeps such a page as
  *   an uncovered window's is, in what it reads of its visibility, its
  *   animation frames and its timers. It leaves a page hidden as before
