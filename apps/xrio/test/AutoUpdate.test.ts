@@ -934,7 +934,8 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 60_000 })
 
-  it.effect(
+  // Launch cleanup needs the live clock to give a launcher socket time to start listening.
+  it.live(
     "tries each build once under one claim, whichever builds are tried between, and two begins at once once",
     () => {
       const { layer } = warnings()
