@@ -48,4 +48,30 @@ version 0.1.1
 refused "is not on origin/main" "a public release from a scratch branch" v0.1.1 HEAD public
 bash "$here/check-package-tag.sh" v0.1.1 HEAD private
 refused "is not on origin/main" "a nightly rehearsal from a scratch branch" v0.1.2-next.20261208 HEAD private
+# Check every month and day in generated years against Python's Gregorian
+# calendar, including the centuries that differ from the four-year cycle.
+# shellcheck source=nightly-date.sh
+source "$here/nightly-date.sh"
+python3 - <<'PY_DATES' | while read -r date expected; do
+import datetime
+import random
+
+years = {1000, 1600, 1700, 1800, 1900, 2000, 2100, 2400, 9999}
+years.update(random.Random(20261208).sample(range(1000, 10000), 24))
+for year in sorted(years):
+    for month in range(14):
+        for day in range(33):
+            text = f"{year:04d}{month:02d}{day:02d}"
+            try:
+                datetime.date(year, month, day)
+                valid = "true"
+            except ValueError:
+                valid = "false"
+            print(text, valid)
+PY_DATES
+  actual=false
+  if valid_nightly_date "$date"; then actual=true; fi
+  [[ $actual == "$expected" ]] || { echo "wrong calendar result for $date: $actual" >&2; exit 1; }
+done
+
 echo "check-package-tag.sh: every case passed"

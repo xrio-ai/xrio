@@ -136,12 +136,15 @@ artifacts 20 '{"name":"xrio-image-v0.1.1-next.20261208","expired":false,"id":123
 run --wait-for-artifact 0 "$nightly" "$commit"
 [[ $status == 0 && $out == $'run=20\nversion=0.1.1-next.20261208\nartifact=123' ]] ||
   fail "nightly artifact handoff: status $status, out '$out', err '$err'"
-releases "$nightly:false:true" v0.9.0:false:false v0.1.1-next.20261209:true:true v0.1.1-next.20261239:false:true
+releases "$nightly:false:true" v0.9.0:false:false v0.1.1-next.20261209:true:true v0.1.1-next.20261239:false:true v0.01.2-next.20261209:false:true v0.1.9007199254740992-next.20261209:false:true
 run "$nightly" "$commit"
 [[ $status == 0 && $out == *$'\nalias=next' ]] || fail "nightly alias: status $status, out '$out', err '$err'"
 releases "$nightly:false:true" v0.1.1-next.20261209:false:true
 run "$nightly" "$commit"
 [[ $status == 0 && $out == *$'\nalias=' ]] || fail "older nightly alias: status $status, out '$out', err '$err'"
+releases "$nightly:false:true" v0.1.10-next.20261208:false:true
+run "$nightly" "$commit"
+[[ $status == 0 && $out == *$'\nalias=' ]] || fail "same-date nightly alias: status $status, out '$out', err '$err'"
 mv "$work/stable-runs" "$runs"
 releases v0.1.0:false:false
 

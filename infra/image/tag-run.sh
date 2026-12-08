@@ -20,7 +20,7 @@
 # a tag with no such run, and a run whose artifact, kept 3 days, is gone,
 # saying that the tag's run must be made again before its image is pushed.
 # Across all published releases, latest advances by stable version and
-# next by nightly date. Read that channel's order inside the push job's
+# next by nightly date and base version. Read that channel's order inside the push job's
 # registry turn, so a retry of an older release cannot move its alias.
 # It calls GitHub's API with gh, which reads the job's token from GH_TOKEN,
 # and reads the answers with Python on standard input.
@@ -110,16 +110,23 @@ published = [release["tag_name"] for release in releases
 if tag not in published:
     sys.exit()
 if prerelease:
-    def nightly_date(name):
-        match = re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-next\.([1-9][0-9]{7})", name)
-        if match:
-            try:
-                return datetime.date.fromisoformat(match[1])
-            except ValueError:
-                pass
-        return datetime.date.min
+    part = r"(0|[1-9][0-9]{0,15})"
+    pattern = re.compile(rf"v{part}\.{part}\.{part}-next\.([1-9][0-9]{{7}})")
 
-    if not any(nightly_date(name) > datetime.date.fromisoformat(date) for name in published):
+    def nightly_version(name):
+        match = pattern.fullmatch(name)
+        if match is None:
+            return None
+        base = tuple(map(int, match.groups()[:3]))
+        if max(base) > 2**53 - 1:
+            return None
+        try:
+            return datetime.date.fromisoformat(match[4]), base
+        except ValueError:
+            return None
+
+    current = nightly_version(tag)
+    if not any(other is not None and other > current for other in map(nightly_version, published)):
         print("next")
 else:
     stable = [tuple(map(int, match.groups())) for name in published
