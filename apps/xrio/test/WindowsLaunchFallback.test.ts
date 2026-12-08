@@ -9,7 +9,7 @@ import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Effect, FileSystem } from "effect"
 import { win32 } from "node:path"
 import { withVariable } from "./ProcessVariable.ts"
-import { decoyTaskkill, launchOptions, running, silentWithChild, withFfi } from "./WindowsLaunching.ts"
+import { decoyTaskkill, launchOptions, running, silent, withFfi } from "./WindowsLaunching.ts"
 
 describe.runIf(process.platform === "win32")("a browser's stop on Windows without the system folder", () => {
   // On the live clock, as the browser's start is waited for on it; long, as the stand-ins are copies of Node.
@@ -21,7 +21,7 @@ describe.runIf(process.platform === "win32")("a browser's stop on Windows withou
         const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
         const decoys = win32.join(parent, "path")
         const decoyStarted = yield* decoyTaskkill(decoys)
-        const { browser, started } = yield* silentWithChild(parent)
+        const { browser, started } = yield* silent(parent)
         // As on a Node with no node:ffi.
         const error = yield* withVariable(
           "PATH",
@@ -29,7 +29,7 @@ describe.runIf(process.platform === "win32")("a browser's stop on Windows withou
           withFfi(undefined, Effect.flip(Effect.scoped(Browser.launch(launchOptions(browser, "5 seconds")))))
         )
         assert.include(error.message, "did not answer after starting")
-        assert.isFalse(running(started().browser), "the browser still runs")
+        assert.isFalse(running(started()), "the browser still runs")
         assert.isFalse(decoyStarted(), "the taskkill.exe PATH finds first was started")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 120_000 }

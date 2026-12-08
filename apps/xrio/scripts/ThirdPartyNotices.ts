@@ -1096,7 +1096,8 @@ const workspacePatches = Effect.fn("ThirdPartyNotices.workspacePatches")(functio
   )
   return yield* Effect.forEach(
     Object.entries(settings.patchedDependencies ?? {}),
-    ([key, file]) => Effect.map(patchHeader(root, file), (says): readonly [string, Patch] => [key, { file, says }])
+    ([key, patchFile]) =>
+      Effect.map(patchHeader(root, patchFile), (says): readonly [string, Patch] => [key, { file: patchFile, says }])
   )
 })
 

@@ -33,31 +33,8 @@ export const decoyTaskkill = Effect.fn("WindowsLaunching.decoyTaskkill")(functio
   return () => existsSync(marker)
 })
 
-/**
- * A browser in `folder` that never answers, and starts a child that never
- * ends either, as a browser starts its own processes. Gives its path, and
- * the two process ids, the browser's and its child's, read once it has
- * started them.
- */
-export const silentWithChild = Effect.fn("WindowsLaunching.silentWithChild")(function*(folder: string) {
-  const child = win32.join(folder, "child.exe")
-  yield* windowsProgram(child, "setInterval(() => {}, 1_000)\n")
-  const ids = win32.join(folder, "ids")
-  const browser = win32.join(folder, "silent.exe")
-  yield* windowsProgram(
-    browser,
-    `const started = require("node:child_process").spawn(${JSON.stringify(child)}, { stdio: "ignore" })\n`
-      + `started.on("spawn", () => require("node:fs").writeFileSync(${
-        JSON.stringify(ids)
-      }, \`\${process.pid} \${started.pid}\`))\n`
-      + "setInterval(() => {}, 1_000)\n"
-  )
-  const started = () => {
-    const [browserId = "", childId = ""] = readFileSync(ids, "utf8").split(" ")
-    return { browser: Number(browserId), child: Number(childId) }
-  }
-  return { browser, started }
-})
+/** How long a stand-in these cases start lives, at most, should nothing stop it. */
+const standInLife = 120_000
 
 /** Whether the process numbered `pid` still runs. */
 export const running = (pid: number) => {
@@ -68,6 +45,70 @@ export const running = (pid: number) => {
     return false
   }
 }
+
+/**
+ * The process ids a stand-in wrote to `file`, read once it has, stopped when
+ * the scope closes where still running, by those ids, which are the
+ * stand-ins' own, so that none outlives its case, whatever the case found.
+ */
+const startedIn = Effect.fn("WindowsLaunching.startedIn")(function*(file: string) {
+  const read = () => existsSync(file) ? readFileSync(file, "utf8").split(" ").map(Number) : []
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      for (const pid of read()) {
+        if (running(pid)) process.kill(pid)
+      }
+    })
+  )
+  return read
+})
+
+/**
+ * A browser in `folder` that never answers, and ends by itself after
+ * `standInLife`. Gives its path, and its process id, read once it has
+ * started; stopped when the scope closes, should it still run.
+ */
+export const silent = Effect.fn("WindowsLaunching.silent")(function*(folder: string) {
+  const ids = win32.join(folder, "ids")
+  const browser = win32.join(folder, "silent.exe")
+  yield* windowsProgram(
+    browser,
+    `require("node:fs").writeFileSync(${JSON.stringify(ids)}, String(process.pid))\n`
+      + `setTimeout(() => process.exit(0), ${standInLife})\n`
+  )
+  const read = yield* startedIn(ids)
+  return { browser, started: () => read()[0] ?? 0 }
+})
+
+/**
+ * A browser in `folder` that never answers, and starts a child, as a
+ * browser starts its own processes, each ending by itself after
+ * `standInLife`. Gives its path, and the two process ids, the browser's and
+ * its child's, read once it has started them; both stopped when the scope
+ * closes, should either still run.
+ */
+export const silentWithChild = Effect.fn("WindowsLaunching.silentWithChild")(function*(folder: string) {
+  const child = win32.join(folder, "child.exe")
+  yield* windowsProgram(child, `setTimeout(() => process.exit(0), ${standInLife})\n`)
+  const ids = win32.join(folder, "ids")
+  const browser = win32.join(folder, "silent.exe")
+  yield* windowsProgram(
+    browser,
+    `const started = require("node:child_process").spawn(${JSON.stringify(child)}, { stdio: "ignore" })\n`
+      + `started.on("spawn", () => require("node:fs").writeFileSync(${
+        JSON.stringify(ids)
+      }, \`\${process.pid} \${started.pid}\`))\n`
+      + `setTimeout(() => process.exit(0), ${standInLife})\n`
+  )
+  const read = yield* startedIn(ids)
+  return {
+    browser,
+    started: () => {
+      const [browserId = 0, childId = 0] = read()
+      return { browser: browserId, child: childId }
+    }
+  }
+})
 
 /**
  * Runs `effect` with `node:ffi`, as `process.getBuiltinModule` gives it,

@@ -10,7 +10,7 @@ import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Effect, FileSystem } from "effect"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { win32 } from "node:path"
-import { ffiGivingSystemFolder, launchOptions, running, silentWithChild, withFfi } from "./WindowsLaunching.ts"
+import { ffiGivingSystemFolder, launchOptions, running, silent, withFfi } from "./WindowsLaunching.ts"
 
 describe.runIf(process.platform === "win32")("a browser's stop on Windows where taskkill cannot start", () => {
   // On the live clock, as the browser's start is waited for on it; long, as the stand-ins are copies of Node.
@@ -25,13 +25,13 @@ describe.runIf(process.platform === "win32")("a browser's stop on Windows where 
         const folder = win32.join(parent, "System32")
         mkdirSync(folder)
         writeFileSync(win32.join(folder, "taskkill.exe"), "not a program\n")
-        const { browser, started } = yield* silentWithChild(parent)
+        const { browser, started } = yield* silent(parent)
         const error = yield* withFfi(
           ffiGivingSystemFolder(folder),
           Effect.flip(Effect.scoped(Browser.launch(launchOptions(browser, "5 seconds"))))
         )
         assert.include(error.message, "did not answer after starting")
-        assert.isFalse(running(started().browser), "the browser still runs")
+        assert.isFalse(running(started()), "the browser still runs")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 120_000 }
   )
