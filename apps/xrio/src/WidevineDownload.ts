@@ -23,6 +23,7 @@ import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
 import * as Crx3 from "./Crx3.ts"
 import { joinedAsWritten } from "./Folders.ts"
+import * as LinuxMove from "./LinuxMove.ts"
 import * as OwnFiles from "./OwnFiles.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
 import { libraryPath, notSupplied as notDownloaded, Sha256, Version, WidevineNotSupplied } from "./WidevineFolder.ts"
@@ -238,6 +239,10 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const source = yield* UpdateSource
+  // Where the module could not be put in place, as on a Node without node:ffi, nothing is asked or downloaded.
+  yield* LinuxMove.ready().pipe(
+    Effect.mapError((error) => notDownloaded(`The module cannot be put in place on this system: ${error.message}`))
+  )
   const id = Crx3.idOfKeyHash(source.keys.component)
   const offer = offerIn(yield* post(source.server, checkBody(source.keys, browserVersion)), id)
   if (Result.isFailure(offer)) return yield* notDownloaded(`The update server ${offer.failure}`)
@@ -286,10 +291,15 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
     if (libraryEntry === undefined || libraryEntry.bytes.length === 0) {
       return yield* notDownloaded(`The module's archive holds no ${libraryPath.join("/")} with bytes in it`)
     }
+    const manifestEntry = entries.success.find(({ kind, name }) => kind === "File" && name === "manifest.json")
+    if (manifestEntry === undefined || manifestEntry.kind !== "File") {
+      return yield* notDownloaded("The module's archive holds no manifest.json")
+    }
     return yield* WidevineFolder.putInPlace({
       widevineFolder: resolved,
       version,
       library: libraryEntry.bytes,
+      manifest: manifestEntry.bytes,
       source: { kind: "download", crx3: offer.success.sha256 },
       wanted,
       write: (staged) =>

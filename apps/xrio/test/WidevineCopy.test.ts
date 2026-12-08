@@ -5,8 +5,9 @@ import { Effect, FileSystem, Layer, Option, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { symlink } from "node:fs/promises"
-import { dirname } from "node:path"
+import { basename, dirname } from "node:path"
 import { joinedAsWritten } from "../src/Folders.ts"
+import * as LinuxMove from "../src/LinuxMove.ts"
 import * as WidevineCopy from "../src/WidevineCopy.ts"
 import * as WidevineDownload from "../src/WidevineDownload.ts"
 import * as WidevineFolder from "../src/WidevineFolder.ts"
@@ -114,6 +115,7 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
           {
             length: library.length,
             sha256: createHash("sha256").update(library).digest("hex"),
+            manifest: createHash("sha256").update(manifestOf("4.10.2830.0")).digest("hex"),
             source: { kind: "copy" }
           }
         )
@@ -374,34 +376,127 @@ describe.skipIf(process.platform !== "linux")("WidevineCopy", () => {
         )
       }))
 
-    it.effect("refuses a Widevine folder below a folder another account makes as the folders missing are made", () =>
+    it.effect("refuses a folder another account makes, or a link it puts, where a missing folder is to be made", () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { places, root } = yield* scratch
         const from = yield* moduleAt(joinedAsWritten(root, "chrome-module"), "4.10.2830.0")
-        // Missing when the path is read; made open to others, as another account below a sticky folder could make it,
-        // just before the folders missing are made.
-        const taken = joinedAsWritten(root, "taken")
-        const making = Layer.succeed(FileSystem.FileSystem, {
-          ...fileSystem,
-          makeDirectory: (path, options) =>
-            Effect.gen(function*() {
-              if (path.startsWith(`${taken}/`) && !(yield* fileSystem.exists(taken))) {
-                yield* fileSystem.makeDirectory(taken)
-                yield* fileSystem.chmod(taken, 0o777)
-              }
-              return yield* fileSystem.makeDirectory(path, options)
-            })
-        })
-        const widevine = joinedAsWritten(taken, "cache", "widevine")
+        // A private folder of this user's elsewhere, where a link would lead.
+        const elsewhere = joinedAsWritten(root, "elsewhere")
+        yield* fileSystem.makeDirectory(elsewhere, { mode: 0o700 })
+        for (const put of ["folder open to others", "link"] as const) {
+          // Missing when the path is read; put there just before the copy's own `mkdir` of it, as another account
+          // below a sticky folder could.
+          const taken = joinedAsWritten(root, `taken-${put.length}`)
+          const racing = Layer.succeed(FileSystem.FileSystem, {
+            ...fileSystem,
+            makeDirectory: (path, options) =>
+              Effect.gen(function*() {
+                if (path === taken) {
+                  if (put === "link") yield* Effect.promise(() => symlink(elsewhere, taken))
+                  else {
+                    yield* fileSystem.makeDirectory(taken)
+                    yield* fileSystem.chmod(taken, 0o777)
+                  }
+                }
+                return yield* fileSystem.makeDirectory(path, options)
+              })
+          })
+          const widevine = joinedAsWritten(taken, "cache", "widevine")
+          const failed = yield* Effect.flip(
+            WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places)).pipe(Effect.provide(racing))
+          )
+          assert.include(
+            failed.message,
+            `${taken}, as made or found, ${put === "link" ? "it is a link" : "others may write in it"}`
+          )
+          if (put === "folder open to others") {
+            assert.deepStrictEqual(yield* namesIn(taken), [], put)
+            assert.strictEqual((yield* fileSystem.stat(taken)).mode & 0o777, 0o777, put)
+          }
+        }
+        // Nothing was made, nor any mode changed, through the link.
+        assert.deepStrictEqual(yield* namesIn(elsewhere), [])
+        assert.strictEqual((yield* fileSystem.stat(elsewhere)).mode & 0o777, 0o700)
+      }))
+
+    it.effect(
+      "names a folder named whose path this user cannot search, rather than say it is not there",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { places, root, widevine } = yield* scratch
+          const shut = joinedAsWritten(root, "shut")
+          const from = yield* moduleAt(joinedAsWritten(shut, "module"), "4.10.2830.0")
+          yield* fileSystem.chmod(shut, 0o600)
+          const failed = yield* Effect.flip(WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places)))
+            .pipe(
+              Effect.ensuring(fileSystem.chmod(shut, 0o755).pipe(Effect.orDie))
+            )
+          assert.match(failed.message, /^No module can be copied from .*\/shut\/module: .* cannot be resolved: EACCES/)
+        }),
+      { skip: process.getuid?.() === 0 }
+    )
+
+    it.effect("refuses where the C library has no renameat2 before it reads or makes anything", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { places, root, widevine } = yield* scratch
+        const from = yield* moduleAt(joinedAsWritten(root, "chrome-module"), "4.10.2830.0")
         const failed = yield* Effect.flip(
-          WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places)).pipe(Effect.provide(making))
+          WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places)).pipe(
+            Effect.provideService(LinuxMove.CLibrary, "libxrio-test-none.so.0")
+          )
         )
         assert.match(
           failed.message,
-          /: once made, .*\/taken above it may be changed by other users, so another account could put/
+          /^The module cannot be put in place on this system: .*the C library's renameat2 could not be opened/
         )
-        assert.deepStrictEqual(yield* namesIn(widevine), [])
+        assert.isFalse(yield* fileSystem.exists(widevine))
+      }))
+
+    it.effect("never reports a module a copy put in place meanwhile as the download, once the copy wins the rename", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { places, root, widevine } = yield* scratch
+        // Chrome's module of the version the server offers, copied while the download checks its own unpacked module,
+        // the last step before it renames it into place.
+        const from = yield* moduleAt(joinedAsWritten(root, "chrome-module"), "4.10.3112.0")
+        let copied = false
+        const copying = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          readFile: (path) =>
+            !copied && basename(path) === WidevineFolder.libraryPath.at(-1) && path.includes("/.module-")
+              ? Effect.andThen(
+                Effect.sync(() => {
+                  copied = true
+                }).pipe(
+                  Effect.andThen(WidevineCopy.copy(widevine, Option.some(from), Effect.succeed(places))),
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.orDie
+                ),
+                fileSystem.readFile(path)
+              )
+              : fileSystem.readFile(path)
+        })
+        const { source } = yield* updateServer(fileOf(moduleArchive()))
+        const failed = yield* Effect.flip(
+          WidevineDownload.download(widevine, "156.0.8078.80").pipe(
+            Effect.provideService(WidevineDownload.UpdateSource, source),
+            Effect.provide(copying)
+          )
+        )
+        assert.isTrue(copied)
+        assert.match(
+          failed.message,
+          /is there and is no module of version 4\.10\.3112\.0: it was copied from Google Chrome/
+        )
+        // The copy stays as it was put, and the download leaves nothing of its own.
+        assert.deepStrictEqual(yield* namesIn(widevine), ["4.10.3112.0"])
+        const record = JSON.parse(
+          yield* fileSystem.readFileString(joinedAsWritten(widevine, "4.10.3112.0", WidevineFolder.recordName))
+        )
+        assert.deepStrictEqual(record.source, { kind: "copy" })
       }))
 
     it.effect.prop(

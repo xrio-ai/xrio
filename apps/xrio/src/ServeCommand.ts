@@ -250,8 +250,8 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
   )
   // Google's Widevine module, downloaded where XRIO_WIDEVINE_DOWNLOAD asks, as in the image, once every setting above
   // is taken, so that one refused asks nothing of Google, and before the state directory is opened, so that a download
-  // that fails leaves no state behind; the Engine then finds it from its browser's first launch. Only where
-  // widevineShips says so, run from a package or from its source.
+  // that fails leaves no state behind; so the module is in place before the Engine starts. Only where widevineShips
+  // says so, run from a package or from its source.
   if (yield* ServeTakesWidevine) {
     yield* widevineAtStart(reads).pipe(
       Effect.catch((error) =>

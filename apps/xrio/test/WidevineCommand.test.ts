@@ -228,9 +228,9 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
         // Effect's boolean settings take each of these but `maybe` for true or false: this one takes the words alone.
         for (const value of ["maybe", "1", "yes", "on", "TRUE", "True", "0", "no", " true"]) {
           const { asked, exit } = yield* atStart(home, { XRIO_WIDEVINE_DOWNLOAD: value })
-          assert.include(
+          assert.strictEqual(
             failureOf(exit),
-            `XRIO_WIDEVINE_DOWNLOAD is ${JSON.stringify(value)}: it takes true or false, written so, and nothing else`,
+            "XRIO_WIDEVINE_DOWNLOAD takes true or false, written so, and nothing else",
             value
           )
           assert.deepStrictEqual(asked, [], value)
@@ -266,8 +266,30 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
         yield* fileSystem.writeFileString(browser, browserScript(madeFor), { mode: 0o700 })
         const refused = yield* serve(["--browser", browser], { XRIO_WIDEVINE_DOWNLOAD: "maybe" })
         assert.strictEqual(codeOf(refused.exit), engineUnavailable, refused.written)
-        assert.include(refused.written, "XRIO_WIDEVINE_DOWNLOAD is \"maybe\"")
+        assert.include(refused.written, "XRIO_WIDEVINE_DOWNLOAD takes true or false")
+        assert.notInclude(refused.written, "maybe")
         assert.isFalse(yield* fileSystem.exists(stateDirectory))
       }))
+
+    it.effect.prop(
+      "refuses any XRIO_WIDEVINE_DOWNLOAD but true, false and empty, before it asks anything, without writing it back",
+      [
+        Schema.String.check(
+          Schema.isMinLength(1),
+          Schema.makeFilter((value: string) => (value !== "true" && value !== "false") || "Expected neither word")
+        )
+      ],
+      ([value]) =>
+        Effect.gen(function*() {
+          const home = yield* homeFolder
+          const { asked, exit, written } = yield* atStart(home, { XRIO_WIDEVINE_DOWNLOAD: value })
+          assert.strictEqual(
+            failureOf(exit),
+            "XRIO_WIDEVINE_DOWNLOAD takes true or false, written so, and nothing else"
+          )
+          assert.deepStrictEqual(asked, [])
+          assert.strictEqual(written, "")
+        }).pipe(Effect.scoped)
+    )
   })
 })

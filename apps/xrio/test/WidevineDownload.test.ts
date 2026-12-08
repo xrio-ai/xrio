@@ -58,6 +58,9 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         assert.deepStrictEqual(JSON.parse(yield* fileSystem.readFileString(record)), {
           length: library.length,
           sha256: createHash("sha256").update(library).digest("hex"),
+          // The manifest the archive holds, as `moduleArchive` writes it, which the browser reads the module's
+          // abilities from.
+          manifest: createHash("sha256").update(JSON.stringify({ name: "WidevineCdm", version })).digest("hex"),
           // The CRX3 file it came from, verified by Google's signatures: what a later download takes it for.
           source: { kind: "download", crx3: createHash("sha256").update(file).digest("hex") }
         })
@@ -233,18 +236,36 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         assert.deepStrictEqual(yield* namesIn(target), [])
       }))
 
-    it.effect("refuses to put the module in place where the C library has no renameat2, and never renames otherwise", () =>
+    it.effect("refuses where the C library has no renameat2 before it asks or makes anything, and never renames otherwise", () =>
       Effect.gen(function*() {
-        const { source } = yield* updateServer(fileOf())
+        const fileSystem = yield* FileSystem.FileSystem
+        const { asked, source } = yield* updateServer(fileOf())
         const folder = yield* widevineFolder
         const failed = yield* Effect.flip(
           downloadFrom(folder, source).pipe(Effect.provideService(LinuxMove.CLibrary, "libxrio-test-none.so.0"))
         )
         assert.match(
           failed.message,
-          /^The module could not be put at .*: the C library's renameat2 could not be opened/
+          /^The module cannot be put in place on this system: .*the C library's renameat2 could not be opened/
         )
-        assert.deepStrictEqual(yield* namesIn(folder), [])
+        assert.deepStrictEqual(asked.checks, [])
+        assert.isFalse(yield* fileSystem.exists(folder))
+      }))
+
+    it.effect("refuses a module in place whose manifest was replaced, though it names the same version", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { asked, source } = yield* updateServer(fileOf())
+        const folder = yield* widevineFolder
+        const done = yield* downloadFrom(folder, source)
+        // The version alone, which the browser would read no more of what the module can do from.
+        yield* fileSystem.writeFileString(joinedAsWritten(done.folder, "manifest.json"), JSON.stringify({ version }))
+        const failed = yield* Effect.flip(downloadFrom(folder, source))
+        assert.match(
+          failed.message,
+          /is there and is no module of version 4\.10\.3112\.0: The module's manifest\.json is not the one its record gives/
+        )
+        assert.deepStrictEqual(asked.downloads, ["/module.crx3"])
       }))
 
     it.effect("refuses a module whose library is empty, before it unpacks it, and a folder whose record gives 0 bytes", () =>
@@ -269,6 +290,7 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
           JSON.stringify({
             length: 0,
             sha256: createHash("sha256").update(new Uint8Array()).digest("hex"),
+            manifest: createHash("sha256").update(JSON.stringify({ version })).digest("hex"),
             source: { kind: "copy" }
           })
         )

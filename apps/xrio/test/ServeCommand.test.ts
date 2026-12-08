@@ -45,14 +45,16 @@ describe("xrio serve, refusing what it can before anything starts", () => {
   it.effect("takes no notice of XRIO_WIDEVINE_DOWNLOAD while widevineShips is off, run from its source", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
-      // A value a serve that read the variable would refuse before it asked anything of an update server, and a host
-      // that ends the start before the Engine's: refused for the host alone, so the variable was not read.
-      const ran = yield* xrio(["serve", ...noBrowser, "--host", "192.0.2.1"], {
-        env: { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_WIDEVINE_DOWNLOAD: "maybe" }
+      // Every setting taken, and a state directory that is a file, which ends the start after the point where a serve
+      // that took the variable reads it, and before anything listens: a serve that read it would refuse `maybe` there,
+      // before it asked anything of an update server, with that reason.
+      const notAFolder = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+      yield* fileSystem.writeFileString(notAFolder, "")
+      const ran = yield* xrio(["serve", ...noBrowser], {
+        env: { XRIO_STATE_DIRECTORY: notAFolder, XRIO_WIDEVINE_DOWNLOAD: "maybe" }
       })
-      assert.strictEqual(ran.code, usageError)
-      assert.include(ran.stderr, "--host 192.0.2.1 is not an IP address of this machine's loopback interface")
+      assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+      assert.include(ran.stderr, "it is not a folder; --state-directory names where to keep it")
       assert.notInclude(ran.stderr, "XRIO_WIDEVINE_DOWNLOAD")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 

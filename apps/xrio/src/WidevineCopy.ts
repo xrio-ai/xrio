@@ -16,10 +16,11 @@
  * name a version as the updater writes one, and its library must be a
  * 64-bit ELF file for x86-64, the one kind Xrio Browser on Linux x64 loads.
  */
-import { SessionPool, SystemErrors } from "@xrio-dev/engine"
+import { SystemErrors } from "@xrio-dev/engine"
 import { Effect, Option, Schema } from "effect"
-import { readdir } from "node:fs/promises"
+import { readdir, realpath } from "node:fs/promises"
 import { joinedAsWritten } from "./Folders.ts"
+import * as LinuxMove from "./LinuxMove.ts"
 import * as PrivateFile from "./PrivateFile.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
 import * as WidevineFolder from "./WidevineFolder.ts"
@@ -89,7 +90,17 @@ const isElfForX64 = (bytes: Uint8Array) =>
  * none can be taken from there: none where `folder` is not there.
  */
 const readModule = Effect.fn("WidevineCopy.readModule")(function*(folder: string) {
-  const resolved = yield* SessionPool.resolvedBySystem(folder)
+  // Only a path that is not there counts as no module: one that cannot be resolved, as through a folder this user
+  // cannot search, is named with why.
+  const resolved = yield* Effect.tryPromise({
+    try: () =>
+      realpath(folder).then(
+        Option.some,
+        (error: unknown) => SystemErrors.isMissing(error) ? Option.none<string>() : Promise.reject(error)
+      ),
+    catch: (error) =>
+      notSupplied(`${folder} cannot be resolved: ${error instanceof Error ? error.message : String(error)}`)
+  })
   if (Option.isNone(resolved)) return Option.none<Found>()
   const chain = yield* WidevineFolder.closedChainProblem(resolved.value, "the folder")
   if (chain !== undefined) return yield* notSupplied(chain)
@@ -214,6 +225,10 @@ export const copy = Effect.fn("WidevineCopy.copy")(function*<E, R>(
   named: Option.Option<string>,
   places: Effect.Effect<ChromePlaces, E, R>
 ) {
+  // Where the module could not be put in place, as on a Node without node:ffi, nothing is read or copied.
+  yield* LinuxMove.ready().pipe(
+    Effect.mapError((error) => notSupplied(`The module cannot be put in place on this system: ${error.message}`))
+  )
   const module = yield* found(named, places)
   const resolved = yield* WidevineFolder.open(widevineFolder)
   const folder = joinedAsWritten(resolved, module.version)
@@ -227,6 +242,7 @@ export const copy = Effect.fn("WidevineCopy.copy")(function*<E, R>(
     widevineFolder: resolved,
     version: module.version,
     library: module.library,
+    manifest: module.manifest,
     source: { kind: "copy" },
     wanted,
     write: (staged) =>

@@ -11,7 +11,7 @@
  * module's place.
  */
 import { SessionPool } from "@xrio-dev/engine"
-import { Config, Effect, Option } from "effect"
+import { Config, Effect, Option, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag, Place } from "./ConfigFile.ts"
@@ -190,17 +190,20 @@ export const widevineCommands = [widevine] as const
  * read from its variable alone, as the image's settings are given, never
  * from `xrio.yaml`.
  */
-const downloadAtStart = Effect.gen(function*() {
+const downloadAtStart = Effect.fn("xrio.serve.widevine.downloadAtStart")(function*() {
   const value = yield* Config.option(Config.String("XRIO_WIDEVINE_DOWNLOAD")).pipe(
     Effect.mapError((error) => notSupplied(`XRIO_WIDEVINE_DOWNLOAD cannot be read: ${error.message}`))
   )
-  const given = Option.getOrElse(value, () => "")
-  if (given === "" || given === "false") return false
-  if (given === "true") return true
-  return yield* notSupplied(
-    `XRIO_WIDEVINE_DOWNLOAD is ${JSON.stringify(given)}: it takes true or false, written so, and nothing else`
-  )
+  const given = Schema.decodeUnknownOption(OptIn)(Option.getOrElse(value, () => ""))
+  // Its value is never written back, as a token a deployment's settings gave it by mistake could be.
+  if (Option.isNone(given)) {
+    return yield* notSupplied("XRIO_WIDEVINE_DOWNLOAD takes true or false, written so, and nothing else")
+  }
+  return given.value === "true"
 })
+
+/** The values `XRIO_WIDEVINE_DOWNLOAD` takes: the two words, and none, as unset. */
+const OptIn = Schema.Literals(["true", "false", ""])
 
 /**
  * What `xrio serve` does for Widevine before its Engine starts, once every
@@ -213,6 +216,6 @@ const downloadAtStart = Effect.gen(function*() {
  * without the module the user asked for.
  */
 export const widevineAtStart = Effect.fn("xrio.serve.widevine")(function*(reads: Reads) {
-  if (!(yield* downloadAtStart)) return
+  if (!(yield* downloadAtStart())) return
   yield* warn(yield* downloadFor(reads))
 })
