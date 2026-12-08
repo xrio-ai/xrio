@@ -336,62 +336,94 @@ describe("AccessList.parentListProblem", () => {
 const withEntry = (entry: string) => parsed(`D:PAI(A;OICI;FA;;;${user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)${entry}`)
 
 describe("AccessList.changeListProblem, of a folder on the way to a file that holds no secret", () => {
-  it("takes a folder others may read or add to, as a drive's root and a user's profile are, but for the file's own", () => {
+  it("takes a drive's root and a user's profile above the folders the tool reads, and refuses the root as one of them", () => {
     // A drive's root as Windows installs it: Users read, Authenticated Users add folders to it and pass on Modify.
     const root = parsed(
       `D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)(A;OICIIO;SDGXGWGR;;;AU)(A;;LC;;;AU)`
     )
-    assert.isUndefined(AccessList.changeListProblem(root, user, false))
+    assert.isUndefined(AccessList.changeListProblem(root, user, "Above"))
     const profile = parsed(`D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;${user})(A;;FR;;;BU)(A;OICIIO;0x1301bf;;;AU)`)
-    for (const addsFile of [false, true]) assert.isUndefined(AccessList.changeListProblem(profile, user, addsFile))
-    assert.include(
-      AccessList.changeListProblem(root, user, true),
-      "its access list lets S-1-5-11 (Authenticated Users) add a file or a folder to it, rename or delete it or what "
-        + "it holds, or change its list or its owner"
+    for (const where of ["Above", "Read"] as const) {
+      assert.isUndefined(AccessList.changeListProblem(profile, user, where))
+    }
+    assert.strictEqual(
+      AccessList.changeListProblem(root, user, "Read"),
+      "its access list lets S-1-5-11 (Authenticated Users) add a file or a folder to it, write in it or its "
+        + "attributes, rename or delete it or what it holds, or change its list or its owner"
     )
   })
 
-  it("refuses a grant to another account to rename or delete it or what it holds, or to change its list or owner", () => {
-    for (const rights of ["DT", "SD", "WD", "WO", "GA", "FA", "0x1301bf"]) {
-      for (const addsFile of [false, true]) {
+  it("refuses a grant to another account to write in it or its attributes, rename or delete, or change its list", () => {
+    // Writing data or attributes is how a folder is made a link in place; the rest takes or renames a name.
+    for (const rights of ["DC", "RP", "DT", "CR", "SD", "WD", "WO", "GA", "GW", "FA", "FW", "0x1301bf"]) {
+      for (const where of ["Above", "Read"] as const) {
         assert.include(
-          AccessList.changeListProblem(withEntry(`(A;;${rights};;;WD)`), user, addsFile),
+          AccessList.changeListProblem(withEntry(`(A;;${rights};;;WD)`), user, where),
           "S-1-1-0 (Everyone)",
-          `${rights}, ${String(addsFile)}`
+          `${rights}, ${where}`
         )
       }
     }
   })
 
-  it("refuses a grant to add a file or a folder for the file's own folder alone", () => {
-    for (const rights of ["DC", "LC", "GW", "FW"]) {
-      assert.isUndefined(AccessList.changeListProblem(withEntry(`(A;;${rights};;;BU)`), user, false), rights)
-      assert.include(
-        AccessList.changeListProblem(withEntry(`(A;;${rights};;;BU)`), user, true),
-        "S-1-5-32-545 (Users) add a file or a folder to it",
-        rights
-      )
-    }
+  it("refuses a grant to add a folder for a folder the tool reads alone", () => {
+    assert.isUndefined(AccessList.changeListProblem(withEntry("(A;;LC;;;BU)"), user, "Above"))
+    assert.include(
+      AccessList.changeListProblem(withEntry("(A;;LC;;;BU)"), user, "Read"),
+      "S-1-5-32-545 (Users) add a file or a folder to it"
+    )
   })
 
-  it("passes over a grant passed on alone, a deny, and one to OWNER RIGHTS, which the owner's judgment holds", () => {
-    for (const entry of ["(A;OICIIO;FA;;;WD)", "(D;;FA;;;WD)", "(A;;FA;;;OW)"]) {
-      assert.isUndefined(AccessList.changeListProblem(withEntry(entry), user, true), entry)
+  it("passes over a read, a grant passed on alone, a deny, and one to OWNER RIGHTS, which the owner's judgment holds", () => {
+    for (const entry of ["(A;;FR;;;WD)", "(A;OICIIO;FA;;;WD)", "(D;;FA;;;WD)", "(A;;FA;;;OW)"]) {
+      assert.isUndefined(AccessList.changeListProblem(withEntry(entry), user, "Read"), entry)
     }
   })
 
   it("refuses a folder with no list, or with an entry of another kind that holds for it", () => {
     assert.include(
-      AccessList.changeListProblem({ entries: undefined, protected: false }, user, false),
+      AccessList.changeListProblem({ entries: undefined, protected: false }, user, "Above"),
       "it has no access list"
     )
     assert.include(
-      AccessList.changeListProblem(withEntry(`(XA;;FR;;;WD;(@User.Project == "a"))`), user, false),
+      AccessList.changeListProblem(withEntry(`(XA;;FR;;;WD;(@User.Project == "a"))`), user, "Above"),
       "an entry with a condition"
     )
     assert.isUndefined(
-      AccessList.changeListProblem(withEntry(`(XA;OICIIO;FA;;;WD;(@User.Project == "a"))`), user, false)
+      AccessList.changeListProblem(withEntry(`(XA;OICIIO;FA;;;WD;(@User.Project == "a"))`), user, "Above")
     )
+  })
+})
+
+/** A file's list that names this user, the system and the administrators, with `entry` beside them. */
+const fileWith = (entry: string) => parsed(`D:AI(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;FA;;;BA)${entry}`)
+
+describe("AccessList.fileChangeProblem and passedToFileProblem, of a file that holds no secret", () => {
+  it("takes a file others may read, and refuses one another account may write, append to, delete or take", () => {
+    assert.isUndefined(AccessList.fileChangeProblem(fileWith("(A;ID;FR;;;BU)"), user))
+    for (const rights of ["DC", "LC", "SD", "WD", "WO", "GW", "GA", "0x1301bf"]) {
+      assert.strictEqual(
+        AccessList.fileChangeProblem(fileWith(`(A;;${rights};;;BU)`), user),
+        "its access list lets S-1-5-32-545 (Users) write to it, rename or delete it, or change its list or its owner",
+        rights
+      )
+    }
+  })
+
+  it("refuses a folder that passes on to a file made in it a grant that lets another account change it", () => {
+    // Passed on to files alone, so it holds for no folder on the way, and a skill file made in it takes it.
+    const passing = withEntry("(A;OIIO;0x1301bf;;;WD)")
+    assert.isUndefined(AccessList.changeListProblem(passing, user, "Read"))
+    assert.strictEqual(
+      AccessList.passedToFileProblem(passing, user),
+      "what it passes on to a file made in it: its access list lets S-1-1-0 (Everyone) write to it, rename or "
+        + "delete it, or change its list or its owner"
+    )
+    // A generic write passed on is the file's write, as Windows maps it.
+    assert.include(AccessList.passedToFileProblem(withEntry("(A;OIIO;GW;;;BU)"), user), "S-1-5-32-545 (Users)")
+    // Passed on to folders alone, it reaches no file.
+    assert.isUndefined(AccessList.passedToFileProblem(withEntry("(A;CIIO;FA;;;WD)"), user))
+    assert.isUndefined(AccessList.passedToFileProblem(withEntry("(A;OIIO;FR;;;WD)"), user))
   })
 })
 
