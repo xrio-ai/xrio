@@ -18,7 +18,7 @@ import { DateTime, Duration, Effect, FileSystem, Option, Schema, Stream } from "
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { open, realpath } from "node:fs/promises"
-import { basename, sep } from "node:path"
+import { basename, sep, win32 } from "node:path"
 import type { AutoUpdateInstall } from "xrio-contract"
 import { joinedAsWritten } from "./Folders.ts"
 import * as OwnFiles from "./OwnFiles.ts"
@@ -465,13 +465,19 @@ export const findInstalled = Effect.fn("BrowserBuilds.findInstalled")(function*(
 
 /**
  * Refuses `path` unless it is a file this user may run, as a build's
- * executable must be: `missing` says why where it is no file.
+ * executable must be: `missing` says why where it is no file. On Windows,
+ * which keeps no execute bit, and of which Node gives every file's mode
+ * without one, a file is enough: what this user may do with a build's files
+ * is its folder's access list, which is held to the browser directory's
+ * (`buildFolder`).
  */
 const runnableFile = Effect.fn("BrowserBuilds.runnableFile")(function*(path: string, missing: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const info = yield* fileSystem.stat(path).pipe(Effect.mapError(() => problem(missing)))
   if (info.type !== "File") return yield* problem(missing)
-  return yield* (info.mode & 0o100) === 0 ? Effect.fail(problem("its executable may not be run")) : Effect.void
+  return yield* process.platform !== "win32" && (info.mode & 0o100) === 0
+    ? Effect.fail(problem("its executable may not be run"))
+    : Effect.void
 })
 
 /** How long a browser asked for its version may take to say it. */
@@ -513,18 +519,33 @@ export const versionOf = Effect.fn("BrowserBuilds.versionOf")(function*(executab
 })
 
 /**
- * Runs `tar` to unpack `archive` into `folder`, which tells the archive's
- * compression from its first bytes. It is given `PATH` alone, so that no
- * variable of the user's, as `TAR_OPTIONS`, changes how it unpacks.
+ * The `tar` an install unpacks with, and the environment it is given, no
+ * other variable of the user's, as `TAR_OPTIONS`, changing how it unpacks.
+ * On Windows, the system's own, by its full path in the system folder, with
+ * the variable that names that folder alone: a `tar` that `PATH` finds
+ * first there may be another, as the GNU tar of Git for Windows, which reads
+ * the drive letter of an archive's path as a remote host to connect to.
+ * Elsewhere, the one `PATH` finds, given `PATH` alone.
+ */
+const unpacker = (): { readonly command: string; readonly env: Readonly<Record<string, string>> } => {
+  if (process.platform !== "win32") return { command: "tar", env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" } }
+  const systemRoot = process.env["SystemRoot"] ?? "C:\\Windows"
+  return { command: win32.join(systemRoot, "System32", "tar.exe"), env: { SystemRoot: systemRoot } }
+}
+
+/**
+ * Runs `tar` (`unpacker`) to unpack `archive` into `folder`, which tells
+ * the archive's compression from its first bytes.
  */
 const unpack = Effect.fn("BrowserBuilds.unpack")(function*(archive: string, folder: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const { command, env } = unpacker()
   const failure = yield* Effect.scoped(Effect.gen(function*() {
     const handle = yield* spawner.spawn(
-      ChildProcess.make("tar", ["-xf", archive, "-C", folder], {
+      ChildProcess.make(command, ["-xf", archive, "-C", folder], {
         stdin: "ignore",
         stdout: "ignore",
-        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+        env,
         extendEnv: false
       })
     )

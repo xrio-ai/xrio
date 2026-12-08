@@ -13,7 +13,7 @@ import { Effect, FileSystem } from "effect"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createServer, type ServerResponse } from "node:http"
-import { dirname } from "node:path"
+import { dirname, win32 } from "node:path"
 
 /** This machine's platform, as a list names a download's. */
 export const platform = `${process.platform}-${process.arch}`
@@ -23,11 +23,17 @@ export const platform = `${process.platform}-${process.arch}`
  * as the Engine starts a browser: it answers each command over the
  * browser's pipes, its version among them, and ends when it is closed.
  */
-export const browserScript = (version: string, probe: "answers" | "refuses" | "is silent" = "answers") =>
+export const browserScript = (version: string, probe: Probe = "answers") =>
   `#!${process.execPath}
 const version = ${JSON.stringify(version)}
 const probe = ${JSON.stringify(probe)}
-if (process.argv.includes("--version")) {
+${standIn}`
+
+/** How a stand-in browser takes the probe the Engine tells Xrio Browser by: it answers, refuses it as Chrome does, or never answers. */
+type Probe = "answers" | "refuses" | "is silent"
+
+/** What a stand-in browser does, once `version` and `probe` are given. */
+const standIn = `if (process.argv.includes("--version")) {
   console.log("Chromium " + version)
   process.exit(0)
 }
@@ -63,6 +69,37 @@ input.on("data", (chunk) => {
   }
 })
 `
+
+/**
+ * A build's archive for Windows, which starts no script by its `#!` line:
+ * `chrome.exe` at its top, the stand-in browser (`browserScript`) of
+ * `version` made a Node single executable application, beside a file of its
+ * resources, packed into a plain `.tar` by the system's own `tar`. It carries
+ * no Persona library, as Sessions present none on Windows.
+ */
+export const windowsArchiveOf = (version: string, probe: Probe = "answers") =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const folder = yield* fileSystem.makeTempDirectoryScoped()
+    const build = win32.join(folder, "build")
+    yield* fileSystem.makeDirectory(build)
+    const script = win32.join(folder, "chrome.js")
+    yield* fileSystem.writeFileString(
+      script,
+      `const version = ${JSON.stringify(version)}\nconst probe = ${JSON.stringify(probe)}\n${standIn}`
+    )
+    const config = win32.join(folder, "sea.json")
+    yield* fileSystem.writeFileString(
+      config,
+      JSON.stringify({ main: script, output: win32.join(build, "chrome.exe"), disableExperimentalSEAWarning: true })
+    )
+    execFileSync(process.execPath, ["--build-sea", config], { stdio: "ignore" })
+    yield* fileSystem.writeFileString(win32.join(build, "resources.pak"), "x".repeat(4_096))
+    const archive = win32.join(folder, "build.tar")
+    const systemTar = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe")
+    execFileSync(systemTar, ["-cf", archive, "-C", build, "chrome.exe", "resources.pak"], { stdio: "ignore" })
+    return yield* fileSystem.readFile(archive).pipe(Effect.map((bytes) => Buffer.from(bytes)))
+  })
 
 /** How a test's archive differs from a build's. */
 interface ArchiveOptions {

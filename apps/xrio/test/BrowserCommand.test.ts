@@ -41,7 +41,16 @@ import * as OwnFiles from "../src/OwnFiles.ts"
 import type * as PinnedBuild from "../src/PinnedBuild.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
 import { withVariable } from "./ProcessVariable.ts"
-import { archiveOf, browserScript, listedBuild, listText, platform, releases, sha256 } from "./ServedBuilds.ts"
+import {
+  archiveOf,
+  browserScript,
+  listedBuild,
+  listText,
+  platform,
+  releases,
+  sha256,
+  windowsArchiveOf
+} from "./ServedBuilds.ts"
 import { defaultDatabaseIn, xrio } from "./Xrio.ts"
 
 /**
@@ -3795,6 +3804,58 @@ describe.runIf(process.platform === "win32")("the browser directory's own files 
       rmSync(record)
       symlinkSync(parent, record, "junction")
       assert.strictEqual((yield* Effect.flip(OwnFiles.readOwn(record))).message, "it is a link")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+describe.runIf(process.platform === "win32")("the browser's install on Windows", () => {
+  // On the live clock, as the build's start is waited for on it; long, as the stand-in is a copy of Node.
+  it.live(
+    "installs a build by the system's own tar, whatever PATH finds first, and runs it by default",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const directory = win32.join(parent, "browsers")
+        const archive = yield* windowsArchiveOf(library)
+        const { list } = yield* releases([{ version: library, archive, executable: "chrome.exe" }])
+        const { listUrl, runnable, usable } = yield* usableOf(list, library)
+        // PATH holds no tar: the install takes the system's own by its full path, never the first PATH finds, as
+        // the GNU tar of Git for Windows, which reads an archive's C:\ as a remote host.
+        const noTar = win32.join(parent, "no-tar")
+        mkdirSync(noTar)
+        const done = yield* withVariable(
+          "PATH",
+          noTar,
+          BrowserBuilds.install(directory, library, usable, listUrl, runnable)
+        )
+        assert.strictEqual(done.current, library)
+        assert.isFalse(done.madeCurrentByAnother)
+        const resolved = realpathSync.native(directory)
+        assert.strictEqual(done.executablePath, win32.join(resolved, library, "chrome.exe"))
+        // Read back as the default, its executable, which Node gives no execute bit on Windows, a file to run.
+        const installed = Option.getOrThrow(yield* BrowserBuilds.current(directory, runnable))
+        assert.strictEqual(installed.executablePath, win32.join(resolved, library, "chrome.exe"))
+        assert.strictEqual(installed.build, listedBuild)
+        assert.deepStrictEqual(readdirSync(directory).toSorted(), [library, defaultFile].toSorted())
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 120_000 }
+  )
+
+  it.effect("reads a build whose executable Node gives no execute bit as the default, as a file to run", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const directory = win32.join(parent, "browsers")
+      yield* Storage.openStateDirectory(directory, { refuseShared: true })
+      // A build made in the private browser directory, which takes its list, as an install leaves one.
+      const buildFolder = win32.join(directory, library)
+      mkdirSync(buildFolder)
+      const executable = win32.join(buildFolder, "chrome.exe")
+      writeFileSync(executable, "x")
+      assert.strictEqual(statSync(executable).mode & 0o111, 0)
+      writeFileSync(win32.join(directory, defaultFile), JSON.stringify({ version: library, executable: "chrome.exe" }))
+      const installed = Option.getOrThrow(yield* BrowserBuilds.current(directory, releaseRuns))
+      assert.strictEqual(installed.executablePath, win32.join(realpathSync.native(directory), library, "chrome.exe"))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
