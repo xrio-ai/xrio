@@ -241,10 +241,14 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     return new Set((yield* readUpdateRequests()).flatMap((request) => request.apps.map((app) => app.appid)))
   })
   const trust = `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
+  // The browser connects directly, whatever proxy the system names, since the
+  // rules that map names to the fixture apply to no proxied request.
+  const direct = "--no-proxy-server"
   // Google's update server's name reaches the fixture and every other name
   // nothing: the first rule that matches a name applies.
   const googleAlone = (...componentOptions: ReadonlyArray<string>) => [
     `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}, MAP * ~NOTFOUND`,
+    direct,
     trust,
     `--component-updater=${componentOptions.join(",")}`
   ]
@@ -281,7 +285,7 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     /** As `googleAloneFast`, with the fixture named as the user's own update server. */
     googleAloneAsOwnServerFast: googleAlone(`url-source=https://${googleUpdateHost}${googleUpdatePath}`, "fast-update"),
     /** Puts the fixture in the place of Google's update server, by its name. */
-    googleSwitches: [`--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`, trust],
+    googleSwitches: [`--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`, direct, trust],
     /**
      * What the updater sent the fixture: the requests it read, the
      * connections that named Google's host, whether or not the browser took

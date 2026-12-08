@@ -34,9 +34,10 @@ export const eligibilitySettings = (
 })
 
 /**
- * The screen every launch here gives the browser. A test that reads the
- * driver's switches for a launch builds them with it, so the two cannot
- * drift.
+ * The default screen the driver's switches are built with, for a launch here
+ * and for a test that reads those switches, so the two cannot drift. A
+ * display test can give the browser another, and a launch that leaves out the
+ * driver's screen switches gives it none.
  */
 export const launchScreen = { width: 1920, height: 1080 }
 
