@@ -177,9 +177,9 @@ const lifecycleReports = (received: ReadonlyArray<{ readonly line: string }>) =>
   })
 
 // A page that reports, as one `/visibility-report` request 3 seconds after it
-// starts, its own `page` parameter, whether it read itself hidden at any of
-// its checks every 50 milliseconds, and how many animation frames it got in
-// its last second. A covered window's page turns hidden about a second after
+// starts, the number its URL's fragment gives it, which the site never sees,
+// whether it read itself hidden at any of its checks every 50 milliseconds,
+// and how many animation frames it got in its last second. A covered window's page turns hidden about a second after
 // it loads, where the browser follows windows' occlusion, as on macOS. It
 // checks by polling rather than with a `visibilitychange` listener, which
 // leaves what the page runs the same whether or not it turns hidden.
@@ -194,7 +194,7 @@ const count = (time) => {
 }
 requestAnimationFrame(count)
 setTimeout(() => {
-  const page = new URLSearchParams(location.search).get("page")
+  const page = location.hash.slice(1)
   navigator.sendBeacon("/visibility-report?" + new URLSearchParams({ page, hidden: String(hidden), frames: String(frames) }))
 }, 3000)
 </script>`
@@ -763,7 +763,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         const pages = yield* Effect.forEach(sessions, (session) => session.openPage)
         yield* Effect.forEach(
           pages,
-          (page, index) => Page.navigate(page, `${origin}/visibility?page=${index}`, { maxWait }),
+          (page, index) => Page.navigate(page, `${origin}/visibility#${index}`, { maxWait }),
           { concurrency: "unbounded" }
         )
         yield* eventually(() => visibilityReports(received).length === pages.length, maxWait)
