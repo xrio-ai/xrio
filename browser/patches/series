@@ -87,3 +87,5 @@ Declare-the-credits-extra-notice-folders.patch
 Start-no-cast-discovery-as-the-router-starts.patch
 Register-no-Widevine-component.patch
 Take-Widevine-support-s-default-from-Xrio.patch
+Deny-the-GPU-process-Metal-s-shader-cache.patch
+Name-WebGL-cache-partitions-under-Metal.patch

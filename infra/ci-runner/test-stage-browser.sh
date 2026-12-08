@@ -458,6 +458,9 @@ use_list $'content_unittests Fixture.* extra\n'
 reject_dcheck "a malformed native test line" "is not a binary and one filter"
 use_list $'content_unittests Fixture.*\ncontent_unittests Silent.*\n'
 reject_dcheck "a second entry that writes no summary after one that does" "did not pass every test of Silent.*"
+use_list $'content_unittests Fixture.*:Missing.*\n'
+reject_dcheck "a filter's suite that the build lacks behind one that passes" \
+  "patterns of the filter that matched no test: Missing.*"
 use_list "$fixture_list"
 # A file of the build rebuilt while the tests run: packing refuses one the
 # archive takes, as newer than chrome's record, and the fingerprint, taken
@@ -738,6 +741,9 @@ printf 'External cached-build fixture\n%s\nnative tests content_unittests Fixtur
   >"$work/ci/builds/$release_inputs/STAGED.txt"
 reject "new count formatting without the validation marker" "has no runtime-skip check"
 printf 'native tests: runtime skips counted\n' >>"$work/ci/builds/$release_inputs/STAGED.txt"
+reject "a cached stage made before each pattern of a filter was checked" \
+  "has no check that each pattern of its native filters matched"
+printf 'native tests: every pattern matched\n' >>"$work/ci/builds/$release_inputs/STAGED.txt"
 stage >"$work/cached.log"
 grep -qF "staged already" "$work/cached.log"
 # A release build staged for real: the newest hundred release stages stay,
@@ -912,4 +918,4 @@ echo "Removal controls passed: a stage with read-only folders removed with its s
 echo "Dependency controls passed: a patched dependency off its branch, without its patches, not named by chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; an unpatched or nested dependency, or an ignored repository no gitlink leads to, in an unpatched or a patched dependency, with uncommitted changes refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded, and an untracked file in a nested dependency ignored"
 echo "Archive controls passed: a stage is its build's archive unpacked, byte for byte, binaries stripped by packing alone, with the Persona fixture as built; a cached stage not unpacked from its archive refused"
 echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection; files an earlier build left not staged, a listed file an earlier build left, a pseudo-locale's pack the build made and settings written after the build refused"
-echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; a summary success without its log result refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list and runtime-skip marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, a stage with a read-only folder removed by retention, and fonts shared between stages, a copy found writable made read-only"
+echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; a summary success without its log result refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list, the runtime-skip marker and the every-pattern marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, a stage with a read-only folder removed by retention, and fonts shared between stages, a copy found writable made read-only"

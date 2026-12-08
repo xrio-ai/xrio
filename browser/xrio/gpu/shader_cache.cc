@@ -10,7 +10,10 @@
 #include "ui/gl/angle_implementation.h"
 #include "ui/gl/buildflags.h"
 #include "ui/gl/gl_bindings.h"
+#include "ui/gl/gl_display.h"
 #include "ui/gl/gl_implementation.h"
+#include "ui/gl/gl_utils.h"
+#include "xrio/gpu/cache_partition.h"
 #include "xrio/gpu/cache_partition_vulkan.h"
 
 #if BUILDFLAG(ENABLE_VULKAN)
@@ -29,17 +32,41 @@ void GL_APIENTRY EmptyBlobCacheSet(const void*,
                                    GLsizeiptr,
                                    const void*) {}
 
+// Ends the BrowserContext's hold on `partition` in ANGLE's Metal backend, on
+// the display ANGLE made every WebGL context on, through the mode of
+// eglProgramCacheResizeANGLE that cache_partition.h defines. Looked up at
+// each release, which comes once per BrowserContext. The call goes through a
+// pointer resolved at run time into ANGLE's EGL library, which control-flow
+// integrity's check cannot pass, as below.
+NO_SANITIZE("cfi-icall")
+void ReleaseMetalCachePartition(uint32_t partition) {
+  gl::GLDisplayEGL* display = gl::GetDefaultDisplayEGL();
+  const auto resize = reinterpret_cast<PFNEGLPROGRAMCACHERESIZEANGLEPROC>(
+      gl::GetGLProcAddress("eglProgramCacheResizeANGLE"));
+  if (!display || !resize) {
+    return;
+  }
+  resize(display->GetDisplay(), static_cast<EGLint>(partition),
+         EGL_PROGRAM_CACHE_RELEASE_PARTITION_XRIO);
+}
+
 // Releases `partition` through the device function SwiftShader adds, which
-// the device under ANGLE gives only when it is SwiftShader. Looked up at each
+// the device under ANGLE gives only when it is SwiftShader, or, under ANGLE's
+// Metal backend, through ReleaseMetalCachePartition(). Looked up at each
 // release, which comes once per BrowserContext.
 //
-// Each of the three calls goes through a pointer resolved at run time into
-// the Vulkan libraries ANGLE loads, so control-flow integrity's check of it
-// can never pass: no function of those libraries is in this binary's tables,
-// so in a build with the check every call here stops the GPU process. Chromium
-// exempts its own calls through Vulkan's resolved pointers the same way.
+// Each of the three Vulkan calls goes through a pointer resolved at run time
+// into the Vulkan libraries ANGLE loads, so control-flow integrity's check of
+// it can never pass: no function of those libraries is in this binary's
+// tables, so in a build with the check every call here stops the GPU process.
+// Chromium exempts its own calls through Vulkan's resolved pointers the same
+// way.
 NO_SANITIZE("cfi-icall")
 void ReleaseDeviceCachePartition(uint32_t partition) {
+  if (gl::GetANGLEImplementation() == gl::ANGLEImplementation::kMetal) {
+    ReleaseMetalCachePartition(partition);
+    return;
+  }
 #if BUILDFLAG(ENABLE_VULKAN)
   const PFN_vkGetInstanceProcAddr get_instance_proc_addr =
       gl::QueryVkGetInstanceProcAddrFromANGLE();
@@ -204,22 +231,24 @@ uint32_t BrowserContextShaders::ReleaseLocked(
   if (entries != entries_.end()) {
     entries_.erase(entries);
   }
-  // Lets a trace show that an ended BrowserContext's entries went, and at
-  // which end.
-  TRACE_EVENT_INSTANT("gpu", "BrowserContextShaders::Release", "bytes", bytes,
-                      "ended_by", ended_by);
-  const auto partition = cache_partitions_.find(browser_context);
-  if (partition == cache_partitions_.end()) {
-    return 0;
+  uint32_t released = 0;
+  if (const auto partition = cache_partitions_.find(browser_context);
+      partition != cache_partitions_.end()) {
+    released = partition->second;
+    cache_partitions_.erase(partition);
   }
-  const uint32_t released = partition->second;
-  cache_partitions_.erase(partition);
+  // Lets a trace show that an ended BrowserContext's entries went, at which
+  // end, and which cache partition, if any, goes with them.
+  TRACE_EVENT_INSTANT("gpu", "BrowserContextShaders::Release", "bytes", bytes,
+                      "ended_by", ended_by, "partition", released);
   return released;
 }
 
 uint32_t WebGLCachePartition(const base::UnguessableToken& browser_context) {
+  const gl::ANGLEImplementation angle = gl::GetANGLEImplementation();
   if (browser_context.is_empty() ||
-      gl::GetANGLEImplementation() != gl::ANGLEImplementation::kSwiftShader) {
+      (angle != gl::ANGLEImplementation::kSwiftShader &&
+       angle != gl::ANGLEImplementation::kMetal)) {
     return 0;
   }
   return BrowserContextShaders::Get().CachePartition(browser_context);

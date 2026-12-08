@@ -1,0 +1,367 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:24:40 +0000
+Subject: Keep Metal libraries per cache partition
+
+The Metal backend kept the shader libraries it compiled in one cache of
+128 for the whole display, keyed by their source, so a context found a
+library any other context had compiled and skipped Metal's compiler for
+it, and a page could tell by the time a link took which shaders a page
+of another BrowserContext had compiled. With one budget, a context that
+compiled many libraries also evicted the others', which a page could
+tell the same way.
+
+A context created with EGL_CONTEXT_CACHE_PARTITION_XRIO now finds and
+keeps its libraries in that partition's own library cache, made for the
+first context that names the partition; contexts that name none share
+the display's own, as all did before. The partition is held by each
+context that names it, by the link and compile tasks such a context
+starts while they run, and by the client that numbered it until the
+client releases it (xrio/gpu/context_partitions.h), which the next
+patch, "Keep Metal pipelines per cache partition", lets it do. Once
+nothing holds it, it goes, with its libraries.
+
+Metal itself also keeps a library it compiled from the same source and
+options for the whole process: measured on macOS 27.2.1, another
+partition's link of a shader a live context had compiled took 46 to
+52 ms, as a warm link does, against 80 to 85 ms for a new shader. So
+each cache gives Metal, with every library it compiles, a number of its
+own as the macro XRIO_LIBRARY_CACHE, and no two caches ask Metal for
+the same compile. With it the same link took 79 to 82 ms, and a new
+link costs what it did.
+
+No page can read the macro. A page writes GLSL, which ANGLE's own
+preprocessor reads, an #ifdef of that name included, before the Metal
+source is written; and the Metal source gives every name a page
+declares, but main, a prefix of ANGLE's (Name::emit), so a page's own
+identifier of that name reaches Metal as another token.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; tests/parity/GpuRoutines.test.ts on macOS, "shader libraries another Session's live context compiled on Metal cost a Session what new ones do, and its renderers share them"
+---
+ src/libANGLE/renderer/metal/BUILD.gn          |  3 +++
+ src/libANGLE/renderer/metal/ContextMtl.h      |  3 +++
+ src/libANGLE/renderer/metal/ContextMtl.mm     | 16 +++++++++++++---
+ src/libANGLE/renderer/metal/DisplayMtl.h      | 14 ++++++++++++--
+ .../renderer/metal/ProgramExecutableMtl.mm    |  2 +-
+ src/libANGLE/renderer/metal/ProgramMtl.mm     | 19 ++++++++++++-------
+ src/libANGLE/renderer/metal/mtl_common.h      | 13 ++++++++++++-
+ src/libANGLE/renderer/metal/mtl_common.mm     |  4 +++-
+ .../renderer/metal/mtl_library_cache.h        |  8 ++++++++
+ .../renderer/metal/mtl_library_cache.mm       | 15 +++++++++++++--
+ 10 files changed, 80 insertions(+), 17 deletions(-)
+
+diff --git a/src/libANGLE/renderer/metal/BUILD.gn b/src/libANGLE/renderer/metal/BUILD.gn
+index 8e4c836b00abea1828257e3280390c552ee52e95..877347ac903dd29fedfa443a30e1cd7fa590f5f8 100644
+--- a/src/libANGLE/renderer/metal/BUILD.gn
++++ b/src/libANGLE/renderer/metal/BUILD.gn
+@@ -163,6 +163,9 @@ angle_source_set("angle_metal_backend") {
+     "${angle_root}:angle_image_util",
+     "${angle_root}:libANGLE_headers",
+     "${angle_root}:translator",
++
++    # DisplayMtl.h keeps the shader library caches by cache partition.
++    "//xrio/gpu:cache_partition",
+   ]
+ 
+   if (metal_internal_shader_compilation_supported) {
+diff --git a/src/libANGLE/renderer/metal/ContextMtl.h b/src/libANGLE/renderer/metal/ContextMtl.h
+index 9d0f561ed77399b5963e7d10edf55dc3805c9403..0bc39502000869617d56b6c1b160a501627f6a4d 100644
+--- a/src/libANGLE/renderer/metal/ContextMtl.h
++++ b/src/libANGLE/renderer/metal/ContextMtl.h
+@@ -642,6 +642,9 @@ class ContextMtl : public ContextImpl, public mtl::Context
+     mtl::ContextDevice mContextDevice;
+ 
+     bool mContextLost = false;
++
++    // The cache partition whose library cache the context holds until it ends.
++    const uint32_t mCachePartition;
+ };
+ 
+ }  // namespace rx
+diff --git a/src/libANGLE/renderer/metal/ContextMtl.mm b/src/libANGLE/renderer/metal/ContextMtl.mm
+index c8d76398b1b1fc0840db7b6c0d3d00402ea23aa4..959960f2febf066218d1d91fac4008f7c5bc5649 100644
+--- a/src/libANGLE/renderer/metal/ContextMtl.mm
++++ b/src/libANGLE/renderer/metal/ContextMtl.mm
+@@ -39,6 +39,7 @@
+ #include "libANGLE/renderer/metal/mtl_context_device.h"
+ #include "libANGLE/renderer/metal/mtl_format_utils.h"
+ #include "libANGLE/renderer/metal/mtl_utils.h"
++#include "xrio/gpu/cache_partition.h"
+ 
+ namespace rx
+ {
+@@ -182,6 +183,11 @@ GLint GetOwnershipIdentity(const egl::AttributeMap &attribs)
+     return attribs.getAsInt(EGL_CONTEXT_METAL_OWNERSHIP_IDENTITY_ANGLE, 0);
+ }
+ 
++uint32_t GetCachePartition(const egl::AttributeMap &attribs)
++{
++    return static_cast<uint32_t>(attribs.getAsInt(EGL_CONTEXT_CACHE_PARTITION_XRIO, 0));
++}
++
+ }  // namespace
+ 
+ ContextMtl::ContextMtl(const gl::State &state,
+@@ -189,7 +195,7 @@ ContextMtl::ContextMtl(const gl::State &state,
+                        const egl::AttributeMap &attribs,
+                        DisplayMtl *display)
+     : ContextImpl(state, errorSet),
+-      mtl::Context(display),
++      mtl::Context(display, display->acquireLibraryCache(GetCachePartition(attribs))),
+       mCmdBuffer(&display->cmdQueue()),
+       mRenderEncoder(&mCmdBuffer,
+                      mOcclusionQueryPool,
+@@ -198,10 +204,14 @@ ContextMtl::ContextMtl(const gl::State &state,
+       mComputeEncoder(&mCmdBuffer),
+       mDriverUniforms{},
+       mProvokingVertexHelper(this),
+-      mContextDevice(GetOwnershipIdentity(attribs))
++      mContextDevice(GetOwnershipIdentity(attribs)),
++      mCachePartition(GetCachePartition(attribs))
+ {}
+ 
+-ContextMtl::~ContextMtl() {}
++ContextMtl::~ContextMtl()
++{
++    getDisplay()->releaseLibraryCache(mCachePartition);
++}
+ 
+ angle::Result ContextMtl::initialize(const angle::ImageLoadContext &imageLoadContext)
+ {
+diff --git a/src/libANGLE/renderer/metal/DisplayMtl.h b/src/libANGLE/renderer/metal/DisplayMtl.h
+index 8ace984134a3a72867c4b481616cf3bcd2703b55..c47e1f00381fbfca0530760bb310123072c0ab64 100644
+--- a/src/libANGLE/renderer/metal/DisplayMtl.h
++++ b/src/libANGLE/renderer/metal/DisplayMtl.h
+@@ -22,6 +22,7 @@
+ #include "libANGLE/renderer/metal/mtl_state_cache.h"
+ #include "libANGLE/renderer/metal/mtl_utils.h"
+ #include "platform/autogen/FeaturesMtl_autogen.h"
++#include "xrio/gpu/context_partitions.h"
+ 
+ namespace egl
+ {
+@@ -162,7 +163,14 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
+     const mtl::FormatTable &getFormatTable() const { return mFormatTable; }
+     mtl::RenderUtils &getUtils() { return *mUtils; }
+     mtl::StateCache &getStateCache() { return mStateCache; }
+-    mtl::LibraryCache &getLibraryCache() { return mLibraryCache; }
++    // The library cache of cache partition `partition` (xrio/gpu/cache_partition.h) for a context
++    // that names it, or the display's own for 0. Each call is paired with one
++    // releaseLibraryCache() of the same partition when the context ends.
++    std::shared_ptr<mtl::LibraryCache> acquireLibraryCache(uint32_t partition)
++    {
++        return mLibraryCaches.Acquire(partition);
++    }
++    void releaseLibraryCache(uint32_t partition) { mLibraryCaches.Release(partition); }
+     uint32_t getMaxColorTargetBits() { return mMaxColorTargetBits; }
+     uint32_t getMaxVisibilityQueryOffset() const { return mMaxVisibilityQueryOffset; }
+     bool hasFragmentMemoryBarriers() const { return mHasFragmentMemoryBarriers; }
+@@ -217,7 +225,9 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
+ 
+     mutable mtl::FormatTable mFormatTable;
+     mtl::StateCache mStateCache;
+-    mtl::LibraryCache mLibraryCache;
++    // Each cache partition's shader libraries, apart, so that no context finds or evicts another
++    // partition's, and a partition's go with its last context.
++    xrio::ContextPartitions<mtl::LibraryCache> mLibraryCaches;
+     std::unique_ptr<mtl::RenderUtils> mUtils;
+ 
+     // Built-in Shaders
+diff --git a/src/libANGLE/renderer/metal/ProgramExecutableMtl.mm b/src/libANGLE/renderer/metal/ProgramExecutableMtl.mm
+index 1495633157948a0c0b762d003027dd3e1d1a5223..1ac8f5608232317e60996e0f78a1b05180bb03ee 100644
+--- a/src/libANGLE/renderer/metal/ProgramExecutableMtl.mm
++++ b/src/libANGLE/renderer/metal/ProgramExecutableMtl.mm
+@@ -370,7 +370,7 @@ angle::Result CreateMslShaderLib(mtl::Context *context,
+ {
+     ANGLE_MTL_OBJC_SCOPE
+     {
+-        mtl::LibraryCache &libraryCache = context->getDisplay()->getLibraryCache();
++        mtl::LibraryCache &libraryCache = *context->getLibraryCache();
+ 
+         // Convert to actual binary shader
+         angle::ObjCPtr<NSError> err;
+diff --git a/src/libANGLE/renderer/metal/ProgramMtl.mm b/src/libANGLE/renderer/metal/ProgramMtl.mm
+index 8ad80b50b717d7c49efe06aac248e293ca6b9f77..0955ca74c214214a7ab5e883f0626b56b1afbf67 100644
+--- a/src/libANGLE/renderer/metal/ProgramMtl.mm
++++ b/src/libANGLE/renderer/metal/ProgramMtl.mm
+@@ -49,9 +49,10 @@ class CompileMslTask final : public LinkSubTask, public mtl::Context
+ {
+   public:
+     CompileMslTask(DisplayMtl *displayMtl,
++                   std::shared_ptr<mtl::LibraryCache> libraryCache,
+                    mtl::TranslatedShaderInfo *translatedMslInfo,
+                    const std::map<std::string, std::string> &substitutionMacros)
+-        : mtl::Context(displayMtl),
++        : mtl::Context(displayMtl, std::move(libraryCache)),
+           mTranslatedMslInfo(translatedMslInfo),
+           mSubstitutionMacros(substitutionMacros)
+     {}
+@@ -108,8 +109,10 @@ class CompileMslTask final : public LinkSubTask, public mtl::Context
+ class ProgramMtl::LinkTaskMtl final : public LinkTask, public mtl::Context
+ {
+   public:
+-    LinkTaskMtl(DisplayMtl *displayMtl, ProgramMtl *program)
+-        : mtl::Context(displayMtl), mProgram(program)
++    LinkTaskMtl(DisplayMtl *displayMtl,
++                std::shared_ptr<mtl::LibraryCache> libraryCache,
++                ProgramMtl *program)
++        : mtl::Context(displayMtl, std::move(libraryCache)), mProgram(program)
+     {}
+     ~LinkTaskMtl() override = default;
+ 
+@@ -266,9 +269,10 @@ void ProgramMtl::prepareForLink(const gl::ShaderMap<ShaderImpl *> &shaders)
+ 
+ angle::Result ProgramMtl::link(const gl::Context *context, std::shared_ptr<LinkTask> *linkTaskOut)
+ {
+-    DisplayMtl *displayMtl = mtl::GetImpl(context)->getDisplay();
++    ContextMtl *contextMtl = mtl::GetImpl(context);
+ 
+-    *linkTaskOut = std::shared_ptr<LinkTask>(new LinkTaskMtl(displayMtl, this));
++    *linkTaskOut = std::shared_ptr<LinkTask>(
++        new LinkTaskMtl(contextMtl->getDisplay(), contextMtl->getLibraryCache(), this));
+     return angle::Result::Continue;
+ }
+ 
+@@ -307,7 +311,7 @@ angle::Result ProgramMtl::compileMslShaderLibs(
+     DisplayMtl *displayMtl              = context->getDisplay();
+     ProgramExecutableMtl *executableMtl = getExecutable();
+     bool asyncCompile = displayMtl->getFeatures().enableParallelMtlLibraryCompilation.enabled;
+-    mtl::LibraryCache &libraryCache = displayMtl->getLibraryCache();
++    mtl::LibraryCache &libraryCache = *context->getLibraryCache();
+ 
+     for (gl::ShaderType shaderType : gl::kAllGLES2ShaderTypes)
+     {
+@@ -325,7 +329,8 @@ angle::Result ProgramMtl::compileMslShaderLibs(
+         {
+             if (asyncCompile)
+             {
+-                subTasksOut->emplace_back(new CompileMslTask(displayMtl, translateInfo, macros));
++                subTasksOut->emplace_back(new CompileMslTask(
++                    displayMtl, context->getLibraryCache(), translateInfo, macros));
+             }
+             else
+             {
+diff --git a/src/libANGLE/renderer/metal/mtl_common.h b/src/libANGLE/renderer/metal/mtl_common.h
+index 6045eb57080c4bbe9d8046c313fddd0b7adf8c48..8c11df636892ce977ea6cdf5013e843dbca1c679 100644
+--- a/src/libANGLE/renderer/metal/mtl_common.h
++++ b/src/libANGLE/renderer/metal/mtl_common.h
+@@ -15,6 +15,7 @@
+ 
+ #include <TargetConditionals.h>
+ 
++#include <memory>
+ #include <string>
+ 
+ #include "common/Optional.h"
+@@ -409,16 +410,26 @@ class ErrorHandler
+     }
+ };
+ 
++class LibraryCache;
++
+ class Context : public ErrorHandler
+ {
+   public:
+-    Context(DisplayMtl *displayMtl);
++    // `libraryCache` is the cache of the context's cache partition, or of the context this works
++    // for (xrio/gpu/cache_partition.h).
++    Context(DisplayMtl *displayMtl, std::shared_ptr<LibraryCache> libraryCache);
+     mtl::CommandQueue &cmdQueue();
+ 
+     DisplayMtl *getDisplay() const { return mDisplay; }
+ 
++    // Where the shader libraries compiled for the context are kept and found.
++    const std::shared_ptr<LibraryCache> &getLibraryCache() const { return mLibraryCache; }
++
+   protected:
+     DisplayMtl *mDisplay;
++
++  private:
++    std::shared_ptr<LibraryCache> mLibraryCache;
+ };
+ 
+ #define ANGLE_MTL_CHECK(context, result, nserror)                                   \
+diff --git a/src/libANGLE/renderer/metal/mtl_common.mm b/src/libANGLE/renderer/metal/mtl_common.mm
+index d5f657b8088605eca2cb5e4a8cc2a41cd0cde546..e29135e4ce9e8629edba8ae588711cead142a5af 100644
+--- a/src/libANGLE/renderer/metal/mtl_common.mm
++++ b/src/libANGLE/renderer/metal/mtl_common.mm
+@@ -80,7 +80,9 @@ ImageNativeIndexIterator ImageNativeIndex::getLayerIterator(GLint layerCount) co
+ }
+ 
+ // Context implementation
+-Context::Context(DisplayMtl *display) : mDisplay(display) {}
++Context::Context(DisplayMtl *display, std::shared_ptr<LibraryCache> libraryCache)
++    : mDisplay(display), mLibraryCache(std::move(libraryCache))
++{}
+ 
+ mtl::CommandQueue &Context::cmdQueue()
+ {
+diff --git a/src/libANGLE/renderer/metal/mtl_library_cache.h b/src/libANGLE/renderer/metal/mtl_library_cache.h
+index 93dfc15cad79e7963b53609eee889f705b201c8a..ac1c7484434eafc33c30e2bdcdd6e1a3fd334f1a 100644
+--- a/src/libANGLE/renderer/metal/mtl_library_cache.h
++++ b/src/libANGLE/renderer/metal/mtl_library_cache.h
+@@ -12,6 +12,7 @@
+ 
+ #include "libANGLE/renderer/metal/mtl_utils.h"
+ 
++#include <cstdint>
+ #include <type_traits>
+ 
+ namespace rx
+@@ -37,6 +38,13 @@ class LibraryCache : angle::NonCopyable
+         angle::ObjCPtr<NSError> *errorOut);
+ 
+   private:
++    // A number of this cache's own, given to Metal as the macro
++    // XRIO_LIBRARY_CACHE with every library it compiles. Metal keeps a library
++    // it compiled from the same source and options for the whole process, so
++    // without it a context of one cache partition would find a library
++    // another partition compiled, by the time its link takes.
++    const uint64_t mNumber;
++
+     struct LibraryKey
+     {
+         LibraryKey() = default;
+diff --git a/src/libANGLE/renderer/metal/mtl_library_cache.mm b/src/libANGLE/renderer/metal/mtl_library_cache.mm
+index 27512a19defd8f59903b645b0218eaf9468ba7e0..e1b0d80803a9e155857bb6fb943cbaec62bfcf1f 100644
+--- a/src/libANGLE/renderer/metal/mtl_library_cache.mm
++++ b/src/libANGLE/renderer/metal/mtl_library_cache.mm
+@@ -11,7 +11,9 @@
+ 
+ #include <stdio.h>
+ 
++#include <atomic>
+ #include <limits>
++#include <string>
+ 
+ #include "common/MemoryBuffer.h"
+ #include "common/angleutils.h"
+@@ -28,7 +30,14 @@ namespace rx
+ namespace mtl
+ {
+ 
+-LibraryCache::LibraryCache() : mCache(kMaxCachedLibraries) {}
++namespace
++{
++// The caches made so far. A partition made again for a number that named an
++// earlier one has a new cache, and so a new number.
++std::atomic<uint64_t> gLibraryCaches{0};
++}  // namespace
++
++LibraryCache::LibraryCache() : mNumber(++gLibraryCaches), mCache(kMaxCachedLibraries) {}
+ 
+ angle::ObjCPtr<id<MTLLibrary>> LibraryCache::get(const std::shared_ptr<const std::string> &source,
+                                                  const std::map<std::string, std::string> &macros,
+@@ -80,7 +89,9 @@ angle::ObjCPtr<id<MTLLibrary>> LibraryCache::getOrCompileShaderLibrary(
+         return entry->library;
+     }
+ 
+-    entry->library = CreateShaderLibrary(metalDevice, *source, macros, disableFastMath,
++    std::map<std::string, std::string> numbered = macros;
++    numbered["XRIO_LIBRARY_CACHE"]              = std::to_string(mNumber);
++    entry->library = CreateShaderLibrary(metalDevice, *source, numbered, disableFastMath,
+                                          usesInvariance, errorOut);
+     return entry->library;
+ }

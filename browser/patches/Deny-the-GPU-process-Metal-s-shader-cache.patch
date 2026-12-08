@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:19:13 +0000
+Subject: Deny the GPU process Metal's shader cache
+
+Metal kept what it compiled for the GPU process in com.apple.metal,
+under the per-user cache folder of the helper's bundle, which every
+launch of the build shares and which outlives it. A page could tell by
+the time a link took which shaders a page of another Session had
+compiled, in the same launch or an earlier one, and the shaders pages
+compiled stayed on disk outside the user data directory. Measured on
+macOS 27.2.1, a later launch's Session linked a shader an earlier
+launch had compiled in 7.6 to 14.7 ms, and a new one in 121 to 130 ms.
+
+The GPU process's sandbox now denies that folder under the cache folders
+of the app's bundle, of the helper's and of a process outside a bundle,
+after every rule that allows it. Metal compiles without it and writes
+nothing there, so each launch compiles a shader once. Chromium's tests
+of the GPU sandbox's cache rules hold the denial with the restriction
+of the user folders on and off.
+
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; tests/parity/GpuRoutines.test.ts on macOS, "shader libraries an earlier launch compiled on Metal cost a later launch's Session what new ones do"; content_unittests --gtest_filter=SandboxMacTest.GpuDarwinUserDirs* on macOS
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ content/browser/sandbox_mac_unittest.mm | 79 ++++++++++++++++++-------
+ sandbox/policy/mac/gpu.sb               | 25 ++++++++
+ 2 files changed, 83 insertions(+), 21 deletions(-)
+
+diff --git a/content/browser/sandbox_mac_unittest.mm b/content/browser/sandbox_mac_unittest.mm
+index 1c6a39ed061b8a346567215531da9fc9de793f4c..dd41d66e990144bcf823af3863098a8cbe2192f5 100644
+--- a/content/browser/sandbox_mac_unittest.mm
++++ b/content/browser/sandbox_mac_unittest.mm
+@@ -6,7 +6,9 @@
+ 
+ #import <Cocoa/Cocoa.h>
+ #import <Foundation/Foundation.h>
++#include <errno.h>
+ #include <fcntl.h>
++#include <sys/stat.h>
+ 
+ #include "base/apple/foundation_util.h"
+ #include "base/apple/scoped_cftyperef.h"
+@@ -272,6 +274,50 @@ TEST_F(SandboxMacTest, ProxyResolverInitializesSandbox) {
+ 
+ constexpr char kTestHelperBundleIdPrefix[] = "org.chromium.test.gpu_cache.";
+ 
++// A file of Metal's shader cache, relative to its com.apple.metal folder, that
++// the tests make before the GPU process's sandbox starts.
++constexpr char kMetalLibraries[] = "32024/libraries.data";
++
++// Makes a file of Metal's shader cache in the per-user cache folder `dir`, for
++// CheckMetalShaderCacheDenied to read.
++void MakeMetalShaderCache(const base::FilePath& dir) {
++  base::FilePath libraries =
++      dir.Append("com.apple.metal").Append(kMetalLibraries);
++  ASSERT_TRUE(base::CreateDirectory(libraries.DirName()));
++  ASSERT_TRUE(base::WriteFile(libraries, "library"));
++}
++
++// Holds, inside the GPU process's sandbox, that Metal's shader cache in the
++// per-user cache folder `dir` of a bundle can be neither read nor written:
++// Xrio Browser denies it, so that no Session finds what another compiled.
++// Each operation is one the profile allows there by name without the denial,
++// which a denial by a wildcard alone would leave allowed.
++void CheckMetalShaderCacheDenied(const base::FilePath& dir) {
++  base::FilePath metal_dir = dir.Append("com.apple.metal");
++  base::FilePath libraries = metal_dir.Append(kMetalLibraries);
++  base::File existing(libraries, base::File::FLAG_OPEN | base::File::FLAG_READ);
++  CHECK(!existing.IsValid());
++  CHECK_EQ(existing.error_details(), base::File::FILE_ERROR_ACCESS_DENIED);
++
++  base::File written(libraries, base::File::FLAG_OPEN | base::File::FLAG_WRITE);
++  CHECK(!written.IsValid());
++  CHECK_EQ(written.error_details(), base::File::FILE_ERROR_ACCESS_DENIED);
++
++  base::File::Info info;
++  CHECK(!base::GetFileInfo(libraries, &info));
++  CHECK(!base::DeleteFile(libraries));
++
++  base::File created(metal_dir.Append("32024/functions.data"),
++                     base::File::FLAG_CREATE | base::File::FLAG_WRITE);
++  CHECK(!created.IsValid());
++  CHECK_EQ(created.error_details(), base::File::FILE_ERROR_ACCESS_DENIED);
++
++  // Calls mkdir directly: base::CreateDirectory first reads the metadata of
++  // the folders above, which the denial refuses, and never asks for this one.
++  CHECK_EQ(mkdir(metal_dir.Append("16777235_355").value().c_str(), 0700), -1);
++  CHECK_EQ(errno, EPERM);
++}
++
+ MULTIPROCESS_TEST_MAIN(GpuMetalCacheRestrictedProcess) {
+   std::string helper_bundle_id = GetExtraDataValue();
+   CHECK(!helper_bundle_id.empty());
+@@ -297,17 +343,7 @@ MULTIPROCESS_TEST_MAIN(GpuMetalCacheRestrictedProcess) {
+   base::FilePath gpuarchiver_dir = helper_dir.Append("com.apple.gpuarchiver");
+   CHECK(base::CreateDirectory(gpuarchiver_dir));
+ 
+-  base::FilePath metal_dir = helper_dir.Append("com.apple.metal");
+-  CHECK(base::CreateDirectory(metal_dir));
+-
+-  base::FilePath metal_arch1_dir = metal_dir.Append("16777235_355");
+-  CHECK(base::CreateDirectory(metal_arch1_dir));
+-
+-  base::FilePath metal_arch2_dir = metal_dir.Append("32024");
+-  CHECK(base::CreateDirectory(metal_arch2_dir));
+-
+-  base::FilePath metal_arch3_dir = metal_dir.Append("0123456789abcdef");
+-  CHECK(base::CreateDirectory(metal_arch3_dir));
++  CheckMetalShaderCacheDenied(helper_dir);
+ 
+   // Ensure we can create, write, and read known Metal cache files.
+   auto test_allowed_file = [](const base::FilePath& path) {
+@@ -326,11 +362,6 @@ MULTIPROCESS_TEST_MAIN(GpuMetalCacheRestrictedProcess) {
+   };
+ 
+   test_allowed_file(metalfe_dir.Append("modules.timestamp"));
+-  test_allowed_file(metal_arch1_dir.Append("functions.data"));
+-  test_allowed_file(metal_arch1_dir.Append("functions.list"));
+-  test_allowed_file(metal_arch1_dir.Append("functions1.list"));
+-  test_allowed_file(metal_arch2_dir.Append("libraries.data"));
+-  test_allowed_file(metal_arch2_dir.Append("libraries.list"));
+ 
+   // Ensure we deny directory creation outside of the allowed helper dir path.
+   base::File::Error dir_error = base::File::FILE_OK;
+@@ -380,6 +411,8 @@ MULTIPROCESS_TEST_MAIN(GpuDarwinUserDirsUnrestrictedProcess) {
+ 
+   base::FilePath helper_dir = cache_dir.Append(helper_bundle_id);
+ 
++  CheckMetalShaderCacheDenied(helper_dir);
++
+   // Ensure arbitrary file creation in Darwin cache, temp, and user dirs
+   // succeeds without the sandbox restriction
+   base::FilePath cache_file = helper_dir.Append("unauthorized.txt");
+@@ -405,10 +438,11 @@ MULTIPROCESS_TEST_MAIN(GpuDarwinUserDirsUnrestrictedProcess) {
+ // Verifies that, when `kMacSandboxRestrictGpuDarwinUserDirs` is enabled, the
+ // GPU process sandbox restricts Darwin user directory access to only known
+ // Metal shader cache files and directories in the Darwin user cache dir:
+-// - Allows creating allowed directories (com.apple.metalfe,
+-//   com.apple.gpuarchiver, com.apple.metal, and subdirectories).
+-// - Allows creating, writing, and reading allowed cache files
+-//   (modules.timestamp, functions.data/list, and libraries.data/list).
++// - Allows creating allowed directories (com.apple.metalfe and
++//   com.apple.gpuarchiver).
++// - Allows creating, writing, and reading modules.timestamp.
++// - Denies reading, writing and creating anything in com.apple.metal, which
++//   Xrio Browser denies.
+ // - Denies creating unauthorized directories or files in the cache directory.
+ // - Denies creating unauthorized files in the Darwin temp or user directories.
+ TEST_F(SandboxMacTest, GpuDarwinUserDirsRestricted) {
+@@ -430,6 +464,7 @@ TEST_F(SandboxMacTest, GpuDarwinUserDirsRestricted) {
+   base::ScopedClosureRunner cleanup(base::BindOnce(
+       [](const base::FilePath& path) { base::DeletePathRecursively(path); },
+       helper_dir));
++  MakeMetalShaderCache(helper_dir);
+ 
+   ExecuteWithParams(
+       "GpuMetalCacheRestrictedProcess", sandbox::mojom::Sandbox::kGpu,
+@@ -445,7 +480,8 @@ TEST_F(SandboxMacTest, GpuDarwinUserDirsRestricted) {
+ 
+ // Verifies that, when `kMacSandboxRestrictGpuDarwinUserDirs` is disabled, the
+ // GPU process sandbox falls back to the broad Darwin user directory rules,
+-// allowing arbitrary file creation in the three Darwin user directories.
++// allowing arbitrary file creation in the three Darwin user directories, but
++// for Metal's shader cache, which Xrio Browser denies.
+ TEST_F(SandboxMacTest, GpuDarwinUserDirsUnrestricted) {
+   base::test::ScopedFeatureList feature_list;
+   feature_list.InitAndDisableFeature(kMacSandboxRestrictGpuDarwinUserDirs);
+@@ -471,6 +507,7 @@ TEST_F(SandboxMacTest, GpuDarwinUserDirsUnrestricted) {
+   base::ScopedClosureRunner cleanup(base::BindOnce(
+       [](const base::FilePath& path) { base::DeletePathRecursively(path); },
+       helper_dir));
++  MakeMetalShaderCache(helper_dir);
+ 
+   base::FilePath temp_file =
+       temp_dir.Append(base::StrCat({"test_unauth_temp_", extra_data_}));
+diff --git a/sandbox/policy/mac/gpu.sb b/sandbox/policy/mac/gpu.sb
+index f8ebb62e1743b3a5bd9ad498f6f4a6d930e67734..4a302f74dd388953ce5ab3318816b73a705cce68 100644
+--- a/sandbox/policy/mac/gpu.sb
++++ b/sandbox/policy/mac/gpu.sb
+@@ -205,3 +205,28 @@
+       (allow file-read* file-write*
+         (subpath helper-bundle-cache-dir)
+ )))
++
++; Xrio Browser: the GPU process reads and writes nothing of Metal's shader
++; cache, com.apple.metal under the per-user cache folder of its bundle, of the
++; app's or of a process outside a bundle. The cache keeps what Metal compiled
++; from every launch of the build, after it ends, so a page could tell by the
++; time a link takes which shaders a page of another Session compiled, in that
++; launch or an earlier one, and the shaders pages compiled would stay on disk
++; outside the user data directory. Metal compiles without it. Denied after
++; every rule that allows it, since the last rule that matches decides, and by
++; each operation that a rule here allows by name as well as by the wildcards:
++; a later rule that covers an operation by a wildcard does not override one
++; that names it, so a deny of file-write* alone still let the GPU process
++; create the files the rules above allow by name.
++(define (deny-metal-shader-cache dir)
++  (deny file-read* file-read-data file-read-metadata file-read-xattr
++    file-write* file-write-create file-write-data file-write-mode
++    file-write-owner file-write-unlink file-write-xattr
++    (subpath (string-append dir "/com.apple.metal"))))
++(deny-metal-shader-cache (param darwin-user-cache-dir))
++(if (param-defined? bundle-id)
++  (deny-metal-shader-cache
++    (string-append (param darwin-user-cache-dir) "/" (param bundle-id))))
++(if (param-defined? helper-bundle-id)
++  (deny-metal-shader-cache
++    (string-append (param darwin-user-cache-dir) "/" (param helper-bundle-id))))

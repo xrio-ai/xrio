@@ -2,13 +2,17 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page } from "@xrio-dev/driver"
-import { Effect, Schema } from "effect"
+import { Effect, FileSystem, Option, Schema } from "effect"
+import { randomInt } from "node:crypto"
 import { createServer } from "node:http"
+import { join } from "node:path"
+import { output } from "../leaks/Command.ts"
+import { macBrowser } from "../leaks/MacBrowser.ts"
 import { gpuAttributes } from "./GpuProcess.ts"
 import { browserEventBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { crossSite } from "./Server.ts"
-import { withoutSwiftShader } from "./Skips.ts"
+import { withoutMetal, withoutSwiftShader } from "./Skips.ts"
 import { markProcesses, traceDuring } from "./Trace.ts"
 
 class GpuRoutinesTestError extends Schema.TaggedError<GpuRoutinesTestError>()("GpuRoutinesTestError", {
@@ -163,13 +167,146 @@ report.setAttribute('data-reading', JSON.stringify({ base, chosen, again, error:
 document.body.append(report);
 </script>`
 
+// ANGLE on Metal compiles each shader's Metal source into a library, the
+// costliest step of a link there, and keeps the libraries it compiled. The
+// page first links and draws with a small shader, so that what stays to time
+// is the library of a fragment shader whose constants `seed` draws, a source
+// no device has compiled before when the seed is new. It then times the same
+// source's link again, a new program each time, when its library is warm.
+// With `settle`, the page links only once two frames have drawn and a second
+// has passed, when the browser's own drawing of the page has ended. It marks
+// where each timed span starts and ends, so that a trace shows what the GPU
+// process ran meanwhile.
+const metalPage = `<!doctype html>
+<body><script>
+performance.mark('xrio-gpu-routines');
+const parameters = new URL(location.href).searchParams;
+const seed = Number(parameters.get('seed'));
+const canvas = document.createElement('canvas');
+canvas.width = canvas.height = 8;
+document.body.append(canvas);
+const gl = canvas.getContext('webgl2');
+const pixels = new Uint8Array(4);
+const time = work => {
+  const started = performance.now();
+  work();
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  return performance.now() - started;
+};
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+const draw = fragment => {
+  const program = gl.createProgram();
+  [[gl.VERTEX_SHADER, 'in vec2 p; void main() { gl_Position = vec4(p, 0, 1); }'],
+    [gl.FRAGMENT_SHADER, fragment]].forEach(([type, source]) => {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, '#version 300 es\\nprecision highp float;\\n' + source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+  });
+  gl.bindAttribLocation(program, 0, 'p');
+  gl.linkProgram(program);
+  gl.useProgram(program);
+  gl.uniform1f(gl.getUniformLocation(program, 'u'), 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+};
+// Three hundred steps, each a function of the last with two constants of
+// its own, which the compiler cannot fold since the first depends on a
+// uniform: tens of milliseconds of Metal's compiler for a new seed.
+const shader = from => {
+  let state = from >>> 0;
+  const next = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return (0.5 + state / 4294967296).toFixed(6);
+  };
+  const steps = Array.from({ length: 300 }, (_, index) =>
+    'x = ' + ['sin', 'cos', 'fract', 'sqrt'][index % 4] + '(abs(x * ' + next() + ' + ' + next() + '));');
+  return 'uniform float u; out vec4 color; void main() { float x = gl_FragCoord.x * u; ' +
+    steps.join(' ') + ' color = vec4(x); }';
+};
+const run = () => {
+  const base = time(() => draw('uniform float u; out vec4 color; void main() { color = vec4(u); }'));
+  performance.mark('xrio-chosen-start');
+  const chosen = time(() => draw(shader(seed)));
+  performance.mark('xrio-chosen-end');
+  performance.mark('xrio-again-start');
+  const again = Math.min(...[0, 1, 2].map(() => time(() => draw(shader(seed)))));
+  performance.mark('xrio-again-end');
+  const report = document.createElement('pre');
+  report.id = 'report';
+  report.setAttribute('data-reading', JSON.stringify({ base, chosen, again, error: gl.getError() }));
+  document.body.append(report);
+};
+if (parameters.has('settle')) {
+  requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(run, 1000)));
+} else {
+  run();
+}
+</script>`
+
+// On Metal, Xrio Browser gives the compiler the macro XRIO_LIBRARY_CACHE with
+// every shader library, a number that differs by Session. A page's shader
+// asks for it both ways it could be read: its preprocessor's #ifdef, and a
+// variable of its own of that name, which keeps the page's value only while
+// the macro cannot replace it. Green with full alpha where neither reaches it.
+const markerPage = `<!doctype html>
+<body><script>
+const canvas = document.createElement('canvas');
+canvas.width = canvas.height = 1;
+document.body.append(canvas);
+const gl = canvas.getContext('webgl2');
+const program = gl.createProgram();
+[[gl.VERTEX_SHADER, 'in vec2 p; void main() { gl_Position = vec4(p, 0, 1); }'],
+  [gl.FRAGMENT_SHADER, 'out vec4 color; float XRIO_LIBRARY_CACHE = 0.25; void main() {\\n' +
+    '#ifdef XRIO_LIBRARY_CACHE\\n color = vec4(1, 0, 0, 1);\\n' +
+    '#else\\n color = vec4(0, 1, 0, XRIO_LIBRARY_CACHE * 4.0);\\n#endif\\n}']].forEach(([type, source]) => {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, '#version 300 es\\nprecision highp float;\\n' + source);
+  gl.compileShader(shader);
+  gl.attachShader(program, shader);
+});
+gl.bindAttribLocation(program, 0, 'p');
+gl.linkProgram(program);
+gl.useProgram(program);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.drawArrays(gl.TRIANGLES, 0, 3);
+const pixel = new Uint8Array(4);
+gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+const report = document.createElement('pre');
+report.id = 'report';
+report.setAttribute('data-reading', JSON.stringify({
+  linked: gl.getProgramParameter(program, gl.LINK_STATUS),
+  pixel: Array.from(pixel),
+  error: gl.getError()
+}));
+document.body.append(report);
+</script>`
+
+const MarkerReading = Schema.Struct({
+  linked: Schema.Boolean,
+  pixel: Schema.Array(Schema.Int),
+  error: Schema.Int
+})
+
 const serve = Effect.fn("GpuRoutines.serve")(function*() {
   const server = createServer((request, response) => {
     if (request.url === "/blank") {
       response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><body>")
       return
     }
-    response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(page)
+    response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" })
+      .end(
+        request.url?.startsWith("/metal") === true
+          ? metalPage
+          : request.url?.startsWith("/marker") === true
+          ? markerPage
+          : page
+      )
   })
   const port = yield* Effect.acquireRelease(
     Effect.callback<number, GpuRoutinesTestError>((resume) => {
@@ -201,12 +338,15 @@ const Reading = Schema.Struct({
   error: Schema.Int
 })
 
-/** A page's times for its kind of work with `states`, and the renderers that ran it. */
+/**
+ * A page's times for its kind of work with `states`, the renderers that ran
+ * it, and the events of a trace of user timing and `categories` while it ran.
+ */
 const measure = Effect.fn("GpuRoutines.measure")(
-  function*(connection: Connection.Connection, opened: Page.Page, url: string) {
+  function*(connection: Connection.Connection, opened: Page.Page, url: string, categories: ReadonlyArray<string> = []) {
     const { result: reading, events } = yield* traceDuring(
       connection,
-      ["blink.user_timing"],
+      ["blink.user_timing", ...categories],
       Effect.gen(function*() {
         yield* Page.navigate(opened, url, { maxWait: "30 seconds", until: "load" })
         // Each measure navigates a page just opened, which has no report of
@@ -215,9 +355,34 @@ const measure = Effect.fn("GpuRoutines.measure")(
       })
     )
     assert.strictEqual(reading.error, 0, "the fixture's WebGL ran without an error")
-    return { ...reading, rendererPids: markProcesses(events, "xrio-gpu-routines") }
+    return { ...reading, rendererPids: markProcesses(events, "xrio-gpu-routines"), events }
   }
 )
+
+type Measured = Effect.Success<ReturnType<typeof measure>>
+
+/**
+ * The PID of the browser's one GPU process. A trial reads it before and after
+ * its pages, since a GPU process started again in between would compile
+ * anew, and so read a Session's shared work as new, and a sibling's as warm,
+ * whatever it shares.
+ */
+const gpuProcess = Effect.fn("GpuRoutines.gpuProcess")(function*(connection: Connection.Connection) {
+  const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {})
+  const pids = processInfo.flatMap((process) => process.type === "GPU" ? [process.id] : [])
+  assert.lengthOf(pids, 1, "the browser runs one GPU process")
+  return pids[0] ?? 0
+})
+
+/**
+ * `first` and `second`'s results, run one after the other in an order that
+ * alternates by `trial`, so that neither gains from what the other leaves warm
+ * in the process.
+ */
+const alternating = <A, B, E, R>(trial: number, first: Effect.Effect<A, E, R>, second: Effect.Effect<B, E, R>) =>
+  trial % 2 === 0
+    ? Effect.all([first, second])
+    : Effect.map(Effect.all([second, first]), ([secondResult, firstResult]) => [firstResult, secondResult] as const)
 
 /** Waits until none of the renderer processes `pids` remains. */
 const untilRenderersEnd = Effect.fn("GpuRoutines.untilRenderersEnd")(
@@ -266,26 +431,366 @@ const inTrials = Effect.fn("GpuRoutines.inTrials")(
 )
 
 /**
- * Whether the browser's GPU process runs GL on SwiftShader, whose routines
- * these cases time, read once for the file from a browser started and closed
- * for the question: headless on Linux it does, and on macOS ANGLE runs on
- * Metal.
+ * The GL the browser's GPU process runs, read once for the file from a
+ * browser started and closed for the question: headless on Linux it is
+ * SwiftShader, whose routines the first cases time, and on macOS ANGLE runs
+ * on Metal, whose shader libraries the last case times.
  */
-const onSwiftShader = Effect.runSync(Effect.cached(Effect.scoped(Effect.gen(function*() {
+const glRenderer = Effect.runSync(Effect.cached(Effect.scoped(Effect.gen(function*() {
   const connection = yield* launch()
-  const { glRenderer } = yield* gpuAttributes(connection)
+  const attributes = yield* gpuAttributes(connection)
   yield* closeBrowser(connection)
-  return glRenderer.includes("SwiftShader")
+  return attributes.glRenderer
 }))))
+
+const onSwiftShader = Effect.map(glRenderer, (renderer) => renderer.includes("SwiftShader"))
+
+const onMetal = Effect.map(glRenderer, (renderer) => renderer.includes("Metal"))
 
 /** The fixture page at `origin`, doing `kind`'s work with `states`. */
 const pageUrl = (origin: string, kind: string, states: ReadonlyArray<number>) =>
   `${origin}?kind=${kind}&states=${states.join(",")}`
 
+/** The Metal fixture page at `origin`, linking the shader `seed` draws. */
+const metalUrl = (origin: string, seed: number) => `${origin}metal?seed=${seed}`
+
+/**
+ * Three seeds no device has compiled before: one for a shader a page links
+ * first, one for a shader new to every page and one for a trial's settled
+ * link, drawn apart so that none meet.
+ */
+const metalSeeds = () => {
+  const held = randomInt(2 ** 31)
+  const fresh = held + 1 + randomInt(2 ** 30)
+  return { held, fresh, settled: fresh + 1 + randomInt(2 ** 29) }
+}
+
+/**
+ * The time of a new shader's link in a page of a Session of its own that
+ * links once the browser has drawn it: the baseline of a trial's links on
+ * Metal, which the browser's own drawing does not reach.
+ */
+const settledLink = Effect.fn("GpuRoutines.settledLink")(
+  function*(connection: Connection.Connection, base: string, seed: number) {
+    const opened = yield* Page.open(yield* BrowserContext.make(connection))
+    return yield* metalLink(
+      yield* measure(connection, opened, `${metalUrl(base, seed)}&settle`, drawingCategories),
+      "chosen"
+    )
+  }
+)
+
+/** The build `launch` starts, which `XRIO_BROWSER_PATH` names. */
+const buildUnderTest = Effect.suspend(() => {
+  const executablePath = process.env["XRIO_BROWSER_PATH"]
+  return executablePath === undefined
+    ? Effect.fail(new GpuRoutinesTestError({ message: "Name the build under test in XRIO_BROWSER_PATH" }))
+    : Effect.succeed(executablePath)
+})
+
+/**
+ * Each file of Metal's shader cache that macOS keeps for the build at
+ * `executablePath`, with its size and when it was last written: what lies
+ * under `com.apple.metal` in the per-user cache folder of the build's bundle
+ * and of each of its helpers, whose identifiers begin with the bundle's.
+ * Sorted, so that two readings compare as they are.
+ */
+const metalCacheOf = Effect.fn("GpuRoutines.metalCacheOf")(function*(executablePath: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const { bundleIdentifier } = yield* macBrowser(yield* fileSystem.realPath(executablePath))
+  const cacheFolder = (yield* output("getconf", ["DARWIN_USER_CACHE_DIR"])).trim()
+  const files: Array<string> = []
+  for (const bundle of yield* fileSystem.readDirectory(cacheFolder)) {
+    if (bundle !== bundleIdentifier && !bundle.startsWith(`${bundleIdentifier}.`)) continue
+    const metal = join(cacheFolder, bundle, "com.apple.metal")
+    if (!(yield* fileSystem.exists(metal))) continue
+    for (const file of yield* fileSystem.readDirectory(metal, { recursive: true })) {
+      const info = yield* fileSystem.stat(join(metal, file))
+      if (info.type !== "File") continue
+      const written = Option.match(info.mtime, { onNone: () => "unknown", onSome: (date) => date.toISOString() })
+      files.push(`${bundle}/com.apple.metal/${file}, ${info.size} bytes, written ${written}`)
+    }
+  }
+  return files.toSorted()
+})
+
+/** The pages of one trial: the work another Session's live context holds, and new work. */
+interface TrialPages {
+  readonly held: (origin: string) => string
+  readonly fresh: (origin: string) => string
+}
+
 // The routines one page's chosen states need cost several milliseconds to
 // compile on the CI runners, against a few tenths of one for warm work; a
 // third of the cold time tells the two apart with room for a loaded runner.
 const warmShare = 1 / 3
+
+// On Metal the system's shader cache is denied, and a Session's cache
+// partition keeps the libraries, functions and pipeline states its contexts
+// compile: on the build Mac a warm link cost under a tenth of a new one. The
+// browser's own drawing compiles its pipelines on the GPU process's main
+// thread as it first draws each kind of content, which that cache would
+// otherwise serve, and a link that comes meanwhile waits behind it: about
+// 145 ms more, now and then, on any kind of link, or less when the link comes
+// as a compile ends. So each link's page marks it, a trace of the GPU
+// process's drawing runs beside it, and a link the drawing ran beside for
+// more than 5 ms is left out: a warm link of another partition, 46 to 52 ms
+// where Metal finds a library its process compiled, then stays under 0.9
+// times a new one, 75 to 85 ms, and a new or settled link read is at most
+// 5 ms longer, which moves the warm bounds by a quarter of that. A wait the
+// trace does not show still lengthens a link: each trial ends with a settled
+// link, a new shader's, linked once the browser has drawn its page, whose
+// least time read is its case's baseline, and a link more than 1.5 times that
+// is left out too. A case runs trials until it has read three links of each
+// kind, at most twelve, and one whose new or shared links all wait so fails
+// rather than read them against each other. Each kind is then read by its
+// least value, its own cost: a shared link costs no less than a new one,
+// within a tenth, where the fast new links spread by 3%, and a warm link less
+// than a quarter of one.
+const metalNewMargin = 0.9
+const metalWarmShare = 1 / 4
+const metalDrawingAtMost = 5
+const metalSlowShare = 1.5
+const metalLinksRead = 3
+const metalTrialsAtMost = 12
+
+// The browser's own drawing on the GPU process's main thread: the raster
+// decoder's commands, which draw pages' content, and the display
+// compositor's frames. In a trace of a link that read 219.1 ms, a flush of
+// the raster decoder ran 140.8 ms before the link's own work began.
+const drawingCategories = ["gpu", "viz"]
+const isDrawing = (name: string) =>
+  name.startsWith("RasterDecoderImpl::") || name.startsWith("SkiaOutputSurfaceImplOnGpu::")
+
+/** A page's user timing mark, at its time in the trace's clock, in microseconds. */
+const TimingMark = Schema.Struct({ cat: Schema.Literal("blink.user_timing"), name: Schema.String, ts: Schema.Number })
+
+/** A task in a trace, which Chrome's JSON writes as one complete event, its time and duration in microseconds. */
+const Task = Schema.Struct({ ph: Schema.Literal("X"), name: Schema.String, ts: Schema.Number, dur: Schema.Number })
+
+/**
+ * How long, in milliseconds, the browser's own drawing ran between the page's
+ * marks `${span}-start` and `${span}-end` in `events`, counting time that
+ * nested or overlapping tasks share once; undefined when either mark is
+ * missing.
+ */
+const drawingDuring = (events: ReadonlyArray<unknown>, span: string): number | undefined => {
+  const marks = new Map<string, number>()
+  const tasks: Array<readonly [number, number]> = []
+  for (const event of events) {
+    const mark = Schema.decodeUnknownOption(TimingMark)(event)
+    if (Option.isSome(mark)) marks.set(mark.value.name, mark.value.ts)
+    const task = Schema.decodeUnknownOption(Task)(event)
+    if (Option.isSome(task) && isDrawing(task.value.name)) {
+      tasks.push([task.value.ts, task.value.ts + task.value.dur])
+    }
+  }
+  const start = marks.get(`${span}-start`)
+  const end = marks.get(`${span}-end`)
+  if (start === undefined || end === undefined) return undefined
+  let covered = 0
+  let reached = start
+  for (const [from, to] of tasks.toSorted(([a], [b]) => a - b)) {
+    const begin = Math.max(from, reached)
+    const finish = Math.min(to, end)
+    if (finish > begin) {
+      covered += finish - begin
+      reached = finish
+    }
+  }
+  return covered / 1000
+}
+
+/** A link on Metal: its time, and how long the browser's own drawing ran beside it, in milliseconds. */
+type MetalLink = Readonly<{ time: number; drawing: number }>
+
+/**
+ * The page's timed link in `reading`, its chosen one or the least of its warm
+ * ones again, with the drawing its trace shows beside it.
+ */
+const metalLink = Effect.fn("GpuRoutines.metalLink")(function*(reading: Measured, which: "chosen" | "again") {
+  const drawing = drawingDuring(reading.events, `xrio-${which}`)
+  if (drawing === undefined) {
+    return yield* new GpuRoutinesTestError({ message: `The trace has no marks of the page's ${which} link` })
+  }
+  return { time: reading[which], drawing }
+})
+
+/** Whether `link` was read, and the browser's drawing ran beside it for at most 5 ms. */
+const drawnLittle = (link: MetalLink | undefined): link is MetalLink =>
+  link !== undefined && link.drawing <= metalDrawingAtMost
+
+/** One trial's links on Metal, by kind of link: "new" is a new shader's, and "settled" the baseline's. */
+type MetalLinks = Readonly<{ settled: MetalLink } & Record<string, MetalLink>>
+
+/**
+ * Each kind's times in `rows` that waited on no drawing: of links the
+ * browser's drawing ran beside for at most 5 ms, those at most 1.5 times the
+ * least settled one.
+ */
+const readUndelayed = (rows: ReadonlyArray<MetalLinks>): Readonly<Record<string, ReadonlyArray<number>>> => {
+  const bound = metalSlowShare *
+    Math.min(...rows.flatMap((row) => drawnLittle(row.settled) ? [row.settled.time] : []))
+  return Object.fromEntries(
+    Object.keys(rows[0] ?? {}).map((kind) => [
+      kind,
+      rows.flatMap((row) => {
+        const link = row[kind]
+        return drawnLittle(link) && link.time <= bound ? [link.time] : []
+      })
+    ])
+  )
+}
+
+/**
+ * The links `trial` gives, run once a trial, until three links of each kind
+ * are read that waited on no drawing; fails, with every trial's links, where
+ * twelve trials have not read them.
+ */
+const metalTrials = Effect.fn("GpuRoutines.metalTrials")(
+  function*<E, R>(trial: (index: number) => Effect.Effect<MetalLinks, E, R>) {
+    const rows: Array<MetalLinks> = []
+    while (rows.length < metalTrialsAtMost) {
+      rows.push(yield* trial(rows.length))
+      const read = readUndelayed(rows)
+      if (Object.values(read).every((times) => times.length >= metalLinksRead)) {
+        return { read, times: JSON.stringify(rows) }
+      }
+    }
+    return yield* new GpuRoutinesTestError({
+      message:
+        `${metalTrialsAtMost} trials read fewer than ${metalLinksRead} links of each kind that waited on no drawing: ${
+          JSON.stringify(rows)
+        }`
+    })
+  }
+)
+
+/** The GPU process's release of an ended Session's shader entries, and of its cache partition, if any. */
+const PartitionRelease = Schema.Struct({
+  cat: Schema.Literal("gpu"),
+  name: Schema.Literal("BrowserContextShaders::Release"),
+  args: Schema.Struct({ partition: Schema.Int })
+})
+
+/** ANGLE's Metal backend's release of a cache partition, and whether that forgot the partition. */
+const MetalPartitionRelease = Schema.Struct({
+  cat: Schema.Literal("gpu.angle"),
+  name: Schema.Literal("DisplayMtl::releaseHeldCachePartition"),
+  args: Schema.Struct({ partition: Schema.Int, forgotten: Schema.Boolean })
+})
+
+/** The arguments of each of `events` that `schema` decodes. */
+const decodedEvents = <A extends { readonly args: unknown }>(
+  schema: Schema.Codec<A, unknown>,
+  events: ReadonlyArray<unknown>
+): ReadonlyArray<A["args"]> =>
+  events.flatMap((event) => {
+    const decoded = Schema.decodeUnknownOption(schema)(event)
+    return Option.isSome(decoded) ? [decoded.value.args] : []
+  })
+
+/** A kind's own cost: the least of its times read. */
+const least = (times: ReadonlyArray<number> | undefined): number => Math.min(...(times ?? []))
+
+/** A link of `time` milliseconds that the browser's drawing did not run beside. */
+const undrawn = (time: number): MetalLink => ({ time, drawing: 0 })
+
+/** A trace's user timing mark `name` of a page, at `ts` microseconds. */
+const traceMark = (name: string, ts: number) => ({ cat: "blink.user_timing", name, ph: "R", pid: 2, ts })
+
+/** A trace's task `name` in the GPU process, from `ts` for `dur` microseconds. */
+const traceTask = (name: string, ts: number, dur: number) => ({ cat: "gpu", name, ph: "X", pid: 1, ts, dur })
+
+/** Holds that `metalTrials`, given `rows` a trial at a time over and over, fails for want of links read. */
+const failsForWantOfLinks = Effect.fn("GpuRoutines.failsForWantOfLinks")(function*(rows: ReadonlyArray<MetalLinks>) {
+  const error = yield* Effect.flip(metalTrials((trial) => Effect.fromNullishOr(rows[trial % rows.length])))
+  assert.include(error.message, `${metalTrialsAtMost} trials read fewer than ${metalLinksRead} links`)
+})
+
+/**
+ * One trial in `connection`'s browser, its pages served from `base`: a
+ * Session's live context does work, another Session does the same work and a
+ * third new work, and another renderer of the first Session does the first's
+ * work, each page traced in `categories` beside user timing.
+ */
+const sessionsTrial = Effect.fn("GpuRoutines.sessionsTrial")(
+  function*(
+    connection: Launched,
+    base: string,
+    trial: number,
+    pages: TrialPages,
+    categories: ReadonlyArray<string> = []
+  ) {
+    const { held, fresh } = pages
+    const gpu = yield* gpuProcess(connection)
+    const session = yield* BrowserContext.make(connection)
+    // The holder's page stays open, so its context lives on.
+    const holder = yield* measure(connection, yield* Page.open(session), held(base), categories)
+    const other = yield* Page.open(yield* BrowserContext.make(connection))
+    const control = yield* Page.open(yield* BrowserContext.make(connection))
+    const [shared, unused] = yield* alternating(
+      trial,
+      measure(connection, other, held(base), categories),
+      measure(connection, control, fresh(base), categories)
+    )
+    // Another renderer of the holder's Session: its page is on another
+    // site.
+    const sibling = yield* measure(connection, yield* Page.open(session), held(crossSite(base)), categories)
+    for (const reading of [holder, shared, unused, sibling]) {
+      assert.lengthOf(reading.rendererPids, 1, "each page marks the renderer that ran it")
+    }
+    assert.notStrictEqual(
+      sibling.rendererPids[0],
+      holder.rendererPids[0],
+      "the other site's page runs in another renderer"
+    )
+    assert.strictEqual(yield* gpuProcess(connection), gpu, "one GPU process ran the whole trial")
+    return { holder, shared, unused, sibling }
+  }
+)
+
+/** The readings of `trials` browsers, each running `sessionsTrial` with its pages from `pagesOf`. */
+const acrossSessions = Effect.fn("GpuRoutines.acrossSessions")(
+  function*(pagesOf: Effect.Effect<TrialPages>) {
+    const base = yield* serve()
+    return yield* inTrials((connection, trial) =>
+      Effect.flatMap(pagesOf, (pages) => sessionsTrial(connection, base, trial, pages))
+    )
+  }
+)
+
+type SessionsReadings = Effect.Success<ReturnType<typeof acrossSessions>>
+
+/** The readings' times, a trial to a row: the holder's, the shared, the new, the sibling's and the new again. */
+const timesOf = (results: SessionsReadings) =>
+  JSON.stringify(
+    results.map((result) => [
+      result.holder.chosen,
+      result.shared.chosen,
+      result.unused.chosen,
+      result.sibling.chosen,
+      result.unused.again
+    ])
+  )
+
+/**
+ * Holds that `work` another Session's live context used costs a Session what
+ * new work does, and that another renderer of the holder's Session finds it,
+ * by each trial's share of its new work.
+ */
+const unsharedAcrossSessions = Effect.fn("GpuRoutines.unsharedAcrossSessions")(
+  function*(work: string, pagesOf: Effect.Effect<TrialPages>) {
+    const results = yield* acrossSessions(pagesOf)
+    const warm = fastest(results.map((result) => result.unused.again / result.unused.chosen))
+    const shared = median(results.map((result) => result.shared.chosen / result.unused.chosen))
+    const sibling = fastest(results.map((result) => result.sibling.chosen / result.unused.chosen))
+    const times = timesOf(results)
+    assert.isBelow(warm, warmShare, `new ${work} compile, and are warm the second time: ${times}`)
+    assert.isAbove(shared, warmShare, `another Session's live context leaves a Session nothing to save: ${times}`)
+    assert.isBelow(sibling, warmShare, `another renderer of the Session finds its ${work}: ${times}`)
+  }
+)
 
 const cases = [
   {
@@ -310,55 +815,341 @@ layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) =>
       (test) =>
         Effect.gen(function*() {
           test.skip(!(yield* onSwiftShader), withoutSwiftShader)
-          const base = yield* serve()
-          const results = yield* inTrials((connection, trial) =>
-            Effect.gen(function*() {
-              const session = yield* BrowserContext.make(connection)
-              // The holder's page stays open, so its context lives on.
-              const holder = yield* measure(connection, yield* Page.open(session), pageUrl(base, kind, held))
-              const other = yield* Page.open(yield* BrowserContext.make(connection))
-              const control = yield* Page.open(yield* BrowserContext.make(connection))
-              // Which of the two runs first alternates, so that neither gains
-              // from what the other leaves warm in the process.
-              const [shared, unused] = trial % 2 === 0
-                ? [
-                  yield* measure(connection, other, pageUrl(base, kind, held)),
-                  yield* measure(connection, control, pageUrl(base, kind, fresh))
-                ]
-                : yield* Effect.gen(function*() {
-                  const unusedReading = yield* measure(connection, control, pageUrl(base, kind, fresh))
-                  return [yield* measure(connection, other, pageUrl(base, kind, held)), unusedReading] as const
-                })
-              // Another renderer of the holder's Session: its page is on another
-              // site.
-              const sibling = yield* measure(
-                connection,
-                yield* Page.open(session),
-                pageUrl(crossSite(base), kind, held)
-              )
-              assert.notDeepEqual(sibling.rendererPids, holder.rendererPids, "the other site's page has a renderer")
-              return { holder, shared, unused, sibling }
+          yield* unsharedAcrossSessions(
+            work,
+            Effect.succeed({
+              held: (origin) => pageUrl(origin, kind, held),
+              fresh: (origin) => pageUrl(origin, kind, fresh)
             })
           )
-          const warm = fastest(results.map((result) => result.unused.again / result.unused.chosen))
-          const shared = median(results.map((result) => result.shared.chosen / result.unused.chosen))
-          const sibling = fastest(results.map((result) => result.sibling.chosen / result.unused.chosen))
-          const times = JSON.stringify(
-            results.map((result) => [
-              result.holder.chosen,
-              result.shared.chosen,
-              result.unused.chosen,
-              result.sibling.chosen,
-              result.unused.again
-            ])
-          )
-          assert.isBelow(warm, warmShare, `new ${work} compile, and are warm the second time: ${times}`)
-          assert.isAbove(shared, warmShare, `another Session's live context leaves a Session nothing to save: ${times}`)
-          assert.isBelow(sibling, warmShare, `another renderer of the Session finds its routines: ${times}`)
         }),
       120_000
     )
   }
+
+  it.effect(
+    "shader libraries another Session's live context compiled on Metal cost a Session what new ones do, and its renderers share them",
+    (test) =>
+      Effect.gen(function*() {
+        test.skip(!(yield* onMetal), withoutMetal)
+        const base = yield* serve()
+        const { read, times } = yield* metalTrials((trial) =>
+          Effect.gen(function*() {
+            const connection = yield* launch()
+            // Two seeds new to the machine in each trial, since the system
+            // may keep what Metal compiled beyond the browser's run.
+            const { held, fresh, settled } = metalSeeds()
+            const result = yield* sessionsTrial(connection, base, trial, {
+              held: (origin) => metalUrl(origin, held),
+              fresh: (origin) => metalUrl(origin, fresh)
+            }, drawingCategories)
+            const settledOne = yield* settledLink(connection, base, settled)
+            yield* closeBrowser(connection)
+            return {
+              shared: yield* metalLink(result.shared, "chosen"),
+              new: yield* metalLink(result.unused, "chosen"),
+              sibling: yield* metalLink(result.sibling, "chosen"),
+              again: yield* metalLink(result.unused, "again"),
+              settled: settledOne
+            }
+          })
+        )
+        const fresh = least(read["new"])
+        assert.isBelow(
+          least(read["again"]),
+          metalWarmShare * fresh,
+          `new shader libraries compile, and are warm the second time: ${times}`
+        )
+        assert.isAtLeast(
+          least(read["shared"]),
+          metalNewMargin * fresh,
+          `another Session's live context leaves a Session nothing to save: ${times}`
+        )
+        assert.isBelow(
+          least(read["sibling"]),
+          metalWarmShare * fresh,
+          `another renderer of the Session finds its shader libraries: ${times}`
+        )
+      }),
+    180_000
+  )
+
+  it.effect(
+    "shader libraries an earlier launch compiled on Metal cost a later launch's Session what new ones do",
+    (test) =>
+      Effect.gen(function*() {
+        test.skip(!(yield* onMetal), withoutMetal)
+        const base = yield* serve()
+        const { read, times } = yield* metalTrials((trial) =>
+          Effect.gen(function*() {
+            const { held, fresh, settled } = metalSeeds()
+            // Each launch has a user data directory of its own, as each of
+            // the Engine's launches has; the test's scope removes them.
+            const earlier = yield* launch()
+            yield* measure(earlier, yield* Page.open(yield* BrowserContext.make(earlier)), metalUrl(base, held))
+            yield* closeBrowser(earlier)
+            const later = yield* launch()
+            const kept = yield* Page.open(yield* BrowserContext.make(later))
+            const control = yield* Page.open(yield* BrowserContext.make(later))
+            const [shared, unused] = yield* alternating(
+              trial,
+              measure(later, kept, metalUrl(base, held), drawingCategories),
+              measure(later, control, metalUrl(base, fresh), drawingCategories)
+            )
+            const settledOne = yield* settledLink(later, base, settled)
+            yield* closeBrowser(later)
+            return {
+              shared: yield* metalLink(shared, "chosen"),
+              new: yield* metalLink(unused, "chosen"),
+              again: yield* metalLink(unused, "again"),
+              settled: settledOne
+            }
+          })
+        )
+        const fresh = least(read["new"])
+        assert.isBelow(
+          least(read["again"]),
+          metalWarmShare * fresh,
+          `new shader libraries compile, and are warm the second time: ${times}`
+        )
+        assert.isAtLeast(
+          least(read["shared"]),
+          metalNewMargin * fresh,
+          `an earlier launch leaves a later launch's Session nothing to save: ${times}`
+        )
+      }),
+    180_000
+  )
+
+  it.effect(
+    "a Session's shader reads XRIO_LIBRARY_CACHE as a page wrote it: undefined, and its own variable of that name its own",
+    () =>
+      Effect.gen(function*() {
+        const base = yield* serve()
+        const connection = yield* launch()
+        const opened = yield* Page.open(yield* BrowserContext.make(connection))
+        yield* Page.navigate(opened, `${base}marker`, { maxWait: "30 seconds", until: "load" })
+        const reading = yield* reportOf(opened, MarkerReading, { attribute: "data-reading" })
+        yield* closeBrowser(connection)
+        assert.deepStrictEqual(
+          reading,
+          { linked: true, pixel: [0, 255, 0, 255], error: 0 },
+          "the shader linked and drew green with full alpha"
+        )
+      }),
+    60_000
+  )
+
+  it.effect(
+    "a Session's shaders on Metal leave nothing in the system's shader cache",
+    (test) =>
+      Effect.gen(function*() {
+        test.skip(!(yield* onMetal), withoutMetal)
+        const executablePath = yield* buildUnderTest
+        const base = yield* serve()
+        const before = yield* metalCacheOf(executablePath)
+        const connection = yield* launch()
+        // A shader no device has compiled before, linked and drawn, which
+        // Metal would keep if the GPU process could write its cache. The
+        // reading after the browser has closed holds what its processes
+        // wrote as they ended too.
+        const linked = yield* measure(
+          connection,
+          yield* Page.open(yield* BrowserContext.make(connection)),
+          metalUrl(base, metalSeeds().held)
+        )
+        yield* closeBrowser(connection)
+        const after = yield* metalCacheOf(executablePath)
+        assert.deepStrictEqual(
+          after,
+          before,
+          `the build's shader cache changed while a page linked a new shader in ${linked.chosen} ms`
+        )
+      }),
+    120_000
+  )
+
+  it.effect(
+    "keeps a Session's shaders between its pages on Metal, as Chrome keeps a profile's",
+    (test) =>
+      Effect.gen(function*() {
+        test.skip(!(yield* onMetal), withoutMetal)
+        const base = yield* serve()
+        const { read, times } = yield* metalTrials(() =>
+          Effect.gen(function*() {
+            const connection = yield* launch()
+            const { held, fresh, settled } = metalSeeds()
+            const session = yield* BrowserContext.make(connection)
+            const first = yield* Effect.scoped(
+              Effect.flatMap(Page.open(session), (opened) => measure(connection, opened, metalUrl(base, held)))
+            )
+            assert.lengthOf(first.rendererPids, 1)
+            // The Session's only page has closed. Another Session's page takes the
+            // spare renderer Chrome keeps for the last BrowserContext that navigated,
+            // so none of this Session's renderers, and none of its contexts, remains.
+            yield* Page.navigate(yield* Page.open(yield* BrowserContext.make(connection)), `${base}blank`, {
+              maxWait: browserEventBound,
+              until: "load"
+            })
+            yield* untilRenderersEnd(connection, first.rendererPids)
+            const later = yield* measure(
+              connection,
+              yield* Page.open(session),
+              metalUrl(base, held),
+              drawingCategories
+            )
+            const unused = yield* measure(
+              connection,
+              yield* Page.open(session),
+              metalUrl(base, fresh),
+              drawingCategories
+            )
+            const settledOne = yield* settledLink(connection, base, settled)
+            yield* closeBrowser(connection)
+            return {
+              later: yield* metalLink(later, "chosen"),
+              new: yield* metalLink(unused, "chosen"),
+              again: yield* metalLink(unused, "again"),
+              settled: settledOne
+            }
+          })
+        )
+        const fresh = least(read["new"])
+        assert.isBelow(
+          least(read["again"]),
+          metalWarmShare * fresh,
+          `new shader libraries compile, and are warm the second time: ${times}`
+        )
+        assert.isBelow(
+          least(read["later"]),
+          metalWarmShare * fresh,
+          `a later page of the Session finds its shader libraries, functions and pipelines: ${times}`
+        )
+      }),
+    180_000
+  )
+
+  it.effect(
+    "lets a Session's Metal cache partition go once the Session ends",
+    (test) =>
+      Effect.gen(function*() {
+        test.skip(!(yield* onMetal), withoutMetal)
+        const base = yield* serve()
+        const connection = yield* launch()
+        const gpu = yield* gpuProcess(connection)
+        const session = yield* BrowserContext.make(connection)
+        const linked = yield* measure(connection, yield* Page.open(session), metalUrl(base, metalSeeds().held))
+        const { events } = yield* traceDuring(
+          connection,
+          ["gpu", "gpu.angle"],
+          Effect.gen(function*() {
+            yield* connection.send("Target.disposeBrowserContext", { browserContextId: session.id })
+            yield* untilRenderersEnd(connection, linked.rendererPids)
+            // The GPU process releases the partition on its main thread once
+            // both the Session's channel and the Session have ended there.
+            yield* Effect.sleep("2 seconds")
+          })
+        )
+        assert.strictEqual(yield* gpuProcess(connection), gpu, "the GPU process lives on")
+        yield* closeBrowser(connection)
+        const released = decodedEvents(PartitionRelease, events).filter((args) => args.partition > 0)
+        assert.lengthOf(
+          released,
+          1,
+          `the GPU process releases the ended Session's partition: ${JSON.stringify(events)}`
+        )
+        assert.deepInclude(
+          decodedEvents(MetalPartitionRelease, events),
+          { partition: released[0]?.partition ?? 0, forgotten: true },
+          `ANGLE forgets the partition, which no context names by then: ${JSON.stringify(events)}`
+        )
+      }),
+    60_000
+  )
+
+  it.effect(
+    "reads none of a Metal case's links that all wait on the browser's own drawing, and fails it",
+    () =>
+      Effect.gen(function*() {
+        // Every new and shared link waits on drawing the trace does not show,
+        // and the shared ones read about a tenth below the new ones, which
+        // alone would pass the isolation bound; the settled links are not
+        // slow.
+        const rows = [
+          { new: undrawn(219), shared: undrawn(199), again: undrawn(6), sibling: undrawn(7), settled: undrawn(75) },
+          { new: undrawn(220), shared: undrawn(198), again: undrawn(6), sibling: undrawn(7), settled: undrawn(76) },
+          { new: undrawn(224), shared: undrawn(199), again: undrawn(6), sibling: undrawn(7), settled: undrawn(74) }
+        ]
+        assert.deepStrictEqual(readUndelayed(rows), {
+          new: [],
+          shared: [],
+          again: [6, 6, 6],
+          sibling: [7, 7, 7],
+          settled: [75, 76, 74]
+        })
+        yield* failsForWantOfLinks(rows)
+      })
+  )
+
+  it.effect(
+    "reads none of a Metal case's warm links that waited partly on the browser's own drawing, and fails it",
+    () =>
+      Effect.gen(function*() {
+        // Warm shared links that the browser's drawing held up: by time
+        // alone, each set passes every assertion of the same-launch case.
+        const sharedWaited = [
+          // Settled links slower than the new ones, and shared links of 46 ms
+          // that waited out over 100 ms of a drawing task.
+          [
+            { new: 74, shared: [151, 105], settled: 108 },
+            { new: 78, shared: [155, 109], settled: 112 },
+            { new: 80, shared: [158.4, 112.4], settled: 116 }
+          ],
+          // Shared links of 46 ms that came with 30 ms left in a drawing task.
+          [
+            { new: 79, shared: [76, 30], settled: 75 },
+            { new: 80, shared: [77, 30], settled: 76 },
+            { new: 81, shared: [78, 30], settled: 74 }
+          ]
+        ] as const
+        for (const waited of sharedWaited) {
+          const rows = waited.map(({ new: fresh, shared: [time, drawing], settled }) => ({
+            new: undrawn(fresh),
+            shared: { time, drawing },
+            again: undrawn(6),
+            sibling: undrawn(7),
+            settled: undrawn(settled)
+          }))
+          const byTimeAlone = readUndelayed(rows.map((row) => ({ ...row, shared: undrawn(row.shared.time) })))
+          assert.isAtLeast(least(byTimeAlone["shared"]), metalNewMargin * least(byTimeAlone["new"]))
+          assert.deepStrictEqual(readUndelayed(rows)["shared"], [])
+          yield* failsForWantOfLinks(rows)
+        }
+      })
+  )
+
+  it.effect("reads how long the browser's own drawing ran beside a page's link from a trace", () =>
+    Effect.sync(() => {
+      const events = [
+        traceMark("xrio-chosen-start", 10_000),
+        // Ends 1 ms into the link.
+        traceTask("SkiaOutputSurfaceImplOnGpu::SwapBuffers", 8_000, 3_000),
+        // The link's own work, which is not drawing.
+        traceTask("GLES2DecoderPassthroughImpl::DoLinkProgram", 12_000, 30_000),
+        // 30 ms of the link, with a task nested in it counted once.
+        traceTask("RasterDecoderImpl::DoEndRasterCHROMIUM", 60_000, 40_000),
+        traceTask("RasterDecoderImpl::DoEndRasterCHROMIUM::Flush", 60_100, 39_000),
+        traceMark("xrio-chosen-end", 90_000),
+        // After the link.
+        traceTask("RasterDecoderImpl::DoRasterCHROMIUM", 95_000, 5_000)
+      ]
+      assert.strictEqual(drawingDuring(events, "xrio-chosen"), 31)
+      assert.isUndefined(drawingDuring(events, "xrio-again"))
+      assert.strictEqual(
+        drawingDuring([traceMark("xrio-again-start", 0), traceMark("xrio-again-end", 5_000)], "xrio-again"),
+        0
+      )
+    }))
 
   it.effect(
     "keeps a Session's routines between its pages, as Chrome keeps a profile's",
