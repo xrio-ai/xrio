@@ -6,7 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Path, Result, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join, posix, resolve, sep, win32 } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseSync } from "rolldown/utils"
 import {
@@ -19,6 +19,7 @@ import {
   commentsOf,
   embeddedPackages,
   type EmbeddedRecord,
+  foldersFrom,
   LicenseNotAllowed,
   noticesFileName,
   NoticesProblem,
@@ -673,7 +674,7 @@ describe("writeThirdPartyNotices", () => {
       })
       const blankFailed = yield* failure(blank.files, blank.modules)
       assert.include(blankFailed?.message, `the license text of ${qcms}, `)
-      assert.include(blankFailed?.message, "/wasm/LICENSE_PDFJS_QCMS, holds no text")
+      assert.include(blankFailed?.message, `${sep}${join("wasm", "LICENSE_PDFJS_QCMS")}, holds no text`)
       // A license text the host is said to ship, and does not.
       const unshipped = embedding(tree.hostVersion, [`${external}jbig2/jbig2.js`])
       const unshippedFailed = yield* failure(unshipped.files, unshipped.modules)
@@ -735,7 +736,7 @@ describe("writeThirdPartyNotices", () => {
         const blank = yield* failure(outerEmbedding([source], " \n\t\n"), outerModules, { record: outerRecord("MIT") })
         assert.instanceOf(blank, NoticesProblem)
         assert.include(blank?.message, `the license text of ${named}, `)
-        assert.include(blank?.message, `/${kept}, holds no text`)
+        assert.include(blank?.message, `${sep}${join(kept)}, holds no text`)
       }
     }))
 
@@ -1070,7 +1071,7 @@ describe("writeThirdPartyNotices", () => {
       })
       assert.instanceOf(blank, NoticesProblem)
       assert.include(blank?.message, "the license text of project, adapted in borrower 1.0.0, lender 1.0.0, ")
-      assert.include(blank?.message, "/kept/adapted/project/LICENSE, holds no text")
+      assert.include(blank?.message, `${sep}${join("kept", "adapted", "project", "LICENSE")}, holds no text`)
       const otherNotices: ReadonlyArray<AdaptedCode["notice"]> = [
         projectNotice("ISC"),
         { _tag: "None", reason: "the origin is borrower's own repository" }
@@ -1988,7 +1989,7 @@ const productionPackages = (): ReadonlyArray<string> => {
     }
   }
   visit(command)
-  return [...found].filter((folder) => folder.includes("/node_modules/"))
+  return [...found].filter((folder) => folder.includes(`${sep}node_modules${sep}`))
 }
 
 /** A source map, as the case on real dependencies reads one. */
@@ -2034,6 +2035,25 @@ const codeFilesIn = (folder: string): ReadonlyArray<string> =>
     if (entry.isDirectory()) return entry.name === "node_modules" ? [] : codeFilesIn(full)
     return entry.isFile() && /\.[cm]?js$/.test(entry.name) ? [full] : []
   })
+
+describe("foldersFrom", () => {
+  it("names a module's folders with / on every system, so that a package's folders sort alike wherever it is packed", () => {
+    // `\` sorts after `2`, and `/` before it: named with the system's separator, `maps\deep` would come after
+    // `maps2` on Windows alone.
+    for (
+      const [system, path, root] of [["posix", posix, "/work/package"], ["win32", win32, "C:\\work\\package"]] as const
+    ) {
+      const folders = [path.join(root, "maps", "deep"), path.join(root, "maps2")].flatMap((folder) =>
+        foldersFrom(path, root, folder)
+      )
+      assert.deepStrictEqual(
+        [...new Set(folders)].filter((inside) => inside !== "").toSorted(),
+        ["maps", "maps/deep", "maps2"],
+        system
+      )
+    }
+  })
+})
 
 describe("the xrio command's dependencies", () => {
   it.effect(
@@ -2183,7 +2203,7 @@ describe("the xrio command's dependencies", () => {
               return lineHolder === holder && from <= year && year <= to
             })
           let ownFiles = 0
-          for (const codeFile of codeFiles.filter((file) => file.startsWith(`${hostFolder}/`))) {
+          for (const codeFile of codeFiles.filter((file) => file.startsWith(`${hostFolder}${sep}`))) {
             const code = readFileSync(codeFile, "utf8")
             const sources = mapSourcesOf(codeFile, code)
             for (const { source, resolved, content } of sources) {
