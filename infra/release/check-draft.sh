@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Checks a browser release's draft before a person publishes it. Run
-# check from the tagged checkout, then ancestry from current main:
+# Checks a browser release's draft before a person publishes it. First run ancestry
+# from current main. Run check from the exact commit it prints, then run
+# ancestry again from current main immediately before publishing:
 #
 #   GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved> [stable|next]
 #   GITHUB_TOKEN=... bash infra/release/check-draft.sh check <owner/name> <tag> <run> <saved> <folder>
@@ -58,10 +59,10 @@
 #    <tag> still names the run's commit, and for a stable release the
 #    release-list branch still serves the list checked in step 6.
 #
-# ancestry takes the same tag and run ID immediately before publishing.
-# It compares the run's commit with GitHub's main branch and checks the
-# tag still names that commit. Using main's checker covers drafts made by
-# older workflows. Private stable scratch rehearsals use the rehearsal
+# ancestry uses the same tag and run ID at both checks. It compares the
+# run's commit with GitHub's main branch, checks the tag still names that
+# commit, and prints the verified commit SHA. Using main's checker covers
+# drafts made by older workflows. Private stable scratch rehearsals use the rehearsal
 # checks and stay drafts.
 # A change made after a check's last read and before publishing is not seen.
 #

@@ -419,6 +419,19 @@ fi
 save
 earlier_list
 signed_list "$tag"
+# The initial ancestry check establishes which tagged commit can be run.
+off_main="{\"status\":\"behind\",\"base_commit\":{\"sha\":\"$commit\"},\"merge_base_commit\":{\"sha\":\"$moved\"}}"
+FAKE_MAIN_COMPARISON=$off_main refused "which is not on main's history" "a stable draft off main" ancestry
+FAKE_MAIN_COMPARISON='{"status":"ahead"}' refused "which is not on main's history" "an incomplete comparison" ancestry
+FAKE_MAIN_COMPARISON=unavailable refused "cannot compare $commit with main" "main's history cannot be read" ancestry
+FAKE_RUN=$(run_json success "$tag-2") refused "is not a completed, passed run" "an ancestry check for another tag's run" ancestry
+passes "a stable draft on an ancestor of main" ancestry
+grep -qxF "https://api.example/repos/o/r/compare/$commit...refs%2Fheads%2Fmain?per_page=1" "$work/log/calls" ||
+  fail "The run's commit was not compared with the main branch"
+token_kept "an ancestry check that passed"
+grep -qF "$tag still names $commit from run 4242" "$work/stdout" ||
+  fail "The first ancestry check did not print the verified commit"
+
 draft_passes "a draft that holds what the run made"
 token_kept "a draft that passed" "$work/log/gh"
 tr '\n' ' ' <"$work/log/gh" |
@@ -437,18 +450,9 @@ node -e '
 ' "$work/log/notes-request.json" || fail "The notes were not asked for the probe's tag on the default branch"
 [[ ! -e $work/folder/personas && ! -e $work/folder/xrio-build.json ]] || fail "The archive's library was unpacked into the folder"
 
-# The final check reads the same run, compares its commit with the branch,
-# and confirms that the tag still names it before allowing publication.
-off_main="{\"status\":\"behind\",\"base_commit\":{\"sha\":\"$commit\"},\"merge_base_commit\":{\"sha\":\"$moved\"}}"
-FAKE_MAIN_COMPARISON=$off_main refused "which is not on main's history" "a stable draft off main" ancestry
-FAKE_MAIN_COMPARISON='{"status":"ahead"}' refused "which is not on main's history" "an incomplete comparison" ancestry
-FAKE_MAIN_COMPARISON=unavailable refused "cannot compare $commit with main" "main's history cannot be read" ancestry
-FAKE_TAG_SHAS=$moved refused "$tag names $moved after the ancestry check, not $commit" "the tag names a different commit from the checked run" ancestry
-FAKE_RUN=$(run_json success "$tag-2") refused "is not a completed, passed run" "an ancestry check for another tag's run" ancestry
-passes "a stable draft on an ancestor of main" ancestry
-grep -qxF "https://api.example/repos/o/r/compare/$commit...refs%2Fheads%2Fmain?per_page=1" "$work/log/calls" ||
-  fail "The run's commit was not compared with the main branch"
-token_kept "an ancestry check that passed"
+# The final invocation uses the same tag and run after the files were
+# checked. A moved tag must fail even while that run's commit is on main.
+FAKE_TAG_SHAS=$moved refused "$tag names $moved after the ancestry check, not $commit" "a tag moved between ancestry checks" ancestry
 
 # A stable predecessor exists, but the first nightly release has its own
 # list history and check. Its printed command keeps the draft a prerelease.
