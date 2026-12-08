@@ -21,7 +21,9 @@
 # file, that names a script or a folder of the repository, with Windows'
 # separators in a raw template, a separator written twice, or a file at its
 # top from its root, through a `..` too, though a comment that names one
-# passes; code that does not parse; a dependency of any kind, a script run at
+# passes; code that does not parse; code that names Google's component update
+# server, or the SHA-256 of Widevine's key, as only the Widevine download
+# does; a dependency of any kind, a script run at
 # install, a command that is the source's rather than the bundle's, or a name
 # other than `xrio-dev`, the one it is published under. Each is the packed
 # package with its manifest, or its files, changed. And the package as it is
@@ -205,6 +207,8 @@ cases=(
   "rooted-parent||package/dist/main.js: a string names the repository's pnpm-workspace.yaml|cat \"\$fixture/rooted-parent.js\" >> dist/main.js"
   "separator-twice||package/dist/main.js: a string names the repository's packages/engine/tools/fetch-location-database.sh|cat \"\$fixture/separator-twice.js\" >> dist/main.js"
   'unparsable||package/dist/main.js cannot be read as JavaScript|echo "const = 1" >> dist/main.js'
+  "widevine-server||the package holds the Widevine download, which names update.googleapis.com/service/update2: package/dist/main.js|echo 'fetch(\"https://update.googleapis.com/service/update2/json\")' >> dist/main.js"
+  "widevine-key||the package holds the Widevine download, which names e8cecf4206d093496dd989e14104864a8fbd8612b9589bfb4fbb1ba9d38537ef: package/dist/Worker.js|echo 'console.log(\"e8cecf4206d093496dd989e14104864a8fbd8612b9589bfb4fbb1ba9d38537ef\")' >> dist/Worker.js"
 )
 for case in "${cases[@]}"; do
   IFS='|' read -r name edit expected change <<< "$case"

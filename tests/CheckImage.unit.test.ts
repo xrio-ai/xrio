@@ -21,8 +21,9 @@
  *   container made without a core size limit of its own runs at 0, which the
  *   image refuses, so the pass holds the limits the script asks for.
  * - It refuses one broken input for each of its refusals, saying what it
- *   says today: the packed package; the image's user; its tools; each
- *   license text; the Engine without a server's key, at a hard core size
+ *   says today: the packed package; the image's user; its tools; the
+ *   package installed in it, which holds the Widevine download beside a
+ *   clean packed package; each license text; the Engine without a server's key, at a hard core size
  *   limit of 0, and as it serves. A packed package whose notices list no
  *   bundled package is `ThirdPartyNoticesCheck.unit.test.ts`'s, and a call
  *   without its two arguments is no check of an image.
@@ -32,6 +33,7 @@ import { createHash } from "node:crypto"
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -53,6 +55,7 @@ const copied = [
   "infra/image/seccomp.json",
   "infra/image/BrowserCredits.ts",
   "infra/packages/license-files.sh",
+  "infra/packages/widevine-marks.sh",
   "apps/xrio/LOCATION_DATABASE_NOTICE.txt"
 ]
 
@@ -587,6 +590,12 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
       says: () => `${packed()} holds no package/NOTICE, or it is empty, which the xrio package holds`
     },
     {
+      name: "a packed package that holds the Widevine download",
+      breaks: () =>
+        put("package/package/dist/main.js", "fetch(\"https://update.googleapis.com/service/update2/json\")\n"),
+      says: () => `${packed()} holds the Widevine download, which no image may`
+    },
+    {
       name: "a packed package that is no archive",
       breaks: () => {
         packs = false
@@ -603,6 +612,20 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
       name: "an image run as root",
       breaks: () => put("image/user", "0:0\n"),
       says: () => "the image runs as '0:0', not as a user named by a number other than 0"
+    },
+    {
+      name: "an image whose installed package holds the Widevine download, beside a clean packed package",
+      breaks: () =>
+        put(
+          "image/root/opt/xrio/lib/node_modules/xrio-dev/dist/main.js",
+          "fetch(\"https://update.googleapis.com/service/update2/json\")\n"
+        ),
+      says: () => "the image's /opt/xrio/lib/node_modules/xrio-dev holds the Widevine download, which no image may"
+    },
+    {
+      name: "an image whose installed package cannot be copied out of it",
+      breaks: () => program("usr/bin/tar", "echo 'tar: xrio-dev: Cannot open' >&2; exit 2"),
+      says: () => "/opt/xrio/lib/node_modules/xrio-dev cannot be copied out of the image: tar: xrio-dev: Cannot open"
     },
     {
       name: "an image without Xvfb",
@@ -747,4 +770,13 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
       assert.deepStrictEqual(leftOver(), [])
     })
   }
+
+  it("refuses a packed package that holds the Widevine download before it asks Docker anything, naming the file", () => {
+    put("package/package/dist/main.js", "fetch(\"https://update.googleapis.com/service/update2/json\")\n")
+    const ran = run()
+    assert.strictEqual(ran.status, 1, ran.stderr)
+    assert.include(ran.stderr, "names update.googleapis.com/service/update2: package/dist/main.js")
+    const asked = existsSync(pathOf("state", "calls")) ? calls() : []
+    assert.deepStrictEqual(asked.filter((call) => call[0] === "docker"), [])
+  })
 })

@@ -74,6 +74,15 @@ export const notInstalled = 1
 export const databaseNotFetched = 1
 
 /**
+ * `xrio browser widevine download` put no module in place: this is not
+ * Linux x64, the browser's version cannot be told, the Widevine folder
+ * cannot be made or used, the update server offers no module that can be
+ * taken, or the module could not be downloaded, verified or put in place. It is 1, as for any command that fails for a reason of its own
+ * rather than the request's.
+ */
+export const widevineNotDownloaded = 1
+
+/**
  * `xrio` did not run: the Node release it was started on is outside the range
  * its package declares, and nothing said to run anyway (`NodeRelease.ts`).
  * It is 1, as for any command that fails for a reason of its own rather than

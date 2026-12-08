@@ -5,9 +5,15 @@
 # bridge network with no port published, with 2 GiB of /dev/shm and 256 MiB
 # of /tmp in memory, where the Engine keeps each browser's launch folder.
 # Fails, saying what, unless:
+# - the packed package given holds nothing of the Widevine download
+#   (infra/packages/widevine-marks.sh), whatever widevineShips says, checked
+#   before Docker is asked anything;
 # - the image runs as a user named by a number other than 0, root's, so that
 #   a runtime can tell it is not root;
 # - prlimit, tar, Xvfb, tini, node and xrio are on its PATH;
+# - the xrio package installed in it, /opt/xrio/lib/node_modules/xrio-dev,
+#   copied out of it with its tar, holds nothing of the Widevine download
+#   either, whatever the packed package given holds;
 # - the image holds the license text of each thing the Dockerfile puts in it,
 #   where this list says:
 #   - Node.js, whose executable alone it copies: /licenses/node/LICENSE, the
@@ -63,6 +69,8 @@ root="$(cd "$here/../.." && pwd)"
 readonly here root
 # shellcheck source=infra/packages/license-files.sh source-path=SCRIPTDIR/../..
 source "$root/infra/packages/license-files.sh"
+# shellcheck source=infra/packages/widevine-marks.sh source-path=SCRIPTDIR/../..
+source "$root/infra/packages/widevine-marks.sh"
 (($# == 2)) || {
   echo "usage: check-image.sh <image> <packed xrio package>" >&2
   exit 2
@@ -119,6 +127,8 @@ logs_of() {
 # notices list a bundled package with its license.
 mkdir "$work/packed"
 tar -xzf "$packed" -C "$work/packed" --no-same-owner 2> /dev/null || fail "$packed cannot be unpacked"
+# No image carries the Widevine download, whatever widevineShips says.
+check_no_widevine_download "$work/packed/package" || fail "$packed holds the Widevine download, which no image may"
 required=(LICENSE NOTICE THIRD_PARTY_NOTICES.txt LOCATION_DATABASE_NOTICE.txt)
 [[ ! -e $work/packed/package/cmaps ]] || required+=(cmaps/LICENSE)
 for file in "${required[@]}"; do
@@ -157,10 +167,21 @@ in_image "echo '$node_license  /licenses/node/LICENSE' | sha256sum -c --quiet -"
 holds /licenses/LOCATION_DATABASE_NOTICE.txt "$root/apps/xrio/LOCATION_DATABASE_NOTICE.txt" \
   "apps/xrio/LOCATION_DATABASE_NOTICE.txt as this checkout holds it"
 
+package=/opt/xrio/lib/node_modules/xrio-dev
+# The package installed in the image, whole, as its own tar writes it: no
+# image carries the Widevine download, whatever the packed package given
+# holds, which the image is compared with by its notices alone.
+mkdir "$work/installed"
+in_image "tar -C '${package%/*}' -cf - '${package##*/}'" > "$work/installed.tar" 2> "$work/installed.log" ||
+  fail "$package cannot be copied out of the image: $(first_lines "$work/installed.log")"
+{ tar -xf "$work/installed.tar" -C "$work/installed" --no-same-owner 2> /dev/null && [[ -d $work/installed/${package##*/} ]]; } ||
+  fail "$package, copied out of the image, cannot be unpacked"
+check_no_widevine_download "$work/installed/${package##*/}" ||
+  fail "the image's $package holds the Widevine download, which no image may"
+
 # Each of the packed package's license and notice files, at any depth, as
 # the image holds it.
 mapfile -t notices < <(cd "$work/packed/package" && find . -type f \( -name 'LICENSE*' -o -name '*NOTICE*' \) | LC_ALL=C sort)
-package=/opt/xrio/lib/node_modules/xrio-dev
 for notice in "${notices[@]#./}"; do
   holds "$package/$notice" "$work/packed/package/$notice" "package/$notice of $packed"
 done

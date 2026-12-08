@@ -24,6 +24,10 @@
 # - no string of its code, and no line of its skill file, names a path of
 #   the repository, which a user of the installed package does not have
 #   (repository-paths.mjs);
+# - no file of it holds what only the Widevine download names
+#   (widevine-marks.sh): no package carries that download, whatever
+#   widevineShips in apps/xrio/src/WidevineRelease.ts says, until the change
+#   that turns it on changes this check too;
 # - its manifest declares no dependency of any kind and no install script,
 #   and its command is the bundle's;
 # - its name is the one the package is published under, `xrio-dev`, as
@@ -56,6 +60,8 @@ source "$here/pack.sh"
 source "$here/program.sh"
 # shellcheck source=license-files.sh
 source "$here/license-files.sh"
+# shellcheck source=widevine-marks.sh
+source "$here/widevine-marks.sh"
 
 # The files the package may hold, as patterns of their paths in the packed
 # file; and those it must hold, each one also a file it may hold, by its path
@@ -141,6 +147,7 @@ check_packed() {
   if tar -xzf "$tarball" -C "$code"; then
     # The folder above package/, so that each file is named by its path in the packed file.
     node "$here/repository-paths.mjs" "$root" "$code" || problems=1
+    check_no_widevine_download "$code/package" || problems=1
   else
     echo "the package cannot be unpacked to read its code and its skill file" >&2
     problems=1

@@ -30,6 +30,10 @@
  *
  * Every output is removed before the build writes it, so that nothing of an
  * earlier build is packed.
+ *
+ * While `src/WidevineRelease.ts` keeps the Widevine commands out of packages
+ * (`widevineShips`), the bundle takes `NoWidevineCommand.ts` in the place of
+ * `src/WidevineCommand.ts`, and the build fails where it holds that module.
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
@@ -43,6 +47,7 @@ import { Command, Flag } from "effect/cli"
 import { fileURLToPath } from "node:url"
 import { type Plugin, rolldown } from "rolldown"
 import { pinFileName } from "../src/PinnedBuild.ts"
+import { widevineShips } from "../src/WidevineRelease.ts"
 import * as BundledFiles from "./BundledFiles.ts"
 import * as BundledScripts from "./BundledScripts.ts"
 import { pinOfListFile, writePin } from "./PinnedBuildWriter.ts"
@@ -59,10 +64,12 @@ const packageFolder = fileURLToPath(new URL("..", import.meta.url))
 const outputs = ["dist", "personas", "cmaps", noticesFileName, pinFileName] as const
 
 /**
- * Each workspace module of where scripts the bundle starts are, with the
- * bundle's module in its place: the content package's (`Files.ts`, and
- * `BundledFiles.ts` in its place) and the Engine's (`Scripts.ts`, and
- * `BundledScripts.ts`).
+ * Each module the bundle takes another in the place of, with that other: the
+ * workspace modules of where scripts the bundle starts are, the content
+ * package's (`Files.ts`, and `BundledFiles.ts` in its place) and the
+ * Engine's (`Scripts.ts`, and `BundledScripts.ts`); and, while
+ * `widevineShips` is off, the Widevine commands (`WidevineCommand.ts`, and
+ * `NoWidevineCommand.ts`).
  */
 const bundledInPlace: ReadonlyMap<string, string> = new Map([
   [
@@ -72,19 +79,25 @@ const bundledInPlace: ReadonlyMap<string, string> = new Map([
   [
     fileURLToPath(import.meta.resolve("@xrio-dev/engine/Scripts")),
     fileURLToPath(new URL("./BundledScripts.ts", import.meta.url))
-  ]
+  ],
+  ...(widevineShips ? [] : [
+    [
+      fileURLToPath(new URL("../src/WidevineCommand.ts", import.meta.url)),
+      fileURLToPath(new URL("./NoWidevineCommand.ts", import.meta.url))
+    ] as const
+  ])
 ])
 
 /**
  * Resolves every import of a module `bundledInPlace` names to the bundle's
- * module in its place. Their imports are written `./Files.ts` and
- * `./Scripts.ts`, which the filter matches before the resolution says which
- * module each is.
+ * module in its place. Their imports are written `./Files.ts`,
+ * `./Scripts.ts` and `./WidevineCommand.ts`, which the filter matches before
+ * the resolution says which module each is.
  */
 const bundledModulesInPlace: Plugin = {
   name: "xrio-bundled-modules",
   resolveId: {
-    filter: { id: /(^|\/)(Files|Scripts)\.ts$/ },
+    filter: { id: /(^|\/)(Files|Scripts|WidevineCommand)\.ts$/ },
     handler: async function(source, importer, options) {
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true })
       const inPlace = resolved === null ? undefined : bundledInPlace.get(resolved.id)
@@ -128,7 +141,8 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
     (built) => Effect.promise(() => built.close())
   )
   // A bundle that still holds a workspace module, or lacks the bundle's in its
-  // place, would start its workers from paths the package does not have.
+  // place, would start its workers from paths the package does not have, or
+  // carry the Widevine commands while `widevineShips` is off.
   const modules = written.output.flatMap((file) => file.type === "chunk" ? file.moduleIds : [])
   for (const [workspaceModule, bundledModule] of bundledInPlace) {
     if (modules.includes(workspaceModule)) {
@@ -139,6 +153,11 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
     if (!modules.includes(bundledModule)) {
       return yield* new BuildFailed({ reason: `the bundle lacks ${bundledModule}` })
     }
+  }
+  // The download itself, should another module than the commands import it.
+  const widevineDownload = fileURLToPath(new URL("../src/WidevineDownload.ts", import.meta.url))
+  if (!widevineShips && modules.includes(widevineDownload)) {
+    return yield* new BuildFailed({ reason: `the bundle holds ${widevineDownload}, while widevineShips is off` })
   }
   return modules
 })

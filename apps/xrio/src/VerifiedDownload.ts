@@ -31,7 +31,8 @@ const save = Effect.fn("VerifiedDownload.save")(function*(
   response: IncomingMessage,
   file: string,
   size: number,
-  quiet: Duration.Duration
+  quiet: Duration.Duration,
+  from: string
 ) {
   let bytes = 0
   let tooLong = false
@@ -66,14 +67,14 @@ const save = Effect.fn("VerifiedDownload.save")(function*(
     catch: (error) =>
       problem(
         tooLong
-          ? `it is longer than the ${size} bytes the list gives`
+          ? `it is longer than the ${size} bytes ${from} gives`
           : silent
           ? `it sent nothing for ${Duration.format(quiet)}`
           : `it could not be saved: ${error instanceof Error ? error.message : String(error)}`
       )
   })
   // A body cut short past its length can end as a whole pipeline does.
-  if (tooLong) return yield* problem(`it is longer than the ${size} bytes the list gives`)
+  if (tooLong) return yield* problem(`it is longer than the ${size} bytes ${from} gives`)
   return saved
 })
 
@@ -81,6 +82,8 @@ const save = Effect.fn("VerifiedDownload.save")(function*(
 export interface Expected {
   readonly size: number
   readonly sha256: string
+  /** What gives them, as the failures name it: "the list" where not given. */
+  readonly from?: string
 }
 
 /**
@@ -104,19 +107,20 @@ export const download = Effect.fn("VerifiedDownload.download")(function*(
   quiet: Duration.Duration = quietLimit
 ) {
   const fileSystem = yield* FileSystem.FileSystem
+  const from = expected.from ?? "the list"
   const fetched = Effect.gen(function*() {
     const saved = yield* Effect.scoped(
       Effect.flatMap(
         ReleaseList.openDownload(url, listUrl, ReleaseList.defaultMaxWait),
-        (response) => save(response, file, expected.size, quiet)
+        (response) => save(response, file, expected.size, quiet, from)
       )
     ).pipe(Effect.catchTag("ReleaseUnavailable", (error) => Effect.fail(problem(error.reason))))
     if (saved.bytes !== expected.size) {
-      return yield* problem(`it is ${saved.bytes} bytes long, where the list gives ${expected.size}`)
+      return yield* problem(`it is ${saved.bytes} bytes long, where ${from} gives ${expected.size}`)
     }
     return yield* saved.sha256 === expected.sha256
       ? Effect.void
-      : Effect.fail(problem("its SHA-256 is not the one the list gives"))
+      : Effect.fail(problem(`its SHA-256 is not the one ${from} gives`))
   })
   // The file made, and its removal on any failure set, as one step a stop does not cut, so that a stop leaves no
   // file of its own; the download itself can still be stopped.

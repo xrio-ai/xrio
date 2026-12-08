@@ -22,6 +22,8 @@ import {
   type SettingsFlags,
   settingsFlags
 } from "./Settings.ts"
+import { widevineCommands } from "./WidevineCommand.ts"
+import { widevineShips } from "./WidevineRelease.ts"
 
 /** Says `message` on standard error and exits with `code`. */
 const stop = (message: string, code: number) => Effect.andThen(warn(message), Effect.fail(new Exit({ code })))
@@ -693,8 +695,13 @@ const apparmorProfile = Command.make(
     )
   )
 
-/** `xrio browser`: the builds of Xrio Browser that `xrio` runs. */
+/**
+ * `xrio browser`: the builds of Xrio Browser that `xrio` runs, and, only
+ * where `WidevineRelease.widevineShips` is on, the commands that supply
+ * Google's Widevine module, whether `xrio` runs from a package or from its
+ * source.
+ */
 export const browserCommand = Command.make("browser").pipe(
   Command.withDescription("Manage the build of Xrio Browser that xrio runs, and name the browser it runs"),
-  Command.withSubcommands([install, update, path, apparmorProfile])
+  Command.withSubcommands([install, update, path, apparmorProfile, ...(widevineShips ? widevineCommands : [])])
 )
