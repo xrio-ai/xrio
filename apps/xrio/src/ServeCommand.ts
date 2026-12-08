@@ -5,7 +5,7 @@ import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { randomUUID } from "node:crypto"
-import { engineKeyForm, startWarningsOf } from "xrio-contract"
+import { engineKeyForm } from "xrio-contract"
 import { withAutoUpdate } from "./AutoUpdate.ts"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import * as CdpEndpoint from "./CdpEndpoint.ts"
@@ -260,12 +260,10 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
     )
   }
   // The module the Engine's browsers load, read once the download above has put one in place, and the warnings of
-  // that look, which `GET /v1/engine` gives too; only where widevineShips says so.
-  const { options: loading, warnings } = (yield* EngineLoadsWidevine)
+  // that look, as they were logged, which `GET /v1/engine` gives too; only where widevineShips says so.
+  const { options: loading, warnings: startWarnings } = (yield* EngineLoadsWidevine)
     ? yield* withWidevineModule(base)
     : { options: base, warnings: [] }
-  // Each already cut as it was logged (`withWidevineModule`), held to the contract's bounds.
-  const startWarnings = startWarningsOf(warnings)
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.
   const { concurrency: _leftToJobs, ...jobs } = loading.jobs ?? {}
   // The state directory is held for this Engine before the Engine starts, so that a second one starts nothing:

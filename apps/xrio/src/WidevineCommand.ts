@@ -14,12 +14,13 @@ import type { Engine } from "@xrio-dev/engine"
 import { SessionPool } from "@xrio-dev/engine"
 import { Config, Effect, Option, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
+import { startWarningsOf } from "xrio-contract"
 import { firstFfiRelease } from "xrio-contract/windows"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag, Place } from "./ConfigFile.ts"
 import { Exit, usageError, widevineNotSupplied } from "./ExitCode.ts"
 import { chromePackageWidevineFolder, chromeUpdatesWidevineFolder, defaultWidevineFolder } from "./Folders.ts"
-import { printableLine, valueCut, warn, writeOwnOutput } from "./Output.ts"
+import { printableLine, warn, writeOwnOutput } from "./Output.ts"
 import { browserFileOf, type Reads, readSettings, type SettingsFlags, settingsFlags } from "./Settings.ts"
 import * as WidevineCopy from "./WidevineCopy.ts"
 import * as WidevineDownload from "./WidevineDownload.ts"
@@ -254,8 +255,8 @@ export const widevineAtStart = Effect.fn("xrio.serve.widevine")(function*(reads:
  * (`LaunchOptions.widevineModule`): the newest whole module in the default
  * Widevine folder, as `WidevineFolder.found` reads it once, as the Engine
  * starts, so that one put there later is taken at the Engine's next start;
- * and the warnings it gives, each cut as `valueCut` cuts a text, and
- * logged: one for each module it does not take, and for a Widevine folder
+ * and the warnings it gives, held to the contract's bounds and logged: one
+ * for each module it does not take, and for a Widevine folder
  * that fails its bound, naming why, as
  * the Engine starts without it, so that pages see Widevine as unavailable.
  * A Widevine folder that is not there, or that cannot be named, as where the
@@ -269,9 +270,9 @@ export const withWidevineModule = Effect.fn("xrio.widevine.module")(function*(op
   const looked: WidevineFolder.Looked = Option.isNone(folder)
     ? { module: Option.none(), warnings: [] }
     : yield* WidevineFolder.found(folder.value)
-  // Cleaned once, before it is logged, so that the log, its export and `GET /v1/engine` carry the same text: cut as
-  // `xrio status` cuts a path it names, so that a folder whose name holds a `?` or a `#` keeps its reason.
-  const warnings = looked.warnings.map(valueCut)
+  // Held to the contract's bounds before they are logged, so that the log, its export and `GET /v1/engine` carry the
+  // same text; each already names its paths cut (`WidevineFolder.found`).
+  const warnings = startWarningsOf(looked.warnings)
   yield* Effect.forEach(warnings, (warning) => Effect.logWarning(warning), { discard: true })
   const loading: Engine.EngineOptions = Option.match(looked.module, {
     onNone: () => options,

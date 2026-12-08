@@ -7,6 +7,7 @@ import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import { unusedPort } from "@xrio-dev/engine/test/Servers"
 import { ConfigProvider, Effect, Fiber, FileSystem, Logger, Schedule } from "effect"
 import { realpathSync } from "node:fs"
+import { maxStartWarningLength } from "xrio-contract"
 import { Place } from "../src/ConfigFile.ts"
 import { engineUnavailable } from "../src/ExitCode.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
@@ -58,6 +59,32 @@ const hintsSeen = (cache: string, loads?: boolean) =>
       seen.push({ hint: (yield* fileSystem.readFileString(kept)).trim(), stderr: ran.stderr })
     }
     return seen
+  })
+
+/** What every warning of a module whose library was changed says, whatever its path. */
+const notWhole = ` is not loaded: The module's ${WidevineFolder.libraryPath.join("/")} is not the library of `
+
+/**
+ * Folders for caches whose path a warning names, each as a folder's names
+ * below the test's own, with the secret its warning must not hold, if any:
+ * a name that holds `?` and `#`, as a plain path may; and names that read as
+ * a URL with a password, one with a raw space in it, or a query, as a path
+ * the system resolved writes `https://` with one `/`.
+ */
+const awkwardCaches: ReadonlyArray<{ readonly names: ReadonlyArray<string>; readonly secret?: string }> = [
+  { names: ["cache?part=1#2"], secret: "part=1" },
+  { names: ["mnt", "cache#2"] },
+  { names: ["https:", "reader:sample-password@example.test"], secret: "sample-password" },
+  { names: ["https:", "reader:sample password@example.test"], secret: "sample password" },
+  { names: ["https:", "example.test", "p?token=sample-token"], secret: "sample-token" }
+]
+
+/** Puts a module in the Widevine folder of the folder for caches `caches`, and changes its library since. */
+const brokenModuleIn = (caches: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const module = yield* placed(joinedAsWritten(caches, "xrio", "widevine"), "4.10.2830.0")
+    yield* fileSystem.writeFileString(joinedAsWritten(module, ...WidevineFolder.libraryPath), "changed")
   })
 
 /** A folder for caches of the test's own, as the system resolves it, closed to others, and its Widevine folder. */
@@ -113,59 +140,61 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("the Wid
 
     // On the live clock, as `xrio` runs, which the layer gives: `xrio serve` in this process, on a stand-in browser.
     it.effect(
-      "says in xrio status why the module in place was not loaded, as its Engine warned of it at its start",
+      "says in xrio status why the module in place was not loaded, its reason whole and its paths' secrets cut",
       () =>
         Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
-          const { cache, widevine } = yield* cacheFolder
-          const module = yield* placed(widevine, "4.10.2830.0")
-          yield* fileSystem.writeFileString(joinedAsWritten(module, ...WidevineFolder.libraryPath), "changed")
-          const folder = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
-          const browser = joinedAsWritten(folder, "chrome")
-          // Not Xrio Browser, so that the Engine reads no Persona library beside it.
-          yield* fileSystem.writeFileString(browser, answeringBrowser("156.0.0.0", "refuses"), { mode: 0o700 })
-          const env = {
-            XDG_CACHE_HOME: cache,
-            XRIO_STATE_DIRECTORY: joinedAsWritten(folder, "state"),
-            XRIO_LOCATION_DATABASE: yield* temporaryFile(maxMindDb([]))
-          }
-          const place = { workingDirectory: folder, platform: process.platform, home: folder }
-          const engine = yield* Effect.forkChild(
-            xrio(["serve", "--port", "0", "--browser", browser], { env, place }).pipe(
-              Effect.provideService(EngineLoadsWidevine, true)
+          for (const { names, secret } of awkwardCaches) {
+            const { cache } = yield* cacheFolder
+            const caches = joinedAsWritten(cache, ...names)
+            yield* fileSystem.makeDirectory(caches, { recursive: true, mode: 0o700 })
+            yield* brokenModuleIn(caches)
+            const folder = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
+            const browser = joinedAsWritten(folder, "chrome")
+            // Not Xrio Browser, so that the Engine reads no Persona library beside it.
+            yield* fileSystem.writeFileString(browser, answeringBrowser("156.0.0.0", "refuses"), { mode: 0o700 })
+            const env = {
+              XDG_CACHE_HOME: caches,
+              XRIO_STATE_DIRECTORY: joinedAsWritten(folder, "state"),
+              XRIO_LOCATION_DATABASE: yield* temporaryFile(maxMindDb([]))
+            }
+            const place = { workingDirectory: folder, platform: process.platform, home: folder }
+            const engine = yield* Effect.forkChild(
+              xrio(["serve", "--port", "0", "--browser", browser], { env, place }).pipe(
+                Effect.provideService(EngineLoadsWidevine, true)
+              )
             )
-          )
-          const status = xrio(["status"], { env, place })
-          const warned = `It warned as it started: Google's Widevine module in ${module} is not loaded: The module's `
-            + `${WidevineFolder.libraryPath.join("/")} is not the library of `
-          const said = yield* status.pipe(
-            Effect.flatMap((ran) => ran.stdout.includes(warned) ? Effect.succeed(ran.stdout) : Effect.fail(ran.stdout)),
-            Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 600 }),
-            Effect.catch((stdout) => Effect.sync(() => assert.fail(`xrio status never said why: ${String(stdout)}`)))
-          )
-          assert.include(said, "It runs ")
-          yield* Fiber.interrupt(engine)
+            const said = yield* xrio(["status"], { env, place }).pipe(
+              Effect.flatMap((ran) =>
+                ran.stdout.includes(notWhole) ? Effect.succeed(ran.stdout) : Effect.fail(ran.stdout)
+              ),
+              Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 600 }),
+              Effect.catch((stdout) =>
+                Effect.sync(() => assert.fail(`xrio status never said why, for ${names.join("/")}: ${String(stdout)}`))
+              )
+            )
+            yield* Fiber.interrupt(engine)
+            assert.include(said, "It warned as it started: Google's Widevine module in ", names.join("/"))
+            if (secret !== undefined) assert.notInclude(said, secret, names.join("/"))
+          }
         }).pipe(Effect.scoped),
-      { timeout: 60_000 }
+      { timeout: 120_000 }
     )
 
-    it.effect("cuts each warning once, as it is logged and given: a path's ? and # kept, a URL's user info cut", () =>
+    it.effect("logs each warning as it gives it, its reason whole and its paths' secrets cut", () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { cache } = yield* cacheFolder
         const options: Engine.EngineOptions = {
           browser: { executablePath: "/opt/xrio/chrome", screen: { width: 1920, height: 1080 }, environment: {} },
           locationDatabase: "/var/xrio/location.mmdb",
           stateDirectory: "/var/xrio/state",
           allow: []
         }
-        // A folder whose name holds `?` and `#`, and one that reads as a URL with a password, as a path the system
-        // resolved writes `https://` with one `/`.
-        for (const names of [["cache?part=1#2"], ["https:", "reader:sample-password@example.test"]]) {
+        for (const { names, secret } of awkwardCaches) {
+          const { cache } = yield* cacheFolder
           const caches = joinedAsWritten(cache, ...names)
           yield* fileSystem.makeDirectory(caches, { recursive: true, mode: 0o700 })
-          const module = yield* placed(joinedAsWritten(caches, "xrio", "widevine"), "4.10.2830.0")
-          yield* fileSystem.writeFileString(joinedAsWritten(module, ...WidevineFolder.libraryPath), "changed")
+          yield* brokenModuleIn(caches)
           const logged: Array<string> = []
           const logger = Logger.make((log) => {
             if (log.logLevel === "Warn") logged.push(String(log.message))
@@ -182,10 +211,41 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("the Wid
           assert.deepStrictEqual(logged, warnings)
           assert.lengthOf(warnings, 1)
           const [warning = ""] = warnings
-          assert.include(warning, `is not the library of `, names.join("/"))
-          assert.notInclude(warning, "sample-password")
-          if (names.length === 1) assert.include(warning, `${module} is not loaded: The module's `)
+          assert.include(warning, notWhole, names.join("/"))
+          if (secret !== undefined) assert.notInclude(warning, secret, names.join("/"))
         }
+      }).pipe(Effect.scoped))
+
+    it.effect("logs a warning past the contract's bound as it gives it, cut with its mark", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { cache } = yield* cacheFolder
+        // Two folders of 250 characters, so that the warning that names them is past 500.
+        const caches = joinedAsWritten(cache, "a".repeat(250), "b".repeat(250))
+        yield* fileSystem.makeDirectory(caches, { recursive: true, mode: 0o700 })
+        yield* brokenModuleIn(caches)
+        const logged: Array<string> = []
+        const logger = Logger.make((log) => {
+          if (log.logLevel === "Warn") logged.push(String(log.message))
+        })
+        const options: Engine.EngineOptions = {
+          browser: { executablePath: "/opt/xrio/chrome", screen: { width: 1920, height: 1080 }, environment: {} },
+          locationDatabase: "/var/xrio/location.mmdb",
+          stateDirectory: "/var/xrio/state",
+          allow: []
+        }
+        const { warnings } = yield* withWidevineModule(options).pipe(
+          Effect.provide(Logger.layer([logger])),
+          Effect.provideService(Place, { workingDirectory: cache, platform: process.platform, home: cache }),
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { XDG_CACHE_HOME: caches } })
+          )
+        )
+        assert.deepStrictEqual(logged, warnings)
+        const [warning = ""] = warnings
+        assert.isAtMost(warning.length, maxStartWarningLength)
+        assert.match(warning, /\[cut: [\d,]+ more characters left out\]$/u)
       }).pipe(Effect.scoped))
 
     it.effect("names none while widevineShips is off, run from its source, whatever the Widevine folder holds", () =>

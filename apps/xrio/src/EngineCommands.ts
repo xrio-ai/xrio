@@ -9,7 +9,7 @@ import * as Lines from "./EngineLines.ts"
 import * as EngineProof from "./EngineProof.ts"
 import { engineNotRunning, engineUnavailable, exitCodes, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
-import { endWith, writeOwnOutput } from "./Output.ts"
+import { endWith, writeOutput, writeOwnOutput } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
 import { readSettings, settingsFlags, valuesOf } from "./Settings.ts"
 import * as SteadyClock from "./SteadyClock.ts"
@@ -223,7 +223,9 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
       if (asked._tag === "Outdated") return yield* endWith(asked.error.message, exitCodes.engine_outdated)
       if (asked._tag !== "Read") return yield* writeOwnOutput(Lines.notDescribed())
       yield* writeOwnOutput(Lines.describedLine(asked.description))
-      return yield* Effect.forEach(Lines.startWarningLines(asked.description), writeOwnOutput, { discard: true })
+      // As given, escaped and not cleaned again: the Engine cut each path in them as it made them, and a second
+      // cleaning, after the line's prefix, reads a path's `?` or `#` as a URL's and cuts the reason.
+      return yield* Effect.forEach(Lines.startWarningLines(asked.description), writeOutput, { discard: true })
     }
     if (found._tag === "None") return yield* endWith(Lines.noEngine(opened), engineNotRunning)
     if (found._tag === "Unknown") return yield* endWith(Lines.notTold(opened, statusWait), engineUnavailable)

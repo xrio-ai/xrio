@@ -903,12 +903,13 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * Searcher, Mapper, Batcher, Crawler, Jobs, Playbooks, Session Pool and release
  * check's status (`EngineServices`), reads of jobs' results, parts' answers and
  * followers' events, sent as `sending` says (`RestHandlers.Sending`), its
- * default unless given, and the settings it runs with, `options.settings`, in
- * `GET /v1/engine`'s answer to a request `fromThisMachine` admits, which gives
- * every request it answers the build `autoUpdate` made the default, as
- * `options.lastAutoUpdate` reads it, and the warnings the Engine gave as it
- * started of what it did not load, `options.startWarnings`; its proof that it holds the key file's
- * key, to any request on loopback (`isKeylessRequest`); and its stop,
+ * default unless given, and the settings it runs with, `options.settings`,
+ * and the warnings the Engine gave as it started of what it did not load,
+ * `options.startWarnings`, in `GET /v1/engine`'s answer to a request
+ * `fromThisMachine` admits, which gives every request it answers the build
+ * `autoUpdate` made the default, as `options.lastAutoUpdate` reads it; its
+ * proof that it holds the key file's key, to any request on loopback
+ * (`isKeylessRequest`); and its stop,
  * `options.stop`, to a request on loopback made with that key for its process
  * (`RestHandlers.Proving`). The MCP server's crawl tool signs a webhook's
  * deliveries with `options.webhookSecret`, and refuses one without it.

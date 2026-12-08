@@ -15,6 +15,7 @@
  * account can change a module once it is checked, nor put another folder in
  * its place.
  */
+import { CallerText } from "@xrio-dev/driver"
 import { SystemErrors } from "@xrio-dev/engine"
 import { Effect, FileSystem, Option, Schema } from "effect"
 import type { Stats } from "node:fs"
@@ -106,6 +107,33 @@ export const versionInManifest = (text: string): Option.Option<string> =>
     Option.flatMap(({ version }) => Schema.decodeUnknownOption(Version)(version))
   )
 
+/**
+ * How a message names a path and a system's error on it: as written, the
+ * path whole and the error by Node's message, for the commands, whose
+ * output is the user's own; or cleaned (`cleanedNaming`), for a warning the
+ * Engine logs and gives.
+ */
+interface Naming {
+  readonly path: (path: string) => string
+  /** The error, given Node's own text for it, `asWritten`. */
+  readonly error: (error: unknown, asWritten: string) => string
+}
+
+/** Each path whole, and each error by Node's own text. */
+const asWrittenNaming: Naming = { path: (path) => path, error: (_error, asWritten) => asWritten }
+
+/**
+ * Each path cut on its own as a caller's text is
+ * (`CallerText.withoutPlainTextSecrets`), so that what reads as a URL's
+ * query, fragment or user info goes and the sentence around it stays; and
+ * each error by its code alone, as `EACCES`, since Node's message repeats
+ * the path uncut.
+ */
+const cleanedNaming: Naming = {
+  path: CallerText.withoutPlainTextSecrets,
+  error: (error) => SystemErrors.codeOf(error) ?? "an error of the system"
+}
+
 /** What `resolved` rejects with for a resolved path whose bytes are not UTF-8: a value of its own, which no error of Node's can be. */
 const notUtf8 = Symbol("not UTF-8")
 
@@ -118,9 +146,10 @@ const notUtf8 = Symbol("not UTF-8")
  * would put U+FFFD in place of a byte that is not, giving the path of
  * another folder, as one whose name holds U+FFFD itself, or of none. That,
  * and anything else that keeps `path` from being resolved, as a folder on
- * its way this user cannot search, is refused, naming `path` and why.
+ * its way this user cannot search, is refused, naming `path` and why, as
+ * `naming` names them.
  */
-export const resolved = Effect.fn("WidevineFolder.resolved")(function*(path: string) {
+export const resolved = Effect.fn("WidevineFolder.resolved")(function*(path: string, naming: Naming = asWrittenNaming) {
   return yield* Effect.tryPromise({
     try: () =>
       realpath(path, { encoding: "buffer" }).then(
@@ -131,25 +160,23 @@ export const resolved = Effect.fn("WidevineFolder.resolved")(function*(path: str
         (error: unknown) => SystemErrors.isMissing(error) ? Option.none<string>() : Promise.reject(error)
       ),
     catch: (error) =>
-      notSupplied(`${path} cannot be resolved: ${
+      notSupplied(`${naming.path(path)} cannot be resolved: ${
         error === notUtf8
           ? "the system resolves it to a path whose name is not UTF-8, which Node cannot give back as it is"
-          : error instanceof Error
-          ? error.message
-          : String(error)
+          : naming.error(error, error instanceof Error ? error.message : String(error))
       }`)
   })
 })
 
-/** What is at `path`, read without following a link, or none where nothing is. */
-export const entryAt = Effect.fn("WidevineFolder.entryAt")(function*(path: string) {
+/** What is at `path`, read without following a link, or none where nothing is; a failure named as `naming` names it. */
+export const entryAt = Effect.fn("WidevineFolder.entryAt")(function*(path: string, naming: Naming = asWrittenNaming) {
   return yield* Effect.tryPromise({
     try: () =>
       lstat(path).then(
         Option.some,
         (error: unknown) => SystemErrors.isMissing(error) ? Option.none<Stats>() : Promise.reject(error)
       ),
-    catch: (error) => notSupplied(`${path} cannot be read: ${String(error)}`)
+    catch: (error) => notSupplied(`${naming.path(path)} cannot be read: ${naming.error(error, String(error))}`)
   })
 })
 
@@ -180,15 +207,16 @@ const folderProblem = (entry: Stats): string | undefined =>
  * another's entry. Where `own` names `folder`, as "the folder the
  * module is copied from" does, `folder` itself is held to that without the
  * sticky exception, and is called so in the reason; otherwise it counts as
- * one above what the caller reads, as each folder above it does.
+ * one above what the caller reads, as each folder above it does. Each path
+ * named as `naming` names it.
  */
 export const closedChainProblem = Effect.fn("WidevineFolder.closedChainProblem")(
-  function*(folder: string, own?: string) {
+  function*(folder: string, own?: string, naming: Naming = asWrittenNaming) {
     const user = process.getuid?.()
     for (let at = folder;; at = dirname(at)) {
       const isOwn = own !== undefined && at === folder
-      const named = isOwn ? `${own} ${at}` : `${at} above it`
-      const entry = yield* entryAt(at)
+      const named = isOwn ? `${own} ${naming.path(at)}` : `${naming.path(at)} above it`
+      const entry = yield* entryAt(at, naming)
       if (Option.isNone(entry)) return `${named} cannot be read`
       if (entry.value.isSymbolicLink()) return `${named} is a link`
       const { mode, uid } = entry.value
@@ -220,19 +248,25 @@ const refused = (problem: string) => ({ _tag: "Refused" as const, problem })
  *   (`folderProblem`).
  *
  * Gives that nearest folder as the system resolves it, the names of the
- * folders after it, and whether the Widevine folder is there. Anything else is refused, any form of it, rather than
- * read further, as is a path the system cannot resolve, or resolves to one
- * that is not UTF-8 (`resolved`).
+ * folders after it, and whether the Widevine folder is there. Anything else
+ * is refused, any form of it, rather than read further, as is a path the
+ * system cannot resolve, or resolves to one that is not UTF-8 (`resolved`).
+ * Each path, and each error, named as `naming` names it.
  */
-const examinedPath = Effect.fn("WidevineFolder.examinedPath")(function*(widevineFolder: string) {
+const examinedPath = Effect.fn("WidevineFolder.examinedPath")(function*(
+  widevineFolder: string,
+  naming: Naming = asWrittenNaming
+) {
   if (!isAbsolute(widevineFolder)) return refused("its path is not whole")
   const parts = widevineFolder.split("/").filter((part) => part !== "" && part !== ".")
   const name = parts.at(-1)
   if (name === undefined || name === "..") return refused("its path does not end in a folder's name")
   // The parts above the Widevine folder that are there: the most of them whose path the system resolves.
   const resolvedAbove = (count: number) =>
-    resolved(`/${parts.slice(0, count).join("/")}`).pipe(
-      Effect.mapError((error) => notSupplied(`The Widevine folder ${widevineFolder} cannot be used: ${error.message}`))
+    resolved(`/${parts.slice(0, count).join("/")}`, naming).pipe(
+      Effect.mapError((error) =>
+        notSupplied(`The Widevine folder ${naming.path(widevineFolder)} cannot be used: ${error.message}`)
+      )
     )
   let above = parts.length - 1
   let nearest = yield* resolvedAbove(above)
@@ -245,12 +279,12 @@ const examinedPath = Effect.fn("WidevineFolder.examinedPath")(function*(widevine
   if (below.includes("..")) return refused("its path holds a .. part among the folders still to be made")
   let present = false
   if (above === parts.length - 1) {
-    const entry = yield* entryAt(joinedAsWritten(nearest.value, name))
+    const entry = yield* entryAt(joinedAsWritten(nearest.value, name), naming)
     const notReal = Option.isSome(entry) ? folderProblem(entry.value) : undefined
     if (notReal !== undefined) return refused(notReal)
     present = Option.isSome(entry)
   }
-  const chain = yield* closedChainProblem(nearest.value)
+  const chain = yield* closedChainProblem(nearest.value, undefined, naming)
   if (chain !== undefined) return refused(chain)
   return { _tag: "Examined" as const, nearest: nearest.value, below, present }
 })
@@ -539,6 +573,9 @@ export const compareVersions = (a: string, b: string): number => {
 /** Why the module in `folder` is not loaded, as `found` warns of it. */
 const notLoaded = (folder: string, why: string) => `Google's Widevine module in ${folder} is not loaded: ${why}`
 
+/** What `found` gives where it takes no module: `warnings` alone. */
+const none = (warnings: ReadonlyArray<string>): Looked => ({ module: Option.none(), warnings })
+
 /** A module `found` takes: its version, and its folder, as the system resolves the Widevine folder above it. */
 interface Found {
   readonly version: string
@@ -567,39 +604,41 @@ export interface Looked {
  * that is not whole gives its warning, and the next is read. A name that is
  * no version's, as a folder a stopped `putInPlace` left, is passed over,
  * since no browser is given it. A browser loads whatever library the folder
- * holds, so none is given that could not be checked.
+ * holds, so none is given that could not be checked. Each warning names its
+ * paths cut on their own as a caller's text is, and a system's error by its
+ * code (`cleanedNaming`), so that it keeps its reason.
  */
 export const found = Effect.fn("WidevineFolder.found")(function*(widevineFolder: string) {
   const fileSystem = yield* FileSystem.FileSystem
+  // Each path a warning names cut on its own, and each error named by its code, so that the sentence keeps its reason.
+  const naming = cleanedNaming
   // A Widevine folder that is not there holds no module whatever the folders above it are, so their bound, which is
   // for a folder a module is read from, is not read: as where a cache folder shared with the user's group holds none.
   // A read that fails for another reason goes on to the bound, which says why.
   const there = yield* entryAt(widevineFolder).pipe(Effect.map(Option.isSome), Effect.orElseSucceed(() => true))
-  if (isAbsolute(widevineFolder) && !there) return { module: Option.none(), warnings: [] } satisfies Looked
-  const examined = yield* examinedPath(widevineFolder).pipe(
-    Effect.catch((error) => Effect.succeed(refused(error.message)))
+  if (isAbsolute(widevineFolder) && !there) return none([])
+  // A path that cannot be read is refused in a sentence of its own, which is the warning.
+  const examined = yield* examinedPath(widevineFolder, naming).pipe(
+    Effect.catch((error) => Effect.succeed({ _tag: "Failed" as const, warning: error.message }))
   )
-  if (examined._tag === "Refused") {
-    return { module: Option.none(), warnings: [unusable(widevineFolder, examined.problem).message] } satisfies Looked
-  }
-  if (!examined.present) return { module: Option.none(), warnings: [] } satisfies Looked
+  if (examined._tag === "Failed") return none([examined.warning])
+  if (examined._tag === "Refused") return none([unusable(naming.path(widevineFolder), examined.problem).message])
+  if (!examined.present) return none([])
   const folder = joinedAsWritten(examined.nearest, ...examined.below)
   const names = yield* fileSystem.readDirectory(folder).pipe(Effect.option)
-  if (Option.isNone(names)) {
-    return { module: Option.none(), warnings: [notLoaded(folder, "the folder cannot be read")] } satisfies Looked
-  }
+  if (Option.isNone(names)) return none([notLoaded(naming.path(folder), "the folder cannot be read")])
   const versions = names.value.filter((name) => Schema.is(Version)(name)).toSorted((a, b) => compareVersions(b, a))
   const warnings: Array<string> = []
   for (const version of versions) {
     const at = joinedAsWritten(folder, version)
-    const entry = yield* entryAt(at).pipe(Effect.option, Effect.map(Option.flatten))
+    const entry = yield* entryAt(at, naming).pipe(Effect.option, Effect.map(Option.flatten))
     const notReal = Option.isSome(entry) ? folderProblem(entry.value) : "it cannot be read"
     const problem = notReal ?? (yield* checkModule(at, version, () => undefined).pipe(
       Effect.as(undefined),
       Effect.catch((error) => Effect.succeed(error.message))
     ))
     if (problem === undefined) return { module: Option.some({ version, folder: at }), warnings } satisfies Looked
-    warnings.push(notLoaded(at, problem))
+    warnings.push(notLoaded(naming.path(at), problem))
   }
-  return { module: Option.none(), warnings } satisfies Looked
+  return none(warnings)
 })

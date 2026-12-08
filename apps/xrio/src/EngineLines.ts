@@ -176,7 +176,9 @@ export const describedLine = (described: Pick<ReadDescription, "browser" | "rele
  * The warnings the running Engine gave as it started of what it found for
  * its browsers to load and did not load, as it says of
  * itself (`GET /v1/engine`), each on standard output after `describedLine`,
- * as the terminal shows it: none where it gives none.
+ * escaped as the terminal shows it (`printableLine`) and not cleaned again:
+ * the Engine cut each path in them as it made them, and none where it gives
+ * none.
  */
 export const startWarningLines = (described: Pick<ReadDescription, "startWarnings">): ReadonlyArray<string> =>
   (described.startWarnings ?? []).map((warning) => printableLine(`It warned as it started: ${warning}`))
