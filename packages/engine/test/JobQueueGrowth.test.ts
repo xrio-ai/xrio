@@ -14,6 +14,7 @@ import {
   Ref,
   Schema,
   SchemaTransformation,
+  Semaphore,
   Stream
 } from "effect"
 import { TestClock } from "effect/testing"
@@ -110,57 +111,64 @@ const storedOf = (storage: Storage.Storage["Service"], job: JobQueue.JobId) =>
         WHERE i.job_id = j.id) AS taken
     FROM jobs j WHERE j.id = ${job}`.pipe(Effect.map(([row]) => row), Effect.orDie)
 
+type CommitObserver = (written: number) => Effect.Effect<void>
+
 /**
  * Storage in `directory`, on its own connection, whose transactions are
  * measured: `most`, the most one of them added to the database's write-ahead
  * log since `emptyLog` last emptied it and stopped SQLite from folding it
  * back, so that the frames each transaction adds are its own, and none
- * before the first `emptyLog`; what each of them added, in order, `logged`;
- * and the log's size, `logBytes`.
+ * before the first `emptyLog`; an optional observer that takes each
+ * transaction's WAL growth after its commit; and the log's size, `logBytes`.
  */
 const measuredStorage = (directory: string) =>
   Effect.gen(function*() {
     const storage = yield* diskStorage(directory)
     const logFile = join(directory, `${Storage.databaseFile}-wal`)
     const logBytes = () => statSync(logFile, { throwIfNoEntry: false })?.size ?? 0
+    // The connection serializes SQL, but a waiting transaction can sample
+    // the log before the one ahead of it commits. Keep both measurements
+    // and the observer within the same permit as their transaction.
+    const transactions = yield* Semaphore.make(1)
     let measuring = false
     let most = 0
-    const logged: Array<number> = []
+    let observeCommit: CommitObserver | undefined
     const sql = new Proxy(storage.sql, {
       get: (target, property, receiver) =>
         property === "withTransaction"
           ? <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-            Effect.suspend(() => {
+            transactions.withPermit(Effect.suspend(() => {
+              if (!measuring) return target.withTransaction(effect)
               const before = logBytes()
               return target.withTransaction(effect).pipe(
                 Effect.tap(() =>
-                  Effect.sync(() => {
+                  Effect.suspend(() => {
                     // A log SQLite began again from its start holds this transaction's frames alone.
                     const after = logBytes()
                     const added = after >= before ? after - before : after
-                    if (measuring) {
-                      most = Math.max(most, added)
-                      logged.push(added)
-                    }
+                    most = Math.max(most, added)
+                    return observeCommit?.(added) ?? Effect.void
                   })
                 )
               )
-            })
+            }))
           : Reflect.get(target, property, receiver)
     })
-    const emptyLog = Effect.gen(function*() {
-      yield* storage.sql.unsafe("PRAGMA wal_autocheckpoint = 0")
-      yield* storage.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
-      most = 0
-      logged.length = 0
-      measuring = true
-    }).pipe(Effect.orDie)
+    const emptyLog = (observer?: CommitObserver) =>
+      transactions.withPermit(
+        Effect.gen(function*() {
+          yield* storage.sql.unsafe("PRAGMA wal_autocheckpoint = 0")
+          yield* storage.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
+          most = 0
+          observeCommit = observer
+          measuring = true
+        }).pipe(Effect.orDie)
+      )
     return {
       storage,
       measured: Storage.Storage.of({ sql, newer: Storage.neverNewer }),
       emptyLog,
       most: () => most,
-      logged: () => [...logged],
       logBytes
     }
   })
@@ -221,10 +229,14 @@ const RemovedItems = Schema.Array(Schema.Struct({
  * (`Storage.writtenBytesOfRemovedKey`), and a row apart
  * (`Storage.writtenBytesOfApartRow`) for each of its events, and each of its
  * items' two rows, whose row id does not follow the one removed before it in
- * the same transaction; with how many of each it removed. The removal yields
- * after each transaction, so that connection reads each.
+ * the same transaction; with how many of each it removed. The measured
+ * writer waits for the observation before its next transaction can start.
  */
-const removalCounts = (directory: string, job: JobQueue.JobId) =>
+const removalCounts = (
+  directory: string,
+  job: JobQueue.JobId,
+  emptyLog: (observe: CommitObserver) => Effect.Effect<void>
+) =>
   Effect.gen(function*() {
     const other = new DatabaseSync(join(directory, Storage.databaseFile))
     yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
@@ -255,29 +267,39 @@ const removalCounts = (directory: string, job: JobQueue.JobId) =>
       }, 0)
       return Storage.writtenBytesOfRemoval(itemsBytes + eventsApart * Storage.writtenBytesOfApartRow)
     }
-    let state = { events: idsOf("job_events"), items: idsOf("job_items"), job: jobLeft() }
-    const steps: Array<
-      { readonly rows: number; readonly events: number; readonly items: number; readonly counted: number }
-    > = []
-    const watching = yield* Effect.forkChild(Effect.gen(function*() {
-      while (state.job) {
-        const now = { events: idsOf("job_events"), items: idsOf("job_items"), job: jobLeft() }
-        if (now.events.size !== state.events.size || now.items.size !== state.items.size || now.job !== state.job) {
-          const events = [...state.events].filter((id) => !now.events.has(id))
-          const removed = items.filter(({ id }) => state.items.has(id) && !now.items.has(id))
+    const read = () => ({ events: idsOf("job_events"), items: idsOf("job_items"), job: jobLeft() })
+    let state = read()
+    const finished = yield* Deferred.make<void>()
+    const steps: Array<{
+      readonly rows: number
+      readonly events: number
+      readonly items: number
+      readonly removedJob: boolean
+      readonly counted: number
+      readonly written: number
+    }> = []
+    yield* emptyLog((written) =>
+      Effect.suspend(() => {
+        const now = state.job ? read() : state
+        const events = [...state.events].filter((id) => !now.events.has(id))
+        const removed = items.filter(({ id }) => state.items.has(id) && !now.items.has(id))
+        const removedJob = state.job && !now.job
+        if (written > 0 || events.length > 0 || removed.length > 0 || removedJob) {
           steps.push({
             rows: events.length + removed.length,
             events: events.length,
             items: removed.length,
-            counted: countOf(events, removed)
+            removedJob,
+            counted: countOf(events, removed),
+            written
           })
-          state = now
         }
-        yield* Effect.yieldNow
-      }
-    }))
+        state = now
+        return removedJob ? Effect.asVoid(Deferred.succeed(finished, undefined)) : Effect.void
+      })
+    )
     yield* TestClock.adjust(Duration.minutes(1))
-    yield* Fiber.join(watching)
+    yield* Deferred.await(finished)
     return steps
   })
 
@@ -1298,7 +1320,7 @@ describe("JobQueue, a job that grows", () => {
             concurrency: 0
           })
           const first = yield* submitting.submit(Page, ["first"])
-          yield* emptyLog
+          yield* emptyLog()
           const before = yield* pageCount
           const submitted = yield* submitting.submit(Page, pages)
           assert.isAtMost(logBytes(), allowed, `the log of a submit, for keys of ${length} bytes`)
@@ -1315,7 +1337,7 @@ describe("JobQueue, a job that grows", () => {
             handlers: [
               JobQueue.handle(Page, (page, context) =>
                 page === "root"
-                  ? emptyLog.pipe(Effect.andThen(context.add(added)), Effect.as(page.length))
+                  ? emptyLog().pipe(Effect.andThen(context.add(added)), Effect.as(page.length))
                   : Effect.never)
             ],
             concurrency: 1
@@ -1349,7 +1371,7 @@ describe("JobQueue, a job that grows", () => {
           handlers: [
             JobQueue.handle(Page, (page, context) =>
               page === "root"
-                ? emptyLog.pipe(Effect.andThen(context.add(added)), Effect.as(page.length))
+                ? emptyLog().pipe(Effect.andThen(context.add(added)), Effect.as(page.length))
                 : Effect.never)
           ],
           concurrency: 1
@@ -1489,7 +1511,7 @@ describe("JobQueue, a job that grows", () => {
           })
           const job = yield* queue.submit(LongKeyed, Array.from({ length: count }, (_, index) => `${index}`))
           yield* queue.cancel(job)
-          yield* emptyLog
+          yield* emptyLog()
           const steps = yield* removalSteps(
             directory,
             "SELECT COALESCE(SUM(octet_length(key)), 0) FROM job_item_inputs"
@@ -1542,7 +1564,7 @@ describe("JobQueue, a job that grows", () => {
           )
           const Word = JobQueue.makeKind("word", { item: Schema.String, result: Schema.Number, error: Schema.String })
           const opened = yield* Deferred.make<JobQueue.JobQueue["Service"]>()
-          const { measured, emptyLog, logged } = yield* measuredStorage(directory)
+          const { measured, emptyLog } = yield* measuredStorage(directory)
           const queue = yield* openQueue(measured, {
             handlers: [
               JobQueue.handle(Grown, (page, context) => {
@@ -1586,8 +1608,7 @@ describe("JobQueue, a job that grows", () => {
             yield* TestClock.adjust(Duration.minutes(1))
             while ((yield* wordsLeft) > 0) yield* Effect.yieldNow
           }
-          yield* emptyLog
-          const steps = yield* removalCounts(directory, job)
+          const steps = yield* removalCounts(directory, job, emptyLog)
           // Every item gone, a few at a time: at most as many as the rows a
           // removal takes, its job's events among them; and their inputs and
           // keys with them.
@@ -1602,14 +1623,11 @@ describe("JobQueue, a job that grows", () => {
           )
           assert.instanceOf(yield* Effect.flip(queue.get(job)), JobQueue.JobNotFound)
           // Each transaction's log, against what its own room check counted.
-          const written = logged().filter((bytes) => bytes > 0)
-          assert.strictEqual(written.length, steps.length)
-          for (const [index, { counted }] of steps.entries()) {
-            assert.isAtMost(
-              written[index] ?? 0,
-              counted,
-              `keys of ${keyBytes} bytes, words ${others}, transaction ${index}`
-            )
+          for (const [index, { counted, removedJob, rows, written }] of steps.entries()) {
+            const transaction = `keys of ${keyBytes} bytes, words ${others}, transaction ${index}`
+            assert.isTrue(rows > 0 || removedJob, `WAL grew without a removal in ${transaction}`)
+            assert.isAbove(written, 0, `WAL did not grow in ${transaction}`)
+            assert.isAtMost(written, counted, transaction)
           }
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
