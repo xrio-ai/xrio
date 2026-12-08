@@ -818,6 +818,7 @@ const readsBack = Effect.fn("SkillCommand.readsBack")(function*(
   if (!Buffer.from(bytes).equals(Buffer.from(text, "utf8"))) {
     return yield* new SkillNotWritten({ reason: `${path}: the file written for it reads back otherwise` })
   }
+  return undefined
 })
 
 /** What `xrio skill install` did for one tool. */
