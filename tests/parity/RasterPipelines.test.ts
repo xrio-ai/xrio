@@ -70,11 +70,14 @@ const contentOf = (index: number): string => {
 }
 
 // How long the drawing page shows each kind, and how long the reading page
-// reads after showing one: both well past a compile's 360 ms, since the
-// compile starts with the kind's first frame. Each page shows a kind for at
-// least `shownFrames` frames too, so that a kind whose first frame comes late
-// is still drawn before it goes: the callback of a frame's second successor
-// runs after that frame was drawn.
+// reads after showing one. A kind's compile starts with the first frame that
+// draws it and holds that frame, and the page's next ones, until it ends, up
+// to 360 ms. Both pages show each kind for at least `shownFrames` frames,
+// since the callback of a frame's second successor runs after that frame was
+// drawn: the drawing page's kind has then been drawn, and compiled, before it
+// goes, however long its compile took. The reading page reads for 400 ms too,
+// past the longest compile, so that its longest read and gap see the whole
+// wait.
 const shownFor = 300
 const readFor = 400
 const shownFrames = 3
@@ -421,7 +424,11 @@ const trial = Effect.fn("RasterPipelines.trial")(
       reads.push(...read.reads)
     }
     assert.strictEqual(yield* gpuProcessId(connection), gpu, "one GPU process ran the whole trial")
-    return { reads, compositing: yield* gpuFeatureStatus(connection, "gpu_compositing") }
+    return {
+      reads,
+      compositing: yield* gpuFeatureStatus(connection, "gpu_compositing"),
+      graphite: yield* gpuFeatureStatus(connection, "skia_graphite")
+    }
   },
   Effect.scoped
 )
@@ -513,14 +520,14 @@ const median = (values: ReadonlyArray<number>): number => {
 // trials each.
 const readingsEachWay = trials / 2
 
-// A kind reads warm after another Session drew it where the median of those
-// readings is more than `noiseBound` under the median of the readings where no
-// page had. On an Apple silicon Mac a compile costs 125 ms or more, and with
-// each Session's pipelines kept apart the two medians of a kind stayed within
-// 18 ms of each other, and those of a WebGL conversion within 17 ms.
+// A kind's readings after another Session drew it, and where no page had,
+// differ where their medians are more than `noiseBound` apart, either way. On
+// an Apple silicon Mac a compile costs 125 ms or more, and with each Session's
+// pipelines kept apart the two medians of a kind stayed within 18 ms of each
+// other, and those of a WebGL conversion within 17 ms.
 const noiseBound = 40
-const warmerAfterOther = (afterOther: ReadonlyArray<number>, fresh: ReadonlyArray<number>): boolean =>
-  median(fresh) - median(afterOther) > noiseBound
+const differBeyondNoise = (afterOther: ReadonlyArray<number>, fresh: ReadonlyArray<number>): boolean =>
+  Math.abs(median(fresh) - median(afterOther)) > noiseBound
 
 // Where the GPU process composites pages, a third of the kinds read over
 // 50 ms where no page had drawn them, so that the case is seen to time the
@@ -537,13 +544,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("raster pipelines", (it
           kinds.map(([name]) => [name, { afterOther: [] as Array<KindRead>, fresh: [] as Array<KindRead> }])
         )
         const statuses = new Set<string>()
+        const graphite = new Set<string>()
         for (let index = 0; index < trials; index++) {
           const drawnKinds = drawnIn(index)
           const drawn = new Set(drawnKinds.map((kind) => kinds[kind]?.[0]))
           const connection = yield* launch()
-          const { reads, compositing } = yield* trial(connection, base, drawnKinds)
+          const { compositing, graphite: drewWith, reads } = yield* trial(connection, base, drawnKinds)
           yield* closeBrowser(connection)
           statuses.add(compositing)
+          graphite.add(drewWith)
           for (const read of reads) {
             const readings = byKind.get(read.name)
             if (readings !== undefined) (drawn.has(read.name) ? readings.afterOther : readings.fresh).push(read)
@@ -557,22 +566,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("raster pipelines", (it
         assert.strictEqual(statuses.size, 1, `every launch composited alike: ${[...statuses].join(", ")}`)
         const [status = ""] = statuses
         // On macOS the GPU process composites pages, and draws them with
-        // Graphite: a launch that fell back to software would read no compile.
+        // Graphite, whose pipelines the case times: a launch that fell back to
+        // software, or to another backend, would time something else.
         if (process.platform === "darwin") {
           assert.isTrue(status.startsWith("enabled"), `on macOS, the GPU process composites pages: ${status}`)
+          assert.deepStrictEqual([...graphite], ["enabled_on"], "on macOS, every launch draws with Graphite")
         }
         for (const [name, { afterOther, fresh }] of byKind) {
           assert.lengthOf(afterOther, readingsEachWay, `${name} was read after another Session drew it`)
           assert.lengthOf(fresh, readingsEachWay, `${name} was read where no page had drawn it`)
         }
-        const warm = [...byKind].filter(([, { afterOther, fresh }]) =>
-          warmerAfterOther(afterOther.map(({ read }) => read), fresh.map(({ read }) => read)) ||
-          warmerAfterOther(afterOther.map(({ gap }) => gap), fresh.map(({ gap }) => gap))
+        const apart = [...byKind].filter(([, { afterOther, fresh }]) =>
+          differBeyondNoise(afterOther.map(({ read }) => read), fresh.map(({ read }) => read)) ||
+          differBeyondNoise(afterOther.map(({ gap }) => gap), fresh.map(({ gap }) => gap))
         )
         assert.deepStrictEqual(
-          warm.map(([name]) => name),
+          apart.map(([name]) => name),
           [],
-          `kinds another Session drew read warm, as [read, frame gap] in ms: ${table}`
+          `kinds read otherwise after another Session drew them than new, as [read, frame gap] in ms: ${table}`
         )
         if (status.startsWith("enabled")) {
           const compiled = [...byKind].filter(([, { fresh }]) => median(fresh.map(({ read }) => read)) > compiledBound)
@@ -606,8 +617,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("raster pipelines", (it
         assert.lengthOf(afterOther, readingsEachWay)
         assert.lengthOf(fresh, readingsEachWay)
         assert.isFalse(
-          warmerAfterOther(afterOther, fresh),
-          `a conversion read warm after another Session's page made one, in ms: ${table}`
+          differBeyondNoise(afterOther, fresh),
+          `a conversion read otherwise after another Session's page made one than new, in ms: ${table}`
         )
         // On macOS, where the GPU process draws the canvas and WebGL draws
         // on Metal, a new conversion reads over 50 ms, so that the case is
