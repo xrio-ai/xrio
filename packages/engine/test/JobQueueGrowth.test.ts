@@ -1602,9 +1602,10 @@ describe("JobQueue, a job that grows", () => {
             pages
           ])
           if (others === "removed") {
-            // The words' jobs, past their time a minute on, removed.
-            const wordsLeft = measured.sql<{ readonly items: number }>`SELECT COUNT(*) AS items FROM job_items
-              WHERE job_id != ${job}`.pipe(Effect.map(([row]) => row?.items ?? 0), Effect.orDie)
+            // The words' last job row can outlive its last item by one
+            // commit. Wait for that write before measuring this job.
+            const wordsLeft = measured.sql<{ readonly jobs: number }>`SELECT COUNT(*) AS jobs FROM jobs
+              WHERE id != ${job}`.pipe(Effect.map(([row]) => row?.jobs ?? 0), Effect.orDie)
             yield* TestClock.adjust(Duration.minutes(1))
             while ((yield* wordsLeft) > 0) yield* Effect.yieldNow
           }
