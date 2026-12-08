@@ -75,9 +75,10 @@ browser=$(node -e "
   console.log(version)
 " "$root/packages/engine/personas" "$work/draft" "$work/published")
 
+package_files=$here/package-files.sh
 run() { # <tag> [<pin>]
   rm -rf "$work/out"
-  bash "$here/package-files.sh" o/r "$1" "${2:-$work/draft}" "$work/out" "$changelog" >"$work/stdout" 2>"$work/stderr"
+  bash "$package_files" o/r "$1" "${2:-$work/draft}" "$work/out" "$changelog" >"$work/stdout" 2>"$work/stderr"
 }
 pin_refused() { # <what the refusal says> <the case> <run's arguments>...
   refused "$@"
@@ -146,12 +147,54 @@ node --input-type=module -e '
 ' "$work/draft" "$work/nightly" "$nightly_tag" "$browser"
 
 refused "does not match the package release channel and date" "a stable list for nightly packages" "v$nightly_npm"
+# The real verifier runs in the packaging checkout with a key minted by
+# this test, so exercising its CLI cannot use the release signing key.
+checkout=$work/repository
+git clone --quiet --shared --no-checkout -- "$root" "$checkout"
+git -C "$checkout" checkout --quiet --detach "$(git -C "$root" rev-parse HEAD)"
+mkdir "$work/nightly-published"
+# shellcheck disable=SC2016 # The template is evaluated by Node.
+node --input-type=module -e '
+  import { createHash, generateKeyPairSync, sign } from "node:crypto"
+  import { readFileSync, writeFileSync } from "node:fs"
+  const [draft, published, verifier] = process.argv.slice(1)
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519")
+  const raw = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url")
+  const key = createHash("sha256").update(raw).digest("hex").slice(0, 16)
+  const list = readFileSync(draft + "/release-list.unsigned.json", "utf8")
+  const signature = sign(null, Buffer.from(list), privateKey).toString("base64")
+  const badSignature = sign(null, Buffer.from(list), generateKeyPairSync("ed25519").privateKey).toString("base64")
+  writeFileSync(published + "/release-list.unsigned.json", list)
+  writeFileSync(published + "/release-list.json", JSON.stringify({ list, signatures: [{ key, signature }] }))
+  writeFileSync(published + "/invalid.json", JSON.stringify({ list, signatures: [{ key, signature: badSignature }] }))
+  const [build] = JSON.parse(list).builds
+  const assets = [...Object.values(build.downloads), build.locationDatabase].map(({ url, sha256, size }) => ({
+    name: url.split("/").at(-1), digest: "sha256:" + sha256, size
+  }))
+  const release = JSON.parse(readFileSync(draft + "/release.json", "utf8"))
+  writeFileSync(published + "/release.json", JSON.stringify({ ...release, draft: false, assets }))
+  writeFileSync(verifier, `// SPDX-License-Identifier: AGPL-3.0-only
+import { main } from "./PublishedListCheck.ts"
+import { trustedKey } from "../src/ReleaseKeys.ts"
+const key = trustedKey("${raw.toString("base64")}")
+if (key._tag !== "Success") process.exit(2)
+main([key.success])
+`)
+' "$work/nightly" "$work/nightly-published" "$checkout/packages/engine/scripts/check-published-list.ts"
+git -C "$checkout" add packages/engine/scripts/check-published-list.ts
+git -C "$checkout" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false \
+  commit -qm "Trust the test signing key"
+package_files=$checkout/infra/release/package-files.sh
+mkdir "$work/nightly-invalid"
+cp "$work/nightly-published/"{release.json,release-list.unsigned.json} "$work/nightly-invalid/"
+cp "$work/nightly-published/invalid.json" "$work/nightly-invalid/release-list.json"
+refused "its signature does not verify" "a published nightly list with a bad signature" "v$nightly_npm" "$work/nightly-invalid"
 manifests=(":(glob)apps/*/package.json" ":(glob)packages/*/package.json" sdks/python/pyproject.toml sdks/python/uv.lock)
 before=$(git -C "$root" diff HEAD -- "${manifests[@]}")
 cp "$pin_file" "$work/stable-pin"
-run "v$nightly_npm" "$work/nightly" || {
+run "v$nightly_npm" "$work/nightly-published" || {
   cat "$work/stdout" "$work/stderr" >&2
-  fail "Refused: a nightly draft"
+  fail "Refused: a nightly release with a trusted signed list"
 }
 [[ -f $work/out/files/xrio-dev-$nightly_npm.tgz && -f $work/out/files/xrio-contract-$nightly_npm.tgz &&
   -f $work/out/files/xrio-sdk-$nightly_npm.tgz && -f $work/out/files/xrio-$nightly_python-py3-none-any.whl &&
@@ -165,5 +208,6 @@ tar -xzOf "$work/out/files/xrio-dev-$nightly_npm.tgz" package/pinned-build.json 
 [[ $(git -C "$root" diff HEAD -- "${manifests[@]}") == "$before" ]] ||
   fail "Nightly packaging changed the source checkout"
 cmp -s "$pin_file" "$work/stable-pin" || fail "Nightly packaging changed the source checkout's pin"
+[[ -z $(git -C "$checkout" status --porcelain) ]] || fail "Nightly packaging changed the tagged checkout"
 
 echo "package-files.sh: every case passed"

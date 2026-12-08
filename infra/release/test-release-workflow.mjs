@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds release.yml to the rules its header gives:
-// 1. it starts on a push of a stable or nightly browser tag alone, so
+// 1. it starts on a push of a stable browser tag alone, so
 //    that no pull request, a fork's among
 //    them, no other event and no other tag starts the self-hosted job: its
 //    patterns, read as GitHub reads them, take every tag of those forms
@@ -135,7 +135,7 @@ import {
   writeFileSync
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
 import { stringsOf } from "./fixtures/workflow-values.mjs"
@@ -203,10 +203,10 @@ const tagPattern = (pattern) => {
 const tagsTaken = [
   "browser-150.0.7800.12",
   "browser-1.2.3.4-2",
-  "browser-150.0.7800.12-10",
-  "browser-150.0.7800.12-next.20261207"
+  "browser-150.0.7800.12-10"
 ]
 const tagsLeft = [
+  "browser-150.0.7800.12-next.20261207",
   "browser-150.0.7800.12-next.2026120",
   "browser-150.0.7800.12-next.202612070",
   "browser-150.0.7800.12-next.20261207-1",
@@ -1429,6 +1429,30 @@ for (const name of others) {
   failures.push(
     ...otherProblems(name, readFileSync(join(folder, name), "utf8")).map((problem) => `${name}: ${problem}`)
   )
+}
+// Keep tag-triggered workflows on stable tags until the nightly pipeline lands.
+const stableTagFilters = new Set([
+  "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+",
+  "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-[0-9]+",
+  "v[0-9]+.[0-9]+.[0-9]+"
+])
+const keepsNightlyOff = (events) => {
+  if (typeof events === "string" || Array.isArray(events)) {
+    const names = [events].flat()
+    return !names.includes("push") && !names.includes("create")
+  }
+  if (Object.hasOwn(events, "create")) return false
+  if (!Object.hasOwn(events, "push")) return true
+  const push = events.push
+  if (push == null || Object.hasOwn(push, "tags-ignore")) return false
+  return Array.isArray(push.tags)
+    ? push.tags.every((tag) => stableTagFilters.has(tag))
+    : Array.isArray(push.branches) || Array.isArray(push["branches-ignore"])
+}
+for (const name of [basename(path), ...others]) {
+  if (!keepsNightlyOff(parse(readFileSync(join(folder, name), "utf8")).on)) {
+    failures.push(`${name}: a nightly tag can start a workflow before its pipeline is enabled`)
+  }
 }
 // A workflow that calls another and runs a step, with <job> among the
 // calling job's keys and <variable> in the step's env.
