@@ -53,9 +53,13 @@ export const renameImport = (image: Uint8Array, from: string, to: string): Renam
     const nameAddress = view.getUint32(descriptor + 12, true)
     if (nameAddress === 0) break
     const name = offsetOf(nameAddress)
-    if (name === undefined || !inImage(name, from.length + 1)) return { malformed: "an import's name is outside the image" }
-    const bytes = image.subarray(name, name + from.length + 1)
-    if (bytes[from.length] === 0 && Buffer.from(bytes.subarray(0, from.length)).toString("latin1").toLowerCase() === wanted) {
+    // A name ends at its first zero byte, which must lie in the image.
+    const nameEnd = name === undefined ? -1 : image.indexOf(0, name)
+    if (name === undefined || nameEnd < 0) return { malformed: "an import's name is outside the image" }
+    if (
+      nameEnd - name === from.length &&
+      Buffer.from(image.subarray(name, nameEnd)).toString("latin1").toLowerCase() === wanted
+    ) {
       image.set(Buffer.from(to, "latin1"), name)
       rewritten++
     }
