@@ -860,9 +860,9 @@ const flaggedSettings = {
         + "install fetches, which this release was tested with, or the one xrio browser update or autoUpdate fetches "
         + "for a newer build it installs, at xrio/dbip-city-lite.mmdb in ~/Library/Caches on macOS and in "
         + "XDG_CACHE_HOME or ~/.cache on Linux, and at xrio\\Cache\\dbip-city-lite.mmdb in LOCALAPPDATA, or in "
-        + "AppData\\Local in the profile's folder, on Windows. Nightly packages use dbip-city-lite-next.mmdb "
-        + "in the same directory. You can also name any other database of your own, under its own terms"
+        + "AppData\\Local in the profile's folder, on Windows; or any other of your own, under its own terms"
         + relativePathClause
+        + ". Nightly packages use dbip-city-lite-next.mmdb beside the stable default"
     },
     fromFolders(
       defaultLocationDatabase,
