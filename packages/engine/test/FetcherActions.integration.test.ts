@@ -268,19 +268,19 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const { origin } = yield* makeActingSite
           const { data, meta } = yield* fetcher.fetch(
             yield* request({
-              url: `${origin}/acting`,
+              url: `${origin}/history-start`,
               formats: ["rawHtml"],
               timeoutMs: 30_000 * timeScale,
               humanize: false,
               actions: [
                 { type: "click", selector: "#next" },
                 { type: "click", selector: "#back" },
-                { type: "wait", for: { type: "selector", selector: "#next" } }
+                { type: "wait", for: { type: "selector", selector: "#returned" } }
               ]
             })
           )
-          assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}/acting`, 200, "ok"])
-          assert.include(data.rawHtml, "<h1>Acting</h1>")
+          assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}/history-start`, 200, "ok"])
+          assert.include(data.rawHtml, "<h1 id=\"returned\">History start</h1>")
         }))
 
       it.effect("reads a sign-in page the site sends its visitor to as a bot during a wait, before any input, as blocked", () =>

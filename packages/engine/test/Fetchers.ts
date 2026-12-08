@@ -1004,7 +1004,24 @@ if (longTask > 0) addEventListener("load", () => setTimeout(() => {
         )
       ]
       : pathname === "/next-document"
-      ? [203, page(`<h1>Next document</h1><p>${paragraph}</p><button id="back" onclick="history.back()">Back</button>`)]
+      ? [203, page(`<h1>Next document</h1><p>${paragraph}</p>`)]
+      : pathname === "/history-start"
+      // pageshow runs on both a restored page and a fresh load. The marker distinguishes the return.
+      ? [
+        200,
+        page(`<h1>History start</h1><p>${paragraph}</p><a id="next" href="/history-next">Next</a>
+<script>
+addEventListener("pageshow", () => {
+  if (sessionStorage.getItem("wentBack") === "yes") document.querySelector("h1").id = "returned"
+})
+</script>`)
+      ]
+      : pathname === "/history-next"
+      ? [
+        200,
+        page(`<h1>History next</h1><p>${paragraph}</p>
+<button id="back" onclick="sessionStorage.setItem('wentBack', 'yes'); history.back()">Back</button>`)
+      ]
       : pathname === "/searched"
       // With a sign-in form in its header, as many sites' pages have.
       ? [

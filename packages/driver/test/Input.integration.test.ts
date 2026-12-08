@@ -789,7 +789,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "follows a navigation back in history that a click starts, to a page the back-forward cache brings back",
+    "reads the destination after a click takes the page back in history",
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
@@ -802,14 +802,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         yield* Input.click(yield* instant(page), { selector: "#back" })
         // The read can reach the page before its task to go back reaches the browser.
         const after = yield* snapshot()
-        const detail = JSON.stringify({ url: after.url, loaderId: after.loaderId, navigating: after.navigating })
+        const detail = JSON.stringify({
+          url: after.url,
+          loaderId: after.loaderId,
+          navigating: after.navigating,
+          errorPage: after.errorPage
+        })
+        assert.isFalse(after.errorPage, detail)
         assert.include([before.url, destination], after.url, detail)
         assert.strictEqual(after.loaderId === before.loaderId, after.url === before.url, detail)
         const arrived = yield* polled(
           snapshot(),
           (current) =>
             current.url === destination && current.loaderId !== before.loaderId
-            && !current.navigating && current.loaded
+            && !current.navigating && current.loaded && !current.errorPage
         ).pipe(Effect.catchTag("TimeoutError", () => Effect.succeed(undefined)))
         assert.strictEqual(arrived?.url, destination, `Snapshot after the click: ${detail}`)
       })
