@@ -43,25 +43,31 @@
 #    of it the list of the newest published release in <saved>, which is
 #    downloaded and checked against GitHub's SHA-256, or nothing with none
 #    published.
-# 7. Each archive's Persona library passes this checkout's Engine, as it
+# 7. The tagged commit is reachable from the repository's main branch.
+#    Private stable scratch rehearsals use the rehearsal checks and stay
+#    drafts. This check is for publication.
+# 8. Each archive's Persona library passes this checkout's Engine, as it
 #    loads the library of each build it starts (check-build-library.ts in
 #    this repository's packages/engine/scripts): its xrio-build.json and
 #    personas/, unpacked by tar given PATH alone, as xrio browser install
 #    unpacks, into a folder of the check's own, never into <folder>. Nothing
 #    else between packing and a user's update loads an archive's own library.
-# 8. Read again, right before it ends, from one answer: the browser releases
+# 9. Read again, right before it ends, from one answer: the browser releases
 #    are still <saved>'s with this draft; the draft is the same release, with
 #    the same files by their ids, so that a draft made again with the same
 #    bytes during the check is seen; its files, by the SHA-256 GitHub keeps
 #    for each, are exactly the files checked; and its text is unchanged. Then
-#    <tag> still names the run's commit, and for a stable release the
-#    release-list branch still serves the list checked in step 6.
+#    <tag> still names the run's commit and main still contains it.
+#    For a stable release the release-list branch still serves the list
+#    checked in step 6.
 # A change made after its last read and before the publishing is not seen.
 #
-# It runs from a checkout of the repository with its packages installed
-# (pnpm install), for the list's and the libraries' checks; it needs curl,
-# node, python3, sha256sum, tar, xz and gh, which verifies the attestations with the
-# token from GITHUB_TOKEN, given to it as GH_TOKEN, which gh takes first.
+# Run it from the repository's current main with its packages installed
+# (pnpm install), for the list's and the libraries' checks. GitHub runs
+# the workflow from the tagged commit, which may have an older check.
+# This script needs curl, node, python3, sha256sum, tar, xz and gh. The
+# attestation check gives gh the token from GITHUB_TOKEN as GH_TOKEN,
+# which gh takes first.
 #
 # The token must be able to push to the repository: GitHub lists draft
 # releases only to those who can, so with any other token save would pass
@@ -202,7 +208,7 @@ trap 'rm -rf "$work"' EXIT
 tail -n +2 "$saved" >"$work/saved" || die "the snapshot $saved cannot be read"
 needs_push "$repository" "$work"
 
-# 1 and 8: the releases of one answer, <releases>, are those saved, with
+# 1 and 9: the releases of one answer, <releases>, are those saved, with
 # this tag's draft.
 as_saved() { # <releases> <when>
   release_lines "$1" "$work/lines" || die "the releases of $repository cannot be read $2"
@@ -215,6 +221,19 @@ tag_on_run() { # <when>
   local named
   named=$(tag_commit "$repository" "$tag") || die "the commit $tag names cannot be read $1"
   [[ $named == "$commit" ]] || die "$tag names $named $1, not $commit, the commit the run $run ran on"
+}
+tag_on_main() {
+  # Use the full branch ref so a tag named main cannot be the comparison head.
+  github --fail-with-body --output "$work/ancestry.json" \
+    "$api/repos/$repository/compare/$commit...refs%2Fheads%2Fmain?per_page=1" ||
+    die "cannot compare $commit with main in $repository"
+  json '
+    const [commit] = args
+    const onMain = value.base_commit?.sha === commit && value.merge_base_commit?.sha === commit
+      && (value.status === "ahead" || value.status === "identical")
+    return onMain ? "" : undefined
+  ' "$commit" <"$work/ancestry.json" >/dev/null ||
+    die "$tag names $commit, which is not on main's history. Run the release from a commit on main."
 }
 
 all_releases "$repository" "$work/releases.json" || die "the releases of $repository cannot be read at the start"
@@ -348,7 +367,10 @@ node "$root/packages/engine/scripts/check-draft-list.ts" \
   ${earlier_list[@]+"${earlier_list[@]}"} \
   "$folder/$list_name.json" "${platformed[@]}" || die "$list_name.json fails the draft list's check"
 
-# 7: each archive's library, loaded as this checkout's Engine loads it.
+# 7: the run's commit, which the tag names, must be on main.
+tag_on_main
+
+# 8: each archive's library, loaded as this checkout's Engine loads it.
 for archive in "${archives[@]}"; do
   # A template, which every mktemp takes, where -p is not in every one.
   unpacked=$(mktemp -d "$work/library.XXXXXX")
@@ -364,7 +386,7 @@ for archive in "${archives[@]}"; do
   rm -rf -- "$unpacked"
 done
 
-# 8: read again, from one answer.
+# 9: read again, from one answer.
 all_releases "$repository" "$work/releases.json" || die "the releases of $repository cannot be read at the end"
 as_saved "$work/releases.json" "at the end"
 draft_of "$work/releases.json" "$tag" >"$work/draft.json" || die "$tag has no draft release at the end"
@@ -380,6 +402,7 @@ json '
 cmp -s "$work/kept" "$work/checked" ||
   die "the draft's files at the end, by the SHA-256 GitHub keeps for each, are not the files checked: one was replaced, added or removed"
 json 'return value.body ?? ""' <"$work/draft.json" | cmp -s - "$work/body" || die "the draft's text changed during the check"
+tag_on_main
 tag_on_run "at the end"
 if [[ $channel == stable ]]; then
   branch_now=$(list_branch "$repository") || die "the release-list branch cannot be read at the end"
