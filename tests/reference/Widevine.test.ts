@@ -2,10 +2,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, Page, Targets } from "@xrio-dev/driver"
-import { Duration, Effect, FileSystem, Option } from "effect"
+import { Duration, Effect, FileSystem } from "effect"
 import { dirname, join } from "node:path"
-import * as WidevineCopy from "../../apps/xrio/src/WidevineCopy.ts"
-import { notSupplied } from "../../apps/xrio/src/WidevineFolder.ts"
 import { windowsSession } from "../persona/Sessions.ts"
 import { start } from "./Browsers.ts"
 import { fieldTrialSwitches } from "./FieldTrials.ts"
@@ -84,11 +82,13 @@ const readReference = Effect.fn("Widevine.readReference")(function*(answersOf: A
 }, Effect.scoped)
 
 /**
- * Copies Google's module from beside Chrome for Testing into a new
- * Widevine folder, as `xrio browser widevine copy --from` copies one, runs
- * `use` with the folder of the copy, and removes both copies by the path of
- * the folder that holds them however `use` ends, so that the module never
+ * Copies Google's module from beside Chrome for Testing, as it is, into a
+ * folder of the test's own, runs `use` with the folder of the copy, and
+ * removes the copy by its path however `use` ends, so that the module never
  * stays on the machine past the test, and is never anywhere but on it.
+ * `xrio browser widevine copy` cannot make it here: it takes a module only
+ * where every folder above it is this user's or the system's, and in
+ * `isolated.sh`'s user namespace the system's folders are no one's.
  */
 const withCopiedModule = <A, E, R>(use: (module: string) => Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
@@ -97,24 +97,17 @@ const withCopiedModule = <A, E, R>(use: (module: string) => Effect.Effect<A, E, 
     const copies = yield* fileSystem.makeTempDirectory({ prefix: "xrio-reference-widevine-module-" })
     const removed = fileSystem.remove(copies, { recursive: true }).pipe(Effect.orDie)
     const result = yield* Effect.gen(function*() {
-      // The copy takes only a folder of this user's or the system's, and in
-      // `isolated.sh`'s user namespace the system's files are no one's: the
-      // module is copied as it is, first, into a folder of the test's own.
-      const source = `${copies}/chrome/WidevineCdm`
-      yield* fileSystem.copy(join(dirname(reference), "WidevineCdm"), source)
-      const copied = yield* WidevineCopy.copy(`${copies}/widevine`, Option.some(source), {
-        installed: source,
-        updated: Effect.fail(notSupplied("The harness copies from Chrome for Testing alone"))
-      }).pipe(
+      const module = `${copies}/WidevineCdm`
+      yield* fileSystem.copy(join(dirname(reference), "WidevineCdm"), module).pipe(
         Effect.mapError((error) =>
           new ReferenceSetupError({
             message: `Chrome for Testing's Widevine module cannot be copied: ${error.message}`
           })
         )
       )
-      return yield* use(copied.folder)
+      return yield* use(module)
     }).pipe(Effect.ensuring(removed))
-    assert.isFalse(yield* fileSystem.exists(copies), "the copies of the module are gone once the test ends")
+    assert.isFalse(yield* fileSystem.exists(copies), "the copy of the module is gone once the test ends")
     return result
   })
 
