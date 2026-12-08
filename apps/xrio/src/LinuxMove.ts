@@ -2,6 +2,7 @@
 import { NodeFfi } from "@xrio-dev/engine"
 import { Context, Effect, PlatformError } from "effect"
 import { lstat } from "node:fs/promises"
+import * as PathNaming from "./PathNaming.ts"
 
 // On Linux, a folder renamed to a name only where nothing has that name yet,
 // in one step, through `node:ffi`: Node's `rename` replaces an empty folder
@@ -68,19 +69,30 @@ const exists = (path: string) => Effect.promise(() => lstat(path).then(() => tru
  * failed rename is told by what is at `to` after it. `node:ffi` is loaded
  * through the Engine's `NodeFfi.load`, which holds back the warning Node
  * prints as it first loads it, as `WindowsMove` loads it; a Node without
- * `node:ffi` fails, naming the release needed. For Linux alone.
+ * `node:ffi` fails, naming the release needed. Its failure, given and
+ * recorded on its span, names `from` and `to` as `naming` names them. For
+ * Linux alone.
  */
 export const renameWithoutReplacing = Effect.fn("LinuxMove.renameWithoutReplacing")(function*(
   from: string,
-  to: string
+  to: string,
+  naming: PathNaming.PathNaming = PathNaming.asWritten
 ) {
-  const call = yield* renameFunction(to)
-  const renamed = yield* Effect.try({
+  return yield* renamed(from, to, naming).pipe(
+    Effect.mapError((error) => naming.platformError(naming.platformError(error, to), from))
+  )
+})
+
+/** The rename `renameWithoutReplacing` makes, in its span, whose failure it names as its `naming` does. */
+const renamed = Effect.fnUntraced(function*(from: string, to: string, naming: PathNaming.PathNaming) {
+  // `to` names only the failure of a C library that cannot be opened, on a span of its own.
+  const call = yield* renameFunction(naming.path(to))
+  const result = yield* Effect.try({
     try: () =>
       call(atWorkingDirectory, Buffer.from(`${from}\0`), atWorkingDirectory, Buffer.from(`${to}\0`), noReplace),
     catch: (cause) => failure("Unknown", to, `renaming ${from} there failed: ${String(cause)}`)
   })
-  if (renamed === 0) return undefined
+  if (result === 0) return undefined
   if (yield* exists(to)) return yield* failure("AlreadyExists", to, "an entry has its name already")
   return yield* failure("Unknown", to, `the system did not rename ${from} there without replacing what is there`)
 })

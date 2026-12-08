@@ -15,15 +15,15 @@
  * account can change a module once it is checked, nor put another folder in
  * its place.
  */
-import { CallerText } from "@xrio-dev/driver"
 import { SystemErrors } from "@xrio-dev/engine"
-import { Effect, FileSystem, Option, type PlatformError, Schema } from "effect"
+import { Effect, FileSystem, Option, Schema } from "effect"
 import type { Stats } from "node:fs"
 import { lstat, realpath } from "node:fs/promises"
 import { dirname, isAbsolute } from "node:path"
 import { joinedAsWritten } from "./Folders.ts"
 import * as LinuxMove from "./LinuxMove.ts"
 import * as OwnFiles from "./OwnFiles.ts"
+import * as PathNaming from "./PathNaming.ts"
 import * as PrivateFile from "./PrivateFile.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
 
@@ -107,46 +107,6 @@ export const versionInManifest = (text: string): Option.Option<string> =>
     Option.flatMap(({ version }) => Schema.decodeUnknownOption(Version)(version))
   )
 
-/**
- * How a message, and the span of a read that fails, names a path and a
- * system's error on it: as written, the path whole and the error by Node's
- * message, for the commands, whose output is the user's own; or cleaned
- * (`cleanedNaming`), for a warning the Engine logs and gives, and the spans
- * it exports.
- */
-interface Naming {
-  readonly path: (path: string) => string
-  /** The error, given Node's own text for it, `asWritten`. */
-  readonly error: (error: unknown, asWritten: string) => string
-  /** The file system's failure on `path`, as the read's span records it and its caller is given it. */
-  readonly platformError: (error: PlatformError.PlatformError, path: string) => PlatformError.PlatformError
-}
-
-/** Each path whole, and each error by Node's own text. */
-const asWrittenNaming: Naming = {
-  path: (path) => path,
-  error: (_error, asWritten) => asWritten,
-  platformError: (error) => error
-}
-
-/** Node's own text for `error`, which names the path it failed on. */
-const nodeText = (error: unknown) => error instanceof Error ? error.message : String(error)
-
-/**
- * Each path cut on its own as a caller's text is
- * (`CallerText.withoutPlainTextSecrets`), so that what reads as a URL's
- * query, fragment or user info goes and the sentence around it stays; each
- * error by its code alone, as `EACCES`, since Node's message repeats the
- * path uncut; and a file system's failure with its path and description cut
- * the same way, and without the cause that repeats them
- * (`CallerText.withoutPathSecrets`).
- */
-const cleanedNaming: Naming = {
-  path: CallerText.withoutPlainTextSecrets,
-  error: (error) => SystemErrors.codeOf(error) ?? "an error of the system",
-  platformError: CallerText.withoutPathSecrets
-}
-
 /** What `resolved` rejects with for a resolved path whose bytes are not UTF-8: a value of its own, which no error of Node's can be. */
 const notUtf8 = Symbol("not UTF-8")
 
@@ -162,36 +122,40 @@ const notUtf8 = Symbol("not UTF-8")
  * its way this user cannot search, is refused, naming `path` and why, as
  * `naming` names them.
  */
-export const resolved = Effect.fn("WidevineFolder.resolved")(function*(path: string, naming: Naming = asWrittenNaming) {
-  return yield* Effect.tryPromise({
-    try: () =>
-      realpath(path, { encoding: "buffer" }).then(
-        (bytes) => {
-          const text = bytes.toString("utf8")
-          return Buffer.from(text, "utf8").equals(bytes) ? Option.some(text) : Promise.reject(notUtf8)
-        },
-        (error: unknown) => SystemErrors.isMissing(error) ? Option.none<string>() : Promise.reject(error)
-      ),
-    catch: (error) =>
-      notSupplied(`${naming.path(path)} cannot be resolved: ${
-        error === notUtf8
-          ? "the system resolves it to a path whose name is not UTF-8, which Node cannot give back as it is"
-          : naming.error(error, nodeText(error))
-      }`)
-  })
-})
+export const resolved = Effect.fn("WidevineFolder.resolved")(
+  function*(path: string, naming: PathNaming.PathNaming = PathNaming.asWritten) {
+    return yield* Effect.tryPromise({
+      try: () =>
+        realpath(path, { encoding: "buffer" }).then(
+          (bytes) => {
+            const text = bytes.toString("utf8")
+            return Buffer.from(text, "utf8").equals(bytes) ? Option.some(text) : Promise.reject(notUtf8)
+          },
+          (error: unknown) => SystemErrors.isMissing(error) ? Option.none<string>() : Promise.reject(error)
+        ),
+      catch: (error) =>
+        notSupplied(`${naming.path(path)} cannot be resolved: ${
+          error === notUtf8
+            ? "the system resolves it to a path whose name is not UTF-8, which Node cannot give back as it is"
+            : naming.error(error, PathNaming.nodeText(error))
+        }`)
+    })
+  }
+)
 
 /** What is at `path`, read without following a link, or none where nothing is; a failure named as `naming` names it. */
-export const entryAt = Effect.fn("WidevineFolder.entryAt")(function*(path: string, naming: Naming = asWrittenNaming) {
-  return yield* Effect.tryPromise({
-    try: () =>
-      lstat(path).then(
-        Option.some,
-        (error: unknown) => SystemErrors.isMissing(error) ? Option.none<Stats>() : Promise.reject(error)
-      ),
-    catch: (error) => notSupplied(`${naming.path(path)} cannot be read: ${naming.error(error, String(error))}`)
-  })
-})
+export const entryAt = Effect.fn("WidevineFolder.entryAt")(
+  function*(path: string, naming: PathNaming.PathNaming = PathNaming.asWritten) {
+    return yield* Effect.tryPromise({
+      try: () =>
+        lstat(path).then(
+          Option.some,
+          (error: unknown) => SystemErrors.isMissing(error) ? Option.none<Stats>() : Promise.reject(error)
+        ),
+      catch: (error) => notSupplied(`${naming.path(path)} cannot be read: ${naming.error(error, String(error))}`)
+    })
+  }
+)
 
 /**
  * Why `entry`, the Widevine folder or a version's folder as `lstat` reads
@@ -224,7 +188,7 @@ const folderProblem = (entry: Stats): string | undefined =>
  * named as `naming` names it.
  */
 export const closedChainProblem = Effect.fn("WidevineFolder.closedChainProblem")(
-  function*(folder: string, own?: string, naming: Naming = asWrittenNaming) {
+  function*(folder: string, own?: string, naming: PathNaming.PathNaming = PathNaming.asWritten) {
     const user = process.getuid?.()
     for (let at = folder;; at = dirname(at)) {
       const isOwn = own !== undefined && at === folder
@@ -268,7 +232,7 @@ const refused = (problem: string) => ({ _tag: "Refused" as const, problem })
  */
 const examinedPath = Effect.fn("WidevineFolder.examinedPath")(function*(
   widevineFolder: string,
-  naming: Naming = asWrittenNaming
+  naming: PathNaming.PathNaming = PathNaming.asWritten
 ) {
   if (!isAbsolute(widevineFolder)) return refused("its path is not whole")
   const parts = widevineFolder.split("/").filter((part) => part !== "" && part !== ".")
@@ -323,30 +287,45 @@ const unusable = (widevineFolder: string, problem: string) =>
  * and its path, as the system resolves it, is read again whole: it and
  * each folder above it must still be no link, and closed to others
  * (`closedChainProblem`). Gives that path, which every later step uses.
- * Linux alone, the one system a module is put in place on.
+ * Each path its refusal names, and each step that fails records on its
+ * span, named as `naming` names it. Linux alone, the one system a module is
+ * put in place on.
  */
-export const open = Effect.fn("WidevineFolder.open")(function*(widevineFolder: string) {
+export const open = Effect.fn("WidevineFolder.open")(function*(
+  widevineFolder: string,
+  naming: PathNaming.PathNaming = PathNaming.asWritten
+) {
   const fileSystem = yield* FileSystem.FileSystem
-  const examined = yield* examinedPath(widevineFolder)
-  if (examined._tag === "Refused") return yield* unusable(widevineFolder, examined.problem)
+  const named = naming.path(widevineFolder)
+  const examined = yield* examinedPath(widevineFolder, naming)
+  if (examined._tag === "Refused") return yield* unusable(named, examined.problem)
   let at = examined.nearest
   for (const name of examined.below) {
     at = joinedAsWritten(at, name)
     const made = at
     yield* Effect.uninterruptible(fileSystem.makeDirectory(made, { mode: 0o700 })).pipe(
       Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void),
-      Effect.mapError((error) => notSupplied(`The Widevine folder ${widevineFolder} cannot be made: ${error.message}`))
+      Effect.mapError((error) =>
+        notSupplied(`The Widevine folder ${named} cannot be made: ${naming.platformError(error, made).message}`)
+      )
     )
-    const entry = yield* entryAt(made)
+    const entry = yield* entryAt(made, naming)
     const problem = Option.isNone(entry) ? "it was gone once made" : folderProblem(entry.value)
-    if (problem !== undefined) return yield* unusable(widevineFolder, `${made}, as made or found, ${problem}`)
+    if (problem !== undefined) return yield* unusable(named, `${naming.path(made)}, as made or found, ${problem}`)
   }
-  yield* fileSystem.chmod(at, 0o700).pipe(
-    Effect.mapError((error) => notSupplied(`The Widevine folder ${at} cannot be made private: ${error.message}`))
+  const opened = at
+  yield* fileSystem.chmod(opened, 0o700).pipe(
+    Effect.mapError((error) =>
+      notSupplied(
+        `The Widevine folder ${naming.path(opened)} cannot be made private: ${
+          naming.platformError(error, opened).message
+        }`
+      )
+    )
   )
-  const after = yield* closedChainProblem(at, "the Widevine folder")
-  if (after !== undefined) return yield* unusable(widevineFolder, `once made, ${after}`)
-  return at
+  const after = yield* closedChainProblem(opened, "the Widevine folder", naming)
+  if (after !== undefined) return yield* unusable(named, `once made, ${after}`)
+  return opened
 })
 
 /**
@@ -390,7 +369,7 @@ const checkModule = Effect.fn("WidevineFolder.checkModule")(function*(
   folder: string,
   version: string,
   wanted: Wanted,
-  naming: Naming = asWrittenNaming
+  naming: PathNaming.PathNaming = PathNaming.asWritten
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   // The manifest, which the browser reads what the module can do from, and the record of what was checked, each
@@ -415,7 +394,7 @@ const checkModule = Effect.fn("WidevineFolder.checkModule")(function*(
   const manifestSha256 = VerifiedDownload.sha256Of(manifestBytes)
   const record = yield* OwnFiles.readOwn(
     joinedAsWritten(folder, recordName),
-    (error) => naming.error(error, nodeText(error))
+    (error) => naming.error(error, PathNaming.nodeText(error))
   ).pipe(
     Effect.map(Option.flatMap(Schema.decodeUnknownOption(Schema.fromJsonString(ModuleRecord)))),
     Effect.orElseSucceed(() => Option.none())
@@ -454,24 +433,28 @@ const checkModule = Effect.fn("WidevineFolder.checkModule")(function*(
  * this user's (`folderProblem`) that holds a module of `version` that
  * `wanted` takes (`checkModule`): false where nothing is there, and a
  * refusal of one there that is not, or does not, which is left as it is.
+ * Each path its refusal names, and each read that fails records on its
+ * span, named as `naming` names it.
  */
 export const inPlace = Effect.fn("WidevineFolder.inPlace")(function*(
   folder: string,
   version: string,
-  wanted: Wanted
+  wanted: Wanted,
+  naming: PathNaming.PathNaming = PathNaming.asWritten
 ) {
-  const entry = yield* entryAt(folder)
+  const named = naming.path(folder)
+  const entry = yield* entryAt(folder, naming)
   if (Option.isNone(entry)) return false
   const notReal = folderProblem(entry.value)
   if (notReal !== undefined) {
     return yield* notSupplied(
-      `${folder} is there and ${notReal}; it is taken only as a real folder of this user's; remove it, and run again`
+      `${named} is there and ${notReal}; it is taken only as a real folder of this user's; remove it, and run again`
     )
   }
-  yield* checkModule(folder, version, wanted).pipe(
+  yield* checkModule(folder, version, wanted, naming).pipe(
     Effect.mapError((error) =>
       notSupplied(
-        `${folder} is there and is no module of version ${version}: ${error.message}; remove it, and run again`
+        `${named} is there and is no module of version ${version}: ${error.message}; remove it, and run again`
       )
     )
   )
@@ -502,7 +485,10 @@ export interface Placed {
  * that step has begun the module is put in place, whatever stops the call.
  * Where that rename cannot be made, it is refused, and never falls back to
  * one that could replace. Whatever fails or stops it before then, nothing
- * of its own is left in the Widevine folder.
+ * of its own is left in the Widevine folder. Each path its refusal names,
+ * and each step of its own that fails records on its span, named as
+ * `naming` names it, as `asWritten` where not given; `write`'s failures are
+ * `write`'s to name.
  */
 export const putInPlace = Effect.fn("WidevineFolder.putInPlace")(function*<E, R>(input: {
   readonly widevineFolder: string
@@ -512,9 +498,10 @@ export const putInPlace = Effect.fn("WidevineFolder.putInPlace")(function*<E, R>
   readonly source: Source
   readonly wanted: Wanted
   readonly write: (folder: string) => Effect.Effect<void, E, R>
+  readonly naming?: PathNaming.PathNaming
 }) {
   const fileSystem = yield* FileSystem.FileSystem
-  const { library, manifest, source, version, wanted, widevineFolder } = input
+  const { library, manifest, naming = PathNaming.asWritten, source, version, wanted, widevineFolder } = input
   const folder = joinedAsWritten(widevineFolder, version)
   const placed = (inPlaceAlready: boolean): Placed => ({ version, folder, inPlaceAlready })
   const failed = (what: string) => (error: { readonly message: string }) => notSupplied(`${what}: ${error.message}`)
@@ -522,7 +509,7 @@ export const putInPlace = Effect.fn("WidevineFolder.putInPlace")(function*<E, R>
   const staged = joinedAsWritten(widevineFolder, OwnFiles.scratchName("module"))
   return yield* Effect.gen(function*() {
     yield* Effect.uninterruptible(fileSystem.makeDirectory(staged, { mode: 0o700 })).pipe(
-      Effect.mapError(failed("The module's folder could not be made"))
+      Effect.mapError((error) => failed("The module's folder could not be made")(naming.platformError(error, staged)))
     )
     yield* input.write(staged)
     const record: ModuleRecord = {
@@ -531,21 +518,26 @@ export const putInPlace = Effect.fn("WidevineFolder.putInPlace")(function*<E, R>
       manifest: VerifiedDownload.sha256Of(manifest),
       source
     }
-    yield* OwnFiles.writeSynced(joinedAsWritten(staged, recordName), new TextEncoder().encode(JSON.stringify(record)))
-      .pipe(Effect.mapError(failed("The module's record could not be written")))
-    yield* checkModule(staged, version, () => undefined)
+    yield* OwnFiles.writeSynced(
+      joinedAsWritten(staged, recordName),
+      new TextEncoder().encode(JSON.stringify(record)),
+      naming
+    ).pipe(Effect.mapError(failed("The module's record could not be written")))
+    yield* checkModule(staged, version, () => undefined, naming)
     // One step a stop does not cut, so that the cleanup below runs after it, never beside it: the module renamed to the
     // version's folder only where nothing has that name.
-    const taken = yield* LinuxMove.renameWithoutReplacing(staged, folder).pipe(
+    const taken = yield* LinuxMove.renameWithoutReplacing(staged, folder, naming).pipe(
       Effect.as(false),
       Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.succeed(true)),
-      Effect.mapError(failed(`The module could not be put at ${folder}`)),
+      Effect.mapError(failed(`The module could not be put at ${naming.path(folder)}`)),
       Effect.uninterruptible
     )
     if (!taken) return placed(false)
     // Another call, or anything else, made the version's folder meanwhile: it stands only where it holds the module.
-    if (yield* inPlace(folder, version, wanted)) return placed(true)
-    return yield* notSupplied(`The module could not be put at ${folder}: a folder there was gone once looked at`)
+    if (yield* inPlace(folder, version, wanted, naming)) return placed(true)
+    return yield* notSupplied(
+      `The module could not be put at ${naming.path(folder)}: a folder there was gone once looked at`
+    )
   }).pipe(Effect.ensuring(Effect.ignore(fileSystem.remove(staged, { recursive: true, force: true }))))
 })
 
@@ -559,21 +551,24 @@ const notWritten = (error: { readonly message: string }) =>
  * user's. Each folder is made in a step a stop does not cut, as each file
  * is (`OwnFiles.writeSynced`), so that a stop leaves nothing made after the
  * caller's cleanup has removed `folder`. A path's folders are made before
- * its file; a path of no bytes ending in `/` is a folder alone.
+ * its file; a path of no bytes ending in `/` is a folder alone. Each path
+ * its failure names, and each write that fails records on its span, named
+ * as `naming` names it.
  */
 export const writeFiles = Effect.fn("WidevineFolder.writeFiles")(function*(
   folder: string,
-  files: ReadonlyArray<{ readonly name: string; readonly bytes?: Uint8Array }>
+  files: ReadonlyArray<{ readonly name: string; readonly bytes?: Uint8Array }>,
+  naming: PathNaming.PathNaming = PathNaming.asWritten
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   for (const { name, bytes } of files) {
     const parts = name.split("/").filter((part) => part !== "")
     const parent = joinedAsWritten(folder, ...(bytes === undefined ? parts : parts.slice(0, -1)))
     yield* Effect.uninterruptible(fileSystem.makeDirectory(parent, { recursive: true, mode: 0o700 })).pipe(
-      Effect.mapError(notWritten)
+      Effect.mapError((error) => notWritten(naming.platformError(error, parent)))
     )
     if (bytes !== undefined) {
-      yield* OwnFiles.writeSynced(joinedAsWritten(folder, ...parts), bytes).pipe(Effect.mapError(notWritten))
+      yield* OwnFiles.writeSynced(joinedAsWritten(folder, ...parts), bytes, naming).pipe(Effect.mapError(notWritten))
     }
   }
 })
@@ -626,8 +621,8 @@ export interface Looked {
  * no version's, as a folder a stopped `putInPlace` left, is passed over,
  * since no browser is given it. A browser loads whatever library the folder
  * holds, so none is given that could not be checked. Each warning names its
- * paths cut on their own as a caller's text is, and a system's error by its
- * code (`cleanedNaming`), so that it keeps its reason; and each read that
+ * paths cut on their own, and a system's error by its code
+ * (`PathNaming.cleaned`), so that it keeps its reason; and each read that
  * fails records its path on its span cut the same way, so that the Engine's
  * traces export none whole.
  */
@@ -635,7 +630,7 @@ export const found = Effect.fn("WidevineFolder.found")(function*(widevineFolder:
   const fileSystem = yield* FileSystem.FileSystem
   // Each path a warning names, or a failed read's span records, cut on its own, and each error named by its code, so
   // that the sentence keeps its reason and no span exports what was cut.
-  const naming = cleanedNaming
+  const naming = PathNaming.cleaned
   // A Widevine folder that is not there holds no module whatever the folders above it are, so their bound, which is
   // for a folder a module is read from, is not read: as where a cache folder shared with the user's group holds none.
   // A read that fails for another reason goes on to the bound, which says why.

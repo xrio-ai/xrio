@@ -1,11 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
+import { exportedSpans } from "@xrio-dev/driver/test/ExportedSpans"
 import { SessionPool } from "@xrio-dev/engine"
-import { Cause, ConfigProvider, Console, Effect, Exit, FileSystem, Option, Schema, Sink, Stdio, Tracer } from "effect"
+import {
+  Cause,
+  ConfigProvider,
+  Console,
+  Effect,
+  Exit,
+  FileSystem,
+  Option,
+  Schema,
+  Scope,
+  Sink,
+  Stdio,
+  Tracer
+} from "effect"
 import { Command } from "effect/cli"
 import { realpathSync } from "node:fs"
 import { format } from "node:util"
+import { urlSecretsLeftOut } from "xrio-contract"
 import { firstFfiRelease } from "xrio-contract/windows"
 import { Place } from "../src/ConfigFile.ts"
 import { engineUnavailable, usageError } from "../src/ExitCode.ts"
@@ -15,9 +30,10 @@ import { versionToAskFor, widevineAtStart, widevineCommands } from "../src/Widev
 import * as WidevineDownload from "../src/WidevineDownload.ts"
 import * as WidevineFolder from "../src/WidevineFolder.ts"
 import { ServeTakesWidevine } from "../src/WidevineRelease.ts"
+import { zipOf } from "./Crx3Files.ts"
 import { settingsRead } from "./ReadSettings.ts"
 import { archiveOf, browserScript, releases } from "./ServedBuilds.ts"
-import { fileOf, updateServer, version } from "./WidevineServer.ts"
+import { fileOf, library, updateServer, version } from "./WidevineServer.ts"
 import { xrio } from "./Xrio.ts"
 
 /** The versions an update check's body gives. */
@@ -40,18 +56,20 @@ const collect = (into: Array<string>) => () =>
 
 /**
  * Runs `run` at the home folder `home`, with the variables `env` alone,
- * against a local update server, and gives the versions each update check
- * asked for, what was written on standard output and on standard error,
- * the console's lines among them, as a command's help is printed,
- * how `run` ended, and the module's folder in the default Widevine folder.
+ * against a local update server that offers `file`, the module's by
+ * default, and gives the versions each update check asked for, what was
+ * written on standard output and on standard error, the console's lines
+ * among them, as a command's help is printed, how `run` ended, and the
+ * module's folder in the default Widevine folder.
  */
 const withUpdateServer = <A, E, R>(
   home: string,
   env: Readonly<Record<string, string>>,
-  run: Effect.Effect<A, E, R>
+  run: Effect.Effect<A, E, R>,
+  file: Uint8Array = fileOf()
 ) =>
   Effect.gen(function*() {
-    const { asked, source } = yield* updateServer(fileOf())
+    const { asked, source } = yield* updateServer(file)
     const written = { stdout: [] as Array<string>, stderr: [] as Array<string> }
     const console = new Proxy(globalThis.console, {
       get: (target, key, receiver) =>
@@ -109,14 +127,53 @@ const downloaded = (home: string, args: ReadonlyArray<string>) => widevineRun(ho
 /**
  * What `xrio serve` does for Widevine as it starts (`widevineAtStart`), with
  * the settings read at the home folder `home` with the variables `env`, as
- * `withUpdateServer` runs it.
+ * `withUpdateServer` runs it, its update server offering `file`.
  */
-const atStart = (home: string, env: Readonly<Record<string, string>>) =>
+const atStart = (home: string, env: Readonly<Record<string, string>>, file?: Uint8Array) =>
   Effect.gen(function*() {
     const place = { workingDirectory: home, platform: process.platform, home }
     const reads = Option.getOrThrow(yield* settingsRead(place, [], env))
-    return yield* withUpdateServer(home, env, widevineAtStart(reads))
+    return yield* withUpdateServer(home, env, widevineAtStart(reads), file)
   })
+
+/**
+ * Folders for caches below the home folder `home` whose paths read as a URL
+ * with user info, each with the secret no span may export: two as a path the
+ * system resolved writes `https://` with one `/`, with a password, one with a
+ * raw space in it and one with a raw `?` before its end; one whose `//`
+ * starts a URL with no scheme, which the system resolves to a path of one
+ * `/`, whose user info no longer reads as a URL's; and two with a raw `@` in
+ * a query and in a fragment, whose secret is what follows it.
+ */
+const awkwardCaches: ReadonlyArray<{ readonly at: (home: string) => string; readonly secret: string }> = [
+  { at: (home) => joinedAsWritten(home, "https:", "reader:sample password@example.test"), secret: "sample password" },
+  {
+    at: (home) => joinedAsWritten(home, "https:", "reader:sample-prefix?tail@example.test"),
+    secret: "sample-prefix"
+  },
+  { at: (home) => `${home}//sample-user@example.test`, secret: "sample-user" },
+  {
+    at: (home) => joinedAsWritten(home, "https:", "example.test", "p?token=a@sample-query-tail"),
+    secret: "sample-query-tail"
+  },
+  {
+    at: (home) => joinedAsWritten(home, "https:", "example.test", "p#a@sample-fragment-tail"),
+    secret: "sample-fragment-tail"
+  }
+]
+
+/**
+ * A module's file whose archive holds `_platform_specific` as a file and
+ * as a folder, each a name of its own, so that writing it in place fails
+ * once its files are being written.
+ */
+const clashingFile = () =>
+  fileOf(zipOf([
+    { name: "manifest.json", bytes: new TextEncoder().encode(JSON.stringify({ version })) },
+    { name: "_platform_specific", bytes: new TextEncoder().encode("a file") },
+    { name: "_platform_specific/linux_x64/" },
+    { name: WidevineFolder.libraryPath.join("/"), bytes: library }
+  ]))
 
 /** A home folder of the test's own, as the system resolves it. */
 const homeFolder = Effect.gen(function*() {
@@ -290,6 +347,104 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
           assert.deepStrictEqual(asked, [], value)
         }
       }))
+
+    // Root may search whatever a mode keeps from others, so the third case's folder is not refused it.
+    it.effect.skipIf(process.getuid?.() === 0)(
+      "records each download step that fails as xrio serve starts on its span with the Widevine folder's path cut",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          // Each step's failure, set up in a Widevine folder below a path that holds user info, and the spans that
+          // must record it.
+          const cases: ReadonlyArray<{
+            readonly set: (widevine: string) => Effect.Effect<void, unknown, FileSystem.FileSystem | Scope.Scope>
+            readonly file?: Uint8Array
+            readonly spans: ReadonlyArray<string>
+            readonly says: string
+          }> = [
+            {
+              // A link in the Widevine folder's place, which its opening refuses.
+              set: (widevine) =>
+                Effect.gen(function*() {
+                  const elsewhere = `${widevine}-elsewhere`
+                  yield* fileSystem.rename(widevine, elsewhere)
+                  yield* fileSystem.symlink(elsewhere, widevine)
+                }),
+              spans: ["WidevineFolder.open"],
+              says: "cannot be used: it is a link"
+            },
+            {
+              // A file where the offered version's folder goes.
+              set: (widevine) => fileSystem.writeFileString(joinedAsWritten(widevine, version), "not a folder"),
+              spans: ["WidevineFolder.inPlace"],
+              says: "is there and it is not a folder"
+            },
+            {
+              // The offered version's folder, which this user may read but not search, so each look in it fails.
+              set: (widevine) =>
+                Effect.acquireRelease(
+                  fileSystem.makeDirectory(joinedAsWritten(widevine, version), { mode: 0o600 }),
+                  () => Effect.ignore(fileSystem.chmod(joinedAsWritten(widevine, version), 0o700))
+                ),
+              spans: ["WidevineFolder.entryAt", "WidevineFolder.checkModule", "WidevineFolder.inPlace"],
+              says: "cannot be read: EACCES"
+            },
+            {
+              set: () => Effect.void,
+              file: clashingFile(),
+              spans: ["WidevineFolder.writeFiles", "WidevineFolder.putInPlace"],
+              says: "The module's files could not be written"
+            }
+          ]
+          for (const { at, secret } of awkwardCaches) {
+            for (const { file, set, says, spans } of cases) {
+              const home = yield* homeFolder
+              const caches = at(home)
+              const widevine = joinedAsWritten(caches, "xrio", "widevine")
+              yield* fileSystem.makeDirectory(widevine, { recursive: true, mode: 0o700 })
+              yield* set(widevine)
+              const { exit, failed, texts } = yield* exportedSpans(
+                atStart(home, { XRIO_WIDEVINE_DOWNLOAD: "true", XDG_CACHE_HOME: caches }, file)
+              )
+              const refusal = Exit.isSuccess(exit) ? failureOf(exit.value.exit) : ""
+              assert.include(refusal, says, Exit.isSuccess(exit) ? exit.value.written : Cause.pretty(exit.cause))
+              assert.include(refusal, urlSecretsLeftOut, says)
+              assert.notInclude(refusal, secret, says)
+              for (
+                const span of [
+                  ...spans,
+                  "WidevineDownload.download",
+                  "xrio.browser.widevine.downloadFor",
+                  "xrio.serve.widevine"
+                ]
+              ) {
+                assert.include(failed, span, says)
+              }
+              assert.notInclude(texts, secret, says)
+            }
+          }
+        }).pipe(Effect.scoped)
+    )
+
+    it.effect("says where it put the module, its folder's path cut, on standard error as xrio serve starts", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        for (const { at, secret } of awkwardCaches) {
+          const home = yield* homeFolder
+          const caches = at(home)
+          yield* fileSystem.makeDirectory(caches, { recursive: true, mode: 0o700 })
+          const env = { XRIO_WIDEVINE_DOWNLOAD: "true", XDG_CACHE_HOME: caches }
+          // Downloaded, then found in place at the next start, whose update server offers the same file.
+          const file = fileOf()
+          for (const says of ["Downloaded Google's Widevine module", "already"]) {
+            const { exit, stderr } = yield* atStart(home, env, file)
+            assert.isTrue(Exit.isSuccess(exit), `${secret}: ${failureOf(exit)}`)
+            assert.include(stderr, says, secret)
+            assert.include(stderr, urlSecretsLeftOut, secret)
+            assert.notInclude(stderr, secret)
+          }
+        }
+      }).pipe(Effect.scoped))
 
     it.effect("xrio serve asks nothing of the update server until every setting is taken, and opens no state if it fails", () =>
       Effect.gen(function*() {

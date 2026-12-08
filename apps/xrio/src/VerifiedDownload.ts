@@ -10,6 +10,7 @@ import { createHash } from "node:crypto"
 import { createWriteStream } from "node:fs"
 import type { IncomingMessage } from "node:http"
 import { pipeline } from "node:stream/promises"
+import * as PathNaming from "./PathNaming.ts"
 
 /** A download cannot be had, or is not what the list gives, and why. */
 class DownloadProblem extends Schema.TaggedError<DownloadProblem>()("DownloadProblem", { message: Schema.String }) {}
@@ -26,13 +27,15 @@ const quietLimit = Duration.seconds(60)
  * Writes `response`'s body to `file`, a new file only this user can read,
  * hashing it as it comes, and stops past `size` bytes, the length the list
  * gives, or once it has sent nothing for `quiet`: its length and its SHA-256.
+ * A system's error is named as `naming` names it.
  */
 const save = Effect.fn("VerifiedDownload.save")(function*(
   response: IncomingMessage,
   file: string,
   size: number,
   quiet: Duration.Duration,
-  from: string
+  from: string,
+  naming: PathNaming.PathNaming
 ) {
   let bytes = 0
   let tooLong = false
@@ -70,7 +73,7 @@ const save = Effect.fn("VerifiedDownload.save")(function*(
           ? `it is longer than the ${size} bytes ${from} gives`
           : silent
           ? `it sent nothing for ${Duration.format(quiet)}`
-          : `it could not be saved: ${error instanceof Error ? error.message : String(error)}`
+          : `it could not be saved: ${naming.error(error, PathNaming.nodeText(error))}`
       )
   })
   // A body cut short past its length can end as a whole pipeline does.
@@ -97,22 +100,29 @@ export interface Expected {
  * length and SHA-256 must be `expected`'s.
  * Only then does it succeed, `file` holding the bytes verified. Whatever
  * fails, or stops it once `file` is made, `file` is removed; a `file` there
- * already is refused, and left as it is.
+ * already is refused, and left as it is. Its failure, given and recorded on
+ * its spans, names `file`, and a system's error, as `options.naming` names
+ * them, as written where not given.
  */
 export const download = Effect.fn("VerifiedDownload.download")(function*(
   url: URL,
   listUrl: URL,
   file: string,
   expected: Expected,
-  quiet: Duration.Duration = quietLimit
+  options: {
+    /** How long it may send nothing before it is given up, `quietLimit` where not given. */
+    readonly quiet?: Duration.Duration | undefined
+    readonly naming?: PathNaming.PathNaming | undefined
+  } = {}
 ) {
   const fileSystem = yield* FileSystem.FileSystem
+  const { naming = PathNaming.asWritten, quiet = quietLimit } = options
   const from = expected.from ?? "the list"
   const fetched = Effect.gen(function*() {
     const saved = yield* Effect.scoped(
       Effect.flatMap(
         ReleaseList.openDownload(url, listUrl, ReleaseList.defaultMaxWait),
-        (response) => save(response, file, expected.size, quiet, from)
+        (response) => save(response, file, expected.size, quiet, from, naming)
       )
     ).pipe(Effect.catchTag("ReleaseUnavailable", (error) => Effect.fail(problem(error.reason))))
     if (saved.bytes !== expected.size) {
@@ -129,19 +139,24 @@ export const download = Effect.fn("VerifiedDownload.download")(function*(
       fileSystem.writeFile(file, new Uint8Array(), { flag: "wx", mode: 0o600 }),
       restore(fetched).pipe(Effect.onError(() => Effect.ignore(fileSystem.remove(file, { force: true }))))
     )
-  ).pipe(Effect.catchTag("PlatformError", (error) => Effect.fail(problem(error.message))))
+  ).pipe(Effect.catchTag("PlatformError", (error) => Effect.fail(problem(naming.platformError(error, file).message))))
 })
 
 /**
  * The bytes of `file`, a download `download` verified, read whole once and
  * verified again, against `expected`'s length and SHA-256: so that the bytes
  * a caller then uses are the ones checked, whatever happened to the file
- * since, as a caller that reads it a second time needs.
+ * since, as a caller that reads it a second time needs. A failure to read
+ * it names `file` as `naming` names it.
  */
-export const readVerified = Effect.fn("VerifiedDownload.readVerified")(function*(file: string, expected: Expected) {
+export const readVerified = Effect.fn("VerifiedDownload.readVerified")(function*(
+  file: string,
+  expected: Expected,
+  naming: PathNaming.PathNaming = PathNaming.asWritten
+) {
   const fileSystem = yield* FileSystem.FileSystem
   const bytes = yield* fileSystem.readFile(file).pipe(
-    Effect.mapError((error) => problem(`it could not be read again: ${error.message}`))
+    Effect.mapError((error) => problem(`it could not be read again: ${naming.platformError(error, file).message}`))
   )
   if (bytes.length !== expected.size || sha256Of(bytes) !== expected.sha256) {
     return yield* problem("it is no longer the file verified")
