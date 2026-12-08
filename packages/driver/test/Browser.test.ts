@@ -690,13 +690,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
 
   it.effect("starts a browser named by a bare name from the PATH it is given, not the working folder", () =>
     Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
       const path = yield* Path.Path
-      // A browser that is found only on the PATH of its environment, and exits at once, saying so.
-      const executablePath = yield* browserScript("echo 'Found on PATH' >&2\nexit 1")
+      // A browser that is found only on the PATH of its environment, by a name no working folder holds, and exits at
+      // once, saying so.
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      const name = `xrio-on-path-${path.basename(folder)}`
+      yield* fileSystem.copyFile(yield* browserScript("echo 'Found on PATH' >&2\nexit 1"), path.join(folder, name))
+      yield* fileSystem.chmod(path.join(folder, name), 0o755)
       const error = yield* Effect.flip(Browser.launch({
         ...options,
-        executablePath: path.basename(executablePath),
-        environment: { ...options.environment, PATH: `${path.dirname(executablePath)}:/usr/bin:/bin` }
+        executablePath: name,
+        environment: { ...options.environment, PATH: `${folder}:/usr/bin:/bin` }
       }))
       // Started, so refused as a browser that exited, not as a file the launch could not find.
       assert.include(error.message, "did not answer after starting: it exited with 1")
