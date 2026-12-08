@@ -154,7 +154,7 @@ pack_started=$(now)
 # pack.py never writes over an archive, so one a pack this run ended left
 # whole goes first.
 rm -f "$output/$name.tar.xz"
-python3 -B "$tools/pack.py" "$src" "$repo" "$output" "$output/$name.tar.xz"
+python3 -B "$tools/pack.py" --require-inventory "$src" "$repo" "$output" "$output/$name.tar.xz"
 pack_ended=$(now)
 
 # What can fail for space, each file copied under its hidden name and the

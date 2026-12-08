@@ -1,0 +1,11 @@
+{
+  "platform": "win-x64",
+  "findings": [
+    {
+      "component": "Microsoft C runtime",
+      "license": "Microsoft redistribution terms",
+      "evidence": "7e35181d113225deefa69d78f71199868c572a3cae1f11f02cc1c43eb74aa7ad",
+      "proposal": "permission"
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "platform": "darwin-arm64",
+  "findings": [
+    {
+      "component": "Crashpad SDK input exc.defs",
+      "license": "APSL-2.0",
+      "evidence": "57e98c00636fef68f0dd9a373e92ba15947a40ac263b036d6b94e3ae70ca727a",
+      "proposal": "permission"
+    },
+    {
+      "component": "Crashpad SDK input mach_exc.defs",
+      "license": "APSL-2.0",
+      "evidence": "3ddbd5d01091643dab842d6b153fe3ae0de65498f28fb4afc51dd3c6d6637b4d",
+      "proposal": "permission"
+    },
+    {
+      "component": "Crashpad SDK input notify.defs",
+      "license": "APSL-2.0",
+      "evidence": "84168a4578177d0036d380033ebb54c47ca156af0fa9019b95fcc2dde8f443e2",
+      "proposal": "permission"
+    },
+    {
+      "component": "base/allocator/partition_allocator/src/partition_alloc/third_party/apple_apsl",
+      "license": "APSL-2.0",
+      "evidence": "eb89bbc7272fdaba90cf2691f92b098dbb76ffca72eb5444f7f683f374215025",
+      "proposal": "permission"
+    },
+    {
+      "component": "third_party/apple_apsl",
+      "license": "APSL-2.0",
+      "evidence": "eb89bbc7272fdaba90cf2691f92b098dbb76ffca72eb5444f7f683f374215025",
+      "proposal": "permission"
+    },
+    {
+      "component": "ui/gl/resources/angle-metal/gpu_shader_cache.bin",
+      "license": "Precompiled shader cache, terms unclear",
+      "evidence": "d3fc3a27c1d9a651f5d470e0f6ef2e06094ec5ad58c68b497b22b312442fdb8d",
+      "proposal": "remove"
+    }
+  ]
+}

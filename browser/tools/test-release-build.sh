@@ -90,6 +90,7 @@ cat >"$src/third_party/siso/cipd/siso" <<'EOF'
 case "$1 $2" in
   'version -online=false') echo 'siso v1.6.3' ;;
   'query inputs') printf '%s\n' chrome ../../chrome/VERSION ../../xrio/common/new_source.cc ;;
+  'query targets') printf '%s: target\n' chrome chrome_crashpad_handler libffmpeg.so resources.pak icudtl.dat locales/en-US.pak ;;
   'query deps' | 'query commands') ;;
   'fs export') echo '{"entries":[]}' ;;
   *) exit 1 ;;

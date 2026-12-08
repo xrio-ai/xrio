@@ -427,6 +427,91 @@ class PackTest(unittest.TestCase):
                 with self.subTest(name=name):
                     self.assertEqual(archive.extractfile(name).read(), source.read_bytes())
 
+    def capture_license_inputs(self, files, *, targets=BUILT):
+        """Write a source capture and the Siso target listing for this build."""
+        for name, contents in files.items():
+            self.fixture.write(self.fixture.src / name, contents)
+        record = self.fixture.out / "XRIO_CHROME_BUILD.txt"
+        capture = {
+            "target": "linux",
+            "chromeBuild": sha256(record.read_bytes()),
+            "args": (self.fixture.out / "args.gn").read_text(),
+            "files": {name: sha256(contents) for name, contents in files.items()},
+            "fetched": {},
+            "tools": {},
+        }
+        (self.fixture.out / "xrio-source-manifest.json").write_text(json.dumps(capture))
+        siso = self.fixture.src / "third_party/siso/cipd/siso"
+        listing = "".join(f"{name}: target\n" for name in sorted(targets))
+        self.fixture.write(siso, f"#!/bin/sh\ncat <<'TARGETS'\n{listing}TARGETS\n".encode())
+        siso.chmod(0o755)
+        reviewed = {"platform": "linux-x64", "findings": []}
+        self.fixture.write(self.fixture.repo / "browser/license-inventory/linux-x64.json", json.dumps(reviewed).encode())
+
+    def test_release_pack_refuses_an_unreviewed_incompatible_header(self):
+        header = "embedded/permission.h"
+        self.capture_license_inputs({header: b"// SPDX-License-Identifier: CDDL-1.0\nint value;\n"})
+        with self.assertRaisesRegex(pack.PackError, f"(?s)linux-x64.*CDDL-1.0.*{header}"):
+            self.fixture.pack()
+        self.assertFalse((self.root / "browser.tar.xz").exists())
+
+    def test_release_pack_resolves_alternatives_and_keeps_cumulative_terms(self):
+        path = "third_party/example/source.h"
+        for expression, accepted in (
+            ("MPL-1.1 OR LGPL-2.1-or-later", True),
+            ("MIT AND (MPL-1.1 OR LGPL-2.1-or-later)", True),
+            ("MIT AND (MS-PL OR EPL-2.0)", False),
+            ("MIT, CDDL-1.1", False),
+        ):
+            with self.subTest(expression=expression):
+                self.capture_license_inputs({path: f"// SPDX-License-Identifier: {expression}\n".encode()})
+                if accepted:
+                    self.assertTrue(self.fixture.pack().is_file())
+                    (self.root / "browser.tar.xz").unlink()
+                else:
+                    with self.assertRaisesRegex(pack.PackError, re.escape(expression)):
+                        self.fixture.pack()
+
+    def test_release_pack_checks_license_text_changes_after_review(self):
+        path = "third_party/example"
+        terms = b"License terms supplied by the fixture.\n"
+        sources = {
+            f"{path}/input.bin": b"asset",
+            f"{path}/README.chromium": b"Name: Example\nLicense: CDDL-1.0\nLicense File: LICENSE\nShipped: yes\n",
+            f"{path}/LICENSE": terms,
+        }
+        self.capture_license_inputs(sources)
+        inventory = self.fixture.repo / "browser/license-inventory/linux-x64.json"
+        inventory.write_text(json.dumps({"platform": "linux-x64", "findings": [{
+            "component": path, "license": "CDDL-1.0", "evidence": sha256(b"CDDL-1.0\0" + terms),
+            "proposal": "permission",
+        }]}))
+        self.assertTrue(self.fixture.pack().is_file())
+        (self.fixture.src / path / "LICENSE").write_bytes(terms + b"New restriction.\n")
+        with self.assertRaisesRegex(pack.PackError, "unreviewed license findings"):
+            self.fixture.pack("changed.tar.xz")
+
+    def test_release_pack_checks_an_installed_asset_without_a_build_target(self):
+        asset = "default_apps/external_extensions.json"
+        self.capture_license_inputs({"chrome/input.cc": b"int value;\n"}, targets=BUILT - {asset})
+        with self.assertRaisesRegex(pack.PackError, f"No build target for packed asset: {asset}"):
+            self.fixture.pack()
+
+    def test_release_pack_refuses_missing_empty_or_cross_platform_evidence(self):
+        manifest = self.fixture.out / "xrio-source-manifest.json"
+        archive = self.root / "browser.tar.xz"
+        arguments = list(map(str, (self.fixture.src, self.fixture.repo, self.fixture.out, archive)))
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error):
+            self.assertEqual(pack.main(["--require-inventory", *arguments]), 1)
+        self.assertIn(manifest.name, error.getvalue())
+        for override in ({"files": {}}, {"target": "win"}, {"chromeBuild": "0" * 64}):
+            with self.subTest(override=override):
+                self.capture_license_inputs({"chrome/input.cc": b"int value;\n"})
+                manifest.write_text(json.dumps(json.loads(manifest.read_text()) | override))
+                with self.assertRaisesRegex(pack.PackError, "mismatched source capture"):
+                    self.fixture.pack()
+
     def test_refuses_a_build_without_either_license_output(self):
         for source in ("gen/components/resources/about_credits.html", "xrio-browser.spdx.json"):
             with self.subTest(source=source):
