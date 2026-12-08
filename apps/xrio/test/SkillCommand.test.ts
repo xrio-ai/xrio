@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { WindowsEntryCalls } from "@xrio-dev/engine"
 import { icacls } from "@xrio-dev/engine/test/Icacls"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -23,7 +23,7 @@ import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { homeVariableOf } from "xrio-contract"
+import { homeVariableOf, RelativeHome } from "xrio-contract"
 import { exitCodes } from "../src/ExitCode.ts"
 import { SkillPlacing, skillSource, stamped, writtenBy, writtenUnchanged } from "../src/SkillCommand.ts"
 import { deniedMark } from "./Denials.ts"
@@ -341,7 +341,12 @@ describe("xrio skill install", () => {
       assert.deepStrictEqual(entries(home), [])
       const relative = yield* install(home, ["--tool", "claude"], home, "claude-folder")
       assert.strictEqual(relative.code, exitCodes.invalid_request)
-      assert.include(relative.stderr, "CLAUDE_CONFIG_DIR is not an absolute path")
+      assert.include(
+        relative.stderr,
+        process.platform === "win32"
+          ? "CLAUDE_CONFIG_DIR is not a fully qualified path"
+          : "CLAUDE_CONFIG_DIR is not an absolute path"
+      )
       // Empty, it is unset; and Codex's folder never moves with it.
       const empty = yield* install(home, [], home, "")
       assert.strictEqual(empty.code, 0, empty.stderr)
@@ -639,7 +644,7 @@ describe("xrio skill install", () => {
     Effect.gen(function*() {
       const ran = yield* install("relative/home")
       assert.strictEqual(ran.code, exitCodes.invalid_request)
-      assert.include(ran.stderr, `${homeVariable} is not an absolute path`)
+      assert.include(ran.stderr, new RelativeHome({ variable: homeVariable, insteadOf: Option.none() }).reason)
       assert.include(ran.stderr, "give --project")
     }))
 
