@@ -3,7 +3,7 @@
 # Builds the xrio image from a commit of this repository, in three steps,
 # which may run on different machines: context needs a Git checkout that
 # holds the commit, pnpm and the package registry; image needs Docker; and
-# save needs Docker, Python, GnuPG and a Git checkout that holds the image's
+# save needs Docker, Python, gpgv, xz and a Git checkout that holds the image's
 # commit. For an image with a pinned browser, give it the same release list
 # as context so it can identify the browser's source release.
 #

@@ -30,7 +30,11 @@
 //    version shares, registry-<job>, which no run's group, image-<name>, can
 //    be, none in progress cancelled; and docker-hub runs after ghcr and
 //    pushes only the archive ghcr pushed.
-import { readFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
 
@@ -247,31 +251,29 @@ const rules = {
           job,
           runs(new RegExp(`^skopeo login .*--password-stdin ${registry.replace(".", "\\.")} <<<"\\$TOKEN"$`, "u"))
         ),
-        indexOf(job, runs(/skopeo copy "docker-archive:\$RUNNER_TEMP\/image\/xrio-image\.tar"/u))
+        indexOf(job, runs(/^skopeo copy "\$image" "docker:\/\/\$REGISTRY:\$VERSION"$/mu))
       ]
       if (steps.some((index) => index < 0) || steps.some((index, at) => at > 0 && index < steps[at - 1])) {
         problems.push(
           `order: ${name}'s steps are not find, download, check, log in and push, in order (${steps.join(", ")})`
         )
       }
-      const push = job?.steps?.[steps[4]]?.run ?? ""
+      const push = job?.steps?.[steps[4]]
+      const run = push?.run ?? ""
       const repository = name === "ghcr" ? "ghcr.io/xrio-dev/xrio" : "docker.io/xriodev/xrio"
-      const wrapper = [
-        "registry=" + repository,
-        "source_digest=$(python3 -B infra/image/wrap-source.py \"$RUNNER_TEMP/image/xrio-image-source.tar.xz\" \"$RUNNER_TEMP/source-oci\")",
-        "[[ $source_digest =~ ^sha256:[0-9a-f]{64}$ ]]"
-      ].join("\n")
-      const versionAndLatest = [
-        "for tag in \"${tags[@]}\"; do",
-        "  source_tag=\"docker://$registry:$tag-source\"",
-        "  skopeo copy --preserve-digests \"oci:$RUNNER_TEMP/source-oci:source\" \"$source_tag\"",
-        "  tagged=$(skopeo inspect --raw \"$source_tag\" | sha256sum)",
-        "  [[ sha256:${tagged%% *} == \"$source_digest\" ]]",
-        "  by_digest=$(skopeo inspect --raw \"docker://$registry@$source_digest\" | sha256sum)",
-        "  [[ sha256:${by_digest%% *} == \"$source_digest\" ]]",
-        "  skopeo copy \"docker-archive:"
-      ].join("\n")
-      if (!push.startsWith(wrapper + "\n") || !push.includes(versionAndLatest)) {
+      if (
+        push?.env?.REGISTRY !== repository ||
+        !run.includes("skopeo copy --preserve-digests \"$1\" \"docker://$REGISTRY:$2\" || return") ||
+        !run.includes("tagged=$(manifest_digest \":$2\") || return") ||
+        !run.includes("by_digest=$(manifest_digest \"@$3\") || return") ||
+        !run.includes("[[ $tagged == \"$3\" && $by_digest == \"$3\" ]]") ||
+        !run.includes(
+          "push_source \"$source\" \"$VERSION-source\" \"$source_digest\"\nskopeo copy \"$image\" \"docker://$REGISTRY:$VERSION\""
+        ) ||
+        !run.includes(
+          "if push_source \"$source\" latest-source \"$source_digest\" &&\n  skopeo copy \"$image\" \"docker://$REGISTRY:latest\"; then"
+        )
+      ) {
         problems.push("order: " + name + " pushes an image tag before it verifies that tag's source")
       }
       if (name === "ghcr") {
@@ -318,8 +320,9 @@ const rules = {
       const run = push?.run ?? ""
       if (
         push?.env?.LATEST !== "${{ steps.run.outputs.latest }}" ||
-        !run.includes("if [[ $LATEST == true ]]; then tags+=(latest); else") || /\blatest; do\b/u.test(run) ||
-        !run.includes("for tag in \"${tags[@]}\"; do") || !/^tags=\("\$VERSION"\)$/mu.test(run)
+        !run.includes("skopeo copy \"$image\" \"docker://$REGISTRY:$VERSION\"\nif [[ $LATEST != true ]]; then") ||
+        run.indexOf("skopeo copy \"$image\" \"docker://$REGISTRY:latest\"") <
+          run.indexOf("if [[ $LATEST != true ]]; then")
       ) {
         problems.push(`registries: ${name} pushes latest whatever the newest release is`)
       }
@@ -489,8 +492,8 @@ const edits = [
     "tokens",
     "Docker Hub's token in the push step",
     replace(
-      "        run: |\n          registry=docker.io/xriodev/xrio\n",
-      "          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n        run: |\n          registry=docker.io/xriodev/xrio\n"
+      "          REGISTRY: docker.io/xriodev/xrio\n",
+      "          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n          REGISTRY: docker.io/xriodev/xrio\n"
     )
   ],
   [
@@ -568,16 +571,12 @@ const edits = [
   [
     "order",
     "the binary can be pushed without its source",
-    replace(
-      "            skopeo copy --preserve-digests \"oci:$RUNNER_TEMP/source-oci:source\" \"$source_tag\"\n",
-      "",
-      2
-    )
+    replace("          push_source \"$source\" \"$VERSION-source\" \"$source_digest\"\n", "")
   ],
   [
     "order",
     "the latest image lacks a matching source tag",
-    replace("source_tag=\"docker://$registry:$tag-source\"", "source_tag=\"docker://$registry:$VERSION-source\"", 2)
+    replace("if push_source \"$source\" latest-source", "if push_source \"$source\" \"$VERSION-source\"")
   ],
   [
     "order",
@@ -637,12 +636,15 @@ const edits = [
   [
     "registries",
     "latest pushed whatever the newest release",
-    replace("if [[ $LATEST == true ]]; then tags+=(latest); else", "if true; then tags+=(latest); else", 2)
+    replace("if [[ $LATEST != true ]]; then", "if false; then")
   ],
   [
     "registries",
-    "latest in the list of tags",
-    replace("          tags=(\"$VERSION\")\n", "          tags=(\"$VERSION\" latest)\n", 2)
+    "latest pushed before checking release order",
+    replace(
+      "          skopeo copy \"$image\" \"docker://$REGISTRY:$VERSION\"\n",
+      "          skopeo copy \"$image\" \"docker://$REGISTRY:latest\"\n"
+    )
   ],
   ["registries", "docker-hub beside ghcr", replace("    needs: [tag, ghcr]\n", "    needs: tag\n")],
   [
@@ -692,6 +694,81 @@ for (const [rule, what, edit] of edits) {
     failures.push(`the edit "${what}" does not break the rule ${rule}: ${problems.join("; ") || "no problem"}`)
   }
 }
+
+// Run the publish steps against a file-backed registry. The latest copy can
+// fail before the registry changes its tag or after the change takes effect.
+const registryFixture = () => {
+  const work = mkdtempSync(join(tmpdir(), "image-source-promotion-"))
+  const state = join(work, "tags.json")
+  const digest = (manifest) => "sha256:" + createHash("sha256").update(manifest).digest("hex")
+  const initial = { latest: "old image", "latest-source": "old source" }
+  try {
+    writeFileSync(join(work, "python3"), "#!/bin/sh\nprintf '%s\\n' '" + digest("new source") + "'\n", { mode: 0o755 })
+    writeFileSync(
+      join(work, "skopeo"),
+      "#!/usr/bin/env node\n" + `
+const { readFileSync, writeFileSync } = require("node:fs")
+const { createHash } = require("node:crypto")
+const state = process.env.FIXTURE_TAGS
+const tags = JSON.parse(readFileSync(state, "utf8"))
+const [command, ...args] = process.argv.slice(2)
+const manifestOf = (ref) => ref.includes("@")
+  ? Object.values(tags).concat("old source").find((value) =>
+    ref.endsWith("sha256:" + createHash("sha256").update(value).digest("hex")))
+  : tags[ref.split(":").at(-1)]
+if (command === "list-tags") {
+  console.log(JSON.stringify({ Tags: Object.keys(tags) }))
+} else if (command === "inspect") {
+  const manifest = manifestOf(args.at(-1))
+  if (manifest === undefined) process.exit(1)
+  process.stdout.write(manifest)
+} else if (command === "copy") {
+  const [from, to] = args.slice(-2)
+  const tag = to.split(":").at(-1)
+  if (tag === "latest" && process.env.FIXTURE_COPY_REACHED_REGISTRY === "false") process.exit(1)
+  tags[tag] = from.startsWith("oci:") ? "new source" : from.startsWith("docker-archive:") ? "new image" : manifestOf(from)
+  writeFileSync(state, JSON.stringify(tags))
+  if (tag === "latest") process.exit(1)
+} else {
+  process.exit(1)
+}
+`,
+      { mode: 0o755 }
+    )
+    for (const name of ["ghcr", "docker-hub"]) {
+      const step = stepNamed(parse(text).jobs[name], "Push the image")
+      for (const reachedRegistry of [false, true]) {
+        writeFileSync(state, JSON.stringify(initial))
+        const run = spawnSync("bash", ["-e", "-o", "pipefail", "-c", step.run], {
+          env: {
+            ...process.env,
+            PATH: work + ":" + process.env.PATH,
+            FIXTURE_TAGS: state,
+            FIXTURE_COPY_REACHED_REGISTRY: String(reachedRegistry),
+            LATEST: "true",
+            VERSION: "0.2.0",
+            REGISTRY: step.env.REGISTRY,
+            RUNNER_TEMP: work
+          },
+          encoding: "utf8"
+        })
+        const tags = JSON.parse(readFileSync(state, "utf8"))
+        const expected = reachedRegistry ? { latest: "new image", "latest-source": "new source" } : initial
+        if (
+          run.status !== 1 || tags.latest !== expected.latest || tags["latest-source"] !== expected["latest-source"]
+          || tags["0.2.0"] !== "new image" || tags["0.2.0-source"] !== "new source"
+        ) {
+          failures.push(
+            name + " did not preserve the matching latest tags on a failed promotion: " + JSON.stringify(tags)
+          )
+        }
+      }
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
+registryFixture()
 
 if (failures.length > 0) {
   for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)

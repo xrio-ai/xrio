@@ -216,21 +216,57 @@ jobs:
         env:
           VERSION: ${{ steps.run.outputs.version }}
           LATEST: ${{ steps.run.outputs.latest }}
-        run: |
-          registry=ghcr.io/xrio-dev/xrio
+          REGISTRY: ghcr.io/xrio-dev/xrio
+        run: &push-image |
+          manifest_digest() {
+            local sum
+            sum=$(skopeo inspect --raw "docker://$REGISTRY$1" | sha256sum) || return
+            printf 'sha256:%s\n' "${sum%% *}"
+          }
+          push_source() {
+            local tagged by_digest
+            skopeo copy --preserve-digests "$1" "docker://$REGISTRY:$2" || return
+            tagged=$(manifest_digest ":$2") || return
+            by_digest=$(manifest_digest "@$3") || return
+            [[ $tagged == "$3" && $by_digest == "$3" ]]
+          }
+
           source_digest=$(python3 -B infra/image/wrap-source.py "$RUNNER_TEMP/image/xrio-image-source.tar.xz" "$RUNNER_TEMP/source-oci")
           [[ $source_digest =~ ^sha256:[0-9a-f]{64}$ ]]
-          tags=("$VERSION")
-          if [[ $LATEST == true ]]; then tags+=(latest); else echo "::notice::$VERSION is not the newest stable release, so latest stays."; fi
-          for tag in "${tags[@]}"; do
-            source_tag="docker://$registry:$tag-source"
-            skopeo copy --preserve-digests "oci:$RUNNER_TEMP/source-oci:source" "$source_tag"
-            tagged=$(skopeo inspect --raw "$source_tag" | sha256sum)
-            [[ sha256:${tagged%% *} == "$source_digest" ]]
-            by_digest=$(skopeo inspect --raw "docker://$registry@$source_digest" | sha256sum)
-            [[ sha256:${by_digest%% *} == "$source_digest" ]]
-            skopeo copy "docker-archive:$RUNNER_TEMP/image/xrio-image.tar" "docker://ghcr.io/xrio-dev/xrio:$tag"
-          done
+          source="oci:$RUNNER_TEMP/source-oci:source"
+          image="docker-archive:$RUNNER_TEMP/image/xrio-image.tar"
+          push_source "$source" "$VERSION-source" "$source_digest"
+          skopeo copy "$image" "docker://$REGISTRY:$VERSION"
+          if [[ $LATEST != true ]]; then
+            echo "::notice::$VERSION is not the newest stable release, so latest stays."
+            exit 0
+          fi
+
+          # Remember the old source before moving the pair. A failed copy can
+          # have reached the registry, so check the binary before restoring it.
+          aliases=$(skopeo list-tags "docker://$REGISTRY" | node -e '
+            const { Tags } = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+            console.log(Tags.includes("latest"), Tags.includes("latest-source"))
+          ')
+          read -r has_latest has_source <<<"$aliases"
+          previous_source=
+          if [[ $has_source == true ]]; then
+            previous_source=$(manifest_digest ":latest-source")
+          elif [[ $has_latest == true ]]; then
+            echo "::error::The registry has latest without its matching source."
+            exit 1
+          fi
+          version_digest=$(manifest_digest ":$VERSION")
+          if push_source "$source" latest-source "$source_digest" &&
+            skopeo copy "$image" "docker://$REGISTRY:latest"; then
+            exit 0
+          fi
+
+          latest_digest=$(manifest_digest ":latest" || true)
+          if [[ -n $previous_source && $latest_digest != "$version_digest" ]]; then
+            push_source "docker://$REGISTRY@$previous_source" latest-source "$previous_source"
+          fi
+          exit 1
       - name: Log out
         if: ${{ always() }}
         run: skopeo logout ghcr.io || true
@@ -295,21 +331,8 @@ jobs:
         env:
           VERSION: ${{ steps.run.outputs.version }}
           LATEST: ${{ steps.run.outputs.latest }}
-        run: |
-          registry=docker.io/xriodev/xrio
-          source_digest=$(python3 -B infra/image/wrap-source.py "$RUNNER_TEMP/image/xrio-image-source.tar.xz" "$RUNNER_TEMP/source-oci")
-          [[ $source_digest =~ ^sha256:[0-9a-f]{64}$ ]]
-          tags=("$VERSION")
-          if [[ $LATEST == true ]]; then tags+=(latest); else echo "::notice::$VERSION is not the newest stable release, so latest stays."; fi
-          for tag in "${tags[@]}"; do
-            source_tag="docker://$registry:$tag-source"
-            skopeo copy --preserve-digests "oci:$RUNNER_TEMP/source-oci:source" "$source_tag"
-            tagged=$(skopeo inspect --raw "$source_tag" | sha256sum)
-            [[ sha256:${tagged%% *} == "$source_digest" ]]
-            by_digest=$(skopeo inspect --raw "docker://$registry@$source_digest" | sha256sum)
-            [[ sha256:${by_digest%% *} == "$source_digest" ]]
-            skopeo copy "docker-archive:$RUNNER_TEMP/image/xrio-image.tar" "docker://docker.io/xriodev/xrio:$tag"
-          done
+          REGISTRY: docker.io/xriodev/xrio
+        run: *push-image
       - name: Log out
         if: ${{ always() }}
         run: skopeo logout docker.io || true

@@ -509,7 +509,7 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
       put(join("package", "package", name), text)
       put(join("image", "root", "opt/xrio/lib/node_modules/xrio-dev", name), text)
     }
-    for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"]) {
+    for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt", "cmaps/LICENSE"]) {
       put(join("image", "root", "licenses", "xrio", name), readFileSync(pathOf("package", "package", name)))
     }
     for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.html", "xrio-browser.spdx.json"]) {
@@ -606,6 +606,16 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
       name: "a different command notice in /licenses",
       breaks: () => put("image/root/licenses/xrio/THIRD_PARTY_NOTICES.txt", "a different package's notices"),
       says: () => "/licenses/xrio/THIRD_PARTY_NOTICES.txt is not package/THIRD_PARTY_NOTICES.txt"
+    },
+    {
+      name: "a missing character-map license in /licenses",
+      breaks: () => rmSync(pathOf("image/root/licenses/xrio/cmaps/LICENSE"), { force: true }),
+      says: () => "the image has no /licenses/xrio/cmaps/LICENSE"
+    },
+    {
+      name: "a different character-map license in /licenses",
+      breaks: () => put("image/root/licenses/xrio/cmaps/LICENSE", "a different license"),
+      says: () => "/licenses/xrio/cmaps/LICENSE is not package/cmaps/LICENSE"
     },
     {
       name: "a packed package without its NOTICE",

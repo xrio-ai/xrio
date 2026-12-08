@@ -113,6 +113,7 @@ jobs:
       - run: bash infra/release/test-check-package-tag.sh
       - run: bash infra/release/test-same-inputs.sh
       - run: bash infra/release/test-pin-release.sh
+      - run: node infra/release/test-browser-source-parts.mjs
       - run: bash infra/release/test-package-files.sh
       - run: bash infra/release/test-check-sums.sh
       - run: bash infra/release/test-upload-package-draft.sh

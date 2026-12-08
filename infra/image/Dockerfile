@@ -64,6 +64,10 @@ RUN set -eu; \
   echo "${NODE_BINARY_SHA256}  /opt/node/bin/node" | sha256sum -c -; \
   echo "${NODE_LICENSE_SHA256}  /opt/node/LICENSE" | sha256sum -c -; \
   npm install --global --prefix /opt/xrio --ignore-scripts --no-audit --no-fund /tmp/xrio.tgz; \
+  package=/opt/xrio/lib/node_modules/xrio-dev; \
+  install -d /licenses/xrio; \
+  install -m 0644 "$package/LICENSE" "$package/NOTICE" "$package/THIRD_PARTY_NOTICES.txt" /licenses/xrio/; \
+  if [ -d "$package/cmaps" ]; then install -D -m 0644 "$package/cmaps/LICENSE" /licenses/xrio/cmaps/LICENSE; fi; \
   /opt/xrio/bin/xrio --version
 
 # The browser, from the archive xrio browser update installs, and the location
@@ -104,7 +108,7 @@ COPY --from=node /opt/xrio /opt/xrio
 COPY --from=browser /opt/xrio/browser /opt/xrio/browser
 COPY --from=browser /opt/xrio/dbip-city-lite.mmdb /opt/xrio/dbip-city-lite.mmdb
 COPY --from=browser /opt/xrio/browser/LICENSE /opt/xrio/browser/NOTICE /opt/xrio/browser/THIRD_PARTY_NOTICES.html /opt/xrio/browser/xrio-browser.spdx.json /licenses/xrio-browser/
-COPY --from=node /opt/xrio/lib/node_modules/xrio-dev/LICENSE /opt/xrio/lib/node_modules/xrio-dev/NOTICE /opt/xrio/lib/node_modules/xrio-dev/THIRD_PARTY_NOTICES.txt /licenses/xrio/
+COPY --from=node /licenses/xrio/ /licenses/xrio/
 # The location database's credit, which its license asks to go wherever it
 # does, from the package that carries it.
 COPY --from=node /opt/xrio/lib/node_modules/xrio-dev/LOCATION_DATABASE_NOTICE.txt /licenses/LOCATION_DATABASE_NOTICE.txt

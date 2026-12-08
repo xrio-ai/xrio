@@ -3,9 +3,9 @@
 
 import io
 import json
-import lzma
 import re
 import shutil
+import subprocess
 import tarfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -170,14 +170,49 @@ def bundle_files(manifest, identity, packages, dockerfile):
 
 def check_bundle(path, identity, packages, dockerfile, keyring):
     """Verify each flat bundle member and its source record without extracting."""
-    try:
-        with TemporaryDirectory(prefix="image-source-check-") as directory, lzma.open(path, "rb") as compressed:
-            work = Path(directory)
-            keyring_path = work / "ubuntu.gpg"
-            keyring_path.write_bytes(keyring)
-            read_bundle(compressed, identity, packages, dockerfile, keyring_path, work)
-    except (EOFError, lzma.LZMAError) as error:
-        raise SourceError(f"invalid XZ source bundle: {error}") from error
+    with TemporaryDirectory(prefix="image-source-check-") as directory, subprocess.Popen(
+        ["xz", "-dc", "--", str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    ) as decompress:
+        work = Path(directory)
+        keyring_path = work / "ubuntu.gpg"
+        keyring_path.write_bytes(keyring)
+        stream = TarStream(decompress.stdout)
+        end = read_bundle(stream, identity, packages, dockerfile, keyring_path, work)
+        stream.check_end(end)
+        if decompress.wait():
+            raise SourceError("invalid XZ source bundle")
+
+
+class TarStream:
+    """Retain the tar reader's read-ahead to check the exact end bytes."""
+
+    def __init__(self, source):
+        self.source = source
+        self.offset = 0
+        self.tail = b""
+
+    def read(self, size):
+        """Remember enough bytes to cover the reader's last record."""
+        data = self.source.read(size)
+        self.offset += len(data)
+        self.tail = (self.tail + data)[-(tarfile.RECORDSIZE + 2 * tarfile.BLOCKSIZE):]
+        return data
+
+    def check_end(self, member_end):
+        """Verify both zero blocks, then drain through the physical XZ end."""
+        start = member_end - (self.offset - len(self.tail))
+        if not 0 <= start <= len(self.tail):
+            raise SourceError("the source bundle's tar end could not be checked")
+        padding = self.tail[start:]
+        length = len(padding)
+        if any(padding):
+            raise SourceError("the source bundle has nonzero bytes at its tar end")
+        while padding := self.source.read(1 << 20):
+            length += len(padding)
+            if any(padding):
+                raise SourceError("the source bundle has nonzero bytes after its tar end")
+        if length < 2 * tarfile.BLOCKSIZE:
+            raise SourceError("the source bundle is missing its tar end blocks")
 
 
 def read_bundle(compressed, identity, packages, dockerfile, keyring, work):
@@ -215,14 +250,4 @@ def read_bundle(compressed, identity, packages, dockerfile, keyring, work):
                 raise SourceError(f"{member.name} differs from the source manifest")
         if files:
             raise SourceError(f"the source bundle is missing {min(files)}")
-        # tarfile has consumed the first zero block. Drain its read-ahead and
-        # the XZ stream so that physical truncation also fails the check.
-        end = last.offset_data + last.size + (-last.size % tarfile.BLOCKSIZE)
-        if archive.fileobj.tell() != end + tarfile.BLOCKSIZE:
-            raise SourceError("the source bundle is missing its first tar end block")
-        first_padding = archive.fileobj.read(tarfile.BLOCKSIZE)
-        if first_padding != bytes(tarfile.BLOCKSIZE):
-            raise SourceError("the source bundle is missing its second tar end block")
-        while padding := archive.fileobj.read(1 << 20):
-            if any(padding):
-                raise SourceError("the source bundle has nonzero bytes after its tar end blocks")
+        return last.offset_data + last.size + (-last.size % tarfile.BLOCKSIZE)

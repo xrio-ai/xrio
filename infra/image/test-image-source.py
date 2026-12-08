@@ -171,7 +171,9 @@ class CheckBundle(unittest.TestCase):
         end = final.offset_data + final.size + (-final.size % tarfile.BLOCKSIZE)
         for name, contents in {
             "missing xz footer": compressed[:-12],
+            "invalid data after xz": compressed + b"extra",
             "missing tar blocks": lzma.compress(tar[:end]),
+            "damaged first end block": lzma.compress(tar[:end] + b"x" + tar[end + 1:]),
             "nonzero padding": lzma.compress(tar + b"extra"),
         }.items():
             with self.subTest(name=name):
