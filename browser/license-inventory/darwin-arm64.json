@@ -80,13 +80,6 @@
       "proposal": "permission",
       "status": "pending-counsel",
       "counselEntry": "macos-apsl-interface-material"
-    },
-    {
-      "component": "ui/gl/resources/angle-metal/gpu_shader_cache.bin",
-      "license": "Precompiled shader cache, terms unclear",
-      "evidence": "d3fc3a27c1d9a651f5d470e0f6ef2e06094ec5ad58c68b497b22b312442fdb8d",
-      "proposal": "remove",
-      "status": "pending-verification"
     }
   ]
 }
