@@ -302,11 +302,30 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             [refused._tag, refused._tag === "Blocked" ? refused.verdict : undefined],
             ["Blocked", "blocked"]
           )
-          // The page's deadline leaves a tenth of the request budget for reading and rendering.
+          // This measures the whole Fetch, including Session setup. The page's
+          // deadline leaves a tenth of the request budget for reading and rendering.
           assert.isAtLeast((yield* Clock.currentTimeMillis) - startedAt, timeoutMs * 0.9)
-          // A browser failure can interrupt an earlier attempt's wait before a fresh Session takes over.
-          assert.strictEqual(refusalWithBody.began.at(-1)?.["verdict"], "blocked")
-          assert.strictEqual(refusalWithBody.waits.at(-1)?.["outcome"], "expired")
+          const { began, waits, attempts, started } = refusalWithBody
+          assert.deepStrictEqual(
+            began.map(({ attempt, verdict }) => ({ attempt, verdict })),
+            waits.map(({ attempt, verdict }) => ({ attempt, verdict })),
+            "wait starts and ends match by attempt and Verdict"
+          )
+          const lastAttempt = started.at(-1)?.["attempt"]
+          assert.isNumber(lastAttempt)
+          assert.deepInclude(waits.at(-1), { attempt: lastAttempt, verdict: "blocked", outcome: "expired" })
+          // A browser failure can end an earlier wait before the Fetch starts a fresh Session.
+          const failedAttempts = new Set(
+            attempts
+              .filter(({ action, attempt, reason }) =>
+                action === "new-session" && attempt !== lastAttempt && reason !== undefined
+              )
+              .map(({ attempt }) => attempt)
+          )
+          for (const { attempt, outcome } of waits.slice(0, -1)) {
+            assert.include(["failed", "interrupted"], outcome)
+            assert.isTrue(failedAttempts.delete(attempt), "each earlier wait belongs to a distinct failed attempt")
+          }
           // Chrome's own error page runs no site code that could replace it.
           const fetcher = yield* Fetcher.Fetcher
           const blockSite = yield* makeBlockSite
@@ -699,7 +718,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               verdict: "captcha"
             }]
           )
-          assert.deepStrictEqual(expired.began, [{ drawn: true, verdict: "captcha" }, {
+          assert.deepStrictEqual(expired.began, [{ attempt: 1, drawn: true, verdict: "captcha" }, {
+            attempt: 2,
             drawn: true,
             verdict: "captcha"
           }])
@@ -735,7 +755,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             interrupted.waits.map(({ drawn, outcome, verdict }) => ({ drawn, outcome, verdict })),
             [{ drawn: false, outcome: "interrupted", verdict: "blocked" }]
           )
-          assert.deepStrictEqual(interrupted.began, [{ drawn: false, verdict: "blocked" }])
+          assert.deepStrictEqual(interrupted.began, [{ attempt: 1, drawn: false, verdict: "blocked" }])
           // Its attempt, which began, is logged as stopped, not left as one that never ran.
           assert.deepStrictEqual(interrupted.started.map(({ attempt, mode }) => ({ attempt, mode })), [{
             attempt: 1,

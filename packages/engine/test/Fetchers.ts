@@ -701,8 +701,9 @@ export const logging = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 /**
  * What the effect `make` makes gives, with each start and end of a Retry
  * Rules wait it logged, and each attempt it logged, as their lines'
- * annotations record them. `make` is given the starts as they are logged, so
- * that it can act once a wait has begun.
+ * annotations record them. Each wait carries the attempt that was active for
+ * its request. `make` is given the starts as they are logged, so that it can
+ * act once a wait has begun.
  */
 export const waitsOf = <A, E, R>(
   make: (logged: { readonly began: ReadonlyArray<Readonly<Record<string, unknown>>> }) => Effect.Effect<A, E, R>
@@ -722,8 +723,11 @@ export const waitsOf = <A, E, R>(
           .getRef(
             References.CurrentLogAnnotations
           )
-      if (message === "The Retry Rules' wait began") began.push({ drawn, verdict })
-      if (message === "The Retry Rules' wait ended") waits.push({ drawn, outcome, verdict, waitedMs })
+      if (message === "The Retry Rules' wait began" || message === "The Retry Rules' wait ended") {
+        const waitAttempt = started.findLast((entry) => entry["requestId"] === requestId)?.["attempt"]
+        if (message === "The Retry Rules' wait began") began.push({ attempt: waitAttempt, drawn, verdict })
+        else waits.push({ attempt: waitAttempt, drawn, outcome, verdict, waitedMs })
+      }
       if (message === retryMessage) attempts.push({ action, attempt, mode, tookMs, verdict })
       if (message === "The request's last attempt ended") {
         attempts.push({ attempt, mode, requestId, tookMs, verdict, ...(reason === undefined ? {} : { reason }) })
