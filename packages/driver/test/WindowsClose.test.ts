@@ -78,8 +78,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("a browser's close on W
   )
 
   // A file system whose reads of `/proc` never answer, as a stalled read
-  // would hold the close: the wait for the children asks Windows of each
-  // process, and reads no file.
+  // would: the wait for the children asks Windows of each process, and reads
+  // no file, so it sees the child end within its time. A wait that read one
+  // would stall until its time ran out, and warn of the child as running.
   it.effect.skipIf(process.platform !== "win32")(
     "waits for the children without reading a file",
     () =>
@@ -90,11 +91,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("a browser's close on W
           readFileString: (path, encoding) =>
             path.startsWith("/proc/") ? Effect.never : fileSystem.readFileString(path, encoding)
         }
-        const { userDataDir } = yield* launchAndClose(yield* standInBrowser(0, 300, 1_000)).pipe(
-          Effect.provideService(FileSystem.FileSystem, stalling),
-          Effect.timeout("15 seconds")
+        const { userDataDir, logged } = yield* launchAndClose(yield* standInBrowser(0, 300, 1_000)).pipe(
+          Effect.provideService(FileSystem.FileSystem, stalling)
         )
         assert.isFalse(yield* fileSystem.exists(dirname(userDataDir)), "its launch's directory is removed")
+        assert.notInclude(logged, childrenLeft)
       }),
     { timeout: 30_000 }
   )
