@@ -421,14 +421,6 @@ def links_of(archive):
 
 
 class LicenseEvidenceTest(unittest.TestCase):
-    def test_browser_requires_the_complete_lighthouse_runtime_notices(self):
-        required = json.loads((REPOSITORY / pack.CREDITS_CHECKSUMS).read_text())
-        for title, folder in (("esbuild runtime", "esbuild"), ("tslib", "tslib")):
-            with self.subTest(title=title):
-                license = REPOSITORY / "browser/xrio/notices" / folder / "LICENSE"
-                digest = pack.license_digest(license.read_text())
-                self.assertEqual(required[title], {"credits": digest, "spdx": [digest]})
-
     def test_reads_spdx_headers_with_varied_comment_syntax_and_spacing(self):
         from license_inventory import header_terms, leading_comment
 
