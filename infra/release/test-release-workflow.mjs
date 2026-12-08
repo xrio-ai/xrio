@@ -107,7 +107,7 @@
 //    the release's notes, as the artifact release-files, with a manifest of
 //    their SHA-256s whose own SHA-256 is its output manifest; draft runs on
 //    a runner GitHub hosts after list, once list has passed, uses no action
-//    but checkout, of upload-draft.sh and github-api.sh alone, and the two
+//    but checkout, of upload-draft.sh and its helpers alone, and the two
 //    that move artifacts, and checks what it took before anything else
 //    reads it; and, when the artifact cannot be taken, as when only the
 //    failed jobs are run again after remove-artifacts deleted it, says to
@@ -203,10 +203,10 @@ const tagPattern = (pattern) => {
 const tagsTaken = [
   "browser-150.0.7800.12",
   "browser-1.2.3.4-2",
-  "browser-150.0.7800.12-10"
+  "browser-150.0.7800.12-10",
+  "browser-150.0.7800.12-next.20261207"
 ]
 const tagsLeft = [
-  "browser-150.0.7800.12-next.20261207",
   "browser-150.0.7800.12-next.2026120",
   "browser-150.0.7800.12-next.202612070",
   "browser-150.0.7800.12-next.20261207-1",
@@ -797,11 +797,11 @@ const problems = (text) => {
   const nightlyCheck = fileSteps.findIndex((step) => step.name === "Check the nightly tag is on main")
   if (
     nightlyCheck < 1 || nightlyCheck >= fileSteps.findIndex((step) => step.id === "gather")
-    || fileSteps[nightlyCheck].if !== isPublic + " && contains(github.ref_name, '-next.')"
+    || fileSteps[nightlyCheck].if !== "contains(github.ref_name, '-next.')"
     || fileSteps[nightlyCheck].run !== "git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main"
     || fileSteps[0].with?.["fetch-depth"] !== "${{ contains(github.ref_name, '-next.') && '0' || '1' }}"
   ) {
-    found.push("6: public nightly tags must be on main before files are gathered")
+    found.push("6: nightly tags must be on main before files are gathered")
   }
   const unsigned = artifact(files, "upload", "macos-unsigned")
   const named = fileSteps.find((step) => step.id === "macos")?.run ?? ""
@@ -907,10 +907,11 @@ const problems = (text) => {
   }
   const draftCheckout = draftSteps.find((step) => step.uses?.startsWith("actions/checkout@"))?.with ?? {}
   if (
-    draftCheckout["sparse-checkout"] !== "infra/release/upload-draft.sh\ninfra/release/github-api.sh\n"
+    draftCheckout["sparse-checkout"] !==
+      "infra/release/upload-draft.sh\ninfra/release/github-api.sh\ninfra/release/nightly-date.sh\n"
     || draftCheckout["sparse-checkout-cone-mode"] !== false || draftCheckout["persist-credentials"] !== false
   ) {
-    found.push("14: draft checks out more than upload-draft.sh and github-api.sh, or keeps the token in Git's settings")
+    found.push("14: draft checks out more than upload-draft.sh and its helpers, or keeps the token in Git's settings")
   }
   const handedTaken = artifact(draft, "download", "release-files")
   const handOffCheck = draftSteps.find((step) => step.name === handOffCheckName) ?? {}
@@ -1430,28 +1431,33 @@ for (const name of others) {
     ...otherProblems(name, readFileSync(join(folder, name), "utf8")).map((problem) => `${name}: ${problem}`)
   )
 }
-// Keep tag-triggered workflows on stable tags until the nightly pipeline lands.
-const stableTagFilters = new Set([
-  "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+",
-  "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-[0-9]+",
-  "v[0-9]+.[0-9]+.[0-9]+"
-])
-const keepsNightlyOff = (events) => {
+// A nightly browser tag starts only the browser draft. The same night's
+// package tag starts both consumers of the checked image handoff.
+const nightlyBrowser = "browser-150.0.7800.12-next.20261207"
+const nightlyPackage = "v0.1.1-next.20261207"
+const nightlyStarts = (events, tag) => {
   if (typeof events === "string" || Array.isArray(events)) {
-    const names = [events].flat()
-    return !names.includes("push") && !names.includes("create")
+    return [events].flat().some((name) => name === "push" || name === "create")
   }
-  if (Object.hasOwn(events, "create")) return false
-  if (!Object.hasOwn(events, "push")) return true
+  if (Object.hasOwn(events, "create")) return true
+  if (!Object.hasOwn(events, "push")) return false
   const push = events.push
-  if (push == null || Object.hasOwn(push, "tags-ignore")) return false
+  if (push == null || Object.hasOwn(push, "tags-ignore")) return true
   return Array.isArray(push.tags)
-    ? push.tags.every((tag) => stableTagFilters.has(tag))
-    : Array.isArray(push.branches) || Array.isArray(push["branches-ignore"])
+    ? push.tags.some((pattern) => tagPattern(pattern).test(tag))
+    : !Array.isArray(push.branches) && !Array.isArray(push["branches-ignore"])
 }
-for (const name of [basename(path), ...others]) {
-  if (!keepsNightlyOff(parse(readFileSync(join(folder, name), "utf8")).on)) {
-    failures.push(`${name}: a nightly tag can start a workflow before its pipeline is enabled`)
+for (
+  const { tag, expected } of [
+    { tag: nightlyBrowser, expected: ["release.yml"] },
+    { tag: nightlyPackage, expected: ["image.yml", "package-release.yml"] }
+  ]
+) {
+  const starts = [basename(path), ...others].filter((name) =>
+    nightlyStarts(parse(readFileSync(join(folder, name), "utf8")).on ?? {}, tag)
+  ).toSorted((left, right) => left.localeCompare(right))
+  if (starts.join() !== expected.join()) {
+    failures.push(`${tag} starts ${starts.join(", ")}; expected ${expected.join(", ")}`)
   }
 }
 // A workflow that calls another and runs a step, with <job> among the

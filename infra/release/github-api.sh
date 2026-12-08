@@ -6,6 +6,9 @@
 # them. GITHUB_API_URL names the API, as in GitHub Actions; by default
 # https://api.github.com.
 
+# shellcheck source=nightly-date.sh
+source "$(dirname "${BASH_SOURCE[0]}")/nightly-date.sh"
+
 # shellcheck disable=SC2034 # read by the scripts that source this file
 api=${GITHUB_API_URL:-https://api.github.com}
 
@@ -166,7 +169,9 @@ browser_release_version() { # <tag> [<channel>]
   local pattern
   pattern=$(browser_pattern "${2:-stable}") || return 1
   [[ $1 =~ $pattern ]] || return 1
-  echo "${BASH_REMATCH[1]}"
+  local version=${BASH_REMATCH[1]}
+  if [[ ${2:-stable} == next ]]; then valid_nightly_date "${1##*.}" || return 1; fi
+  echo "$version"
 }
 
 # The signed and unsigned list assets use a channel-specific base name.

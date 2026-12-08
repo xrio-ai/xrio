@@ -21,7 +21,7 @@ set -euo pipefail
 [[ $1 == attestation && $2 == verify ]]
 manifest=$3
 shift 3
-[[ $* == "--repo o/r --signer-workflow o/r/.github/workflows/package-release.yml --source-ref refs/tags/v0.1.0 --source-digest $TEST_COMMIT --deny-self-hosted-runners" ]]
+[[ $* == "--repo o/r --signer-workflow o/r/.github/workflows/package-release.yml --source-ref refs/tags/$TEST_TAG --source-digest $TEST_COMMIT --deny-self-hosted-runners" ]]
 cmp -s "$manifest" "$TEST_ATTESTED_MANIFEST"
 GH
 chmod +x "$work/bin/gh"
@@ -38,9 +38,12 @@ git tag v0.1.0
 commit=$(git rev-parse HEAD)
 git update-ref refs/remotes/origin/main "$commit"
 
+version=0.1.0
+tag=v$version
+prerelease=false
 names=(xrio-contract-0.1.0.tgz xrio-dev-0.1.0.tgz xrio-sdk-0.1.0.tgz xrio-0.1.0-py3-none-any.whl xrio-0.1.0.tar.gz)
 npm_archive() {
-  printf '{"name":"%s","version":"0.1.0","private":%s}\n' "$1" "$2" >"$work/package/package.json"
+  printf '{"name":"%s","version":"%s","private":%s}\n' "$1" "$version" "$2" >"$work/package/package.json"
   tar -C "$work" -czf "$work/files/$3" package/package.json
 }
 for name in xrio-contract xrio-dev xrio-sdk; do npm_archive "$name" false "$name-0.1.0.tgz"; done
@@ -66,10 +69,10 @@ release() {
       return { id: Number(id), name, digest: "sha256:" + digest, size: Number(size), state: "uploaded" }
     })
     console.log(JSON.stringify({
-      id: 7, tag_name: "v0.1.0", draft: false, prerelease: false,
+      id: 7, tag_name: process.argv[1], draft: false, prerelease: process.argv[2] === "true",
       published_at: "2026-10-01T00:00:00Z", assets
     }))
-  '
+  ' "$tag" "$prerelease"
 }
 
 run() {
@@ -77,7 +80,7 @@ run() {
   mkdir "$work/log"
   PATH=$work/bin:$PATH GITHUB_API_URL=https://api.example GITHUB_TOKEN=$token FAKE_LOG=$work/log \
     FAKE_ASSETS_DIR=$work/assets FAKE_TAG_SHAS=${TEST_TAG_SHAS:-$commit} FAKE_RELEASE="$published" \
-    TEST_COMMIT=$commit TEST_ATTESTED_MANIFEST=${ATTESTED_MANIFEST:-$work/attested} \
+    TEST_COMMIT=$commit TEST_TAG="${1:-v0.1.0}" TEST_ATTESTED_MANIFEST=${ATTESTED_MANIFEST:-$work/attested} \
     bash "$here/prepare-package-publish.sh" o/r "${1:-v0.1.0}" "$work/out" >"$work/stdout" 2>"$work/stderr"
 }
 published=$(release)
@@ -97,7 +100,7 @@ authorization_read "the stable published release"
 stable=$published
 check_source_asset() {
   PATH=$work/bin:$PATH GITHUB_API_URL=https://api.example GITHUB_TOKEN=$token FAKE_LOG=$work/log \
-    FAKE_RELEASE="$published" bash "$here/check-image-source-asset.sh" o/r v0.1.0 "$1"
+    FAKE_RELEASE="$published" bash "$here/check-image-source-asset.sh" o/r "$tag" "$1"
 }
 source_sum=$(sha256sum <"$work/files/$source_name")
 check_source_asset "${source_sum%% *}" || fail "the published image source digest was refused"
@@ -118,12 +121,12 @@ refused "no matching attestation" "different image source"
 printf 'image source bundle\n' >"$work/files/$source_name"
 published=$(release)
 published=${stable/\"draft\":false/\"draft\":true}
-refused "has no published stable release" "draft"
+refused "has no published release with the matching prerelease flag" "draft"
 [[ ! -e $work/log/downloaded ]] || fail "a draft's assets were downloaded"
 published=${stable/\"prerelease\":false/\"prerelease\":true}
-refused "has no published stable release" "prerelease"
+refused "has no published release with the matching prerelease flag" "prerelease"
 published=$stable
-refused "expected a stable v<version> tag" "other tag" browser-1.2.3.4
+refused "expected a stable or nightly package release tag" "other tag" browser-1.2.3.4
 git update-ref refs/remotes/origin/main "$commit^"
 refused "is not on origin/main" "tag outside main"
 git update-ref refs/remotes/origin/main "$commit"
@@ -158,4 +161,30 @@ printf '{"name":"xrio-dev","version":"0.1.0","description":"a replacement"}\n' >
 tar -C "$work" -czf "$work/files/xrio-dev-0.1.0.tgz" package/package.json
 published=$(release)
 refused "no matching attestation" "replaced package and matching release checksum"
+version=0.1.1-next.20261208
+tag=v$version
+prerelease=true
+git tag "$tag" "$commit"
+names=("xrio-contract-$version.tgz" "xrio-dev-$version.tgz" "xrio-sdk-$version.tgz"
+  xrio-0.1.1.dev20261208-py3-none-any.whl xrio-0.1.1.dev20261208.tar.gz)
+for name in xrio-contract xrio-dev xrio-sdk; do npm_archive "$name" false "$name-$version.tgz"; done
+printf 'nightly wheel\n' >"$work/files/${names[3]}"
+printf 'nightly source distribution\n' >"$work/files/${names[4]}"
+source_name=xrio-image-$version-source.tar.xz
+printf 'nightly image source bundle\n' >"$work/files/$source_name"
+published=$(release)
+{
+  printf 'release 7\n'
+  cat "$work/files/SHA256SUMS"
+  (cd "$work/files" && sha256sum -- "$source_name")
+} >"$work/attested"
+passes "the checked prerelease uses the npm and Python nightly version forms" "$tag"
+for name in "${names[@]}"; do
+  cmp -s "$work/files/$name" "$work/out/$name" || fail "expected nightly $name byte for byte"
+done
+source_sum=$(sha256sum <"$work/files/$source_name")
+check_source_asset "${source_sum%% *}" || fail "the published nightly image source digest was refused"
+published=${published/\"prerelease\":true/\"prerelease\":false}
+refused "matching prerelease flag" "a nightly marked stable" "$tag"
+
 echo "prepare-package-publish.sh checks the release, version tag, assets and npm manifests before handing on any package"

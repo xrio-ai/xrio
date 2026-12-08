@@ -7,9 +7,9 @@
 # commit. For an image with a pinned browser, give it the same release list
 # as context so it can identify the browser's source release.
 #
-#   build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
+#   build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list> [--nightly-tag <tag>]]
 #   build.sh image <dir> <tag> [<docker build option>...]
-#   build.sh save <image> <packed xrio package> <dir> [--release-list <list>]
+#   build.sh save <image> <packed xrio package> <dir> [--release-list <list> [--nightly-tag <tag>]]
 #
 # context makes <dir>, which must not exist, and writes the image's build
 # context there from <commit> alone, as git archive exports it, whatever the
@@ -22,6 +22,8 @@
 # removes the export. With --release-list, the package's build is given the
 # release's list, from which it pins the release's build of Xrio Browser, as
 # a release's package does and the image workflow asks of a tag's image.
+# For a nightly, both commands take the same --nightly-tag. Context sets
+# the version only in the export and packs with the nightly list channel.
 # It refuses a package that holds the Widevine download, by this
 # checkout's infra/packages/widevine-marks.sh, whatever the commit holds and
 # whatever widevineShips says.
@@ -70,9 +72,9 @@ die() {
 }
 
 usage() {
-  die "usage: build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
+  die "usage: build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list> [--nightly-tag <tag>]]
        build.sh image <dir> <tag> [<docker build option>...]
-       build.sh save <image> <packed xrio package> <dir> [--release-list <list>]"
+       build.sh save <image> <packed xrio package> <dir> [--release-list <list> [--nightly-tag <tag>]]"
 }
 
 # The SHA-256 of the file $1, by sha256sum or, where there is none, as on
@@ -166,14 +168,29 @@ is_version() {
   [[ ${#1} -le 121 && $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
 }
 
+nightly_version() {
+  local tag=$1 commit=$2
+  # shellcheck source=../release/package-tag.sh
+  source "$root/infra/release/package-tag.sh"
+  read_package_tag "$tag" && [[ -n $nightly_date ]] || die "$tag is not a nightly package tag"
+  (cd "$root" && bash infra/release/check-package-tag.sh "$tag" "$commit" public) || return 1
+  echo "$npm_version"
+}
+
 context() {
-  (($# == 6 || $# == 8)) || usage
+  (($# == 6 || $# == 8 || $# == 10)) || usage
   local dir=$1 commit=$2 archive=$3 archive_sum=$4 download=$5 download_sum=$6
   shift 6
   is_commit "$commit" || die "$commit is not a commit's full name in lowercase hexadecimal digits"
   # The build's arguments, left as the positional parameters, as pack.sh
   # passes them on: bash 3.2, macOS's own, refuses an empty array's
   # "${a[@]}" under set -u, and takes an empty "$@".
+  local version=
+  if (($# == 4)); then
+    [[ $3 == --nightly-tag ]] || usage
+    version=$(nightly_version "$4" "$commit") || return 1
+    set -- "$1" "$2"
+  fi
   if (($# == 2)); then
     [[ $1 == --release-list ]] || usage
     [[ -f $2 ]] || die "$2 is not a file"
@@ -199,13 +216,17 @@ context() {
   make_folder "$work"
   make_folder "$source"
   export_commit "$commit" "$source"
+  if [[ -n $version ]]; then
+    (cd "$source" && node infra/release/set-nightly-versions.mjs "$version")
+    set -- "$@" --nightly
+  fi
   (cd "$source" && pnpm install --frozen-lockfile > "$work/install.log" 2>&1) || {
     cat "$work/install.log" >&2
     die "the commit's workspace did not install by its lockfile"
   }
   # shellcheck source=../packages/pack.sh
   source "$source/infra/packages/pack.sh"
-  local packed version
+  local packed
   packed="$(pack_package "$source/apps/xrio" "$work" "$@")" || die "the xrio package did not build or pack"
   version="$(node -p 'require(process.argv[1]).version' "$source/apps/xrio/package.json")"
   is_version "$version" || die "the command package has no version usable in an image tag"
@@ -255,9 +276,14 @@ image() {
 }
 
 save() {
-  (($# == 3 || $# == 5)) || usage
-  local image=$1 package=$2 dir=$3 inspected id revision
+  (($# == 3 || $# == 5 || $# == 7)) || usage
+  local image=$1 package=$2 dir=$3 inspected id revision tag='' version
   shift 3
+  if (($# == 4)); then
+    [[ $3 == --nightly-tag ]] || usage
+    tag=$4
+    set -- "$1" "$2"
+  fi
   if (($#)); then
     [[ $1 == --release-list && -s $2 ]] || usage
   else
@@ -275,6 +301,9 @@ save() {
   [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || die "Docker gave $image the ID '$id', not sha256:<64 hexadecimal digits>"
   is_commit "$revision" ||
     die "$image ($id) names '$revision' in its label org.opencontainers.image.revision, not a commit"
+  if [[ -n $tag ]]; then
+    version=$(nightly_version "$tag" "$revision") || return 1
+  fi
   remove_made_on_exit
   make_folder "$dir"
   # The image is the commit's, whatever this checkout holds, so the commit's
@@ -286,8 +315,7 @@ save() {
     die "check-image.sh of $revision did not pass $image ($id), so nothing was saved"
   local partial="$dir/xrio-image.tar.partial"
   docker save --output "$partial" "$id" || die "docker save did not save $image ($id), so nothing was saved"
-  local version
-  version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$work/apps/xrio/package.json")"
+  version="${version:-$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$work/apps/xrio/package.json")}"
   is_version "$version" || die "the command package has no version usable in an image tag"
   python3 -B "$work/infra/image/check-archive.py" "$@" --write-source "$dir/xrio-image-source.tar.xz" \
     "$partial" "$revision" "$version" || die "$image ($id) has no verified source bundle"

@@ -210,7 +210,7 @@ def check_pin(pin, sums):
 
 def pin_of_build(first):
     """Read a release list build in the form the installed package pins it."""
-    return {
+    pin = {
         "version": first["version"],
         "downloads": {
             platform: {"build": download["build"], "sha256": download["sha256"]}
@@ -218,6 +218,9 @@ def pin_of_build(first):
         },
         "locationDatabase": {key: first["locationDatabase"][key] for key in ("sha256", "size", "buildEpoch")},
     }
+    if "channel" in first:
+        pin["channel"] = first["channel"]
+    return pin
 
 
 def check(path, commit, version, unpinned=False, release_list=None, sha256_file=None, source=None, write_source=None):
@@ -269,6 +272,11 @@ def check(path, commit, version, unpinned=False, release_list=None, sha256_file=
             raise Refused("the image's package pins no build of Xrio Browser, as a release's does")
         pin = read_json(archive, where[PIN], PIN) if pinned else None
         browser = check_pin(pin, sums) if pinned else None
+        nightly = re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-next\.[0-9]{8}", version) is not None
+        if nightly and (not pinned or pin.get("channel") != "next"):
+            raise Refused("a nightly image requires a nightly browser pin")
+        if not nightly and pinned and pin.get("channel", "stable") != "stable":
+            raise Refused("a stable image requires a stable browser pin")
         first = None
         if release_list is not None:
             with open(release_list, encoding="utf-8") as stream:
