@@ -227,8 +227,6 @@ jobs:
             apps/xrio/test/ConfigFile.test.ts
             apps/xrio/test/Settings.test.ts
             apps/xrio/test/SettingsComparable.test.ts
-            # xrio skill install refuses Windows.
-            apps/xrio/test/SkillCommand.test.ts
             # A process whose standard output is a pipe held open and not
             # read is still running after ten seconds, where xrio mcp's own
             # wait ends it on Linux.
