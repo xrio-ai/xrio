@@ -20,9 +20,14 @@ interface Grants {
 
 /** A stand-in for the browser's `MediaKeySystemAccess`, of the key system and configuration it was made with. */
 class MediaKeySystemAccess {
-  constructor(readonly keySystem: string, private readonly configuration: Configuration) {}
+  readonly keySystem: string
+  readonly #configuration: Configuration
+  constructor(keySystem: string, configuration: Configuration) {
+    this.keySystem = keySystem
+    this.#configuration = configuration
+  }
   getConfiguration() {
-    return this.configuration
+    return this.#configuration
   }
   createMediaKeys() {
     return Promise.resolve(new MediaKeys())
@@ -114,10 +119,11 @@ describe("KeySystems", () => {
 
   it.effect("fails where Media Capabilities gives an access that is neither null nor a MediaKeySystemAccess", () =>
     Effect.gen(function*() {
-      for (const access of [undefined, {}, "granted"]) {
+      const malformed = [["none", undefined], ["a plain object", {}], ["a string", "granted"]] as const
+      for (const [name, access] of malformed) {
         const body = yield* reportIn({ ...asAsked, decodingAccess: () => access })
         assert.match(body, /not a MediaKeySystemAccess/)
-        assert.instanceOf(yield* Effect.flip(answersFrom(body)), Schema.SchemaError, String(access))
+        assert.instanceOf(yield* Effect.flip(answersFrom(body)), Schema.SchemaError, name)
       }
       const none = yield* answersIn({ ...asAsked, decodingAccess: () => null })
       assert.deepStrictEqual(none.decodingInfo["plain"], {
