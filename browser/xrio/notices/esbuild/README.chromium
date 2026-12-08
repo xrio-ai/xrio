@@ -1,0 +1,11 @@
+Name: esbuild runtime
+URL: https://github.com/evanw/esbuild
+Version: 0.28.0
+License: MIT
+License File: LICENSE
+Security Critical: no
+Shipped: yes
+
+Description:
+The Lighthouse worker in Chromium's DevTools resources includes the
+runtime helpers emitted by esbuild for bundled modules and named functions.

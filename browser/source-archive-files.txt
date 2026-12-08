@@ -203,10 +203,14 @@ browser/xrio/network/udp_proxy.cc
 browser/xrio/network/udp_proxy.h
 browser/xrio/notices/aocl-libm/LICENSE
 browser/xrio/notices/aocl-libm/README.chromium
+browser/xrio/notices/esbuild/LICENSE
+browser/xrio/notices/esbuild/README.chromium
 browser/xrio/notices/fft2d/LICENSE
 browser/xrio/notices/fft2d/README.chromium
 browser/xrio/notices/rust-std/README.chromium
 browser/xrio/notices/siphash/README.chromium
+browser/xrio/notices/tslib/LICENSE
+browser/xrio/notices/tslib/README.chromium
 browser/xrio/notices/utf8-decoder/README.chromium
 browser/xrio/notices/v8-array-sort/README.chromium
 browser/xrio/notices/valgrind/README.chromium

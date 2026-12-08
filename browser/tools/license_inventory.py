@@ -75,6 +75,8 @@ WINDOWS_CRT = {"libcmt.lib", "libvcruntime.lib", "libucrt.lib"}
 # The version check writes a build stamp. Its script never enters the payload
 # through this action, even when a packed target depends on the stamp.
 HOST_ONLY_ACTIONS = {"gen/third_party/node/check_version_result.txt"}
+# WebUI actions use this checksum to pin their host-side Node modules.
+HOST_TOOL_PINS = {"third_party/node/node_modules.tar.gz.sha1"}
 NATIVE_BINARIES = {".bin", ".dll", ".dylib", ".exe", ".so"}
 DXC_METADATA = PurePosixPath("third_party/dawn/third_party/directx-shader-compiler/README.chromium")
 DXC_DECLARATION = ("bcrypt-solar-designer, bsd-3-clause, gpl-2.0-with-autoconf-exception, "
@@ -301,7 +303,7 @@ def source_findings(checkout, inputs, copied_digests, linked, host_only):
         path = PurePosixPath(name)
         copied = digest in copied_digests
         contributes = copied or name in linked
-        if not copied and (name in host_only or path.suffix.lower() in NOT_CONTENT):
+        if not copied and (name in host_only or name in HOST_TOOL_PINS or path.suffix.lower() in NOT_CONTENT):
             continue
         if path.name in (*METADATA_NAMES, "BUILD") or re.match(r"^(LICENSE|NOTICE|COPYING)(\.|$)", path.name, re.I):
             continue

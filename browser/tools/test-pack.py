@@ -421,6 +421,14 @@ def links_of(archive):
 
 
 class LicenseEvidenceTest(unittest.TestCase):
+    def test_browser_requires_the_complete_lighthouse_runtime_notices(self):
+        required = json.loads((REPOSITORY / pack.CREDITS_CHECKSUMS).read_text())
+        for title, folder in (("esbuild runtime", "esbuild"), ("tslib", "tslib")):
+            with self.subTest(title=title):
+                license = REPOSITORY / "browser/xrio/notices" / folder / "LICENSE"
+                digest = pack.license_digest(license.read_text())
+                self.assertEqual(required[title], {"credits": digest, "spdx": [digest]})
+
     def test_reads_spdx_headers_with_varied_comment_syntax_and_spacing(self):
         from license_inventory import header_terms, leading_comment
 
@@ -621,6 +629,22 @@ class PackTest(unittest.TestCase):
         with self.assertRaisesRegex(pack.PackError, r"CDDL-1\.0.*check_version\.js"):
             self.fixture.pack()
 
+    def test_release_pack_classifies_the_node_modules_pin_when_its_bytes_are_packed(self):
+        root = "third_party/node"
+        pin = f"{root}/node_modules.tar.gz.sha1"
+        contents = b"node module checksum fixture\n"
+        files = {
+            f"{root}/README.chromium": b"Name: Node JS\nLicense: CDDL-1.0\nShipped: no\n",
+            pin: contents,
+        }
+        graph = {"resources.pak": [f"../../{pin}"]}
+        self.capture_license_inputs(files, inputs=graph)
+        self.assertTrue(self.fixture.pack("tool-pin.tar.xz").is_file())
+        self.fixture.rebuilt("resources.pak", contents)
+        self.capture_license_inputs(files, inputs=graph)
+        with self.assertRaisesRegex(pack.PackError, r"CDDL-1\.0.*node_modules\.tar\.gz\.sha1"):
+            self.fixture.pack()
+
     def test_release_pack_checks_named_license_for_a_packed_copy_marked_shipped_no(self):
         root = "third_party/asset"
         asset = f"{root}/resources.pak"
@@ -812,12 +836,14 @@ class PackTest(unittest.TestCase):
         with self.assertRaisesRegex(pack.PackError, "xrio-browser.spdx.json gives Xrio Browser an unmatched license reference"):
             self.fixture.pack()
 
-    def test_refuses_older_fft2d_or_truncated_aom_and_ffmpeg_even_when_recorded(self):
+    def test_refuses_changed_required_license_texts_even_when_recorded(self):
         alterations = {
             "2-dim fixture": "You may distribute this ORIGINAL package",
             "Copyright terms fixture.": "",
             "Patent terms fixture.": "",
             "LGPL terms fixture.": "",
+            "esbuild runtime terms fixture.": "",
+            "tslib runtime terms fixture.": "",
         }
         for source in sorted(BUILT_LICENSES):
             for original, replacement in alterations.items():
