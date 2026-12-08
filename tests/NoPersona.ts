@@ -8,16 +8,17 @@ import { randomUUID } from "node:crypto"
 // Persona projects ask the build once, in their setup (`NoPersonaSetup.ts`),
 // and on such a build their cases that need a Persona skip, with its answer
 // as the reason (`PersonaSkips.ts`). Where the Engine presents Personas, that
-// answer is a regression, and fails the run. This module is the setup's, so it
-// imports nothing of Vitest's at run time.
+// answer is a regression, and fails every file that would skip by it. The
+// setup imports this module, so it imports nothing of Vitest's or the
+// Engine's at run time: Vitest's runner for a setup cannot load the Engine.
 
 /** How Xrio Browser starts its refusal of any Persona (`SessionContextHandler::CreateSessionContext`). */
 export const noPersonaAnswer = "persona: this build applies no Persona"
 
 declare module "vitest" {
   export interface ProvidedContext {
-    /** The build's refusal of any Persona, where it gives one and Personas are not expected; null otherwise. */
-    readonly buildAppliesNoPersona: string | null
+    /** The build's answer to a Session asked for with an empty Persona (`askBuild`): null for a Session it made, or with no build named. */
+    readonly buildPersonaAnswer: string | null
   }
 }
 
