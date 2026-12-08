@@ -5,7 +5,7 @@ import { BrowserContext, Page } from "@xrio-dev/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { gpuFeatureStatus, gpuProcessId } from "./GpuProcess.ts"
-import { closeBrowser, launch, type Launched } from "./Launch.ts"
+import { closeBrowser, launch, type Launched, launchScreen } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { listen } from "./Server.ts"
 
@@ -85,6 +85,18 @@ const drawingPage = (shown: ReadonlyArray<number>) =>
 <body style="background:#fff"><p>Xrio</p><script>
 const contents = ${JSON.stringify(shown.map(contentOf))};
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+let finished = false;
+const finish = (reading) => {
+  if (finished) return;
+  finished = true;
+  const report = document.createElement('pre');
+  report.id = 'report';
+  report.setAttribute('data-reading', JSON.stringify(reading));
+  document.body.append(report);
+};
+const hidden = () => finish({ shown: 0, error: 'the page was hidden' });
+if (document.visibilityState !== 'visible') hidden();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') hidden(); });
 (async () => {
   for (let i = 0; i < 5; i++) await frame();
   for (const html of contents) {
@@ -96,10 +108,7 @@ const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
     holder.remove();
     await frame();
   }
-  const report = document.createElement('pre');
-  report.id = 'report';
-  report.setAttribute('data-reading', JSON.stringify({ shown: contents.length }));
-  document.body.append(report);
+  finish({ shown: contents.length, error: '' });
 })();
 </script>`
 
@@ -116,12 +125,18 @@ const readingPage = (shown: ReadonlyArray<number>) =>
 <body style="background:#fff"><p>Xrio</p><script>
 const contents = ${JSON.stringify(shown.map((index) => [kinds[index]?.[0], contentOf(index)]))};
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+let finished = false;
 const finish = (reading) => {
+  if (finished) return;
+  finished = true;
   const report = document.createElement('pre');
   report.id = 'report';
   report.setAttribute('data-reading', JSON.stringify(reading));
   document.body.append(report);
 };
+const hidden = () => finish({ settled: false, quiet: -1, reads: [], error: 'the page was hidden' });
+if (document.visibilityState !== 'visible') hidden();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') hidden(); });
 (async () => {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 8;
@@ -185,7 +200,7 @@ const serve = Effect.fn("RasterPipelines.serve")(function*() {
   return `http://127.0.0.1:${yield* listen(server)}/`
 })
 
-const Drawn = Schema.Struct({ shown: Schema.Int })
+const Drawn = Schema.Struct({ shown: Schema.Int, error: Schema.String })
 
 const KindRead = Schema.Struct({ name: Schema.String, read: Schema.Finite, gap: Schema.Finite })
 type KindRead = typeof KindRead.Type
@@ -237,6 +252,26 @@ const readHalves: ReadonlyArray<ReadonlyArray<number>> = [0, 1].map((half) =>
 
 const navigateOptions = { maxWait: "30 seconds", until: "load" } as const
 
+// Headless on macOS, a window that another window covers is hidden: about a
+// second after its page loads, the page stops drawing and gets no more
+// frames. Every window opens at the same place, so each Session's window is
+// moved to a half of the screen of its own.
+const placeWindow = Effect.fn("RasterPipelines.placeWindow")(
+  function*(connection: Launched, page: Page.Page, half: 0 | 1) {
+    const { windowId } = yield* connection.send("Browser.getWindowForTarget", { targetId: page.targetId })
+    yield* connection.send("Browser.setWindowBounds", {
+      windowId,
+      bounds: {
+        left: half * launchScreen.width / 2,
+        top: 0,
+        width: launchScreen.width / 2 - 60,
+        height: launchScreen.height - 80,
+        windowState: "normal"
+      }
+    })
+  }
+)
+
 /**
  * One trial in `connection`'s browser, its pages served from `base`: a
  * Session's page draws the kinds at `drawn`, then stays open on an empty
@@ -247,11 +282,14 @@ const trial = Effect.fn("RasterPipelines.trial")(
   function*(connection: Launched, base: string, drawn: ReadonlyArray<number>) {
     const gpu = yield* gpuProcessId(connection)
     const drawing = yield* Page.open(yield* BrowserContext.make(connection))
+    yield* placeWindow(connection, drawing, 0)
     yield* Page.navigate(drawing, `${base}draw?show=${drawn.join(",")}`, navigateOptions)
-    const { shown } = yield* reportOf(drawing, Drawn, { attribute: "data-reading" })
+    const { error: drawError, shown } = yield* reportOf(drawing, Drawn, { attribute: "data-reading" })
+    assert.strictEqual(drawError, "", "the drawing page stayed visible")
     assert.strictEqual(shown, drawn.length, "the drawing page showed each of its kinds")
     yield* Page.navigate(drawing, `${base}blank`, navigateOptions)
     const reading = yield* Page.open(yield* BrowserContext.make(connection))
+    yield* placeWindow(connection, reading, 1)
     const reads: Array<KindRead> = []
     for (const half of readHalves) {
       yield* Page.navigate(reading, `${base}read?show=${half.join(",")}`, navigateOptions)
