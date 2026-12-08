@@ -3874,10 +3874,10 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         const browser = win32.join(parent, "chrome.exe")
         yield* windowsProgram(browser, windowsBrowserScript(later))
         assert.strictEqual(yield* BrowserBuilds.versionOf(browser), later)
-        // A file that does not start says no version.
-        const plain = win32.join(parent, "plain.exe")
-        writeFileSync(plain, "x")
-        assert.include((yield* Effect.flip(BrowserBuilds.versionOf(plain))).message, "does not say its version")
+        // A program that starts and never answers, as one that is no browser, says no version within the limit.
+        const silent = win32.join(parent, "silent.exe")
+        yield* windowsProgram(silent, "setInterval(() => {}, 1_000)\n")
+        assert.include((yield* Effect.flip(BrowserBuilds.versionOf(silent))).message, "does not say its version")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 120_000 }
   )
