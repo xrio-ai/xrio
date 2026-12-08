@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { assert, describe, layer } from "@effect/vitest"
+import { assert, describe, it, layer } from "@effect/vitest"
 import { exportedSpans } from "@xrio-dev/driver/test/ExportedSpans"
 import { listen } from "@xrio-dev/engine/test/Servers"
 import { Cause, Effect, Exit, FileSystem, Option } from "effect"
 import { chmodSync, realpathSync } from "node:fs"
 import { createServer } from "node:http"
+import { urlSecretsLeftOut } from "xrio-contract"
 import { joinedAsWritten } from "../src/Folders.ts"
 import * as LinuxMove from "../src/LinuxMove.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
@@ -16,11 +17,12 @@ import * as VerifiedDownload from "../src/VerifiedDownload.ts"
  * Folders below the folder `below` whose paths hold user info, each with the
  * secret a cleaned naming must leave out: three named as a path the system
  * resolved writes `https://` with one `/`, with a password, one with a raw
- * space in it, one with a raw `?` and one with a raw `#` before its end; and
- * one made as
+ * space in it, one with a raw `?` and one with a raw `#` before its end; one
+ * made as
  * `//sample-user@example.test`, a URL with no scheme, then named as the
  * system resolves it, with one `/`, so that its user info no longer reads as
- * a URL's.
+ * a URL's; and two with a raw `@` in a query and in a fragment, whose secret
+ * is what follows it.
  */
 const secretFolders: ReadonlyArray<{ readonly at: (below: string) => string; readonly secret: string }> = [
   { at: (below) => joinedAsWritten(below, "https:", "reader:sample password@example.test"), secret: "sample password" },
@@ -29,7 +31,15 @@ const secretFolders: ReadonlyArray<{ readonly at: (below: string) => string; rea
     secret: "sample-prefix"
   },
   { at: (below) => joinedAsWritten(below, "https:", "reader:sample-hash#tail@example.test"), secret: "sample-hash" },
-  { at: (below) => `${below}//sample-user@example.test`, secret: "sample-user" }
+  { at: (below) => `${below}//sample-user@example.test`, secret: "sample-user" },
+  {
+    at: (below) => joinedAsWritten(below, "https:", "example.test", "p?token=a@sample-query-tail"),
+    secret: "sample-query-tail"
+  },
+  {
+    at: (below) => joinedAsWritten(below, "https:", "example.test", "p#a@sample-fragment-tail"),
+    secret: "sample-fragment-tail"
+  }
 ]
 
 /** The message `exit`'s failure gives, or none. */
@@ -124,5 +134,33 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("PathN
           }
         }
       }).pipe(Effect.scoped))
+  })
+})
+
+describe("PathNaming.cleaned", () => {
+  it("names a path whose first ? or # comes before its last @ by the mark alone, since no reading tells which holds a secret", () => {
+    for (
+      const path of [
+        "/cache/https:/example.test/p?token=a@tail/xrio",
+        "/cache/https:/example.test/p#a@tail/xrio",
+        "/cache/https:/reader:prefix?tail@example.test/xrio",
+        "/cache/https:/reader:prefix#tail@example.test/xrio"
+      ]
+    ) {
+      assert.strictEqual(PathNaming.cleaned.path(path), urlSecretsLeftOut, path)
+    }
+  })
+
+  it("names any other path by what lies between its last @ and the first ? or # after it", () => {
+    assert.strictEqual(
+      PathNaming.cleaned.path("/cache/https:/reader:secret@example.test/p?token=a#b/xrio"),
+      `example.test/p ${urlSecretsLeftOut}`
+    )
+    assert.strictEqual(
+      PathNaming.cleaned.path("/cache/https:/reader:secret@example.test/xrio"),
+      `example.test/xrio ${urlSecretsLeftOut}`
+    )
+    assert.strictEqual(PathNaming.cleaned.path("/cache?part=1/xrio"), `/cache ${urlSecretsLeftOut}`)
+    assert.strictEqual(PathNaming.cleaned.path("/cache/xrio"), "/cache/xrio")
   })
 })

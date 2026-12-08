@@ -70,7 +70,8 @@ const notWhole = ` is not loaded: The module's ${WidevineFolder.libraryPath.join
  * below the test's own, with the secret its warning must not hold, if any:
  * a name that holds `?` and `#`, as a plain path may; names that read as a
  * URL with a password, one with a raw space in it, one with a raw `#` before
- * its end, or a query, as a path the system resolved writes `https://` with
+ * its end, or a query, or a query or a fragment with a raw `@`, whose secret
+ * is what follows it, as a path the system resolved writes `https://` with
  * one `/`; and a name after `//`, a URL with no scheme, whose user info the
  * system's resolution leaves after a single `/`.
  */
@@ -81,7 +82,9 @@ const awkwardCaches: ReadonlyArray<{ readonly names: ReadonlyArray<string>; read
   { names: ["https:", "reader:sample password@example.test"], secret: "sample password" },
   { names: ["", "sample-user@example.test"], secret: "sample-user" },
   { names: ["https:", "reader:sample-hash#tail@example.test"], secret: "sample-hash" },
-  { names: ["https:", "example.test", "p?token=sample-token"], secret: "sample-token" }
+  { names: ["https:", "example.test", "p?token=sample-token"], secret: "sample-token" },
+  { names: ["https:", "example.test", "p?token=a@sample-query-tail"], secret: "sample-query-tail" },
+  { names: ["https:", "example.test", "p#a@sample-fragment-tail"], secret: "sample-fragment-tail" }
 ]
 
 /** Puts a module in the Widevine folder of the folder for caches `caches`, and changes its library since. */

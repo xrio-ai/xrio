@@ -30,20 +30,27 @@ export const asWritten: PathNaming = {
 const cutMark = ` ${urlSecretsLeftOut}`
 
 /**
- * A path as `cleaned` names it: everything up to its last `@` goes, then
- * everything from its first `?` or `#` in what is left, ending with a mark
- * when anything was cut. Up to the `@` whatever comes before it, since a
- * path the system resolved no longer reads as a URL: it writes a folder
- * named `//user@host` as `/user@host`, whose user info a cut that looks for
- * a URL would leave whole. And the `@` first, unlike a request's target
- * (`CallerText.withoutTargetSecrets`), since a folder's name is decoded: a
- * password in it may hold a raw `?` or `#`, which would end the cut before
- * the `@` and leave the password's start.
+ * A path as `cleaned` names it, in one of two forms. Where its first `?` or
+ * `#` comes before its last `@`, by the mark alone: a folder's name is
+ * decoded, so a password may hold a raw `?` or `#`, and a query or a
+ * fragment may hold a raw `@`, and no reading of the path tells which it
+ * holds. Otherwise by what lies between its last `@` and the first `?` or
+ * `#` after it, ending with the mark when anything was cut. Up to the `@`
+ * whatever comes before it, since a path the system resolved no longer reads
+ * as a URL: it writes a folder named `//user@host` as `/user@host`, whose
+ * user info a cut that looks for a URL would leave whole.
+ *
+ * These two are the only readings of a path's shape the cut makes: a path
+ * that is not plainly the second is named by the mark alone, rather than by
+ * a reading of its own.
  */
 const cutPath = (path: string): string => {
-  const afterUserInfo = path.slice(path.lastIndexOf("@") + 1)
-  const secretsStart = afterUserInfo.search(/[?#]/u)
-  const kept = secretsStart === -1 ? afterUserInfo : afterUserInfo.slice(0, secretsStart)
+  const userInfoEnd = path.lastIndexOf("@")
+  const secretsStart = path.search(/[?#]/u)
+  if (secretsStart !== -1 && secretsStart < userInfoEnd) return urlSecretsLeftOut
+  const afterUserInfo = path.slice(userInfoEnd + 1)
+  const queryStart = afterUserInfo.search(/[?#]/u)
+  const kept = queryStart === -1 ? afterUserInfo : afterUserInfo.slice(0, queryStart)
   return kept === path ? path : kept + cutMark
 }
 

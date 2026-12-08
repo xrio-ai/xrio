@@ -140,9 +140,10 @@ const atStart = (home: string, env: Readonly<Record<string, string>>, file?: Uin
  * Folders for caches below the home folder `home` whose paths read as a URL
  * with user info, each with the secret no span may export: two as a path the
  * system resolved writes `https://` with one `/`, with a password, one with a
- * raw space in it and one with a raw `?` before its end; and one whose `//`
+ * raw space in it and one with a raw `?` before its end; one whose `//`
  * starts a URL with no scheme, which the system resolves to a path of one
- * `/`, whose user info no longer reads as a URL's.
+ * `/`, whose user info no longer reads as a URL's; and two with a raw `@` in
+ * a query and in a fragment, whose secret is what follows it.
  */
 const awkwardCaches: ReadonlyArray<{ readonly at: (home: string) => string; readonly secret: string }> = [
   { at: (home) => joinedAsWritten(home, "https:", "reader:sample password@example.test"), secret: "sample password" },
@@ -150,7 +151,15 @@ const awkwardCaches: ReadonlyArray<{ readonly at: (home: string) => string; read
     at: (home) => joinedAsWritten(home, "https:", "reader:sample-prefix?tail@example.test"),
     secret: "sample-prefix"
   },
-  { at: (home) => `${home}//sample-user@example.test`, secret: "sample-user" }
+  { at: (home) => `${home}//sample-user@example.test`, secret: "sample-user" },
+  {
+    at: (home) => joinedAsWritten(home, "https:", "example.test", "p?token=a@sample-query-tail"),
+    secret: "sample-query-tail"
+  },
+  {
+    at: (home) => joinedAsWritten(home, "https:", "example.test", "p#a@sample-fragment-tail"),
+    secret: "sample-fragment-tail"
+  }
 ]
 
 /**
