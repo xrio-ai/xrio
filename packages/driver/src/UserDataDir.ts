@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
+import { Clock, Duration, Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
 import { connect, createServer, type Server } from "node:net"
 import { hostname } from "node:os"
 import { basename, dirname, join } from "node:path"
@@ -9,7 +9,7 @@ import { decimal, statusField } from "./ProcStatus.ts"
  * How the temporary directories that `make` creates, one per launch, are
  * named. Each holds the browser's user data directory, `user-data`, its
  * temporary directory on Linux and macOS, `tmp`, and beside them what the
- * launch alone uses: the socket that holds the directory, its record and, for
+ * launch alone uses: what holds the directory, its record and, for
  * a browser with windows on Linux, the X server's cookie. Beside the user data
  * directory, they are out of reach of the browser's network service, which on
  * Linux may open any file under it: its sandbox's broker allows it everything
@@ -38,17 +38,39 @@ const removalPrefix = "xrio-removed-"
 const asideOf = (launchDirectory: string) =>
   join(dirname(launchDirectory), `${removalPrefix}${basename(launchDirectory).slice(prefix.length)}`)
 
-/** The socket the launcher listens on while it holds the directory. */
-const launcherSocket = "xrio-launcher"
+/**
+ * What holds the directory while its launcher runs: on Linux and macOS, a
+ * socket the launcher listens on; on Windows, a file the launcher keeps open
+ * (`holdsDirectories`).
+ */
+const launcherHold = "xrio-launcher"
 
 /** The file that names the host and, once started, the browser using the directory. */
 const recordFile = "xrio-browser.json"
 
 /**
- * Whether a launch holds its directory, which needs Unix sockets on a path:
- * on Windows, Node's local sockets are named pipes, outside the directory.
+ * Whether a launch holds its directory with a socket, which needs Unix
+ * sockets on a path: on Windows, Node's local sockets are named pipes,
+ * outside the directory. There it holds it with a file it keeps open in it
+ * instead, since Windows refuses to rename a directory that holds an open
+ * file, as it refuses one whose browser runs, the test a later launch makes
+ * (`removeIfReleased`).
  */
 const holdsDirectories = process.platform !== "win32"
+
+/**
+ * How old, by its creation time, a launch's directory on Windows must be
+ * before a later launch may take it as abandoned: from its creation until
+ * its launcher opens the file that holds it, nothing does, and a minute is
+ * far past that moment.
+ */
+const releasedAfter = Duration.minutes(1)
+
+/**
+ * How long the removal of a launcher's own directory on Windows is tried
+ * again, every 100 ms, while a file in it is held (`removeOwn`).
+ */
+const ownRemovalRetries = Schedule.both(Schedule.spaced("100 millis"), Schedule.during("5 seconds"))
 
 /**
  * Who uses a launch's directory: the host, by its name and, on Linux, its
@@ -177,21 +199,47 @@ const moveAside = Effect.fn("UserDataDir.moveAside")(function*(launchDirectory: 
 })
 
 /**
+ * Whether a failed removal is tried again: on Windows, where a file that
+ * another process still holds cannot be removed, by Node's `EBUSY` or
+ * `EPERM`.
+ */
+const heldOnWindows = (error: PlatformError.PlatformError) =>
+  process.platform === "win32" && ["Busy", "PermissionDenied"].includes(error.reason._tag)
+
+/**
  * Removes the directory `make` created, from where `movedAside` put it, or
- * in place if it could not be moved. A removal that fails is logged; on
- * Linux and macOS, a later launch removes a directory moved aside. The
- * browser's close waits for its child processes before this, but only for
- * those it listed (`Browser.launch`): on Windows, a child started after the
- * first list, as a network service started again, that still holds a file
- * once the connection is lost can make the removal fail, and no later launch
- * removes the directory there yet.
+ * in place if it could not be moved. A removal that fails is logged, and a
+ * later launch removes a directory moved aside.
+ *
+ * On Windows, the browser's close has waited for the browser and the child
+ * processes it listed to end before this (`Browser.launch`), yet files the
+ * browser wrote as it ended were still held, in a few launches in a hundred,
+ * by a process outside those it lists, for which nothing can wait. So there
+ * a removal refused for a held file is tried again for up to 5 s
+ * (`ownRemovalRetries`), and a warning says when that was needed, naming the
+ * file first held and how long it took.
  */
 const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   launchDirectory: string,
   movedAside: Effect.Effect<boolean, never, FileSystem.FileSystem>
 ) {
   const path = (yield* movedAside) ? asideOf(launchDirectory) : launchDirectory
+  const firstTry = yield* Clock.currentTimeMillis
+  let firstHeld: PlatformError.PlatformError | undefined
   yield* (yield* FileSystem.FileSystem).remove(path, { recursive: true, force: true }).pipe(
+    Effect.tapError((error) => Effect.sync(() => void (firstHeld ??= error))),
+    Effect.retry({ while: heldOnWindows, schedule: ownRemovalRetries }),
+    Effect.tap(() =>
+      firstHeld === undefined ? Effect.void : Effect.gen(function*() {
+        yield* Effect.logWarning("The launch's directory was removed only once a file in it was let go").pipe(
+          Effect.annotateLogs({
+            directory: path,
+            held: firstHeld.message,
+            waited: Duration.format(Duration.millis((yield* Clock.currentTimeMillis) - firstTry))
+          })
+        )
+      })
+    ),
     Effect.catch((error) =>
       Effect.logWarning("Could not remove the launch's directory").pipe(
         Effect.annotateLogs({ directory: path, reason: error.message })
@@ -222,26 +270,36 @@ interface Directories {
   readonly temporaryDirectory: string
 }
 
+/** Warns that a launch's directory could not be held, so that a later launch leaves it. */
+const unheld = (launchDirectory: string) => (error: Error) =>
+  Effect.logWarning("A later launch cannot remove this launch's directory if this process is killed").pipe(
+    Effect.annotateLogs({ directory: launchDirectory, reason: error.message })
+  )
+
 /**
  * Creates a launch's temporary directory in `directory`, with the browser's
  * user data and temporary directories in it, and holds it until the scope
  * closes, which removes it. It records this host, then holds the directory with
  * a Unix socket in it, which this process listens on. Once it listens, a
  * refused connection means every thread of this process has ended, in whatever
- * PID namespace it ran, which a process id cannot tell. On Linux and macOS
- * only: on Windows, Node's local sockets are named pipes, outside the
- * directory, so it is neither recorded nor held there, and a later launch
- * leaves it. Should the socket not open, for example because the directory's
- * path is too long for one, the directory is still made, with a warning: a
- * later launch will not remove it if this process is killed.
+ * PID namespace it ran, which a process id cannot tell. On Windows, where
+ * Node's local sockets are named pipes, outside the directory, it records
+ * nothing and holds the directory with a file it keeps open in it instead,
+ * which keeps a later launch from renaming the directory, the test of an
+ * abandoned one there (`removeAbandoned`). Should the socket not open, for
+ * example because the directory's path is too long for one, or the file not
+ * open, the directory is still made, with a warning: a later launch will not
+ * remove it if this process is killed, but for a later launch on Windows
+ * once it is a minute old and nothing else holds it.
  *
  * Closing the scope moves the directory aside, as `xrio-removed-*`, while
  * the socket still listens, then closes the socket and removes the
  * directory. Closing the socket removes its file, so a directory still in
  * place would have no socket, and a later launch would leave it; moved
  * aside, a later launch removes it, should this process be killed before
- * the removal ends or the removal fail. A directory that cannot be moved is
- * removed in place, with a warning.
+ * the removal ends or the removal fail. On Windows it closes the file first,
+ * since the directory cannot be moved while it is open. A directory that
+ * cannot be moved is removed in place, with a warning.
  */
 export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -260,17 +318,14 @@ export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
         // Nothing is read from a connection: that it connects is the answer.
         const server = createServer((socket) => socket.destroy())
         server.once("error", (error) => resume(Effect.fail(error)))
-        server.listen(`${launchDirectory}/${launcherSocket}`, () => resume(Effect.succeed(server.unref())))
+        server.listen(`${launchDirectory}/${launcherHold}`, () => resume(Effect.succeed(server.unref())))
       }),
       (server) =>
         Effect.andThen(movedAside, Effect.callback<void>((resume) => void server.close(() => resume(Effect.void))))
-    ).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("A later launch cannot remove this launch's directory if this process is killed").pipe(
-          Effect.annotateLogs({ directory: launchDirectory, reason: error.message })
-        )
-      )
-    )
+    ).pipe(Effect.catch(unheld(launchDirectory)))
+  } else {
+    // Closed with the scope, before the directory's own release removes it.
+    yield* fileSystem.open(join(launchDirectory, launcherHold), { flag: "w" }).pipe(Effect.catch(unheld(launchDirectory)))
   }
   const directories: Directories = {
     launchDirectory,
@@ -290,7 +345,7 @@ export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
  * at once, behind an empty file. Since process ids are reused, on Linux the
  * record also says when the browser started. Written right after the
  * browser starts, so before it answers and any Session can store anything
- * there. Not on Windows, where `make` holds no directory.
+ * there. Not on Windows, where `make` writes no record.
  */
 export const recordBrowser = Effect.fn("UserDataDir.recordBrowser")(function*(
   launchDirectory: string,
@@ -309,7 +364,7 @@ export const recordBrowser = Effect.fn("UserDataDir.recordBrowser")(function*(
  */
 const isHeld = Effect.fn("UserDataDir.isHeld")((launchDirectory: string) =>
   Effect.callback<boolean | undefined>((resume) => {
-    const socket = connect({ path: `${launchDirectory}/${launcherSocket}` })
+    const socket = connect({ path: `${launchDirectory}/${launcherHold}` })
     socket.once("connect", () => {
       socket.destroy()
       resume(Effect.succeed(true))
@@ -437,6 +492,25 @@ const removeIfAbandoned = Effect.fn("UserDataDir.removeIfAbandoned")(function*(p
 }, (effect) => Effect.ignore(effect))
 
 /**
+ * Removes `path`, on Windows, if it is a launch's directory that nothing
+ * holds: this user's directory, not a link, at least `releasedAfter` old by
+ * its creation time, that can be renamed aside. Windows refuses, with
+ * `EPERM`, to rename a directory that holds a file some process keeps open,
+ * as its launcher keeps one (`make`) and its browser keeps its profile's
+ * while it runs, so a rename that succeeds finds both ended, and the
+ * directory is then out of their reach. A directory younger than
+ * `releasedAfter` may be one whose launcher has not yet opened its file, and
+ * is left.
+ */
+const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(path: string) {
+  if (!(yield* isOwnDirectory(path))) return
+  const { birthtime } = yield* (yield* FileSystem.FileSystem).stat(path)
+  const now = yield* Clock.currentTimeMillis
+  if (Option.isNone(birthtime) || now - birthtime.value.getTime() < Duration.toMillis(releasedAfter)) return
+  yield* removeAside(path)
+}, (effect) => Effect.ignore(effect))
+
+/**
  * Removes the directories in `directory` that `make` created and that outlived
  * the process that launched their browser, killed without removing them, by
  * SIGKILL, an out-of-memory kill or a power loss: their profiles, their
@@ -445,10 +519,9 @@ const removeIfAbandoned = Effect.fn("UserDataDir.removeIfAbandoned")(function*(p
  * so an Engine that starts removes what a killed one left. It also removes the
  * directories moved aside to be removed, `xrio-removed-*`, which another
  * launcher may still be removing, since a launcher removes its own a moment
- * after moving it aside. On Linux and macOS only, where `make` holds its
- * directories.
+ * after moving it aside.
  *
- * It removes this user's directories, never a link:
+ * On Linux and macOS, it removes this user's directories, never a link:
  *
  * - one whose launcher's socket refuses connections and whose record names
  *   this host. Its browser closes once its launcher has gone, which can take
@@ -477,17 +550,24 @@ const removeIfAbandoned = Effect.fn("UserDataDir.removeIfAbandoned")(function*(p
  * process in the browser's process group has ended. And hosts
  * that share the directory must have different names: a record is this
  * host's when its kernel's boot id or its host name is this one's.
+ *
+ * On Windows, where no record says who uses a directory, it removes this
+ * user's directories, never a link, that are at least a minute old and that
+ * Windows lets it rename: one whose launcher still holds it, whose browser
+ * still runs, or in which any other process keeps a file open, it leaves
+ * (`removeIfReleased`). A directory moved aside, `xrio-removed-*`, it
+ * removes as on Linux and macOS. The temporary directory is the user's own
+ * there, so another user's directories are not in it.
  */
 export const removeAbandoned = Effect.fn("UserDataDir.removeAbandoned")(function*(directory: string) {
-  if (!holdsDirectories) return
   const fileSystem = yield* FileSystem.FileSystem
   const names = yield* fileSystem.readDirectory(directory).pipe(Effect.orElseSucceed(() => []))
   for (const name of names) {
-    const path = `${directory}/${name}`
+    const path = join(directory, name)
     if (name.startsWith(removalPrefix)) {
       if (yield* isOwnDirectory(path).pipe(Effect.orElseSucceed(() => false))) yield* remove(path)
     } else if (name.startsWith(prefix)) {
-      yield* removeIfAbandoned(path)
+      yield* holdsDirectories ? removeIfAbandoned(path) : removeIfReleased(path)
     }
   }
 })

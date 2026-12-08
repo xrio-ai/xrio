@@ -1495,13 +1495,14 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * the system folder, of the browser and its child processes; where that
  * folder cannot be read, Windows refuses to start `taskkill.exe`, or
  * `taskkill.exe` exits with an error, Node's own kill stops the browser
- * alone, and its child processes can be left running. First, on Linux and
- * macOS, it removes the
+ * alone, and its child processes can be left running. First, it removes the
  * temporary profiles left by launchers killed before they could remove them,
- * without waiting for their browsers to close: a profile whose browser is
- * still closing in this PID namespace goes once it has, while this browser
- * runs, and one whose browser runs in another goes at once, behind an empty
- * file. See `UserDataDir.removeAbandoned`. On Linux, once the browser
+ * without waiting for their browsers to close: on Linux and macOS, a
+ * profile whose browser is still closing in this PID namespace goes once it
+ * has, while this browser runs, and one whose browser runs in another goes
+ * at once, behind an empty file; on Windows, one a minute old that nothing
+ * holds open goes, and one whose browser still runs is left to a later
+ * launch. See `UserDataDir.removeAbandoned`. On Linux, once the browser
  * answers, it warns if the network service runs without its sandbox: see
  * `checkNetworkServiceSandbox`.
  */
