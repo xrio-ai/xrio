@@ -21,13 +21,10 @@ proprietary_codecs = true
 ffmpeg_branding = "Chrome"
 is_component_ffmpeg = true
 
-# No Widevine until the user-supplied module is supported. Turning its
-# support on also registers Chromium's automatic download of Widevine from
-# Google's servers, which Xrio must never start on its own: in
-# third_party/widevine/cdm/widevine.gni, enable_widevine_cdm_component follows
-# enable_widevine and cannot be set on its own. Pages see Widevine as unavailable, as they will until a user
-# supplies it.
-enable_widevine = false
+# enable_widevine is not set here: xrio/widevine.gni says where it is on,
+# Linux on x64 alone. There the browser loads a module only from the folder
+# the component's hint file in the user data directory names. Without one,
+# pages see Widevine as unavailable.
 
 # UnRAR's license is incompatible with the AGPL. Safe Browsing then simply
 # does not look inside RAR archives, which pages cannot observe.

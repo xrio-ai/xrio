@@ -13,13 +13,17 @@ import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
 import { lowDiskRefusal } from "../reference/Allowed.ts"
 import { answerWithin } from "../reference/Probe.ts"
 import { openRegularPage } from "../RegularPage.ts"
-import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched } from "./Launch.ts"
+import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched, launchScreen } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 
 const manifestIdentifier = "ceofaddefefcbblgcgnibnonglccbfja"
 /** The ScreenAI library's component, which Chrome's PDF viewer asks for to read text in images. */
 const screenAiIdentifier = "mfhmdacoffpmifoibamicehhklffanao"
+/** Widevine's component, whose module only a user supplies. */
+const widevineIdentifier = "oimompecagnajdejgnnjijobebaeigek"
+/** The subresource filter's rules, a component every browser registers at startup. */
+const subresourceFilterIdentifier = "gcmjkmgdlgnkkcocmoeiminaijmmjnii"
 const UpdateRequest = Schema.fromJsonString(Schema.Struct({
   request: Schema.Struct({ apps: Schema.Array(Schema.Struct({ appid: Schema.String, version: Schema.String })) })
 }))
@@ -217,22 +221,37 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
   pageServer.on("tlsClientError", () => failedPageHandshakes++)
   const port = yield* listen(updateServer)
   const pagePort = yield* listen(pageServer)
+  // Every updater request must match the pinned protocol. Unexpected bodies
+  // intentionally fail instead of becoming false silence.
+  const readUpdateRequests = Effect.fn("ComponentUpdate.updateRequests")(() =>
+    Effect.forEach(requests, (request) =>
+      Schema.decodeEffect(UpdateRequest)(request.body).pipe(
+        Effect.map((payload) => ({ elapsedMs: request.elapsedMs, apps: payload.request.apps }))
+      ))
+  )
   const readRequestsFor = Effect.fn("ComponentUpdate.requestsFor")(function*(identifier: string) {
-    const received: Array<{ elapsedMs: number; version: string }> = []
-    for (const request of requests) {
-      // Every updater request must match the pinned protocol. Unexpected
-      // bodies intentionally fail instead of becoming false silence.
-      const payload = yield* Schema.decodeEffect(UpdateRequest)(request.body)
-      for (const app of payload.request.apps) {
-        if (app.appid === identifier) {
-          received.push({ elapsedMs: request.elapsedMs, version: app.version })
-        }
-      }
-    }
-    return received
+    return (yield* readUpdateRequests()).flatMap((request) =>
+      request.apps
+        .filter((app) => app.appid === identifier)
+        .map((app) => ({ elapsedMs: request.elapsedMs, version: app.version }))
+    )
   })
   const readManifestRequests = () => readRequestsFor(manifestIdentifier)
+  const readAskedComponents = Effect.fn("ComponentUpdate.askedComponents")(function*() {
+    return new Set((yield* readUpdateRequests()).flatMap((request) => request.apps.map((app) => app.appid)))
+  })
   const trust = `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
+  // The browser connects directly, whatever proxy the system names, since the
+  // rules that map names to the fixture apply to no proxied request.
+  const direct = "--no-proxy-server"
+  // Google's update server's name reaches the fixture and every other name
+  // nothing: the first rule that matches a name applies.
+  const googleAlone = (...componentOptions: ReadonlyArray<string>) => [
+    `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}, MAP * ~NOTFOUND`,
+    direct,
+    trust,
+    `--component-updater=${componentOptions.join(",")}`
+  ]
   const updaterContacts = () => ({ requests: requests.length, googleConnections, failedHandshakes })
   const ownServer = (...options: ReadonlyArray<string>) => [
     `--component-updater=${[`url-source=https://127.0.0.1:${port}/update`, ...options].join(",")}`,
@@ -255,8 +274,18 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
       trust,
       `--component-updater=url-source=https://${googleUpdateHost}${googleUpdatePath}`
     ],
+    /**
+     * Puts the fixture in the place of Google's update server, by its name,
+     * and no other name reaches anything, for a browser started without the
+     * driver's settings against background requests; its first scheduled
+     * check comes 10 seconds after the first component registers instead of
+     * a minute.
+     */
+    googleAloneFast: googleAlone("fast-update"),
+    /** As `googleAloneFast`, with the fixture named as the user's own update server. */
+    googleAloneAsOwnServerFast: googleAlone(`url-source=https://${googleUpdateHost}${googleUpdatePath}`, "fast-update"),
     /** Puts the fixture in the place of Google's update server, by its name. */
-    googleSwitches: [`--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`, trust],
+    googleSwitches: [`--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`, direct, trust],
     /**
      * What the updater sent the fixture: the requests it read, the
      * connections that named Google's host, whether or not the browser took
@@ -272,11 +301,52 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     manifestRequests: readManifestRequests,
     /** Each request that asked for the component `identifier`, with when it came and the version it named. */
     requestsFor: readRequestsFor,
+    /** Every component any request asked for. */
+    askedComponents: readAskedComponents,
     firstManifestRequest: () => until(readManifestRequests().pipe(Effect.map((received) => received[0]))),
     pageRequests: () => pageRequests,
     /** The handshakes with the pages' server that failed, none of them the updater's. */
     failedPageHandshakes: () => failedPageHandshakes
   }
+})
+
+/**
+ * Whether a switch of the driver's is one a browser needs to be controlled
+ * at all: its pipe, its user data directory, headless mode and the page it
+ * opens.
+ */
+const controlSwitch = (argument: string) =>
+  argument === "--remote-debugging-pipe" || argument.startsWith("--user-data-dir=") || argument === "--headless" ||
+  argument === "about:blank"
+
+/**
+ * Starts the browser as a user starts it, with `switches` for the fixture and
+ * the driver's switches for its control alone: on a user data directory of
+ * its own that the driver has not prepared, with none of the driver's
+ * request settings.
+ */
+const launchAsUser = Effect.fn("ComponentUpdate.launchAsUser")(function*(switches: ReadonlyArray<string>) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-as-user-" })
+  // The driver's switches as `launch` gives them, which it refuses to leave
+  // out when they differ from its own.
+  const driverSwitches = Browser.switches({
+    executablePath: "",
+    headless: true,
+    screen: launchScreen,
+    webRtcPolicy: "default",
+    environment: {}
+  }, userDataDir)
+  return yield* launch(
+    switches,
+    userDataDir,
+    {},
+    { disabledFeatures: [], enabledFeatures: [], sync: true },
+    undefined,
+    true,
+    undefined,
+    driverSwitches.filter((argument) => !controlSwitch(argument))
+  )
 })
 
 /**
@@ -551,6 +621,29 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       }),
     { timeout: 240_000 }
   )
+  it.effect("a server the user named is never asked for Widevine", () =>
+    Effect.gen(function*() {
+      // With no server of the user's own, the browser started as a user
+      // starts it asks Google's update server nothing, Widevine's module
+      // included, by the fast schedule's first check, 10 seconds after the
+      // first component registers.
+      const silent = yield* serve()
+      const unnamed = yield* launchAsUser(silent.googleAloneFast)
+      yield* Effect.sleep("20 seconds")
+      assert.deepEqual(silent.updaterContacts(), noContact)
+      yield* closeBrowser(unnamed)
+      // With Google's update server named as the user's own, that check asks
+      // for every component registered at startup, the subresource filter's
+      // rules among them, and Widevine's without the patch that leaves it
+      // unregistered, whose answer could have the module downloaded.
+      const fixture = yield* serve()
+      const named = yield* launchAsUser(fixture.googleAloneAsOwnServerFast)
+      const asked = yield* until(
+        fixture.askedComponents().pipe(Effect.map((ids) => ids.has(subresourceFilterIdentifier) ? ids : undefined))
+      )
+      assert.notInclude([...asked], widevineIdentifier, `the components the check asked for: ${[...asked].join(", ")}`)
+      yield* closeBrowser(named)
+    }), { timeout: 180_000 })
   it.effect("an installed manifest still resolves page AI availability", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
