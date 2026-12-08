@@ -25,6 +25,7 @@
 # It calls GitHub's API with gh, which reads the job's token from GH_TOKEN,
 # and reads the answers with Python on standard input.
 set -euo pipefail
+unset CDPATH
 
 die() {
   echo "::error::$*" >&2
