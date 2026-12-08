@@ -28,7 +28,7 @@ import {
   timeoutMsLimits
 } from "xrio-contract"
 import { maxPartLength } from "./McpParts.ts"
-import { cleanedText, needsNoEscape, printableLine } from "./Output.ts"
+import { cleanedText, needsNoEscape, onOneLine, printableLine } from "./Output.ts"
 
 // How the MCP server writes what its tools obtained, as Markdown: each page
 // under a short header of what the Engine knows of it, then its content
@@ -65,16 +65,21 @@ export const counted = (count: number) => count.toLocaleString("en-US")
 const plural = (count: number, noun: string) => `${counted(count)} ${noun}${count === 1 ? "" : "s"}`
 
 /**
- * A header's value as a line's text: on one line, as `xrio`'s own output
- * writes text from outside (`printableLine`), its line breaks escaped, so
- * that no value can start a line of its own; and each backtick escaped with
- * a backslash, which CommonMark reads as the backtick alone, since
- * `printableLine` doubles every backslash the text holds. So no value opens
- * a code span, as the URL an error's message names could, whose host may
- * hold backticks: a message has no bound, and a part ends within a line
- * longer than half a part (`partEnd`), so it could end inside one.
+ * A header's value as a line's text, which a CommonMark reader reads back as
+ * the value itself: each backslash and each backtick escaped with a
+ * backslash, so that the reader takes each as itself, a backslash before
+ * punctuation or at a line's end included, and in a link's destination too,
+ * which so leads where the value names; then each control character, the
+ * line break and the tab included, and each format character, written as its
+ * JavaScript escape (`onOneLine`), so that no value starts a line of its own
+ * or acts on a client. Other Markdown in the value, such as emphasis or a
+ * link, is still read as Markdown. So no value opens a code span, as the URL
+ * an error's message names could, whose host may hold backticks: a message
+ * has no bound, and a part ends within a line longer than half a part
+ * (`partEnd`), so it could end inside one. The terminal reads the same text
+ * with `printableLine`'s escapes instead, which are its reader's.
  */
-const headerText = (text: string) => printableLine(text).replaceAll("`", "\\`")
+const headerText = (text: string) => onOneLine(text.replace(/[\\`]/gu, "\\$&"))
 
 /** A header's line, `- <name>: <value>`, the value as `headerText` writes it. */
 const item = (name: string, value: string) => `- ${name}: ${headerText(value)}`

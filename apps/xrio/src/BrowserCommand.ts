@@ -580,8 +580,10 @@ const install = Command.make("install", { config: configFlag, settings: settings
  * what reads as a URL's query or user info, as
  * `/opt/chrome:stable?beta/chrome`, which a cut would turn into another
  * file's. With `--json` it is JSON's text of it (`jsonLine`), and otherwise
- * one line with its backslashes doubled and its control and format
- * characters escaped (`printableLine`). With no browser named and none
+ * one line with its control and format characters escaped and a backslash
+ * doubled where an escape's text would otherwise follow it, so that a path
+ * such as `C:\Users\x` is written as given (`printableLine`). With no
+ * browser named and none
  * installed, or a setting that cannot be used, it ends as an invalid
  * request, code 2, as `xrio fetch` does.
  */

@@ -227,12 +227,13 @@ describe.skipIf(process.platform === "win32")("xrio key new", () => {
   it.effect("names a file whose name holds a quote and a backslash as every message of xrio's does, escaped once", () =>
     Effect.gen(function*() {
       const scratch = yield* folder
-      const name = `say "hi" a\\b.key`
+      const name = `say "hi" a\\b c\\u.key`
       const ran = yield* xrio(["key", "new", `${scratch}/${name}`])
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.isTrue(isEngineKey(yield* keyIn(`${scratch}/${name}`)))
-      // The terminal shows a backslash doubled, and nothing else changed.
-      const shown = `${realpathSync(scratch)}/${name}`.replaceAll("\\", "\\\\")
+      // The terminal shows the backslash before a `u` doubled, where the text of an escape would follow it, the one
+      // before a `b` as it is, and nothing else changed.
+      const shown = `${realpathSync(scratch)}/say "hi" a\\b c\\\\u.key`
       assert.include(ran.stderr, `a new key is in ${shown}, of mode 0600`)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 

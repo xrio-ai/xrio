@@ -1808,11 +1808,22 @@ export interface StateDirectoryOptions {
   readonly refuseShared?: boolean | undefined
 }
 
-/** How Windows reads a path and a share's name (`WindowsSecurity.reading`), for a call about `path`. */
-const windowsReading = (path: string) =>
-  WindowsSecurity.reading(path).pipe(
+/**
+ * How Windows reads a path and a share's name (`WindowsSecurity.reading`),
+ * for a call about `path`; `path` refused first where it holds a NUL, by a
+ * reason that names it. Windows reads a path only up to its first NUL, and
+ * Node refuses one that holds it, so each later check would read another
+ * path than the one given and refuse it for another reason, as a part that
+ * ends in a period or a space (`refuseAnotherEntry`).
+ */
+const windowsReading = Effect.fn("Storage.windowsReading")(function*(path: string) {
+  if (path.includes("\0")) {
+    return yield* new StorageUnavailable({ path, reason: "it holds a NUL character, which no path may hold" })
+  }
+  return yield* WindowsSecurity.reading(path).pipe(
     Effect.mapError((failure) => new StorageUnavailable({ path, reason: failure.reason }))
   )
+})
 
 /**
  * Refuses `path` where Windows' reading of it, or the reading Node's own

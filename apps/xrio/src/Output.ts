@@ -624,8 +624,13 @@ export const jsonText = (json: string) => escaped(json, leftRawByJson)
 export const jsonLogger = (write: (line: string) => void, clean: (line: string) => string = (line) => line) =>
   Logger.make((options) => write(jsonText(clean(Logger.formatJson.log(options)))))
 
-/** `text` with each character `notOnOneLine` finds escaped, for `printableLine`. */
-const onOneLine = (text: string) => escaped(text, notOnOneLine)
+/**
+ * `text` with each character `notOnOneLine` finds written as its JavaScript
+ * escape, and nothing else changed: its backslashes left as given, for a
+ * reader with escapes of its own, as `printableLine` doubles them for the
+ * terminal's, and a Markdown header escapes them for CommonMark's.
+ */
+export const onOneLine = (text: string) => escaped(text, notOnOneLine)
 
 /**
  * Whether `text` holds none of what `printableLine` escapes but a backslash:
@@ -647,26 +652,49 @@ const formatCharacters = /\p{Cf}/gu
 export const withFormatCharactersEscaped = (text: string) => escaped(text, formatCharacters)
 
 /**
+ * A function that doubles each backslash of a text where what follows it
+ * would otherwise read as part of an escape: a `u`, another backslash, or a
+ * character that `characters` finds, which is written as its escape after
+ * it. So the text reads back whole, `\\` as a backslash, `\u` and four
+ * hexadecimal digits as the character they name and any other backslash as
+ * itself, and a character and the text of its escape show apart, while a
+ * path such as `C:\Users\x` is written as given.
+ */
+const backslashesDoubledBefore = (characters: RegExp) => {
+  const beforeEscapeText = new RegExp(String.raw`\\(?=[\\u]|${characters.source})`, "gu")
+  return (text: string) => text.replace(beforeEscapeText, "\\\\")
+}
+
+/** `text` with a backslash doubled where `printable`'s escapes would otherwise read with it. */
+const backslashesDoubledForPrintable = backslashesDoubledBefore(notPrintable)
+
+/** `text` with a backslash doubled where `printableLine`'s escapes would otherwise read with it. */
+const backslashesDoubledForLine = backslashesDoubledBefore(notOnOneLine)
+
+/**
  * `text` with each control character but the line break and the tab, and
  * each format character (`Cf`), written as its JavaScript escape, such as
- * `\u001b`, so that the terminal shows it rather than acts on it; each
- * backslash doubled first, so that a character and the text of its escape
- * show apart: for another program's lines, as a script's error or the
+ * `\u001b`, so that the terminal shows it rather than acts on it; a
+ * backslash doubled first where the text of an escape would otherwise follow
+ * it (`backslashesDoubledBefore`), so that a character and the text of its
+ * escape show apart: for another program's lines, as a script's error or the
  * browser's output.
  */
-const printable = (text: string) => escaped(text.replaceAll("\\", "\\\\"), notPrintable)
+const printable = (text: string) => escaped(backslashesDoubledForPrintable(text), notPrintable)
 
 /**
  * One line of a message of `xrio`'s as it reaches the terminal, escaped once,
  * where the message is written (`printableMessage`), so that what it holds
  * from outside, such as a file's key or a path, is written as given wherever
- * else it goes, as in `--json`'s body: each backslash doubled first, then each
- * control character, the line break and the tab included, Unicode's line and
- * paragraph separators and its format characters written as its JavaScript
- * escape. So none acts on the terminal or shows as other text, and a
- * character and the text of its escape, as a tab and `\u0009`, show apart.
+ * else it goes, as in `--json`'s body: each control character, the line
+ * break and the tab included, Unicode's line and paragraph separators and its
+ * format characters written as its JavaScript escape, and a backslash doubled
+ * first where the text of an escape would otherwise follow it
+ * (`backslashesDoubledBefore`). So none acts on the terminal or shows as
+ * other text, a character and the text of its escape, as a tab and `\u0009`,
+ * show apart, and a path such as `C:\Users\x` is written as given.
  */
-export const printableLine = (text: string) => onOneLine(text.replaceAll("\\", "\\\\"))
+export const printableLine = (text: string) => onOneLine(backslashesDoubledForLine(text))
 
 /**
  * A URL an answer gives, as a Search's result or a URL a Map found, as a
@@ -702,7 +730,8 @@ const printableMessage = (message: string, keepLines: boolean) =>
  * lines of its own of a refusal that `keepLines`, a request's, saying whether
  * trying again may work, followed, for a script that threw, whose value JSON
  * cannot hold or whose code cannot be read, by its `scriptError`, its control
- * and format characters escaped and its backslashes doubled (`printable`);
+ * and format characters escaped and a backslash doubled where an escape's
+ * text would otherwise follow it (`printable`);
  * each cleaned as {@link cleanedOwnText} cleans `xrio`'s own text.
  */
 export const failWith = Effect.fn("Output.failWith")(
@@ -768,8 +797,9 @@ export const failWithBody = Effect.fn("Output.failWithBody")(
  * otherwise as `xrio`'s on standard error, on one line
  * (`printableMessage`), and then `output`, what another program wrote, such
  * as the browser's last lines of output, each line as it wrote it but for
- * its control and format characters, escaped, and its backslashes, doubled
- * (`printable`), as a script's error is; each cleaned of a URL's secrets as
+ * its control and format characters, escaped, and a backslash doubled where
+ * an escape's text would otherwise follow it (`printable`), as a script's
+ * error is; each cleaned of a URL's secrets as
  * {@link cleanedOwnText} cleans `xrio`'s own text, with the mark on each
  * line it cut.
  */

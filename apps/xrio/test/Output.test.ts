@@ -658,6 +658,88 @@ describe("an error xrio writes", () => {
     }))
 })
 
+/**
+ * `text` as a reader of `printable` and `printableLine` reads it back: `\\`
+ * as a backslash, `\u` and four hexadecimal digits as the code unit they
+ * name, and any other backslash as itself.
+ */
+const decoded = (text: string) =>
+  text.replace(
+    /\\(?:\\|u([0-9a-f]{4}))/gu,
+    (_, unit: string | undefined) => unit === undefined ? "\\" : String.fromCharCode(Number.parseInt(unit, 16))
+  )
+
+/**
+ * The pieces of a text of backslashes, `u`s and the text of escapes, mixed with what
+ * `printable` and `printableLine` escape: a control character, a tab, a line
+ * break, a line separator and format characters, a language tag among them.
+ */
+const Mixed = Schema.Array(
+  Schema.Literals([
+    "\\",
+    "u",
+    "U",
+    "x",
+    "0",
+    "e",
+    "{",
+    "}",
+    " ",
+    "\t",
+    "\n",
+    "\u0000",
+    "\u001b",
+    "\u0085",
+    "\u2028",
+    "\u202E",
+    "\u200B",
+    "\u{E0001}"
+  ])
+)
+
+/**
+ * What `failToStart` writes of another program's line, `line`, as `printable`
+ * writes it: after xrio's own line, and before the line break it ends with,
+ * which it adds only to a line that does not end with one already.
+ */
+const printedAsOutput = (line: string) =>
+  written(failToStart("The browser did not start", "r", false, 6, [line])).pipe(
+    Effect.map(({ stderr }) => {
+      const printed = stderr.slice("xrio: The browser did not start\n".length)
+      return line.endsWith("\n") ? printed : printed.slice(0, -1)
+    })
+  )
+
+describe("a backslash xrio writes", () => {
+  it.prop("reads back as given in a line of xrio's", [Mixed], ([pieces]) => {
+    const text = pieces.join("")
+    assert.strictEqual(decoded(printableLine(text)), text, JSON.stringify(text))
+  })
+
+  it.effect.prop("reads back as given in another program's line", [Mixed], ([pieces]) =>
+    Effect.gen(function*() {
+      const text = pieces.join("")
+      assert.strictEqual(decoded(yield* printedAsOutput(text)), text, JSON.stringify(text))
+    }))
+
+  it.effect("is doubled only where a u, another backslash or an escape follows it", () =>
+    Effect.gen(function*() {
+      // What each writes in a line of xrio's and in another program's, which leaves a tab as it is.
+      const cases: ReadonlyArray<readonly [string, string, string]> = [
+        ["C:\\Users\\x", "C:\\Users\\x", "C:\\Users\\x"],
+        ["C:\\users", "C:\\\\users", "C:\\\\users"],
+        ["a\\\u202Eb", "a\\\\\\u202eb", "a\\\\\\u202eb"],
+        ["a\\\tb", "a\\\\\\u0009b", "a\\\tb"],
+        ["a\\\\b", "a\\\\\\b", "a\\\\\\b"],
+        ["trailing\\", "trailing\\", "trailing\\"]
+      ]
+      for (const [text, line, output] of cases) {
+        assert.strictEqual(printableLine(text), line, JSON.stringify(text))
+        assert.strictEqual(yield* printedAsOutput(text), output, JSON.stringify(text))
+      }
+    }))
+})
+
 describe("jsonText", () => {
   it("escapes what JSON leaves raw, so that a log line shows no format character and reads back the same", () => {
     const line = JSON.stringify({ message: "could not remove /state/\u202Ecache", at: "\u2028\u0085" })

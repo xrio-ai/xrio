@@ -3787,8 +3787,10 @@ describe.runIf(process.platform === "win32")("the browser directory's own files 
         env: { XRIO_BROWSER_PATH: undefined }
       })
       assert.notStrictEqual(shown.code, 0, shown.stdout)
-      // A message is written on one line, each backslash doubled (`printableLine`).
-      assert.include(shown.stderr, named.replaceAll("\\", "\\\\"))
+      // A message is written on one line, a backslash doubled only before a `u` or another backslash, which a
+      // temporary folder's name may start with, so that the rest of the path reads as given (`printableLine`).
+      assert.include(shown.stderr, named.replace(/\\(?=[\\u])/gu, "\\\\"))
+      assert.include(shown.stderr, `${library}\\notes.txt within it`)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses a link at a build's record's name through the reader every such file goes through", () =>

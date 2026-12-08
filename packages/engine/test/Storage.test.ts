@@ -541,7 +541,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       }).pipe(Effect.scoped)
   )
 
-  it.effect("refuses a path Node itself refuses, as one with a NUL in it, with Node's own reason", () =>
+  it.effect("refuses a path Node itself refuses, as one with a NUL in it, with Node's own reason, or on Windows its own", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -552,7 +552,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       }))
       const error = yield* Effect.flip(Storage.openStateDirectory(given))
       assert.instanceOf(error, Storage.StorageUnavailable)
-      assert.strictEqual(error.reason, nodesReason)
+      // Windows reads a path only up to its first NUL, so there it is refused before that reading, naming the NUL.
+      assert.strictEqual(
+        error.reason,
+        process.platform === "win32" ? "it holds a NUL character, which no path may hold" : nodesReason
+      )
     }).pipe(Effect.scoped))
 
   it.effect("refuses a path that goes up from a file, changing nothing in the folder the file is in", () =>
