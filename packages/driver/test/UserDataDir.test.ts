@@ -324,6 +324,29 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       assert.isFalse(yield* fileSystem.exists(removing))
     }))
 
+  // A temporary directory given through a link and `..`: the system reads
+  // `link/..` as the link's target's parent, `real`, where `path.join` would
+  // read it as the directory the link is in.
+  it.effect.skipIf(process.platform === "win32")(
+    "removes what it listed by the path it listed it at, given a directory through a link and ..",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory
+        yield* fileSystem.makeDirectory(`${directory}/real/inner`, { recursive: true })
+        yield* fileSystem.symlink(`${directory}/real/inner`, `${directory}/link`)
+        const listed = `${directory}/real/xrio-removed-listed`
+        yield* fileSystem.makeDirectory(listed)
+        // Of the same name, beside the link, which the listing does not reach.
+        const beside = `${directory}/xrio-removed-listed`
+        yield* fileSystem.makeDirectory(beside)
+
+        yield* UserDataDir.removeAbandoned(`${directory}/link/..`)
+        assert.isFalse(yield* fileSystem.exists(listed))
+        assert.isTrue(yield* fileSystem.exists(beside))
+      })
+  )
+
   it.effect("keeps the browser's user data and temporary directories apart from the launch's own files", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

@@ -1500,9 +1500,9 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * without waiting for their browsers to close: on Linux and macOS, a
  * profile whose browser is still closing in this PID namespace goes once it
  * has, while this browser runs, and one whose browser runs in another goes
- * at once, behind an empty file; on Windows, one a minute old that nothing
- * holds open goes, and one whose browser still runs is left to a later
- * launch. See `UserDataDir.removeAbandoned`. On Linux, once the browser
+ * at once, behind an empty file; on Windows, one that its launcher held and
+ * that nothing holds open any longer goes, and one whose browser still runs is
+ * left to a later launch. See `UserDataDir.removeAbandoned`. On Linux, once the browser
  * answers, it warns if the network service runs without its sandbox: see
  * `checkNetworkServiceSandbox`.
  */

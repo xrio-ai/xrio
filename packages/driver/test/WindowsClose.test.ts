@@ -23,11 +23,8 @@ const options: Browser.LaunchOptions = {
 /** The warning `childProcessesEnded` gives for a child still running at the end of its wait. */
 const childrenLeft = "Child processes of the browser were still running after it ended"
 
-/** The warnings the removal of a launch's own directory gives, tried again or failed. */
-const removalWarnings = [
-  "The launch's directory was removed only on a later try, once nothing held it",
-  "Could not remove the launch's directory"
-]
+/** The warning the removal of a launch's own directory gives when it fails. */
+const removalFailed = "Could not remove the launch's directory"
 
 /**
  * Launches the browser at `executablePath` and closes it, keeping the
@@ -47,8 +44,7 @@ const launchAndClose = Effect.fn("launchAndClose")(function*(executablePath: str
 layer(NodeServices.layer, { excludeTestServices: true })("a browser's close on Windows", (it) => {
   // The child, listed, runs in the user data directory for 2 s past the
   // browser's exit, which keeps Windows from removing it, as a file it kept
-  // open there would. Without the wait for it, the removal is refused, and
-  // tried again until the child has ended.
+  // open there would. Without the wait for it, the removal is refused.
   it.effect.skipIf(process.platform !== "win32")(
     "waits for a listed child that holds the profile after the browser's exit, then removes the directory at once",
     () =>
@@ -56,7 +52,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("a browser's close on W
         const fileSystem = yield* FileSystem.FileSystem
         const { userDataDir, logged } = yield* launchAndClose(yield* standInBrowser(0, 300, 2_000))
         assert.isFalse(yield* fileSystem.exists(dirname(userDataDir)), "its launch's directory is removed")
-        for (const warning of [childrenLeft, ...removalWarnings]) assert.notInclude(logged, warning)
+        for (const warning of [childrenLeft, removalFailed]) assert.notInclude(logged, warning)
       }),
     { timeout: 30_000 }
   )
@@ -82,7 +78,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("a browser's close on W
   // no file, so it sees the child end within its time. A wait that read one
   // would stall until its time ran out, and warn of the child as running.
   it.effect.skipIf(process.platform !== "win32")(
-    "waits for the children without reading a file",
+    "waits for the children without reading /proc through the file system it is given",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem

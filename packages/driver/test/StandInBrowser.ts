@@ -16,31 +16,41 @@ export const browserScript = Effect.fn("StandInBrowser.browserScript")(function*
 })
 
 /**
- * How many times the removal of a Windows program's folder is tried again,
- * 100 ms longer apart each time, about 11 s in all: Windows refuses to delete
- * a program's file for a while after its process has ended, while it
+ * How many times the removal of a stand-in's folder is tried again, 100 ms
+ * longer apart each time, about 5.5 s of waiting in all: Windows refuses to
+ * delete a program's file for a while after its process has ended, while it
  * releases the image, or while a scanner reads a new program.
  */
 const programRemovalRetries = 10
 
+/** `text` as one word of a POSIX shell's command line, in single quotes. */
+const shellQuoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
+
 /**
  * Writes a program that runs `source`, a Node script that finds the
- * browser's arguments in `process.argv`: on Linux and macOS a shell script
- * that runs it with `node -e`, so `source` holds no single quote; on Windows,
- * which starts no script by its `#!` line, a Node single executable
- * application made with `node --build-sea`. Its folder is removed with the
- * scope, on Windows trying again while the program's file is still held.
+ * browser's arguments in `process.argv`, from a file beside it: on Linux and
+ * macOS a shell script that runs that file with `node`, by its path quoted for
+ * the shell; on Windows, which starts no script by its `#!` line, a Node
+ * single executable application made with `node --build-sea`. Its folder's
+ * name holds an apostrophe, so that every case that runs a stand-in runs that
+ * quoting. The folder is removed with the scope, trying again while the
+ * program's file is still held, as on Windows.
  */
 export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(function*(source: string) {
-  if (process.platform !== "win32") return yield* browserScript(`exec node -e '${source}' -- "$@"`)
+  const fileSystem = yield* FileSystem.FileSystem
   const folder = yield* Effect.acquireRelease(
-    Effect.promise(() => mkdtemp(join(tmpdir(), "xrio-stand-in-"))),
+    Effect.promise(() => mkdtemp(join(tmpdir(), "xrio-stand-in's-"))),
     (made) => Effect.promise(() => rm(made, { recursive: true, maxRetries: programRemovalRetries, retryDelay: 100 }))
   )
-  const fileSystem = yield* FileSystem.FileSystem
   const main = join(folder, "main.js")
-  const program = join(folder, "browser.exe")
   yield* fileSystem.writeFileString(main, source)
+  if (process.platform !== "win32") {
+    const script = join(folder, "browser")
+    yield* fileSystem.writeFileString(script, `#!/bin/sh\nexec node ${shellQuoted(main)} "$@"\n`)
+    yield* fileSystem.chmod(script, 0o755)
+    return script
+  }
+  const program = join(folder, "browser.exe")
   const config = join(folder, "sea.json")
   yield* fileSystem.writeFileString(
     config,
