@@ -274,6 +274,8 @@ interface Served {
   readonly sha256?: string
   /** Whether the list marks it a security build: true by default. */
   readonly security?: boolean
+  /** The channel of a nightly build. Stable builds omit it. */
+  readonly channel?: "next"
   /** Run as its archive is asked for, before the server answers. */
   readonly asked?: () => void
   /** Sends the archive's first half and then nothing, holding the answer open. */
@@ -317,6 +319,7 @@ export const listText = (builds: ReadonlyArray<Served>) =>
     builds: builds.map((served) => ({
       version: served.version,
       security: served.security ?? true,
+      channel: served.channel,
       downloads: {
         [served.platform ?? platform]: {
           url: served.url ?? fileOf(served),

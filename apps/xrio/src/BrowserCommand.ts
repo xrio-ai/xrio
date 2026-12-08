@@ -82,11 +82,13 @@ const releaseListNames = "--release-list, XRIO_RELEASE_LIST or releaseList in xr
  */
 const readForBuilds = Effect.fn("xrio.browser.readForBuilds")(function*(
   input: { readonly config: Option.Option<string>; readonly settings: SettingsFlags },
-  verb: "install" | "update"
+  verb: "install" | "update",
+  channel: "stable" | "next" = "stable"
 ) {
-  const { reads } = yield* readSettings(input.config, input.settings, { resolveDefault: verb === "update" }).pipe(
-    Effect.catch((problem) => stop(problem.message, usageError))
-  )
+  const { reads } = yield* readSettings(input.config, input.settings, { resolveDefault: verb === "update", channel })
+    .pipe(
+      Effect.catch((problem) => stop(problem.message, usageError))
+    )
   const directory = yield* browserDirectoryOf(reads.browserDirectory.value).pipe(
     Effect.catch((problem) => stop(problem.message, usageError))
   )
@@ -235,6 +237,10 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       : Option.getOrUndefined(Option.map(installed, ({ build }) => build))
   }
   const wins = stillWins(reads.browser)
+  const nightly = (yield* PinnedBuild.packageChannel()) === "next"
+  const nightlyNote = nightly
+    ? `\nThis package has its own nightly default. Install its pin with ${PinnedBuild.nightlyInstallCommand}`
+    : ""
   const list = yield* readNewerList(address, reads.stateDirectory.value, (message) => stop(message, notUpdated))
   const platform = ReleaseList.thisPlatform()
   /**
@@ -259,7 +265,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     }).pipe(Effect.flatMap((step) => sayDatabaseStep(step, reads.browser)))
   /** Says `line`, what the browser's step did, then takes the database's step (`databaseStep`). */
   const thenDatabase = (line: string, madeDefault: boolean, ownBuild?: LocationDatabaseStep.Build) =>
-    Effect.andThen(writeOwnOutput(line), databaseStep(madeDefault, ownBuild))
+    Effect.andThen(writeOwnOutput(line + nightlyNote), databaseStep(madeDefault, ownBuild))
   /**
    * Says `message`, why the browser's step installed nothing, then takes the
    * database's step for the build kept, and ends with `notUpdated`.
@@ -358,7 +364,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     if (done.madeCurrentByAnother) {
       return yield* thenDatabase(
         `Xrio Browser ${done.current}, which another install installed meanwhile, is as new, at `
-          + `${printableLine(done.executablePath)}${wins}`,
+          + `${printableLine(done.executablePath)}${nightly ? "; it is the stable default" : wins}`,
         true
       )
     }
@@ -371,7 +377,11 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     return yield* thenDatabase(
       `Installed Xrio Browser ${next.version}${replaces} at `
         + printableLine(done.executablePath)
-        + (wins === "" ? "; xrio runs it from the next Engine that starts" : wins),
+        + (nightly
+          ? "; made it the stable default"
+          : wins === ""
+          ? "; xrio runs it from the next Engine that starts"
+          : wins),
       true,
       { version: next.version, build: usable.success.download.build }
     )
@@ -432,17 +442,20 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
  * that names no database skips the step, and says so. It says what the step
  * did (`sayDatabaseStep`), and ends with `databaseNotFetched` where it
  * failed, the database there before kept, no list named among it. Where the
- * browser's step fails, the default is not the pinned build, and it takes no
- * database's step: the database is the one of the build the install makes
- * the default.
+ * browser's step fails, it takes no database's step. A nightly package
+ * verifies the explicit nightly list up front, including for a build
+ * already on disk, and uses its own browser default and database file.
  */
 const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   readonly config: Option.Option<string>
   readonly settings: SettingsFlags
 }) {
-  const { directory, reads, requireListAddress } = yield* readForBuilds(input, "install")
+  const pinResult = yield* PinnedBuild.read().pipe(Effect.result)
+  const channel = Result.isSuccess(pinResult) ? Option.getOrUndefined(pinResult.success)?.channel : undefined
+  const { directory, reads, requireListAddress } = yield* readForBuilds(input, "install", channel ?? "stable")
+  if (Result.isFailure(pinResult)) return yield* notDone(pinResult.failure.message)
+  const pin = pinResult.success
   const platform = ReleaseList.thisPlatform()
-  const pin = yield* PinnedBuild.read().pipe(Effect.catch((error) => notDone(error.message)))
   if (Option.isNone(pin)) {
     return yield* notDone(
       "This release of xrio pins no build of Xrio Browser, as xrio run from a checkout where no build was given a "
@@ -460,6 +473,26 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   if (!ReleaseList.runs(runnable, version)) {
     return yield* notDone(`This release of xrio pins Xrio Browser ${version}, which it is not made to run`)
   }
+  const downloadIn = ({ list, listUrl }: LocationDatabaseStep.Release) =>
+    Result.match(PinnedBuild.downloadIn(list, listUrl, version, pinned, platform, channel), {
+      onFailure: (why) => notDone(`Xrio Browser ${version} cannot be installed: ${why}`),
+      onSuccess: Effect.succeed
+    })
+  // Verify the explicit list even when the nightly archive is already installed. The pin fixes the archive
+  // and database contents, so this list does not advance the stable release check's record.
+  const nightly = channel === "next"
+    ? yield* Effect.gen(function*() {
+      const address = yield* requireListAddress
+      const { list } = yield* ReleaseList.read(address).pipe(
+        Effect.catch(({ reason }) => notDone(`The release list cannot be read: ${reason}`))
+      )
+      if (list.builds.some((build) => build.channel !== "next")) {
+        return yield* notDone("The release list for a nightly install must contain only next builds")
+      }
+      const release = { list, listUrl: new URL(address) }
+      return { release, usable: yield* downloadIn(release) }
+    })
+    : undefined
   const isPinned = (installed: BrowserBuilds.Installed) => PinnedBuild.isPinned(installed, version, pinned)
   const wins = stillWins(reads.browser)
   const ending = wins === "" ? "; xrio runs it from the next Engine that starts" : wins
@@ -481,12 +514,13 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
         platform,
         // The pinned build is the default now, whatever browser a setting names, which wins only as the Engine runs.
         namedBrowser: undefined,
-        pinned: { version, build: pinned.build, database: pin.value.locationDatabase },
+        pinned: { version, build: pinned.build, database: pin.value.locationDatabase, channel },
         release
       }).pipe(Effect.flatMap((step) => sayDatabaseStep(step, reads.browser)))
     )
-  // Read only where the database needs the list, as the browser's step did not: a build already installed needs none.
+  // A stable install of a build on disk reads the list only if its database needs downloading.
   const listForDatabase = Effect.gen(function*() {
+    if (nightly !== undefined) return nightly.release
     const address = yield* Option.match(reads.releaseList.value, {
       onNone: () => unavailable(`no release list is named: ${releaseListNames}`),
       onSome: Effect.succeed
@@ -497,7 +531,9 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   // A default that cannot be run, or, on Linux and macOS, whose folder is not this user's alone, which `current`
   // refuses, is replaced, and its folder kept. On Windows a build that is not private refuses the install itself: the
   // browser directory's open walks all it holds and refuses it while that build is there.
-  const installed = yield* BrowserBuilds.current(directory, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
+  const installed = yield* BrowserBuilds.current(directory, runnable, platform, channel).pipe(
+    Effect.orElseSucceed(() => Option.none())
+  )
   if (Option.isSome(installed) && isPinned(installed.value)) {
     return yield* thenDatabase(
       `Xrio Browser ${version}, the build this release pins, is installed already, at `
@@ -509,7 +545,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     onNone: () => "",
     onSome: (other) => `, in place of ${other.version === version ? "another build of it" : other.version}`
   })
-  const onDisk = yield* BrowserBuilds.findInstalled(directory, isPinned).pipe(
+  const onDisk = yield* BrowserBuilds.findInstalled(directory, isPinned, channel).pipe(
     Effect.orElseSucceed(() => Option.none())
   )
   if (Option.isSome(onDisk)) {
@@ -524,23 +560,23 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
       listForDatabase
     )
   }
-  // Asked for only here, so that a build already on disk is made the default with no list named.
-  const address = yield* requireListAddress
-  const listUrl = new URL(address)
-  const list = yield* readNewerList(address, reads.stateDirectory.value, notDone)
-  const usable = PinnedBuild.downloadIn(list, listUrl, version, pinned, platform)
-  if (Result.isFailure(usable)) {
-    return yield* notDone(`Xrio Browser ${version} cannot be installed: ${usable.failure}`)
-  }
-  const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
-    keeps: isPinned
+  const { release, usable } = nightly ?? (yield* Effect.gen(function*() {
+    // A stable build already on disk can become the default without reading a release list.
+    const address = yield* requireListAddress
+    const list = yield* readNewerList(address, reads.stateDirectory.value, notDone)
+    const stableRelease = { list, listUrl: new URL(address) }
+    return { release: stableRelease, usable: yield* downloadIn(stableRelease) }
+  }))
+  const done = yield* BrowserBuilds.install(directory, version, usable, release.listUrl, runnable, {
+    keeps: isPinned,
+    channel
   }).pipe(Effect.catch((error) => notDone(error.message)))
   return yield* thenDatabase(
     done.madeCurrentByAnother
       ? meanwhile(version, done.executablePath, wins)
       : `Installed Xrio Browser ${version}, the build this release pins, at ${printableLine(done.executablePath)}`
         + `${replacing}${ending}`,
-    Effect.succeed({ list, listUrl })
+    Effect.succeed(release)
   )
 })
 
@@ -557,7 +593,8 @@ const install = Command.make("install", { config: configFlag, settings: settings
     "Install the build of Xrio Browser this release of xrio pins, from a release list signed by a key this release "
       + "trusts, verified by its SHA-256 and length; xrio runs it from the next Engine that starts where no setting "
       + "names a browser. Where no setting names the location database, fetch the one this release pins for that "
-      + "build, verified the same way, unless the one in its default place is as new"
+      + "build, verified the same way, unless the one in its default place is as new. A nightly package needs an "
+      + "explicit signed nightly release list and installs into its own browser and location database defaults"
   )
 )
 
@@ -677,7 +714,7 @@ const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(i
   // or cannot be read, is left out of the profile's note, and the profile is the browser directory's all the same; no
   // other build is judged, as another release installed it and checks it with its own command.
   const installed = yield* SessionPool.runnableBuilds().pipe(
-    Effect.flatMap((runnable) => BrowserBuilds.current(directory, runnable)),
+    Effect.flatMap((runnable) => BrowserBuilds.current(directory, runnable, undefined, reads.browser.channel)),
     Effect.map(Option.getOrUndefined),
     Effect.orElseSucceed(() => undefined)
   )

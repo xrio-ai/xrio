@@ -53,11 +53,13 @@ import {
   defaultStateDirectory,
   inHome,
   joinedAsWritten,
+  nightlyLocationDatabase,
   notUtf8,
   replacementCharacter,
   type UnusableFolder
 } from "./Folders.ts"
 import { valueCut } from "./Output.ts"
+import * as PinnedBuild from "./PinnedBuild.ts"
 import { settingValue } from "./SettingsDigest.ts"
 
 /**
@@ -1870,10 +1872,15 @@ const fileKeys = allSettings.map((setting) => setting.names.key)
  * `xrio browser apparmor-profile`, which a default build that is refused, as
  * one whose folder is not this user's alone, must not stop. On Windows such a
  * read also leaves the browser directory as written, unresolved, for the
- * same reason.
+ * same reason. The release pin gives the default channel, except when the
+ * caller supplies it. An explicit browser or location database still wins.
  */
 export const readSettings = Effect.fn("Settings.read")(
-  function*(config: Option.Option<string>, flags: SettingsFlags, options: { readonly resolveDefault?: boolean } = {}) {
+  function*(
+    config: Option.Option<string>,
+    flags: SettingsFlags,
+    options: { readonly resolveDefault?: boolean; readonly channel?: "stable" | "next" } = {}
+  ) {
     const place = yield* Place
     const files = yield* load(config, fileKeys, place)
     // On Windows, a read without the default build leaves the browser directory as written, unresolved: each command
@@ -1904,6 +1911,11 @@ export const readSettings = Effect.fn("Settings.read")(
       ),
       Effect.provideService(ConfigFile, files)
     )
+    const pinChannel = options.channel ?? (yield* PinnedBuild.packageChannel())
+    const channel = pinChannel === "next" ? "next" : undefined
+    const locationDatabase = channel === "next" && reads.locationDatabase.source._tag === "Default"
+      ? { ...reads.locationDatabase, value: nightlyLocationDatabase(place.platform, reads.locationDatabase.value) }
+      : reads.locationDatabase
     // A browser no setting names is the build `xrio browser install` or `update` made the default for this
     // release, if any, with the path of the file that names it in the browser directory as the system resolves it
     // (`comparable`); none where the browser directory's default cannot be made, as from a relative HOME, since
@@ -1918,7 +1930,7 @@ export const readSettings = Effect.fn("Settings.read")(
         ]).pipe(
           Effect.flatMap(([directory, runnable]) =>
             Option.isSome(directory) && Option.isSome(runnable)
-              ? BrowserBuilds.current(directory.value, runnable.value)
+              ? BrowserBuilds.current(directory.value, runnable.value, undefined, channel)
               : Effect.succeedNone
           ),
           Effect.map((installed) =>
@@ -1956,9 +1968,10 @@ export const readSettings = Effect.fn("Settings.read")(
           + "XRIO_SITE_HONOR_RETRY_AFTER or siteLimits.honorRetryAfter in xrio.yaml"
       })
     }
+    const browserRead: typeof browser & { readonly channel?: ReleaseList.Build["channel"] } = { ...browser, channel }
     return {
       files: files.map(({ path, role }) => ({ path, role })),
-      reads: { ...reads, browser }
+      reads: { ...reads, browser: browserRead, locationDatabase }
     }
   }
 )

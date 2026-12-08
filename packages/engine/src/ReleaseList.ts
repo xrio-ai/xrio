@@ -456,7 +456,7 @@ export const withoutBuilds = (list: ReleaseList, platform: string, builds: Reado
 })
 
 /**
- * What `judge` makes of the first stable build of `version` in `list` whose
+ * What `judge` makes of the first build of `version` and `channel` in `list` whose
  * download for `platform` holds the build identified as `build`, and that it
  * takes, or why none: the reason of the first it refused, where no later one
  * is taken, or else `none`. So a rebuild of the version, and a record of that
@@ -468,11 +468,12 @@ const firstOfBuild = <A>(
   build: string,
   platform: string,
   judge: (listed: Build, record: unknown) => Result.Result<A, string>,
-  none: string
+  none: string,
+  channel: Build["channel"]
 ): Result.Result<A, string> => {
   let refused: Result.Result<A, string> | undefined
   for (const listed of list.builds) {
-    if (listed.channel === "next" || listed.version !== version || !Object.hasOwn(listed.downloads, platform)) continue
+    if (listed.channel !== channel || listed.version !== version || !Object.hasOwn(listed.downloads, platform)) continue
     const record = listed.downloads[platform]
     const identified = decodeIdentified(record)
     if (Option.isNone(identified) || identified.value.build !== build) continue
@@ -484,7 +485,7 @@ const firstOfBuild = <A>(
 }
 
 /**
- * The download for `platform` of the stable build of `version` whose identifier is
+ * The download for `platform` of the build of `version` and `channel` (stable by default) whose identifier is
  * `build` in `list`, the list at `listUrl`, as `xrio browser install` can
  * use it, or why it cannot: the first such download that can be used, as
  * `usableOf` judges each for the install and the update alike, of a
@@ -497,7 +498,8 @@ export const downloadOfBuild = (
   listUrl: URL,
   version: string,
   build: string,
-  platform: string
+  platform: string,
+  channel?: Build["channel"]
 ): Result.Result<Usable, string> =>
   firstOfBuild(
     list,
@@ -505,11 +507,12 @@ export const downloadOfBuild = (
     build,
     platform,
     (_, record) => usableOf(record, listUrl, platform),
-    `the release list gives no download of its build ${build} for ${platform}`
+    `the release list gives no download of its build ${build} for ${platform}`,
+    channel
   )
 
 /**
- * The location database of the stable build of `version` whose download for
+ * The location database of the build of `version` and `channel` (stable by default) whose download for
  * `platform` holds the build identified as `build`, in `list`, the list at
  * `listUrl`, as `xrio browser update` can fetch it, or why it cannot: found
  * as `downloadOfBuild` finds the build (`firstOfBuild`), read as
@@ -521,7 +524,8 @@ export const locationDatabaseOf = (
   listUrl: URL,
   version: string,
   build: string,
-  platform: string
+  platform: string,
+  channel?: Build["channel"]
 ): Result.Result<UsableDatabase, string> =>
   firstOfBuild(
     list,
@@ -543,7 +547,8 @@ export const locationDatabaseOf = (
         url
       }))
     },
-    `the release list gives no download of its build ${build} for ${platform}`
+    `the release list gives no download of its build ${build} for ${platform}`,
+    channel
   )
 
 /**

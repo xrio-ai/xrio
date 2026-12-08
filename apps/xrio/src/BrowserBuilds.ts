@@ -103,6 +103,7 @@ const recordName = ".xrio-installed.json"
 /** What an install put in a build's folder: its version and identifier, its archive's SHA-256, and its executable. */
 const FolderRecord = Schema.Struct({
   version: ReleaseList.BuildVersion,
+  channel: ReleaseList.Build.fields.channel,
   build: ReleaseList.BuildIdentifier,
   sha256: ReleaseList.Sha256,
   executable: ReleaseList.Executable
@@ -120,14 +121,16 @@ const decodeRecord = Schema.decodeUnknownOption(Schema.fromJsonString(FolderReco
  * other builds, or of one on another platform, whose download is another
  * build. Releases of one major version share the file, and each judges
  * whether it reads the library of the build it names (`current`). None for
- * a release made for no version that can be told, which runs no build.
+ * a release made for no version that can be told, which runs no build. A
+ * nightly install has its own default so stable packages keep their build.
  */
 export const currentName = (
   runnable: ReleaseList.Runnable,
-  platform: string = ReleaseList.thisPlatform()
+  platform: string = ReleaseList.thisPlatform(),
+  channel?: ReleaseList.Build["channel"]
 ): string | undefined => {
   const name = ReleaseList.runsName(runnable)
-  return name === undefined ? undefined : `current-${platform}-${name}.json`
+  return name === undefined ? undefined : `current-${platform}-${name}${channel === "next" ? "-next" : ""}.json`
 }
 
 /** The browser directory `directory`, as the system resolves it, if it exists, refused unless it is this user's own. */
@@ -286,9 +289,10 @@ const libraryUsable = Effect.fn("BrowserBuilds.libraryUsable")(function*(executa
 export const current = Effect.fn("BrowserBuilds.current")(function*(
   directory: string,
   runnable: ReleaseList.Runnable,
-  platform: string = ReleaseList.thisPlatform()
+  platform: string = ReleaseList.thisPlatform(),
+  channel?: ReleaseList.Build["channel"]
 ) {
-  const name = currentName(runnable, platform)
+  const name = currentName(runnable, platform, channel)
   if (name === undefined) return Option.none()
   const folder = yield* ownFolder(directory)
   if (Option.isNone(folder)) return Option.none()
@@ -328,6 +332,9 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
   )
   if (!(yield* libraryUsable(executablePath, found.version))) return Option.none()
   const record = yield* readRecord(build)
+  if (Option.getOrUndefined(record)?.channel !== channel) {
+    return Option.none()
+  }
   const recorded = Option.isSome(record) && record.value.version === found.version
     && record.value.build === found.build && record.value.sha256 === found.sha256
     && record.value.executable === found.executable
@@ -433,12 +440,13 @@ const recordIn = Effect.fn("BrowserBuilds.recordIn")(function*(folder: string) {
 
 /** Whether two folder records say the same build, field by field. */
 const sameRecord = (a: FolderRecord, b: FolderRecord) =>
-  a.version === b.version && a.build === b.build && a.sha256 === b.sha256 && a.executable === b.executable
+  a.version === b.version && a.channel === b.channel && a.build === b.build && a.sha256 === b.sha256
+  && a.executable === b.executable
 
 /**
  * A build installed in a folder of `directory`, under a name the default
  * file can give (`isFolderName`), that is this user's alone, whose record
- * `matches`, whose executable can be run and whose Persona library this
+ * belongs to `channel` (stable by default) and `matches`, whose executable can be run and whose Persona library this
  * release can use (`recordIn`), the first by its
  * folder's name, if any: so that a build installed before, and no longer
  * the default, is made the default again (`select`) without being
@@ -448,7 +456,8 @@ const sameRecord = (a: FolderRecord, b: FolderRecord) =>
  */
 export const findInstalled = Effect.fn("BrowserBuilds.findInstalled")(function*(
   directory: string,
-  matches: (record: Installed) => boolean
+  matches: (record: Installed) => boolean,
+  channel?: ReleaseList.Build["channel"]
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const folder = yield* ownFolder(directory)
@@ -459,7 +468,9 @@ export const findInstalled = Effect.fn("BrowserBuilds.findInstalled")(function*(
   )).filter((name) => !name.startsWith(".") && isFolderName(name)).toSorted((a, b) => a.localeCompare(b, "en"))
   for (const name of names) {
     const found = yield* recordIn(joinedAsWritten(folder.value, name))
-    if (Option.isSome(found) && matches(found.value.record)) return Option.some({ name, ...found.value })
+    if (Option.isSome(found) && found.value.record.channel === channel && matches(found.value.record)) {
+      return Option.some({ name, ...found.value })
+    }
   }
   return Option.none<Found>()
 })
@@ -702,6 +713,8 @@ const startsAs = Effect.fn("BrowserBuilds.startsAs")(function*(
 
 /** How an install is held to time, and which build it keeps in place of its own. */
 export interface InstallOptions {
+  /** The channel whose default to set. Stable installs omit it. */
+  readonly channel?: ReleaseList.Build["channel"]
   /** How long the download may send nothing before it is given up: 60 seconds by default. */
   readonly quietLimit?: Duration.Duration | undefined
   /** How long another install's lock is waited for: 30 seconds by default. */
@@ -769,9 +782,10 @@ const openForBuilds = Effect.fn("BrowserBuilds.openForBuilds")(function*(directo
 const keptDefault = Effect.fn("BrowserBuilds.keptDefault")(function*(
   resolved: string,
   runnable: ReleaseList.Runnable,
-  keeps: (installed: Default) => boolean
+  keeps: (installed: Default) => boolean,
+  channel?: ReleaseList.Build["channel"]
 ) {
-  const now = yield* current(resolved, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
+  const now = yield* current(resolved, runnable, undefined, channel).pipe(Effect.orElseSucceed(() => Option.none()))
   return Option.map(
     Option.filter(now, keeps),
     (kept) => ({ executablePath: kept.executablePath, current: kept.version, madeCurrentByAnother: true })
@@ -841,7 +855,7 @@ export const select = Effect.fn("BrowserBuilds.select")(function*(
   options: SelectOptions
 ) {
   const { record } = found
-  const defaultFile = currentName(runnable)
+  const defaultFile = currentName(runnable, undefined, record.channel)
   if (defaultFile === undefined) {
     return yield* problem(
       `Xrio Browser ${record.version} was not made the default: this release of xrio is made for no version`
@@ -854,7 +868,7 @@ export const select = Effect.fn("BrowserBuilds.select")(function*(
     options.lockWait ?? lockWait,
     busy,
     Effect.gen(function*() {
-      const kept = yield* keptDefault(resolved, runnable, options.keeps)
+      const kept = yield* keptDefault(resolved, runnable, options.keeps, record.channel)
       if (Option.isSome(kept)) return kept.value
       const again = yield* recordIn(joinedAsWritten(resolved, found.name))
       if (Option.isNone(again) || !sameRecord(again.value.record, record)) {
@@ -934,7 +948,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const { download: listed, url } = usable
-  const defaultFile = currentName(runnable)
+  const defaultFile = currentName(runnable, undefined, options.channel)
   if (defaultFile === undefined) {
     return yield* problem(`Xrio Browser ${version} was not installed: this release of xrio is made for no version`)
   }
@@ -944,6 +958,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
   const unpacked = joinedAsWritten(resolved, OwnFiles.scratchName("installing"))
   const record: FolderRecord = {
     version,
+    ...(options.channel === undefined ? {} : { channel: options.channel }),
     build: listed.build,
     sha256: listed.sha256,
     executable: listed.executable
@@ -1012,7 +1027,8 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
           runnable,
           options.keeps ??
             ((installed) =>
-              ReleaseList.standsFor(runnable, installed, { version, build: listed.build }, options.order ?? []))
+              ReleaseList.standsFor(runnable, installed, { version, build: listed.build }, options.order ?? [])),
+          options.channel
         )
         // Another install made a build that stands for this one current meanwhile.
         if (Option.isSome(kept)) return kept.value

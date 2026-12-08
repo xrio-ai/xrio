@@ -38,6 +38,7 @@ export type PinnedDatabase = typeof PinnedDatabase.Type
  */
 export const PinnedBuild = Schema.Struct({
   version: ReleaseList.BuildVersion,
+  channel: ReleaseList.Build.fields.channel,
   downloads: Schema.Record(Schema.String, PinnedDownload),
   locationDatabase: Schema.optionalKey(PinnedDatabase)
 })
@@ -83,6 +84,18 @@ export const read = Effect.fn("PinnedBuild.read")(function*() {
   )
 })
 
+/** The package selects nightly defaults only when its readable pin explicitly names the next channel. */
+export const packageChannel = Effect.fn("PinnedBuild.packageChannel")(
+  () =>
+    read().pipe(
+      Effect.map((pin) => Option.getOrUndefined(pin)?.channel),
+      Effect.orElseSucceed(() => undefined)
+    )
+)
+
+/** The command a nightly package gives when a user asks for a stable update. */
+export const nightlyInstallCommand = "xrio browser install --release-list <signed-nightly-list-url>"
+
 /** What `pin` pins for `platform`, if anything. */
 export const pinnedFor = (pin: PinnedBuild, platform: string): PinnedDownload | undefined =>
   Object.hasOwn(pin.downloads, platform) ? pin.downloads[platform] : undefined
@@ -100,9 +113,10 @@ export const downloadIn = (
   listUrl: URL,
   version: string,
   pinned: PinnedDownload,
-  platform: string
+  platform: string,
+  channel?: PinnedBuild["channel"]
 ): Result.Result<ReleaseList.Usable, string> => {
-  const usable = ReleaseList.downloadOfBuild(list, listUrl, version, pinned.build, platform)
+  const usable = ReleaseList.downloadOfBuild(list, listUrl, version, pinned.build, platform, channel)
   if (Result.isFailure(usable)) return usable
   return usable.success.download.sha256 === pinned.sha256
     ? usable

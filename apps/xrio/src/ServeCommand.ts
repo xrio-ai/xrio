@@ -300,7 +300,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
       // `autoUpdate` installs. An Engine whose browser a setting names installs nothing, and may run a build other
       // than the default, so it gives none. None either where the Persona library cannot be read, since no build is
       // then one this release runs.
-      const defaultFile = defaultBuildFile(reads)
+      const defaultFile = Option.filter(defaultBuildFile(reads), () => reads.browser.channel !== "next")
       const runnable = Option.isSome(defaultFile)
         ? yield* SessionPool.runnableBuilds().pipe(Effect.option)
         : Option.none()

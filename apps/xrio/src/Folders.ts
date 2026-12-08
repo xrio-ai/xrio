@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Config, Effect, Option, Result } from "effect"
+import { posix, win32 } from "node:path"
 import {
   dataVariableOf,
   defaultStateDirectory as defaultStateDirectoryOf,
@@ -143,6 +144,14 @@ export const defaultLocationDatabase = (
   home: string
 ): Effect.Effect<string, UnusableFolder | Config.ConfigError> =>
   cacheFolder(platform, home).pipe(Effect.map((cache) => joinedAsWrittenOn(platform, cache, "dbip-city-lite.mmdb")))
+
+/** The nightly database sits beside the stable default, with a separate lock and verification record. */
+export const nightlyLocationDatabase = (platform: NodeJS.Platform, stableDefault: string): string =>
+  joinedAsWrittenOn(
+    platform,
+    (platform === "win32" ? win32 : posix).dirname(stableDefault),
+    "dbip-city-lite-next.mmdb"
+  )
 
 /**
  * Where `xrio browser update` installs builds of Xrio Browser by default,
