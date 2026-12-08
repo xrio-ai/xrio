@@ -1069,15 +1069,30 @@ interface Patch {
   readonly says: string | undefined
 }
 
-/** What the patch at `file`, from `root`, says of itself before its first diff, or nothing. */
+/** How a patch's first diff starts its line. */
+const diffStart = "diff --git "
+
+/**
+ * What a patch, as `text`, says of itself before its first diff, trimmed, or
+ * nothing where it says nothing. A diff starts a line, and a line starts
+ * only after a line feed, as Git writes them, never after a carriage return
+ * or another of the characters a regular expression takes to end a line,
+ * which the text before the diff may hold.
+ */
+export const patchHeaderOf = (text: string): string | undefined => {
+  const diffAt = text.startsWith(diffStart) ? 0 : text.indexOf(`\n${diffStart}`)
+  const header = (diffAt === -1 ? text : text.slice(0, diffAt)).trim()
+  return header === "" ? undefined : header
+}
+
+/** What the patch at `file`, from `root`, says of itself before its first diff (`patchHeaderOf`). */
 const patchHeader = Effect.fn("ThirdPartyNotices.patchHeader")(function*(root: string, file: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const text = yield* fileSystem.readFileString(path.join(root, file)).pipe(
     Effect.mapError((error) => new NoticesProblem({ message: `the patch ${file} cannot be read: ${error.message}` }))
   )
-  const header = text.split(/^diff --git /mu)[0]?.trim() ?? ""
-  return header === "" ? undefined : header
+  return patchHeaderOf(text)
 })
 
 /** The workspace's patches, each key of `patchedDependencies` with its patch file. */
