@@ -71,7 +71,11 @@ export interface LaunchOptions {
    * out.
    */
   readonly environment: Readonly<Record<string, string>>
-  /** How long to wait for the browser to answer once started. Defaults to 30 seconds. */
+  /**
+   * How long to wait for the browser's file to be read before it is started,
+   * and, the same again, for the browser to answer once started. Defaults to
+   * 30 seconds.
+   */
   readonly startTimeout?: Duration.Input
   /**
    * A file to keep the browser's stderr in, which the launch otherwise keeps
@@ -1081,6 +1085,8 @@ const connect = Effect.fn("Browser.connect")(function*(
 
 const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const fileSystem = yield* FileSystem.FileSystem
+  const startTimeout = options.startTimeout ?? "30 seconds"
 
   // Where `make` puts the launch's directory, and so where earlier ones are.
   const systemTemporaryDirectory = tmpdir()
@@ -1096,6 +1102,36 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
     : undefined
   yield* prepareUserDataDir(userDataDir).pipe(
     Effect.mapError(failed("Could not write the browser's Local State and Preferences"))
+  )
+  // The path, as a caller gave it, can name a URL, and the cause's message repeats it, so both are cut as a caller's
+  // text is.
+  const notStarted = (cause: PlatformError.PlatformError) =>
+    new BrowserLaunchError({
+      message: `Could not start the browser at ${CallerText.withoutPlainTextSecrets(options.executablePath)}${
+        launchReason(cause)
+      }`,
+      stderr: "",
+      cause: CallerText.withoutPathSecrets(cause, options.executablePath)
+    })
+  // The program's file is read first, within the start's limit: Node's spawn
+  // opens it before it returns, with nothing that can stop it, so a file on a
+  // share that stalls would hold the launch past any limit. A share that
+  // stalls between this read and the spawn still does.
+  yield* fileSystem.access(options.executablePath).pipe(
+    Effect.mapError(notStarted),
+    Effect.timeoutOrElse({
+      duration: startTimeout,
+      orElse: () =>
+        Effect.fail(
+          new BrowserLaunchError({
+            message: `Could not start the browser at ${
+              CallerText.withoutPlainTextSecrets(options.executablePath)
+            }: its file could not be read within ${Duration.format(Duration.fromInputUnsafe(startTimeout))}`,
+            stderr: "",
+            cause: undefined
+          })
+        )
+    })
   )
   // Releasing the scope stops the browser's whole process group, waiting
   // `forceKillAfter` before it escalates to SIGKILL.
@@ -1119,19 +1155,7 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
         }
       }
     )
-  ).pipe(
-    // The path, as a caller gave it, can name a URL, and the cause's message repeats it, so both are cut
-    // as a caller's text is.
-    Effect.mapError((cause) =>
-      new BrowserLaunchError({
-        message: `Could not start the browser at ${CallerText.withoutPlainTextSecrets(options.executablePath)}${
-          launchReason(cause)
-        }`,
-        stderr: "",
-        cause: CallerText.withoutPathSecrets(cause, options.executablePath)
-      })
-    )
-  )
+  ).pipe(Effect.mapError(notStarted))
 
   yield* UserDataDir.recordBrowser(launchDirectory, handle.pid).pipe(
     Effect.mapError(failed("Could not record the browser in its launch's directory"))
@@ -1142,7 +1166,6 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
     ? { ...yield* keepStderr(handle.stderr, "browser"), finish: Effect.void }
     : yield* keepStderrIn(handle.stderr, options.stderrFile)
 
-  const startTimeout = options.startTimeout ?? "30 seconds"
   const connected = yield* connect(handle, startTimeout, options.maxMessageBytes).pipe(
     Effect.catch((cause) =>
       Effect.gen(function*() {
