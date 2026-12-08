@@ -15,11 +15,13 @@
 #ifndef XRIO_GPU_PIPELINE_PARTITIONS_H_
 #define XRIO_GPU_PIPELINE_PARTITIONS_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 namespace xrio {
@@ -55,7 +57,7 @@ class PipelinePartitions {
     if (Cache* cache = Find(partition)) {
       return cache;
     }
-    if (dropped_.contains(partition)) {
+    if (Dropped(partition)) {
       return nullptr;
     }
     return partitions_.emplace(partition, make_cache_()).first->second.get();
@@ -68,7 +70,7 @@ class PipelinePartitions {
     if (partition == 0) {
       return nullptr;
     }
-    dropped_.insert(partition);
+    MarkDropped(partition);
     const auto found = partitions_.find(partition);
     if (found == partitions_.end()) {
       return nullptr;
@@ -101,14 +103,48 @@ class PipelinePartitions {
     shared_ = make_cache_();
   }
 
+  // How many runs of consecutive numbers the record of dropped partitions
+  // holds: at most one more than the partitions numbered below the highest
+  // dropped one and not dropped yet.
+  size_t DroppedRuns() const { return dropped_.size(); }
+
  private:
+  bool Dropped(uint32_t partition) const {
+    const auto after = dropped_.upper_bound(partition);
+    return after != dropped_.begin() && std::prev(after)->second >= partition;
+  }
+
+  // Records `partition`, not 0, as dropped, joining it to the runs it borders.
+  void MarkDropped(uint32_t partition) {
+    if (Dropped(partition)) {
+      return;
+    }
+    auto next = dropped_.upper_bound(partition);
+    uint32_t last = partition;
+    if (next != dropped_.end() && next->first - 1 == partition) {
+      last = next->second;
+      next = dropped_.erase(next);
+    }
+    if (next != dropped_.begin()) {
+      const auto previous = std::prev(next);
+      if (previous->second == partition - 1) {
+        previous->second = last;
+        return;
+      }
+    }
+    dropped_.emplace_hint(next, partition, last);
+  }
+
   const MakeCache make_cache_;
   std::unique_ptr<Cache> shared_;
   std::unordered_map<uint32_t, std::unique_ptr<Cache>> partitions_;
-  // Numbers are never given twice, so a dropped partition is never drawn in
-  // again but by draws recorded before the drop. A few bytes for each
-  // partition the process drops.
-  std::unordered_set<uint32_t> dropped_;
+  // The dropped partitions, as runs of consecutive numbers, each from its
+  // first to its last. A dropped partition is never drawn in again but by
+  // draws recorded before the drop, which flush later and keep nothing. Each
+  // number is given once, in order, and dropped once its client has ended, so
+  // only partitions still in use split the runs, and the record stays as small
+  // as their count however many partitions the process drops.
+  std::map<uint32_t, uint32_t> dropped_;
 };
 
 }  // namespace xrio

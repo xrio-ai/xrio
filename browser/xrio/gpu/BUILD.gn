@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 source_set("shader_cache") {
   sources = [
-    "scoped_pipeline_partition.h",
+    "scoped_graphite_partition.h",
     "shader_cache.cc",
     "shader_cache.h",
   ]
-  public_deps = [ "//base" ]
+  public_deps = [
+    ":pipeline_partitions",
+    "//base",
+  ]
   deps = [
     ":cache_partition",
     "//third_party/vulkan-headers/src:vulkan_headers",
@@ -29,10 +32,14 @@ source_set("cache_partition") {
   public_configs = [ ":cache_partition_includes" ]
 }
 
-# How Graphite keeps each Session's and each window's pipelines apart, which
-# Skia builds into its pipeline cache.
+# How Graphite keeps each Session's and each window's pipelines apart, and the
+# scope that sets a partition, which Skia builds into its pipeline cache and
+# its devices' flushes.
 source_set("pipeline_partitions") {
-  sources = [ "pipeline_partitions.h" ]
+  sources = [
+    "pipeline_partitions.h",
+    "scoped_pipeline_partition.h",
+  ]
 }
 
 # ANGLE builds without the source root among its include directories.

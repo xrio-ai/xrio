@@ -15,23 +15,30 @@ pipelines go when the GPU process releases it: with a BrowserContext's
 entries, or with its window. The browser's own channel draws in the
 shared partition, as all drawing did before.
 
+Each scope on the GPU main thread keeps the context state whose
+recorder it sets until it has given the partition back, since a
+window's teardown task can drop the last other reference to the state
+(xrio/gpu/scoped_graphite_partition.h). The context state hears
+releases while it lives, and drops each from the Graphite context it
+draws with.
+
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
 Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipelines.test.ts on macOS, "kinds of content another Session's page drew first cost a Session's page what new kinds do"
 ---
  components/viz/service/BUILD.gn               |  1 +
- .../skia_output_surface_impl.cc               | 49 ++++++++++++++-----
- .../skia_output_surface_impl.h                | 12 ++++-
- content/test/BUILD.gn                         |  3 ++
- .../service/graphite_shared_context.cc        | 15 ++++++
+ .../skia_output_surface_impl.cc               | 45 ++++++++++++++-----
+ .../skia_output_surface_impl.h                | 15 ++++++-
+ content/test/BUILD.gn                         |  4 ++
+ .../service/graphite_shared_context.cc        | 15 +++++++
  .../service/graphite_shared_context.h         |  4 ++
- gpu/command_buffer/service/raster_decoder.cc  | 12 +++++
- .../service/shared_context_state.cc           | 11 +++++
- .../service/shared_context_state.h            |  4 ++
- .../service/webgpu_decoder_impl.cc            | 12 +++++
- gpu/ipc/service/shared_image_stub.cc          | 11 +++++
- skia/BUILD.gn                                 |  5 +-
- 12 files changed, 125 insertions(+), 14 deletions(-)
+ gpu/command_buffer/service/raster_decoder.cc  | 13 ++++++
+ .../service/shared_context_state.cc           | 18 ++++++++
+ .../service/shared_context_state.h            |  8 ++++
+ .../service/webgpu_decoder_impl.cc            | 11 +++++
+ gpu/ipc/service/shared_image_stub.cc          | 10 +++++
+ skia/BUILD.gn                                 |  5 ++-
+ 12 files changed, 136 insertions(+), 13 deletions(-)
 
 diff --git a/components/viz/service/BUILD.gn b/components/viz/service/BUILD.gn
 index 42fc3926fd9e3712d93d8f67e4ba7cfb3f24dbb9..70be9dfc667230cba3e68bdb7e84e1a95ba4158a 100644
@@ -46,7 +53,7 @@ index 42fc3926fd9e3712d93d8f67e4ba7cfb3f24dbb9..70be9dfc667230cba3e68bdb7e84e1a9
  
    public_deps = [
 diff --git a/components/viz/service/display_embedder/skia_output_surface_impl.cc b/components/viz/service/display_embedder/skia_output_surface_impl.cc
-index 79fb9a7b7d0ca1e31902e8f583d2ca5509610aef..58b0c3af3d4d90adfaf53644cb4725a6568ee579 100644
+index 79fb9a7b7d0ca1e31902e8f583d2ca5509610aef..acaf270ec2b80b5e2bd468ec29af6e65154bc495 100644
 --- a/components/viz/service/display_embedder/skia_output_surface_impl.cc
 +++ b/components/viz/service/display_embedder/skia_output_surface_impl.cc
 @@ -53,6 +53,7 @@
@@ -61,12 +68,12 @@ index 79fb9a7b7d0ca1e31902e8f583d2ca5509610aef..58b0c3af3d4d90adfaf53644cb4725a6
  #include "ui/gfx/geometry/skia_conversions.h"
  #include "ui/gl/gl_context.h"
  #include "ui/gl/gl_gl_api_implementation.h"
-+#include "xrio/gpu/scoped_pipeline_partition.h"
++#include "xrio/gpu/scoped_graphite_partition.h"
 +#include "xrio/gpu/shader_cache.h"
  
  #if BUILDFLAG(ENABLE_VULKAN)
  #include "gpu/command_buffer/service/vulkan_context_provider.h"
-@@ -277,9 +280,14 @@ SkiaOutputSurfaceImpl::ScopedPaint::ScopedPaint(
+@@ -277,9 +280,13 @@ SkiaOutputSurfaceImpl::ScopedPaint::ScopedPaint(
      const SkImageInfo& image_info,
      skgpu::graphite::TextureInfo texture_info,
      const gpu::Mailbox& mailbox,
@@ -76,25 +83,24 @@ index 79fb9a7b7d0ca1e31902e8f583d2ca5509610aef..58b0c3af3d4d90adfaf53644cb4725a6
      : graphite_recorder_(recorder), mailbox_(mailbox) {
    CHECK(graphite_recorder_);
 +  // The paint's draws, and the devices they make, draw in the window's
-+  // partition; the recorder is shared by every window.
-+  recorder_partition_ = graphite_recorder_->pipelinePartition();
-+  graphite_recorder_->setPipelinePartition(pipeline_partition);
++  // partition until it snaps; the recorder is shared by every window.
++  partition_.emplace(pipeline_partition, graphite_recorder_.get());
    canvas_ = graphite_recorder_->makeDeferredCanvas(image_info, texture_info);
    Initialize(skip_draw_for_tests);
  }
-@@ -305,7 +313,10 @@ sk_sp<GrDeferredDisplayList> SkiaOutputSurfaceImpl::ScopedPaint::DetachDDL() {
+@@ -305,7 +312,10 @@ sk_sp<GrDeferredDisplayList> SkiaOutputSurfaceImpl::ScopedPaint::DetachDDL() {
  std::unique_ptr<skgpu::graphite::Recording>
  SkiaOutputSurfaceImpl::ScopedPaint::SnapRecording() {
    canvas_ = nullptr;
 -  return graphite_recorder_->snap();
 +  std::unique_ptr<skgpu::graphite::Recording> recording =
 +      graphite_recorder_->snap();
-+  graphite_recorder_->setPipelinePartition(recorder_partition_);
++  partition_.reset();
 +  return recording;
  }
  
  // static
-@@ -337,7 +348,8 @@ SkiaOutputSurfaceImpl::SkiaOutputSurfaceImpl(
+@@ -337,7 +347,8 @@ SkiaOutputSurfaceImpl::SkiaOutputSurfaceImpl(
        is_using_raw_draw_(features::IsUsingRawDraw()),
        is_raw_draw_using_msaa_(features::IsRawDrawUsingMSAA()),
        skip_draw_for_tests_(base::CommandLine::ForCurrentProcess()->HasSwitch(
@@ -104,7 +110,7 @@ index 79fb9a7b7d0ca1e31902e8f583d2ca5509610aef..58b0c3af3d4d90adfaf53644cb4725a6
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
    if (is_using_raw_draw_) {
      auto* manager = dependency_->GetSharedImageManager();
-@@ -376,10 +388,15 @@ SkiaOutputSurfaceImpl::~SkiaOutputSurfaceImpl() {
+@@ -376,10 +387,15 @@ SkiaOutputSurfaceImpl::~SkiaOutputSurfaceImpl() {
    // already enqueud may need to use it before |impl_on_gpu_| is destroyed.
    SkiaOutputSurfaceImplOnGpu* impl_on_gpu = impl_on_gpu_.get();
  
@@ -123,7 +129,7 @@ index 79fb9a7b7d0ca1e31902e8f583d2ca5509610aef..58b0c3af3d4d90adfaf53644cb4725a6
    EnqueueGpuTask(std::move(task), {}, /*make_current=*/false,
                   /*need_framebuffer=*/false);
    // Flush GPU tasks and block until all tasks are finished.
-@@ -530,7 +547,8 @@ SkCanvas* SkiaOutputSurfaceImpl::BeginPaintCurrentFrame() {
+@@ -530,7 +546,8 @@ SkCanvas* SkiaOutputSurfaceImpl::BeginPaintCurrentFrame() {
          /*mipmapped=*/false, /*scanout_dcomp_surface=*/false);
      CHECK(texture_info.isValid());
      current_paint_.emplace(graphite_recorder_, image_info, texture_info,
@@ -133,7 +139,7 @@ index 79fb9a7b7d0ca1e31902e8f583d2ca5509610aef..58b0c3af3d4d90adfaf53644cb4725a6
    } else {
      reset_ddl_recorder_on_swap_ = true;
      current_paint_.emplace(&root_ddl_recorder_.value(), skip_draw_for_tests_);
-@@ -826,7 +844,7 @@ SkCanvas* SkiaOutputSurfaceImpl::BeginPaintRenderPass(
+@@ -826,7 +843,7 @@ SkCanvas* SkiaOutputSurfaceImpl::BeginPaintRenderPass(
        return nullptr;
      }
      current_paint_.emplace(graphite_recorder_, image_info, texture_info,
@@ -142,7 +148,7 @@ index 79fb9a7b7d0ca1e31902e8f583d2ca5509610aef..58b0c3af3d4d90adfaf53644cb4725a6
    } else {
      GrSurfaceCharacterization characterization =
          CreateGrSurfaceCharacterizationRenderPass(
-@@ -1432,7 +1450,7 @@ void SkiaOutputSurfaceImpl::FlushGpuTasksWithImpl(
+@@ -1432,7 +1449,7 @@ void SkiaOutputSurfaceImpl::FlushGpuTasksWithImpl(
        [](std::vector<GpuTask> tasks, SyncMode sync_mode,
           base::WaitableEvent* event, SkiaOutputSurfaceImplOnGpu* impl_on_gpu,
           bool make_current, bool need_framebuffer,
@@ -151,27 +157,22 @@ index 79fb9a7b7d0ca1e31902e8f583d2ca5509610aef..58b0c3af3d4d90adfaf53644cb4725a6
          if (sync_mode == SyncMode::kWaitForTasksStarted)
            event->Signal();
          gpu::ContextUrl::SetActiveUrl(GetActiveUrl());
-@@ -1447,9 +1465,18 @@ void SkiaOutputSurfaceImpl::FlushGpuTasksWithImpl(
-         // Each task can check SkiaOutputSurfaceImplOnGpu::contest_is_lost_
-         // to detect errors.
-         gl::ProgressReporter* progress_reporter = nullptr;
-+        gpu::SharedContextState* context_state = nullptr;
+@@ -1450,6 +1467,14 @@ void SkiaOutputSurfaceImpl::FlushGpuTasksWithImpl(
          if (impl_on_gpu) {
--          progress_reporter = impl_on_gpu->context_state()->progress_reporter();
-+          context_state = impl_on_gpu->context_state();
-+          progress_reporter = context_state->progress_reporter();
+           progress_reporter = impl_on_gpu->context_state()->progress_reporter();
          }
 +        // The window's Graphite work on this thread, such as a copy of its
-+        // output, draws in its partition too.
-+        xrio::ScopedPipelinePartition partition(
++        // output, draws in its partition too. The scope keeps the context
++        // state, since the window's teardown task can drop the last other
++        // reference to it.
++        xrio::ScopedGraphitePartition<gpu::SharedContextState> partition(
 +            pipeline_partition,
-+            context_state ? context_state->gpu_main_graphite_recorder()
-+                          : nullptr,
-+            context_state ? context_state->graphite_shared_context() : nullptr);
++            impl_on_gpu ? base::WrapRefCounted(impl_on_gpu->context_state())
++                        : nullptr);
          for (auto& task : tasks) {
            gl::ScopedProgressReporter scoped_process_reporter(
                progress_reporter);
-@@ -1460,7 +1487,7 @@ void SkiaOutputSurfaceImpl::FlushGpuTasksWithImpl(
+@@ -1460,7 +1485,7 @@ void SkiaOutputSurfaceImpl::FlushGpuTasksWithImpl(
            event->Signal();
        },
        std::move(gpu_tasks_), sync_mode, event.get(), impl_on_gpu, make_current_,
@@ -181,10 +182,18 @@ index 79fb9a7b7d0ca1e31902e8f583d2ca5509610aef..58b0c3af3d4d90adfaf53644cb4725a6
    gpu::ReportingCallback reporting_callback;
    if (should_measure_next_post_task_) {
 diff --git a/components/viz/service/display_embedder/skia_output_surface_impl.h b/components/viz/service/display_embedder/skia_output_surface_impl.h
-index d15f488f4de33247b3f40b7ad3b4f006ed91a730..492c8a5fb8b69ca8fd75081d619de8cf7941dd35 100644
+index d15f488f4de33247b3f40b7ad3b4f006ed91a730..c45b7d8682333ef699d126586cc3da4d4d8bb6d4 100644
 --- a/components/viz/service/display_embedder/skia_output_surface_impl.h
 +++ b/components/viz/service/display_embedder/skia_output_surface_impl.h
-@@ -315,12 +315,14 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
+@@ -39,6 +39,7 @@
+ #include "third_party/skia/include/private/chromium/GrDeferredDisplayListRecorder.h"
+ #include "third_party/skia/include/private/chromium/GrSurfaceCharacterization.h"
+ #include "ui/gfx/presentation_feedback.h"
++#include "xrio/gpu/scoped_pipeline_partition.h"
+ 
+ class SkNoDrawCanvas;
+ 
+@@ -315,12 +316,14 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
      ScopedPaint(const GrSurfaceCharacterization& characterization,
                  const gpu::Mailbox& mailbox,
                  bool skip_draw_for_tests);
@@ -201,16 +210,18 @@ index d15f488f4de33247b3f40b7ad3b4f006ed91a730..492c8a5fb8b69ca8fd75081d619de8cf
      ~ScopedPaint();
  
      // SkCanvas for the current paint, retrieved from the DDL recorder for
-@@ -346,6 +348,8 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
+@@ -346,6 +349,10 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
      std::optional<GrDeferredDisplayListRecorder> ddl_recorder_storage_;
      // Graphite recorder used for current paint.
      raw_ptr<skgpu::graphite::Recorder> graphite_recorder_ = nullptr;
-+    // The recorder's pipeline partition before the paint, given back at snap.
-+    uint32_t recorder_partition_ = 0;
++    // The window's pipeline partition on the recorder, from the paint's start
++    // until it snaps.
++    std::optional<xrio::ScopedPipelinePartition<skgpu::graphite::Recorder>>
++        partition_;
      // No draw canvas for tests.
      std::unique_ptr<SkNoDrawCanvas> no_draw_canvas_;
      // SkCanvas for the current paint, retrieved from the DDL recorder for
-@@ -447,6 +451,10 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
+@@ -447,6 +454,10 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
    base::TimeDelta refresh_interval_;
    bool skip_draw_for_tests_;
  
@@ -222,19 +233,20 @@ index d15f488f4de33247b3f40b7ad3b4f006ed91a730..492c8a5fb8b69ca8fd75081d619de8cf
    base::WeakPtrFactory<SkiaOutputSurfaceImpl> weak_ptr_factory_{this};
  };
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 14bb8104fdff8efda1e50418048649d53c4831b2..b2d04cfeb78b6ef5a964bf1c784dfee0e4973c6c 100644
+index 14bb8104fdff8efda1e50418048649d53c4831b2..46bda9ecdd36216a48db7d3b07469ed0beedd56c 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3108,6 +3108,8 @@ test("content_unittests") {
+@@ -3108,6 +3108,9 @@ test("content_unittests") {
      "//xrio/gpu/direct3d11_link_unittest.cc",
      "//xrio/gpu/image_limits_unittest.cc",
      "//xrio/gpu/linux_gl_unittest.cc",
 +    "//xrio/gpu/pipeline_partitions_unittest.cc",
++    "//xrio/gpu/scoped_graphite_partition_unittest.cc",
 +    "//xrio/gpu/scoped_pipeline_partition_unittest.cc",
      "//xrio/gpu/shader_cache_unittest.cc",
      "//xrio/gpu/swiftshader/partition_registry_unittest.cc",
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
-@@ -3489,6 +3491,7 @@ test("content_unittests") {
+@@ -3489,6 +3492,7 @@ test("content_unittests") {
      "//xrio/common:windows_log10f",
      "//xrio/gpu:angle_on_swiftshader",
      "//xrio/gpu:cache_partition",
@@ -284,14 +296,14 @@ index e35d8d98884d65aeeddf482595a04fecfa8ed32b..98ab960d034289f3e26df15ce81f9fbc
    // may be safe to use without locks. Review and delete unneeded locks in
    // those methods once we start to run with |is_thread_safe| set to true.
 diff --git a/gpu/command_buffer/service/raster_decoder.cc b/gpu/command_buffer/service/raster_decoder.cc
-index e5770e00d1b11793b3278b1ccaf91c18bffb3b92..23ccefd7d029734b0135bf15d0a81c877716ea8c 100644
+index e5770e00d1b11793b3278b1ccaf91c18bffb3b92..a6765318b8dd118ab27b18a883c08b1058313e3d 100644
 --- a/gpu/command_buffer/service/raster_decoder.cc
 +++ b/gpu/command_buffer/service/raster_decoder.cc
 @@ -100,6 +100,8 @@
  #include "ui/gl/gl_gl_api_implementation.h"
  #include "ui/gl/gl_surface.h"
  #include "ui/gl/gl_version_info.h"
-+#include "xrio/gpu/scoped_pipeline_partition.h"
++#include "xrio/gpu/scoped_graphite_partition.h"
 +#include "xrio/gpu/shader_cache.h"
  
  #if BUILDFLAG(ENABLE_VULKAN)
@@ -307,35 +319,36 @@ index e5770e00d1b11793b3278b1ccaf91c18bffb3b92..23ccefd7d029734b0135bf15d0a81c87
    SharedImageRepresentationFactory shared_image_representation_factory_;
    std::unique_ptr<RasterQueryManager> query_manager_;
  
-@@ -1067,6 +1073,8 @@ ContextResult RasterDecoderImpl::Initialize(
+@@ -1067,6 +1073,9 @@ ContextResult RasterDecoderImpl::Initialize(
  
    paint_cache_ = std::make_unique<cc::ServicePaintCache>();
  
-+  pipeline_partition_ = xrio::GraphitePartition(client()->BrowserContextToken());
++  pipeline_partition_ =
++      xrio::GraphitePartition(client()->BrowserContextToken());
 +
    return ContextResult::kSuccess;
  }
  
-@@ -1081,6 +1089,8 @@ void RasterDecoderImpl::Destroy(bool have_context) {
+@@ -1081,6 +1090,8 @@ void RasterDecoderImpl::Destroy(bool have_context) {
    // Note: `have_context` is always false for Vulkan, so we don't gate this code
    // on it.
    if (sk_surface_ || scoped_shared_image_raster_write_) {
-+    xrio::ScopedPipelinePartition partition(
-+        pipeline_partition_, graphite_recorder(), graphite_shared_context());
++    xrio::ScopedGraphitePartition partition(pipeline_partition_,
++                                            shared_context_state_);
      DoEndRasterCHROMIUM();
    }
  
-@@ -1565,6 +1575,8 @@ error::Error RasterDecoderImpl::DoCommands(unsigned int num_commands,
+@@ -1565,6 +1576,8 @@ error::Error RasterDecoderImpl::DoCommands(unsigned int num_commands,
                                             const volatile void* buffer,
                                             int num_entries,
                                             int* entries_processed) {
-+  xrio::ScopedPipelinePartition partition(
-+      pipeline_partition_, graphite_recorder(), graphite_shared_context());
++  xrio::ScopedGraphitePartition partition(pipeline_partition_,
++                                          shared_context_state_);
    if (gpu_debug_commands_) {
      return DoCommandsImpl<true>(num_commands, buffer, num_entries,
                                  entries_processed);
 diff --git a/gpu/command_buffer/service/shared_context_state.cc b/gpu/command_buffer/service/shared_context_state.cc
-index ac48b1a41a977d3c0a0aebdfbd87ee0760159f4d..9e83eac1d5f0edc322997315ceccca3218b46af1 100644
+index ac48b1a41a977d3c0a0aebdfbd87ee0760159f4d..36ab6847e209d4a15dd7974cd51b4c728242b593 100644
 --- a/gpu/command_buffer/service/shared_context_state.cc
 +++ b/gpu/command_buffer/service/shared_context_state.cc
 @@ -55,6 +55,7 @@
@@ -346,25 +359,39 @@ index ac48b1a41a977d3c0a0aebdfbd87ee0760159f4d..9e83eac1d5f0edc322997315ceccca32
  
  #if BUILDFLAG(ENABLE_VULKAN)
  #include <vulkan/vulkan.h>
-@@ -698,6 +699,16 @@ bool SharedContextState::InitializeGraphite(
+@@ -384,6 +385,12 @@ SharedContextState::~SharedContextState() {
+       this);
+ }
+ 
++void SharedContextState::DropPipelinePartition(uint32_t partition) {
++  if (GraphiteSharedContext* context = graphite_shared_context()) {
++    context->dropPipelinePartition(partition);
++  }
++}
++
+ gpu::GraphiteSharedContext* SharedContextState::graphite_shared_context()
+     const {
+ #if BUILDFLAG(SKIA_USE_DAWN)
+@@ -698,6 +705,17 @@ bool SharedContextState::InitializeGraphite(
          /*require_ordered_recordings=*/false);
    }
  
 +  // Each Session's and each window's Graphite pipelines are kept in a
 +  // partition of their own (xrio/gpu/pipeline_partitions.h), and go when the
-+  // GPU process releases the partition, on the GPU main thread.
++  // GPU process releases the partition, on the GPU main thread. The state
++  // owns the subscription, so it hears releases only while it lives.
 +  if (!created_on_compositor_gpu_thread_) {
 +    pipeline_partition_release_ =
 +        xrio::BrowserContextShaders::Get().AddReleaseCallback(
-+            base::BindRepeating(&GraphiteSharedContext::dropPipelinePartition,
-+                                base::Unretained(graphite_shared_context)));
++            base::BindRepeating(&SharedContextState::DropPipelinePartition,
++                                base::Unretained(this)));
 +  }
 +
    transfer_cache_ = std::make_unique<ServiceTransferCache>(
        gpu_preferences,
        base::BindRepeating(&SharedContextState::ScheduleSkiaCleanup,
 diff --git a/gpu/command_buffer/service/shared_context_state.h b/gpu/command_buffer/service/shared_context_state.h
-index 37b610a0080df474a624ba9d61454c482bbd64c9..b27027596f24df6624361ed920ad15186544f817 100644
+index 37b610a0080df474a624ba9d61454c482bbd64c9..c53b0bdbf0ec4c13b60391367b5eb4040506cba9 100644
 --- a/gpu/command_buffer/service/shared_context_state.h
 +++ b/gpu/command_buffer/service/shared_context_state.h
 @@ -9,6 +9,7 @@
@@ -375,7 +402,18 @@ index 37b610a0080df474a624ba9d61454c482bbd64c9..b27027596f24df6624361ed920ad1518
  #include "base/containers/lru_cache.h"
  #include "base/gtest_prod_util.h"
  #include "base/memory/memory_pressure_listener.h"
-@@ -403,6 +404,9 @@ class GPU_GLES2_EXPORT SharedContextState
+@@ -362,6 +363,10 @@ class GPU_GLES2_EXPORT SharedContextState
+ 
+   std::optional<error::ContextLostReason> GetResetStatus(bool needs_gl);
+ 
++  // Drops a released partition's pipelines from the Graphite context the
++  // state draws with.
++  void DropPipelinePartition(uint32_t partition);
++
+   void PurgeGaneshMemory(base::MemoryLimit memory_limit);
+   void PurgeGraphiteMemory(base::MemoryLimit memory_limit);
+ 
+@@ -403,6 +408,9 @@ class GPU_GLES2_EXPORT SharedContextState
    std::unique_ptr<skgpu::graphite::Recorder> gpu_main_graphite_recorder_;
    std::unique_ptr<skgpu::graphite::Recorder> viz_compositor_graphite_recorder_;
  
@@ -386,7 +424,7 @@ index 37b610a0080df474a624ba9d61454c482bbd64c9..b27027596f24df6624361ed920ad1518
    std::unique_ptr<skgpu::graphite::PrecompileContext> precompile_context_;
    base::RepeatingTimer pipeline_cache_stats_timer_;
 diff --git a/gpu/command_buffer/service/webgpu_decoder_impl.cc b/gpu/command_buffer/service/webgpu_decoder_impl.cc
-index 66c9e76a51062bca2be6db2edb89a39312093f40..e9f4d34fc32601fbda9701a0c88f91087732ba5d 100644
+index 66c9e76a51062bca2be6db2edb89a39312093f40..e05bdafb586ce2c19d1740e66a9b35adfb0e0bfe 100644
 --- a/gpu/command_buffer/service/webgpu_decoder_impl.cc
 +++ b/gpu/command_buffer/service/webgpu_decoder_impl.cc
 @@ -40,6 +40,7 @@
@@ -404,8 +442,8 @@ index 66c9e76a51062bca2be6db2edb89a39312093f40..e9f4d34fc32601fbda9701a0c88f9108
 +#include "third_party/skia/include/gpu/graphite/Recorder.h"
  #include "ui/gl/gl_context_egl.h"
  #include "ui/gl/gl_surface_egl.h"
++#include "xrio/gpu/scoped_graphite_partition.h"
  #include "xrio/gpu/session_webgpu.h"
-+#include "xrio/gpu/scoped_pipeline_partition.h"
 +#include "xrio/gpu/shader_cache.h"
  #include "xrio/gpu/webgpu_on_software_gl.h"
  
@@ -429,18 +467,17 @@ index 66c9e76a51062bca2be6db2edb89a39312093f40..e9f4d34fc32601fbda9701a0c88f9108
    if (session_webgpu_ && !session_webgpu_->UsesLimitTiers()) {
      tiered_adapter_limits_ = false;
    }
-@@ -1927,6 +1936,9 @@ error::Error WebGPUDecoderImpl::DoCommands(unsigned int num_commands,
+@@ -1927,6 +1936,8 @@ error::Error WebGPUDecoderImpl::DoCommands(unsigned int num_commands,
                                             int num_entries,
                                             int* entries_processed) {
    DCHECK(entries_processed);
-+  xrio::ScopedPipelinePartition partition(
-+      pipeline_partition_, shared_context_state_->gpu_main_graphite_recorder(),
-+      shared_context_state_->graphite_shared_context());
++  xrio::ScopedGraphitePartition partition(pipeline_partition_,
++                                          shared_context_state_);
    int commands_to_process = num_commands;
    error::Error result = error::kNoError;
    const volatile CommandBufferEntry* cmd_data =
 diff --git a/gpu/ipc/service/shared_image_stub.cc b/gpu/ipc/service/shared_image_stub.cc
-index 78ce7061439952fb8589ac83fabb011ec13f40c5..feb77cbfe1047f25f7048c0356595e41f1c5dc19 100644
+index 78ce7061439952fb8589ac83fabb011ec13f40c5..640d53c6b0b0be2fabc16fc846f31c56b6459f52 100644
 --- a/gpu/ipc/service/shared_image_stub.cc
 +++ b/gpu/ipc/service/shared_image_stub.cc
 @@ -17,7 +17,9 @@
@@ -462,21 +499,20 @@ index 78ce7061439952fb8589ac83fabb011ec13f40c5..feb77cbfe1047f25f7048c0356595e41
  #include "ui/gfx/gpu_memory_buffer_handle.h"
  #include "ui/gfx/native_pixmap_handle.h"
  #include "ui/gl/gl_context.h"
-+#include "xrio/gpu/scoped_pipeline_partition.h"
++#include "xrio/gpu/scoped_graphite_partition.h"
 +#include "xrio/gpu/shader_cache.h"
  
  #if BUILDFLAG(IS_WIN)
  #include "ui/gfx/win/d3d_shared_fence.h"
-@@ -100,6 +105,12 @@ std::unique_ptr<SharedImageStub> SharedImageStub::Create(GpuChannel* channel,
+@@ -100,6 +105,11 @@ std::unique_ptr<SharedImageStub> SharedImageStub::Create(GpuChannel* channel,
  
  void SharedImageStub::ExecuteDeferredRequest(
      mojom::DeferredSharedImageRequestPtr request) {
 +  // What Graphite draws for a renderer's request, such as a conversion of an
 +  // image it reads back, draws in its BrowserContext's pipeline partition.
-+  xrio::ScopedPipelinePartition partition(
++  xrio::ScopedGraphitePartition partition(
 +      xrio::GraphitePartition(channel_->browser_context_token()),
-+      context_state_ ? context_state_->gpu_main_graphite_recorder() : nullptr,
-+      context_state_ ? context_state_->graphite_shared_context() : nullptr);
++      context_state_);
    switch (request->which()) {
      case mojom::DeferredSharedImageRequest::Tag::kNop:
        break;

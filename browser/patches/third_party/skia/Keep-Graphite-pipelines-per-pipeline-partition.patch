@@ -10,9 +10,10 @@ pipelines in and evicted from.
 A recorder now has a pipeline partition, which each device it makes
 keeps, so that draws stay in the partition they were recorded in also
 when another partition's work snaps the recorder and flushes them;
-work a flush makes, such as a copy of the target, draws there too. A
-pass's pipelines carry the partition into their key, and the global
-cache keeps one cache per partition, as large as the one cache was
+work a flush makes, such as a copy of the target, draws there too
+(xrio/gpu/scoped_pipeline_partition.h). A pass's pipelines carry the
+partition into their key, and the global cache keeps one cache per
+partition, as large as the one cache was
 (xrio/gpu/pipeline_partitions.h), made when the partition first keeps
 a pipeline and dropped when the context is told the partition's client
 has ended. A partition dropped keeps nothing again. Dawn's backend
@@ -20,7 +21,9 @@ chains the partition to each module it compiles for one, so that Dawn
 and Metal keep its compiled work apart too. The context's own drawing,
 such as a rescale for a read of pixels, draws in the partition its
 client set. Partition 0, the browser's own work, keeps the shared
-cache. Precompilation fills partition 0 only.
+cache. Precompilation fills partition 0 only, and only partition 0's
+pipelines reach the pipeline callback, which keeps pipelines for later
+processes.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
@@ -30,7 +33,7 @@ Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipel
  include/gpu/graphite/Recorder.h               |  10 ++
  src/gpu/graphite/Context.cpp                  |  19 ++-
  src/gpu/graphite/Device.cpp                   |   3 +-
- src/gpu/graphite/DrawContext.cpp              |  35 +++++-
+ src/gpu/graphite/DrawContext.cpp              |  16 ++-
  src/gpu/graphite/DrawContext.h                |  14 ++-
  src/gpu/graphite/DrawPass.cpp                 |   7 ++
  src/gpu/graphite/DrawPass.h                   |   4 +
@@ -39,12 +42,12 @@ Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipel
  src/gpu/graphite/GraphicsPipelineDesc.h       |  17 ++-
  src/gpu/graphite/PipelineManager.cpp          |   1 +
  src/gpu/graphite/Recorder.cpp                 |   5 +
- src/gpu/graphite/SharedContext.cpp            |   7 +-
+ src/gpu/graphite/SharedContext.cpp            |  12 +-
  src/gpu/graphite/dawn/DawnCaps.cpp            |  10 +-
  .../graphite/dawn/DawnGraphicsPipeline.cpp    |   4 +-
  src/gpu/graphite/dawn/DawnGraphiteUtils.cpp   |  10 +-
  src/gpu/graphite/dawn/DawnGraphiteUtils.h     |   5 +-
- 18 files changed, 240 insertions(+), 71 deletions(-)
+ 18 files changed, 225 insertions(+), 72 deletions(-)
 
 diff --git a/include/gpu/graphite/Context.h b/include/gpu/graphite/Context.h
 index 044507549da51a5b8499f6f83c0b05533510abc4..6ed2734f2be324a4878bec342064987644438724 100644
@@ -159,35 +162,18 @@ index 6b7fb069fc59159edbfe8f5e5fc40be27fa9e621..6ff30d5b44b622911b95717cbabc8c6c
          return nullptr;
      } else if (initialLoadOp == LoadOp::kClear) {
 diff --git a/src/gpu/graphite/DrawContext.cpp b/src/gpu/graphite/DrawContext.cpp
-index b657a76756ba58c87ab19efb55f8654fd307c2ad..53a8d6be1b55201a563fc1557f857ff001a47ea4 100644
+index b657a76756ba58c87ab19efb55f8654fd307c2ad..31674a66010998fed6f21840c93728947c214c1e 100644
 --- a/src/gpu/graphite/DrawContext.cpp
 +++ b/src/gpu/graphite/DrawContext.cpp
-@@ -53,12 +53,33 @@ class PaintParams;
- class Renderer;
- enum class DepthStencilFlags : int;
+@@ -43,6 +43,7 @@
+ #include "src/gpu/graphite/task/RenderPassTask.h"
+ #include "src/gpu/graphite/task/Task.h"
+ #include "src/gpu/graphite/task/UploadTask.h"
++#include "xrio/gpu/scoped_pipeline_partition.h"
  
-+namespace {
-+
-+// Gives `recorder` a pipeline partition while it lives, and its own back after.
-+class AutoPipelinePartition {
-+public:
-+    AutoPipelinePartition(Recorder* recorder, uint32_t partition)
-+            : fRecorder(recorder), fRecorderPartition(recorder->pipelinePartition()) {
-+        fRecorder->setPipelinePartition(partition);
-+    }
-+    AutoPipelinePartition(const AutoPipelinePartition&) = delete;
-+    AutoPipelinePartition& operator=(const AutoPipelinePartition&) = delete;
-+    ~AutoPipelinePartition() { fRecorder->setPipelinePartition(fRecorderPartition); }
-+
-+private:
-+    Recorder* const fRecorder;
-+    const uint32_t fRecorderPartition;
-+};
-+
-+}  // anonymous namespace
-+
- sk_sp<DrawContext> DrawContext::Make(const Caps* caps,
-                                      sk_sp<TextureProxy> target,
+ #include <cstdint>
+ #include <utility>
+@@ -58,7 +59,8 @@ sk_sp<DrawContext> DrawContext::Make(const Caps* caps,
                                       SkISize deviceSize,
                                       const SkColorInfo& colorInfo,
                                       const SkSurfaceProps& props,
@@ -197,7 +183,7 @@ index b657a76756ba58c87ab19efb55f8654fd307c2ad..53a8d6be1b55201a563fc1557f857ff0
      if (!target) {
          return nullptr;
      }
-@@ -79,18 +100,21 @@ sk_sp<DrawContext> DrawContext::Make(const Caps* caps,
+@@ -79,18 +81,21 @@ sk_sp<DrawContext> DrawContext::Make(const Caps* caps,
      SkASSERT(target->isFullyLazy() || (target->dimensions().width() >= deviceSize.width() &&
                                         target->dimensions().height() >= deviceSize.height()));
      SkImageInfo imageInfo = SkImageInfo::Make(deviceSize, colorInfo);
@@ -221,18 +207,18 @@ index b657a76756ba58c87ab19efb55f8654fd307c2ad..53a8d6be1b55201a563fc1557f857ff0
          , fDstReadStrategy(caps->getDstReadStrategy())
          , fSupportsHardwareAdvancedBlend(caps->supportsHardwareAdvancedBlending())
          , fAdvancedBlendsRequireBarrier(caps->blendEquationSupport() ==
-@@ -214,6 +238,10 @@ PathAtlas* DrawContext::getComputePathAtlas(Recorder* recorder) {
+@@ -214,6 +219,10 @@ PathAtlas* DrawContext::getComputePathAtlas(Recorder* recorder) {
  }
  
  void DrawContext::flush(Recorder* recorder) {
 +    // What the flush makes, such as a copy of the target for draws that read it, draws in this
 +    // context's partition too.
-+    AutoPipelinePartition partition(recorder, fPipelinePartition);
++    xrio::ScopedPipelinePartition partition(fPipelinePartition, recorder);
 +
      if (fPendingUploads->size() > 0) {
          TRACE_EVENT_INSTANT1("skia.gpu", TRACE_FUNC, TRACE_EVENT_SCOPE_THREAD,
                               "# uploads", fPendingUploads->size());
-@@ -271,6 +299,7 @@ void DrawContext::flush(Recorder* recorder) {
+@@ -271,6 +280,7 @@ void DrawContext::flush(Recorder* recorder) {
  
      if (pass) {
          SkASSERT(fTarget.proxy() == pass->target());
@@ -702,7 +688,7 @@ index b381f11d4d5c26f87f9d0d1bddb909108743ea5a..114aec67df714cca389240d51d02196b
      TRACE_EVENT0_ALWAYS("skia.gpu", "Snap Recording");
      ASSERT_SINGLE_OWNER
 diff --git a/src/gpu/graphite/SharedContext.cpp b/src/gpu/graphite/SharedContext.cpp
-index 480cf775a662a6351e40f3fde79c3ca5feb19803..5f1889944286e3907b2d9dc1daf62ab2aa728e79 100644
+index 480cf775a662a6351e40f3fde79c3ca5feb19803..e4c5d296676eb84b07fcbe52f9e7d457aa2b57f0 100644
 --- a/src/gpu/graphite/SharedContext.cpp
 +++ b/src/gpu/graphite/SharedContext.cpp
 @@ -79,7 +79,8 @@ sk_sp<GraphicsPipeline> SharedContext::findOrCreateGraphicsPipeline(
@@ -715,7 +701,7 @@ index 480cf775a662a6351e40f3fde79c3ca5feb19803..5f1889944286e3907b2d9dc1daf62ab2
                                                                           pipelineCreationFlags,
                                                                           &compilationID);
      if (!pipeline) {
-@@ -114,8 +115,8 @@ sk_sp<GraphicsPipeline> SharedContext::findOrCreateGraphicsPipeline(
+@@ -114,10 +115,13 @@ sk_sp<GraphicsPipeline> SharedContext::findOrCreateGraphicsPipeline(
              // TODO: Should we store a null pipeline if we failed to create one so that subsequent
              // usage immediately sees that the pipeline cannot be created, vs. retrying every time?
              bool addedToCache;
@@ -724,8 +710,14 @@ index 480cf775a662a6351e40f3fde79c3ca5feb19803..5f1889944286e3907b2d9dc1daf62ab2
 +            std::tie(pipeline, addedToCache) = globalCache->addGraphicsPipeline(
 +                    pipelineDesc.partition(), pipelineKey, pipeline);
  
-             if (addedToCache && globalCache->hasPipelineCallback()) {
+-            if (addedToCache && globalCache->hasPipelineCallback()) {
++            // A partition's pipelines are its client's alone, and stay in memory: none is
++            // handed to the callback, which keeps pipelines for later processes.
++            if (addedToCache && pipelineDesc.partition() == 0 &&
++                globalCache->hasPipelineCallback()) {
                  sk_sp<SkData> data = PipelineDescToData(this->caps(),
+                                                         this->shaderCodeDictionary(),
+                                                         pipelineDesc,
 diff --git a/src/gpu/graphite/dawn/DawnCaps.cpp b/src/gpu/graphite/dawn/DawnCaps.cpp
 index 3a39e05a2654631d93860f971a9ff3003ee5fd8b..f79fd66b0ba183fb3ac01b84ea5e6ab3fc84e5a4 100644
 --- a/src/gpu/graphite/dawn/DawnCaps.cpp

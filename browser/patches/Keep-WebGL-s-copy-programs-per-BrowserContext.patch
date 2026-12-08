@@ -17,13 +17,13 @@ as it goes, as the decoder's context does.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
-Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipelines.test.ts on macOS, "a WebGL copy another Session's page made first costs a Session's page what a new one does"
+Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipelines.test.ts on macOS, "a WebGL copy's conversion another Session's page made first costs a Session's page what a new one does"
 ---
  .../service/gles2_cmd_decoder_passthrough.cc  | 21 +++++++++++++++++++
  1 file changed, 21 insertions(+)
 
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
-index 69b9333b2baf406724bee1e7139dac85740d43c3..88a563c6be8305decb3a352cdd9510f565feb170 100644
+index 69b9333b2baf406724bee1e7139dac85740d43c3..b48b5984b6cd1892bde17d3d858ce787404b0d73 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 @@ -2153,6 +2153,14 @@ GLES2DecoderPassthroughImpl::LazySharedContextState::~LazySharedContextState() {
@@ -34,9 +34,9 @@ index 69b9333b2baf406724bee1e7139dac85740d43c3..88a563c6be8305decb3a352cdd9510f5
 +    // while it goes reaches the decoder.
 +    if (impl_->api() && impl_->feature_info_ &&
 +        impl_->feature_info_->feature_flags().angle_blob_cache) {
-+      xrio::ClearShaderCacheCallbacks(
-+          impl_->feature_info_->IsWebGLContext(),
-+          impl_->client()->HasGlShaderDiskCache(), impl_->api());
++      xrio::ClearShaderCacheCallbacks(impl_->feature_info_->IsWebGLContext(),
++                                      impl_->client()->HasGlShaderDiskCache(),
++                                      impl_->api());
 +    }
      shared_context_state_.reset();
    }
@@ -60,9 +60,9 @@ index 69b9333b2baf406724bee1e7139dac85740d43c3..88a563c6be8305decb3a352cdd9510f5
 +  // among its BrowserContext's entries for a WebGL context, not in the GPU
 +  // process's shared program cache.
 +  if (impl_->feature_info_->feature_flags().angle_blob_cache) {
-+    impl_->api()->glBlobCacheCallbacksANGLEFn(
-+        PassthroughGLBlobCacheSetCallback, PassthroughGLBlobCacheGetCallback,
-+        impl_.get());
++    impl_->api()->glBlobCacheCallbacksANGLEFn(PassthroughGLBlobCacheSetCallback,
++                                              PassthroughGLBlobCacheGetCallback,
++                                              impl_.get());
 +  }
 +
    ContextGroup* group = impl_->GetContextGroup();

@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "base/containers/lru_cache.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -59,10 +60,63 @@ TEST(PipelinePartitionsTest, ADroppedPartitionKeepsNothingAgain) {
   EXPECT_TRUE(Holds(partitions.Find(4), 1));
 }
 
-TEST(PipelinePartitionsTest, APartitionDroppedBeforeItKeptAnythingKeepsNothing) {
+TEST(PipelinePartitionsTest,
+     APartitionDroppedBeforeItKeptAnythingKeepsNothing) {
   PipelinePartitions<Cache> partitions = MakePartitions();
   EXPECT_FALSE(partitions.Drop(6));
   EXPECT_EQ(partitions.FindOrMake(6), nullptr);
+}
+
+TEST(PipelinePartitionsTest, ALateFlushFindsNoCacheInAJoinedRun) {
+  PipelinePartitions<Cache> partitions = MakePartitions();
+  for (uint32_t partition = 3; partition <= 7; ++partition) {
+    partitions.FindOrMake(partition)->Put(1, 1);
+  }
+  partitions.Drop(6);
+  partitions.Drop(4);
+  EXPECT_EQ(partitions.DroppedRuns(), 2u);
+  // Joins the runs on both sides of it.
+  partitions.Drop(5);
+  EXPECT_EQ(partitions.DroppedRuns(), 1u);
+  partitions.Drop(5);
+  EXPECT_EQ(partitions.DroppedRuns(), 1u);
+  // Draws recorded before the drops flush after them, and keep nothing.
+  for (uint32_t partition = 4; partition <= 6; ++partition) {
+    EXPECT_EQ(partitions.FindOrMake(partition), nullptr) << partition;
+  }
+  EXPECT_TRUE(Holds(partitions.FindOrMake(3), 1));
+  EXPECT_TRUE(Holds(partitions.FindOrMake(7), 1));
+}
+
+// Sessions and windows end in any order, and one Session lives throughout.
+TEST(PipelinePartitionsTest, DroppedRunsStayAsFewAsThePartitionsInUse) {
+  PipelinePartitions<Cache> partitions = MakePartitions();
+  constexpr uint32_t kThroughout = 1;
+  partitions.FindOrMake(kThroughout)->Put(1, 1);
+  std::vector<uint32_t> in_use;
+  uint32_t state = 7;
+  uint32_t next = kThroughout + 1;
+  for (int step = 0; step < 4000; ++step) {
+    in_use.push_back(next);
+    partitions.FindOrMake(next++)->Put(1, 1);
+    if (in_use.size() < 4) {
+      continue;
+    }
+    state = state * 1664525u + 1013904223u;
+    const auto ended = in_use.begin() + (state >> 16) % in_use.size();
+    partitions.Drop(*ended);
+    in_use.erase(ended);
+    // Only the partitions in use, and the one used throughout, split runs.
+    ASSERT_LE(partitions.DroppedRuns(), in_use.size() + 2) << step;
+  }
+  for (const uint32_t partition : in_use) {
+    partitions.Drop(partition);
+  }
+  EXPECT_EQ(partitions.DroppedRuns(), 1u);
+  for (uint32_t partition = kThroughout + 1; partition < next; ++partition) {
+    ASSERT_EQ(partitions.FindOrMake(partition), nullptr) << partition;
+  }
+  EXPECT_TRUE(Holds(partitions.Find(kThroughout), 1));
 }
 
 TEST(PipelinePartitionsTest, NeverDropsTheSharedCache) {

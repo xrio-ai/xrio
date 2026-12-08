@@ -91,3 +91,4 @@ Deny-the-GPU-process-Metal-s-shader-cache.patch
 Name-WebGL-cache-partitions-under-Metal.patch
 Draw-each-Session-s-and-window-s-Graphite-apart.patch
 Keep-WebGL-s-copy-programs-per-BrowserContext.patch
+Keep-Graphite-s-Dawn-cache-in-memory.patch

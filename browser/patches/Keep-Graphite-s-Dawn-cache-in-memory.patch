@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 08:41:56 +0000
+Subject: Keep Graphite's Dawn cache in memory
+
+Graphite's Dawn device kept what it compiled, its translated shaders
+among it, in a cache the browser stored in the user data directory's
+GraphiteDawnCache and loaded into each GPU process it started. Each
+Session's and each window's pipelines are compiled in a partition of
+their own, numbered anew in each GPU process, so a GPU process started
+again within a launch could find what an earlier Session's drawing
+compiled under the number a new Session now has.
+
+The device now gets a caching interface that keeps what it compiles in
+the GPU process's memory alone, and the browser neither loads that
+cache from disk nor stores it there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipelines.test.ts on macOS, "keeps nothing a Session's drawing compiles in the user data directory"
+---
+ components/viz/host/gpu_host_impl.cc          | 12 +++------
+ components/viz/service/gl/gpu_service_impl.cc | 27 ++++---------------
+ 2 files changed, 8 insertions(+), 31 deletions(-)
+
+diff --git a/components/viz/host/gpu_host_impl.cc b/components/viz/host/gpu_host_impl.cc
+index 92a1333827f69d605033c404353e7ed5a267e4d2..a9db99e53fd78e523e1599e922e6aa5e708bde88 100644
+--- a/components/viz/host/gpu_host_impl.cc
++++ b/components/viz/host/gpu_host_impl.cc
+@@ -114,9 +114,9 @@ std::string GraphiteDawnCacheVersion() {
+ 
+ bool CanUseShaderCache(const gpu::GpuDiskCacheHandle& handle,
+                        const std::optional<bool>& gpu_uses_graphite) {
+-  if (handle == gpu::GpuDiskCacheHandle(gpu::kGraphiteDawnGpuDiskCacheHandle) &&
+-      !gpu_uses_graphite.value()) {
+-    // GraphiteDawn cache is not used when Skia Graphite is disabled.
++  if (handle == gpu::GpuDiskCacheHandle(gpu::kGraphiteDawnGpuDiskCacheHandle)) {
++    // Graphite's Dawn device keeps what it compiles in the GPU process's
++    // memory alone, so its cache is neither loaded from disk nor stored there.
+     return false;
+   }
+   if (handle == gpu::GpuDiskCacheHandle(gpu::kGrShaderGpuDiskCacheHandle) &&
+@@ -531,12 +531,6 @@ void GpuHostImpl::InitPersistentCache() {
+       // persistent cache.
+       load_persistent_cache(gpu::kGrShaderGpuDiskCacheHandle, params_.product);
+     }
+-#if BUILDFLAG(SKIA_USE_DAWN)
+-    if (features::SkiaGraphiteUsesPersistentCache()) {
+-      load_persistent_cache(gpu::kGraphiteDawnGpuDiskCacheHandle,
+-                            GraphiteDawnCacheVersion());
+-    }
+-#endif  // BUILDFLAG(SKIA_USE_DAWN)
+ }
+ 
+ void GpuHostImpl::SetChannelPersistentCachePendingBackend(
+diff --git a/components/viz/service/gl/gpu_service_impl.cc b/components/viz/service/gl/gpu_service_impl.cc
+index 3530406393aff89cfd14c5147faf486be805749f..42a33a498dfd40cb241fde780e907c5ccf396efa 100644
+--- a/components/viz/service/gl/gpu_service_impl.cc
++++ b/components/viz/service/gl/gpu_service_impl.cc
+@@ -271,28 +271,11 @@ GpuServiceImpl::GpuServiceImpl(
+     dawn_context_provider_ = std::move(init_params.dawn_context_provider);
+ 
+     if (dawn_context_provider_) {
+-      // GpuServiceImpl holds the instance of DawnContextProvider, so it
+-      // outlives the DawnContextProvider.
+-      if (features::SkiaGraphiteUsesPersistentCache()) {
+-        auto persistent_cache =
+-            persistent_caches_.GetCache(gpu::kGraphiteDawnGpuDiskCacheHandle);
+-        dawn_context_provider_->SetCachingInterface(
+-            std::move(persistent_cache));
+-      } else {
+-        auto cache_blob_callback = base::BindRepeating(
+-            [](GpuServiceImpl* self, const std::string& key,
+-               const std::string& blob) {
+-              self->StoreBlobToDisk(gpu::kGraphiteDawnGpuDiskCacheHandle, key,
+-                                    blob);
+-            },
+-            base::Unretained(this));
+-        auto dawn_caching_interface =
+-            dawn_caching_interface_factory_->CreateInstance(
+-                gpu::kGraphiteDawnGpuDiskCacheHandle,
+-                std::move(cache_blob_callback));
+-        dawn_context_provider_->SetCachingInterface(
+-            std::move(dawn_caching_interface));
+-      }
++      // What Graphite's Dawn device compiles stays in this GPU process's
++      // memory: a Session's drawing compiles for that Session alone, and
++      // nothing is stored for a later GPU process or a later launch to load.
++      dawn_context_provider_->SetCachingInterface(
++          dawn_caching_interface_factory_->CreateInstance());
+     }
+   }
+ #endif  // BUILDFLAG(SKIA_USE_DAWN)

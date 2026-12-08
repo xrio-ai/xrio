@@ -4,30 +4,29 @@
 // for a scope. Graphite's recorders and its context are shared by every client
 // of the GPU process, so each client's work sets its own partition on what it
 // draws with while it runs, and gives each its partition back after, as a
-// decoder's commands do and a window's paint does. A device made meanwhile
-// keeps the partition, so its draws stay in it whichever client's work later
-// flushes them. Generic over what it sets, Graphite's recorder and Chromium's
-// wrapper of its context, so that native tests check it with targets of their
-// own.
+// decoder's commands do, a window's paint does until it snaps, and a device's
+// flush does. A device made meanwhile keeps the partition, so its draws stay in
+// it whichever client's work later flushes them. Generic over what it sets,
+// Graphite's recorder and Chromium's wrapper of its context, so that native
+// tests check it with targets of their own. Plain C++, since Skia builds it in
+// too.
 #ifndef XRIO_GPU_SCOPED_PIPELINE_PARTITION_H_
 #define XRIO_GPU_SCOPED_PIPELINE_PARTITION_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <tuple>
 #include <utility>
-
-#include "base/memory/stack_allocated.h"
 
 namespace xrio {
 
 // Gives each of its targets `partition` while it lives, and each its own
 // partition back after. A null target, as where the GPU process draws with
 // Ganesh and has no Graphite recorder, is left alone. Each target has
-// pipelinePartition() and setPipelinePartition(uint32_t).
+// pipelinePartition() and setPipelinePartition(uint32_t), and outlives the
+// scope: its owner keeps it.
 template <typename... Targets>
 class ScopedPipelinePartition {
-  STACK_ALLOCATED();
-
  public:
   explicit ScopedPipelinePartition(uint32_t partition, Targets*... targets)
       : targets_(targets...), own_{Partition(targets)...} {
@@ -35,9 +34,7 @@ class ScopedPipelinePartition {
   }
   ScopedPipelinePartition(const ScopedPipelinePartition&) = delete;
   ScopedPipelinePartition& operator=(const ScopedPipelinePartition&) = delete;
-  ~ScopedPipelinePartition() {
-    Restore(std::index_sequence_for<Targets...>());
-  }
+  ~ScopedPipelinePartition() { Restore(std::index_sequence_for<Targets...>()); }
 
  private:
   template <typename Target>
