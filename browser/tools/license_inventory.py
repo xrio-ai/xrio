@@ -1,5 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Check the license evidence of a browser release against reviewed findings."""
+"""Check the license evidence of a browser release against reviewed findings.
+
+Classify every file in the packed targets' recorded input and dependency
+graph, including compiler depfiles, with host-only tools excluded. Read
+README.chromium, README.angle, README.crashpad, README.pdfium and README.v8
+metadata and their named license files. Read opening SPDX identifiers and
+license comments in C-family, assembly, Rust, IDL, SDK .defs, GRIT .grd and
+.grdp, JavaScript .js and .mjs, TypeScript, CSS, HTML, SVG and XML files.
+For packed assets and SDK inputs, read the build capture's fetched-asset
+and toolchain records and the packed font sets' copyright files.
+"""
 
 from dataclasses import dataclass
 import hashlib
