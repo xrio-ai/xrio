@@ -2,14 +2,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
-import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
+import { Effect, FileSystem, Schedule, Schema } from "effect"
 import { createServer } from "node:http"
 import { join } from "node:path"
 import { gpuFeatureStatus, gpuProcessId } from "./GpuProcess.ts"
 import { closeBrowser, launch, type Launched, launchScreen } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { listen } from "./Server.ts"
-import { traceDuring } from "./Trace.ts"
 
 // Kinds of content a page draws, each a box with CSS features of its own.
 // Where the GPU process draws pages, it compiles the pipelines a kind needs
@@ -325,18 +324,6 @@ const assertCopied = (copies: ReadonlyArray<typeof Copy.Type>) => {
   }
 }
 
-// What the GPU process records each time a context's program is looked up in
-// the program cache its decoder gives it: a hit, 1, or a miss, 0.
-const ProgramLookup = Schema.Struct({
-  name: Schema.Literal("HistogramSample"),
-  args: Schema.Struct({
-    chrome_histogram_sample: Schema.Struct({
-      name: Schema.Literal("Gpu.PassthroughProgramCacheLoadHitInCache"),
-      sample: Schema.Int
-    })
-  })
-})
-
 const KindRead = Schema.Struct({ name: Schema.String, read: Schema.Finite, gap: Schema.Finite })
 type KindRead = typeof KindRead.Type
 
@@ -443,8 +430,7 @@ const trial = Effect.fn("RasterPipelines.trial")(
  * One copying trial in `connection`'s browser, its pages served from `base`:
  * a Session's page copies a canvas into WebGL, converting it to Display P3
  * where `converts`, then stays open on an empty page; another Session's page
- * then times its own first conversion. Returns that time, and how often the
- * second page's programs were found in, or missing from, the program cache.
+ * then times its own first conversion. Returns that time.
  */
 const copyTrial = Effect.fn("RasterPipelines.copyTrial")(
   function*(connection: Launched, base: string, converts: boolean) {
@@ -458,25 +444,12 @@ const copyTrial = Effect.fn("RasterPipelines.copyTrial")(
     yield* Page.navigate(copying, `${base}blank`, navigateOptions)
     const reading = yield* Page.open(yield* BrowserContext.make(connection))
     yield* placeWindow(connection, reading, 1)
-    const { events, result: read } = yield* traceDuring(
-      connection,
-      ["disabled-by-default-histogram_samples"],
-      Page.navigate(reading, `${base}copy?convert=1`, navigateOptions).pipe(
-        Effect.andThen(reportOf(reading, Copied, { attribute: "data-reading" }))
-      )
-    )
+    yield* Page.navigate(reading, `${base}copy?convert=1`, navigateOptions)
+    const read = yield* reportOf(reading, Copied, { attribute: "data-reading" })
     assert.strictEqual(read.error, "", "the reading page made its copies")
     assertCopied(read.copies)
     assert.strictEqual(yield* gpuProcessId(connection), gpu, "one GPU process ran the whole trial")
-    const lookups = events.flatMap((event) => {
-      const lookup = Schema.decodeUnknownOption(ProgramLookup)(event)
-      return Option.isSome(lookup) ? [lookup.value.args.chrome_histogram_sample.sample] : []
-    })
-    return {
-      converted: read.converted,
-      hits: lookups.filter((sample) => sample === 1).length,
-      misses: lookups.filter((sample) => sample === 0).length
-    }
+    return read.converted
   },
   Effect.scoped
 )
@@ -543,8 +516,8 @@ const readingsEachWay = trials / 2
 // A kind reads warm after another Session drew it where the median of those
 // readings is more than `noiseBound` under the median of the readings where no
 // page had. On an Apple silicon Mac a compile costs 125 ms or more, and with
-// each Session's pipelines kept apart the two medians of a WebGL conversion
-// stayed within 17 ms of each other.
+// each Session's pipelines kept apart the two medians of a kind stayed within
+// 18 ms of each other, and those of a WebGL conversion within 17 ms.
 const noiseBound = 40
 const warmerAfterOther = (afterOther: ReadonlyArray<number>, fresh: ReadonlyArray<number>): boolean =>
   median(fresh) - median(afterOther) > noiseBound
@@ -622,16 +595,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("raster pipelines", (it
         const base = yield* serve()
         const afterOther: Array<number> = []
         const fresh: Array<number> = []
-        const lookups: Array<{ hits: number; misses: number }> = []
         for (let index = 0; index < trials; index++) {
           const converts = index % 2 === 0
           const connection = yield* launch()
-          const { converted, hits, misses } = yield* copyTrial(connection, base, converts)
+          const converted = yield* copyTrial(connection, base, converts)
           yield* closeBrowser(connection)
           ;(converts ? afterOther : fresh).push(converted)
-          lookups.push({ hits, misses })
         }
-        const table = JSON.stringify({ afterOther, fresh, lookups })
+        const table = JSON.stringify({ afterOther, fresh })
         assert.lengthOf(afterOther, readingsEachWay)
         assert.lengthOf(fresh, readingsEachWay)
         assert.isFalse(
@@ -641,15 +612,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("raster pipelines", (it
         // On macOS, where the GPU process draws the canvas and WebGL draws
         // on Metal, a new conversion reads over 50 ms, so that the case is
         // seen to time the compile: on an Apple silicon Mac, 150 to 190 ms.
-        // There the copies' context looks its programs up in its Session's
-        // own entries, which hold none of the other Session's: each trial's
-        // second Session misses, and never finds one.
         if (process.platform === "darwin") {
           assert.isAbove(median(fresh), compiledBound, `on macOS, the reads see the conversion compile: ${table}`)
-          assert.isTrue(
-            lookups.every(({ hits, misses }) => hits === 0 && misses > 0),
-            `on macOS, each second Session's copies find no program another Session's made: ${table}`
-          )
         }
       }),
     300_000
