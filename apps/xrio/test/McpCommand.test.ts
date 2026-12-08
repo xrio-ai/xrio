@@ -49,6 +49,26 @@ describe("xrio mcp's writing of standard output", () => {
     }))
 })
 
+/**
+ * How `StuckOutputProcess` ended within 10 s, its standard output, or its
+ * standard error with `stream` so, a pipe held open and never read, so that
+ * its write of a long line waits on it: its exit code, or still running.
+ */
+const stuckExit = (stream: "stdout" | "stderr") =>
+  Effect.promise(() => {
+    const child = spawn(process.execPath, [StuckOutputProcess.path, stream], { stdio: ["ignore", "pipe", "pipe"] })
+    child[stream].pause()
+    if (stream === "stdout") child.stderr.resume()
+    else child.stdout.resume()
+    return Promise.race([
+      new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code))),
+      new Promise<"still running">((resolve) => setTimeout(() => resolve("still running"), 10_000))
+    ]).then((exited) => {
+      if (exited === "still running") child.kill("SIGKILL")
+      return exited
+    })
+  })
+
 describe("xrio mcp's end", () => {
   it.live("gives up on standard output past its wait when a write is still pending, as to a client that reads no more", () =>
     Effect.gen(function*() {
@@ -58,7 +78,7 @@ describe("xrio mcp's end", () => {
       yield* Effect.forkChild(write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"))
       yield* Effect.yieldNow
       let gaveUp = false
-      yield* settleOutput(stuck, 50, () => {
+      yield* settleOutput([stuck], 50, () => {
         gaveUp = true
       })
       assert.isTrue(gaveUp)
@@ -72,19 +92,19 @@ describe("xrio mcp's end", () => {
     "ends a process whose standard output is a pipe held open and not read, once its wait has passed",
     () =>
       Effect.gen(function*() {
-        const child = spawn(process.execPath, [StuckOutputProcess.path], { stdio: ["ignore", "pipe", "pipe"] })
-        // Held open, and never read: the pipe fills, and the process's write of its long line waits on it.
-        child.stdout.pause()
-        const exited = yield* Effect.promise(() =>
-          Promise.race([
-            new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code))),
-            new Promise<"still running">((resolve) => setTimeout(() => resolve("still running"), 10_000))
-          ])
-        )
-        if (exited === "still running") child.kill("SIGKILL")
         // 130 only as `xrio mcp`'s own end gives up on standard output after a signal: a process whose write had
-        // come through would exit 0.
-        assert.strictEqual(exited, 130)
+        // come through would exit 0. On Windows its end is TerminateProcess, with the same code.
+        assert.strictEqual(yield* stuckExit("stdout"), 130)
+      }),
+    { timeout: 20_000 }
+  )
+
+  it.live.runIf(process.platform === "win32")(
+    "ends a process whose standard error is a pipe held open and not read, on Windows, once its wait has passed",
+    () =>
+      Effect.gen(function*() {
+        // Node writes standard error synchronously too there: routed through a worker, the end still comes.
+        assert.strictEqual(yield* stuckExit("stderr"), 130)
       }),
     { timeout: 20_000 }
   )
@@ -97,7 +117,7 @@ describe("xrio mcp's end", () => {
       const written = yield* Effect.forkChild(write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"))
       yield* Effect.yieldNow
       let gaveUp = false
-      yield* settleOutput(slow, 2_000, () => {
+      yield* settleOutput([slow], 2_000, () => {
         gaveUp = true
       })
       yield* Fiber.join(written)

@@ -14,6 +14,7 @@ import { endWith, warn } from "./Output.ts"
 import * as RunningEngine from "./RunningEngine.ts"
 import { engineVariables, readSettings, settingsFlags, valuesOf } from "./Settings.ts"
 import { settingsDifferLine } from "./ThroughEngine.ts"
+import { endProcess, isPipeOnWindows, workerOutput } from "./WorkerOutput.ts"
 
 const mcpFlags = { config: configFlag, settings: settingsFlags }
 
@@ -45,45 +46,86 @@ export const makeLineWriter = Effect.fn("McpCommand.makeLineWriter")(function*(o
   })
 })
 
+/**
+ * Standard output as `xrio mcp` writes it: on Windows, where it is a pipe,
+ * through a worker of its own (`WorkerOutput.workerOutput`), since Node
+ * writes such a pipe synchronously, so that a client that keeps it open and
+ * reads no more holds the worker and never the main thread, with its timers
+ * and signal handlers; Node's own standard output otherwise.
+ */
+export const standardOutput = (): Writable => isPipeOnWindows(1) ? workerOutput(1) : process.stdout
+
+/**
+ * On Windows, where standard error is a pipe, Node's standard error written
+ * through a worker of its own as standard output is (`standardOutput`), every
+ * line of `xrio`'s own and every log line among what goes there, so that a
+ * client that reads it no more cannot hold the main thread either: the
+ * stream that writes, which `endOutput` waits for too. Nothing, and nothing
+ * changed, otherwise, where `endOutput` waits for standard output alone, as
+ * before.
+ */
+export const standardError = (): ReadonlyArray<Writable> => {
+  if (!isPipeOnWindows(2)) return []
+  const errors = workerOutput(2)
+  // Both forms `write` takes, `(chunk, callback)` and `(chunk, encoding, callback)`, handed on as given.
+  process.stderr.write = (
+    chunk: string | Uint8Array,
+    encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+    callback?: (error?: Error | null) => void
+  ): boolean =>
+    typeof encodingOrCallback === "function"
+      ? errors.write(chunk, encodingOrCallback)
+      : errors.write(chunk, encodingOrCallback ?? "utf8", callback)
+  return [errors]
+}
+
 /** How long `xrio mcp`'s end waits for standard output's writes still pending, as to a client that reads no more. */
 const outputWaitMs = 2_000
 
 /**
- * Waits up to `waitMs` for `output`'s writes still pending, then, if some
- * still are, calls `stuck`. Node's own standard output is never closed by
- * `destroy`, and a write it holds keeps the process alive, so `xrio mcp`
- * gives a `stuck` that ends the process (`endOutput`),
+ * Waits up to `waitMs` for the writes still pending of each of `outputs`,
+ * then, if one still holds some, calls `stuck` with it. Node's own standard
+ * output is never closed by `destroy`, and a write it holds keeps the process
+ * alive, so `xrio mcp` gives a `stuck` that ends the process (`endOutput`),
  * so that a client that keeps standard output open but reads no more cannot
- * keep it from ending. `output` is standard output but in a test.
+ * keep it from ending. `outputs` are standard output and standard error but in
+ * a test.
  */
 export const settleOutput = Effect.fn("McpCommand.settleOutput")(function*(
-  output: Writable,
+  outputs: ReadonlyArray<Writable>,
   waitMs: number,
-  stuck: () => void
+  stuck: (output: Writable) => void
 ) {
-  const pending = () => !output.destroyed && output.writableLength > 0
+  const pending = () => outputs.find((output) => !output.destroyed && output.writableLength > 0)
   yield* Effect.gen(function*() {
-    while (pending()) yield* Effect.sleep(10)
-  }).pipe(Effect.timeoutOrElse({ duration: waitMs, orElse: () => Effect.sync(stuck) }))
+    while (pending() !== undefined) yield* Effect.sleep(10)
+  }).pipe(Effect.timeoutOrElse({
+    duration: waitMs,
+    orElse: () =>
+      Effect.sync(() => {
+        const held = pending()
+        if (held !== undefined) stuck(held)
+      })
+  }))
 })
-
-/**
- * Ends the process with `code`, as `xrio mcp`'s end does when standard
- * output still holds a write past its wait: Node never closes its own
- * standard output, and a write it holds keeps the process alive.
- */
-const exitWith = (code: number) => () => process.exit(code)
 
 /** The code `xrio mcp` exits with once the relay has ended as `exit` says: 130 on a signal, else 0. */
 export const endCodeOf = (exit: Exit.Exit<unknown, unknown>) => Exit.hasInterrupts(exit) ? 130 : 0
 
 /**
- * `xrio mcp`'s end of standard output, once the relay has ended as `exit`
- * says: up to `waitMs`, 2 s, for its writes still pending, then the process
- * ended with `endCodeOf(exit)` if some still are.
+ * `xrio mcp`'s end of `outputs`, standard output and standard error as it
+ * writes them, once the relay has ended as `exit` says: up to `waitMs`, 2 s,
+ * for their writes still pending, then the process ended with
+ * `endCodeOf(exit)` if one still holds some (`WorkerOutput.endProcess`): by
+ * `process.exit`, but on Windows where a worker still holds a write, which
+ * `process.exit` would wait for, by `TerminateProcess`. It runs after the
+ * relay's own end, which has ended the session.
  */
-export const endOutput = (exit: Exit.Exit<unknown, unknown>, waitMs: number = outputWaitMs) =>
-  settleOutput(process.stdout, waitMs, exitWith(endCodeOf(exit)))
+export const endOutput = (
+  exit: Exit.Exit<unknown, unknown>,
+  outputs: ReadonlyArray<Writable>,
+  waitMs: number = outputWaitMs
+) => settleOutput(outputs, waitMs, (held) => endProcess(endCodeOf(exit), held))
 
 /**
  * Reads standard input to its end, handing each line to `relay` in turn: one
@@ -169,7 +211,13 @@ export const foundEngineProblem = (problem: SettingsDiffer | EngineOutdated | En
  * the same way once standard output cannot be written. Either way it waits
  * up to 2 s for standard output's writes still pending (`settleOutput`). On
  * SIGINT or SIGTERM it ends the session too, and exits 130, as
- * Effect's runtime ends a program a signal interrupts. With no Engine found
+ * Effect's runtime ends a program a signal interrupts. On Windows, where
+ * standard output or standard error is a pipe, it writes it from a worker
+ * (`standardOutput`, `standardError`), since Node writes such a pipe
+ * synchronously; its end waits for both, and one still held past the wait
+ * ends the process by `TerminateProcess` (`endOutput`). There a signal from
+ * another process is `TerminateProcess` itself; an end on a console Ctrl+C
+ * is not shown, as a hosted runner's Ctrl+C reached no SIGINT handler. With no Engine found
  * or started within the finder's wait, a state directory, key file or
  * Engine's record it cannot use, or an Engine found as it starts that signs
  * with another webhooks' secret, it exits with `engineUnavailable`, 3.
@@ -205,7 +253,11 @@ export const mcpCommand = Command.make("mcp", mcpFlags, (input) =>
       ),
       Effect.map(exchangeWith)
     )
-    const write = yield* makeLineWriter()
+    // On Windows, where they are pipes, written through workers of their own, so that a client that reads them no
+    // more holds no more than those.
+    const errors = standardError()
+    const output = standardOutput()
+    const write = yield* makeLineWriter(output)
     const relay = yield* McpRelay.make({ connect, write }).pipe(
       Effect.catchTags({
         EngineGone: (gone) => endWith(gone.reason, engineUnavailable),
@@ -220,7 +272,7 @@ export const mcpCommand = Command.make("mcp", mcpFlags, (input) =>
       Effect.onExit((exit) =>
         Effect.andThen(
           relay.end,
-          endOutput(exit)
+          endOutput(exit, [output, ...errors])
         )
       )
     )
