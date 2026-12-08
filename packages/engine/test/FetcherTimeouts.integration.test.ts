@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { assert, describe, layer } from "@effect/vitest"
-import { Clock, Effect } from "effect"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it, layer } from "@effect/vitest"
+import { Clock, Effect, Exit, FileSystem, Option } from "effect"
+import { TestClock } from "effect/testing"
+import ChildProcess from "node:child_process"
+import { syncBuiltinESMExports } from "node:module"
+import { vi } from "vitest"
 import * as Fetcher from "../src/Fetcher.ts"
+import { ArticleSite, engineLayer as articleEngineLayer } from "./ArticleSite.ts"
 import {
   executablePath,
   fetcherLayer,
@@ -13,20 +19,12 @@ import {
 } from "./Fetchers.ts"
 import { timeScale } from "./TimeScale.ts"
 
-// Four of the Fetcher's tests with a browser that bound a Fetch on the wall
-// clock and have failed on a loaded machine: the wait past a command's usual
-// 30 seconds, a Fetch's end within the request's time when a script never
-// settles or leaves a loop behind, and its end by its own time while its
-// page's Formats are made, a case made again when its set-up overruns the
-// page's time. They are a file of their own, so that they can be run and
-// counted by themselves. Other tests bound a Fetch on the wall clock too, and
-// a new one goes into the file of its group, as they are; it comes here only
-// once it has failed so. What they share with the other Fetcher files is in
-// Fetchers.ts.
+// These cases cover the deadlines of a Fetch whose page is still running an
+// Action, reading its document or making its Formats.
 
 /**
  * How far past its `timeoutMs` a Fetch may answer, as these tests time it,
- * when its own time ends it: it answers as its timer fires, and the Engine's
+ * in the wall-clock script cases. It answers as its timer fires, and the Engine's
  * thread runs the timer, and the answer after it, late while other work
  * holds the thread, as other Fetches' work does here. Twice the largest time
  * past `timeoutMs`, as the tests time it, among the Fetches the Fetch's own
@@ -38,20 +36,8 @@ import { timeScale } from "./TimeScale.ts"
  */
 const answerLatenessMs = 2 * 7
 
-/**
- * How far past its `timeoutMs` the Fetch of the page whose Formats outlast
- * their time may answer, the one case here measured beside test suites
- * starting on the CI machine. Twice the largest time past `timeoutMs` among
- * the 20 Fetches whose own timer ended them, ten of each Mode, on 2026-11-29:
- * 19 ms. They ran beside two unit suites starting together every 45 s, in a
- * container of the CI runner's image at a quarter of the runners' CPU weight,
- * the machine 64 to 75% busy on average and up to 97%. It bounds how late
- * the timer answers, not how busy the machine is: an answer seconds late
- * still fails. `answerLatenessMs` was counted on this same page, beside 64
- * busy processes; the two script cases keep it, though no count measured
- * them under such load.
- */
-const formatsAnswerLatenessMs = 2 * 19
+const spawn = ChildProcess.spawn
+const holdRender = new URL("./HoldFormatsRender.ts", import.meta.url).href
 
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
@@ -285,63 +271,71 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               assert.isAtMost(tookMs, timeoutMs + answerLatenessMs, `${timer} ${delayMs} ${givenMs}`)
             }), { concurrency: "unbounded" })
         }))
-
-      // Not under ASan, which scales the other tests' times: preparing a Session there takes longer than this
-      // test's one second, so the Fetch would end before it came to the page's Formats.
-      it.effect.skipIf(timeScale > 1)(
-        "answers as its own time ends, within the allowance, when its page's Formats take longer than the time kept for them",
-        () =>
-          Effect.gen(function*() {
-            const fetcher = yield* Fetcher.Fetcher
-            const { origin } = yield* makeScriptingSite
-            // Not scaled: the Formats are made in the Engine's own process, which no variant of the browser slows.
-            const timeoutMs = 1_000
-            // Each is still making the page's Formats, in a worker or on the Engine's thread, when its time ends, so
-            // that its own timer ends it in every run, as it ends the other cases only in a few. Made in a request of
-            // 5 seconds, these Formats took the request 1.3 seconds or more, so a load that ended past the time, and
-            // gave the same error as the timer, would answer far past the allowance.
-            //
-            // The page reaches its Formats only once its Session is prepared and its 21 MB are loaded and read, all
-            // within nine tenths of the second. On a machine whose threads other work fills for a few seconds, as a
-            // test suite's start beside it does, that set-up can overrun: the Fetch then ends at the page's deadline,
-            // with one of these errors, and the timer this case is about never runs against the Formats. Such a run
-            // tells nothing of the case, so it is made again, at most `tries` times in all, and said in the output,
-            // so that a machine growing slower is seen. A run that reaches the Formats is held to the bounds below.
-            const tries = 3
-            const page = `${origin}/long`
-            const overrunMessages = [
-              `${page} did not answer in time`,
-              `${page} answered, but its page did not come in time`,
-              `No time was left to load ${page} after preparing its Session`,
-              `The Session to load ${page} was not prepared in the page's time`
-            ]
-            yield* Effect.forEach(["http", "headless"] as const, (mode) =>
-              Effect.gen(function*() {
-                for (let tried = 1;; tried += 1) {
-                  const startedAt = yield* Clock.currentTimeMillis
-                  const error = yield* Effect.flip(
-                    fetcher.fetch(yield* request({ url: `${page}?mode=${mode}`, mode, timeoutMs }))
-                  )
-                  const tookMs = (yield* Clock.currentTimeMillis) - startedAt
-                  if (tried < tries && error._tag === "Timeout" && overrunMessages.includes(error.message)) {
-                    yield* Effect.logWarning("The case's set-up overran its page's time, so it is made again").pipe(
-                      Effect.annotateLogs({ mode, tried, tries, tookMs, error: error.message })
-                    )
-                    continue
-                  }
-                  const label = `${mode}, try ${tried} of ${tries}`
-                  assert.deepStrictEqual(
-                    [error._tag, error.message],
-                    ["Timeout", `The fetch took longer than ${timeoutMs} ms`],
-                    label
-                  )
-                  assert.isAtLeast(tookMs, timeoutMs, label)
-                  assert.isAtMost(tookMs, timeoutMs + formatsAnswerLatenessMs, label)
-                  return
-                }
-              }), { concurrency: "unbounded" })
-          })
-      )
     }
   )
+
+  for (const mode of ["http", "headless"] as const) {
+    it.live(
+      `answers at the deadline while a Content worker is making the page's Formats in ${mode} Mode`,
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const entered = `${directory}/render-entered`
+          const workerScript = /[/\\]content[/\\]src[/\\]Worker\.ts$/
+
+          // Keep the actual worker and its IPC. The preload holds only the article's render, inside the worker.
+          yield* Effect.acquireRelease(
+            Effect.sync(() => {
+              const spy = vi.spyOn(ChildProcess, "spawn").mockImplementation((file, args, options) => {
+                const script = Array.isArray(args) ? args.findIndex((arg) => workerScript.test(arg)) : -1
+                if (script < 0) return spawn(file, args, options)
+                const workerArgs = [...args]
+                workerArgs.splice(script, 0, "--import", holdRender)
+                return spawn(file, workerArgs, {
+                  ...options,
+                  env: { ...options?.env, XRIO_TEST_FORMATS_ENTERED: entered }
+                })
+              })
+              syncBuiltinESMExports()
+              return spy
+            }),
+            (spy) =>
+              Effect.sync(() => {
+                spy.mockRestore()
+                syncBuiltinESMExports()
+              })
+          )
+
+          yield* Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const site = yield* ArticleSite
+            const timeoutMs = 5_000
+            const options = yield* request({ url: site.url("127.0.0.1", "/long"), mode, timeoutMs })
+            const fetch = yield* Effect.forkChild(fetcher.fetch(options))
+            while (!(yield* fileSystem.exists(entered))) {
+              assert.isUndefined(fetch.pollUnsafe(), "Fetch ended before the article entered the worker's render")
+              yield* TestClock.withLive(Effect.sleep("10 millis"))
+            }
+
+            yield* TestClock.adjust(timeoutMs - 1)
+            assert.isUndefined(fetch.pollUnsafe(), "Fetch answered before its deadline")
+            yield* TestClock.adjust(1)
+            const exit = fetch.pollUnsafe()
+            assert.isDefined(exit, "Fetch was still waiting for the held render at its deadline")
+            const error = exit && Option.getOrUndefined(Exit.findErrorOption(exit))
+            assert.deepStrictEqual(
+              error && [error._tag, error.message],
+              ["Timeout", `The fetch took longer than ${timeoutMs} ms`]
+            )
+          }).pipe(
+            Effect.provide([
+              TestClock.layer({ warningDelay: "1 minute" }),
+              articleEngineLayer({ contentWorkers: 1 })
+            ])
+          )
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      { timeout: 60_000 }
+    )
+  }
 })
