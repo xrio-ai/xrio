@@ -37,6 +37,8 @@ import {
   valuesOf
 } from "./Settings.ts"
 import * as SteadyClock from "./SteadyClock.ts"
+import { widevineAtStart } from "./WidevineCommand.ts"
+import { ServeTakesWidevine } from "./WidevineRelease.ts"
 
 const serveFlags = {
   host: Flag.String("host").pipe(
@@ -246,6 +248,17 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
     Effect.flatMap((options) => withAutoUpdate(options, reads)),
     Effect.catch((unusable) => refuseSetting(unusable.message))
   )
+  // Google's Widevine module, downloaded where XRIO_WIDEVINE_DOWNLOAD asks, as in the image, once every setting above
+  // is taken, so that one refused asks nothing of Google, and before the state directory is opened, so that a download
+  // that fails leaves no state behind; so the module is in place before the Engine starts. Only where widevineShips
+  // says so, run from a package or from its source.
+  if (yield* ServeTakesWidevine) {
+    yield* widevineAtStart(reads).pipe(
+      Effect.catch((error) =>
+        error._tag === "WidevineNotSupplied" ? refuse(error.message) : refuseSetting(error.message)
+      )
+    )
+  }
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.
   const { concurrency: _leftToJobs, ...jobs } = base.jobs ?? {}
   // The state directory is held for this Engine before the Engine starts, so that a second one starts nothing:

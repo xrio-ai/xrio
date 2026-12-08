@@ -147,14 +147,19 @@ const userProblems = (text: string): ReadonlyArray<string> => {
   return Number(user.split(":")[0]) === 0 ? ["the image's user is 0, root"] : []
 }
 
-/** The variables that open the Engine or hold a secret, which a container is given when it starts. */
+/**
+ * The variables that open the Engine, hold a secret, or opt in to the
+ * download of Google's Widevine module as `xrio serve` starts, which a
+ * container is given when it starts, by the one who starts it.
+ */
 const openingVariables = [
   "XRIO_API_KEY",
   "XRIO_NO_AUTHENTICATION",
   "XRIO_CDP_PORT",
   "XRIO_PROXY",
   "XRIO_WEBHOOK_SECRET",
-  "XRIO_OTLP_HEADERS"
+  "XRIO_OTLP_HEADERS",
+  "XRIO_WIDEVINE_DOWNLOAD"
 ]
 
 /** The flags that open the Engine; its secrets have none. */
@@ -162,7 +167,9 @@ const openingFlags = ["--no-authentication", "--cdp-port"]
 
 /** Each instruction that sets an opening variable or gives an opening flag. */
 const settingProblems = (text: string): ReadonlyArray<string> =>
-  stagesOf(text).stages.flatMap((stage) => stage.instructions).filter((instruction) =>
+  // Every instruction, those before the first FROM among them, where an ARG with a default gives it to each stage that
+  // names it again.
+  instructionsOf(text).filter((instruction) =>
     (/^(ENV|ARG)\s/iu.test(instruction) && openingVariables.some((name) => instruction.includes(name)))
     || (/^(CMD|ENTRYPOINT|RUN)\s/iu.test(instruction) && openingFlags.some((flag) => instruction.includes(flag)))
   )
@@ -279,12 +286,13 @@ describe("The image's Dockerfile", () => {
     assert.isNotEmpty(userProblems(withAfter(/^CMD /u, "USER root")))
   })
 
-  it("sets no setting that opens the Engine or holds a secret, as a variable or a flag", () => {
+  it("sets no setting that opens the Engine, holds a secret or opts in to Widevine's download, as a variable or a flag", () => {
     assert.deepStrictEqual(settingProblems(dockerfile), [])
     for (const name of openingVariables) {
       // After EXPOSE, a line of its own, so that each copy is a whole Dockerfile broken one way.
       assert.isNotEmpty(settingProblems(withAfter(/^EXPOSE /u, `ENV ${name}=x`)), name)
       assert.isNotEmpty(settingProblems(withAfter(/^EXPOSE /u, `ARG ${name}=x`)), name)
+      assert.isNotEmpty(settingProblems(`ARG ${name}=x\n${dockerfile}`), name)
     }
     for (const flag of openingFlags) {
       assert.isNotEmpty(settingProblems(dockerfile.replace(/^CMD \["serve"\]$/mu, `CMD ["serve", "${flag}"]`)), flag)

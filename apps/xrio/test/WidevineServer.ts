@@ -9,6 +9,7 @@ import { createHash } from "node:crypto"
 import { createServer, type IncomingHttpHeaders } from "node:http"
 import * as Crx3 from "../src/Crx3.ts"
 import * as WidevineDownload from "../src/WidevineDownload.ts"
+import * as WidevineFolder from "../src/WidevineFolder.ts"
 import { crx3Of, keyOf, type TestKey, zipOf } from "./Crx3Files.ts"
 
 /** The component's key, and the publisher's, which must have signed a module the server serves. */
@@ -27,7 +28,7 @@ export const moduleArchive = (named = version, bytes = library) =>
     { name: "manifest.json", bytes: new TextEncoder().encode(JSON.stringify({ name: "WidevineCdm", version: named })) },
     { name: "_platform_specific/" },
     { name: "_platform_specific/linux_x64/" },
-    { name: WidevineDownload.libraryPath.join("/"), bytes, deflate: true }
+    { name: WidevineFolder.libraryPath.join("/"), bytes, deflate: true }
   ])
 
 /** A CRX3 file of `archive`, signed by `signers`, as the update server serves the module. */

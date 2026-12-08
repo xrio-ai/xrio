@@ -74,6 +74,33 @@ export const renameWithoutReplacing = Effect.fn("LinuxMove.renameWithoutReplacin
   from: string,
   to: string
 ) {
+  const call = yield* renameFunction(to)
+  const renamed = yield* Effect.try({
+    try: () =>
+      call(atWorkingDirectory, Buffer.from(`${from}\0`), atWorkingDirectory, Buffer.from(`${to}\0`), noReplace),
+    catch: (cause) => failure("Unknown", to, `renaming ${from} there failed: ${String(cause)}`)
+  })
+  if (renamed === 0) return undefined
+  if (yield* exists(to)) return yield* failure("AlreadyExists", to, "an entry has its name already")
+  return yield* failure("Unknown", to, `the system did not rename ${from} there without replacing what is there`)
+})
+
+/**
+ * Checks that `renameWithoutReplacing` can be made on this Node and this C
+ * library, as before anything is read or written for it, and fails as it
+ * would where it cannot: so that a caller refuses on a Node without
+ * `node:ffi`, as Node 24, before it has done any of its work.
+ */
+export const ready = Effect.fn("LinuxMove.ready")(function*() {
+  yield* renameFunction("")
+})
+
+/**
+ * `renameat2` of the C library `CLibrary` names, opened once a process, or
+ * the failure of a rename to `to` where it cannot be: a Node without
+ * `node:ffi`, or a C library that cannot be opened or has none.
+ */
+const renameFunction = Effect.fn("LinuxMove.renameFunction")(function*(to: string) {
   const library = yield* CLibrary
   let rename = opened.get(library)
   if (rename === undefined) {
@@ -96,13 +123,5 @@ export const renameWithoutReplacing = Effect.fn("LinuxMove.renameWithoutReplacin
     })
     opened.set(library, rename)
   }
-  const call = rename
-  const renamed = yield* Effect.try({
-    try: () =>
-      call(atWorkingDirectory, Buffer.from(`${from}\0`), atWorkingDirectory, Buffer.from(`${to}\0`), noReplace),
-    catch: (cause) => failure("Unknown", to, `renaming ${from} there failed: ${String(cause)}`)
-  })
-  if (renamed === 0) return undefined
-  if (yield* exists(to)) return yield* failure("AlreadyExists", to, "an entry has its name already")
-  return yield* failure("Unknown", to, `the system did not rename ${from} there without replacing what is there`)
+  return rename
 })

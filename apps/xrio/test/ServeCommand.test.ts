@@ -42,6 +42,22 @@ describe("xrio serve, refusing what it can before anything starts", () => {
       assert.isFalse(yield* fileSystem.exists(stateDirectory))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("takes no notice of XRIO_WIDEVINE_DOWNLOAD while widevineShips is off, run from its source", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      // Every setting taken, and a state directory that is a file, which ends the start after the point where a serve
+      // that took the variable reads it, and before anything listens: a serve that read it would refuse `maybe` there,
+      // before it asked anything of an update server, with that reason.
+      const notAFolder = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+      yield* fileSystem.writeFileString(notAFolder, "")
+      const ran = yield* xrio(["serve", ...noBrowser], {
+        env: { XRIO_STATE_DIRECTORY: notAFolder, XRIO_WIDEVINE_DOWNLOAD: "maybe" }
+      })
+      assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+      assert.include(ran.stderr, "it is not a folder; --state-directory names where to keep it")
+      assert.notInclude(ran.stderr, "XRIO_WIDEVINE_DOWNLOAD")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("refuses a browser named alone that no folder holds with code 2, as xrio fetch does, naming it", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

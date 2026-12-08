@@ -24,7 +24,15 @@
 //   `widevineShips` in apps/xrio/src/WidevineRelease.ts says, until the
 //   change that turns it on changes this check too. With no subcommand of
 //   its own, a package that carried them by mistake would give only their
-//   help, and download nothing here.
+//   help, and download nothing here;
+// - `xrio serve` takes no notice of `XRIO_WIDEVINE_DOWNLOAD`, the opt-in to
+//   the download it would make as it starts, for the same reason: with every
+//   setting taken, the browser given, and a state directory that is a file,
+//   which ends the start after the point where a serve that took the
+//   variable reads it and before anything listens, given the value `maybe`,
+//   which such a serve would refuse there before it asked anything of
+//   Google, it is refused for the state directory alone, with code 3, the
+//   Engine's that does not start.
 // Every fetch runs in the command's own process, so that the check leaves
 // no Engine running, and starts the browser, in http mode too.
 // The command runs with this folder as its home and every folder it reads
@@ -121,6 +129,10 @@ const environment = {
 }
 const locationDatabase = join(folder, "location.mmdb")
 writeFileSync(locationDatabase, maxMindDb([]))
+// A state directory that is a file, which ends `xrio serve`'s start once every setting is taken, before anything
+// listens.
+const notAFolder = join(folder, "state-that-is-a-file")
+writeFileSync(notAFolder, "")
 
 let failed = false
 /**
@@ -170,21 +182,29 @@ const check = async (name, args, expected, extra = {}) => {
 }
 
 /**
- * Runs the command with `args`, and says whether it is refused as a
- * command line it cannot read, with code 2, saying `expected`, by `name`.
+ * Runs the command with `args`, and the variables `extra` beside the
+ * check's, and says whether it is refused with `code`, 2 by default, the
+ * code of a command line it cannot read, saying `expected` and not
+ * `unsaid`, by `name`.
  */
-const refused = async (name, args, expected) => {
+const refused = async (name, args, expected, { extra = {}, code = 2, unsaid } = {}) => {
   try {
-    const { stdout } = await promisify(execFile)(executable, args, { cwd: folder, env: environment, timeout: 120_000 })
+    const { stdout } = await promisify(execFile)(executable, args, {
+      cwd: folder,
+      env: { ...environment, ...extra },
+      timeout: 120_000
+    })
     process.stderr.write(`FAIL: ${name} ran where it should be refused:\n${stdout}\n`)
   } catch (error) {
     const said = `${error.stdout ?? ""}${error.stderr ?? ""}`
-    if (error.code === 2 && said.includes(expected)) {
+    if (error.code === code && said.includes(expected) && (unsaid === undefined || !said.includes(unsaid))) {
       process.stdout.write(`ok: ${name}\n`)
       return
     }
     process.stderr.write(
-      `FAIL: ${name} was not refused with code 2 saying ${JSON.stringify(expected)}: ${error.message}\n`
+      `FAIL: ${name} was not refused with code ${code} saying ${JSON.stringify(expected)}${
+        unsaid === undefined ? "" : ` and not ${JSON.stringify(unsaid)}`
+      }: ${error.message}\n`
     )
   }
   failed = true
@@ -215,6 +235,16 @@ try {
     "xrio browser widevine, which no package carries",
     ["browser", "widevine"],
     "Unknown subcommand \"widevine\""
+  )
+  await refused(
+    "xrio serve, which takes no notice of XRIO_WIDEVINE_DOWNLOAD",
+    ["serve", "--browser", browser, "--location-database", locationDatabase],
+    "it is not a folder; --state-directory names where to keep it",
+    {
+      extra: { XRIO_STATE_DIRECTORY: notAFolder, XRIO_WIDEVINE_DOWNLOAD: "maybe" },
+      code: 3,
+      unsaid: "XRIO_WIDEVINE_DOWNLOAD"
+    }
   )
   await check("xrio fetch of an article, in http mode", fetchIn("http", "/article"), article)
   await check("xrio fetch of a PDF, in http mode", fetchIn("http", "/rivers.pdf"), [
