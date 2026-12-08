@@ -100,6 +100,17 @@ export interface LaunchOptions {
    * that stalls, which no file the tests make can be.
    */
   readonly readProgramFile?: typeof readProgramFile
+  /**
+   * The folder of a Widevine module the user supplied, by its absolute path,
+   * laid out as Chromium's component updater lays one out: its
+   * `manifest.json`, and its library under `_platform_specific`. The launch
+   * names it in the new user data directory's hint file before the browser
+   * starts (`writeWidevineHint`), so that a build with Widevine support loads
+   * it from its first start. Without it, nothing is named, and pages see
+   * Widevine as unavailable. The caller checks the folder: the browser loads
+   * whatever library it holds.
+   */
+  readonly widevineModule?: string
 }
 
 /** A running browser and the connection that controls it. */
@@ -1005,14 +1016,44 @@ export const writePreferences = Effect.fn("Browser.writePreferences")(function*(
 })
 
 /**
- * Writes what a user data directory the browser has not used yet starts with:
- * its `Local State` (`writeLocalState`) and its default profile's
- * `Preferences` (`writePreferences`). Every launch that stands for the
- * Engine's calls this.
+ * Names `module`, a Widevine module's folder, in the hint file of a user
+ * data directory the browser has not used yet: `WidevineCdm/latest-
+ * component-updated-widevine-cdm`, `{"Path": module}`, the file Chromium's
+ * component updater writes once it has installed a module. A build with
+ * Widevine support reads it as it starts, on Linux before its zygote, and
+ * loads the module it names, whether or not the component updater runs;
+ * the driver's launches turn the updater off (`switches`). Read only as the
+ * browser starts, so it is written before.
  */
-export const prepareUserDataDir = Effect.fn("Browser.prepareUserDataDir")(function*(userDataDir: string) {
+export const writeWidevineHint = Effect.fn("Browser.writeWidevineHint")(function*(
+  userDataDir: string,
+  module: string
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  yield* fileSystem.makeDirectory(`${userDataDir}/WidevineCdm`)
+  yield* fileSystem.writeFileString(
+    `${userDataDir}/WidevineCdm/latest-component-updated-widevine-cdm`,
+    JSON.stringify({ Path: module })
+  )
+}, (written, userDataDir) =>
+  // Cut within the span, which the Engine's traces export: the directory is in the system's temporary folder, whose
+  // path, as its variable gives it, can read as a URL.
+  written.pipe(Effect.mapError((error) => CallerText.withoutPathSecrets(error, userDataDir))))
+
+/**
+ * Writes what a user data directory the browser has not used yet starts with:
+ * its `Local State` (`writeLocalState`), its default profile's `Preferences`
+ * (`writePreferences`), and, where `widevineModule` names a Widevine
+ * module's folder, the hint file that names it (`writeWidevineHint`). Every
+ * launch that stands for the Engine's calls this.
+ */
+export const prepareUserDataDir = Effect.fn("Browser.prepareUserDataDir")(function*(
+  userDataDir: string,
+  widevineModule?: string
+) {
   yield* writeLocalState(userDataDir)
   yield* writePreferences(userDataDir)
+  if (widevineModule !== undefined) yield* writeWidevineHint(userDataDir, widevineModule)
 })
 
 /** What `SystemInfo.getProcessInfo` calls the network service's process. */
@@ -1185,8 +1226,8 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const display = onVirtualDisplay(options, process.platform)
     ? yield* virtualDisplay(options.screen, launchDirectory, options.environment)
     : undefined
-  yield* prepareUserDataDir(userDataDir).pipe(
-    Effect.mapError(failed("Could not write the browser's Local State and Preferences"))
+  yield* prepareUserDataDir(userDataDir, options.widevineModule).pipe(
+    Effect.mapError(failed("Could not write the browser's Local State, Preferences and Widevine hint"))
   )
   // The path, as a caller gave it, can name a URL, and the cause's message repeats it, so both are cut as a caller's
   // text is.

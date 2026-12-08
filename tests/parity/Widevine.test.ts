@@ -67,23 +67,18 @@ const placeLibraryStandIn = Effect.fn("Widevine.placeLibraryStandIn")(function*(
 })
 
 /**
- * A user data directory, prepared as the driver prepares one, whose
- * component hint file names a folder laid out as Widevine's module is, with
- * the stand-in library.
+ * A user data directory, prepared as the driver prepares one for a launch
+ * given a Widevine module, whose hint file names a folder laid out as
+ * Widevine's module is, with the stand-in library.
  */
 const profileNamingModule = Effect.fn("Widevine.profileNamingModule")(function*() {
   const fileSystem = yield* FileSystem.FileSystem
   const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-widevine-profile-" })
   const module = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-widevine-module-" })
-  yield* Browser.prepareUserDataDir(userDataDir)
   yield* fileSystem.writeFileString(`${module}/manifest.json`, JSON.stringify(manifest))
   yield* fileSystem.makeDirectory(`${module}/_platform_specific/linux_x64`, { recursive: true })
   yield* placeLibraryStandIn(`${module}/_platform_specific/linux_x64/libwidevinecdm.so`)
-  yield* fileSystem.makeDirectory(`${userDataDir}/WidevineCdm`)
-  yield* fileSystem.writeFileString(
-    `${userDataDir}/WidevineCdm/latest-component-updated-widevine-cdm`,
-    JSON.stringify({ Path: module })
-  )
+  yield* Browser.prepareUserDataDir(userDataDir, module)
   return userDataDir
 })
 

@@ -9,7 +9,7 @@ import * as Lines from "./EngineLines.ts"
 import * as EngineProof from "./EngineProof.ts"
 import { engineNotRunning, engineUnavailable, exitCodes, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
-import { endWith, writeOwnOutput } from "./Output.ts"
+import { endWith, writeOutput, writeOwnOutput } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
 import { readSettings, settingsFlags, valuesOf } from "./Settings.ts"
 import * as SteadyClock from "./SteadyClock.ts"
@@ -221,9 +221,11 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
       // What the Engine says of itself, asked with the key the look found, in one call.
       const asked = yield* EngineAsked.ask(found.engine)
       if (asked._tag === "Outdated") return yield* endWith(asked.error.message, exitCodes.engine_outdated)
-      return yield* writeOwnOutput(
-        asked._tag === "Read" ? Lines.describedLine(asked.description) : Lines.notDescribed()
-      )
+      if (asked._tag !== "Read") return yield* writeOwnOutput(Lines.notDescribed())
+      yield* writeOwnOutput(Lines.describedLine(asked.description))
+      // As given, escaped and not cleaned again: the Engine cut each path in them as it made them, and a second
+      // cleaning, after the line's prefix, reads a path's `?` or `#` as a URL's and cuts the reason.
+      return yield* Effect.forEach(Lines.startWarningLines(asked.description), writeOutput, { discard: true })
     }
     if (found._tag === "None") return yield* endWith(Lines.noEngine(opened), engineNotRunning)
     if (found._tag === "Unknown") return yield* endWith(Lines.notTold(opened, statusWait), engineUnavailable)
@@ -235,7 +237,8 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
     }
     return yield* endWith(Lines.notFoundWithin(opened, statusWait), engineUnavailable)
   })).pipe(Command.withDescription(
-    "Say whether an Engine runs on the state directory, with its process and URL, its browser and its release check"
+    "Say whether an Engine runs on the state directory, with its process and URL, its browser, its release check, and "
+      + "what it found for its browsers to load as it started and did not load, and why"
   ))
 
 /**

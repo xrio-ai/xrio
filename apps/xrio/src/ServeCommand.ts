@@ -37,8 +37,8 @@ import {
   valuesOf
 } from "./Settings.ts"
 import * as SteadyClock from "./SteadyClock.ts"
-import { widevineAtStart } from "./WidevineCommand.ts"
-import { ServeTakesWidevine } from "./WidevineRelease.ts"
+import { widevineAtStart, withWidevineModule } from "./WidevineCommand.ts"
+import { EngineLoadsWidevine, ServeTakesWidevine } from "./WidevineRelease.ts"
 
 const serveFlags = {
   host: Flag.String("host").pipe(
@@ -259,8 +259,13 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
       )
     )
   }
+  // The module the Engine's browsers load, read once the download above has put one in place, and the warnings of
+  // that look, as they were logged, which `GET /v1/engine` gives too; only where widevineShips says so.
+  const { options: loading, warnings: startWarnings } = (yield* EngineLoadsWidevine)
+    ? yield* withWidevineModule(base)
+    : { options: base, warnings: [] }
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.
-  const { concurrency: _leftToJobs, ...jobs } = base.jobs ?? {}
+  const { concurrency: _leftToJobs, ...jobs } = loading.jobs ?? {}
   // The state directory is held for this Engine before the Engine starts, so that a second one starts nothing:
   // opened as Storage opens it, and given to the Engine as it resolved, which Storage's opening gives back.
   const stateDirectory = yield* Storage.openStateDirectory(base.stateDirectory).pipe(
@@ -273,7 +278,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         : refuse(Lines.fileLine(error))
     )
   )
-  const options: Engine.EngineOptions = { ...base, jobs, stateDirectory }
+  const options: Engine.EngineOptions = { ...loading, jobs, stateDirectory }
   // Done once a client of this machine with the key file's key has asked the Engine to stop (`xrio stop`).
   const stopAsked = yield* Deferred.make<void>()
   // The id of this instance of the Engine, made once, for its record, its proof and the requests to stop it.
@@ -320,6 +325,8 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         // The build `autoUpdate` made the default in the browser directory these settings name, while it is, where no
         // setting names the browser (above).
         lastAutoUpdate,
+        // Why the Engine did not load what it found for its browsers as it started, which `xrio status` says.
+        startWarnings,
         // What the MCP server's crawl tool signs a webhook's deliveries with.
         webhookSecret: Option.getOrUndefined(settings.webhookSecret),
         stop: Deferred.succeed(stopAsked, undefined).pipe(Effect.asVoid),

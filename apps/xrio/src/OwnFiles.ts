@@ -67,9 +67,15 @@ const readOnWindows = Effect.fn("OwnFiles.readOnWindows")(function*(file: string
  * in a folder open to it, or its user by mistake, holds up no command: it is
  * refused, with why. On Windows, which has no `O_NOFOLLOW`, it is read
  * through one handle on the entry itself, which also gives what the file is
- * (`readOnWindows`). Every read of such a file goes through it.
+ * (`readOnWindows`). Every read of such a file goes through it. A system's
+ * error is named, in the refusal and on the read's span, as `reason` names
+ * it: by Node's own text, which names `file`, unless a caller whose spans
+ * are exported asks for less.
  */
-export const readOwnFile = Effect.fn("OwnFiles.readOwnFile")(function*(file: string) {
+export const readOwnFile = Effect.fn("OwnFiles.readOwnFile")(function*(
+  file: string,
+  reason: (error: unknown) => string = reasonOf
+) {
   if (process.platform === "win32") return yield* readOnWindows(file)
   const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0)
   const opened = yield* Effect.tryPromise({
@@ -78,18 +84,18 @@ export const readOwnFile = Effect.fn("OwnFiles.readOwnFile")(function*(file: str
         Option.some,
         (error: unknown) => SystemErrors.isMissing(error) ? Option.none() : Promise.reject(error)
       ),
-    catch: (error) => problem(SystemErrors.codeOf(error) === "ELOOP" ? "it is a link" : reasonOf(error))
+    catch: (error) => problem(SystemErrors.codeOf(error) === "ELOOP" ? "it is a link" : reason(error))
   })
   if (Option.isNone(opened)) return Option.none<OwnFile>()
   const handle = opened.value
   return yield* Effect.gen(function*() {
-    const info = yield* Effect.tryPromise({ try: () => handle.stat(), catch: (error) => problem(reasonOf(error)) })
+    const info = yield* Effect.tryPromise({ try: () => handle.stat(), catch: (error) => problem(reason(error)) })
     if (!info.isFile()) return yield* problem("it is not a regular file")
     // One byte past the limit, so that a file grown since its size was read is refused too.
     const buffer = Buffer.alloc(ownFileLimit + 1)
     const { bytesRead } = yield* Effect.tryPromise({
       try: () => handle.read(buffer, 0, buffer.length, 0),
-      catch: (error) => problem(reasonOf(error))
+      catch: (error) => problem(reason(error))
     })
     if (info.size > ownFileLimit || bytesRead > ownFileLimit) {
       return yield* problem(`it is longer than ${ownFileLimit} bytes`)
@@ -98,9 +104,12 @@ export const readOwnFile = Effect.fn("OwnFiles.readOwnFile")(function*(file: str
   }).pipe(Effect.ensuring(Effect.ignore(Effect.tryPromise(() => handle.close()))))
 })
 
-/** The text of `file`, as `readOwnFile` reads it, for a caller that judges nothing more of it. */
-export const readOwn = Effect.fn("OwnFiles.readOwn")(function*(file: string) {
-  return Option.map(yield* readOwnFile(file), (own) => own.text)
+/**
+ * The text of `file`, as `readOwnFile` reads it, a system's error named as
+ * `reason` names it, for a caller that judges nothing more of it.
+ */
+export const readOwn = Effect.fn("OwnFiles.readOwn")(function*(file: string, reason?: (error: unknown) => string) {
+  return Option.map(yield* readOwnFile(file, reason), (own) => own.text)
 })
 
 /**

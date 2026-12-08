@@ -521,7 +521,10 @@ const pageVariable = (name: string) =>
  * cached results apart from those of other settings: the browser, by the
  * file it launches (`browser.executablePath`), and its screen, which decide
  * the Persona, what a page lays out and the referer a request gets by
- * default; the variables of its environment that set its
+ * default; the Widevine module its browsers load, by its folder
+ * (`browser.widevineModule`), so that a page that shows otherwise to a
+ * browser with Widevine is never returned from what was read without it,
+ * nor from another module's; the variables of its environment that set its
  * locale, time zone and fonts, `LANG`, `LANGUAGE`, `TZ`, `LC_*` and
  * `FONTCONFIG_*`; the location database, which gives a Session its timezone
  * and languages; how Sessions leave, Direct or through which Proxy Source,
@@ -553,6 +556,8 @@ export const cachePartition = (options: EngineOptions): string => {
     browser: {
       executablePath: options.browser.executablePath,
       screen: options.browser.screen,
+      // Left out where none is given, so that the key results were kept under before there was one is the same.
+      widevineModule: options.browser.widevineModule,
       // By code unit, as `allow` is: an order by the process's locale would
       // change the key, and lose every result kept, with the locale alone.
       environment: Object.entries(options.browser.environment)

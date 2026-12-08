@@ -4,7 +4,7 @@ import { listen } from "@xrio-dev/engine/test/Servers"
 import { Effect, Option, Redacted } from "effect"
 import { createServer, type IncomingMessage } from "node:http"
 import type { Socket } from "node:net"
-import { EngineOutdated, Internal, toErrorBody } from "xrio-contract"
+import { EngineOutdated, Internal, maxStartWarningLength, maxStartWarnings, toErrorBody } from "xrio-contract"
 import * as EngineAsked from "../src/EngineAsked.ts"
 
 /** What a stand-in Engine says of itself. */
@@ -76,6 +76,24 @@ describe("EngineAsked.describe", () => {
           `${status}`
         )
       }
+    }).pipe(Effect.scoped))
+
+  it.live("reads start warnings at the contract's bounds, each character one JSON writes as a six-byte escape", () =>
+    Effect.gen(function*() {
+      const warned: EngineAsked.ReadDescription = {
+        ...description,
+        settings: {
+          form: 1,
+          values: Object.fromEntries(
+            Array.from({ length: 64 }, (_, at) => [`setting${at}`, { digest: "D".repeat(43) }])
+          )
+        },
+        startWarnings: Array.from({ length: maxStartWarnings }, () => "\u0001".repeat(maxStartWarningLength))
+      }
+      const body = JSON.stringify({ data: warned, meta: { requestId: "r1" } })
+      assert.isAbove(body.length, 48_000)
+      const { url } = yield* answering(200, body)
+      assert.deepStrictEqual(yield* EngineAsked.describe({ url, pid: 1, key, instance: "" }), Option.some(warned))
     }).pipe(Effect.scoped))
 
   it.live("sends nothing, the key with it, to a URL no Engine listens at", () =>

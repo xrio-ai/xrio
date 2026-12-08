@@ -903,11 +903,13 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * Searcher, Mapper, Batcher, Crawler, Jobs, Playbooks, Session Pool and release
  * check's status (`EngineServices`), reads of jobs' results, parts' answers and
  * followers' events, sent as `sending` says (`RestHandlers.Sending`), its
- * default unless given, and the settings it runs with, `options.settings`, in
- * `GET /v1/engine`'s answer to a request `fromThisMachine` admits, which gives
- * every request it answers the build `autoUpdate` made the default, as
- * `options.lastAutoUpdate` reads it; its proof that it holds the key file's
- * key, to any request on loopback (`isKeylessRequest`); and its stop,
+ * default unless given, and the settings it runs with, `options.settings`,
+ * and the warnings the Engine gave as it started of what it did not load,
+ * `options.startWarnings`, in `GET /v1/engine`'s answer to a request
+ * `fromThisMachine` admits, which gives every request it answers the build
+ * `autoUpdate` made the default, as `options.lastAutoUpdate` reads it; its
+ * proof that it holds the key file's key, to any request on loopback
+ * (`isKeylessRequest`); and its stop,
  * `options.stop`, to a request on loopback made with that key for its process
  * (`RestHandlers.Proving`). The MCP server's crawl tool signs a webhook's
  * deliveries with `options.webhookSecret`, and refuses one without it.
@@ -917,6 +919,7 @@ export const routes = (
     readonly sending?: RestHandlers.Sending
     readonly settings?: EngineSettings
     readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
+    readonly startWarnings?: ReadonlyArray<string> | undefined
     readonly webhookSecret?: WebhookSecret | undefined
     readonly stop?: Effect.Effect<void>
     readonly instance?: string | undefined
@@ -933,7 +936,8 @@ export const routes = (
             describing: {
               settings: options.settings,
               showsSettings: fromThisMachine(options),
-              lastAutoUpdate: options.lastAutoUpdate
+              lastAutoUpdate: options.lastAutoUpdate,
+              startWarnings: options.startWarnings
             },
             proving: {
               key: options.key,
@@ -1160,6 +1164,13 @@ export type ServerOptions = Access & {
    * gives it; none unless given.
    */
   readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
+  /**
+   * The warnings the Engine gave as it started of what it did not load
+   * (`StartWarnings`), held to the contract's
+   * bounds (`startWarningsOf`), which `GET /v1/engine` gives where there are
+   * any; none unless given.
+   */
+  readonly startWarnings?: ReadonlyArray<string> | undefined
   /**
    * The secret the MCP server's crawl tool signs a Crawl's webhook
    * deliveries with, the settings' own; with none, the tool refuses a webhook.

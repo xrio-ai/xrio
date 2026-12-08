@@ -25,7 +25,8 @@ const describeTimeout = Duration.seconds(2)
 
 /**
  * The most bytes of the answer read: more than one holds, its settings'
- * digests among them, so that another server's page is not read whole.
+ * digests and its start warnings at the contract's bounds among them, so
+ * that another server's page is not read whole.
  */
 const maxDescriptionBytes = 65_536
 
