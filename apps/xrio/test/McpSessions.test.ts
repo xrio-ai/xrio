@@ -147,16 +147,19 @@ const liveWait = (ms: number) => Effect.promise(() => new Promise((resolve) => s
 const advanced = (ms: number) => TestClock.adjust(ms).pipe(Effect.andThen(Effect.sleep(0)))
 
 /**
- * Runs `use` with a handler of what the Engine serves and a way to move the
- * test's clock, which the Engine's sweep of sessions runs on, and to let the
- * sweep it wakes run.
+ * Gives the handler its own test clock so that advancing the session sweep
+ * leaves the Engine fixture's background work, including Job Queue polling,
+ * on the fixture's clock.
  */
-const withClock = <A>(use: (send: Send, advance: (ms: number) => Promise<void>) => Promise<A>) =>
+const withClock = <A>(
+  use: (send: Send, advance: (ms: number) => Promise<void>) => Promise<A>,
+  telemetry?: Layer.Layer<never>
+) =>
   Effect.gen(function*() {
     const context = yield* Effect.context()
     const advance = (ms: number) => Effect.runPromiseWith(context)(advanced(ms))
-    return yield* withHandler((send) => use(send, advance))
-  })
+    return yield* withHandler((send) => use(send, advance), telemetry)
+  }).pipe(Effect.provide(TestClock.layer()))
 
 layer(idleEngine)("The MCP server's sessions", (it) => {
   it.effect("are ended once idle past sessionIdleMs, and a client then gets 404 and can initialize again", () =>
@@ -178,11 +181,13 @@ layer(idleEngine)("The MCP server's sessions", (it) => {
 
   it.effect("are never ended with a request in flight, however long it takes, but once idle after it", () =>
     Effect.gen(function*() {
-      const { batch, held, release } = yield* heldReads
+      const { batch, firstRead, held, release } = yield* heldReads
       const statuses = yield* withClock(async (send, advance) => {
         const busy = await openSession(send)
         const idle = await openSession(send)
         const call = busy.callTool("job", { id: batch })
+        const readingStarted = await Promise.race([firstRead.then(() => true), call.then(() => false)])
+        assert.isTrue(readingStarted, "The job call answered before its read started")
         await advance(2 * (sessionIdleMs + sweepEveryMs))
         // The idle one ended, so the sweep ran; the busy one has its call still in flight.
         const idleAfter = await pinged(send, idle)
@@ -395,17 +400,19 @@ describe("The MCP server's sessions' telemetry", () => {
       const telemetry = Telemetry.layer({
         collector: Schema.decodeUnknownSync(Telemetry.CollectorUrl)(collector.endpoint)
       }).pipe(Layer.orDie)
-      const context = yield* Effect.context()
-      const { ended, sessionIds } = yield* withHandler(async (send) => {
+      const engineClock = yield* Clock.Clock
+      const engineTime = engineClock.monotonicTimeNanosUnsafe()
+      const { ended, sessionIds } = yield* withClock(async (send, advance) => {
         const first = await openSession(send)
         const second = await openSession(send)
         await second.request("tools/list", {})
-        await Effect.runPromiseWith(context)(advanced(sessionIdleMs + sweepEveryMs))
+        await advance(sessionIdleMs + sweepEveryMs)
         return {
           ended: [await pinged(send, first), await pinged(send, second)],
           sessionIds: [first.sessionId, second.sessionId]
         }
       }, telemetry)
+      assert.strictEqual(engineClock.monotonicTimeNanosUnsafe(), engineTime)
       const text = collector.received.map((sent) => sent.body).join("\n")
       assert.deepStrictEqual(ended, [404, 404])
       // The sweep's own span, so that what it exports is seen here.

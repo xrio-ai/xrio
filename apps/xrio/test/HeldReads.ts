@@ -3,10 +3,12 @@ import { Batcher, Jobs } from "@xrio-dev/engine"
 import { Effect, Schema } from "effect"
 import { BatchRequest, type Internal, type InvalidRequest, type JobId } from "xrio-contract"
 
-/** What `heldReads` gives: the Batch whose reads are held, the reader of jobs that holds them, its release and its count. */
+/** A Batch, its gated job reader and the controls for observing and releasing reads. */
 interface HeldReads {
   readonly batch: JobId
   readonly held: Jobs.Jobs["Service"]
+  /** Resolves when the reader starts its first gated read. */
+  readonly firstRead: Promise<void>
   readonly release: () => void
   readonly started: () => number
 }
@@ -29,11 +31,14 @@ export const heldReads: Effect.Effect<
   )
   const real = yield* Jobs.Jobs
   const { promise: released, resolve: release } = Promise.withResolvers<void>()
+  const { promise: firstRead, resolve: signalFirstRead } = Promise.withResolvers<void>()
   let started = 0
   const held = Jobs.Jobs.of({
     ...real,
     get: (id) =>
-      Effect.sync(() => started++).pipe(Effect.andThen(Effect.promise(() => released)), Effect.andThen(real.get(id)))
+      Effect.sync(() => {
+        if (++started === 1) signalFirstRead()
+      }).pipe(Effect.andThen(Effect.promise(() => released)), Effect.andThen(real.get(id)))
   })
-  return { batch, held, release, started: () => started }
+  return { batch, held, firstRead, release, started: () => started }
 })
