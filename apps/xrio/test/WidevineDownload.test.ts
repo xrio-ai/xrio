@@ -40,7 +40,8 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
     it.effect("puts the module in place, private to this user, from one update check that names nothing of the machine", () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { asked, source } = yield* updateServer(fileOf())
+        const file = fileOf()
+        const { asked, source } = yield* updateServer(file)
         const folder = yield* widevineFolder
         const done = yield* downloadFrom(folder, source)
         assert.deepStrictEqual(done, { version, folder: joinedAsWritten(folder, version), inPlaceAlready: false })
@@ -56,7 +57,9 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         const record = joinedAsWritten(done.folder, WidevineFolder.recordName)
         assert.deepStrictEqual(JSON.parse(yield* fileSystem.readFileString(record)), {
           length: library.length,
-          sha256: createHash("sha256").update(library).digest("hex")
+          sha256: createHash("sha256").update(library).digest("hex"),
+          // The CRX3 file it came from, verified by Google's signatures: what a later download takes it for.
+          source: { kind: "download", crx3: createHash("sha256").update(file).digest("hex") }
         })
         assert.strictEqual((yield* fileSystem.stat(record)).mode & 0o777, 0o600)
         // All the update check says, written out here rather than by the code under test.
@@ -263,7 +266,11 @@ describe.skipIf(process.platform !== "linux")("WidevineDownload", () => {
         yield* fileSystem.writeFileString(joinedAsWritten(module, "manifest.json"), JSON.stringify({ version }))
         yield* fileSystem.writeFileString(
           joinedAsWritten(module, WidevineFolder.recordName),
-          JSON.stringify({ length: 0, sha256: createHash("sha256").update(new Uint8Array()).digest("hex") })
+          JSON.stringify({
+            length: 0,
+            sha256: createHash("sha256").update(new Uint8Array()).digest("hex"),
+            source: { kind: "copy" }
+          })
         )
         const recorded = yield* Effect.flip(downloadFrom(folder, source))
         assert.match(recorded.message, /is there and is no module of version .*: The module holds no record/)

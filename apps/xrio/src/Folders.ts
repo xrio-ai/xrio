@@ -194,15 +194,13 @@ export const defaultWidevineFolder = (home: string): Effect.Effect<string, Unusa
  * Specification's `XDG_CONFIG_HOME` names, or in `~/.config` when that is
  * unset, empty or relative, which holds a folder for each version.
  */
-export const chromeWidevineFolders = (
-  home: string
-): Effect.Effect<{ readonly installed: string; readonly updated: string }, UnusableFolder | Config.ConfigError> =>
-  xdgFolder({ variable: "XDG_CONFIG_HOME", fallback: ".config" }, "linux", home).pipe(
-    Effect.map((settings) => ({
-      installed: "/opt/google/chrome/WidevineCdm",
-      updated: joinedAsWrittenOn("linux", settings, "google-chrome", "WidevineCdm")
-    }))
-  )
+export const chromeWidevineFolders = Effect.fn("Folders.chromeWidevineFolders")(function*(home: string) {
+  const settings = yield* xdgFolder({ variable: "XDG_CONFIG_HOME", fallback: ".config" }, "linux", home)
+  return {
+    installed: "/opt/google/chrome/WidevineCdm",
+    updated: joinedAsWrittenOn("linux", settings, "google-chrome", "WidevineCdm")
+  }
+})
 
 /**
  * Where the Engine keeps its state by default, in the system's folder for an

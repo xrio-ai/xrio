@@ -2,14 +2,17 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { SessionPool } from "@xrio-dev/engine"
-import { ConfigProvider, Effect, Exit, FileSystem, Option, Schema, Sink, Stdio } from "effect"
+import { Cause, ConfigProvider, Effect, Exit, FileSystem, Option, Schema, Sink, Stdio } from "effect"
 import { Command } from "effect/cli"
 import { realpathSync } from "node:fs"
 import { Place } from "../src/ConfigFile.ts"
+import { engineUnavailable, usageError } from "../src/ExitCode.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
+import { serveCommand } from "../src/ServeCommand.ts"
 import { versionToAskFor, widevineAtStart, widevineCommands } from "../src/WidevineCommand.ts"
 import * as WidevineDownload from "../src/WidevineDownload.ts"
 import * as WidevineFolder from "../src/WidevineFolder.ts"
+import { ServeTakesWidevine } from "../src/WidevineRelease.ts"
 import { settingsRead } from "./ReadSettings.ts"
 import { archiveOf, browserScript, releases } from "./ServedBuilds.ts"
 import { fileOf, updateServer, version } from "./WidevineServer.ts"
@@ -62,11 +65,31 @@ const withUpdateServer = <A, E, R>(
     }
   })
 
-/** `xrio browser widevine` run with `args` at the home folder `home`, as `withUpdateServer` runs it. */
-const widevineRun = (home: string, args: ReadonlyArray<string>) => {
+/**
+ * `xrio browser widevine` run with `args` at the home folder `home`, with
+ * the variables `env`, as `withUpdateServer` runs it.
+ */
+const widevineRun = (home: string, args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) => {
   const [widevine] = widevineCommands
-  return withUpdateServer(home, {}, Command.runWith(widevine, { version: "test" })(args))
+  return withUpdateServer(home, env, Command.runWith(widevine, { version: "test" })(args))
 }
+
+/** The exit code a run that ended with `exit` gives, as `main.ts` takes it from its `Exit` failure; 0 for a success. */
+const codeOf = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isSuccess(exit) ? 0 : Option.match(Cause.findErrorOption(exit.cause), {
+    onNone: () => undefined,
+    onSome: (error) =>
+      typeof error === "object" && error !== null && "_tag" in error && error._tag === "Exit" && "code" in error
+        ? error.code
+        : undefined
+  })
+
+/** The message of the failure a run that ended with `exit` failed with, or none. */
+const failureOf = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isSuccess(exit) ? "" : Option.match(Cause.findErrorOption(exit.cause), {
+    onNone: () => "",
+    onSome: (error) => (error instanceof Error ? error.message : String(error))
+  })
 
 /** `xrio browser widevine download` run with `args` at the home folder `home`, as `withUpdateServer` runs it. */
 const downloaded = (home: string, args: ReadonlyArray<string>) => widevineRun(home, ["download", ...args])
@@ -158,7 +181,10 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
         yield* fileSystem.writeFile(joinedAsWritten(from, ...WidevineFolder.libraryPath), elf)
         yield* fileSystem.chmod(joinedAsWritten(from, "manifest.json"), 0o644)
         yield* fileSystem.chmod(joinedAsWritten(from, ...WidevineFolder.libraryPath), 0o644)
-        const { asked, exit, written } = yield* widevineRun(home, ["copy", "--from", from])
+        // Chrome's own places are read only where no folder is named: a variable that names none usable stops nothing.
+        const { asked, exit, written } = yield* widevineRun(home, ["copy", "--from", from], {
+          XDG_CONFIG_HOME: "/nonexistent/\uFFFD"
+        })
         assert.isTrue(Exit.isSuccess(exit), written)
         const folder = joinedAsWritten(home, ".cache", "xrio", "widevine", "4.10.2830.0")
         assert.strictEqual(written, `Copied Google's Widevine module 4.10.2830.0 from ${from} to ${folder}\n`)
@@ -166,14 +192,14 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
         // A copy asks nothing of the update server.
         assert.deepStrictEqual(asked, [])
         const missing = yield* widevineRun(home, ["copy", "--from", joinedAsWritten(home, "none")])
-        assert.isTrue(Exit.isFailure(missing.exit))
+        assert.strictEqual(codeOf(missing.exit), 1)
         assert.include(missing.stderr, `No module can be copied from ${joinedAsWritten(home, "none")}: it is not there`)
       }))
 
-    it.effect("downloads nothing as xrio serve starts unless XRIO_WIDEVINE_DOWNLOAD is true", () =>
+    it.effect("downloads nothing as xrio serve starts where XRIO_WIDEVINE_DOWNLOAD is unset, empty or false", () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        for (const env of [{}, { XRIO_WIDEVINE_DOWNLOAD: "false" }]) {
+        for (const env of [{}, { XRIO_WIDEVINE_DOWNLOAD: "false" }, { XRIO_WIDEVINE_DOWNLOAD: "" }]) {
           const home = yield* homeFolder
           const { asked, exit, written } = yield* atStart(home, env)
           assert.isTrue(Exit.isSuccess(exit), written)
@@ -196,14 +222,52 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
         assert.isTrue(yield* fileSystem.exists(joinedAsWritten(folder, ...WidevineFolder.libraryPath)))
       }))
 
-    it.effect("refuses an XRIO_WIDEVINE_DOWNLOAD it cannot read before it asks anything", () =>
+    it.effect("refuses an XRIO_WIDEVINE_DOWNLOAD other than the words true and false before it asks anything", () =>
       Effect.gen(function*() {
         const home = yield* homeFolder
-        const { asked, exit } = yield* atStart(home, { XRIO_WIDEVINE_DOWNLOAD: "maybe" })
-        assert.isTrue(Exit.isFailure(exit))
-        const failed = Exit.isFailure(exit) ? String(exit.cause) : ""
-        assert.include(failed, "XRIO_WIDEVINE_DOWNLOAD cannot be read")
-        assert.deepStrictEqual(asked, [])
+        // Effect's boolean settings take each of these but `maybe` for true or false: this one takes the words alone.
+        for (const value of ["maybe", "1", "yes", "on", "TRUE", "True", "0", "no", " true"]) {
+          const { asked, exit } = yield* atStart(home, { XRIO_WIDEVINE_DOWNLOAD: value })
+          assert.include(
+            failureOf(exit),
+            `XRIO_WIDEVINE_DOWNLOAD is ${JSON.stringify(value)}: it takes true or false, written so, and nothing else`,
+            value
+          )
+          assert.deepStrictEqual(asked, [], value)
+        }
+      }))
+
+    it.effect("xrio serve asks nothing of the update server until every setting is taken, and opens no state if it fails", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const home = yield* homeFolder
+        const stateDirectory = joinedAsWritten(home, "state")
+        // As a package whose switch is on: from source, the command's own `widevineAtStart`.
+        const serve = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>>) =>
+          withUpdateServer(
+            home,
+            { XRIO_STATE_DIRECTORY: stateDirectory, ...env },
+            Command.runWith(serveCommand, { version: "test" })(args).pipe(
+              Effect.provideService(ServeTakesWidevine, true)
+            )
+          )
+        // A host off loopback with no server's key, and no browser named, each refused first.
+        const offLoopback = yield* serve(["--host", "192.0.2.1"], { XRIO_WIDEVINE_DOWNLOAD: "true" })
+        assert.strictEqual(codeOf(offLoopback.exit), usageError, offLoopback.written)
+        assert.include(
+          offLoopback.written,
+          "--host 192.0.2.1 is not an IP address of this machine's loopback interface"
+        )
+        const noBrowser = yield* serve([], { XRIO_WIDEVINE_DOWNLOAD: "true" })
+        assert.strictEqual(codeOf(noBrowser.exit), usageError, noBrowser.written)
+        assert.deepStrictEqual([...offLoopback.asked, ...noBrowser.asked], [])
+        // Every setting taken: the opt-in is read then, and one it refuses ends the start before any state is made.
+        const browser = joinedAsWritten(home, "chrome")
+        yield* fileSystem.writeFileString(browser, browserScript(madeFor), { mode: 0o700 })
+        const refused = yield* serve(["--browser", browser], { XRIO_WIDEVINE_DOWNLOAD: "maybe" })
+        assert.strictEqual(codeOf(refused.exit), engineUnavailable, refused.written)
+        assert.include(refused.written, "XRIO_WIDEVINE_DOWNLOAD is \"maybe\"")
+        assert.isFalse(yield* fileSystem.exists(stateDirectory))
       }))
   })
 })

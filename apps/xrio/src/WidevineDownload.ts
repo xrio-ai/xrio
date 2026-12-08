@@ -222,8 +222,10 @@ const post = Effect.fn("WidevineDownload.post")(function*(server: URL, body: str
  * `WidevineFolder.open` opens it, its path read before anything is made,
  * changed or read. A folder of the version offered there already stands for
  * it where it is a real folder of this user's that holds a module of that
- * version (`WidevineFolder.inPlace`), and nothing is downloaded; one that is
- * not, or does not, is refused, and left as it is. Otherwise the offer's
+ * version downloaded from the very file the server offers
+ * (`WidevineFolder.inPlace`), and nothing is downloaded; one that is not, or
+ * does not, as a module copied from Google Chrome does not, is refused, and
+ * left as it is. Otherwise the offer's
  * addresses are tried in turn, each download verified as the module's
  * comment says, and the module put in place (`WidevineFolder.putInPlace`):
  * once that step's rename has begun, the module is put in place, whatever
@@ -242,7 +244,15 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
   const { version } = offer.success
   const resolved = yield* WidevineFolder.open(widevineFolder)
   const folder = joinedAsWritten(resolved, version)
-  if (yield* WidevineFolder.inPlace(folder, version)) {
+  // Only a module of the very file the server offers, verified when it was downloaded, stands for this download: one
+  // copied from Google Chrome carries no signature, and one of another file of the version is not the one offered.
+  const wanted: WidevineFolder.Wanted = (record) =>
+    record.source.kind === "copy"
+      ? "it was copied from Google Chrome, not downloaded from the update server"
+      : record.source.crx3 !== offer.success.sha256
+      ? `it was downloaded from another file than the one of SHA-256 ${offer.success.sha256} the update server offers`
+      : undefined
+  if (yield* WidevineFolder.inPlace(folder, version, wanted)) {
     return { version, folder, inPlaceAlready: true } satisfies WidevineFolder.Placed
   }
   const crxFile = joinedAsWritten(resolved, OwnFiles.scratchName("download"))
@@ -280,6 +290,8 @@ export const download = Effect.fn("WidevineDownload.download")(function*(
       widevineFolder: resolved,
       version,
       library: libraryEntry.bytes,
+      source: { kind: "download", crx3: offer.success.sha256 },
+      wanted,
       write: (staged) =>
         WidevineFolder.writeFiles(
           staged,

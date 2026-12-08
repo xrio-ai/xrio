@@ -137,7 +137,8 @@ const runCopy = Effect.fn("xrio.browser.widevine.copy")(function*(input: { reado
     yield* onLinuxX64
     const folder = yield* widevineFolder
     const { home } = yield* Place
-    const places = yield* chromeWidevineFolders(home).pipe(
+    // Read only where no folder is named, so that a variable of Chrome's own places cannot stop a copy that needs none.
+    const places = chromeWidevineFolders(home).pipe(
       Effect.mapError((error) =>
         notSupplied(
           `Google Chrome's folders cannot be named: ${
@@ -183,17 +184,27 @@ export const widevineCommands = [widevine] as const
 /**
  * `XRIO_WIDEVINE_DOWNLOAD`, the opt-in to the download `xrio serve` makes
  * as it starts, as a container of the image is told to: `true` or `false`,
- * false where unset. It is read from its variable alone, as the image's
- * settings are given, never from `xrio.yaml`.
+ * written so, and false where unset or empty. Any other value is refused,
+ * the `1`, `yes` or `on` that a boolean setting of Effect's takes for true
+ * among them, so that nothing but the word asks Google for anything. It is
+ * read from its variable alone, as the image's settings are given, never
+ * from `xrio.yaml`.
  */
-const downloadAtStart = Config.Boolean("XRIO_WIDEVINE_DOWNLOAD").pipe(Config.withDefault(false))
-
-/** Why `XRIO_WIDEVINE_DOWNLOAD` cannot be read. */
-const unreadableVariable = (error: Config.ConfigError) =>
-  notSupplied(`XRIO_WIDEVINE_DOWNLOAD cannot be read: ${error.message}; it takes true or false`)
+const downloadAtStart = Effect.gen(function*() {
+  const value = yield* Config.option(Config.String("XRIO_WIDEVINE_DOWNLOAD")).pipe(
+    Effect.mapError((error) => notSupplied(`XRIO_WIDEVINE_DOWNLOAD cannot be read: ${error.message}`))
+  )
+  const given = Option.getOrElse(value, () => "")
+  if (given === "" || given === "false") return false
+  if (given === "true") return true
+  return yield* notSupplied(
+    `XRIO_WIDEVINE_DOWNLOAD is ${JSON.stringify(given)}: it takes true or false, written so, and nothing else`
+  )
+})
 
 /**
- * What `xrio serve` does for Widevine before its Engine starts: where
+ * What `xrio serve` does for Widevine before its Engine starts, once every
+ * setting it refuses, its listener's among them, has been read: where
  * `XRIO_WIDEVINE_DOWNLOAD` is true, the download `xrio browser widevine
  * download` makes (`downloadFor`), for the browser `reads` run, whose line
  * it writes on standard error, as standard output gives the Engine's
@@ -202,6 +213,6 @@ const unreadableVariable = (error: Config.ConfigError) =>
  * without the module the user asked for.
  */
 export const widevineAtStart = Effect.fn("xrio.serve.widevine")(function*(reads: Reads) {
-  if (!(yield* downloadAtStart.pipe(Effect.mapError(unreadableVariable)))) return
+  if (!(yield* downloadAtStart)) return
   yield* warn(yield* downloadFor(reads))
 })

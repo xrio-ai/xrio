@@ -167,7 +167,9 @@ const openingFlags = ["--no-authentication", "--cdp-port"]
 
 /** Each instruction that sets an opening variable or gives an opening flag. */
 const settingProblems = (text: string): ReadonlyArray<string> =>
-  stagesOf(text).stages.flatMap((stage) => stage.instructions).filter((instruction) =>
+  // Every instruction, those before the first FROM among them, where an ARG with a default gives it to each stage that
+  // names it again.
+  instructionsOf(text).filter((instruction) =>
     (/^(ENV|ARG)\s/iu.test(instruction) && openingVariables.some((name) => instruction.includes(name)))
     || (/^(CMD|ENTRYPOINT|RUN)\s/iu.test(instruction) && openingFlags.some((flag) => instruction.includes(flag)))
   )
@@ -290,6 +292,7 @@ describe("The image's Dockerfile", () => {
       // After EXPOSE, a line of its own, so that each copy is a whole Dockerfile broken one way.
       assert.isNotEmpty(settingProblems(withAfter(/^EXPOSE /u, `ENV ${name}=x`)), name)
       assert.isNotEmpty(settingProblems(withAfter(/^EXPOSE /u, `ARG ${name}=x`)), name)
+      assert.isNotEmpty(settingProblems(`ARG ${name}=x\n${dockerfile}`), name)
     }
     for (const flag of openingFlags) {
       assert.isNotEmpty(settingProblems(dockerfile.replace(/^CMD \["serve"\]$/mu, `CMD ["serve", "${flag}"]`)), flag)

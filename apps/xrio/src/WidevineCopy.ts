@@ -16,18 +16,19 @@
  * name a version as the updater writes one, and its library must be a
  * 64-bit ELF file for x86-64, the one kind Xrio Browser on Linux x64 loads.
  */
-import { SessionPool } from "@xrio-dev/engine"
-import { Effect, Option, Result, Schema } from "effect"
-import { constants } from "node:fs"
-import { open, readdir } from "node:fs/promises"
+import { SessionPool, SystemErrors } from "@xrio-dev/engine"
+import { Effect, Option, Schema } from "effect"
+import { readdir } from "node:fs/promises"
 import { joinedAsWritten } from "./Folders.ts"
+import * as PrivateFile from "./PrivateFile.ts"
+import * as VerifiedDownload from "./VerifiedDownload.ts"
 import * as WidevineFolder from "./WidevineFolder.ts"
 import { libraryPath, notSupplied, Version } from "./WidevineFolder.ts"
 
 /** The longest manifest read: Chrome's is about 1,500 bytes. */
 const maxManifestBytes = 64 * 1024
 
-/** The longest library read: Chrome's was about 20 MB in December 2026. */
+/** The longest library read: Chrome's was 21,965,296 bytes in December 2026. */
 const maxLibraryBytes = 128 * 1024 * 1024
 
 /** A module as read from a folder: the folder, as the system resolves it, its version, and its two files' bytes. */
@@ -38,53 +39,43 @@ interface Found {
   readonly library: Uint8Array
 }
 
-/** Why a call failed, in words. */
-const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error)
+/** Where Google Chrome keeps a module: its package's folder, and the folder of its updates' folders. */
+export interface ChromePlaces {
+  readonly installed: string
+  readonly updated: string
+}
 
 /**
- * The bytes of `file`, opened without waiting and not through a link, and
- * read only once the open file shows it is a regular file, this user's or
- * the system's, that neither its group nor others may write, of `limit`
- * bytes at most; or why it is refused. So a named pipe, a link, or a file
- * another account could change in its place is never read.
+ * The bytes of `file`, as `PrivateFile.read` reads one: by its name without
+ * following a link, opened without waiting and not through a link, from the
+ * entry it found, and read to its end, however few bytes each read gives,
+ * up to `limit`; taken only where it is a regular file of this user's or
+ * the system's, that neither its group nor others may write. So a named
+ * pipe, a link, or a file another account could change in its place is
+ * never taken.
  */
-const readClosedFile = (file: string, limit: number): Effect.Effect<Uint8Array, WidevineFolder.WidevineNotSupplied> =>
-  Effect.gen(function*() {
-    const flags = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
-    const handle = yield* Effect.tryPromise({
-      try: () => open(file, flags),
-      catch: (error) =>
-        notSupplied(
-          `${file} cannot be read: ${
-            error instanceof Error && "code" in error && error.code === "ELOOP" ? "it is a link" : reasonOf(error)
-          }`
-        )
-    })
-    return yield* Effect.gen(function*() {
-      const info = yield* Effect.tryPromise({
-        try: () => handle.stat(),
-        catch: (error) => notSupplied(`${file} cannot be read: ${reasonOf(error)}`)
-      })
-      const problem = !info.isFile()
-        ? "it is not a regular file"
-        : info.uid !== 0 && info.uid !== process.getuid?.()
-        ? "it is another user's"
-        : (info.mode & 0o022) !== 0
-        ? "others may write it"
-        : info.size > limit
-        ? `it is longer than ${limit} bytes`
-        : undefined
-      if (problem !== undefined) return yield* notSupplied(`${file}: ${problem}`)
-      // One byte past its size, so that a file grown since its size was read is refused too.
-      const buffer = Buffer.alloc(info.size + 1)
-      const { bytesRead } = yield* Effect.tryPromise({
-        try: () => handle.read(buffer, 0, buffer.length, 0),
-        catch: (error) => notSupplied(`${file} cannot be read: ${reasonOf(error)}`)
-      })
-      if (bytesRead !== info.size) return yield* notSupplied(`${file}: it changed as it was read`)
-      return new Uint8Array(buffer.subarray(0, bytesRead))
-    }).pipe(Effect.ensuring(Effect.ignore(Effect.tryPromise(() => handle.close()))))
-  })
+const readClosedFile = Effect.fn("WidevineCopy.readClosedFile")(function*(file: string, limit: number) {
+  const read = yield* PrivateFile.read(file, limit).pipe(
+    Effect.mapError((error) => notSupplied(`${file} cannot be read: ${error.message}`))
+  )
+  const refused = (problem: string) => notSupplied(`${file}: ${problem}`)
+  if (read === undefined) return yield* refused("it is not there")
+  if (read.kind !== "File") {
+    return yield* refused(
+      read.kind === "SymbolicLink"
+        ? "it is a link"
+        : read.kind === "Replaced"
+        ? "it was replaced as it was read"
+        : "it is not a regular file"
+    )
+  }
+  // Linux alone, the one system the copy runs on, gives a file's owner and mode; Windows gives an access list.
+  if (!("uid" in read)) return yield* refused("its owner and mode cannot be read on this system")
+  if (read.uid !== 0 && read.uid !== process.getuid?.()) return yield* refused("it is another user's")
+  if ((read.mode & 0o022) !== 0) return yield* refused("others may write it")
+  if (read.bytes === undefined) return yield* refused(`it is longer than ${limit} bytes`)
+  return new Uint8Array(read.bytes)
+})
 
 /** Whether `bytes` start as a 64-bit, little-endian ELF file for x86-64 does: its class, its order and its machine. */
 const isElfForX64 = (bytes: Uint8Array) =>
@@ -142,15 +133,35 @@ const compareVersions = (a: string, b: string) => {
 }
 
 /**
+ * The folders Chrome's updates made in `updated`, each named by its
+ * module's version, or why they cannot be listed: none where `updated` is
+ * not there. Anything else there, as the file that names the latest, is
+ * not one.
+ */
+const updatesIn = Effect.fn("WidevineCopy.updatesIn")(function*(updated: string) {
+  return yield* Effect.tryPromise({
+    try: () =>
+      readdir(updated).then(
+        (names) => names.filter(Schema.is(Version)).map((version) => joinedAsWritten(updated, version)),
+        (error: unknown) => SystemErrors.isMissing(error) ? [] : Promise.reject(error)
+      ),
+    catch: (error) =>
+      notSupplied(`${updated} cannot be listed: ${error instanceof Error ? error.message : String(error)}`)
+  })
+})
+
+/**
  * The module to copy: from `named`, a folder the user names, where given,
  * which must hold one; otherwise the newest of those in Chrome's folders,
- * `places`: its package's, and each version's folder its updates made. A
- * module found that cannot be taken is passed over for another, and named
- * in the refusal where none can be taken.
+ * which `places` gives, read only then: its package's, and each version's
+ * folder its updates made. A module found that cannot be taken, and a
+ * folder of updates that cannot be listed, is passed over for another, and
+ * named in the refusal where none can be taken. Only the newest module
+ * read so far is kept, with its library.
  */
-const found = Effect.fn("WidevineCopy.found")(function*(
+const found = Effect.fn("WidevineCopy.found")(function*<E, R>(
   named: Option.Option<string>,
-  places: { readonly installed: string; readonly updated: string }
+  places: Effect.Effect<ChromePlaces, E, R>
 ) {
   if (Option.isSome(named)) {
     const module = yield* readModule(named.value).pipe(
@@ -159,27 +170,26 @@ const found = Effect.fn("WidevineCopy.found")(function*(
     if (Option.isNone(module)) return yield* notSupplied(`No module can be copied from ${named.value}: it is not there`)
     return module.value
   }
-  const updates = yield* SessionPool.resolvedBySystem(places.updated)
-  // Each folder Chrome's updates made is named by its module's version; anything else there is not one.
-  const versions = Option.isNone(updates)
-    ? []
-    : yield* Effect.tryPromise(() => readdir(updates.value)).pipe(
-      Effect.map((names) => names.filter(Schema.is(Version))),
-      Effect.orElseSucceed((): ReadonlyArray<string> => [])
-    )
-  const folders = [places.installed, ...versions.map((version) => joinedAsWritten(places.updated, version))]
-  const taken: Array<Found> = []
+  const { installed, updated } = yield* places
   const passedOver: Array<string> = []
-  for (const folder of folders) {
+  const updates = yield* updatesIn(updated).pipe(
+    Effect.catch((error) => Effect.sync(() => passedOver.push(error.message)).pipe(Effect.as([])))
+  )
+  let newest: Found | undefined
+  for (const folder of [installed, ...updates]) {
     const module = yield* readModule(folder).pipe(Effect.result)
-    if (Result.isFailure(module)) passedOver.push(module.failure.message)
-    else if (Option.isSome(module.success)) taken.push(module.success.value)
+    if (module._tag === "Failure") passedOver.push(module.failure.message)
+    else if (
+      Option.isSome(module.success)
+      && (newest === undefined || compareVersions(module.success.value.version, newest.version) > 0)
+    ) {
+      newest = module.success.value
+    }
   }
-  const newest = taken.toSorted((a, b) => compareVersions(b.version, a.version))[0]
   if (newest !== undefined) return newest
   return yield* notSupplied(
     passedOver.length === 0
-      ? `Google Chrome's Widevine module is in neither ${places.installed} nor ${places.updated}: install Google Chrome, `
+      ? `Google Chrome's Widevine module is in neither ${installed} nor ${updated}: install Google Chrome, `
         + "or name a folder that holds the module with --from"
       : `No module of Google Chrome's can be copied: ${passedOver.join("; ")}`
   )
@@ -195,23 +205,30 @@ interface Copied extends WidevineFolder.Placed {
  * `widevineFolder`, opened as `WidevineFolder.open` opens it: its manifest
  * and its library, which are what Xrio Browser reads of a module, put in
  * place by `WidevineFolder.putInPlace`. Where a module of its version is in
- * place already (`WidevineFolder.inPlace`), nothing is copied.
+ * place already whose library is the one it would copy
+ * (`WidevineFolder.inPlace`), downloaded or copied, nothing is copied; one
+ * of that version with another library is refused, and left as it is.
  */
-export const copy = Effect.fn("WidevineCopy.copy")(function*(
+export const copy = Effect.fn("WidevineCopy.copy")(function*<E, R>(
   widevineFolder: string,
   named: Option.Option<string>,
-  places: { readonly installed: string; readonly updated: string }
+  places: Effect.Effect<ChromePlaces, E, R>
 ) {
   const module = yield* found(named, places)
   const resolved = yield* WidevineFolder.open(widevineFolder)
   const folder = joinedAsWritten(resolved, module.version)
-  if (yield* WidevineFolder.inPlace(folder, module.version)) {
+  const sha256 = VerifiedDownload.sha256Of(module.library)
+  const wanted: WidevineFolder.Wanted = (record) =>
+    record.sha256 === sha256 ? undefined : `it holds another library than the one in ${module.folder}`
+  if (yield* WidevineFolder.inPlace(folder, module.version, wanted)) {
     return { version: module.version, folder, inPlaceAlready: true, from: module.folder } satisfies Copied
   }
   const placed = yield* WidevineFolder.putInPlace({
     widevineFolder: resolved,
     version: module.version,
     library: module.library,
+    source: { kind: "copy" },
+    wanted,
     write: (staged) =>
       WidevineFolder.writeFiles(staged, [
         { name: "manifest.json", bytes: module.manifest },

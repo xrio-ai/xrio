@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Context } from "effect"
+
 /**
  * Whether `xrio` has `xrio browser widevine`, the commands that supply
  * Google's Widevine module, downloaded or copied from Google Chrome, and
@@ -19,3 +21,13 @@
  * `check-image.sh` finds it given and installed.
  */
 export const widevineShips: boolean = false
+
+/**
+ * Whether `xrio serve` reads `XRIO_WIDEVINE_DOWNLOAD`: `widevineShips`, as
+ * every caller takes it. Users have no setting for it; a test of the order
+ * of `xrio serve`'s steps gives true, run from source, where a package's
+ * build has put a stand-in that does nothing in the place of what it runs.
+ */
+export const ServeTakesWidevine = Context.Reference<boolean>("xrio/xrio/WidevineRelease/ServeTakesWidevine", {
+  defaultValue: () => widevineShips
+})

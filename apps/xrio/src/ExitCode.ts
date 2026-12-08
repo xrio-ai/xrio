@@ -74,13 +74,15 @@ export const notInstalled = 1
 export const databaseNotFetched = 1
 
 /**
- * `xrio browser widevine download` or `copy`, or the download `xrio serve`
- * makes as it starts, put no module in place: this is not Linux x64, the
- * browser's version cannot be told, the Widevine folder cannot be made or
- * used, the update server offers no module that can be taken, no module can
- * be copied from where the copy looks, or the module could not be
- * downloaded, verified, read or put in place. It is 1, as for any command
- * that fails for a reason of its own rather than the request's.
+ * `xrio browser widevine download` or `copy` put no module in place: this
+ * is not Linux x64, the browser's version cannot be told, the Widevine
+ * folder cannot be made or used, the update server offers no module that
+ * can be taken, no module can be copied from where the copy looks, or the
+ * module could not be downloaded, verified, read or put in place. It is 1,
+ * as for any command that fails for a reason of its own rather than the
+ * request's. The download `xrio serve` makes as it starts, where it fails,
+ * ends that command with `engineUnavailable` instead, as any start of the
+ * Engine that fails does.
  */
 export const widevineNotSupplied = 1
 
