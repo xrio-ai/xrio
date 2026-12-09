@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * On Windows, a file of the Engine's own, as the key file or the Engine's
- * record, is read through one handle on its entry, which gives its kind,
- * whether it is a link or a junction, its access list and its bytes
- * (`AccessList.readFile`), and so is each folder Storage judges as it finds
- * or opens a state directory or a browser directory, and each entry of a
- * browser directory `xrio` judges as an Engine serves, its bytes unread
- * (`AccessList.readEntry`), and each folder Storage makes private there is
+ * On Windows, a file of the Engine's or `xrio`'s own, as the key file, the
+ * Engine's record or a browser directory's default file, is read through one
+ * handle on its entry, which gives its kind, whether it is a link or a
+ * junction, its access list and its bytes (`AccessList.readFile`); each
+ * folder Storage judges as it finds or opens a state directory or a browser
+ * directory, and each entry `xrio` judges within a browser directory, is read
+ * the same way, its bytes unread (`AccessList.readEntry`); and each folder
+ * Storage makes private there is
  * made so in the call that makes it (`AccessList.makePrivateFolder`). Those
  * are synchronous calls through `node:ffi`, and a file system that stalls,
  * as a network share or a filter driver can at an open, would hold the
@@ -277,4 +278,7 @@ export const Calls = Context.Reference<Calls>("xrio/engine/WindowsEntryCalls/Cal
  * judgment of an entry holds the thread that serves requests while a file
  * system stalls.
  */
-export const readEntry: AccessList.EntryRead = (path) => Effect.flatMap(Calls, ({ read }) => read(path))
+export const readEntry: AccessList.EntryRead = Effect.fn("WindowsEntryCalls.readEntry")(function*(path: string) {
+  const { read } = yield* Calls
+  return yield* read(path)
+})

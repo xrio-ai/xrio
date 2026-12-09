@@ -49,7 +49,8 @@ export interface OwnFile {
  * refused, with why. The read is made on a worker thread
  * (`WindowsEntryCalls.Calls`), so that a file system that stalls holds that
  * thread and not the one an Engine serves requests on, which reads the
- * browser directory's default file for each `GET /v1/engine`.
+ * browser directory's default file for each `GET /v1/engine` where it runs
+ * on the default build.
  */
 const readOnWindows = Effect.fn("OwnFiles.readOnWindows")(function*(file: string) {
   const calls = yield* WindowsEntryCalls.Calls

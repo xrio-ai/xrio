@@ -185,8 +185,8 @@ type BuildFolder =
  * within it must hold exactly the access list the browser directory passes
  * on to it, as a folder an install makes there does
  * (`AccessList.heldFolderProblem`, each entry read on a worker thread,
- * `WindowsEntryCalls.readEntry`, as an Engine reads it for each
- * `GET /v1/engine`): there any account may open a file by its
+ * `WindowsEntryCalls.readEntry`, as an Engine that runs on the default build
+ * reads it for each `GET /v1/engine`): there any account may open a file by its
  * full path through a folder it cannot list, so each of the build's files is
  * only as private as its own list. Elsewhere it must be a folder this user
  * owns that no other user may read, enter or change, mode `0700`: a browser

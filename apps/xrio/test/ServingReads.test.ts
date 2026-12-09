@@ -13,7 +13,7 @@ import { entryCallsWorkerScript } from "@xrio-dev/engine/Scripts"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Effect, FileSystem, Layer, Option, Redacted } from "effect"
 import { HttpServer } from "effect/http"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { win32 } from "node:path"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
@@ -55,6 +55,21 @@ const recordedIn = (asked: Array<string>) =>
     makePrivateFolder: (path) => Effect.suspend(() => (asked.push(path), throughOwnWorker.makePrivateFolder(path)))
   })
 
+/**
+ * Waits for the file `FileReadsStall.ts` writes beside `file` once it holds
+ * the read of `file`'s bytes, for at most 15 seconds: a read made elsewhere
+ * than on the worker writes none, and fails the wait.
+ */
+const heldReadOf = (file: string) =>
+  Effect.gen(function*() {
+    const marker = `${file}.held`
+    for (let waited = 0; !existsSync(marker); waited += 50) {
+      yield* waited >= 15_000
+        ? Effect.die(new Error(`the worker never held the read of ${file}`))
+        : Effect.sleep("50 millis")
+    }
+  })
+
 /** Whether `promise` has settled by the next turn of the event loop. */
 const settled = (promise: Promise<unknown>) =>
   Promise.race([promise.then(() => true, () => true), new Promise((done) => setImmediate(() => done(false)))])
@@ -62,10 +77,10 @@ const settled = (promise: Promise<unknown>) =>
 describe.runIf(process.platform === "win32")("an Engine's reads while it serves, on Windows", () => {
   // On the live clock, since it listens on a socket.
   it.live(
-    "answers another request while GET /v1/engine's read of the default file never returns",
+    "answers another request while GET /v1/engine's read of the default file stalls",
     () =>
       Effect.gen(function*() {
-        const { directory, releaseRuns } = yield* installedDirectory
+        const { defaultFile, directory, releaseRuns } = yield* installedDirectory
         // Every read of a file's bytes held in its worker for 30 seconds; the folders read as they are.
         const lastAutoUpdate = BrowserBuilds.lastAutoUpdate(directory, releaseRuns).pipe(
           Effect.provideService(
@@ -84,8 +99,8 @@ describe.runIf(process.platform === "win32")("an Engine's reads while it serves,
               signal: signal ?? null
             })
           const description = ask("/v1/engine", held.signal)
-          // Long enough for the request to reach its read of the default file, which then holds its worker.
-          yield* Effect.sleep("1 second")
+          // The request has reached its read of the default file, which now holds its worker.
+          yield* heldReadOf(defaultFile)
           const begun = Date.now()
           const status = yield* Effect.promise(() => ask("/v1/health").then((response) => response.status))
           const took = Date.now() - begun
@@ -102,22 +117,31 @@ describe.runIf(process.platform === "win32")("an Engine's reads while it serves,
         )
         assert.strictEqual(answered.status, 200)
         assert.isBelow(answered.took, 5_000)
-        // Where the default file is read on the thread that serves, it is read at once, never held, and its request has
-        // been answered by now.
         assert.isTrue(answered.stillHeld)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     30_000
   )
 
-  it.effect("reads the default file, the browser directory's list and the build's folder on the worker", () =>
+  it.effect("makes each read of the default build's look on the worker, in the order it judges them", () =>
     Effect.gen(function*() {
       const { build, defaultFile, directory, releaseRuns } = yield* installedDirectory
       const asked: Array<string> = []
-      yield* Effect.exit(recordedIn(asked)(BrowserBuilds.current(directory, releaseRuns)))
-      // The default file with its bytes (`OwnFiles.readOwnFile`), the folder it is in for the list it passes on
-      // (`AccessList.heldEntryJudgment`), and the build's folder and its executable (`AccessList.heldFolderProblem`).
-      for (const path of [defaultFile, build, win32.join(build, executable)]) assert.include(asked, path)
-      assert.isAtLeast(asked.filter((path) => path === directory).length, 2, "the browser directory, found and judged")
+      const found = yield* recordedIn(asked)(BrowserBuilds.current(directory, releaseRuns))
+      assert.strictEqual(Option.getOrUndefined(found)?.executablePath, win32.join(build, executable))
+      // After the browser directory is found (`Storage.findOwnFolder`), each read of the look, one by one: the default
+      // file with its bytes (`OwnFiles.readOwnFile`); the folder it is in, for the list it passes on
+      // (`AccessList.heldEntryJudgment`); then the build's folder (`AccessList.heldFolderProblem`): the folder it is
+      // in again, the build's folder as an entry there and for its own list, and its executable. A read made on the
+      // thread that serves is missing from these, whichever it is.
+      const look = asked.indexOf(defaultFile)
+      assert.deepStrictEqual(asked.slice(look, look + 6), [
+        defaultFile,
+        directory,
+        directory,
+        build,
+        build,
+        win32.join(build, executable)
+      ])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("reads the Engine's lock on the worker as it holds the state directory", () =>
