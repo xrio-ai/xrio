@@ -6,7 +6,7 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { Browser, Connection } from "@xrio-dev/driver"
 import { makeFakeBrowser } from "@xrio-dev/driver/test/FakeBrowser"
 import { standInBrowser } from "@xrio-dev/driver/test/StandInBrowser"
-import { Clock, Deferred, Effect, Exit, Fiber, FileSystem, Logger, PlatformError, Sink, Stream } from "effect"
+import { Cause, Clock, Deferred, Effect, Exit, Fiber, FileSystem, Logger, PlatformError, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import {
@@ -83,33 +83,49 @@ const unopened = (status: number): ProcessFunctions => ({
 })
 
 /**
+ * Interrupts the fiber that calls it, as a test's timeout interrupts a
+ * launch from outside. A running fiber takes an interruption at its next
+ * step, so it lands where this is called.
+ */
+const interruptHere = (): void => Fiber.getCurrent()?.interruptUnsafe()
+
+/**
  * A spawner whose processes stand in for a browser that never answers, never
  * exits and outlives its kill, whose kill never returns, as the spawner's
- * waits for an exit that never comes. Its pipes end at once, so a launch
- * fails just after the spawn; or, as `failing` names, opening its command
- * pipe fails, or reading its event pipe, as the connection starts.
+ * waits for an exit that never comes. Its release returns at once, as the
+ * spawner's does when its kill fails. Its pipes end at once, so a launch
+ * fails just after the spawn; or the launch is interrupted where
+ * `interrupted` names: in the spawn, once the browser has started and its
+ * release is added, before the spawn returns; as the launch opens the
+ * browser's command pipe; or as its connection starts reading the event
+ * pipe.
  */
-const unkillable = (failing?: "pipe" | "connection") =>
+const unkillable = (interrupted?: "spawn" | "pipe" | "connection") =>
   ChildProcessSpawner.make(() =>
-    Effect.succeed(ChildProcessSpawner.makeHandle({
-      pid: ChildProcessSpawner.ProcessId(4242),
-      exitCode: Effect.never,
-      isRunning: Effect.succeed(true),
-      kill: () => Effect.never,
-      stdin: Sink.drain,
-      stdout: Stream.empty,
-      stderr: Stream.empty,
-      all: Stream.empty,
-      getInputFd: () => {
-        if (failing === "pipe") throw new Error("The browser's command pipe could not be opened")
-        return Sink.drain
-      },
-      getOutputFd: () => {
-        if (failing === "connection") throw new Error("The browser's event pipe could not be read")
-        return Stream.empty
-      },
-      unref: Effect.succeed(Effect.void)
-    }))
+    Effect.acquireRelease(Effect.void, () => Effect.void).pipe(
+      Effect.map(() => {
+        if (interrupted === "spawn") interruptHere()
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(4242),
+          exitCode: Effect.never,
+          isRunning: Effect.succeed(true),
+          kill: () => Effect.never,
+          stdin: Sink.drain,
+          stdout: Stream.empty,
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => {
+            if (interrupted === "pipe") interruptHere()
+            return Sink.drain
+          },
+          getOutputFd: () => {
+            if (interrupted === "connection") interruptHere()
+            return Stream.empty
+          },
+          unref: Effect.succeed(Effect.void)
+        })
+      })
+    )
   )
 
 /**
@@ -135,8 +151,11 @@ const recordingFolders = Effect.fn("recordingFolders")(function*() {
 /**
  * Runs `launching`, a launch, to its end on the test clock, with `spawner`'s
  * processes, and the temporary directories it makes recorded under a folder
- * whose name holds a space. Gives how it ended, the directories made, and
- * each warning it logged, as its line and as its annotations.
+ * whose name holds a space. The launch runs in a fiber of its own, as a
+ * test's does, so that an interruption of it ends that fiber alone, and its
+ * scope then closes, as a test's timeout ends the test. Gives how it ended,
+ * the directories made, and each warning it logged, as its line and as its
+ * annotations.
  */
 const launchedOnTestClock = Effect.fn("launchedOnTestClock")(function*<A, E, R>(
   launching: Effect.Effect<A, E, R>,
@@ -145,7 +164,7 @@ const launchedOnTestClock = Effect.fn("launchedOnTestClock")(function*<A, E, R>(
   const { made, recording } = yield* recordingFolders()
   const { result, lines, annotations } = yield* warningLines(
     onTestClock(
-      Effect.scoped(launching).pipe(
+      Effect.scoped(Effect.flatMap(Effect.forkChild(launching), Fiber.join)).pipe(
         Effect.provideService(FileSystem.FileSystem, recording),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
       ),
@@ -441,15 +460,25 @@ describe("Launch's removal of a profile, on a test clock", () => {
 })
 
 layer(NodeServices.layer)("Launch's profile, on a test clock", (it) => {
-  // A launch that fails after the browser started returns nothing to its
-  // caller, but its close may still keep the profile of a browser that
-  // outlived its kill: that folder must still be there.
+  // A launch that fails, or is interrupted, after the browser started
+  // returns nothing to its caller, but its close may still keep the profile
+  // of a browser that outlived its kill: that folder must still be there.
+  // `interrupted` says whether an interruption ended the launch, rather
+  // than a failure.
   const keptAfter = Effect.fn("keptAfter")(function*<A, E, R>(
     launching: Effect.Effect<A, E, R>,
-    spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]
+    spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+    interrupted: boolean
   ) {
     const { result, made, annotations } = yield* launchedOnTestClock(launching, spawner)
-    assert.isTrue(Exit.isFailure(result), "the launch failed")
+    assert.isTrue(Exit.isFailure(result), "the launch did not return")
+    if (Exit.isFailure(result)) {
+      assert.strictEqual(
+        Cause.hasInterruptsOnly(result.cause),
+        interrupted,
+        `what ended it: ${Cause.pretty(result.cause)}`
+      )
+    }
     assert.strictEqual(made.length, 1, "the launch made one profile")
     const folder = made[0] ?? ""
     assert.include(folder, " ", "the profile's path holds a space")
@@ -459,11 +488,20 @@ layer(NodeServices.layer)("Launch's profile, on a test clock", (it) => {
 
   it.effect(
     "keeps the profile of a browser that outlived its kill, though its launch failed after the spawn",
-    () => keptAfter(launchWithPreferences({}, [], "stand-in-browser"), unkillable()),
+    () => keptAfter(launchWithPreferences({}, [], "stand-in-browser"), unkillable(), false),
     30_000
   )
 
-  // Each step of the setup after the spawn can fail, the browser running.
+  // A test's timeout can interrupt a launch at any step once the browser
+  // has started, the spawn's own included.
+  it.effect(
+    "keeps the profile of a browser that outlived its kill, though the launch was interrupted before its spawn returned",
+    () => keptAfter(launch([], undefined, {}, Browser.requestSettings, "stand-in-browser"), unkillable("spawn"), true),
+    30_000
+  )
+
+  // Each step of the setup after the spawn can fail, the browser running,
+  // or be interrupted.
   it.effect(
     "keeps the profile of a browser that outlived its kill, though opening its stderr's file failed",
     () =>
@@ -471,21 +509,23 @@ layer(NodeServices.layer)("Launch's profile, on a test clock", (it) => {
         const missing = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: "xrio-parity-unit-" })
         yield* keptAfter(
           launch([], undefined, {}, Browser.requestSettings, "stand-in-browser", true, `${missing}/no such folder`),
-          unkillable()
+          unkillable(),
+          false
         )
       }),
     30_000
   )
 
   it.effect(
-    "keeps the profile of a browser that outlived its kill, though opening its pipe failed",
-    () => keptAfter(launch([], undefined, {}, Browser.requestSettings, "stand-in-browser"), unkillable("pipe")),
+    "keeps the profile of a browser that outlived its kill, though the launch was interrupted opening its pipe",
+    () => keptAfter(launch([], undefined, {}, Browser.requestSettings, "stand-in-browser"), unkillable("pipe"), true),
     30_000
   )
 
   it.effect(
-    "keeps the profile of a browser that outlived its kill, though starting its connection failed",
-    () => keptAfter(launch([], undefined, {}, Browser.requestSettings, "stand-in-browser"), unkillable("connection")),
+    "keeps the profile of a browser that outlived its kill, though the launch was interrupted starting its connection",
+    () =>
+      keptAfter(launch([], undefined, {}, Browser.requestSettings, "stand-in-browser"), unkillable("connection"), true),
     30_000
   )
 

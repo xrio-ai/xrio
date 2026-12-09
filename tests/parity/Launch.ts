@@ -274,7 +274,11 @@ export interface Closing {
    * wait, and a failed kill is left to that wait.
    */
   readonly kill: Effect.Effect<void>
-  /** Keeps the browser's profile from its removal, since a browser still running writes there. */
+  /**
+   * Marks the browser's profile kept, since a browser still running writes
+   * there: a profile the launcher made is then not removed, and a caller's
+   * own is the caller's to keep, as the launch's `profileKept` tells it.
+   */
   readonly keep: Effect.Effect<void>
   /** The processes of a test's own that the close waits for, beside the browser's children. */
   readonly waited: () => ReadonlyArray<Followed>
@@ -286,10 +290,10 @@ export interface Closing {
  * Closes a browser: reads its child processes, asks it to close, waits for
  * its exit for `bound`, and lets its stderr drain. A browser that has not
  * exited by then is killed, in a fiber of its own, and its exit waited for,
- * for `bound` again, whatever the kill does meanwhile; one still running
- * after that, whose kill failed, is warned of, naming its process and its
- * profile's folder, and `keep` keeps the folder from its removal, since the
- * browser still writes there. Then its children as last read and the
+ * for `bound` again, whatever the kill does meanwhile; one whose exit was
+ * not seen by then is warned of, naming its process and its profile's
+ * folder, and `keep` marks the folder kept, since the browser may still
+ * write there. Then its children as last read and the
  * processes in `waited` are waited for, for `bound` again, and any still
  * running fail the close with `BrowserProcessesLeft`: the spawner ends them
  * only while the browser runs, and on Windows only where it reaches
@@ -310,7 +314,9 @@ export const closeLaunched = Effect.fn("Launch.closeLaunched")(function*(closing
   if (!(yield* Deferred.isDone(exited))) {
     yield* Effect.forkChild(closing.kill)
     if ((yield* Deferred.await(exited).pipe(Effect.timeoutOption(bound)))._tag === "None") {
-      yield* Effect.logWarning("A browser was still running after its kill was asked for, so its profile is kept").pipe(
+      yield* Effect.logWarning(
+        "A browser's exit was not seen after its kill was asked for, so the launcher keeps a profile it made, and marks a caller's as kept"
+      ).pipe(
         Effect.annotateLogs({ id: closing.browser.id, folder: closing.browser.folder })
       )
       yield* closing.keep
@@ -530,60 +536,72 @@ export const launch = Effect.fn("Launch.launch")(function*(
   const logDirectory = stderrDirectory ?? process.env["XRIO_BROWSER_LOG_DIR"]
   const stderrFile = logDirectory === undefined ? undefined : `${logDirectory}/parity-${randomUUID()}.log`
 
-  const handle = yield* spawner.spawn(
-    ChildProcess.make(executablePath, switches, {
-      env: options.environment,
-      extendEnv: false,
-      stdin: "ignore",
-      stdout: "ignore",
-      // A pipe is needed only when the scoped stderr reader below drains it.
-      stderr: stderrFile === undefined ? "ignore" : "pipe",
-      forceKillAfter: Duration.seconds(5),
-      additionalFds: {
-        [`fd${PipeTransport.commandFd}`]: { type: "input" },
-        [`fd${PipeTransport.eventFd}`]: { type: "output" }
-      }
-    })
-  )
   // What the setup below makes once the browser runs: its stderr reader, its
-  // pipe, its connection and the handles on its children. They go with a
-  // scope of their own, closed after the close, so that the browser closes
-  // itself while its connection is still open.
-  const setup = yield* Scope.make()
-  yield* Effect.addFinalizer((exit) => Scope.close(setup, exit))
+  // pipe, its connection and the handles on its children.
   let stderr: Effect.Success<ReturnType<typeof Browser.keepStderrIn>> | undefined
   let connection: Connection.Connection | undefined
   let children: Effect.Success<ReturnType<typeof followChildren>> | undefined
   let profileKept = false
   const waited: Array<Followed> = []
-  // Added right after the spawn, and last, so it runs first: however the
-  // setup below ends, the browser is closed, and a profile it still writes
-  // to is kept; each part does what it can with the setup made so far. The
-  // browser closes itself while the connection is still open, and its exit
-  // is waited for before it would be killed. Its exit, not its pipe's close:
-  // the pipe closes while the browser is still writing its profile, and on
-  // Windows a killed browser's files stay open or pending deletion for a
-  // time after it ends, so removing the directory then fails. The stderr
-  // reader records whether every process closed its end, either way.
-  yield* Effect.addFinalizer(() =>
-    closeLaunched({
-      children: Effect.suspend(() => children?.read ?? Effect.succeed([])),
-      close: Effect.suspend(() =>
-        connection === undefined
-          ? Effect.void
-          : connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(Effect.ignore)
-      ),
-      exit: Effect.ignore(handle.exitCode),
-      drain: Effect.suspend(() => stderr?.finish ?? Effect.void),
-      kill: Effect.ignore(handle.kill({ forceKillAfter: Duration.seconds(5) })),
-      keep: Effect.sync(() => {
-        profileKept = true
-        keptProfiles.add(userDataDir)
-      }),
-      waited: () => waited,
-      browser: { id: handle.pid, folder: userDataDir }
-    }, browserExitBound).pipe(Effect.orDie)
-  )
+  // The spawn and the close's finalizer are one step that no interruption
+  // cuts, as a test's timeout would. The spawner starts the browser in a step
+  // of its own that none cuts, and if the launch is interrupted after that,
+  // before the close is added, only the spawner's release ends the browser.
+  // That release returns when the kill fails, and the profile would then be
+  // removed while the browser still writes there. So no part of the spawn is
+  // left open to interruption: only what it does before the browser starts
+  // could safely be, and the spawner gives no way to tell that part apart.
+  // The spawn ends once the browser has started or failed to.
+  const { handle, setup } = yield* Effect.uninterruptible(Effect.gen(function*() {
+    const spawned = yield* spawner.spawn(
+      ChildProcess.make(executablePath, switches, {
+        env: options.environment,
+        extendEnv: false,
+        stdin: "ignore",
+        stdout: "ignore",
+        // A pipe is needed only when the scoped stderr reader below drains it.
+        stderr: stderrFile === undefined ? "ignore" : "pipe",
+        forceKillAfter: Duration.seconds(5),
+        additionalFds: {
+          [`fd${PipeTransport.commandFd}`]: { type: "input" },
+          [`fd${PipeTransport.eventFd}`]: { type: "output" }
+        }
+      })
+    )
+    // The setup goes with a scope of its own, closed after the close, so that
+    // the browser closes itself while its connection is still open.
+    const setupScope = yield* Scope.make()
+    yield* Effect.addFinalizer((exit) => Scope.close(setupScope, exit))
+    // Added last, so it runs first: however the setup below ends, the browser
+    // is closed, and a profile it still writes to is kept; each part does
+    // what it can with the setup made so far. The browser closes itself
+    // while the connection is still open, and its exit is waited for before
+    // it would be killed. Its exit, not its pipe's close: the pipe closes
+    // while the browser is still writing its profile, and on Windows a killed
+    // browser's files stay open or pending deletion for a time after it
+    // ends, so removing the directory then fails. The stderr reader records
+    // whether every process closed its end, either way.
+    yield* Effect.addFinalizer(() =>
+      closeLaunched({
+        children: Effect.suspend(() => children?.read ?? Effect.succeed([])),
+        close: Effect.suspend(() =>
+          connection === undefined
+            ? Effect.void
+            : connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(Effect.ignore)
+        ),
+        exit: Effect.ignore(spawned.exitCode),
+        drain: Effect.suspend(() => stderr?.finish ?? Effect.void),
+        kill: Effect.ignore(spawned.kill({ forceKillAfter: Duration.seconds(5) })),
+        keep: Effect.sync(() => {
+          profileKept = true
+          keptProfiles.add(userDataDir)
+        }),
+        waited: () => waited,
+        browser: { id: spawned.pid, folder: userDataDir }
+      }, browserExitBound).pipe(Effect.orDie)
+    )
+    return { handle: spawned, setup: setupScope }
+  }))
   if (stderrFile !== undefined) {
     stderr = yield* Browser.keepStderrIn(handle.stderr, stderrFile).pipe(Scope.provide(setup))
   }
