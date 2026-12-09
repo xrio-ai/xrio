@@ -13,7 +13,7 @@ import { assert, layer } from "@effect/vitest"
 import { Clock, Duration, Effect, Exit, Fiber, FileSystem, PlatformError, Schedule, Scope } from "effect"
 import { execFileSync, spawn } from "node:child_process"
 import { linkSync, readFileSync, symlinkSync } from "node:fs"
-import { basename, join } from "node:path"
+import { basename, join, win32 } from "node:path"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
 import { nodeProgram, standInBrowser } from "./StandInBrowser.ts"
@@ -515,7 +515,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("sweeps on Windows", (i
         const { directory } = yield* Launcher.temporaryDirectory
         const localAppData = join(directory, "local")
         yield* fileSystem.makeDirectory(localAppData)
-        execFileSync("fsutil.exe", ["file", "setCaseSensitiveInfo", localAppData, "enable"])
+        execFileSync(
+          win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "fsutil.exe"),
+          ["file", "setCaseSensitiveInfo", localAppData, "enable"]
+        )
         yield* fileSystem.makeDirectory(join(localAppData, "Temp"))
         yield* fileSystem.makeDirectory(join(localAppData, "TEMP"))
         const was = process.env["LOCALAPPDATA"]
