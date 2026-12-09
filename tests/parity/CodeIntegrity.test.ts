@@ -95,16 +95,20 @@ const refusalsSince = Effect.fn("CodeIntegrity.refusalsSince")(function*(from: D
   return refusals
 })
 
+/** `path` as a pattern for its place on its volume, after the volume's device. */
+const onDevice = (path: string) => path.replace(/^[A-Za-z]:/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
 /**
  * A pattern for the whole of `path`, a file under the browser's copy, as the
- * CodeIntegrity log names it: on its volume's device, by its full, long path,
- * so that a temporary folder given in its short form still matches.
+ * CodeIntegrity log names it: on its volume's device, in either of two forms.
+ * The log names a process by the path it was started by, which keeps a
+ * folder given in its short (8.3) form, as a hosted runner's temporary folder
+ * is, and an image it refused by its full, long path.
  */
 const devicePath = Effect.fn("CodeIntegrity.devicePath")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const long = join(yield* fileSystem.realPath(dirname(path)), win32.basename(path))
-  const escaped = long.replace(/^[A-Za-z]:/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  return new RegExp(`^\\\\Device\\\\HarddiskVolume\\d+${escaped}$`, "i")
+  return new RegExp(`^\\\\Device\\\\HarddiskVolume\\d+(?:${onDevice(path)}|${onDevice(long)})$`, "i")
 })
 
 /**
