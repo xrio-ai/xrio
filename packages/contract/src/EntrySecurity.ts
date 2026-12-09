@@ -83,6 +83,7 @@ const kernelSignatures = {
   LocalFree: { arguments: ["pointer"], return: "pointer" },
   GetFileType: { arguments: ["pointer"], return: "uint32" },
   GetFileInformationByHandle: { arguments: ["pointer", "buffer"], return: "int32" },
+  GetFileInformationByHandleEx: { arguments: ["pointer", "int32", "buffer", "uint32"], return: "int32" },
   ReadFile: { arguments: ["pointer", "buffer", "uint32", "buffer", "uint64"], return: "int32" },
   SetFileInformationByHandle: { arguments: ["pointer", "int32", "buffer", "uint32"], return: "int32" },
   GetDriveTypeW: { arguments: ["buffer"], return: "uint32" },
@@ -123,11 +124,12 @@ export interface Functions {
    * From `kernel32.dll`: read the full path Windows reads a path as, compare
    * two names without case as Windows compares them, open an entry, read
    * whether a handle is on a disk's file or folder, or on a pipe or another
-   * device, read its attributes and names, read a file's bytes from where the
-   * handle stands, set what Windows does with a file open as a handle, as
-   * removing it once the handle closes, read what kind of drive a root is on,
-   * as a network drive, move an entry to another name, give this process's
-   * own handle, close a handle, and free what was given.
+   * device, read its attributes and names, read the names a folder holds, as
+   * Windows keeps them, and an entry's reparse tag, read a file's bytes from
+   * where the handle stands, set what Windows does with a file open as a
+   * handle, as removing it once the handle closes, read what kind of drive a
+   * root is on, as a network drive, move an entry to another name, give this
+   * process's own handle, close a handle, and free what was given.
    */
   readonly kernel: {
     readonly GetFullPathNameW: (path: Buffer, size: number, buffer: Buffer, filePart: bigint) => number
@@ -151,6 +153,12 @@ export interface Functions {
     readonly LocalFree: (memory: bigint) => bigint
     readonly GetFileType: (handle: bigint) => number
     readonly GetFileInformationByHandle: (handle: bigint, information: Buffer) => number
+    readonly GetFileInformationByHandleEx: (
+      handle: bigint,
+      informationClass: number,
+      information: Buffer,
+      size: number
+    ) => number
     readonly ReadFile: (handle: bigint, buffer: Buffer, length: number, read: Buffer, overlapped: bigint) => number
     readonly SetFileInformationByHandle: (
       handle: bigint,
