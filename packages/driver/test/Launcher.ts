@@ -247,11 +247,20 @@ export const killBrowser = Effect.fn("Launcher.killBrowser")(function*(launched:
 /**
  * A temporary directory of the test's own, removed with its scope, and an
  * environment whose `TMPDIR`, and on Windows `TEMP` and `TMP`, name it, for
- * launchers whose launches only this test's should see.
+ * launchers whose launches only this test's should see. On Windows, where a
+ * launch makes its directory in `%LOCALAPPDATA%\Temp` whatever `TEMP` says
+ * (`UserDataDir.launchFolder`), it is the `Temp` folder of a folder the
+ * environment names as `LOCALAPPDATA`.
  */
 export const temporaryDirectory = Effect.gen(function*() {
-  const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-  return { directory, environment: { ...process.env, TMPDIR: directory, TEMP: directory, TMP: directory } }
+  const fileSystem = yield* FileSystem.FileSystem
+  const made = yield* fileSystem.makeTempDirectoryScoped()
+  if (process.platform !== "win32") {
+    return { directory: made, environment: { ...process.env, TMPDIR: made, TEMP: made, TMP: made } }
+  }
+  const directory = join(made, "Temp")
+  yield* fileSystem.makeDirectory(directory)
+  return { directory, environment: { ...process.env, LOCALAPPDATA: made, TEMP: directory, TMP: directory } }
 })
 
 /** Where a launch's directory is moved before it is removed. */

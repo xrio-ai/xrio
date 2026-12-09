@@ -18,7 +18,6 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { access, constants, open } from "node:fs/promises"
 import { connect as connectSocket, type Socket } from "node:net"
-import { tmpdir } from "node:os"
 import { basename } from "node:path"
 import * as CallerText from "./CallerText.ts"
 import * as Connection from "./Connection.ts"
@@ -1302,17 +1301,23 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const startTimeout = options.startTimeout ?? defaultStartTimeout
 
   // Where `make` puts the launch's directory, and so where earlier ones are.
-  const systemTemporaryDirectory = tmpdir()
-  if (yield* UserDataDir.sweeps(systemTemporaryDirectory)) {
-    yield* UserDataDir.removeAbandoned(systemTemporaryDirectory)
-  } else {
-    yield* Effect.logDebug("Leaves earlier launches' directories, in a temporary folder that is not this user's own")
-      .pipe(
-        Effect.annotateLogs("directory", systemTemporaryDirectory)
-      )
-  }
+  const launchFolder = yield* UserDataDir.launchFolder().pipe(
+    Effect.flatMap(Option.match({
+      onNone: () =>
+        Effect.fail(
+          new BrowserLaunchError({
+            message:
+              "LOCALAPPDATA is not set, or names no folder with a Temp folder in it, where a launch on Windows makes its directory",
+            stderr: "",
+            cause: undefined
+          })
+        ),
+      onSome: Effect.succeed
+    }))
+  )
+  yield* UserDataDir.removeAbandoned(launchFolder)
 
-  const { launchDirectory, temporaryDirectory, userDataDir } = yield* UserDataDir.make(systemTemporaryDirectory).pipe(
+  const { launchDirectory, temporaryDirectory, userDataDir } = yield* UserDataDir.make(launchFolder).pipe(
     Effect.mapError((cause) =>
       new BrowserLaunchError({ message: "Could not create the launch's directory", stderr: "", cause })
     )
@@ -1508,9 +1513,10 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * profile whose browser is still closing in this PID namespace goes once it
  * has, while this browser runs, and one whose browser runs in another goes
  * at once, behind an empty file; on Windows, in this user's own temporary
- * folder alone (`UserDataDir.sweeps`), one that its launcher held and that
- * nothing holds open any longer goes, and one whose browser still runs is
- * left to a later launch. See `UserDataDir.removeAbandoned`. On Linux, once the browser
+ * folder, where it makes its own (`UserDataDir.launchFolder`), one that its launcher held and in
+ * which no process keeps a file open any longer goes, behind an empty file
+ * at its path, and one in which a process still does is left to a later
+ * launch. See `UserDataDir.removeAbandoned`. On Linux, once the browser
  * answers, it warns if the network service runs without its sandbox: see
  * `checkNetworkServiceSandbox`.
  */

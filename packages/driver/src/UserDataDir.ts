@@ -2,7 +2,7 @@
 import { Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
 import { rmdir } from "node:fs/promises"
 import { connect, createServer, type Server } from "node:net"
-import { hostname } from "node:os"
+import { hostname, tmpdir } from "node:os"
 import { basename, dirname, join, sep } from "node:path"
 import { decimal, statusField } from "./ProcStatus.ts"
 
@@ -199,7 +199,7 @@ const entryIn = (directory: string, name: string) =>
  * `FileSystem` cannot do: its removal of a directory is recursive. One
  * already gone counts as removed.
  */
-const removeEmptyDirectory = (path: string) =>
+const removeEmptyDirectory = Effect.fn("UserDataDir.removeEmptyDirectory")((path: string) =>
   Effect.tryPromise({
     try: () => rmdir(path),
     catch: (cause) =>
@@ -211,6 +211,7 @@ const removeEmptyDirectory = (path: string) =>
         cause
       })
   }).pipe(Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.void))
+)
 
 /**
  * Removes the directory at `path` and all it holds, as a forced recursive
@@ -222,9 +223,11 @@ const removeEmptyDirectory = (path: string) =>
  * after it was listed, as by a writer that finishes late, is never removed
  * unread: its removal fails, and the file is created again beside it. A
  * link or a junction at `path` is removed as itself, never read through,
- * since what it points to is not the launch's. A removal cut short between
- * the file's removal and the directory's can still leave the directory
- * without it.
+ * since what it points to is not the launch's. Nothing at `path` counts as
+ * removed; a look at it that fails otherwise, as when it is refused, fails
+ * the removal. A removal cut short between the file's removal and the
+ * directory's, with an entry put in it late, leaves the directory without
+ * it: one folder of this launch's own.
  */
 const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -232,7 +235,10 @@ const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
     yield* fileSystem.remove(path, { recursive: true, force: true })
     return
   }
-  const info = yield* fileSystem.lstat(path).pipe(Effect.option)
+  const info = yield* fileSystem.lstat(path).pipe(
+    Effect.map(Option.some),
+    Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeedNone)
+  )
   if (Option.isNone(info)) return
   if (info.value.type !== "Directory") {
     yield* fileSystem.remove(path, { force: true })
@@ -445,8 +451,9 @@ const removeAside = Effect.fn("UserDataDir.removeAside")(function*(path: string)
  * an empty file at its path, as Xrio Browser does with an ended Session's
  * directory. A writer that finishes late creates the directories of the file
  * it writes, so it would put the directory back, with some of the
- * browser's data, and no socket, where no launch removes it; under a file,
- * nothing can be created. The directory is moved aside first, so that the
+ * browser's data, and nothing by which a later launch knows it as a
+ * launch's, where no launch removes it; under a file, nothing can be
+ * created. The directory is moved aside first, so that the
  * file is in place however long the removal takes. A writer can create the
  * directory again before the file is there, so moving repeats until it is.
  * The file holds nothing, and stays.
@@ -549,13 +556,16 @@ const ownOrNot = (path: string) => isOwnDirectory(path).pipe(Effect.orElseSuccee
  * process held a file in it open at that moment, the launcher's hold
  * released and the profile's files closed, and moves the directory out of
  * reach of their paths. It does not show that the browser has ended: one
- * that has closed its profile's files but still runs lets it go too. A
- * directory without the file is left however old: one whose launcher has
- * not yet created it, or one that is no launch's.
+ * that has closed its profile's files but still runs lets it go too, and a
+ * writer of its that finishes late could create the profile again at the
+ * old path, without the file. So the directory is removed behind an empty
+ * file at its path (`removeBehindFile`), which stays, one for each directory
+ * removed so. A directory without the launcher's file is left however old:
+ * one whose launcher has not yet created it, or one that is no launch's.
  */
 const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(path: string) {
   if (!(yield* ownOrNot(path)) || !(yield* holdsMarker(path))) return
-  yield* removeAside(path)
+  yield* removeBehindFile(path)
 }, (effect) => Effect.ignore(effect))
 
 /**
@@ -599,12 +609,13 @@ const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(pat
  * that share the directory must have different names: a record is this
  * host's when its kernel's boot id or its host name is this one's.
  *
- * On Windows, where no record says who uses a directory, and only in this
- * user's own temporary folder (`sweeps`), it removes directories, never a
- * link, that hold their launcher's file and that Windows lets it rename: one
- * whose launcher still holds it, whose browser still runs, or in which any
- * other process keeps a file open, it leaves, and so it does one without
- * that file, however old (`removeIfReleased`). A launcher's browser seldom
+ * On Windows, where no record says who uses a directory, in this user's own
+ * temporary folder (`launchFolder`), it removes directories, never a
+ * link, that hold their launcher's file and that Windows lets it rename,
+ * each behind an empty file at its path, which stays: one whose launcher
+ * still holds it, or in which any process, its browser among them, keeps a
+ * file open, it leaves, and so it does one without that file, however old
+ * (`removeIfReleased`). A launcher's browser seldom
  * outlives it there: Node puts a child it does not detach, as the spawner
  * does not detach the browser on Windows, in a job that Windows ends with
  * its parent. A directory moved aside, `xrio-removed-*`, it removes only
@@ -625,37 +636,26 @@ export const removeAbandoned = Effect.fn("UserDataDir.removeAbandoned")(function
 })
 
 /**
- * The file system's identity of the folder `path` names, reached through
- * links and junctions: its volume and its file index. Two paths name the
- * same folder where these match, however they spell it, a case-sensitive
- * folder's siblings that differ in case told apart. None where it cannot be
- * read or is no folder.
+ * The folder a launch makes its directory in (`make`), and so where it looks
+ * for what earlier launches left (`removeAbandoned`): on Linux and macOS, the
+ * system's temporary folder, where each directory's record and its socket
+ * tell whose it is; on Windows, this user's own temporary folder,
+ * `%LOCALAPPDATA%\Temp`, resolved through links and junctions, whatever
+ * `TEMP` says. Windows makes that folder private to the user, the system and
+ * the administrators, and what is made in it takes that list, so no other
+ * account can write in a launch's directory, rename it or put an entry in its
+ * place. A `TEMP` set elsewhere can be a folder other accounts may change, as
+ * one made at a drive's root is, whose folders let every signed-in account
+ * change what they hold. None on Windows where `LOCALAPPDATA` is not set, or
+ * names no folder with a `Temp` folder in it.
  */
-const folderIdentity = Effect.fn("UserDataDir.folderIdentity")(function*(path: string) {
-  const info = yield* (yield* FileSystem.FileSystem).stat(path).pipe(Effect.option)
-  return Option.flatMap(
-    info,
-    (found) =>
-      found.type === "Directory" ? Option.map(found.ino, (file) => ({ volume: found.dev, file })) : Option.none()
-  )
-})
-
-/**
- * Whether a launch sweeps `directory`, the temporary folder it makes its own
- * directory in, for what earlier launches left (`removeAbandoned`): on Linux
- * and macOS, where each directory's record and its socket tell, always; on
- * Windows, only when it is this user's own temporary folder,
- * `%LOCALAPPDATA%\Temp`, Windows' default for `TEMP`, which Windows makes
- * private to the user, the system and the administrators, so that no other
- * account can put, replace or name an entry there. Both are compared as the
- * file system knows them (`folderIdentity`). A temporary folder set
- * elsewhere, as to one other accounts share, is not swept.
- */
-export const sweeps = Effect.fn("UserDataDir.sweeps")(function*(directory: string) {
-  if (holdsDirectories) return true
+export const launchFolder = Effect.fn("UserDataDir.launchFolder")(function*() {
+  if (holdsDirectories) return Option.some(tmpdir())
   const localAppData = process.env["LOCALAPPDATA"]
-  if (localAppData === undefined) return false
-  const [given, own] = yield* Effect.all([folderIdentity(directory), folderIdentity(join(localAppData, "Temp"))])
-  return Option.isSome(given) && Option.isSome(own) && given.value.volume === own.value.volume &&
-    given.value.file === own.value.file
+  if (localAppData === undefined) return Option.none()
+  const fileSystem = yield* FileSystem.FileSystem
+  const own = yield* fileSystem.realPath(join(localAppData, "Temp")).pipe(Effect.option)
+  if (Option.isNone(own)) return own
+  const info = yield* fileSystem.stat(own.value).pipe(Effect.option)
+  return Option.isSome(info) && info.value.type === "Directory" ? own : Option.none()
 })

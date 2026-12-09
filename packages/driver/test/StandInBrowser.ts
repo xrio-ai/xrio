@@ -36,7 +36,8 @@ const shellQuoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
  * runs it the same. Its folder, made in `within`, the temporary directory by
  * default, has a name that holds an apostrophe, so that every case that runs
  * a stand-in runs that quoting. The folder is removed with the scope, trying
- * again while the program's file is still held, as on Windows.
+ * again while the program's file is still held, as on Windows. A build
+ * interrupted is ended, and waited for, before that.
  */
 export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
   function*(source: string, within: string = tmpdir()) {
@@ -59,12 +60,18 @@ export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
       config,
       JSON.stringify({ main, output: program, disableExperimentalSEAWarning: true })
     )
+    // Ended, and waited for, should the setup be interrupted, so that the folder's removal never meets it writing there.
     yield* Effect.callback<void>((resume) => {
-      execFile(
+      const builder = execFile(
         process.execPath,
         ["--build-sea", config],
         (error) => resume(error === null ? Effect.void : Effect.die(error))
       )
+      return Effect.callback<void>((ended) => {
+        if (builder.exitCode !== null || builder.signalCode !== null) return ended(Effect.void)
+        builder.once("exit", () => ended(Effect.void))
+        builder.kill()
+      })
     })
     return program
   }
