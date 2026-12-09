@@ -207,6 +207,16 @@ const fixture = Effect.fn("SessionReferrer.fixture")(function*() {
       const target = secureUrl(`/back?${arrival}`)
       return { target, through: throughSecure("/goto", target) }
     },
+    /**
+     * The page to arrive at as `arrival`, from another site, through the
+     * fixture's https `/goto` on 127.0.0.1's TLS origin, which the referring
+     * page links to.
+     */
+    throughSecureRedirect: (arrival: string) => {
+      const target = crossSite(to(arrival))
+      const through = throughSecure("/goto", target)
+      return { target, through, referring: referringUrl(site, arrival, through) }
+    },
     /** A page of the fixture's TLS server on `localhost`, another origin than 127.0.0.1's, at `path`. */
     secureLocalhostUrl: (path: string) => `https://localhost:${secure}${path}`,
     /**
@@ -697,6 +707,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         const connection = yield* launch()
         const referred = served.throughRedirect("headers-changed")
         const page = yield* Page.open(yield* BrowserContext.make(connection))
+        const continued: Array<{ readonly url: string; readonly stage: string; readonly sent: boolean }> = []
         const pausedEvents = yield* page.listen("Fetch.requestPaused")
         yield* pausedEvents.pipe(
           Stream.runForEach((event) =>
@@ -706,7 +717,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
                 ...Object.entries(event.request.headers).map(([name, value]) => ({ name, value: String(value) })),
                 { name: "x-changed", value: "1" }
               ]
-            })
+            }).pipe(
+              Effect.exit,
+              Effect.map((exit) =>
+                continued.push({
+                  url: event.request.url,
+                  stage: event.responseStatusCode === undefined ? "request" : "response",
+                  sent: exit._tag === "Success"
+                })
+              )
+            )
           ),
           Effect.forkScoped
         )
@@ -725,6 +745,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         })
         assert.isUndefined(navigated.errorText)
         yield* served.viewOf("headers-changed")
+        // Paused at the Request stage, and continued with the header added.
+        assert.deepStrictEqual(continued, [{ url: referred.through, stage: "request", sent: true }])
         // Its URL unchanged, the request was answered, and nothing of it reached a server.
         assert.isUndefined(served.received.find(({ target }) => target.startsWith("/goto?")))
       })
@@ -770,6 +792,46 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
           served.received.filter(({ target: sent }) => sent.startsWith("/goto?") && sent.endsWith("&changed")),
           1
         )
+      })
+  )
+
+  it.effect.skipIf(!onLinux)(
+    "a navigation sent through an https page the browser answers sends the redirect's next request as a click through that same page does",
+    () =>
+      Effect.gen(function*() {
+        const served = yield* fixture()
+        const connection = yield* launch([], undefined, { XDG_DATA_HOME: yield* trustDirectory() })
+        // A click on the link, through the https page's own redirect, and the link opened in a new tab.
+        const clicked = served.throughSecureRedirect("tls-clicked")
+        yield* click(yield* openPageIn(yield* BrowserContext.make(connection), clicked.referring), "left")
+        yield* served.viewOf("tls-clicked")
+        const [byClick = []] = yield* served.arrivals("tls-clicked", 1)
+        const opened = served.throughSecureRedirect("tls-tab")
+        yield* click(yield* openPageIn(yield* BrowserContext.make(connection), opened.referring), "middle")
+        const inNewTab = yield* served.viewOf("tls-tab")
+        const [byNewTab = []] = yield* served.arrivals("tls-tab", 1)
+        assert.deepStrictEqual(byNewTab, byClick)
+        // The navigation sent through that same https page, given the referring page.
+        const referred = served.throughSecureRedirect("tls-answered")
+        const page = yield* Page.open(yield* BrowserContext.make(connection))
+        const navigated = yield* connection.send("Xrio.navigateThrough", {
+          targetId: page.targetId,
+          url: referred.target,
+          through: referred.through,
+          referrer: referred.referring
+        })
+        assert.isUndefined(navigated.errorText)
+        const [request = []] = yield* served.arrivals("tls-answered", 1)
+        assert.deepStrictEqual(request, byClick)
+        assert.deepStrictEqual(yield* served.viewOf("tls-answered"), inNewTab)
+        // The clicks' redirecting page was asked; the one the browser answered, never.
+        const sentThrough = (arrival: string) =>
+          served.received.filter(({ target: sent }) => sent.startsWith("/goto?") && sent.includes(arrival)).length
+        assert.deepStrictEqual([sentThrough("tls-clicked"), sentThrough("tls-tab"), sentThrough("tls-answered")], [
+          1,
+          1,
+          0
+        ])
       })
   )
 

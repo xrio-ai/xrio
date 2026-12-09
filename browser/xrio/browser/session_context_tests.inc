@@ -103,6 +103,7 @@ SeededBrowserContext::CreateVideoDecodePerfHistory() {
 class SessionContextProtocolClient final : public TestDevToolsProtocolClient {
  public:
   using TestDevToolsProtocolClient::error;
+  using TestDevToolsProtocolClient::received_responses_count;
 };
 
 // The embedder supplies real test BrowserContexts; the protocol handlers and
@@ -608,6 +609,49 @@ TEST_F(SessionContextTest, NavigateThroughNeedsASessionsPageAndWebURLs) {
     ASSERT_TRUE(message);
     EXPECT_EQ(*message, refusal.message);
   }
+  session_page.reset();
+}
+
+// A navigation sent through a page answers once: when the page's DevTools
+// session goes before the navigation it started is answered, which drops that
+// answer, the command is refused, once.
+TEST_F(SessionContextTest, NavigateThroughAnswersOnceWhenThePagesSessionGoes) {
+  SessionContextProtocolClient client;
+  client.AttachToBrowserTarget();
+  base::ScopedClosureRunner detach_client(
+      base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
+                     base::Unretained(&client)));
+  base::ScopedTempDir user_data_directory;
+  ASSERT_TRUE(user_data_directory.CreateUniqueTempDir());
+  TestBrowserContext session;
+  session.set_is_off_the_record(true);
+  xrio::MarkSessionContext(session, user_data_directory.GetPath());
+  std::unique_ptr<WebContents> session_page =
+      TestWebContents::Create(&session, SiteInstance::Create(&session));
+  // The page's own session, whose Page.navigate starts the navigation.
+  TestDevToolsProtocolClient page_client;
+  page_client.AttachToWebContents(session_page.get());
+  const int answered = client.received_responses_count();
+  client.SendCommandAsync(
+      "Xrio.navigateThrough",
+      base::DictValue()
+          .Set("targetId",
+               DevToolsAgentHost::GetOrCreateFor(session_page.get())->GetId())
+          .Set("url", "https://a.test/")
+          .Set("through", "https://b.test/goto")
+          .Set("referrer", "https://www.google.com/"));
+  // Started, and in this harness never committed: not answered yet.
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(client.received_responses_count(), answered);
+  page_client.DetachProtocolClient();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(client.received_responses_count(), answered + 1);
+  const auto* message =
+      client.error() ? client.error()->FindString("message") : nullptr;
+  ASSERT_TRUE(message);
+  EXPECT_EQ(*message,
+            "The page's DevTools session ended before the navigation was "
+            "answered");
   session_page.reset();
 }
 
