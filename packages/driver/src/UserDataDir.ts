@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
+import { Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
+import { rmdir } from "node:fs/promises"
 import { connect, createServer, type Server } from "node:net"
 import { hostname } from "node:os"
 import { basename, dirname, join, sep } from "node:path"
@@ -194,17 +195,47 @@ const entryIn = (directory: string, name: string) =>
   directory.endsWith(sep) ? `${directory}${name}` : `${directory}${sep}${name}`
 
 /**
+ * Removes the directory at `path` if it is empty, which the platform's
+ * `FileSystem` cannot do: its removal of a directory is recursive. One
+ * already gone counts as removed.
+ */
+const removeEmptyDirectory = (path: string) =>
+  Effect.tryPromise({
+    try: () => rmdir(path),
+    catch: (cause) =>
+      PlatformError.systemError({
+        _tag: cause instanceof Error && "code" in cause && cause.code === "ENOENT" ? "NotFound" : "Unknown",
+        module: "UserDataDir",
+        method: "removeEmptyDirectory",
+        pathOrDescriptor: path,
+        cause
+      })
+  }).pipe(Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.void))
+
+/**
  * Removes the directory at `path` and all it holds, as a forced recursive
  * removal does, but on Windows with its launcher's file (`launcherHold`)
  * last, once everything else has gone: a removal cut short, or refused for
  * a file some process still holds, keeps the file, by which a later launch
  * knows the directory as a launch's and finishes it (`removeAbandoned`).
- * An interrupted removal can still leave the directory empty, without it.
+ * The directory itself goes only once empty, so that an entry put in it
+ * after it was listed, as by a writer that finishes late, is never removed
+ * unread: its removal fails, and the file is created again beside it. A
+ * link or a junction at `path` is removed as itself, never read through,
+ * since what it points to is not the launch's. A removal cut short between
+ * the file's removal and the directory's can still leave the directory
+ * without it.
  */
 const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
   if (holdsDirectories) {
     yield* fileSystem.remove(path, { recursive: true, force: true })
+    return
+  }
+  const info = yield* fileSystem.lstat(path).pipe(Effect.option)
+  if (Option.isNone(info)) return
+  if (info.value.type !== "Directory") {
+    yield* fileSystem.remove(path, { force: true })
     return
   }
   const names = yield* fileSystem.readDirectory(path).pipe(
@@ -213,7 +244,11 @@ const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
   for (const name of names) {
     if (name !== launcherHold) yield* fileSystem.remove(entryIn(path, name), { recursive: true, force: true })
   }
-  yield* fileSystem.remove(path, { recursive: true, force: true })
+  const marker = entryIn(path, launcherHold)
+  yield* fileSystem.remove(marker, { force: true })
+  yield* removeEmptyDirectory(path).pipe(
+    Effect.tapError(() => Effect.ignore(fileSystem.writeFileString(marker, "", { flag: "wx" })))
+  )
 })
 
 /**
@@ -262,7 +297,7 @@ interface Directories {
   readonly temporaryDirectory: string
 }
 
-/** Warns that a launch's directory could not be held, so that a later launch leaves it. */
+/** Warns that a launch's directory could not be held with its socket, so that a later launch leaves it. */
 const unheld = (launchDirectory: string) => (error: Error) =>
   Effect.logWarning("A later launch cannot remove this launch's directory if this process is killed").pipe(
     Effect.annotateLogs({ directory: launchDirectory, reason: error.message })
@@ -278,10 +313,13 @@ const unheld = (launchDirectory: string) => (error: Error) =>
  * Node's local sockets are named pipes, outside the directory, it records
  * nothing and holds the directory with a file it creates in it and keeps
  * open instead, which keeps a later launch from renaming the directory, the
- * test of an abandoned one there (`removeAbandoned`). Should the socket or
- * the file not open, for example because the directory's path is too long
- * for a socket, the directory is still made, with a warning: a later launch
- * will not remove it if this process is killed.
+ * test of an abandoned one there (`removeAbandoned`). Should the socket not
+ * open, for example because the directory's path is too long for a socket,
+ * the directory is still made, with a warning: a later launch will not
+ * remove it if this process is killed. Should the file not be created, as
+ * when an entry is already at its name, the launch fails, since a later
+ * launch would take that entry for the file and could remove the directory
+ * while this one starts.
  *
  * Closing the scope moves the directory aside, as `xrio-removed-*`, while
  * the socket still listens, then closes the socket and removes the
@@ -317,9 +355,7 @@ export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
   } else {
     // Closed with the scope, before the directory's own release removes it. Created here, never opened through an entry
     // already at its name, as a link would be.
-    yield* fileSystem.open(join(launchDirectory, launcherHold), { flag: "wx" }).pipe(
-      Effect.catch(unheld(launchDirectory))
-    )
+    yield* fileSystem.open(join(launchDirectory, launcherHold), { flag: "wx" })
   }
   const directories: Directories = {
     launchDirectory,
@@ -489,9 +525,12 @@ const removeIfAbandoned = Effect.fn("UserDataDir.removeIfAbandoned")(function*(p
  * Whether the directory at `path` holds its launcher's file (`launcherHold`),
  * which a launcher on Windows creates as it holds its directory and which a
  * launch's removal takes last (`removeTree`): what shows it a launch's there.
+ * Only a file counts, not a folder or a link at its name, which no launcher
+ * creates.
  */
 const holdsMarker = Effect.fn("UserDataDir.holdsMarker")(function*(path: string) {
-  return yield* (yield* FileSystem.FileSystem).exists(entryIn(path, launcherHold)).pipe(
+  return yield* (yield* FileSystem.FileSystem).lstat(entryIn(path, launcherHold)).pipe(
+    Effect.map((info) => info.type === "File"),
     Effect.orElseSucceed(() => false)
   )
 })
@@ -506,11 +545,13 @@ const ownOrNot = (path: string) => isOwnDirectory(path).pipe(Effect.orElseSuccee
  * as it opens it, so a directory that holds it was held once; and Windows
  * refuses, with `EPERM`, to rename a directory that holds a file some process
  * keeps open, as its launcher keeps that one (`make`) and its browser keeps
- * its profile's while it runs, so a rename that succeeds shows the hold
- * released and the browser ended, and moves the directory out of their
- * reach. A directory without the file is left however old: one whose
- * launcher has not yet opened it, or could not, which its own launch
- * removes, or one that is no launch's.
+ * its profile's while it runs, so a rename that succeeds shows that no
+ * process held a file in it open at that moment, the launcher's hold
+ * released and the profile's files closed, and moves the directory out of
+ * reach of their paths. It does not show that the browser has ended: one
+ * that has closed its profile's files but still runs lets it go too. A
+ * directory without the file is left however old: one whose launcher has
+ * not yet created it, or one that is no launch's.
  */
 const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(path: string) {
   if (!(yield* ownOrNot(path)) || !(yield* holdsMarker(path))) return
@@ -584,24 +625,19 @@ export const removeAbandoned = Effect.fn("UserDataDir.removeAbandoned")(function
 })
 
 /**
- * `path` without Windows' extended prefix, `\\?\` or, for a share,
- * `\\?\UNC\`, which names the same entry without it.
+ * The file system's identity of the folder `path` names, reached through
+ * links and junctions: its volume and its file index. Two paths name the
+ * same folder where these match, however they spell it, a case-sensitive
+ * folder's siblings that differ in case told apart. None where it cannot be
+ * read or is no folder.
  */
-const withoutExtendedPrefix = (path: string) =>
-  path.startsWith("\\\\?\\UNC\\")
-    ? `\\\\${path.slice("\\\\?\\UNC\\".length)}`
-    : path.startsWith("\\\\?\\")
-    ? path.slice("\\\\?\\".length)
-    : path
-
-/**
- * The folder `path` names, as Windows reads a path: resolved through links
- * and junctions, without the extended prefix, in one letter case, since
- * Windows compares names in any. None where it cannot be resolved.
- */
-const asWindowsReads = Effect.fn("UserDataDir.asWindowsReads")(function*(path: string) {
-  const resolved = yield* (yield* FileSystem.FileSystem).realPath(withoutExtendedPrefix(path)).pipe(Effect.option)
-  return Option.map(resolved, (folder) => withoutExtendedPrefix(folder).toLowerCase())
+const folderIdentity = Effect.fn("UserDataDir.folderIdentity")(function*(path: string) {
+  const info = yield* (yield* FileSystem.FileSystem).stat(path).pipe(Effect.option)
+  return Option.flatMap(
+    info,
+    (found) =>
+      found.type === "Directory" ? Option.map(found.ino, (file) => ({ volume: found.dev, file })) : Option.none()
+  )
 })
 
 /**
@@ -611,14 +647,15 @@ const asWindowsReads = Effect.fn("UserDataDir.asWindowsReads")(function*(path: s
  * Windows, only when it is this user's own temporary folder,
  * `%LOCALAPPDATA%\Temp`, Windows' default for `TEMP`, which Windows makes
  * private to the user, the system and the administrators, so that no other
- * account can put, replace or name an entry there. Both are read as Windows
- * reads them (`asWindowsReads`). A temporary folder set elsewhere, as to one
- * other accounts share, is not swept.
+ * account can put, replace or name an entry there. Both are compared as the
+ * file system knows them (`folderIdentity`). A temporary folder set
+ * elsewhere, as to one other accounts share, is not swept.
  */
 export const sweeps = Effect.fn("UserDataDir.sweeps")(function*(directory: string) {
   if (holdsDirectories) return true
   const localAppData = process.env["LOCALAPPDATA"]
   if (localAppData === undefined) return false
-  const [given, own] = yield* Effect.all([asWindowsReads(directory), asWindowsReads(join(localAppData, "Temp"))])
-  return Option.isSome(given) && Option.isSome(own) && given.value === own.value
+  const [given, own] = yield* Effect.all([folderIdentity(directory), folderIdentity(join(localAppData, "Temp"))])
+  return Option.isSome(given) && Option.isSome(own) && given.value.volume === own.value.volume &&
+    given.value.file === own.value.file
 })
