@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+import("//build/buildflag_header.gni")
+import("//third_party/ffmpeg/ffmpeg_options.gni")
+
 source_set("account_list") {
   sources = [
     "account_list.cc",
@@ -14,6 +17,25 @@ source_set("account_list") {
     "//services/network/public/mojom",
     "//url",
   ]
+}
+
+source_set("code_integrity_libraries") {
+  sources = [
+    "code_integrity_libraries.cc",
+    "code_integrity_libraries.h",
+  ]
+  public_deps = [
+    "//base",
+    "//sandbox/policy/mojom",
+  ]
+  deps = [ ":codecs_buildflags" ]
+}
+
+# Whether the codecs are a library of their own, ffmpeg.dll on Windows, rather
+# than part of chrome.dll.
+buildflag_header("codecs_buildflags") {
+  header = "codecs_buildflags.h"
+  flags = [ "CODECS_IN_OWN_LIBRARY=$is_component_ffmpeg" ]
 }
 
 source_set("component_update_source") {

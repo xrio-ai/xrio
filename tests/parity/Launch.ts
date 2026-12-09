@@ -339,6 +339,47 @@ const heldFile = (error: PlatformError.PlatformError): boolean => {
 }
 
 /**
+ * Removes `directory`, which `what` names in the warnings, and returns the
+ * first failure that was tried again, if one was. With `retryHeld`, a removal
+ * that fails on a held file is tried again 100 ms after each failure, so long
+ * as it starts within `within` of the first, by the monotonic clock, which a
+ * change of the system's time does not move. Each try again is warned of as
+ * it starts, with the time since the first failure, and so is a removal that
+ * succeeded only when tried again; after `within`, it fails as before, with
+ * its last failure, which no try follows.
+ */
+export const removeHeld = Effect.fn("Launch.removeHeld")(function*(
+  directory: string,
+  options: { readonly what: string; readonly within: Duration.Duration; readonly retryHeld: boolean }
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const remove = fileSystem.remove(directory, { recursive: true, force: true })
+  const now = Effect.map(Clock.monotonicTimeNanos, (nanos) => Duration.nanos(nanos))
+  const started = yield* now
+  const since = (from: Duration.Duration) =>
+    Effect.map(now, (at) => `${Math.round(Duration.toMillis(Duration.subtract(at, from)))} ms`)
+  let first: { readonly failure: PlatformError.PlatformError; readonly at: Duration.Duration } | undefined
+  while (true) {
+    const removed = yield* Effect.result(remove)
+    if (Result.isSuccess(removed)) break
+    const failure = removed.failure
+    if (!options.retryHeld || !heldFile(failure)) return yield* failure
+    first ??= { failure, at: yield* now }
+    yield* Effect.sleep(retrySpacing)
+    if (Duration.isGreaterThan(Duration.subtract(yield* now, first.at), options.within)) return yield* failure
+    yield* Effect.logWarning(`${options.what} was held, so its removal is tried again`).pipe(
+      Effect.annotateLogs({ directory, failure: failure.message, sinceFirst: yield* since(first.at) })
+    )
+  }
+  if (first !== undefined) {
+    yield* Effect.logWarning(`${options.what} was removed only when tried again`).pipe(
+      Effect.annotateLogs({ directory, first: first.failure.message, took: yield* since(started) })
+    )
+  }
+  return first?.failure
+})
+
+/**
  * Removes a browser's profile, and returns the first failure that was tried
  * again, if one was. On Windows, removals have failed on files the browser
  * wrote as it closed, after every process the close waits for had ended: in
@@ -347,42 +388,16 @@ const heldFile = (error: PlatformError.PlatformError): boolean => {
  * itself, each of their child processes ended, and every removal succeeded
  * at once. What held the files was not found. So with `retryHeld`, by
  * default on Windows alone, a removal that fails on a held file is tried
- * again 100 ms after each failure, so long as it starts within 5 seconds of
- * the first, with a warning when it was needed, and fails as before after
- * that, with its last failure.
+ * again as `removeHeld` says, within 5 seconds of the first failure.
  */
 export const removeProfile = Effect.fn("Launch.removeProfile")(function*(
   directory: string,
   retryHeld: boolean = process.platform === "win32"
 ) {
-  const fileSystem = yield* FileSystem.FileSystem
-  const remove = fileSystem.remove(directory, { recursive: true, force: true })
-  // Measured by the monotonic clock, which a change of the system's time does not move.
-  const now = Effect.map(Clock.monotonicTimeNanos, (nanos) => Duration.nanos(nanos))
-  const started = yield* now
-  let first: { readonly failure: PlatformError.PlatformError; readonly at: Duration.Duration } | undefined
-  while (true) {
-    const removed = yield* Effect.result(remove)
-    if (Result.isSuccess(removed)) break
-    const failure = removed.failure
-    if (!retryHeld || !heldFile(failure)) return yield* failure
-    first ??= { failure, at: yield* now }
-    yield* Effect.sleep(retrySpacing)
-    if (Duration.isGreaterThan(Duration.subtract(yield* now, first.at), retryFor)) return yield* failure
-  }
-  if (first !== undefined) {
-    yield* Effect.logWarning("A browser's profile was removed only when tried again").pipe(
-      Effect.annotateLogs({
-        directory,
-        first: first.failure.message,
-        took: `${Math.round(Duration.toMillis(Duration.subtract(yield* now, started)))} ms`
-      })
-    )
-  }
-  return first?.failure
+  return yield* removeHeld(directory, { what: "A browser's profile", within: retryFor, retryHeld })
 })
 
-/** How long after a failed removal of a held profile it is tried again. */
+/** How long after a failed removal of a held folder it is tried again. */
 const retrySpacing = Duration.millis(100)
 /** How long after its first failure a removal of a held profile may start again. */
 const retryFor = Duration.seconds(5)

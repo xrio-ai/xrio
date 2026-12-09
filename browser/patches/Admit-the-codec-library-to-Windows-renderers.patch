@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 11:59:22 +0000
+Subject: Admit the codec library to Windows renderers
+
+On Windows, a renderer started from chrome.exe admits only images
+Microsoft signed and the libraries the browser names by their full
+paths, chrome.dll and chrome_elf.dll. Xrio Browser builds its codecs as
+ffmpeg.dll, which chrome.dll imports, so every renderer exited as it
+started, and so did the WebNN compiler, which runs under the same rule.
+The browser now also names ffmpeg.dll in its own folder, by its full
+path, for those two process types alone. Every other process type keeps
+Chrome's rule.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no Windows browser; tests/parity/CodeIntegrity.test.ts on Windows
+---
+ chrome/browser/BUILD.gn                         |  1 +
+ chrome/browser/chrome_content_browser_client.cc | 11 +++++++++++
+ content/test/BUILD.gn                           |  3 +++
+ 3 files changed, 15 insertions(+)
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 936de742be675b8924fb7d89b5fdd5a503e1cf09..5eac50c288bdefa65633b73c4887cdfde6156c3a 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1263,6 +1263,7 @@ source_set("core") {
+     "//ui/webui",
+     "//ui/webui:buildflags",
+     "//ui/webui/tracked_element",
++    "//xrio/browser:code_integrity_libraries",
+     "//xrio/browser:field_trial_state",
+     "//xrio/browser:input_preferences",
+     "//xrio/browser:session_context",
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index c9744cd84929144f39223558a143202d574d6ee3..ced85e08b9d9d1b216ca3dfabe9a090acf783c58 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -478,6 +478,7 @@
+ #include "content/public/browser/tracing_service.h"
+ #include "sandbox/win/src/sandbox_policy.h"
+ #include "services/webnn/public/cpp/webnn_buildflags.h"
++#include "xrio/browser/code_integrity_libraries.h"
+ #if BUILDFLAG(WEBNN_USE_WEBGPU_ACCELERATOR)
+ #include "services/webnn/public/mojom/features.mojom-features.h"
+ #endif
+@@ -5539,6 +5540,16 @@ bool ChromeContentBrowserClient::PreSpawnChild(
+     }
+   }
+ 
++  // Xrio Browser's own libraries that this process type loads, each by its
++  // full path, as xrio/browser/code_integrity_libraries.h explains.
++  for (std::wstring_view library :
++       xrio::LibrariesAdmittedUnderCodeIntegrity(sandbox_type)) {
++    result = config->AllowExtraDll(GetModulePath(library).value());
++    if (result != sandbox::SBOX_ALL_OK) {
++      return false;
++    }
++  }
++
+   // Allow loading the WebNN WebGPU accelerator for renderers when the feature
+   // is enabled.
+ #if BUILDFLAG(WEBNN_USE_WEBGPU_ACCELERATOR)
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 46bda9ecdd36216a48db7d3b07469ed0beedd56c..b5f5db243a7fb2aa2d4419c6a670c986875eda3f 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3083,6 +3083,7 @@ test("content_unittests") {
+     "../renderer/v8_value_converter_impl_unittest.cc",
+     "../renderer/worker/worker_thread_registry_unittest.cc",
+     "//xrio/browser/account_list_unittest.cc",
++    "//xrio/browser/code_integrity_libraries_unittest.cc",
+     "//xrio/browser/early_hints_tests.inc",
+     "//xrio/browser/field_trial_state_unittest.cc",
+     "//xrio/browser/session_battery_unittest.cc",
+@@ -3476,6 +3477,8 @@ test("content_unittests") {
+     "//ui/webui:test_support",
+     "//url",
+     "//xrio/browser:account_list",
++    "//xrio/browser:code_integrity_libraries",
++    "//xrio/browser:codecs_buildflags",
+     "//xrio/browser:field_trial_state",
+     "//xrio/browser:session_context",
+     "//xrio/browser:session_media",

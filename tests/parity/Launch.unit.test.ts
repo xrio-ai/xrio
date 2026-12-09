@@ -10,6 +10,7 @@ import {
   Cause,
   Clock,
   Deferred,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -32,6 +33,7 @@ import {
   launchWithPreferences,
   processesEnded,
   type ProcessFunctions,
+  removeHeld,
   removeProfile,
   running
 } from "./Launch.ts"
@@ -310,6 +312,16 @@ const busy = (path: string) =>
     method: "remove",
     pathOrDescriptor: path,
     cause: Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${path}'`), { code: "EBUSY" })
+  })
+
+/** A removal of a file Windows has marked for deletion, as Node's `remove` fails there. */
+const pendingDeletion = (path: string) =>
+  PlatformError.systemError({
+    _tag: "PermissionDenied",
+    module: "FileSystem",
+    method: "remove",
+    pathOrDescriptor: path,
+    cause: Object.assign(new Error(`EPERM: operation not permitted, rmdir '${path}'`), { code: "EPERM" })
   })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Launch's wait for a browser's processes", (it) => {
@@ -595,6 +607,65 @@ describe("Launch's removal of a profile, on a test clock", () => {
       assert.isAtMost(last - (firstFailure ?? 0), 5_000, tries)
       assert.isAbove(last - (firstFailure ?? 0), 4_600, tries)
     }))
+
+  // As the CodeIntegrity cases remove their copy of the browser: a folder
+  // Windows still holds, pending deletion, is tried again within the bound
+  // given, each try again warned of as it starts, with the time since the
+  // first failure.
+  it.effect("tries a held folder pending deletion again, warning of each try again with the time since the first failure", () =>
+    Effect.gen(function*() {
+      let tries = 0
+      const pending = FileSystem.makeNoop({
+        remove: (path) =>
+          Effect.sync(() => ++tries).pipe(
+            Effect.flatMap((attempt) => attempt <= 3 ? Effect.fail(pendingDeletion(path)) : Effect.void)
+          )
+      })
+      const removal = yield* warningLines(
+        removeHeld("copy", { what: "A copy", within: Duration.seconds(30), retryHeld: true }).pipe(
+          Effect.provideService(FileSystem.FileSystem, pending)
+        )
+      ).pipe(Effect.forkChild)
+      yield* TestClock.adjust("1 second")
+      const { result, lines, annotations } = yield* Fiber.join(removal)
+      assert.strictEqual(tries, 4)
+      assert.strictEqual(result?.reason._tag, "PermissionDenied", "the first failure is returned")
+      assert.lengthOf(lines, 4)
+      lines.slice(0, 3).forEach((line) => assert.include(line, "A copy was held, so its removal is tried again"))
+      assert.include(lines[3], "A copy was removed only when tried again")
+      assert.deepStrictEqual(annotations.slice(0, 3).map((annotation) => annotation["sinceFirst"]), [
+        "100 ms",
+        "200 ms",
+        "300 ms"
+      ])
+    }))
+
+  // A removal whose bound has passed is not tried again, so its last failure
+  // must not be warned of as if it were.
+  it.effect("warns of no try again after the last failure, once the bound has passed", () =>
+    Effect.gen(function*() {
+      let tries = 0
+      const pending = FileSystem.makeNoop({
+        remove: (path) => Effect.sync(() => ++tries).pipe(Effect.andThen(Effect.fail(pendingDeletion(path))))
+      })
+      const removal = yield* warningLines(
+        Effect.flip(
+          removeHeld("copy", { what: "A copy", within: Duration.seconds(1), retryHeld: true }).pipe(
+            Effect.provideService(FileSystem.FileSystem, pending)
+          )
+        )
+      ).pipe(Effect.forkChild)
+      yield* TestClock.adjust("5 seconds")
+      const { result, lines } = yield* Fiber.join(removal)
+      assert.strictEqual(result.reason._tag, "PermissionDenied")
+      assert.strictEqual(tries, 11, "tries 100 ms apart, the last 1 second after the first")
+      assert.lengthOf(
+        lines,
+        tries - 1,
+        `a warning for each try again, and none after the last failure: ${lines.join(" | ")}`
+      )
+      lines.forEach((line) => assert.include(line, "A copy was held, so its removal is tried again"))
+    }))
 })
 
 layer(NodeServices.layer)("Launch's profile, on a test clock", (it) => {
@@ -740,37 +811,50 @@ layer(NodeServices.layer)("Launch's profile, on a test clock", (it) => {
   )
 })
 
-describe("Launch's removal of a profile, on a test clock whose time is set back", () => {
+describe("Launch's removal of a held folder, on a test clock whose time is set back", () => {
   // A change of the system's time, as a clock's synchronization makes, must
-  // not lengthen the five seconds.
-  it.effect("starts no try more than five seconds after the first failure, when the time is set back", () =>
-    Effect.gen(function*() {
-      const starts: Array<number> = []
-      let firstFailure: number | undefined
-      const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
-      const held = FileSystem.makeNoop({
-        remove: (path) =>
-          Effect.gen(function*() {
-            const start = yield* monotonicMillis
-            starts.push(start)
-            yield* Effect.sleep("50 millis")
-            // Only a try that starts after the five seconds succeeds.
-            const late = firstFailure !== undefined && start - firstFailure > 5_000
-            if (!late) firstFailure ??= yield* monotonicMillis
-            yield* late ? Effect.void : Effect.fail(busy(path))
-          })
-      })
-      const removal = yield* removeProfile("profile", true).pipe(
-        Effect.provideService(FileSystem.FileSystem, held),
-        Effect.exit,
-        Effect.forkChild
-      )
-      yield* TestClock.adjust("1 second")
-      yield* TestClock.setTime((yield* Clock.currentTimeMillis) - 6_000)
-      yield* TestClock.adjust("30 seconds")
-      const result = yield* Fiber.join(removal)
-      const tries = `tries started at ${starts.join(", ")} ms, the first failure at ${firstFailure} ms`
-      assert.isTrue(Exit.isFailure(result), `a try started after the five seconds: ${tries}`)
-      assert.isAtMost((starts.at(-1) ?? 0) - (firstFailure ?? 0), 5_000, tries)
-    }))
+  // not lengthen a removal's bound: a profile's five seconds, or the thirty
+  // the CodeIntegrity cases give their copy of the browser. The test clock
+  // sets its time back 6 seconds while its monotonic time runs on.
+  const removals = [
+    { what: "a profile", seconds: 5, failure: busy, removal: removeProfile("profile", true) },
+    {
+      what: "a copy",
+      seconds: 30,
+      failure: pendingDeletion,
+      removal: removeHeld("copy", { what: "A copy", within: Duration.seconds(30), retryHeld: true })
+    }
+  ]
+  for (const { what, seconds, failure, removal } of removals) {
+    it.effect(`starts no try of ${what} more than ${seconds} seconds after the first failure, when the time is set back`, () =>
+      Effect.gen(function*() {
+        const starts: Array<number> = []
+        let firstFailure: number | undefined
+        const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
+        const held = FileSystem.makeNoop({
+          remove: (path) =>
+            Effect.gen(function*() {
+              const start = yield* monotonicMillis
+              starts.push(start)
+              yield* Effect.sleep("50 millis")
+              // Only a try that starts after the bound succeeds.
+              const late = firstFailure !== undefined && start - firstFailure > seconds * 1_000
+              if (!late) firstFailure ??= yield* monotonicMillis
+              yield* late ? Effect.void : Effect.fail(failure(path))
+            })
+        })
+        const removing = yield* removal.pipe(
+          Effect.provideService(FileSystem.FileSystem, held),
+          Effect.exit,
+          Effect.forkChild
+        )
+        yield* TestClock.adjust("1 second")
+        yield* TestClock.setTime((yield* Clock.currentTimeMillis) - 6_000)
+        yield* TestClock.adjust(Duration.seconds(seconds + 30))
+        const result = yield* Fiber.join(removing)
+        const tries = `tries started at ${starts.join(", ")} ms, the first failure at ${firstFailure} ms`
+        assert.isTrue(Exit.isFailure(result), `a try started after the ${seconds} seconds: ${tries}`)
+        assert.isAtMost((starts.at(-1) ?? 0) - (firstFailure ?? 0), seconds * 1_000, tries)
+      }))
+  }
 })
