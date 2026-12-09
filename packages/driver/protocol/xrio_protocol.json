@@ -9,7 +9,8 @@
       "description": "Commands for the Sessions of Xrio's Engine.",
       "experimental": true,
       "dependencies": [
-        "Browser"
+        "Browser",
+        "Target"
       ],
       "commands": [
         {
@@ -77,6 +78,22 @@
               "name": "ignored",
               "description": "Whether its navigations ignore Early Hints.",
               "type": "boolean"
+            }
+          ]
+        },
+        {
+          "name": "markAnsweredNavigation",
+          "description": "Marks a page's next navigation that DevTools starts (Page.navigate), when\nit is to `url`, as one the client answers itself before its request is\nsent, by a Fetch pattern at the Request stage, as a client does that\nsends a navigation through a redirecting page it answers itself: nothing\nof that request is sent, so nothing need be readied for it either. The\npage keeps the mark until another replaces it. Send it right before that\nPage.navigate. A target id that names no target of type `page`, as a\ntab's does, is refused, and so is a URL other than a valid http or https\none, either refusal leaving the page's mark as it was.",
+          "parameters": [
+            {
+              "name": "targetId",
+              "description": "The page, by the id of its target of type `page`, as\nTarget.createTarget returns it by default.",
+              "$ref": "Target.TargetID"
+            },
+            {
+              "name": "url",
+              "description": "The URL of the navigation the client answers, an http or https one.",
+              "type": "string"
             }
           ]
         }

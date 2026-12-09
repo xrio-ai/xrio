@@ -12,6 +12,7 @@
 #include "base/supports_user_data.h"
 #include "base/task/thread_pool.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/web_contents.h"
 
 namespace xrio {
 
@@ -22,6 +23,20 @@ constexpr char kSessionContextKey[] = "xrio::SessionContext";
 
 // The key of the mark that a BrowserContext's navigations ignore Early Hints.
 constexpr char kIgnoresEarlyHintsKey[] = "xrio::IgnoresEarlyHints";
+
+// The key of the client's mark of a page's next navigation from DevTools.
+constexpr char kAnsweredNavigationKey[] = "xrio::AnsweredNavigation";
+
+// The URL of the navigation it marks.
+class PendingNavigationMark final : public base::SupportsUserData::Data {
+ public:
+  explicit PendingNavigationMark(GURL url) : url_(std::move(url)) {}
+
+  const GURL& url() const { return url_; }
+
+ private:
+  const GURL url_;
+};
 
 // Its presence is the setting; it holds nothing.
 class IgnoresEarlyHintsMark final : public base::SupportsUserData::Data {};
@@ -127,6 +142,19 @@ void SetIgnoresEarlyHints(content::BrowserContext& context, bool ignored) {
 
 bool IgnoresEarlyHints(const content::BrowserContext& context) {
   return context.GetUserData(kIgnoresEarlyHintsKey) != nullptr;
+}
+
+void MarkAnsweredNavigation(content::WebContents& web_contents,
+                            const GURL& url) {
+  web_contents.SetUserData(kAnsweredNavigationKey,
+                           std::make_unique<PendingNavigationMark>(url));
+}
+
+std::optional<GURL> AnsweredNavigationMark(
+    const content::WebContents& web_contents) {
+  const auto* mark = static_cast<const PendingNavigationMark*>(
+      web_contents.GetUserData(kAnsweredNavigationKey));
+  return mark ? std::optional<GURL>(mark->url()) : std::nullopt;
 }
 
 }  // namespace xrio

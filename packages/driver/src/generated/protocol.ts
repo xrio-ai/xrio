@@ -25465,6 +25465,31 @@ export declare namespace Xrio {
     }
 
     export type SetEarlyHintsIgnoredResult = Readonly<Record<string, never>>
+
+    /**
+     * Marks a page's next navigation that DevTools starts (Page.navigate), when
+     * it is to `url`, as one the client answers itself before its request is
+     * sent, by a Fetch pattern at the Request stage, as a client does that
+     * sends a navigation through a redirecting page it answers itself: nothing
+     * of that request is sent, so nothing need be readied for it either. The
+     * page keeps the mark until another replaces it. Send it right before that
+     * Page.navigate. A target id that names no target of type `page`, as a
+     * tab's does, is refused, and so is a URL other than a valid http or https
+     * one, either refusal leaving the page's mark as it was.
+     */
+    export interface MarkAnsweredNavigationParams {
+      /**
+       * The page, by the id of its target of type `page`, as
+       * Target.createTarget returns it by default.
+       */
+      readonly targetId: Target.TargetID
+      /**
+       * The URL of the navigation the client answers, an http or https one.
+       */
+      readonly url: string
+    }
+
+    export type MarkAnsweredNavigationResult = Readonly<Record<string, never>>
 }
 
 /** Every command, by method name, with its parameters and result. */
@@ -28172,6 +28197,10 @@ export interface Commands {
   readonly "Xrio.setEarlyHintsIgnored": {
     readonly params: Xrio.SetEarlyHintsIgnoredParams
     readonly result: Xrio.SetEarlyHintsIgnoredResult
+  }
+  readonly "Xrio.markAnsweredNavigation": {
+    readonly params: Xrio.MarkAnsweredNavigationParams
+    readonly result: Xrio.MarkAnsweredNavigationResult
   }
 }
 

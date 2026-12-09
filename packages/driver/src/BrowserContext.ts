@@ -2,7 +2,7 @@
 import { Effect } from "effect"
 import type { Persona } from "xrio-contract"
 import { acquireMade, type Connection } from "./Connection.ts"
-import type { Browser } from "./generated/protocol.ts"
+import type { Browser, Target } from "./generated/protocol.ts"
 
 /**
  * A BrowserContext: Chromium's isolated container for cookies, storage and
@@ -125,5 +125,18 @@ export const setEarlyHintsIgnored = Effect.fn("BrowserContext.setEarlyHintsIgnor
       browserContextId: browserContext.id,
       ignored
     })
+  }
+)
+
+/**
+ * Tells Xrio Browser that the client answers the page's next navigation from
+ * DevTools to `url` itself, before its request is sent, as a client does that
+ * sends a navigation through a redirecting page it answers itself. Send it
+ * right before that navigation's `Page.navigate`. Only Xrio Browser knows the
+ * command; any other Chrome refuses it. See `Xrio.MarkAnsweredNavigationParams`.
+ */
+export const markAnsweredNavigation = Effect.fn("BrowserContext.markAnsweredNavigation")(
+  function*(browserContext: BrowserContext, targetId: Target.TargetID, url: string) {
+    yield* browserContext.connection.send("Xrio.markAnsweredNavigation", { targetId, url })
   }
 )
