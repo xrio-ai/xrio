@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Connection } from "@xrio-dev/driver"
 import { makeFakeBrowser } from "@xrio-dev/driver/test/FakeBrowser"
-import { Clock, Deferred, Effect, Exit, Fiber, FileSystem, Logger, PlatformError } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, FileSystem, Logger, PlatformError, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import {
@@ -13,6 +13,7 @@ import {
   type Closing,
   follow,
   followChildren,
+  launchWithPreferences,
   processesEnded,
   type ProcessFunctions,
   removeProfile,
@@ -74,6 +75,43 @@ const unopened = (status: number): ProcessFunctions => ({
   NtOpenProcess: () => status,
   WaitForSingleObject: () => 0x102,
   CloseHandle: () => 1
+})
+
+/**
+ * A spawner whose processes stand in for a browser that never answers, never
+ * exits and outlives its kill, whose kill never returns, as the spawner's
+ * waits for an exit that never comes. Its pipes end at once, so a launch
+ * fails just after the spawn.
+ */
+const unkillable = ChildProcessSpawner.make(() =>
+  Effect.succeed(ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(4242),
+    exitCode: Effect.never,
+    isRunning: Effect.succeed(true),
+    kill: () => Effect.never,
+    stdin: Sink.drain,
+    stdout: Stream.empty,
+    stderr: Stream.empty,
+    all: Stream.empty,
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+    unref: Effect.succeed(Effect.void)
+  }))
+)
+
+/**
+ * Runs `effect` on the test clock to its end, a second of the clock at a
+ * time, and lets real work, such as the file system's, run between the
+ * seconds; at most `seconds` of them.
+ */
+const onTestClock = Effect.fn("onTestClock")(function*<A, E, R>(effect: Effect.Effect<A, E, R>, seconds: number) {
+  const fiber = yield* Effect.forkChild(Effect.exit(effect))
+  for (let second = 0; second < seconds && fiber.pollUnsafe() === undefined; second++) {
+    yield* TestClock.adjust("1 second")
+    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 5)))
+  }
+  assert.isDefined(fiber.pollUnsafe(), `it had not ended after ${seconds} seconds of the test clock`)
+  return yield* Fiber.join(fiber)
 })
 
 /** A removal of a file something holds, as Node's `remove` fails on Windows. */
@@ -186,7 +224,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Launch's close of a br
       ))
       assert.deepEqual(steps, ["children", "close", "drain", "kill", "keep"])
       assert.strictEqual(error._tag, "BrowserProcessesLeft")
-      assert.include(error.message, `${pid} (network)`)
+      // The browser itself has not ended.
+      assert.strictEqual(error.message, `Still running after a wait of 100ms: ${pid} (network)`)
     }))
 
   // A browser asked to close by a test may no longer answer when the scope
@@ -233,6 +272,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("Launch's close of a br
       assert.include(lines[0], "folder=the-profile")
     }))
 
+  // The spawner's kill waits for the browser's exit without limit.
+  it.effect("warns of a browser still running after a kill that never returns, at its bound", () =>
+    Effect.gen(function*() {
+      const steps: Array<string> = []
+      const closed = yield* warningLines(
+        closeLaunched(closing(steps, { exit: Effect.never, kill: Effect.never }), "100 millis").pipe(
+          Effect.timeoutOption("2 seconds")
+        )
+      )
+      assert.strictEqual(closed.result._tag, "Some", "the close ended")
+      assert.deepEqual(steps, ["children", "close", "drain", "keep"])
+      assert.strictEqual(closed.lines.length, 1)
+      assert.include(closed.lines[0], "id=4242")
+    }))
+
   it.effect("neither warns nor keeps the folder of a browser that ends on its kill", () =>
     Effect.gen(function*() {
       const steps: Array<string> = []
@@ -243,7 +297,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Launch's close of a br
           "100 millis"
         )
       )
-      assert.sameMembers(steps, ["children", "close", "drain", "kill", "exit"])
+      // The exit comes only of the kill, which runs beside the wait.
+      assert.include(steps, "exit")
+      assert.notInclude(steps, "keep")
       assert.deepEqual(lines, [])
     }))
 
@@ -325,5 +381,69 @@ describe("Launch's removal of a profile, on a test clock", () => {
       const last = starts.at(-1) ?? 0
       assert.isAtMost(last - (firstFailure ?? 0), 5_000, tries)
       assert.isAbove(last - (firstFailure ?? 0), 4_600, tries)
+    }))
+})
+
+layer(NodeServices.layer)("Launch's profile, on a test clock", (it) => {
+  // A launch that fails after the browser started returns nothing to its
+  // caller, but its close may still keep the profile of a browser that
+  // outlived its kill.
+  it.effect(
+    "keeps the profile of a browser that outlived its kill, though its launch failed after the spawn",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { result, lines } = yield* warningLines(
+          onTestClock(
+            Effect.scoped(launchWithPreferences({}, [], "stand-in-browser")).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, unkillable)
+            ),
+            600
+          )
+        )
+        assert.isTrue(Exit.isFailure(result), "the launch failed")
+        assert.strictEqual(lines.length, 1, lines.join("\n"))
+        const folder = /folder=(\S+)/.exec(lines[0] ?? "")?.[1]?.replaceAll("\"", "")
+        assert.isDefined(folder)
+        const kept = yield* fileSystem.exists(folder ?? "")
+        yield* fileSystem.remove(folder ?? "", { recursive: true, force: true })
+        assert.isTrue(kept, `${folder} was kept`)
+      }),
+    30_000
+  )
+})
+
+describe("Launch's removal of a profile, on a test clock whose time is set back", () => {
+  // A change of the system's time, as a clock's synchronization makes, must
+  // not lengthen the five seconds.
+  it.effect("starts no try more than five seconds after the first failure, when the time is set back", () =>
+    Effect.gen(function*() {
+      const starts: Array<number> = []
+      let firstFailure: number | undefined
+      const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
+      const held = FileSystem.makeNoop({
+        remove: (path) =>
+          Effect.gen(function*() {
+            const start = yield* monotonicMillis
+            starts.push(start)
+            yield* Effect.sleep("50 millis")
+            // Only a try that starts after the five seconds succeeds.
+            const late = firstFailure !== undefined && start - firstFailure > 5_000
+            if (!late) firstFailure ??= yield* monotonicMillis
+            yield* late ? Effect.void : Effect.fail(busy(path))
+          })
+      })
+      const removal = yield* removeProfile("profile", true).pipe(
+        Effect.provideService(FileSystem.FileSystem, held),
+        Effect.exit,
+        Effect.forkChild
+      )
+      yield* TestClock.adjust("1 second")
+      yield* TestClock.setTime((yield* Clock.currentTimeMillis) - 6_000)
+      yield* TestClock.adjust("30 seconds")
+      const result = yield* Fiber.join(removal)
+      const tries = `tries started at ${starts.join(", ")} ms, the first failure at ${firstFailure} ms`
+      assert.isTrue(Exit.isFailure(result), `a try started after the five seconds: ${tries}`)
+      assert.isAtMost((starts.at(-1) ?? 0) - (firstFailure ?? 0), 5_000, tries)
     }))
 })

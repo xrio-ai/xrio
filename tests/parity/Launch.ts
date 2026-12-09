@@ -203,7 +203,7 @@ export const processesEnded = Effect.fn("Launch.processesEnded")(function*(
   const left = stillRunning()
   yield* left.length === 0 ? Effect.void : Effect.fail(
     new BrowserProcessesLeft({
-      message: `Still running ${Duration.format(Duration.fromInputUnsafe(bound))} after the browser's end: ${
+      message: `Still running after a wait of ${Duration.format(Duration.fromInputUnsafe(bound))}: ${
         left.map(({ id, type }) => `${id} (${type})`).join(", ")
       }`
     })
@@ -267,9 +267,13 @@ export interface Closing {
   readonly exit: Effect.Effect<void>
   /** Waits, for a bound of its own, for the browser's processes to close their stderr. */
   readonly drain: Effect.Effect<void>
-  /** Kills the browser. A failed kill is left to the wait after it. */
+  /**
+   * Kills the browser. It may wait for the browser's end without limit, as
+   * the spawner's kill does, so the close runs it beside its own bounded
+   * wait, and a failed kill is left to that wait.
+   */
   readonly kill: Effect.Effect<void>
-  /** Keeps the browser's profile, which a browser still running holds, from its removal. */
+  /** Keeps the browser's profile from its removal, since a browser still running writes there. */
   readonly keep: Effect.Effect<void>
   /** The processes of a test's own that the close waits for, beside the browser's children. */
   readonly waited: () => ReadonlyArray<Followed>
@@ -280,14 +284,20 @@ export interface Closing {
 /**
  * Closes a browser: reads its child processes, asks it to close, waits for
  * its exit for `bound`, and lets its stderr drain. A browser that has not
- * exited by then is killed, and its exit waited for, for `bound` again; one
- * still running after that, whose kill failed, is warned of, naming its
- * process and its profile's folder, which is kept, since removing it would
- * remove files the browser still writes. Then its children as last read and
- * the processes in `waited` are waited for, for `bound` again, and any still
+ * exited by then is killed, in a fiber of its own, and its exit waited for,
+ * for `bound` again, whatever the kill does meanwhile; one still running
+ * after that, whose kill failed, is warned of, naming its process and its
+ * profile's folder, and `keep` keeps the folder from its removal, since the
+ * browser still writes there. Then its children as last read and the
+ * processes in `waited` are waited for, for `bound` again, and any still
  * running fail the close with `BrowserProcessesLeft`: the spawner ends them
  * only while the browser runs, and on Windows only where it reaches
  * `taskkill.exe`, without which Node kills the browser alone.
+ *
+ * What this does not bound: the spawner's own release of the browser's
+ * process, which runs after this as the scope closes, waits for its exit
+ * without limit, so a browser that outlives even its kill, which on Windows
+ * is `TerminateProcess`, holds the scope's close there, after the warning.
  */
 export const closeLaunched = Effect.fn("Launch.closeLaunched")(function*(closing: Closing, bound: Duration.Input) {
   const children = yield* closing.children
@@ -297,7 +307,7 @@ export const closeLaunched = Effect.fn("Launch.closeLaunched")(function*(closing
   yield* Deferred.await(exited).pipe(Effect.timeoutOption(bound))
   yield* closing.drain
   if (!(yield* Deferred.isDone(exited))) {
-    yield* closing.kill
+    yield* Effect.forkChild(closing.kill)
     if ((yield* Deferred.await(exited).pipe(Effect.timeoutOption(bound)))._tag === "None") {
       yield* Effect.logWarning("A browser was still running after it was killed, so its profile is kept").pipe(
         Effect.annotateLogs({ id: closing.browser.id, folder: closing.browser.folder })
@@ -336,23 +346,25 @@ export const removeProfile = Effect.fn("Launch.removeProfile")(function*(
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const remove = fileSystem.remove(directory, { recursive: true, force: true })
-  const started = yield* Clock.currentTimeMillis
-  let first: { readonly failure: PlatformError.PlatformError; readonly at: number } | undefined
+  // Measured by the monotonic clock, which a change of the system's time does not move.
+  const now = Effect.map(Clock.monotonicTimeNanos, (nanos) => Duration.nanos(nanos))
+  const started = yield* now
+  let first: { readonly failure: PlatformError.PlatformError; readonly at: Duration.Duration } | undefined
   while (true) {
     const removed = yield* Effect.result(remove)
     if (Result.isSuccess(removed)) break
     const failure = removed.failure
     if (!retryHeld || !heldFile(failure)) return yield* failure
-    first ??= { failure, at: yield* Clock.currentTimeMillis }
+    first ??= { failure, at: yield* now }
     yield* Effect.sleep(retrySpacing)
-    if ((yield* Clock.currentTimeMillis) - first.at > Duration.toMillis(retryFor)) return yield* failure
+    if (Duration.isGreaterThan(Duration.subtract(yield* now, first.at), retryFor)) return yield* failure
   }
   if (first !== undefined) {
     yield* Effect.logWarning("A browser's profile was removed only when tried again").pipe(
       Effect.annotateLogs({
         directory,
         first: first.failure.message,
-        took: `${(yield* Clock.currentTimeMillis) - started} ms`
+        took: `${Math.round(Duration.toMillis(Duration.subtract(yield* now, started)))} ms`
       })
     )
   }
@@ -365,14 +377,22 @@ const retrySpacing = Duration.millis(100)
 const retryFor = Duration.seconds(5)
 
 /**
- * A temporary directory for a browser's profile, which `removeProfile`
- * removes with the scope, unless `kept` says the browser's close kept it.
+ * The folders of profiles whose browser outlived its kill, which their
+ * close kept. Held here, not by a launch, so that a profile's owner reads it
+ * whether or not the launch returned: one that fails after the browser
+ * started still closes the browser, and may keep its folder.
  */
-const temporaryProfile = Effect.fn("Launch.temporaryProfile")(function*(prefix: string, kept: () => boolean) {
+const keptProfiles = new Set<string>()
+
+/**
+ * A temporary directory for a browser's profile, which `removeProfile`
+ * removes with the scope, unless the browser's close kept it.
+ */
+const temporaryProfile = Effect.fn("Launch.temporaryProfile")(function*(prefix: string) {
   const fileSystem = yield* FileSystem.FileSystem
   return yield* Effect.acquireRelease(
     fileSystem.makeTempDirectory({ prefix }),
-    (directory) => kept() ? Effect.void : Effect.orDie(removeProfile(directory))
+    (directory) => keptProfiles.has(directory) ? Effect.void : Effect.orDie(removeProfile(directory))
   )
 })
 
@@ -417,7 +437,8 @@ export const launchScreen = { width: 1920, height: 1080 }
  * `waitFor`, which follows a process of a test's own, by its ID and a type
  * to name it by, for the scope to wait for after the browser's end, beside
  * the browser's child processes on Windows, and `profileKept`, whether the
- * close kept the profile of a browser that outlived its kill.
+ * close kept the profile of a browser that outlived its kill, for a caller
+ * that owns its profile to read.
  *
  * `existingUserDataDir` lets a regression prepare installed components before
  * launch. Its caller owns that directory, its `Local State` and `Preferences`
@@ -443,14 +464,16 @@ export const launchScreen = { width: 1920, height: 1080 }
  *
  * Closing the scope closes the browser as `closeLaunched` says, with
  * `browserExitBound`: it asks the browser to close, waits for its exit, and
- * kills it if it has not exited, warning of one that outlives its kill and
- * keeping its profile; then its child processes on Windows, as it listed
- * them just before it was asked to close (`followChildren`), and the
- * processes given to `waitFor` are waited for, and any still running fail
- * the close with `BrowserProcessesLeft`. A temporary user data directory the
- * close did not keep is then removed by `removeProfile`, which on Windows
- * tries again for a few seconds on a file still held; its removal is a
- * finalizer of its own, run whether the close succeeded or not. With `XRIO_BROWSER_LOG_DIR`, each
+ * kills it if it has not exited, warning of one that outlives its kill;
+ * then its child processes on Windows, as it listed them just before it was
+ * asked to close (`followChildren`), and the processes given to `waitFor`
+ * are waited for, and any still running fail the close with
+ * `BrowserProcessesLeft`. A temporary user data directory this made, or
+ * `launchWithPreferences` made, is then removed by `removeProfile`, unless
+ * the close kept it because its browser outlived its kill; on Windows the
+ * removal tries again for a few seconds on a file still held, and it is a
+ * finalizer of its own, run whether the close succeeded or not. A folder
+ * the caller gave is the caller's to remove or keep, as `profileKept` tells. With `XRIO_BROWSER_LOG_DIR`, each
  * browser's complete stderr goes to a `parity-*.log` file there, which the
  * native-assertion checker reads, and before it is killed the browser gets
  * as long as `Browser.keepStderrIn` waits for its processes to close their
@@ -481,9 +504,8 @@ export const launch = Effect.fn("Launch.launch")(function*(
     webRtcPolicy: "default",
     environment: Browser.environmentFrom({ ...process.env, ...environmentOverrides })
   }
-  let profileKept = false
   const userDataDir = existingUserDataDir ??
-    (yield* temporaryProfile("xrio-parity-", () => profileKept).pipe(
+    (yield* temporaryProfile("xrio-parity-").pipe(
       Effect.tap((created) => Browser.prepareUserDataDir(created))
     ))
   const nativeScreen = extraSwitches.some((argument) => argument.startsWith("--screen-info="))
@@ -541,9 +563,7 @@ export const launch = Effect.fn("Launch.launch")(function*(
       exit: Effect.ignore(handle.exitCode),
       drain: stderr === undefined ? Effect.void : stderr.finish,
       kill: Effect.ignore(handle.kill({ forceKillAfter: Duration.seconds(5) })),
-      keep: Effect.sync(() => {
-        profileKept = true
-      }),
+      keep: Effect.sync(() => keptProfiles.add(userDataDir)),
       waited: () => waited,
       browser: { id: handle.pid, folder: userDataDir }
     }, browserExitBound).pipe(Effect.orDie)
@@ -556,7 +576,7 @@ export const launch = Effect.fn("Launch.launch")(function*(
     exitCode: handle.exitCode,
     userDataDir,
     waitFor,
-    profileKept: () => profileKept
+    profileKept: () => keptProfiles.has(userDataDir)
   }
 })
 
@@ -601,20 +621,19 @@ export const closeBrowser = Effect.fn("Launch.closeBrowser")(function*(browser: 
  * that holds only `Default/Preferences`, the regular profile's preferences as
  * Chromium keeps them, written from `preferences`; nothing else of the
  * driver's own preparation. The directory goes with the scope, unless the
- * browser's close kept it. `extraSwitches` are passed on as `launch` takes
- * them.
+ * browser's close kept it, whether or not the launch succeeded.
+ * `extraSwitches` and `executablePath` are passed on as `launch` takes them.
  */
 export const launchWithPreferences = Effect.fn("Launch.launchWithPreferences")(function*(
   preferences: unknown,
-  extraSwitches: ReadonlyArray<string> = []
+  extraSwitches: ReadonlyArray<string> = [],
+  executablePath: string | undefined = process.env["XRIO_BROWSER_PATH"]
 ) {
   const fileSystem = yield* FileSystem.FileSystem
-  let launched: Launched | undefined
-  const directory = yield* temporaryProfile("xrio-parity-preferences-", () => launched?.profileKept() === true)
+  const directory = yield* temporaryProfile("xrio-parity-preferences-")
   yield* fileSystem.makeDirectory(`${directory}/Default`)
   yield* fileSystem.writeFileString(`${directory}/Default/Preferences`, JSON.stringify(preferences))
-  launched = yield* launch(extraSwitches, directory)
-  return launched
+  return yield* launch(extraSwitches, directory, {}, Browser.requestSettings, executablePath)
 })
 
 /**
