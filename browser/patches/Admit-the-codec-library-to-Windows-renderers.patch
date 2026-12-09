@@ -63,7 +63,7 @@ index c9744cd84929144f39223558a143202d574d6ee3..ced85e08b9d9d1b216ca3dfabe9a090a
    // is enabled.
  #if BUILDFLAG(WEBNN_USE_WEBGPU_ACCELERATOR)
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 14bb8104fdff8efda1e50418048649d53c4831b2..dde3b4e4dd6a91213fe11a143982715b8f196a7d 100644
+index 46bda9ecdd36216a48db7d3b07469ed0beedd56c..b5f5db243a7fb2aa2d4419c6a670c986875eda3f 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3083,6 +3083,7 @@ test("content_unittests") {
@@ -74,7 +74,7 @@ index 14bb8104fdff8efda1e50418048649d53c4831b2..dde3b4e4dd6a91213fe11a143982715b
      "//xrio/browser/early_hints_tests.inc",
      "//xrio/browser/field_trial_state_unittest.cc",
      "//xrio/browser/session_battery_unittest.cc",
-@@ -3473,6 +3474,8 @@ test("content_unittests") {
+@@ -3476,6 +3477,8 @@ test("content_unittests") {
      "//ui/webui:test_support",
      "//url",
      "//xrio/browser:account_list",
