@@ -210,6 +210,29 @@ TEST_F(AnsweredRedirectNetworkTest, SendsARequestARedirectLedThereOn) {
   EXPECT_TRUE(Received("/goto"));
 }
 
+// A request its loader has taken the redirect back out of, as it does on
+// following a redirect (xrio::FollowedRedirect), goes to the network: only the
+// first network loader answers.
+TEST_F(AnsweredRedirectNetworkTest, SendsARequestTheRedirectWasTakenFromOn) {
+  network::ResourceRequest request =
+      Navigation(server_.GetURL("/goto"), server_.GetURL("/target?answered"));
+  xrio::FollowedRedirect(request);
+  ASSERT_TRUE(request.trusted_params);
+  ASSERT_FALSE(request.trusted_params->answered_redirect_from);
+  ASSERT_FALSE(request.trusted_params->answered_redirect_to);
+  network::TestURLLoaderClient client;
+  mojo::Remote<network::mojom::URLLoader> loader;
+  Partition().GetURLLoaderFactoryForBrowserProcess()->CreateLoaderAndStart(
+      loader.BindNewPipeAndPassReceiver(), /*request_id=*/1,
+      network::mojom::kURLLoadOptionNone, request, client.CreateRemote(),
+      net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
+  client.RunUntilComplete();
+  EXPECT_EQ(net::OK, client.completion_status().error_code);
+  EXPECT_FALSE(client.has_received_redirect());
+  EXPECT_TRUE(Received("/goto"));
+  EXPECT_FALSE(Received("/target?answered"));
+}
+
 // A request that is not a navigation's goes to the network, the redirect in
 // its trusted parameters notwithstanding.
 TEST_F(AnsweredRedirectNetworkTest, SendsAnyOtherRequestOn) {
