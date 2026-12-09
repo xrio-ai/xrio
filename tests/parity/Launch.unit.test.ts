@@ -659,7 +659,11 @@ describe("Launch's removal of a profile, on a test clock", () => {
       const { result, lines } = yield* Fiber.join(removal)
       assert.strictEqual(result.reason._tag, "PermissionDenied")
       assert.strictEqual(tries, 11, "tries 100 ms apart, the last 1 second after the first")
-      assert.lengthOf(lines, tries - 1, `a warning for each try again, and none after the last failure: ${lines}`)
+      assert.lengthOf(
+        lines,
+        tries - 1,
+        `a warning for each try again, and none after the last failure: ${lines.join(" | ")}`
+      )
       lines.forEach((line) => assert.include(line, "A copy was held, so its removal is tried again"))
     }))
 })

@@ -68,8 +68,9 @@ const devicePath = Effect.fn("CodeIntegrity.devicePath")(function*(path: string)
  * the file was not identified; Windows scanning executables that were just
  * copied and run is the likeliest, which no run has shown. So a removal that
  * fails on a held file is tried again within a browser event's bound, each
- * failure warned of with the time since the first, as `removeHeld` does. This
- * is the test's own copy: nothing of the product's removes a folder so.
+ * try again warned of with the time since the first failure, as `removeHeld`
+ * does. This is the test's own copy: nothing of the product's removes a
+ * folder so.
  */
 const removeCopy = (temporary: string) =>
   removeHeld(temporary, {

@@ -84,7 +84,9 @@ describe("parseRefusals", () => {
   // `constructor` and `toString` name no XML entity, though every JavaScript
   // object has them.
   it("fails on a path that is not well-formed text", () => {
-    for (const content of ["a&b", "a&#xD800;b", "a&#0;b", "a&#x110000;b", "a&nbsp;b", "a&constructor;b", "a&toString;b"]) {
+    for (
+      const content of ["a&b", "a&#xD800;b", "a&#0;b", "a&#x110000;b", "a&nbsp;b", "a&constructor;b", "a&toString;b"]
+    ) {
       const xml = event({ process: "p", image: "i" }, [], "'").replace(">i<", `>${content}<`)
       assert.strictEqual(Effect.runSync(Effect.flip(parseRefusals(xml)))._tag, "CodeIntegrityLogError", content)
     }
@@ -151,9 +153,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("readLog", (it) => {
       const fileSystem = yield* FileSystem.FileSystem
       const folder = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-code-integrity-log-" })
       const pidFile = join(folder, "pid")
+      const written = JSON.stringify(`${pidFile}.part`)
       const [program, args] = standIn(
-        `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(`${pidFile}.part`)}, String(process.pid)); ` +
-          `fs.renameSync(${JSON.stringify(`${pidFile}.part`)}, ${JSON.stringify(pidFile)}); setTimeout(() => {}, 20_000)`
+        `const fs = require("node:fs"); fs.writeFileSync(${written}, String(process.pid)); ` +
+          `fs.renameSync(${written}, ${JSON.stringify(pidFile)}); setTimeout(() => {}, 20_000)`
       )
       const reading = yield* Effect.forkChild(readLog(program, args))
       const pid = yield* fileSystem.readFileString(pidFile).pipe(

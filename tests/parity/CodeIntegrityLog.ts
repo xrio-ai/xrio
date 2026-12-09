@@ -30,8 +30,8 @@ const isXmlCharacter = (codePoint: number) =>
  * decimal or hexadecimal code point XML allows; otherwise none.
  */
 const referenced = (body: string): string | undefined => {
-  const named = namedReferences[body]
-  if (named !== undefined) return named
+  // Own keys only: every object inherits `constructor`, `toString` and others.
+  if (Object.hasOwn(namedReferences, body)) return namedReferences[body]
   const numeric = /^#(?:x([0-9A-Fa-f]+)|([0-9]+))$/.exec(body)
   if (numeric === null) return undefined
   const codePoint = numeric[1] === undefined ? Number(numeric[2]) : Number.parseInt(numeric[1], 16)
@@ -65,18 +65,18 @@ const dataField = (event: string, name: string) => {
  * text, fails the reading, so that a refusal nothing could read never passes
  * as none.
  */
-export const parseRefusals = (xml: string): Effect.Effect<ReadonlyArray<Refusal>, CodeIntegrityLogError> => {
+export const parseRefusals = Effect.fn("CodeIntegrityLog.parseRefusals")(function*(xml: string) {
   const refusals: Array<Refusal> = []
   for (const [event] of xml.matchAll(/<Event[\s>][\s\S]*?<\/Event>/g)) {
     const loader = dataField(event, "ProcessNameBuffer")
     const image = dataField(event, "FileNameBuffer")
     if (loader === undefined || image === undefined) {
-      return Effect.fail(new CodeIntegrityLogError({ message: `an event 3033 without its two paths: ${event}` }))
+      return yield* new CodeIntegrityLogError({ message: `an event 3033 without its two paths: ${event}` })
     }
     refusals.push({ process: loader, image })
   }
-  return Effect.succeed(refusals)
-}
+  return refusals
+})
 
 /**
  * Runs `program`, `wevtutil` or a stand-in for it, with `args`, and gives

@@ -343,10 +343,10 @@ const heldFile = (error: PlatformError.PlatformError): boolean => {
  * first failure that was tried again, if one was. With `retryHeld`, a removal
  * that fails on a held file is tried again 100 ms after each failure, so long
  * as it starts within `within` of the first, by the monotonic clock, which a
- * change of the system's time does not move. Each such failure is warned of
- * with the time since the first, and so is a removal that succeeded only
- * when tried again; after `within`, it fails as before, with its last
- * failure.
+ * change of the system's time does not move. Each try again is warned of as
+ * it starts, with the time since the first failure, and so is a removal that
+ * succeeded only when tried again; after `within`, it fails as before, with
+ * its last failure, which no try follows.
  */
 export const removeHeld = Effect.fn("Launch.removeHeld")(function*(
   directory: string,
@@ -365,11 +365,11 @@ export const removeHeld = Effect.fn("Launch.removeHeld")(function*(
     const failure = removed.failure
     if (!options.retryHeld || !heldFile(failure)) return yield* failure
     first ??= { failure, at: yield* now }
+    yield* Effect.sleep(retrySpacing)
+    if (Duration.isGreaterThan(Duration.subtract(yield* now, first.at), options.within)) return yield* failure
     yield* Effect.logWarning(`${options.what} was held, so its removal is tried again`).pipe(
       Effect.annotateLogs({ directory, failure: failure.message, sinceFirst: yield* since(first.at) })
     )
-    yield* Effect.sleep(retrySpacing)
-    if (Duration.isGreaterThan(Duration.subtract(yield* now, first.at), options.within)) return yield* failure
   }
   if (first !== undefined) {
     yield* Effect.logWarning(`${options.what} was removed only when tried again`).pipe(
