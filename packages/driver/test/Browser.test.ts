@@ -38,6 +38,16 @@ import {
 } from "./RestrictedHost.ts"
 import { browserScript, standInBrowser } from "./StandInBrowser.ts"
 
+/**
+ * Whether this system starts no shell script by its `#!` line, as Windows
+ * does not: the cases whose stand-in browser is one (`browserScript`) run on
+ * Linux and macOS alone.
+ */
+const startsNoScript = process.platform === "win32"
+
+/** Whether this system makes no named pipe with `mkfifo`, as Windows does not: the cases of a read held on one run elsewhere. */
+const makesNoFifo = process.platform === "win32"
+
 /** How a named pipe's writer is opened without waiting: it fails, rather than waits, where no reader has it open. */
 const writeNow = fileConstants.O_WRONLY | fileConstants.O_NONBLOCK
 
@@ -525,18 +535,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       for (const text of [bare.message, String(bare.cause)]) assert.notInclude(text, "FRAGMENT5521")
     }))
 
-  it.effect("reports what a browser that exits at startup printed", () =>
-    Effect.gen(function*() {
-      const executablePath = yield* browserScript("echo 'No usable sandbox!' >&2\nexit 1")
-      // On a host without the restriction, whatever host the test runs on.
-      const error = yield* Effect.flip(onHost(unrestrictedHost, Browser.launch({ ...options, executablePath })))
-      // Its path, and its exit code, since it exited, as a wrapper that exits before it answers does.
-      assert.strictEqual(
-        error.message,
-        `The browser at ${executablePath} did not answer after starting: it exited with 1`
-      )
-      assert.strictEqual(error.stderr, "No usable sandbox!")
-    }))
+  it.effect.skipIf(startsNoScript)(
+    "reports what a browser that exits at startup printed",
+    () =>
+      Effect.gen(function*() {
+        const executablePath = yield* browserScript("echo 'No usable sandbox!' >&2\nexit 1")
+        // On a host without the restriction, whatever host the test runs on.
+        const error = yield* Effect.flip(onHost(unrestrictedHost, Browser.launch({ ...options, executablePath })))
+        // Its path, and its exit code, since it exited, as a wrapper that exits before it answers does.
+        assert.strictEqual(
+          error.message,
+          `The browser at ${executablePath} did not answer after starting: it exited with 1`
+        )
+        assert.strictEqual(error.stderr, "No usable sandbox!")
+      })
+  )
 
   it.effect.skipIf(process.platform !== "linux")(
     "says the host restricts user namespaces, and what prints the profile, where the browser and every sign say so",
@@ -559,114 +572,135 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       })
   )
 
-  it.effect("keeps the message of every other launch failure as it was, on a host with the restriction", () =>
-    Effect.gen(function*() {
-      // The browser printed no such line.
-      const other = yield* browserScript("echo 'something else' >&2\nexit 1")
-      const failed = yield* Effect.flip(onHost(restrictedHost, Browser.launch({ ...options, executablePath: other })))
-      assert.strictEqual(failed.message, `The browser at ${other} did not answer after starting: it exited with 1`)
-      // A line that only holds the words, as a loader's error naming a folder so called would, is not Chromium's.
-      const loaderLine =
-        "/opt/No usable sandbox!/chrome: error while loading shared libraries: libnss3.so: cannot open "
-        + "shared object file: No such file or directory"
-      const loader = yield* browserScript(`printf '%s\\n' '${loaderLine}' >&2\nexit 127`)
-      const unloaded = yield* Effect.flip(
-        onHost(restrictedHost, Browser.launch({ ...options, executablePath: loader }))
-      )
-      assert.deepStrictEqual([unloaded.message, unloaded.stderr], [
-        `The browser at ${loader} did not answer after starting: it exited with 127`,
-        loaderLine
-      ])
-      // The line, and any sign missing: user namespaces off another way, a process in a container's profile or under a
-      // seccomp filter, or no restriction.
-      const refused = yield* browserScript(noUsableSandboxScript)
-      for (
-        const signs of [
-          { ...restrictedHost, "sys/user/max_user_namespaces": "0\n" },
-          { ...restrictedHost, "self/attr/apparmor/current": "docker-default (enforce)\n" },
-          { ...restrictedHost, "self/status": statusWithSeccomp(2) },
-          unrestrictedHost
-        ]
-      ) {
-        const error = yield* Effect.flip(onHost(signs, Browser.launch({ ...options, executablePath: refused })))
-        assert.strictEqual(
-          error.message,
-          `The browser at ${refused} did not answer after starting: it was ended by SIGABRT`,
-          JSON.stringify(signs)
+  it.effect.skipIf(startsNoScript)(
+    "keeps the message of every other launch failure as it was, on a host with the restriction",
+    () =>
+      Effect.gen(function*() {
+        // The browser printed no such line.
+        const other = yield* browserScript("echo 'something else' >&2\nexit 1")
+        const failed = yield* Effect.flip(onHost(restrictedHost, Browser.launch({ ...options, executablePath: other })))
+        assert.strictEqual(failed.message, `The browser at ${other} did not answer after starting: it exited with 1`)
+        // A line that only holds the words, as a loader's error naming a folder so called would, is not Chromium's.
+        const loaderLine =
+          "/opt/No usable sandbox!/chrome: error while loading shared libraries: libnss3.so: cannot open "
+          + "shared object file: No such file or directory"
+        const loader = yield* browserScript(`printf '%s\\n' '${loaderLine}' >&2\nexit 127`)
+        const unloaded = yield* Effect.flip(
+          onHost(restrictedHost, Browser.launch({ ...options, executablePath: loader }))
         )
-      }
-    }))
-
-  it.effect("cuts Chromium's line after its first sentence in the lines a launch error keeps and those it logs", () =>
-    Effect.gen(function*() {
-      // Its line among the last a launch error keeps.
-      const executablePath = yield* browserScript(`echo '${noUsableSandboxOutput[0]}' >&2\nexit 1`)
-      const logged: Array<string> = []
-      const logger = Logger.make((entry) => {
-        if (entry.fiber.getRef(References.CurrentLogAnnotations)["source"] === "browser") {
-          logged.push(String(entry.message))
+        assert.deepStrictEqual([unloaded.message, unloaded.stderr], [
+          `The browser at ${loader} did not answer after starting: it exited with 127`,
+          loaderLine
+        ])
+        // The line, and any sign missing: user namespaces off another way, a process in a container's profile or under a
+        // seccomp filter, or no restriction.
+        const refused = yield* browserScript(noUsableSandboxScript)
+        for (
+          const signs of [
+            { ...restrictedHost, "sys/user/max_user_namespaces": "0\n" },
+            { ...restrictedHost, "self/attr/apparmor/current": "docker-default (enforce)\n" },
+            { ...restrictedHost, "self/status": statusWithSeccomp(2) },
+            unrestrictedHost
+          ]
+        ) {
+          const error = yield* Effect.flip(onHost(signs, Browser.launch({ ...options, executablePath: refused })))
+          assert.strictEqual(
+            error.message,
+            `The browser at ${refused} did not answer after starting: it was ended by SIGABRT`,
+            JSON.stringify(signs)
+          )
         }
       })
-      const error = yield* Effect.flip(
-        onHost(unrestrictedHost, Browser.launch({ ...options, executablePath })).pipe(
-          Effect.provide(Logger.layer([logger])),
-          Effect.provideService(References.MinimumLogLevel, "All")
+  )
+
+  it.effect.skipIf(startsNoScript)(
+    "cuts Chromium's line after its first sentence in the lines a launch error keeps and those it logs",
+    () =>
+      Effect.gen(function*() {
+        // Its line among the last a launch error keeps.
+        const executablePath = yield* browserScript(`echo '${noUsableSandboxOutput[0]}' >&2\nexit 1`)
+        const logged: Array<string> = []
+        const logger = Logger.make((entry) => {
+          if (entry.fiber.getRef(References.CurrentLogAnnotations)["source"] === "browser") {
+            logged.push(String(entry.message))
+          }
+        })
+        const error = yield* Effect.flip(
+          onHost(unrestrictedHost, Browser.launch({ ...options, executablePath })).pipe(
+            Effect.provide(Logger.layer([logger])),
+            Effect.provideService(References.MinimumLogLevel, "All")
+          )
         )
-      )
-      assert.strictEqual(error.stderr, noUsableSandboxKept)
-      assert.include(logged, noUsableSandboxKept)
-      for (const line of logged) assert.notInclude(line, "no-sandbox", line)
-    }))
-
-  it.effect("names a browser a signal ended before it answered, by the signal", () =>
-    Effect.gen(function*() {
-      const executablePath = yield* browserScript("kill -TERM $$")
-      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
-      assert.strictEqual(
-        error.message,
-        `The browser at ${executablePath} did not answer after starting: it was ended by SIGTERM`
-      )
-    }))
-
-  it.effect("starts the browser with the request settings, once each", () =>
-    Effect.gen(function*() {
-      const executablePath = yield* browserScript("printf '%s\\n' \"$@\" >&2\nexit 1")
-      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
-      const switches = error.stderr.split("\n")
-      for (const expected of Browser.requestSwitches(Browser.requestSettings)) {
-        assert.strictEqual(switches.filter((value) => value === expected).length, 1, expected)
-      }
-      for (const name of ["--disable-features", "--enable-features"]) {
-        assert.strictEqual(switches.filter((value) => value.startsWith(`${name}=`)).length, 1, name)
-      }
-    }))
-
-  it.effect("starts the browser in a user data directory with its Local State, on Linux only", () =>
-    Effect.gen(function*() {
-      assert.strictEqual(
-        yield* userDataFile("Local State"),
-        process.platform === "linux" ? JSON.stringify({ auth: { schemes: "basic,digest,ntlm" } }) : "none"
-      )
-    }))
-
-  it.effect("starts the browser in a user data directory with its default profile's Preferences", () =>
-    Effect.gen(function*() {
-      const preferences = JSON.parse(yield* userDataFile("Default/Preferences"))
-      assert.strictEqual(preferences.profile.password_manager_leak_detection, false)
-      assert.strictEqual(preferences.alternate_error_pages.enabled, false)
-      assert.match(preferences.download.default_directory, /\/xrio-browser-[^/]+\/user-data\/Downloads$/)
-      assert.strictEqual(preferences.savefile.default_directory, preferences.download.default_directory)
-    }))
-
-  it.effect("starts the browser with a Widevine hint file that names the module given, and none without one", () =>
-    Effect.gen(function*() {
-      const hint = "WidevineCdm/latest-component-updated-widevine-cdm"
-      assert.deepStrictEqual(JSON.parse(yield* userDataFile(hint, { widevineModule: "/modules/4.10.2934.0" })), {
-        Path: "/modules/4.10.2934.0"
+        assert.strictEqual(error.stderr, noUsableSandboxKept)
+        assert.include(logged, noUsableSandboxKept)
+        for (const line of logged) assert.notInclude(line, "no-sandbox", line)
       })
-      assert.strictEqual(yield* userDataFile(hint), "none")
-      assert.strictEqual(yield* userDataFile("WidevineCdm"), "none")
-    }))
+  )
+
+  it.effect.skipIf(startsNoScript)(
+    "names a browser a signal ended before it answered, by the signal",
+    () =>
+      Effect.gen(function*() {
+        const executablePath = yield* browserScript("kill -TERM $$")
+        const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
+        assert.strictEqual(
+          error.message,
+          `The browser at ${executablePath} did not answer after starting: it was ended by SIGTERM`
+        )
+      })
+  )
+
+  it.effect.skipIf(startsNoScript)(
+    "starts the browser with the request settings, once each",
+    () =>
+      Effect.gen(function*() {
+        const executablePath = yield* browserScript("printf '%s\\n' \"$@\" >&2\nexit 1")
+        const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
+        const switches = error.stderr.split("\n")
+        for (const expected of Browser.requestSwitches(Browser.requestSettings)) {
+          assert.strictEqual(switches.filter((value) => value === expected).length, 1, expected)
+        }
+        for (const name of ["--disable-features", "--enable-features"]) {
+          assert.strictEqual(switches.filter((value) => value.startsWith(`${name}=`)).length, 1, name)
+        }
+      })
+  )
+
+  it.effect.skipIf(startsNoScript)(
+    "starts the browser in a user data directory with its Local State, on Linux only",
+    () =>
+      Effect.gen(function*() {
+        assert.strictEqual(
+          yield* userDataFile("Local State"),
+          process.platform === "linux" ? JSON.stringify({ auth: { schemes: "basic,digest,ntlm" } }) : "none"
+        )
+      })
+  )
+
+  it.effect.skipIf(startsNoScript)(
+    "starts the browser in a user data directory with its default profile's Preferences",
+    () =>
+      Effect.gen(function*() {
+        const preferences = JSON.parse(yield* userDataFile("Default/Preferences"))
+        assert.strictEqual(preferences.profile.password_manager_leak_detection, false)
+        assert.strictEqual(preferences.alternate_error_pages.enabled, false)
+        assert.match(preferences.download.default_directory, /\/xrio-browser-[^/]+\/user-data\/Downloads$/)
+        assert.strictEqual(preferences.savefile.default_directory, preferences.download.default_directory)
+      })
+  )
+
+  it.effect.skipIf(startsNoScript)(
+    "starts the browser with a Widevine hint file that names the module given, and none without one",
+    () =>
+      Effect.gen(function*() {
+        const hint = "WidevineCdm/latest-component-updated-widevine-cdm"
+        assert.deepStrictEqual(JSON.parse(yield* userDataFile(hint, { widevineModule: "/modules/4.10.2934.0" })), {
+          Path: "/modules/4.10.2934.0"
+        })
+        assert.strictEqual(yield* userDataFile(hint), "none")
+        assert.strictEqual(yield* userDataFile("WidevineCdm"), "none")
+      })
+  )
 
   it.effect.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
     "gives the browser a temporary directory beside its user data directory, on Linux and macOS",
@@ -688,38 +722,47 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       })
   )
 
-  it.effect("starts the browser with none of the Engine's secrets in its environment, its key and its proxy's among them", () =>
-    Effect.gen(function*() {
-      // As the browser itself, and the crash handler it starts with its own environment, would read it.
-      const executablePath = yield* browserScript("env >&2\nexit 1")
-      const secrets = { XRIO_API_KEY: "SERVERKEYSECRET5531", XRIO_PROXY: "http://user:PROXYSECRET7719@proxy.test:8080" }
-      // In the launching process's own environment, as the Engine's would hold them, so that a launch that let the
-      // browser inherit it would be seen.
-      const before = Object.fromEntries(Object.keys(secrets).map((name) => [name, process.env[name]]))
-      Object.assign(process.env, secrets)
-      const error = yield* Effect.flip(
-        Browser.launch({ ...options, executablePath, environment: Browser.environmentFrom(process.env) })
-      ).pipe(
-        Effect.ensuring(Effect.sync(() => {
-          for (const [name, value] of Object.entries(before)) {
-            if (value === undefined) delete process.env[name]
-            else process.env[name] = value
-          }
-        }))
-      )
-      assert.include(error.stderr, "PATH=")
-      for (const [name, value] of Object.entries(secrets)) {
-        assert.notInclude(error.stderr, name)
-        assert.notInclude(error.stderr, value)
-      }
-    }))
+  it.effect.skipIf(startsNoScript)(
+    "starts the browser with none of the Engine's secrets in its environment, its key and its proxy's among them",
+    () =>
+      Effect.gen(function*() {
+        // As the browser itself, and the crash handler it starts with its own environment, would read it.
+        const executablePath = yield* browserScript("env >&2\nexit 1")
+        const secrets = {
+          XRIO_API_KEY: "SERVERKEYSECRET5531",
+          XRIO_PROXY: "http://user:PROXYSECRET7719@proxy.test:8080"
+        }
+        // In the launching process's own environment, as the Engine's would hold them, so that a launch that let the
+        // browser inherit it would be seen.
+        const before = Object.fromEntries(Object.keys(secrets).map((name) => [name, process.env[name]]))
+        Object.assign(process.env, secrets)
+        const error = yield* Effect.flip(
+          Browser.launch({ ...options, executablePath, environment: Browser.environmentFrom(process.env) })
+        ).pipe(
+          Effect.ensuring(Effect.sync(() => {
+            for (const [name, value] of Object.entries(before)) {
+              if (value === undefined) delete process.env[name]
+              else process.env[name] = value
+            }
+          }))
+        )
+        assert.include(error.stderr, "PATH=")
+        for (const [name, value] of Object.entries(secrets)) {
+          assert.notInclude(error.stderr, name)
+          assert.notInclude(error.stderr, value)
+        }
+      })
+  )
 
-  it.effect("starts the browser with the environment it is given, adding at most its own temporary directory", () =>
-    Effect.gen(function*() {
-      const executablePath = yield* browserScript("echo \"${ONLY-unset} ${HOME-unset}\" >&2\nexit 1")
-      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, environment: { ONLY: "this" } }))
-      assert.strictEqual(error.stderr, "this unset")
-    }))
+  it.effect.skipIf(startsNoScript)(
+    "starts the browser with the environment it is given, adding at most its own temporary directory",
+    () =>
+      Effect.gen(function*() {
+        const executablePath = yield* browserScript("echo \"${ONLY-unset} ${HOME-unset}\" >&2\nexit 1")
+        const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, environment: { ONLY: "this" } }))
+        assert.strictEqual(error.stderr, "this unset")
+      })
+  )
 
   it.effect(
     "keeps what the browser's processes print while it shuts down in its stderr file",
@@ -928,7 +971,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     { timeout: 10_000 }
   )
 
-  it.effect(
+  it.effect.skipIf(makesNoFifo)(
     "refuses a launch at once, naming them, while two earlier reads of browser files are left behind, which leave "
       + "other file work running",
     () =>
@@ -960,87 +1003,101 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     { timeout: 15_000 }
   )
 
-  it.effect("reads a browser's file again once one of two reads left behind has ended", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const folder = yield* fileSystem.makeTempDirectoryScoped()
-      const [first] = yield* leftBehindReads(folder)
-      yield* first.release
-      // Read, and found to be no file, rather than refused.
-      const third = path.join(folder, "third")
-      assert.strictEqual(
-        (yield* launchedReading(third, () => Effect.succeed(false))).message,
-        `Could not start the browser at ${third}: it is not a file`
-      )
-    }), { timeout: 15_000 })
-
-  it.effect("refuses a browser path that names no file, as a named pipe, without waiting on it", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      // A named pipe with no writer, whose open would wait for one.
-      const executablePath = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
-      execFileSync("mkfifo", [executablePath])
-      // Should an open wait on it after all, a writer, opened as the case ends, lets it go on.
-      yield* Effect.addFinalizer(() => Effect.ignore(Effect.try(() => closeSync(openSync(executablePath, writeNow)))))
-      // The file system says the path names a file, as it did before a named pipe was put in its place: what the
-      // launch acts on is the file it opens, not an earlier look.
-      const error = yield* Effect.flip(
-        Browser.launch({ ...options, executablePath, startTimeout: "10 seconds" }).pipe(
-          Effect.updateService(FileSystem.FileSystem, (real) =>
-            FileSystem.FileSystem.of({
-              ...real,
-              stat: (file) =>
-                file === executablePath
-                  ? Effect.map(real.stat(file), (info) => ({ ...info, type: "File" as const }))
-                  : real.stat(file)
-            }))
+  it.effect.skipIf(makesNoFifo)(
+    "reads a browser's file again once one of two reads left behind has ended",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        const [first] = yield* leftBehindReads(folder)
+        yield* first.release
+        // Read, and found to be no file, rather than refused.
+        const third = path.join(folder, "third")
+        assert.strictEqual(
+          (yield* launchedReading(third, () => Effect.succeed(false))).message,
+          `Could not start the browser at ${third}: it is not a file`
         )
-      )
-      assert.strictEqual(error.message, `Could not start the browser at ${executablePath}: it is not a file`)
-    }))
+      }),
+    { timeout: 15_000 }
+  )
 
-  it.effect("starts a browser named by a bare name from the PATH it is given, not the working folder", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      // A browser that is found only on the PATH of its environment, by a name no working folder holds, and exits at
-      // once, saying so.
-      const folder = yield* fileSystem.makeTempDirectoryScoped()
-      const name = `xrio-on-path-${path.basename(folder)}`
-      yield* fileSystem.copyFile(yield* browserScript("echo 'Found on PATH' >&2\nexit 1"), path.join(folder, name))
-      yield* fileSystem.chmod(path.join(folder, name), 0o755)
-      const error = yield* Effect.flip(Browser.launch({
-        ...options,
-        executablePath: name,
-        environment: { ...options.environment, PATH: `${folder}:/usr/bin:/bin` }
-      }))
-      // Started, so refused as a browser that exited, not as a file the launch could not find.
-      assert.include(error.message, "did not answer after starting: it exited with 1")
-      assert.strictEqual(error.stderr, "Found on PATH")
-    }))
+  it.effect.skipIf(makesNoFifo)(
+    "refuses a browser path that names no file, as a named pipe, without waiting on it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        // A named pipe with no writer, whose open would wait for one.
+        const executablePath = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
+        execFileSync("mkfifo", [executablePath])
+        // Should an open wait on it after all, a writer, opened as the case ends, lets it go on.
+        yield* Effect.addFinalizer(() => Effect.ignore(Effect.try(() => closeSync(openSync(executablePath, writeNow)))))
+        // The file system says the path names a file, as it did before a named pipe was put in its place: what the
+        // launch acts on is the file it opens, not an earlier look.
+        const error = yield* Effect.flip(
+          Browser.launch({ ...options, executablePath, startTimeout: "10 seconds" }).pipe(
+            Effect.updateService(FileSystem.FileSystem, (real) =>
+              FileSystem.FileSystem.of({
+                ...real,
+                stat: (file) =>
+                  file === executablePath
+                    ? Effect.map(real.stat(file), (info) => ({ ...info, type: "File" as const }))
+                    : real.stat(file)
+              }))
+          )
+        )
+        assert.strictEqual(error.message, `Could not start the browser at ${executablePath}: it is not a file`)
+      })
+  )
 
-  it.effect("stops a browser that never answers before reporting it", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const state = path.join(yield* fileSystem.makeTempDirectoryScoped(), "state")
-      // Records its process id and profile directory, then never answers.
-      const executablePath = yield* browserScript([
-        "for arg in \"$@\"; do case $arg in --user-data-dir=*) profile=${arg#--user-data-dir=};; esac; done",
-        `echo "$$ $profile" > '${state}'`,
-        "echo 'Starting' >&2",
-        "exec sleep 60"
-      ].join("\n"))
-      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis" }))
-      // One still running gives no exit code.
-      assert.strictEqual(error.message, `The browser at ${executablePath} did not answer after starting`)
-      assert.strictEqual(error.stderr, "Starting")
+  it.effect.skipIf(startsNoScript)(
+    "starts a browser named by a bare name from the PATH it is given, not the working folder",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        // A browser that is found only on the PATH of its environment, by a name no working folder holds, and exits at
+        // once, saying so.
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        const name = `xrio-on-path-${path.basename(folder)}`
+        yield* fileSystem.copyFile(yield* browserScript("echo 'Found on PATH' >&2\nexit 1"), path.join(folder, name))
+        yield* fileSystem.chmod(path.join(folder, name), 0o755)
+        const error = yield* Effect.flip(Browser.launch({
+          ...options,
+          executablePath: name,
+          environment: { ...options.environment, PATH: `${folder}:/usr/bin:/bin` }
+        }))
+        // Started, so refused as a browser that exited, not as a file the launch could not find.
+        assert.include(error.message, "did not answer after starting: it exited with 1")
+        assert.strictEqual(error.stderr, "Found on PATH")
+      })
+  )
 
-      // Checked while this test's own scope is still open.
-      const [pid = "", profile = ""] = (yield* fileSystem.readFileString(state)).trim().split(" ")
-      assert.isFalse(yield* UserDataDir.isRunning(Number(pid)), "the browser process was stopped")
-      assert.isFalse(yield* fileSystem.exists(profile), "the profile directory was removed")
-    }), { timeout: 10_000 })
+  it.effect.skipIf(startsNoScript)(
+    "stops a browser that never answers before reporting it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const state = path.join(yield* fileSystem.makeTempDirectoryScoped(), "state")
+        // Records its process id and profile directory, then never answers.
+        const executablePath = yield* browserScript([
+          "for arg in \"$@\"; do case $arg in --user-data-dir=*) profile=${arg#--user-data-dir=};; esac; done",
+          `echo "$$ $profile" > '${state}'`,
+          "echo 'Starting' >&2",
+          "exec sleep 60"
+        ].join("\n"))
+        const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis" }))
+        // One still running gives no exit code.
+        assert.strictEqual(error.message, `The browser at ${executablePath} did not answer after starting`)
+        assert.strictEqual(error.stderr, "Starting")
+
+        // Checked while this test's own scope is still open.
+        const [pid = "", profile = ""] = (yield* fileSystem.readFileString(state)).trim().split(" ")
+        assert.isFalse(yield* UserDataDir.isRunning(Number(pid)), "the browser process was stopped")
+        assert.isFalse(yield* fileSystem.exists(profile), "the profile directory was removed")
+      }),
+    { timeout: 10_000 }
+  )
 })
