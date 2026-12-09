@@ -25473,15 +25473,18 @@ export declare namespace Xrio {
      * arrival through a redirecting page: nothing of that request is sent, so
      * nothing need be readied for it either. The page keeps the mark until
      * another replaces it. Send it right before that Page.navigate. A target id
-     * that names no page is refused.
+     * that names no target of type `page`, as a tab's does, is refused, and so
+     * is a URL other than a valid http or https one, either refusal leaving the
+     * page's mark as it was.
      */
     export interface MarkAnsweredNavigationParams {
       /**
-       * The page, as Target.createTarget returned it.
+       * The page, by the id of its target of type `page`, as
+       * Target.createTarget returns it by default.
        */
       readonly targetId: Target.TargetID
       /**
-       * The URL of the navigation the client answers.
+       * The URL of the navigation the client answers, an http or https one.
        */
       readonly url: string
     }

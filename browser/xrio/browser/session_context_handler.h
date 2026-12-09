@@ -47,7 +47,7 @@ class SessionContextHandler final
 
   // Marks a page's next navigation from DevTools as one the client answers
   // itself before it is sent (xrio::MarkAnsweredNavigation), for a page that
-  // exists.
+  // exists and an http or https URL.
   content::protocol::Response MarkAnsweredNavigation(
       const std::string& target_id,
       const std::string& url) override;

@@ -867,7 +867,12 @@ Response SessionContextHandler::MarkAnsweredNavigation(
   if (!web_contents) {
     return Response::InvalidParams("No page with the given target id found");
   }
-  xrio::MarkAnsweredNavigation(*web_contents, GURL(url));
+  // Refused before the mark changes, so that a page keeps the mark it had.
+  const GURL navigation_url(url);
+  if (!navigation_url.is_valid() || !navigation_url.SchemeIsHTTPOrHTTPS()) {
+    return Response::InvalidParams("The URL is not a valid http or https URL");
+  }
+  xrio::MarkAnsweredNavigation(*web_contents, navigation_url);
   return Response::Success();
 }
 

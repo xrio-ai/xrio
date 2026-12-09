@@ -83,16 +83,16 @@
         },
         {
           "name": "markAnsweredNavigation",
-          "description": "Marks a page's next navigation that DevTools starts (Page.navigate), when\nit is to `url`, as one the client answers itself before its request is\nsent, by a Fetch pattern at the Request stage, as the Engine answers its\narrival through a redirecting page: nothing of that request is sent, so\nnothing need be readied for it either. The page keeps the mark until\nanother replaces it. Send it right before that Page.navigate. A target id\nthat names no page is refused.",
+          "description": "Marks a page's next navigation that DevTools starts (Page.navigate), when\nit is to `url`, as one the client answers itself before its request is\nsent, by a Fetch pattern at the Request stage, as the Engine answers its\narrival through a redirecting page: nothing of that request is sent, so\nnothing need be readied for it either. The page keeps the mark until\nanother replaces it. Send it right before that Page.navigate. A target id\nthat names no target of type `page`, as a tab's does, is refused, and so\nis a URL other than a valid http or https one, either refusal leaving the\npage's mark as it was.",
           "parameters": [
             {
               "name": "targetId",
-              "description": "The page, as Target.createTarget returned it.",
+              "description": "The page, by the id of its target of type `page`, as\nTarget.createTarget returns it by default.",
               "$ref": "Target.TargetID"
             },
             {
               "name": "url",
-              "description": "The URL of the navigation the client answers.",
+              "description": "The URL of the navigation the client answers, an http or https one.",
               "type": "string"
             }
           ]

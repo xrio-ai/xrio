@@ -62,8 +62,8 @@ CONTENT_EXPORT bool IgnoresEarlyHints(const content::BrowserContext& context);
 
 // Marks the next navigation of `web_contents` that DevTools starts, when it
 // is to `url`, as one the client answers itself before it is sent: the
-// Xrio.markAnsweredNavigation command, which the Engine sends right before it
-// navigates to its arrival's page. A later mark replaces it.
+// Xrio.markAnsweredNavigation command, which a client sends right before that
+// navigation. A later mark replaces it.
 CONTENT_EXPORT void MarkAnsweredNavigation(content::WebContents& web_contents,
                                            const GURL& url);
 

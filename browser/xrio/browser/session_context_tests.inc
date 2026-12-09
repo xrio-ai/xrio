@@ -531,8 +531,9 @@ TEST_F(SessionContextTest, SetEarlyHintsIgnoredNeedsAContext) {
 }
 
 // The client's mark of a page's next navigation names the page by its
-// target: a page's marks it, a later mark replacing the earlier, and an id
-// that names no page is refused, with nothing marked.
+// target: a page target id marks that page, a later mark replacing the
+// earlier; an id that names no page is refused, with nothing marked, and a
+// URL other than a valid http or https one is refused, with the mark kept.
 TEST_F(SessionContextTest, MarkAnsweredNavigationNeedsAPage) {
   SessionContextProtocolClient client;
   client.AttachToBrowserTarget();
@@ -560,6 +561,18 @@ TEST_F(SessionContextTest, MarkAnsweredNavigationNeedsAPage) {
         base::DictValue().Set("targetId", target_id).Set("url", url)))
         << (client.error() ? client.error()->DebugString() : "");
     EXPECT_EQ(xrio::AnsweredNavigationMark(*web_contents()), GURL(url));
+  }
+  for (const char* url : {"https://", "", "data:text/plain,x"}) {
+    SCOPED_TRACE(url);
+    EXPECT_FALSE(client.SendCommandSync(
+        "Xrio.markAnsweredNavigation",
+        base::DictValue().Set("targetId", target_id).Set("url", url)));
+    const auto* refusal =
+        client.error() ? client.error()->FindString("message") : nullptr;
+    ASSERT_TRUE(refusal);
+    EXPECT_EQ(*refusal, "The URL is not a valid http or https URL");
+    EXPECT_EQ(xrio::AnsweredNavigationMark(*web_contents()),
+              GURL("https://b.test/goto?url=second"));
   }
 }
 
