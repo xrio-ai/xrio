@@ -209,7 +209,8 @@ describe.runIf(process.platform === "win32")("an Engine's reads while it serves,
                 headers: { authorization: `Bearer ${key}` },
                 signal: signal ?? null
               })
-            const description = ask("/v1/engine", held.signal)
+            // Handled where it is asked, so that its abort at the end, after a failure, is no unhandled rejection.
+            const description = ask("/v1/engine", held.signal).then(() => "answered", () => "failed")
             // The request has reached its read of the default file, which now holds its worker.
             yield* heldReadOf(defaultFile)
             const begun = Date.now()

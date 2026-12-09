@@ -121,17 +121,18 @@ describe("WindowsEntryCalls.throughWorker", () => {
     () =>
       Effect.gen(function*() {
         const read = WindowsEntryCalls.throughWorker(standIn).read
-        // Held for three seconds, its caller waiting, and not yet given up on, as a request's read is before its limit.
-        const held = yield* Effect.forkChild(read("hold:3000", 1_024))
+        // Held for ten seconds, its caller waiting, and not yet given up on, as a request's read is before its limit.
+        const held = yield* Effect.forkChild(read("hold:10000", 1_024))
         yield* Effect.sleep(Duration.millis(100))
-        const begun = Date.now()
-        const next = yield* read("another", 1_024).pipe(giveUpAfter(Duration.seconds(1)))
+        // Its deadline leaves room for a worker of its own to start, and ends well before the held read returns: a
+        // read sent to the held worker would wait the ten seconds out.
+        const next = yield* read("another", 1_024).pipe(giveUpAfter(Duration.seconds(5)))
         assert.strictEqual(textOf(next), "another")
-        assert.isBelow(Date.now() - begun, 1_000)
+        assert.isUndefined(held.pollUnsafe())
         // The held read is answered too, once its worker returns: the stand-in finds nothing at a held name.
         assert.isUndefined(yield* Fiber.join(held))
       }),
-    20_000
+    30_000
   )
 
   it.live(
