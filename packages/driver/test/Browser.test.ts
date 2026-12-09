@@ -67,12 +67,11 @@ const options: Browser.LaunchOptions = {
  * with the launch's scope: a case that reads what the close leaves takes its
  * own folder first, and launches with `Browser.launch`.
  */
-const launch = (launchOptions: Browser.LaunchOptions) =>
-  Effect.andThen(
-    // A folder that cannot be made fails the case, not the launch.
-    process.platform === "win32" ? Effect.orDie(Launcher.ownLocalAppData()) : Effect.void,
-    Browser.launch(launchOptions)
-  )
+const launch = Effect.fn("launch")(function*(launchOptions: Browser.LaunchOptions) {
+  // A folder that cannot be made fails the case, not the launch.
+  if (process.platform === "win32") yield* Effect.orDie(Launcher.ownLocalAppData())
+  return yield* Browser.launch(launchOptions)
+})
 
 /**
  * A read of a browser's file in `folder` that holds one of Node's threads for
