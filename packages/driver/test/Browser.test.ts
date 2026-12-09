@@ -816,7 +816,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
           environment: { ...options.environment, STAND_IN_EXITED: exited }
         }))
         assert.isTrue(yield* fileSystem.exists(exited), "the browser exited by itself, not by a kill")
-        assert.isFalse(yield* fileSystem.exists(dirname(userDataDir)), "its launch's directory is removed")
+        // On Windows a placeholder takes its path, so that a process of the browser that writes late can put nothing
+        // back there.
+        if (process.platform === "win32") {
+          assert.strictEqual(
+            yield* fileSystem.readFileString(dirname(userDataDir)),
+            UserDataDir.placeholderText,
+            "its launch's directory is removed"
+          )
+        } else {
+          assert.isFalse(yield* fileSystem.exists(dirname(userDataDir)), "its launch's directory is removed")
+        }
       }),
     { timeout: 15_000 }
   )

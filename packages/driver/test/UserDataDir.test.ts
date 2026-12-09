@@ -8,7 +8,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { writeFileSync } from "node:fs"
 import { connect } from "node:net"
 import { hostname } from "node:os"
-import { basename, join } from "node:path"
+import { basename, join, normalize } from "node:path"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
 import { standInBrowser } from "./StandInBrowser.ts"
@@ -30,6 +30,21 @@ const DirectoryRecord = Schema.fromJsonString(Schema.Struct({
  * sweep's cases on Windows are in `WindowsAbandoned.test.ts`.
  */
 const launcherOnWindows = process.platform === "win32"
+
+/**
+ * What a launch's close leaves in its folder of the directory at
+ * `launchDirectory`: on Windows, a placeholder at its path, so that a process
+ * of its browser that writes late can put nothing back there; elsewhere,
+ * nothing.
+ */
+const leftByClose = (launchDirectory: string) => process.platform === "win32" ? [basename(launchDirectory)] : []
+
+/** On Windows, that what is at `launchDirectory` is a launch's placeholder (`leftByClose`). */
+const placeholderAt = Effect.fn("placeholderAt")(function*(launchDirectory: string) {
+  if (process.platform !== "win32") return
+  const fileSystem = yield* FileSystem.FileSystem
+  assert.strictEqual(yield* fileSystem.readFileString(launchDirectory), UserDataDir.placeholderText)
+})
 
 /** Whether the Unix socket at `path` accepts a connection. */
 const answers = Effect.fn("answers")((path: string) =>
@@ -335,7 +350,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     { timeout: 30_000 }
   )
 
-  it.effect("removes what a removal cut short left", () =>
+  // On Windows a directory moved aside is removed only while it holds its launcher's file, which this one, as a
+  // removal on Linux and macOS leaves it, does not: the case on Windows is in `WindowsAbandoned.test.ts`.
+  it.effect.skipIf(process.platform === "win32")("removes what a removal cut short left", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { directory } = yield* Launcher.temporaryDirectory()
@@ -466,7 +483,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       yield* fileSystem.symlink(target, `${directory}/xrio-removed-link`)
 
       yield* UserDataDir.removeAbandoned(directory)
-      assert.strictEqual(yield* fileSystem.readLink(`${directory}/xrio-removed-link`), target)
+      assert.strictEqual(yield* fileSystem.readLink(`${directory}/xrio-removed-link`), normalize(target))
       assert.isTrue(yield* fileSystem.exists(target))
     }))
 
@@ -492,10 +509,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
       const { directory } = yield* Launcher.temporaryDirectory()
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const { userDataDir } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
+      const { launchDirectory, userDataDir } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
       yield* fileSystem.writeFileString(`${userDataDir}/Local State`, "{}")
       yield* Scope.close(scope, Exit.void)
-      assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), leftByClose(launchDirectory))
+      yield* placeholderAt(launchDirectory)
     }))
 
   it.effect.skipIf(process.platform === "win32")(
@@ -746,9 +764,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
 
       assert.deepStrictEqual(
         (yield* fileSystem.readDirectory(directory)).toSorted(),
-        [basename(removing), basename(target)].toSorted()
+        [...leftByClose(launchDirectory), basename(removing), basename(target)].toSorted()
       )
-      assert.strictEqual(yield* fileSystem.readLink(removing), target)
+      yield* placeholderAt(launchDirectory)
+      assert.strictEqual(yield* fileSystem.readLink(removing), normalize(target))
       assert.deepStrictEqual(yield* fileSystem.readDirectory(target), [])
     }))
 })
