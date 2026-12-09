@@ -250,15 +250,13 @@ describe.runIf(process.platform === "win32")("an Engine's reads while it serves,
       // After the browser directory is found (`Storage.findOwnFolder`), each read of the look, one by one: the default
       // file with its bytes (`OwnFiles.readOwnFile`); the folder it is in, for the list it passes on
       // (`AccessList.heldEntryJudgment`); then the build's folder (`AccessList.heldFolderProblem`): the folder it is
-      // in again, the build's folder as an entry there and for its own list, and its executable. A read made on the
-      // thread that serves is missing from these, whichever it is.
+      // in again, the build's folder as an entry there and for its own list, and each of its two entries, its record
+      // and its executable, in the order the folder lists them. A read made on the thread that serves is missing from
+      // these, whichever it is.
       const look = asked.indexOf(defaultFile)
-      assert.deepStrictEqual(asked.slice(look, look + 6), [
-        defaultFile,
-        directory,
-        directory,
-        build,
-        build,
+      assert.deepStrictEqual(asked.slice(look, look + 5), [defaultFile, directory, directory, build, build])
+      assert.sameMembers(asked.slice(look + 5, look + 7), [
+        win32.join(build, ".xrio-installed.json"),
         win32.join(build, executable)
       ])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
