@@ -115,27 +115,29 @@ const crashHandler = Effect.fn("CrashDumps.crashHandler")(function*(fault: Windo
 
 layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows", (it) => {
   // Patch "Leave Windows Error Reporting no crash dumps": without it, a
-  // browser started at error mode 0 gave Crashpad's handler mode 0, and,
-  // headed, its renderers and utilities lacked the flag too.
+  // browser started at error mode 0 gave Crashpad's handler mode 0. The
+  // handler is the process whose crash no handler of its own takes; the
+  // browser's other processes can lose the flag after their start, which
+  // this case does not read.
   for (const headless of [true, false]) {
     it.effect.skipIf(!windows)(
-      `starts every process with Windows Error Reporting's crash handling off, ${headless ? "headless" : "headed"}`,
+      `starts Crashpad's handler with Windows Error Reporting's crash handling off, ${
+        headless ? "headless" : "headed"
+      }`,
       () =>
         Effect.gen(function*() {
           const { launched, browser } = yield* launchAtErrorModeZero(headless)
           yield* Page.open(yield* BrowserContext.make(launched))
-          const read = yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir)
-          const types = new Set(read.map((process) => WindowsCrashes.processType(process.arguments)))
-          for (const type of ["browser", "crashpad-handler", "renderer"]) {
-            assert.isTrue(types.has(type), `the browser runs a process of type ${type}`)
-          }
-          const without = read.filter((process) => (process.errorMode & WindowsCrashes.SEM_NOGPFAULTERRORBOX) === 0)
+          const handlers = (yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir)).filter((
+            process
+          ) => WindowsCrashes.processType(process.arguments) === "crashpad-handler")
+          assert.isNotEmpty(handlers, "the browser runs Crashpad's handler")
           assert.deepStrictEqual(
-            without.map((process) =>
-              `${WindowsCrashes.processType(process.arguments)} ${process.id}: 0x${process.errorMode.toString(16)}`
-            ),
+            handlers
+              .filter((handler) => (handler.errorMode & WindowsCrashes.SEM_NOGPFAULTERRORBOX) === 0)
+              .map((handler) => `${handler.id}: 0x${handler.errorMode.toString(16)}`),
             [],
-            "every process of the browser's has SEM_NOGPFAULTERRORBOX"
+            "every Crashpad handler of the launch has SEM_NOGPFAULTERRORBOX"
           )
         })
     )

@@ -3,54 +3,55 @@ From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 19:45:05 +0000
 Subject: Leave Windows Error Reporting no crash dumps
 
-A crash that Crashpad's handler does not take, as one of the handler's
-own that its exception filters never see, went to Windows Error
-Reporting, which saves a dump of the crashed process's memory in the
-folder its LocalDumps settings name, outside the browser's user data
-directory, unless the process's error mode has SEM_NOGPFAULTERRORBOX.
-Each process takes its error mode from the one that started it. Chromium
-adds the flag only where error dialogs are off, by CHROME_HEADLESS or
---noerrdialogs, and only after the browser has started Crashpad's
-handler. So a browser started without it left its handler without it,
-and, headed, its renderers and utilities too. Measured on a hosted
-Windows runner (Windows 10.0.26100) with LocalDumps on: a browser
-started at error mode 0 gave its handler mode 0, and a fault in the
-handler that its filters did not see left chrome.exe.<pid>.dmp, about
-950 KB, in the LocalDumps folder in each of six launches; started with
-the flag, none. The flag kept Windows from saving a dump of a fast fail
-too.
+A crash of Crashpad's handler that its own exception filters never see
+went to Windows Error Reporting, which saves a dump of the crashed
+process's memory in the folder its LocalDumps settings name, outside the
+browser's user data directory, unless the process's error mode has
+SEM_NOGPFAULTERRORBOX. Each process takes its error mode from the one
+that started it. Chromium adds the flag only where error dialogs are
+off, by CHROME_HEADLESS or --noerrdialogs, and only after the browser
+has started Crashpad's handler. So a browser started without it left its
+handler without it, and, headed, its renderers and utilities too.
+Measured on a hosted Windows runner (Windows 10.0.26100) with LocalDumps
+on: a browser started at error mode 0 gave its handler mode 0, and a
+fault in the handler that its filters did not see left
+chrome.exe.<pid>.dmp, about 950 KB, in the LocalDumps folder in each of
+six launches; started with the flag, none. The flag kept Windows from
+saving a dump of a fast fail too.
 
 The browser now adds SEM_NOGPFAULTERRORBOX to the error mode it was
-started with, as the first thing it does, before it starts Crashpad's
-handler, so that the handler and every process the browser starts have
-it. Windows then shows no crash dialog for them and saves no dump.
-Crashes still end processes as before.
+started with, as the first thing each of its processes does, so that
+Crashpad's handler has it from its start: the browser has it when it
+starts the handler, and the handler adds it again. Windows then shows no
+crash dialog for the handler and saves no dump of it. Crashes still end
+processes as before.
 
 License: AGPL-3.0-only
 Verified-By: none in CI, which builds no Windows browser; tests/parity/CrashDumps.test.ts on Windows
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/app/chrome_exe_main_win.cc | 12 ++++++++++++
- 1 file changed, 12 insertions(+)
+ chrome/app/chrome_exe_main_win.cc | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
 
 diff --git a/chrome/app/chrome_exe_main_win.cc b/chrome/app/chrome_exe_main_win.cc
-index 5f9fa297f680b83b4c8757a56a928fc3380be1fb..389d54e28936bd4fe4be2c548b9f943edf792b6b 100644
+index 5f9fa297f680b83b4c8757a56a928fc3380be1fb..fbb7fe2b00a1e4d0e20a56cc444761d7cffe2e01 100644
 --- a/chrome/app/chrome_exe_main_win.cc
 +++ b/chrome/app/chrome_exe_main_win.cc
-@@ -224,6 +224,18 @@ int main() {
+@@ -224,6 +224,19 @@ int main() {
    HINSTANCE instance = GetModuleHandle(nullptr);
  #endif  // !defined(WIN_CONSOLE_APP)
  
-+  // Xrio Browser leaves Windows Error Reporting no crash dumps. A crash that
-+  // Crashpad's handler does not take, as one of the handler's own, goes to
-+  // Windows Error Reporting, which saves a dump of the process's memory in
++  // Xrio Browser leaves Windows Error Reporting no crash dumps of Crashpad's
++  // handler. A crash of the handler that its own exception filters do not
++  // see goes to Windows Error Reporting, which saves a dump of its memory in
 +  // the folder its LocalDumps settings name, outside the browser's user data
-+  // directory, unless the process's error mode has SEM_NOGPFAULTERRORBOX.
-+  // Each process takes its error mode from the one that started it. Chromium
-+  // adds the flag only where error dialogs are off, and only after the
-+  // browser has started Crashpad's handler, so a browser started without it
-+  // left its handler without it. Added here, before anything else, it reaches
-+  // the handler and every process the browser starts.
++  // directory, unless its error mode has SEM_NOGPFAULTERRORBOX. A process
++  // takes its error mode from the one that started it, and Chromium adds the
++  // flag only where error dialogs are off, after the browser has started the
++  // handler, so a browser started without it left its handler without it.
++  // Added here, first thing, the flag is in the handler from its start: the
++  // browser has it when it starts the handler, and the handler adds it here
++  // too.
 +  ::SetErrorMode(::GetErrorMode() | SEM_NOGPFAULTERRORBOX);
 +
  #if defined(ARCH_CPU_32_BITS)
