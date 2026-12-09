@@ -4,7 +4,8 @@
  * record, is read through one handle on its entry, which gives its kind,
  * whether it is a link or a junction, its access list and its bytes
  * (`AccessList.readFile`), and so is each folder Storage judges as it finds
- * or opens a state directory or a browser directory, its bytes unread
+ * or opens a state directory or a browser directory, and each entry of a
+ * browser directory `xrio` judges as an Engine serves, its bytes unread
  * (`AccessList.readEntry`), and each folder Storage makes private there is
  * made so in the call that makes it (`AccessList.makePrivateFolder`). Those
  * are synchronous calls through `node:ffi`, and a file system that stalls,
@@ -268,3 +269,12 @@ const throughOwnWorker = throughWorker(entryCallsWorkerScript)
 export const Calls = Context.Reference<Calls>("xrio/engine/WindowsEntryCalls/Calls", {
   defaultValue: () => throughOwnWorker
 })
+
+/**
+ * What the entry at `path` is, as `AccessList.readEntry` reads it, its bytes
+ * unread, made through `Calls`: the read every caller in the Engine and
+ * `xrio` gives `AccessList`'s judgments (`AccessList.EntryRead`), so that no
+ * judgment of an entry holds the thread that serves requests while a file
+ * system stalls.
+ */
+export const readEntry: AccessList.EntryRead = (path) => Effect.flatMap(Calls, ({ read }) => read(path))

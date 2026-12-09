@@ -2202,9 +2202,9 @@ const fromAccessList = (error: AccessList.AccessListUnavailable) =>
  * `node:ffi`, and a file system that stalls at an open, as a share can,
  * then holds the worker and not this thread, so that a caller's deadline,
  * as `xrio status`'s look or a client's wait for an Engine sets, still ends
- * the call.
+ * the call (`WindowsEntryCalls.readEntry`).
  */
-const readEntry: AccessList.EntryRead = (path) => Effect.flatMap(WindowsEntryCalls.Calls, ({ read }) => read(path))
+const readEntry = WindowsEntryCalls.readEntry
 
 /**
  * On Windows, makes the folder `folder`, missing, private in the call that

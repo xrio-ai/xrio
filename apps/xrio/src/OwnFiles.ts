@@ -7,7 +7,7 @@
  * (`whileLocked`); and the scratch files a command writes there before it
  * puts them in place (`scratchName`, `writeSynced`).
  */
-import { AccessList, SystemErrors } from "@xrio-dev/engine"
+import { AccessList, SystemErrors, WindowsEntryCalls } from "@xrio-dev/engine"
 import { Clock, Duration, Effect, FileSystem, Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
@@ -46,10 +46,14 @@ export interface OwnFile {
  * `ownFileLimit`, all come from that handle (`AccessList.readFile`). None
  * where nothing is there, as only "no such entry" says; a link or a
  * junction, anything but a regular file, or a file past the limit is
- * refused, with why.
+ * refused, with why. The read is made on a worker thread
+ * (`WindowsEntryCalls.Calls`), so that a file system that stalls holds that
+ * thread and not the one an Engine serves requests on, which reads the
+ * browser directory's default file for each `GET /v1/engine`.
  */
 const readOnWindows = Effect.fn("OwnFiles.readOnWindows")(function*(file: string) {
-  const read = yield* AccessList.readFile(file, ownFileLimit).pipe(Effect.mapError((error) => problem(error.reason)))
+  const calls = yield* WindowsEntryCalls.Calls
+  const read = yield* calls.read(file, ownFileLimit).pipe(Effect.mapError((error) => problem(error.reason)))
   if (read === undefined) return Option.none<OwnFile>()
   if (read.reparsePoint) return yield* problem("it is a link")
   const { contents, ...entry } = read

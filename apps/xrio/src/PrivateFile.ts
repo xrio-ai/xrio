@@ -113,7 +113,8 @@ export const accessProblem = (
  * The access list of the file at `file`, on Windows, with this process's
  * account (`WindowsAccess`), or none on any other system. It is read by the
  * path, from a handle on the entry at `file` itself, a link there read as
- * itself and not followed (`AccessList.read`), for a caller that does not
+ * itself and not followed (`AccessList.read`), on a worker thread
+ * (`WindowsEntryCalls.readEntry`), for a caller that does not
  * read the file through that handle, as the lock's look in `EngineRecord`,
  * which SQLite then opens by its name. Such a caller relies on this: only an
  * account that may change the folder can put another entry in its place
@@ -127,7 +128,7 @@ export const accessProblem = (
  */
 export const windowsAccess = Effect.fn("PrivateFile.windowsAccess")(function*(file: string) {
   if (process.platform !== "win32") return undefined
-  return yield* Effect.all({ list: AccessList.read(file), user: AccessList.user }).pipe(
+  return yield* Effect.all({ list: AccessList.read(file, WindowsEntryCalls.readEntry), user: AccessList.user }).pipe(
     Effect.mapError(AccessList.asPlatformError("PrivateFile", "windowsAccess"))
   )
 })
