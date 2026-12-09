@@ -85,7 +85,7 @@
         },
         {
           "name": "navigateThrough",
-          "description": "Navigates a page to `url` through the page `through`, as a link does that\nleads through a redirecting page: the navigation starts at `through`, as\nPage.navigate would start it there, with the referrer given, and the\nbrowser answers its request for `through` with a 302 to `url` before that\nrequest is sent, so nothing of it reaches the network. The request for\n`url` then follows that redirect as one from the network does, with the\nheaders, in their order, the browser sends after such a redirect. It\nanswers the request the navigation starts with, and the navigation's\nrestart from it, as when a site asks for client hints, and no other: a\nrequest for `through` that a site's redirect leads to, or that another\nnavigation starts, is sent. The browser opens no connection ahead of the\nnavigation for `through`'s origin. It answers as Page.navigate does, once\nthe navigation has committed or failed. A target id that names no target\nof type `page`, as a tab's does, or a page no DevTools session is attached\nto, is refused, and so is a `url` or `through` other than a valid http or\nhttps URL, or a `through` with a fragment, before anything starts.",
+          "description": "Navigates a page to `url` through the page `through`, as a link does that\nleads through a redirecting page: the navigation starts at `through`, as\nPage.navigate would start it there, with the referrer given, and the\nbrowser answers its request for `through` with a 302 to `url` before that\nrequest is sent, so nothing of it reaches the network. The request for\n`url` then follows that redirect as one from the network does, with the\nheaders, in their order, the browser sends after such a redirect. It\nanswers the request the navigation starts with, and the navigation's\nrestart from it, as when a site asks for client hints, and no other: a\nrequest for `through` that a site's redirect leads to, or that another\nnavigation starts, is sent. The browser opens no connection ahead of the\nnavigation for `through`'s origin. It answers as Page.navigate does, once\nthe navigation has committed or failed. A target id that names no target\nof type `page`, as a tab's does, a page outside a Session's context, or a\npage no DevTools session is attached to, is refused, and so is a `url`\nother than a valid http or https URL, or a `through` other than a valid\nhttps URL without a fragment, before anything starts: an http page could\nbe upgraded to https before its request is sent, and the upgraded request\nwould not be answered.",
           "parameters": [
             {
               "name": "targetId",
@@ -99,7 +99,7 @@
             },
             {
               "name": "through",
-              "description": "The page the navigation is sent through, an http or https URL with no\nfragment.",
+              "description": "The page the navigation is sent through, an https URL with no\nfragment.",
               "type": "string"
             },
             {

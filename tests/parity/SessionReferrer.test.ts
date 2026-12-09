@@ -3,13 +3,17 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
 import { Effect, FileSystem, Schema, Stream } from "effect"
+import { readFileSync } from "node:fs"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { createServer as createHttpsServer } from "node:https"
 import { createServer as createTcpServer } from "node:net"
 import { openRegularPage } from "../RegularPage.ts"
 import { openPageIn } from "../SessionPage.ts"
 import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { NetLog, preconnectGroups } from "./NetLog.ts"
 import { crossSite, headerValue, listen } from "./Server.ts"
+import { onLinux } from "./Skips.ts"
+import { trustDirectory } from "./Trust.ts"
 
 // The referring page: one link, where a click lands, to the page its query
 // names, under Chrome's default referrer policy.
@@ -25,6 +29,23 @@ const arrivedPage = `<!doctype html><script>
     navigationType: navigation.activation.navigationType,
     redirectCount: performance.getEntriesByType("navigation")[0].redirectCount
   }));
+</script>`
+
+// A service worker that answers a navigation to its origin's `/goto` with a
+// page of its own, active as soon as it is installed.
+const serviceWorker = `self.addEventListener("install", () => self.skipWaiting())
+self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()))
+self.addEventListener("fetch", (event) => {
+  if (new URL(event.request.url).pathname === "/goto") {
+    event.respondWith(new Response("<!doctype html><title>worker</title>", { headers: { "content-type": "text/html" } }))
+  }
+})`
+
+// A page that registers the worker, titled "ready" once it is active.
+const workerPage = `<!doctype html><script>
+  navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then(() => {
+    document.title = "ready"
+  });
 </script>`
 
 /** The referring page on 127.0.0.1's `port`, with a link to `target`. */
@@ -75,15 +96,31 @@ const fixture = Effect.fn("SessionReferrer.fixture")(function*() {
       }).end("")
       return
     }
+    if (path === "/sw.js") {
+      response.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" }).end(serviceWorker)
+      return
+    }
     const body = path === "/from"
       ? referringPage(new URLSearchParams(query).get("to") ?? "")
       : path === "/to"
       ? arrivedPage
+      : path === "/worker"
+      ? workerPage
       : ""
     response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(body)
   }
   const site = yield* listen(createServer(answer))
   const other = yield* listen(createServer(answer))
+  // The same pages over TLS, with a certificate for 127.0.0.1 that a browser
+  // launched with `trustDirectory` trusts.
+  const secure = yield* listen(createHttpsServer({
+    key: readFileSync(new URL("./fixtures/network-time-key.pem", import.meta.url)),
+    cert: readFileSync(new URL("./fixtures/network-time-valid.pem", import.meta.url))
+  }, answer))
+  const secureUrl = (target: string) => `https://127.0.0.1:${secure}${target}`
+  /** The https page a navigation to `target` is sent through, at `path` on the fixture's TLS origin. */
+  const throughSecure = (path: string, target: string) =>
+    secureUrl(`${path}?${new URLSearchParams({ url: target }).toString()}`)
   const to = (arrival: string) => `http://127.0.0.1:${site}/to?${arrival}`
 
   /** Every request for the page arrived at as `arrival`, once `count` have come. */
@@ -130,7 +167,24 @@ const fixture = Effect.fn("SessionReferrer.fixture")(function*() {
     throughRedirect: (arrival: string) => {
       const target = crossSite(to(arrival))
       const goto = `http://127.0.0.1:${other}/goto?${new URLSearchParams({ url: target }).toString()}`
-      return { target, goto, referring: referringUrl(site, arrival, goto) }
+      // The same redirecting page over https, as a navigation is sent through it, which nothing reaches.
+      const through = `https://127.0.0.1:${other}/goto?${new URLSearchParams({ url: target }).toString()}`
+      return { target, goto, through, referring: referringUrl(site, arrival, goto) }
+    },
+    /** A page of the fixture's TLS origin, at `path`. */
+    secureUrl,
+    /**
+     * The page to arrive at as `arrival`, from another site, sent through the
+     * fixture's TLS origin at `path`, as `/goto` or a page that stays.
+     */
+    throughSecure: (arrival: string, path: string) => {
+      const target = crossSite(to(arrival))
+      return { target, through: throughSecure(path, target) }
+    },
+    /** The page to arrive at as `arrival` on the fixture's TLS origin, through its own `/goto`. */
+    sameOrigin: (arrival: string) => {
+      const target = secureUrl(`/to?${arrival}`)
+      return { target, through: throughSecure("/goto", target) }
     },
     /**
      * A page of another site that asks for a client hint critically, as
@@ -139,7 +193,8 @@ const fixture = Effect.fn("SessionReferrer.fixture")(function*() {
     hintedThroughRedirect: (arrival: string) => {
       const target = crossSite(`http://127.0.0.1:${site}/hinted?${arrival}`)
       const goto = `http://127.0.0.1:${other}/goto?${new URLSearchParams({ url: target }).toString()}`
-      return { target, goto }
+      const through = `https://127.0.0.1:${other}/goto?${new URLSearchParams({ url: target }).toString()}`
+      return { target, goto, through }
     },
     /** The same, from a page of the same site on another port. */
     fromTheSameSite: (arrival: string) => ({
@@ -154,6 +209,45 @@ const click = Effect.fn("SessionReferrer.click")(function*(page: Page.Page, butt
   for (const type of ["mousePressed", "mouseReleased"] as const) {
     yield* page.send("Input.dispatchMouseEvent", { type, x: 200, y: 100, button, clickCount: 1 })
   }
+})
+
+/**
+ * A browser that keeps its NetLog, with Google's host mapped to a loopback
+ * listener that counts the connections opened to it and closes each, and,
+ * once the browser has closed, the preconnects it asked for to Google's
+ * origin and the connections it opened there.
+ */
+const withGoogleCounted = Effect.fn("SessionReferrer.withGoogleCounted")(function*() {
+  let connections = 0
+  const google = yield* listen(createTcpServer((socket) => {
+    connections++
+    socket.destroy()
+  }))
+  const fileSystem = yield* FileSystem.FileSystem
+  const logPath = `${yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-session-referrer-" })}/netlog.json`
+  const connection = yield* launch([
+    `--log-net-log=${logPath}`,
+    `--host-resolver-rules=MAP www.google.com 127.0.0.1:${google}, EXCLUDE 127.0.0.1, EXCLUDE localhost`
+  ])
+  const closed = Effect.fn("SessionReferrer.closed")(function*() {
+    // Whatever the browser would open at a navigation's start has been asked for once the page has loaded.
+    yield* connection.send("Browser.close").pipe(Effect.ignore)
+    assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
+    const log = yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(logPath))
+    return { preconnects: yield* preconnectGroups(log, "www.google.com"), connections }
+  })
+  return { connection, closed }
+})
+
+/** The page's title, once it is `expected`, or what it is after a few seconds. */
+const titleOf = Effect.fn("SessionReferrer.titleOf")(function*(page: Page.Page, expected: string) {
+  let title = ""
+  for (let polls = 0; polls < 100 && title !== expected; polls++) {
+    const read = yield* page.send("Runtime.evaluate", { expression: "document.title", returnByValue: true })
+    title = typeof read.result.value === "string" ? read.result.value : ""
+    if (title !== expected) yield* Effect.sleep("50 millis")
+  }
+  return title
 })
 
 /** Checks that no request the fixture received sent a referer with `Sec-Fetch-Site: none`. */
@@ -270,14 +364,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
           yield* connection.send("Xrio.navigateThrough", {
             targetId: page.targetId,
             url: referred.target,
-            through: referred.goto,
+            through: referred.through,
             referrer: referred.referring
           })
           // Fetch is shown the responses as for a redirect from the network: the page sent through's 302, which
           // is sent on, then the page's own. Nothing of the request for the page sent through was sent.
           assert.deepStrictEqual(
             paused,
-            responses ? [{ url: referred.goto, status: 302 }, { url: referred.target, status: 200 }] : [],
+            responses ? [{ url: referred.through, status: 302 }, { url: referred.target, status: 200 }] : [],
             name
           )
           const view = yield* served.viewOf(name)
@@ -302,18 +396,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
     () =>
       Effect.gen(function*() {
         const served = yield* fixture()
-        // Google's host, mapped to a listener that counts the connections it is opened.
-        let connections = 0
-        const google = yield* listen(createTcpServer((socket) => {
-          connections++
-          socket.destroy()
-        }))
-        const fileSystem = yield* FileSystem.FileSystem
-        const logPath = `${yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-session-referrer-" })}/netlog.json`
-        const connection = yield* launch([
-          `--log-net-log=${logPath}`,
-          `--host-resolver-rules=MAP www.google.com 127.0.0.1:${google}, EXCLUDE 127.0.0.1, EXCLUDE localhost`
-        ])
+        const { connection, closed } = yield* withGoogleCounted()
         // A link on Google's results, through its redirecting page, which the browser answers.
         const { target } = served.fromAnotherSite("through-google")
         const goto = `https://www.google.com/goto?${new URLSearchParams({ url: target }).toString()}`
@@ -328,14 +411,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         assert.strictEqual((yield* served.viewOf("through-google")).referrer, "https://www.google.com/")
         const [request = []] = yield* served.arrivals("through-google", 1)
         assert.strictEqual(headerValue(request, "sec-fetch-site"), "cross-site")
-        // Whatever the browser would open at the navigation's start has been asked for once the page has loaded.
-        yield* connection.send("Browser.close").pipe(Effect.ignore)
-        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
-        const log = yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(logPath))
-        assert.deepStrictEqual(
-          { preconnects: yield* preconnectGroups(log, "www.google.com"), connections },
-          { preconnects: [], connections: 0 }
-        )
+        assert.deepStrictEqual(yield* closed(), { preconnects: [], connections: 0 })
       })
   )
 
@@ -355,7 +431,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         const navigated = yield* connection.send("Xrio.navigateThrough", {
           targetId: page.targetId,
           url: answered.target,
-          through: answered.goto
+          through: answered.through
         })
         assert.isUndefined(navigated.errorText)
         const hints = (arrival: string) =>
@@ -395,12 +471,93 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         yield* connection.send("Xrio.navigateThrough", {
           targetId: page.targetId,
           url: referred.target,
-          through: referred.goto
+          through: referred.through
         })
         assert.deepStrictEqual(reports, [
-          { url: referred.goto, redirectStatus: undefined },
+          { url: referred.through, redirectStatus: undefined },
           { url: referred.target, redirectStatus: 302 }
         ])
+      })
+  )
+
+  // The trust store for the fixture's TLS origin is an NSS store, which Linux alone reads.
+  it.effect.skipIf(!onLinux)(
+    "a navigation sent through a page the browser answers is answered before a service worker for that page sees it",
+    () =>
+      Effect.gen(function*() {
+        const served = yield* fixture()
+        const connection = yield* launch([], undefined, { XDG_DATA_HOME: yield* trustDirectory() })
+        const context = yield* BrowserContext.make(connection)
+        // A worker active for the page's origin, which answers a navigation to it from DevTools itself.
+        assert.strictEqual(yield* titleOf(yield* openPageIn(context, served.secureUrl("/worker")), "ready"), "ready")
+        const { target, through } = served.throughSecure("worker", "/goto")
+        const plain = yield* Page.open(context)
+        yield* plain.send("Page.navigate", { url: through })
+        assert.strictEqual(yield* titleOf(plain, "worker"), "worker")
+        // Sent through that page, the navigation is answered first, and arrives.
+        const page = yield* Page.open(context)
+        const navigated = yield* connection.send("Xrio.navigateThrough", {
+          targetId: page.targetId,
+          url: target,
+          through
+        })
+        assert.isUndefined(navigated.errorText)
+        assert.strictEqual((yield* served.viewOf("worker")).redirectCount, "0")
+        // Neither navigation reached the page's server.
+        assert.isUndefined(served.received.find(({ target: sent }) => sent.startsWith("/goto?")))
+      })
+  )
+
+  it.effect.skipIf(!onLinux)(
+    "a navigation sent through the page a tab shows is answered all the same",
+    () =>
+      Effect.gen(function*() {
+        const served = yield* fixture()
+        const connection = yield* launch([], undefined, { XDG_DATA_HOME: yield* trustDirectory() })
+        const { target, through } = served.throughSecure("shown", "/stay")
+        // The tab shows the page first, from its server.
+        const page = yield* openPageIn(yield* BrowserContext.make(connection), through)
+        const navigated = yield* connection.send("Xrio.navigateThrough", {
+          targetId: page.targetId,
+          url: target,
+          through
+        })
+        assert.isUndefined(navigated.errorText)
+        yield* served.viewOf("shown")
+        // The server was asked for the page once, by the tab's first visit.
+        assert.lengthOf(served.received.filter(({ target: sent }) => sent.startsWith("/stay?")), 1)
+      })
+  )
+
+  it.effect.skipIf(!onLinux)(
+    "a navigation sent through a page of its URL's own origin the browser answers reads as the network's redirect on that origin",
+    () =>
+      Effect.gen(function*() {
+        const served = yield* fixture()
+        const connection = yield* launch([], undefined, { XDG_DATA_HOME: yield* trustDirectory() })
+        // Through the origin's own redirect, from the network.
+        const network = served.sameOrigin("same-network")
+        const networkPage = yield* Page.open(yield* BrowserContext.make(connection))
+        assert.isUndefined((yield* networkPage.send("Page.navigate", { url: network.through })).errorText)
+        // Through the same page, which the browser answers.
+        const answered = served.sameOrigin("same-answered")
+        const page = yield* Page.open(yield* BrowserContext.make(connection))
+        const navigated = yield* connection.send("Xrio.navigateThrough", {
+          targetId: page.targetId,
+          url: answered.target,
+          through: answered.through
+        })
+        assert.isUndefined(navigated.errorText)
+        const [byNetwork = []] = yield* served.arrivals("same-network", 1)
+        const [byAnswer = []] = yield* served.arrivals("same-answered", 1)
+        assert.deepStrictEqual(byAnswer, byNetwork)
+        const view = yield* served.viewOf("same-answered")
+        assert.deepStrictEqual(view, yield* served.viewOf("same-network"))
+        // A redirect on the page's own origin counts, as the network's does.
+        assert.strictEqual(view.redirectCount, "1")
+        const sentThrough = (arrival: string) =>
+          served.received.filter(({ target: sent }) => sent.startsWith("/goto?") && sent.includes(arrival)).length
+        assert.deepStrictEqual([sentThrough("same-network"), sentThrough("same-answered")], [1, 0])
       })
   )
 
@@ -408,30 +565,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
     "a Session's navigation given a referrer of its own origin, which no client of DevTools answers, keeps Chrome's preconnects",
     () =>
       Effect.gen(function*() {
-        // Google's host, mapped to a listener that counts the connections it is opened, and closes each.
-        let connections = 0
-        const google = yield* listen(createTcpServer((socket) => {
-          connections++
-          socket.destroy()
-        }))
-        const fileSystem = yield* FileSystem.FileSystem
-        const logPath = `${yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-session-referrer-" })}/netlog.json`
-        const connection = yield* launch([
-          `--log-net-log=${logPath}`,
-          `--host-resolver-rules=MAP www.google.com 127.0.0.1:${google}, EXCLUDE 127.0.0.1, EXCLUDE localhost`
-        ])
-        // A link on Google's results to another page of Google's, which goes to the network: only the
-        // arrival through the page the Engine answers itself starts without Chrome's preconnects.
+        const { connection, closed } = yield* withGoogleCounted()
+        // A link on Google's results to another page of Google's, which goes to the network: only a navigation
+        // sent through a page the browser answers starts without Chrome's preconnects.
         const page = yield* Page.open(yield* BrowserContext.make(connection))
         yield* page.send("Page.navigate", {
           url: "https://www.google.com/search?q=rivers",
           referrer: "https://www.google.com/",
           referrerPolicy: "origin"
         })
-        yield* connection.send("Browser.close").pipe(Effect.ignore)
-        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
-        const log = yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(logPath))
-        const preconnects = yield* preconnectGroups(log, "www.google.com")
+        const { preconnects, connections } = yield* closed()
         // The navigation's own preconnects, as Chrome starts them: at least one socket asked for ahead of it.
         assert.isAbove(preconnects.length, 0, `preconnects ${JSON.stringify(preconnects)}, connections ${connections}`)
         assert.isAbove(connections, 0)
@@ -442,20 +585,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
     "a Session's navigation given a referrer of its own origin, which a client of DevTools pauses before it is sent and sends on, keeps Chrome's preconnects",
     () =>
       Effect.gen(function*() {
-        // Google's host, mapped to a listener that counts the connections it is opened, and closes each.
-        let connections = 0
-        const google = yield* listen(createTcpServer((socket) => {
-          connections++
-          socket.destroy()
-        }))
-        const fileSystem = yield* FileSystem.FileSystem
-        const logPath = `${yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-session-referrer-" })}/netlog.json`
-        const connection = yield* launch([
-          `--log-net-log=${logPath}`,
-          `--host-resolver-rules=MAP www.google.com 127.0.0.1:${google}, EXCLUDE 127.0.0.1, EXCLUDE localhost`
-        ])
-        // Paused before it is sent, as the arrival's page is, but sent on, and with no mark that the client
-        // answers it: it goes to the network, so it starts as Chrome's does.
+        const { connection, closed } = yield* withGoogleCounted()
+        // Paused before it is sent, and sent on: it goes to the network, so it starts as Chrome's does.
         const url = "https://www.google.com/search?q=rivers"
         const page = yield* Page.open(yield* BrowserContext.make(connection))
         const paused = yield* page.listen("Fetch.requestPaused")
@@ -467,10 +598,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
           patterns: [{ urlPattern: url.replace(/[*?\\]/g, "\\$&"), resourceType: "Document", requestStage: "Request" }]
         })
         yield* page.send("Page.navigate", { url, referrer: "https://www.google.com/", referrerPolicy: "origin" })
-        yield* connection.send("Browser.close").pipe(Effect.ignore)
-        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
-        const log = yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(logPath))
-        const preconnects = yield* preconnectGroups(log, "www.google.com")
+        const { preconnects, connections } = yield* closed()
         assert.isAbove(preconnects.length, 0, `preconnects ${JSON.stringify(preconnects)}, connections ${connections}`)
         assert.isAbove(connections, 0)
       })

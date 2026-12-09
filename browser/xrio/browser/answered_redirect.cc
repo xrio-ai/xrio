@@ -16,4 +16,9 @@ void GiveAnsweredRedirect(const GURL& from,
   request.trusted_params->answered_redirect_to = to;
 }
 
+bool IsForThePageSentThrough(const network::ResourceRequest& request) {
+  return request.trusted_params &&
+         request.trusted_params->answered_redirect_from == request.url;
+}
+
 }  // namespace xrio

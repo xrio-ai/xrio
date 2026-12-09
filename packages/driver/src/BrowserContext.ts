@@ -134,6 +134,9 @@ export const setEarlyHintsIgnored = Effect.fn("BrowserContext.setEarlyHintsIgnor
  * to `params.url` before it is sent, as a link does that leads through a
  * redirecting page. It answers as `Page.navigate` does, once the navigation
  * has committed or failed, so it is sent with `options` as that command is.
+ * The page must be a Session's, and `params.through` an https URL without a
+ * fragment: an http page could be upgraded to https before its request is
+ * sent, and the upgraded request would not be answered.
  * Only Xrio Browser knows the command; any other Chrome refuses it as one it
  * lacks. See `Xrio.NavigateThroughParams`.
  */

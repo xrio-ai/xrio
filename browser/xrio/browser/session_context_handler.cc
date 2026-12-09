@@ -51,6 +51,7 @@
 #include "ui/gfx/switches.h"
 #include "ui/gl/gl_switches.h"
 #include "url/gurl.h"
+#include "url/url_constants.h"
 #include "xrio/browser/linux_fonts.h"
 #include "xrio/browser/session_context.h"
 #include "xrio/browser/session_fonts.h"
@@ -924,11 +925,22 @@ void SessionContextHandler::NavigateThrough(
         Response::InvalidParams("The URL is not a valid http or https URL"));
     return;
   }
+  // An https page alone: an http one could be upgraded to https before it is
+  // sent, which would make its request one the network service does not
+  // answer.
   const GURL from(through);
-  if (!from.is_valid() || !from.SchemeIsHTTPOrHTTPS() || from.has_ref()) {
+  if (!from.is_valid() || !from.SchemeIs(url::kHttpsScheme) ||
+      from.has_ref()) {
     callback->sendFailure(Response::InvalidParams(
-        "The page to send the navigation through is not a valid http or "
-        "https URL without a fragment"));
+        "The page to send the navigation through is not a valid https URL "
+        "without a fragment"));
+    return;
+  }
+  // A Session's page alone, whose navigations from DevTools start as a link
+  // on their referrer's page does.
+  if (!IsSessionContext(*web_contents->GetBrowserContext())) {
+    callback->sendFailure(
+        Response::InvalidParams("The page is not in a Session's context"));
     return;
   }
   std::vector<content::protocol::PageHandler*> pages =

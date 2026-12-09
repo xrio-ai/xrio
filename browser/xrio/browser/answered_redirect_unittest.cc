@@ -14,7 +14,7 @@
 namespace content {
 namespace {
 
-// Google's redirecting page, as the Engine's arrival is sent through it.
+// A redirecting page, and the page it leads to, as a test's fixture.
 constexpr char kThrough[] = "https://www.google.com/goto?url=https://a.test/";
 constexpr char kTo[] = "https://a.test/";
 

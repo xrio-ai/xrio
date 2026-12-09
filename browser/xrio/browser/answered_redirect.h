@@ -22,6 +22,12 @@ void GiveAnsweredRedirect(const GURL& from,
                           const GURL& to,
                           network::ResourceRequest& request);
 
+// Whether `request` is for the page its navigation is sent through, as its
+// first request is, or a restart's from it: no interceptor of the navigation's
+// loader, such as a service worker for that page, may take it, and it goes to
+// the network service, which answers it.
+bool IsForThePageSentThrough(const network::ResourceRequest& request);
+
 }  // namespace xrio
 
 #endif  // XRIO_BROWSER_ANSWERED_REDIRECT_H_

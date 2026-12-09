@@ -25480,9 +25480,12 @@ export declare namespace Xrio {
      * navigation starts, is sent. The browser opens no connection ahead of the
      * navigation for `through`'s origin. It answers as Page.navigate does, once
      * the navigation has committed or failed. A target id that names no target
-     * of type `page`, as a tab's does, or a page no DevTools session is attached
-     * to, is refused, and so is a `url` or `through` other than a valid http or
-     * https URL, or a `through` with a fragment, before anything starts.
+     * of type `page`, as a tab's does, a page outside a Session's context, or a
+     * page no DevTools session is attached to, is refused, and so is a `url`
+     * other than a valid http or https URL, or a `through` other than a valid
+     * https URL without a fragment, before anything starts: an http page could
+     * be upgraded to https before its request is sent, and the upgraded request
+     * would not be answered.
      */
     export interface NavigateThroughParams {
       /**
@@ -25495,7 +25498,7 @@ export declare namespace Xrio {
        */
       readonly url: string
       /**
-       * The page the navigation is sent through, an http or https URL with no
+       * The page the navigation is sent through, an https URL with no
        * fragment.
        */
       readonly through: string

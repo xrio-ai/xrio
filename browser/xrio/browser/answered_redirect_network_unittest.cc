@@ -68,10 +68,15 @@ class AnsweredRedirectNetworkTest : public testing::Test {
     ASSERT_TRUE(server_.Start());
   }
 
+  // The server stops, and its handlers end, before the state they write goes.
+  void TearDown() override {
+    ASSERT_TRUE(server_.ShutdownAndWaitUntilComplete());
+  }
+
  protected:
-  // `/redirect` answers with a redirect to `/target?network`, and every other
-  // path with an empty page; the headers of each request are kept, by path
-  // and query, in the order sent.
+  // `/redirect` answers with a redirect to `/target?network`, `/bounce` with
+  // one back to `/goto`, and every other path with an empty page; the headers
+  // of each request are kept, by path and query, in the order sent.
   std::unique_ptr<net::test_server::HttpResponse> Answer(
       const net::test_server::HttpRequest& request) {
     {
@@ -84,9 +89,12 @@ class AnsweredRedirectNetworkTest : public testing::Test {
               : request.all_headers.substr(end_of_line + 2);
     }
     auto response = std::make_unique<net::test_server::BasicHttpResponse>();
-    if (request.relative_url == "/redirect") {
+    if (request.relative_url == "/redirect" ||
+        request.relative_url == "/bounce") {
       response->set_code(net::HTTP_FOUND);
-      response->AddCustomHeader("Location", "/target?network");
+      response->AddCustomHeader("Location", request.relative_url == "/bounce"
+                                                ? "/goto"
+                                                : "/target?network");
       return response;
     }
     response->set_content_type("text/html");
@@ -177,6 +185,29 @@ TEST_F(AnsweredRedirectNetworkTest, FollowsItAsARedirectFromTheNetwork) {
       << *network;
   EXPECT_EQ(*network, *answered);
   EXPECT_FALSE(Received("/goto"));
+}
+
+// Only the chain's first request for the page sent through is answered: a
+// redirect that leads back there leads to the network.
+TEST_F(AnsweredRedirectNetworkTest, SendsARequestARedirectLedThereOn) {
+  network::TestURLLoaderClient client;
+  mojo::Remote<network::mojom::URLLoader> loader;
+  Partition().GetURLLoaderFactoryForBrowserProcess()->CreateLoaderAndStart(
+      loader.BindNewPipeAndPassReceiver(), /*request_id=*/1,
+      network::mojom::kURLLoadOptionNone,
+      Navigation(server_.GetURL("/goto"), server_.GetURL("/bounce")),
+      client.CreateRemote(),
+      net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
+  // The answer, to `/bounce`, then the server's own redirect back to `/goto`.
+  for (int redirect = 0; redirect < 2; ++redirect) {
+    client.RunUntilRedirectReceived();
+    client.ClearHasReceivedRedirect();
+    loader->FollowRedirect({}, std::nullopt);
+  }
+  client.RunUntilComplete();
+  EXPECT_EQ(net::OK, client.completion_status().error_code);
+  EXPECT_TRUE(Received("/bounce"));
+  EXPECT_TRUE(Received("/goto"));
 }
 
 // A request that is not a navigation's goes to the network, the redirect in

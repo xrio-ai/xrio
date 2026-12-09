@@ -26,8 +26,10 @@
 #include "content/browser/storage_partition_impl.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_manager_delegate.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/test/test_browser_context.h"
 #include "content/public/test/test_devtools_protocol_client.h"
+#include "content/test/test_web_contents.h"
 #include "media/capabilities/in_memory_video_decode_stats_db_impl.h"
 #include "media/mojo/mojom/media_types.mojom.h"
 #include "media/mojo/services/video_decode_perf_history.h"
@@ -530,38 +532,54 @@ TEST_F(SessionContextTest, SetEarlyHintsIgnoredNeedsAContext) {
   }
 }
 
-// A navigation sent through a page names the page by its target, and starts
-// only from a DevTools session attached to it, to valid http or https URLs,
-// the page sent through without a fragment: anything else is refused before
-// anything starts.
-TEST_F(SessionContextTest, NavigateThroughNeedsAPageAndWebURLs) {
+// A navigation sent through a page names the page by its target, a Session's
+// page, and starts only from a DevTools session attached to it, to a valid
+// http or https URL through a valid https page without a fragment: anything
+// else is refused before anything starts.
+TEST_F(SessionContextTest, NavigateThroughNeedsASessionsPageAndWebURLs) {
   SessionContextProtocolClient client;
   client.AttachToBrowserTarget();
   base::ScopedClosureRunner detach_client(
       base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
                      base::Unretained(&client)));
-  const std::string target_id =
+  // A regular profile's page, and a Session's, which no DevTools session is
+  // attached to.
+  const std::string regular_page =
       DevToolsAgentHost::GetOrCreateFor(web_contents())->GetId();
+  base::ScopedTempDir user_data_directory;
+  ASSERT_TRUE(user_data_directory.CreateUniqueTempDir());
+  TestBrowserContext session;
+  session.set_is_off_the_record(true);
+  xrio::MarkSessionContext(session, user_data_directory.GetPath());
+  std::unique_ptr<WebContents> session_page =
+      TestWebContents::Create(&session, SiteInstance::Create(&session));
+  const std::string session_target =
+      DevToolsAgentHost::GetOrCreateFor(session_page.get())->GetId();
+  const std::string not_a_page_url = "The URL is not a valid http or https URL";
+  const std::string not_an_https_page =
+      "The page to send the navigation through is not a valid https URL "
+      "without a fragment";
   struct Refusal {
-    const char* target_id;
-    const char* url;
-    const char* through;
-    const char* message;
+    std::string target_id;
+    std::string url;
+    std::string through;
+    std::string message;
   };
   const Refusal refusals[] = {
       {"no-such-target", "https://a.test/", "https://b.test/goto",
        "No page with the given target id found"},
-      {target_id.c_str(), "https://", "https://b.test/goto",
-       "The URL is not a valid http or https URL"},
-      {target_id.c_str(), "data:text/plain,x", "https://b.test/goto",
-       "The URL is not a valid http or https URL"},
-      {target_id.c_str(), "https://a.test/", "data:text/plain,x",
-       "The page to send the navigation through is not a valid http or https "
-       "URL without a fragment"},
-      {target_id.c_str(), "https://a.test/", "https://b.test/goto#",
-       "The page to send the navigation through is not a valid http or https "
-       "URL without a fragment"},
-      {target_id.c_str(), "https://a.test/", "https://b.test/goto",
+      {session_target, "https://", "https://b.test/goto", not_a_page_url},
+      {session_target, "data:text/plain,x", "https://b.test/goto",
+       not_a_page_url},
+      {session_target, "https://a.test/", "data:text/plain,x",
+       not_an_https_page},
+      {session_target, "https://a.test/", "http://b.test/goto",
+       not_an_https_page},
+      {session_target, "https://a.test/", "https://b.test/goto#",
+       not_an_https_page},
+      {regular_page, "https://a.test/", "https://b.test/goto",
+       "The page is not in a Session's context"},
+      {session_target, "https://a.test/", "https://b.test/goto",
        "No DevTools session is attached to the page"},
   };
   for (const Refusal& refusal : refusals) {
@@ -576,6 +594,7 @@ TEST_F(SessionContextTest, NavigateThroughNeedsAPageAndWebURLs) {
     ASSERT_TRUE(message);
     EXPECT_EQ(*message, refusal.message);
   }
+  session_page.reset();
 }
 
 // Whether a Session's proxy carries UDP reaches its renderers' preferences,
