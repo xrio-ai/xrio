@@ -47,6 +47,10 @@ name: Release pull request
 # out, and nothing is closed, as open-release-pr.sh says. The release
 # commit itself is still written where dependencies run, so the release pull
 # request is read by a person and by CI like any other before it merges.
+# The changelog's prose comes from the Changesets notes, whose pull requests
+# already passed the public text check. The built-in formatter adds release
+# metadata and the commits that added the notes. test-version-release.sh
+# holds that input path, so the branch push relies on the earlier check.
 # test-release-pr-workflow.mjs holds the workflow to these rules.
 on:
   # push:

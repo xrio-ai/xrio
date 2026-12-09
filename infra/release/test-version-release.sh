@@ -40,7 +40,7 @@ start() { # [<name>=<head lines>...]
   git -C "$repo" clean -q -f -d -e /node_modules
   git -C "$repo" checkout -q -B case main
   for entry in "$@"; do put ".changeset/${entry%%=*}.md" "$(printf -- '---\n%s---\n\nThe command reads its settings again.\n' "${entry#*=}")"; done
-  commit "notes"
+  commit "Fixture pull request title (#101)"
   case_base=$(git -C "$repo" rev-parse HEAD)
   git -C "$repo" checkout -q --detach
   git -C "$repo" branch -q -f main-of-case main
@@ -120,6 +120,14 @@ cannot() { # <what it says> <the case>
 bash "$here/fixtures/release-workspace.sh" "$repo" "$source_repo"
 released=(apps/xrio packages/contract packages/sdk packages/engine packages/driver packages/content)
 
+# A formatter that fetches or reads more text would invalidate the release
+# branch's reliance on the public text check of the notes' pull requests.
+node -e '
+  const assert = require("node:assert/strict")
+  const config = require(process.argv[1])
+  assert.equal(config.changelog, "@changesets/cli/changelog", "use the built-in Git changelog formatter without options")
+' "$repo/.changeset/config.json"
+
 # No note, an empty note, or a note of a package outside the release: no release.
 start
 no_release "no note"
@@ -134,8 +142,24 @@ end
 # A patch note: every released package and the Python SDK at 0.0.1, the note
 # removed, and the commit read by check-release-note.sh as a release.
 start "settings-read-again=\"xrio-dev\": patch"$'\n'
+note_commit=$case_base
+# The formatter names the commit that added the note. Give the tip a
+# different subject and number so neither can stand in for the note.
+commit "Unrelated pull request title (#102)"
+case_base=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" branch -q -f main "$case_base"
 writes 0.0.1 "a patch note"
-grep -qF "The command reads its settings again." "$repo/apps/xrio/CHANGELOG.md" || fail "the changelog does not hold the note"
+cat >"$work/expected-changelog" <<EOF
+# xrio-dev
+
+## 0.0.1
+
+### Patch Changes
+
+- ${note_commit:0:7}: The command reads its settings again.
+EOF
+diff -u "$work/expected-changelog" "$repo/apps/xrio/CHANGELOG.md" ||
+  fail "the changelog must contain only the note, its source commit and release formatting"
 { grep -qxF 'description = """' "$repo/sdks/python/pyproject.toml" && grep -qxF 'version = "0.0.0"' "$repo/sdks/python/pyproject.toml"; } ||
   fail "the description's text was changed"
 grep -qxF 'version = "0.0.1" # one version for every package' "$repo/sdks/python/pyproject.toml" ||
