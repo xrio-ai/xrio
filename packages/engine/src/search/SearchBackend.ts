@@ -70,24 +70,14 @@ export interface FetchedPage {
 }
 
 /**
- * Why a backend read a results page as degraded: the search engine reached
- * it by redirecting its first load (`redirected`); under half of its
- * results hold a word of the query (`offTopic`); the query has no word to
- * judge its results by (`nothingToJudge`); it says the search found
- * nothing where only a page a browser built may (`unconfirmedNoResults`);
- * it shows fewer results than a first page holds without saying the search
- * found no more (`thin`); most of its results' titles are in another script
- * than the query (`decoys`); or it shows it answered another query than the
- * one asked (`otherQuery`).
+ * Why a backend read a results page as degraded by what the page shows of
+ * itself: the search engine reached it by redirecting its first load
+ * (`redirected`); it shows it answered another query than the one asked
+ * (`otherQuery`); or it says the search found nothing where only a page a
+ * browser built may (`unconfirmedNoResults`). Its results are judged apart,
+ * by the Searcher (`Topic.ResultsDegradation`).
  */
-export type Degradation =
-  | "redirected"
-  | "offTopic"
-  | "nothingToJudge"
-  | "unconfirmedNoResults"
-  | "thin"
-  | "decoys"
-  | "otherQuery"
+export type PageDegradation = "redirected" | "otherQuery" | "unconfirmedNoResults"
 
 /**
  * What a backend read on a results page: its organic results, at least
@@ -109,7 +99,7 @@ export type PageReading =
     readonly hasNextPage: boolean
   }
   | { readonly _tag: "NoResults"; readonly extras: PageExtras }
-  | { readonly _tag: "Degraded"; readonly reason: Degradation }
+  | { readonly _tag: "Degraded"; readonly reason: PageDegradation }
   /** `reason`, when given, says why, as a page that stopped showing more results when its actions asked. */
   | { readonly _tag: "Unrecognized"; readonly reason?: string }
 

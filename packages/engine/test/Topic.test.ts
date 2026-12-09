@@ -1,7 +1,65 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { holdsAWord, inOtherScripts, normalized, queryWords, sameQuery, scriptsOf } from "../src/search/Topic.ts"
+import { SearchLanguage } from "xrio-contract"
+import {
+  degradationOf,
+  holdsAWord,
+  inOtherScripts,
+  type JudgedResult,
+  normalized,
+  queryWords,
+  sameQuery,
+  scriptsOf
+} from "../src/search/Topic.ts"
+
+/** `count` results about night trains. */
+const onTopic = (count: number): Array<JudgedResult> =>
+  Array.from({ length: count }, (_, index) => ({
+    title: `Night trains of line ${index + 1}`,
+    url: `https://example.com/lines/${index + 1}`
+  }))
+
+/** `count` results about garden furniture, which holds no word of the queries below. */
+const elsewhere = (count: number): Array<JudgedResult> =>
+  Array.from({ length: count }, (_, index) => ({
+    title: `Garden furniture ${index + 1}`,
+    url: `https://example.net/garden/${index + 1}`,
+    snippet: "Chairs and tables."
+  }))
+
+/** `count` results about night trains, each titled in another script than the query's. */
+const decoys = (count: number): Array<JudgedResult> =>
+  Array.from({ length: count }, (_, index) => ({
+    title: `Ночные поезда ${index}`,
+    url: `https://example.org/night-trains/${index}`
+  }))
+
+/** `count` results whose titles hold no word of the query, each with `part` in place of its own. */
+const holding = (count: number, part: Partial<JudgedResult>): Array<JudgedResult> =>
+  Array.from({ length: count }, (_, index) => ({
+    title: `Timetables ${index + 1}`,
+    url: `https://example.org/${index + 1}`,
+    ...part
+  }))
+
+const language = Schema.decodeSync(SearchLanguage)
+
+/** Why `results` of the first page of `query`, for a Search that wants ten, are degraded. */
+const judged = (results: ReadonlyArray<JudgedResult>, query = "night trains", options: {
+  readonly page?: number
+  readonly wanted?: number
+  readonly language?: string
+} = {}) =>
+  degradationOf(
+    {
+      query,
+      page: options.page ?? 0,
+      ...(options.language === undefined ? {} : { language: language(options.language) })
+    },
+    results,
+    options.wanted ?? 10
+  )
 
 describe("A query's topic", () => {
   it("takes a query's words by word segmentation, normalized, without stop words and short words", () => {
@@ -36,32 +94,42 @@ describe("A query's topic", () => {
     }
   )
 
-  it.prop("finds each of a query's words in a text that holds the query", [Schema.String], ([query]) => {
+  it.prop("finds a word of a query in a text that holds the query between spaces", [Schema.String], ([query]) => {
     const words = queryWords(query)
     if (words.size > 0) assert.isTrue(holdsAWord(words, [`before ${query} after`]))
   })
 
-  it("finds a word inside a longer one, in any of a result's texts, and none in a text that holds none", () => {
+  it("finds a query's word as a word of a text, or with a short ending, and not inside another word", () => {
     const words = queryWords("night trains")
-    assert.isTrue(holdsAWord(words, [undefined, "https://example.org/sleeper-trains"]))
-    assert.isTrue(holdsAWord(words, ["Overnight", undefined]))
-    assert.isFalse(holdsAWord(words, ["Garden furniture", undefined, "https://example.net/garden"]))
+    assert.isTrue(holdsAWord(words, [undefined, "Sleeper train timetables"]))
+    assert.isTrue(holdsAWord(words, ["example.org/sleeper-trains"]))
+    assert.isFalse(holdsAWord(words, ["Overnight", undefined]))
+    assert.isFalse(holdsAWord(queryWords("cat adoption"), ["Electrical catalogue", "All categories"]))
+    assert.isTrue(holdsAWord(queryWords("cat adoption"), ["Cats near you"]))
     assert.isFalse(holdsAWord(new Set(), ["night trains"]))
+    // A word of a script that joins its words is found inside a text's own.
+    assert.isTrue(holdsAWord(queryWords("東京"), ["東京都の天気"]))
   })
 
-  it("tells a text mostly in another script than the query's", () => {
+  it("tells a text mostly in another script than the query's and its language's", () => {
     const latin = scriptsOf("night trains 2026")
     assert.isDefined(latin)
     if (latin === undefined) return
     assert.isTrue(inOtherScripts(latin, "Ночные поезда"))
     assert.isFalse(inOtherScripts(latin, "Night trains: Ночные"))
     assert.isFalse(inOtherScripts(latin, "2026"))
-    // Chinese and Japanese scripts are one, since a Japanese text mixes them.
-    const japanese = scriptsOf("東京")
+    // Chinese and Japanese scripts are one, since a Japanese text mixes them,
+    // and the prolonged sound mark is kana's.
+    const japanese = scriptsOf("コーヒー")
     assert.isDefined(japanese)
     if (japanese === undefined) return
-    assert.isFalse(inOtherScripts(japanese, "とうきょうの天気"))
-    assert.isTrue(inOtherScripts(japanese, "Tokyo weather"))
+    assert.isFalse(inOtherScripts(japanese, "東京のコーヒー"))
+    assert.isTrue(inOtherScripts(japanese, "Мебель для сада"))
+    // A language asked for adds its scripts.
+    const asked = scriptsOf("sakura", language("ja"))
+    assert.isDefined(asked)
+    if (asked === undefined) return
+    assert.isFalse(inOtherScripts(asked, "桜の名所"))
     // A query of no letter, or of a script not told apart, judges no text.
     assert.isUndefined(scriptsOf("2026"))
     assert.isUndefined(scriptsOf("ᐃᓄᒃᑎᑐᑦ"))
@@ -71,5 +139,87 @@ describe("A query's topic", () => {
     assert.isTrue(sameQuery("night trains", "  Night   TRAINS "))
     assert.isTrue(sameQuery("ｎｉｇｈｔ", "night"))
     assert.isFalse(sameQuery("night trains", "night"))
+  })
+})
+
+describe("Judging the results a page adds", () => {
+  it("finds results about the query not degraded", () => {
+    assert.isUndefined(judged(onTopic(10)))
+  })
+
+  it("finds a query with no word to judge its results by degraded", () => {
+    for (const query of ["who is it", "the who", "uk tv", "!!"]) {
+      assert.strictEqual(judged(onTopic(10), query), "nothingToJudge")
+    }
+  })
+
+  it("finds a first page that adds fewer than five results, or than the Search wants, thin", () => {
+    assert.strictEqual(judged(onTopic(4)), "thin")
+    assert.isUndefined(judged(onTopic(5)))
+    assert.isUndefined(judged(onTopic(3), "night trains", { wanted: 3 }))
+    assert.isUndefined(judged(onTopic(4), "night trains", { page: 1 }))
+  })
+
+  it("finds results whose titles are mostly in another script than the query and its language decoys", () => {
+    assert.strictEqual(judged([...decoys(6), ...onTopic(4)]), "decoys")
+    // Half is not most.
+    assert.isUndefined(judged([...decoys(5), ...onTopic(5)]))
+    // A query in that script reads them as its own.
+    assert.isUndefined(judged(decoys(10), "ночные поезда"))
+    // A Japanese query's prolonged sound mark keeps the check.
+    const furniture = Array.from({ length: 5 }, (_, index) => ({
+      title: `Мебель для сада ${index}`,
+      url: `https://example.net/${index}`,
+      snippet: "コーヒー"
+    }))
+    assert.strictEqual(judged(furniture, "コーヒー"), "decoys")
+    // Titles in the language asked for are no decoys.
+    const blossoms = Array.from({ length: 5 }, (_, index) => ({
+      title: `桜の名所 ${index}`,
+      url: `https://example.jp/sakura/${index}`
+    }))
+    assert.isUndefined(judged(blossoms, "sakura", { language: "ja" }))
+  })
+
+  it("finds results under half of which hold a word of the query off topic", () => {
+    assert.strictEqual(judged([...onTopic(4), ...elsewhere(6)]), "offTopic")
+    // Half is enough.
+    assert.isUndefined(judged([...onTopic(5), ...elsewhere(5)]))
+    // The one result a Search that wants one would return.
+    assert.strictEqual(judged(elsewhere(1), "night trains", { wanted: 1 }), "offTopic")
+  })
+
+  it("never counts the scheme every destination shares, nor a word inside another", () => {
+    assert.strictEqual(judged(elsewhere(5), "HTTPS certificate renewal"), "offTopic")
+    const catalogues = Array.from({ length: 5 }, (_, index) => ({
+      title: `Electrical catalogue ${index}`,
+      url: `https://example.net/categories/${index}`
+    }))
+    assert.strictEqual(judged(catalogues, "cat adoption"), "offTopic")
+  })
+
+  it("finds a word of the query in a result's snippet, its displayed URL or its destination, decoded", () => {
+    for (
+      const part of [
+        { snippet: "Every night of the week." },
+        { displayedUrl: "https://example.org › trains" },
+        { url: "https://example.org/sleeper-trains" }
+      ]
+    ) {
+      assert.isUndefined(judged(holding(5, part)))
+    }
+    const encoded = "https://example.org/%E5%A4%9C%E8%A1%8C%E5%88%97%E8%BB%8A"
+    for (const url of [encoded, `${encoded}?label=%E9`, `${encoded}/100%`]) {
+      assert.isUndefined(judged(holding(5, { title: "時刻表", url }), "夜行列車"))
+    }
+  })
+
+  it("judges a query in a script that writes words in one or two characters by those words", () => {
+    const tokyo = Array.from({ length: 5 }, (_, index) => ({
+      title: `東京の天気 ${index}`,
+      url: `https://example.jp/${index}`
+    }))
+    assert.isUndefined(judged(tokyo, "東京 天気"))
+    assert.strictEqual(judged(tokyo, "大阪 地図"), "offTopic")
   })
 })

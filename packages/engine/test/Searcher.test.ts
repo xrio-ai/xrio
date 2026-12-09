@@ -127,6 +127,30 @@ const refusedPageMeta: FailureMeta = {
   cost: { bytes: 10_485_760, browserMs: 40, price: 0.2 }
 }
 
+/**
+ * A Searcher whose Fetch answers each results page with `shown`, given
+ * how many Fetches came before, as a Fetch answers a page it read as the
+ * server sent it, and keeps the requests it was given. The Searcher reads
+ * a page by how its Fetch answered it, whatever Mode it asked for.
+ */
+const searcherServing = (shown: (asked: number) => Page) => {
+  const requests: Array<FetchRequest> = []
+  const searcher = searcherOver((request) => {
+    const page = answered(request, bingPage(shown(requests.length)))
+    requests.push(request)
+    return Effect.succeed({ ...page, meta: { ...page.meta, mode: "http" } })
+  })
+  return { requests, searcher }
+}
+
+/** `count` results about night trains, numbered from `from`. */
+const aboutTrains = (count: number, from = 1) =>
+  results(count, from).map((result) => ({ ...result, title: `Night trains, ${result.title}` }))
+
+/** `count` results about garden furniture, numbered from `from`. */
+const aboutGardens = (count: number, from = 1) =>
+  results(count, from).map((result) => ({ ...result, title: `Garden chairs, ${result.title}` }))
+
 /** A Search of "night trains" on the Bing backend, with what `fields` give. */
 const search = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> = {}) =>
   new SearchRequest({ query: "night trains", backend: "bing", ...fields })
@@ -442,22 +466,54 @@ describe("Searcher", () => {
       assert.include(error.message, "did not answer the query asked")
     }))
 
-  it.effect("fetches once more a page read as the server sent it whose results are not about the query asked", () =>
-    Effect.gen(function*() {
-      const requests: Array<FetchRequest> = []
-      const searcher = searcherOver((request) => {
-        requests.push(request)
-        // The first page's results are about something else; the second's about the query.
-        const shown = requests.length === 1
-          ? results(10)
-          : results(10).map((result) => ({ ...result, title: `Night trains, ${result.title}` }))
-        const page = answered(request, bingPage({ results: shown }))
-        return Effect.succeed({ ...page, meta: { ...page.meta, mode: "http" } })
-      })
-      const { data } = yield* searcher.search(search())
-      assert.strictEqual(requests.length, 2)
-      assert.strictEqual(data.results[0]?.title, "Night trains, Result 1")
-    }))
+  describe("a page read as the server sent it", () => {
+    it.effect("fetches once more a page whose results are not about the query asked", () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherServing((asked) => ({
+          results: asked === 0 ? results(10) : aboutTrains(10)
+        }))
+        const { data } = yield* searcher.search(search())
+        assert.strictEqual(requests.length, 2)
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 1")
+      }))
+
+    it.effect("judges a page by the results the Search would return, not those it leaves out", () =>
+      Effect.gen(function*() {
+        // Results about the query whose links lead nowhere a result may,
+        // beside results about something else that do.
+        const nowhere = aboutTrains(5).map((result, index) => ({
+          ...result,
+          url: `ftp://example.com/${index}`,
+          direct: true
+        }))
+        const unusable = searcherServing(() => ({ results: [...nowhere, ...aboutGardens(5, 6)] }))
+        const error = yield* unusable.searcher.search(search()).pipe(Effect.flip)
+        assert.strictEqual(unusable.requests.length, 2)
+        assert.strictEqual(error._tag, "Blocked")
+        // Five copies of one result are one result, which no first page is.
+        const copies = searcherServing(() => ({ results: Array.from({ length: 5 }, () => aboutTrains(1)[0]!) }))
+        assert.strictEqual((yield* copies.searcher.search(search()).pipe(Effect.flip))._tag, "Blocked")
+        assert.strictEqual(copies.requests.length, 2)
+      }))
+
+    it.effect("judges a page by the results the Search wants of it, not by those past its limit", () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherServing((asked) => ({
+          results: asked === 0 ? [...aboutGardens(5), ...aboutTrains(5, 6)] : aboutTrains(10)
+        }))
+        const { data } = yield* searcher.search(search({ limit: 5 }))
+        assert.strictEqual(requests.length, 2)
+        assert.deepStrictEqual(data.results.map((result) => result.title.split(",")[0]), Array(5).fill("Night trains"))
+      }))
+
+    it.effect("ends with Blocked when the page fetched once more is degraded too", () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherServing(() => ({ results: results(10) }))
+        const error = yield* searcher.search(search()).pipe(Effect.flip)
+        assert.strictEqual(requests.length, 2)
+        assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked", status: 200, attempts: 4 })
+      }))
+  })
 
   it.effect("reads a page that answered at once with a single Fetch", () =>
     Effect.gen(function*() {

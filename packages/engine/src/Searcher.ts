@@ -29,7 +29,8 @@ import * as Cost from "./Cost.ts"
 import { Fetcher, type FetchError } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { backends, backendsByDefault } from "./search/Backends.ts"
-import type { PageExtras, PageQuery, PageResult, SearchBackend } from "./search/SearchBackend.ts"
+import type { PageDegradation, PageExtras, PageQuery, PageResult, SearchBackend } from "./search/SearchBackend.ts"
+import * as Topic from "./search/Topic.ts"
 import * as TimeLimit from "./TimeLimit.ts"
 
 /** The least time a page's Fetch can be given (`FetchRequest.timeoutMs`). */
@@ -218,6 +219,33 @@ const resultOf = (
   }
 }
 
+/** Where a Search stands as it asks for a page: the URLs of its results so far, how many, and how many more it wants. */
+interface SoFar {
+  readonly seen: ReadonlySet<string>
+  readonly count: number
+  readonly wanted: number
+}
+
+/**
+ * The results `found`, a page's at `pageUrl`, adds to a Search that stands
+ * at `soFar`: each that leads to a URL a result may have and that no earlier
+ * result has, as {@link resultOf} gives it, at most as many as it wants;
+ * the Search's URLs with theirs; and how many of `found` lead nowhere a
+ * result may, counted until it has as many as it wants.
+ */
+const resultsAdded = (backend: SearchBackend, found: ReadonlyArray<PageResult>, pageUrl: URL, soFar: SoFar) => {
+  const seen = new Set(soFar.seen)
+  const added: Array<SearchResult> = []
+  let leadingNowhere = 0
+  for (const item of found) {
+    if (added.length === soFar.wanted) break
+    const result = resultOf(backend, item, pageUrl, soFar.count + added.length + 1, seen)
+    if (result === "nowhere") leadingNowhere++
+    else if (result !== "seen") added.push(result)
+  }
+  return { added, seen, leadingNowhere }
+}
+
 /** A Search's data: its results, with what a page shows beside them. */
 const dataWith = (
   results: ReadonlyArray<SearchResult>,
@@ -325,16 +353,21 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * The page of `query` on `backend`, fetched once, with `actions`, within
    * the time `run` has left and read, with its Fetch's response, or the
    * error its Fetch or its reading ended with. The Fetch's cost goes into
-   * the run's `spent`, whether it answers or fails, when its error gives one. A
-   * page the backend reads as degraded is given as such whatever its
-   * Verdict, so that it is asked for once more;
-   * any other page whose Verdict is not `ok` is no results page.
+   * the run's `spent`, whether it answers or fails, when its error gives one,
+   * with the results it adds to the Search as it stands at `soFar`. A page
+   * the backend reads as degraded is given as such whatever its Verdict, so
+   * that it is asked for once more; any other page whose Verdict is not `ok`
+   * is no results page. A page of results read as the server sent it is also
+   * degraded when the results it adds are (`Topic.degradationOf`): judged
+   * on those alone, so that a result the Search leaves out, or one past
+   * what it wants, never stands for one it returns.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
     query: PageQuery,
     url: HttpUrl,
     actions: ReadonlyArray<Action>,
+    soFar: SoFar,
     { requestId, spent, time }: SearchRun
   ) {
     const asked = yield* Monotonic.nowExact
@@ -409,13 +442,14 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
         scripts: (response.data.scripts ?? []).map((script) => script.value)
       }, query)
     const reading = read !== undefined && Result.isSuccess(read) ? read.success : undefined
-    if (reading?._tag === "Degraded") {
-      yield* Effect.annotateCurrentSpan({ "search.page.degraded": reading.reason })
+    const degraded = Effect.fn("Searcher.degraded")(function*(reason: PageDegradation | Topic.ResultsDegradation) {
+      yield* Effect.annotateCurrentSpan({ "search.page.degraded": reason })
       yield* Effect.logInfo("A results page was degraded").pipe(
-        Effect.annotateLogs({ backend: backend.name, page: query.page, reason: reading.reason })
+        Effect.annotateLogs({ backend: backend.name, page: query.page, reason })
       )
       return { _tag: "Degraded" as const, response }
-    }
+    })
+    if (reading?._tag === "Degraded") return yield* degraded(reading.reason)
     // A Fetch ends a block with `Blocked`, but answers with a page that is
     // no block and not `ok` either, as one with nothing to read or a site's
     // own error page, which is no results page.
@@ -435,13 +469,22 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       })
     )
     const page: SearchPageMeta = { status, verdict, mode, session, attempts }
-    return { _tag: "Read" as const, reading, pageUrl, page, response }
+    if (reading._tag === "NoResults") return { _tag: "Read" as const, reading, page, response, added: undefined }
+    const added = resultsAdded(backend, reading.results, pageUrl, soFar)
+    // A page whose results the Search leaves out, every one, is judged
+    // nowhere here: as one whose links lead nowhere, or one that repeats
+    // pages before it, the Search reads it as such.
+    const degradation = mode === "http" && added.added.length > 0
+      ? Topic.degradationOf(query, added.added, soFar.wanted)
+      : undefined
+    if (degradation !== undefined) return yield* degraded(degradation)
+    return { _tag: "Read" as const, reading, page, response, added }
   })
 
   /**
    * The page of `query` on `backend`, fetched with the actions the backend
-   * asks for when the Search still wants `wanted` results and read as
-   * `fetchPage` does, each Fetch's cost going into the run's `spent`: a page
+   * asks for when the Search, standing at `soFar`, still wants its `wanted`
+   * results, and read as `fetchPage` does, each Fetch's cost going into the run's `spent`: a page
    * the backend reads as degraded is fetched once more, in a new Fetch
    * and so a new Session, and one degraded again ends the Search with
    * `Blocked`.
@@ -449,20 +492,20 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
   const readPage = Effect.fn("Searcher.readPage")(function*(
     backend: SearchBackend,
     query: PageQuery,
-    wanted: number,
+    soFar: SoFar,
     run: SearchRun
   ) {
     const url = yield* Schema.decodeEffect(HttpUrl)(backend.pageUrl(query).href).pipe(
       Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
     )
-    const actions = backend.pageActions?.(wanted) ?? []
-    const first = yield* fetchPage(backend, query, url, actions, run)
+    const actions = backend.pageActions?.(soFar.wanted) ?? []
+    const first = yield* fetchPage(backend, query, url, actions, soFar, run)
     if (first._tag === "Read") return first
-    const second = yield* fetchPage(backend, query, url, actions, run)
+    const second = yield* fetchPage(backend, query, url, actions, soFar, run)
     if (second._tag === "Read") return second
     return yield* new Blocked({
       message:
-        "The search engine did not answer the query asked with results to trust, on the results page and again when it was asked once more",
+        "The search engine did not answer the query asked, on the results page and again when it was asked once more",
       verdict: "blocked",
       status: second.response.meta.status,
       attempts: first.response.meta.attempts + second.response.meta.attempts
@@ -483,7 +526,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     run: SearchRun
   ) {
     const results: Array<SearchResult> = []
-    const seen = new Set<string>()
+    let seen: ReadonlySet<string> = new Set<string>()
     // The Fetch that read each page.
     const pages: Array<SearchPageMeta> = []
     let data = dataWith(results, { peopleAlsoAsk: [], relatedSearches: [] })
@@ -491,26 +534,21 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // backend whose pages add few new results, or none, ends; its time ends
     // it too.
     for (let page = 0; results.length < request.limit && page < maxSearchLimit; page++) {
-      const { page: pageRead, pageUrl, reading } = yield* readPage(
+      const { added, page: pageRead, reading } = yield* readPage(
         backend,
         { query: request.query, page, country: request.country, language: request.language },
-        request.limit - results.length,
+        { seen, count: results.length, wanted: request.limit - results.length },
         run
       )
       pages.push(pageRead)
       if (page === 0) data = dataWith(results, reading.extras)
-      if (reading._tag === "NoResults") break
-      let leadingNowhere = 0
-      for (const found of reading.results) {
-        if (results.length === request.limit) break
-        const result = resultOf(backend, found, pageUrl, results.length + 1, seen)
-        if (result === "nowhere") leadingNowhere++
-        else if (result !== "seen") results.push(result)
-      }
+      if (reading._tag === "NoResults" || added === undefined) break
+      results.push(...added.added)
+      seen = added.seen
       // A page whose every result leads nowhere a result may is no search
       // that found nothing: its links are of a form the backend does not
       // know, as after the engine changed them.
-      if (leadingNowhere === reading.results.length) {
+      if (added.leadingNowhere === reading.results.length) {
         return yield* unreadable(name, page, "none of its results leads to an http or https URL")
       }
       if (!reading.hasNextPage) break
