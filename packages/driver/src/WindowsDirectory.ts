@@ -14,7 +14,7 @@ import { randomInt } from "node:crypto"
 import { win32 } from "node:path"
 import { firstFfiRelease, type Functions, functionsOf } from "xrio-contract/windows"
 import { wideName } from "./WindowsMove.ts"
-import { type EntryKind, type WalkCalls } from "./WindowsWalk.ts"
+import { type EntryKind, holdsLauncherFile, type WalkCalls } from "./WindowsWalk.ts"
 
 /**
  * A directory's identity on Windows: its volume's serial number and its file
@@ -59,22 +59,38 @@ const ntPath = (path: string) => {
 }
 
 /**
+ * A launch's directory as `createDirectory` made it: its path, its identity
+ * (`Identity`), read from the handle that created it, and the handle that
+ * holds its launcher's file, created in it relative to that handle.
+ */
+export interface CreatedDirectory {
+  readonly path: string
+  readonly identity: Identity
+  readonly hold: bigint
+}
+
+/**
  * Creates a directory in `directory`, through `calls`, named `prefix` and six
  * random characters, as `mkdtemp` names one, through one `NtCreateFile` call
  * that makes a directory and never opens one, which gives a handle on the
- * very directory made; reads its identity (`Identity`) from that handle, so
- * that it is the identity of the directory created, whatever is at its path
- * by then; and closes the handle. A name an entry already holds is left, and
- * another tried, at most `createTries`. Gives the directory's path and
- * identity, or why it could not create one: Windows' status where the call
- * fails otherwise, and where the identity cannot be read, once it has
- * removed what it made through the same handle.
+ * very directory made; reads its identity (`Identity`) from that handle; and,
+ * while that handle still holds the directory, so that nothing can move it
+ * away or take its name, creates its launcher's file, named `marker`, in it,
+ * relative to that handle (`createFileIn`), and keeps that file's handle,
+ * which shares no removal, as the launcher's hold. So the identity is the
+ * directory created, and the launcher's file is in it, whatever is at its
+ * path by then. A name an entry already holds is left, and another tried, at
+ * most `createTries`. Gives the directory and the hold, or why it could not:
+ * Windows' status where a call fails, and where the identity cannot be read
+ * or the file cannot be created, whether Windows agreed to remove the
+ * directory made, through the same handle.
  */
 export const createDirectory = (
   calls: WindowsFunctions,
   directory: string,
-  prefix: string
-): { readonly path: string; readonly identity: Identity } | { readonly reason: string } => {
+  prefix: string,
+  marker: string
+): CreatedDirectory | { readonly reason: string } => {
   for (let tries = 0; tries < createTries; tries++) {
     const name = Array.from({ length: 6 }, () => nameCharacters[randomInt(nameCharacters.length)]).join("")
     const path = win32.join(directory, `${prefix}${name}`)
@@ -83,7 +99,7 @@ export const createDirectory = (
     const handle = Buffer.alloc(8)
     const status = calls.NtCreateFile(
       handle,
-      (DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE) >>> 0,
+      (REMOVAL | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE) >>> 0,
       objectAttributes(0n, Buffer.from(named, "utf16le"), calls.getRawPointer),
       Buffer.alloc(IO_STATUS_BLOCK_SIZE),
       0n,
@@ -95,20 +111,90 @@ export const createDirectory = (
       0
     )
     if (status === STATUS_OBJECT_NAME_COLLISION) continue
-    if (status !== 0) {
-      return { reason: `Windows did not create ${path}: status 0x${status.toString(16).padStart(8, "0")}` }
-    }
+    if (status !== 0) return { reason: `Windows did not create ${path}: ${statusText(status)}` }
     const made = handle.readBigUInt64LE(0)
     try {
+      const removal = () =>
+        disposed(calls, made)
+          ? "Windows agreed to remove it"
+          : "Windows refused to remove it, so it is left"
       const identity = identityOf(calls, made)
-      if (identity !== undefined) return { path, identity }
-      disposed(calls, made)
-      return { reason: `the identity of ${path} could not be read, so it was removed` }
+      if (identity === undefined) return { reason: `the identity of ${path} could not be read, and ${removal()}` }
+      const hold = createFileIn(calls, made, Buffer.from(marker, "utf16le"), FILE_READ_ATTRIBUTES)
+      if (typeof hold === "number") {
+        return { reason: `Windows did not create ${marker} in ${path}: ${statusText(hold)}, and ${removal()}` }
+      }
+      return { path, identity, hold }
     } finally {
       calls.CloseHandle(made)
     }
   }
   return { reason: `${createTries} names in a row were taken in ${directory}` }
+}
+
+/** An `NTSTATUS`, as a reason names it. */
+const statusText = (status: number) => `status 0x${(status >>> 0).toString(16).padStart(8, "0")}`
+
+/**
+ * Creates a file named `name`, UTF-16 as Windows holds it, in the directory
+ * open as `parent`, through `calls`, by `NtCreateFile` relative to that
+ * handle, never by a path, so that it goes into that very directory, though
+ * another process has since moved it or made it a junction in place, and
+ * never opening an entry already at that name; with `access` beside the
+ * right to wait on it, sharing no removal, so that while the handle is open
+ * no other process can rename or remove it. Gives its handle, or Windows'
+ * status where it could not.
+ */
+const createFileIn = (calls: WindowsFunctions, parent: bigint, name: Buffer, access: number): bigint | number => {
+  const handle = Buffer.alloc(8)
+  const status = calls.NtCreateFile(
+    handle,
+    (access | SYNCHRONIZE) >>> 0,
+    objectAttributes(parent, name, calls.getRawPointer),
+    Buffer.alloc(IO_STATUS_BLOCK_SIZE),
+    0n,
+    FILE_ATTRIBUTE_NORMAL,
+    FILE_SHARE_READ | FILE_SHARE_WRITE,
+    FILE_CREATE,
+    FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT_OPTION,
+    0n,
+    0
+  )
+  return status === 0 ? handle.readBigUInt64LE(0) : status
+}
+
+/**
+ * Gives the directory open as `parent` its launcher's file, named `marker`,
+ * through `calls`, created relative to that handle (`createFileIn`), so that
+ * it goes into the directory held, never through a junction another process
+ * put at its path or made of it in place, and closes it. Gives why Windows
+ * could not, undefined where it did or where an entry already holds that
+ * name.
+ */
+export const markIn = (calls: WindowsFunctions, parent: bigint, marker: string): string | undefined => {
+  const created = createFileIn(calls, parent, Buffer.from(marker, "utf16le"), FILE_READ_ATTRIBUTES)
+  if (typeof created === "number") {
+    return created === STATUS_OBJECT_NAME_COLLISION ? undefined : `Windows did not create it: ${statusText(created)}`
+  }
+  calls.CloseHandle(created)
+  return undefined
+}
+
+/**
+ * Whether the entry at `path` is a directory, opened as itself
+ * (`openEntry`), that holds its launcher's file, named `marker`, judged
+ * through that handle (`WindowsWalk.holdsLauncherFile`): the entry of exactly
+ * that name, opened relative to it, a file as its own handle shows.
+ */
+export const marked = (calls: WindowsFunctions, path: string, marker: string): boolean => {
+  const opened = openEntry(calls, Buffer.from(win32.toNamespacedPath(path), "utf16le"))
+  if (opened.handle === undefined) return false
+  try {
+    return opened.kind === "directory" &&
+      holdsLauncherFile(walkCalls(calls), opened.handle, Buffer.from(marker, "utf16le"))
+  } finally {
+    calls.CloseHandle(opened.handle)
+  }
 }
 
 /**
@@ -178,13 +264,44 @@ export const problemOf = (opened: OpenedEntry) => {
 
 /**
  * Asks Windows, through `kernel`, to remove the entry open as `handle` once
- * the handle closes, a read-only one too (`FileDispositionInfoEx`, where
- * Windows offers it, as it has since Windows 10's 1809 release on NTFS; the
- * flag alone, which refuses a read-only file, elsewhere); whether it agreed.
+ * the handle closes, a read-only one too; whether it agreed. Where Windows
+ * offers it, as it has since Windows 10's 1809 release on NTFS, one call
+ * does both (`FileDispositionInfoEx`). Elsewhere the flag alone does
+ * (`FileDispositionInfo`), which refuses a read-only entry, so the read-only
+ * attribute is first cleared through the same handle (`FileBasicInfo`), and
+ * set again where Windows still refuses the removal.
  */
-export const disposed = (kernel: Pick<Functions["kernel"], "SetFileInformationByHandle">, handle: bigint) =>
-  kernel.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO_EX, removalFlags(), 4) !== 0
-  || kernel.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO, Buffer.from([1]), 1) !== 0
+export const disposed = (
+  kernel: Pick<Functions["kernel"], "SetFileInformationByHandle" | "GetFileInformationByHandleEx">,
+  handle: bigint
+) => {
+  if (kernel.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO_EX, removalFlags(), 4) !== 0) return true
+  const removed = () => kernel.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO, Buffer.from([1]), 1) !== 0
+  const basic = Buffer.alloc(BASIC_INFO_SIZE)
+  if (kernel.GetFileInformationByHandleEx(handle, FILE_BASIC_INFO, basic, basic.byteLength) === 0) return removed()
+  const attributes = basic.readUInt32LE(BASIC_ATTRIBUTES_AT)
+  if ((attributes & FILE_ATTRIBUTE_READONLY) === 0) return removed()
+  if (!setAttributes(kernel, handle, (attributes & ~FILE_ATTRIBUTE_READONLY) >>> 0)) return false
+  if (removed()) return true
+  setAttributes(kernel, handle, attributes)
+  return false
+}
+
+/**
+ * Sets the attributes of the entry open as `handle` to `attributes`, through
+ * `kernel`, its times left as they are; whether Windows did. Windows reads
+ * attributes of 0 as "leave them", so none is written as
+ * `FILE_ATTRIBUTE_NORMAL`, which stands for none.
+ */
+const setAttributes = (
+  kernel: Pick<Functions["kernel"], "SetFileInformationByHandle">,
+  handle: bigint,
+  attributes: number
+) => {
+  const basic = Buffer.alloc(BASIC_INFO_SIZE)
+  basic.writeUInt32LE(attributes === 0 ? FILE_ATTRIBUTE_NORMAL : attributes, BASIC_ATTRIBUTES_AT)
+  return kernel.SetFileInformationByHandle(handle, FILE_BASIC_INFO, basic, basic.byteLength) !== 0
+}
 
 /** `FILE_DISPOSITION_INFO_EX`'s record: remove, and remove a read-only entry as any other. */
 const removalFlags = () => {
@@ -223,14 +340,15 @@ const objectAttributes = (root: bigint, name: Buffer, getRawPointer: (buffer: Bu
  * handle, never by a path, so that no folder above it is read again: a
  * directory changed into a junction in place, once emptied, holds no entries
  * of its own, and nothing it points to is reached. As itself, never through a
- * link or a junction, with the same rights and sharing as `openEntry`; gives
- * the handle, or undefined where it cannot be opened.
+ * link or a junction, with the same rights and sharing as `openEntry`, and
+ * those its removal takes (`REMOVAL`); gives the handle, or undefined where
+ * it cannot be opened.
  */
 const openRelative = (calls: WindowsFunctions, parent: bigint, name: Buffer) => {
   const handle = Buffer.alloc(8)
   const status = calls.NtCreateFile(
     handle,
-    (DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE) >>> 0,
+    (REMOVAL | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE) >>> 0,
     objectAttributes(parent, name, calls.getRawPointer),
     Buffer.alloc(IO_STATUS_BLOCK_SIZE),
     0n,
@@ -256,7 +374,13 @@ export const walkCalls = (calls: WindowsFunctions): WalkCalls => ({
       listing.byteLength
     ) !== 0,
   remove: (handle) => disposed(calls, handle),
-  close: (handle) => void calls.CloseHandle(handle)
+  close: (handle) => void calls.CloseHandle(handle),
+  create: (parent, name) => {
+    const created = createFileIn(calls, parent, name, FILE_READ_ATTRIBUTES)
+    if (typeof created === "number") return false
+    calls.CloseHandle(created)
+    return true
+  }
 })
 
 /** What a placeholder's expiry calls of the functions `node:ffi` opens (`openFunctions`). */
@@ -356,7 +480,14 @@ export const openFunctions = Effect.fn("WindowsDirectory.openFunctions")(functio
 
 // From the Windows SDK's `winnt.h`, `fileapi.h` and `minwinbase.h`, for a placeholder's expiry, a directory's hold
 // and the walk that removes one.
-export const DELETE = 0x00010000
+const DELETE = 0x00010000
+const FILE_WRITE_ATTRIBUTES = 0x100
+/**
+ * The rights a removal through a handle takes (`disposed`): to remove the
+ * entry, and to clear its read-only attribute where Windows' removal of a
+ * read-only entry is not offered.
+ */
+export const REMOVAL = DELETE | FILE_WRITE_ATTRIBUTES
 const FILE_READ_DATA = 0x1
 /** `FILE_READ_DATA`'s right for a directory: to list it. */
 const FILE_LIST_DIRECTORY = FILE_READ_DATA
@@ -368,6 +499,7 @@ const FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 const FILE_SHARE_READ = 0x1
 const FILE_SHARE_WRITE = 0x2
 const FILE_ATTRIBUTE_DIRECTORY = 0x10
+const FILE_ATTRIBUTE_READONLY = 0x1
 const FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 /** The bit of a reparse tag that says the entry names another, as a link's and a junction's do. */
 const IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000
@@ -393,6 +525,7 @@ const FILE_ATTRIBUTE_NORMAL = 0x80
 const FILE_OPEN = 1
 const FILE_CREATE = 2
 const FILE_DIRECTORY_FILE = 0x1
+const FILE_NON_DIRECTORY_FILE = 0x40
 const FILE_SYNCHRONOUS_IO_NONALERT = 0x20
 const FILE_OPEN_REPARSE_POINT_OPTION = 0x00200000
 /** `NtCreateFile`'s status where an entry already holds the name it was to make. */
@@ -413,6 +546,13 @@ const OBJECT_NAME_FROM = OBJECT_ATTRIBUTES_SIZE
 const CHARACTERS_FROM = OBJECT_NAME_FROM + UNICODE_STRING_SIZE
 /** `FileDispositionInfo`, whose record, one byte, asks Windows to remove a file once its handle closes. */
 const FILE_DISPOSITION_INFO = 4
+/**
+ * `FileBasicInfo`, whose record, `FILE_BASIC_INFO`, holds an entry's four
+ * times, then its attributes; a time of 0 written leaves it as it is.
+ */
+const FILE_BASIC_INFO = 0
+const BASIC_INFO_SIZE = 40
+const BASIC_ATTRIBUTES_AT = 32
 const INVALID_HANDLE_VALUE = 0xffffffffffffffffn
 /**
  * The size of `BY_HANDLE_FILE_INFORMATION`, and where its attributes, its

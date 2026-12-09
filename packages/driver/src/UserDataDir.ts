@@ -5,7 +5,7 @@ import { hostname, tmpdir } from "node:os"
 import { basename, dirname, join, sep, win32 } from "node:path"
 import { folderNameOf, type Functions, windowsReadingOf } from "xrio-contract/windows"
 import { decimal, statusField } from "./ProcStatus.ts"
-import { DELETE, type Identity, openFunctions, problemOf, sameIdentity } from "./WindowsDirectory.ts"
+import { type Identity, openFunctions, problemOf, REMOVAL, sameIdentity } from "./WindowsDirectory.ts"
 import { Calls, type Operations, type WindowsCallFailed } from "./WindowsDirectoryCalls.ts"
 
 /**
@@ -209,7 +209,7 @@ const asFileSystemCalls = (calls: Operations, method: string, path: string) => {
     close: (handle: bigint) => mapped(calls.close(handle)),
     identity: (handle: bigint) => mapped(calls.identity(handle)),
     dispose: (handle: bigint) => mapped(calls.dispose(handle)),
-    empty: (handle: bigint, marker: string) => mapped(calls.empty(handle, marker))
+    remove: (handle: bigint, marker: string) => mapped(calls.remove(handle, marker))
   }
 }
 
@@ -302,35 +302,35 @@ const leftFile = (path: string) =>
  * it away or put anything at its path while it is held: what the handle shows
  * decides what it is. Nothing there counts as removed. A link or a junction
  * is removed through its handle, never followed; a file is left, with a
- * warning, and gives false. A directory, judged while it holds, is emptied
- * where it holds its launcher's file (`launcherHold`). One that holds none, as
- * a launch's whose launcher could not create it, is removed only where `own`
- * names it, the close's own directory by the identity read from the handle
- * that created it, and where it is empty already, nothing in it touched:
- * never by a sweep, and never another directory put at its name.
+ * warning, and gives false.
  *
- * A directory is emptied by a walk
- * (`WindowsWalk.walkEmptyingLaunchDirectory`) in which each entry is opened
- * by its name as Windows holds it, relative to its parent's held handle,
- * never by a path, and removed through its own handle, a read-only one too, a
- * directory once the walk has emptied it, with the launcher's file, by its
- * exact name, last, once everything else has gone, each call made on the
- * driver's worker (`WindowsDirectoryCalls`), so that a call Windows holds for
- * long holds no other work of the launch's: a removal cut short, or refused for an entry some process still holds, keeps
- * the file, by which a later launch knows the directory as a launch's and
- * finishes it (`removeAbandoned`). The directory itself then goes through its
- * handle, Windows removing it as the handle closes, and only once empty, so
- * that an entry put in it after it was listed, as by a writer that finishes
- * late, is never removed unread: the removal fails, and the launcher's file
- * is created again beside it while the handle still holds it. A removal cut
- * short between the file's removal and the directory's, with an entry put in
- * it late, leaves the directory without it: one folder of this launch's own.
+ * A directory goes in one step on the driver's worker
+ * (`WindowsWalk.removedLaunchDirectory`), which no interruption cuts short
+ * once asked: its launcher's file (`launcherHold`), the entry of exactly that
+ * name, a file as its handle shows, opened relative to the directory's handle
+ * and held; every other entry, each opened by its name as Windows holds it,
+ * relative to its parent's held handle, never by a path, and removed through
+ * its own handle, a read-only one too; then that file; then the directory
+ * itself, only once empty, so that an entry put in it after it was listed, as
+ * by a writer that finishes late, is never removed unread, and where Windows
+ * refuses that, the launcher's file created again in it, relative to its
+ * handle. A removal refused for an entry some process still holds keeps the
+ * file, by which a later launch knows the directory as a launch's and
+ * finishes it (`removeAbandoned`). Each call is made on the worker
+ * (`WindowsDirectoryCalls`), so that a call Windows holds for long holds no
+ * other work of the launch's.
+ *
+ * A directory that holds no launcher's file, as one put at a launch's path
+ * by another process, is left as it is, nothing in it touched; but where
+ * `own` names it, the close's own directory by the identity read from the
+ * handle that created it, it is removed where it is empty already. A sweep
+ * gives no `own`.
  */
 const removeHeld = Effect.fn("UserDataDir.removeHeld")(function*(path: string, own?: Identity) {
   const fileSystem = yield* FileSystem.FileSystem
   const calls = asFileSystemCalls(yield* Calls, "removeHeld", path)
   const opened = yield* Effect.acquireRelease(
-    calls.open(path, DELETE),
+    calls.open(path, REMOVAL),
     ({ handle }) => handle === undefined ? Effect.void : Effect.ignore(calls.close(handle))
   )
   if (opened.handle === undefined) {
@@ -359,8 +359,9 @@ const removeHeld = Effect.fn("UserDataDir.removeHeld")(function*(path: string, o
     if (yield* calls.dispose(opened.handle)) return true
     return yield* refused("Windows refused the removal of the link or junction there")
   }
-  const marked = yield* holdsMarker(path)
-  if (!marked) {
+  const removal = yield* calls.remove(opened.handle, launcherHold)
+  if (removal === "removed") return true
+  if (removal === "unmarked") {
     const identity = yield* calls.identity(opened.handle)
     if (own === undefined || identity === undefined || !sameIdentity(own, identity)) {
       return yield* new NotHeldDirectory({
@@ -371,29 +372,30 @@ const removeHeld = Effect.fn("UserDataDir.removeHeld")(function*(path: string, o
     if (yield* calls.dispose(opened.handle)) return true
     return yield* new NotHeldDirectory({ directory: path, reason: "Windows refused its removal" })
   }
-  if (!(yield* calls.empty(opened.handle, launcherHold))) {
+  if (removal === "notEmptied") {
     return yield* refused("Windows refused the removal of an entry in it, or its listing ended early")
   }
-  if (yield* calls.dispose(opened.handle)) return true
-  yield* fileSystem.writeFileString(entryIn(path, launcherHold), "", { flag: "wx" }).pipe(
-    Effect.catch((error) =>
-      Effect.logWarning("Could not create the launcher's file again in a launch's directory that is not empty")
-        .pipe(Effect.annotateLogs({ directory: path, reason: error.message }))
-    )
-  )
+  if (removal === "refusedUnmarked") {
+    yield* Effect.logWarning("Could not create the launcher's file again in a launch's directory that is not empty")
+      .pipe(Effect.annotateLogs({ directory: path }))
+  }
   return yield* refused("Windows refused its removal")
 }, Effect.scoped)
 
 /**
  * Creates a launch's directory in `directory`, on Windows, through one call
- * that makes a directory and gives a handle on the very directory made, and
- * reads its identity from that handle (`WindowsDirectory.createDirectory`),
- * on the driver's worker (`WindowsDirectoryCalls`), so that the identity is
- * the directory this launch created, whatever is at its path by then. Fails,
- * with Windows' reason, where it could not.
+ * that makes a directory and gives a handle on the very directory made,
+ * reads its identity from that handle, and creates its launcher's file
+ * (`launcherHold`) in it relative to that handle while it still holds the
+ * directory (`WindowsDirectory.createDirectory`), on the driver's worker
+ * (`WindowsDirectoryCalls`): so the identity is the directory this launch
+ * created, and the file is in it, whatever is at its path by then. Gives
+ * them, with the file's handle, which holds the directory until it is
+ * closed. Fails, with Windows' reason, where it could not, having asked
+ * Windows to remove the directory it made.
  */
 const createLaunchDirectory = Effect.fn("UserDataDir.createLaunchDirectory")(function*(directory: string) {
-  const created = yield* (yield* Calls).create(directory, prefix).pipe(
+  const created = yield* (yield* Calls).create(directory, prefix, launcherHold).pipe(
     Effect.mapError((error) => asPlatformError("createLaunchDirectory", directory, error))
   )
   if ("reason" in created) {
@@ -538,9 +540,10 @@ const unheld = (launchDirectory: string) => (error: Error) =>
  * open, for example because the directory's path is too long for a socket,
  * the directory is still made, with a warning: a later launch will not
  * remove it if this process is killed. Should the file not be created, as
- * when an entry is already at its name, the launch fails, since a later
- * launch would take that entry for the file and could remove the directory
- * while this one starts.
+ * when an entry is already at its name, the launch fails, having asked
+ * Windows to remove the directory it made, since a later launch would take
+ * that entry for the file and could remove the directory while this one
+ * starts.
  *
  * Closing the scope moves the directory aside, as `xrio-removed-*`, while
  * the socket still listens, then closes the socket and removes the
@@ -550,22 +553,24 @@ const unheld = (launchDirectory: string) => (error: Error) =>
  * the removal ends or the removal fail. On Windows it closes the file first,
  * since the directory cannot be moved while it is open. A directory that
  * cannot be moved is removed in place, with a warning. On Windows, `make`
- * creates the directory through a call that gives a handle on the very
- * directory made, and reads its identity from that handle
- * (`createLaunchDirectory`), so that the close removes that directory, and no
- * other put at its name, should it hold no launcher's file (`removeHeld`).
+ * creates the directory and its file through the handle that created it
+ * (`createLaunchDirectory`), so that the file is in that very directory, and
+ * reads its identity from that handle, so that the close removes that
+ * directory, and no other put at its name, should it hold no launcher's file
+ * (`removeHeld`).
  */
 export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const { launchDirectory, movedAside } = yield* Effect.acquireRelease(
     Effect.gen(function*() {
-      const { path: created, identity: own } = holdsDirectories
-        ? { path: yield* fileSystem.makeTempDirectory({ directory, prefix }), identity: undefined }
+      const { path: created, identity: own, hold } = holdsDirectories
+        ? { path: yield* fileSystem.makeTempDirectory({ directory, prefix }), identity: undefined, hold: undefined }
         : yield* createLaunchDirectory(directory)
       // Moved once, by whichever release comes first: the socket's, or the directory's own.
-      return { launchDirectory: created, movedAside: yield* Effect.cached(moveAside(created)), own }
+      return { launchDirectory: created, movedAside: yield* Effect.cached(moveAside(created)), own, hold }
     }),
-    (made) => removeOwn(made.launchDirectory, made.movedAside, made.own)
+    // On Windows, the launcher's file is closed first, since the directory cannot be moved while it is open.
+    (made) => Effect.andThen(closeHold(made.hold), removeOwn(made.launchDirectory, made.movedAside, made.own))
   )
   if (holdsDirectories) {
     yield* writeRecord(launchDirectory, yield* here())
@@ -579,10 +584,6 @@ export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
       (server) =>
         Effect.andThen(movedAside, Effect.callback<void>((resume) => void server.close(() => resume(Effect.void))))
     ).pipe(Effect.catch(unheld(launchDirectory)))
-  } else {
-    // Closed with the scope, before the directory's own release removes it. Created here, never opened through an entry
-    // already at its name, as a link would be.
-    yield* fileSystem.open(join(launchDirectory, launcherHold), { flag: "wx" })
   }
   const directories: Directories = {
     launchDirectory,
@@ -592,6 +593,11 @@ export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
   yield* fileSystem.makeDirectory(directories.userDataDir)
   yield* fileSystem.makeDirectory(directories.temporaryDirectory)
   return directories
+})
+
+/** Closes the handle that holds a launch's launcher's file on Windows (`createLaunchDirectory`), if there is one. */
+const closeHold = Effect.fn("UserDataDir.closeHold")(function*(hold: bigint | undefined) {
+  if (hold !== undefined) yield* Effect.ignore((yield* Calls).close(hold))
 })
 
 /**
@@ -785,13 +791,13 @@ const removeBehindFile = Effect.fn("UserDataDir.removeBehindFile")(function*(pat
 })
 
 /**
- * Runs `use` while a handle holds `directory` (`openEntry`), if it is a
+ * Runs `use` with a handle that holds `directory` (`openEntry`), if it is a
  * directory and no link or junction, and closes the handle after; fails,
  * naming the directory and why, otherwise.
  */
-const heldDirectory = Effect.fn("UserDataDir.heldDirectory")(function*(
+const heldDirectory = Effect.fn("UserDataDir.heldDirectory")(function*<E>(
   directory: string,
-  use: Effect.Effect<void, PlatformError.PlatformError>
+  use: (handle: bigint) => Effect.Effect<void, E>
 ) {
   const calls = yield* Calls
   const opened = yield* Effect.acquireRelease(
@@ -799,8 +805,10 @@ const heldDirectory = Effect.fn("UserDataDir.heldDirectory")(function*(
     ({ handle }) => handle === undefined ? Effect.void : Effect.ignore(calls.close(handle))
   )
   const problem = problemOf(opened)
-  if (problem !== undefined) return yield* new NotHeldDirectory({ directory, reason: problem })
-  return yield* use
+  if (opened.handle === undefined || problem !== undefined) {
+    return yield* new NotHeldDirectory({ directory, reason: problem ?? "it could not be opened" })
+  }
+  return yield* use(opened.handle)
 }, Effect.scoped)
 
 /**
@@ -820,19 +828,22 @@ class NotHeldDirectory extends Schema.TaggedError<NotHeldDirectory>()("NotHeldDi
  * Gives a directory a writer put back at a launch's path while it was
  * removed its launcher's file (`launcherHold`), on Windows, so that a later
  * launch removes it: where it is still at that path, held, and where it was
- * moved aside, should its removal fail or be cut short. The file is written
- * while a handle holds the directory (`heldDirectory`), so that it goes into
- * the directory looked at, never through a junction another process put at
- * its path. A failure to write the file, or to hold the directory, is
- * logged, naming the directory.
+ * moved aside, should its removal fail or be cut short. The file is created
+ * relative to a handle that holds the directory (`heldDirectory`,
+ * `WindowsDirectory.markIn`), never by a path, so that it goes into the
+ * directory looked at, never through a junction another process put at its
+ * path or made of it in place once it is empty. An entry already at its name
+ * is left as it is. A failure to create the file, or to hold the directory,
+ * is logged, naming the directory.
  */
 const markPutBack = Effect.fn("UserDataDir.markPutBack")(function*(directory: string) {
-  const write = (yield* FileSystem.FileSystem).writeFileString(entryIn(directory, launcherHold), "", { flag: "wx" })
-  yield* heldDirectory(directory, write).pipe(
-    Effect.catchIf(
-      (error) => error._tag === "PlatformError" && error.reason._tag === "AlreadyExists",
-      () => Effect.void
-    ),
+  const calls = yield* Calls
+  const mark = (handle: bigint) =>
+    Effect.flatMap(
+      calls.mark(handle, launcherHold),
+      (reason) => reason === undefined ? Effect.void : Effect.fail(new NotHeldDirectory({ directory, reason }))
+    )
+  yield* heldDirectory(directory, mark).pipe(
     Effect.catch((error) =>
       Effect.logWarning("Could not give a directory put back at a launch's path its launcher's file").pipe(
         Effect.annotateLogs({ directory, reason: error.message })
@@ -903,14 +914,13 @@ const removeIfAbandoned = Effect.fn("UserDataDir.removeIfAbandoned")(function*(p
  * Whether the directory at `path` holds its launcher's file (`launcherHold`),
  * which a launcher on Windows creates as it holds its directory and which a
  * launch's removal takes last (`removeTree`): what shows it a launch's there.
- * Only a file counts, not a folder or a link at its name, which no launcher
- * creates.
+ * It is judged as the removal judges it, through handles
+ * (`WindowsDirectory.marked`): only the entry of exactly that name counts,
+ * not one of the same name but its case, and only a file, as its own handle
+ * shows, not a folder or a link at its name, which no launcher creates.
  */
 const holdsMarker = Effect.fn("UserDataDir.holdsMarker")(function*(path: string) {
-  return yield* (yield* FileSystem.FileSystem).lstat(entryIn(path, launcherHold)).pipe(
-    Effect.map((info) => info.type === "File"),
-    Effect.orElseSucceed(() => false)
-  )
+  return yield* (yield* Calls).marked(path, launcherHold).pipe(Effect.orElseSucceed(() => false))
 })
 
 /** Whether `path` is this user's directory, not a link (`isOwnDirectory`); one that cannot be read, as one another launch has just removed, is not. */
@@ -1086,12 +1096,14 @@ const shareProblem = (
  * its `Temp` folder is resolved, before anything is looked up there: one that
  * leads, through a link, to a path the rule refuses or to a share. Refused
  * after the look: a path that names no folder with a `Temp` folder in it.
- * The folder must be on a local drive since a sweep judges and removes a
- * placeholder through synchronous `node:ffi` calls
- * (`removeIfOldPlaceholder`), which hold the process while they run: on a
- * local drive, an open tried for each `xrio-browser-*` entry, which a folder
- * fails at once, and a short read of a file a day old, where a share that
- * stalls would hold it for as long as it stalls.
+ * The folder must be on a local drive since a launch makes every call about
+ * its directory, and its sweep every judgment of a placeholder
+ * (`removeIfOldPlaceholder`), on the driver's one worker
+ * (`WindowsDirectoryCalls`), each a synchronous `node:ffi` call that holds
+ * that worker while it runs: on a local drive, an open tried for each
+ * `xrio-browser-*` entry, which a folder fails at once, and a short read of a
+ * file a day old, where a share that stalls would hold the worker, and every
+ * launch's calls waiting behind it, for as long as it stalls.
  */
 export const launchFolder = Effect.fn("UserDataDir.launchFolder")(function*() {
   if (holdsDirectories) return tmpdir()
@@ -1108,7 +1120,8 @@ export const launchFolder = Effect.fn("UserDataDir.launchFolder")(function*() {
   const kernel = yield* openFunctions().pipe(Effect.mapError((error) => refused(error.reason)))
   const folder = folderNameOf(localAppData, windowsReadingOf(kernel))
   if (folder._tag === "Refused") return yield* refused(folder.reason)
-  const local = `a launch keeps its directory on a local drive, since its sweep's reads hold the process while they run`
+  const local = "a launch keeps its directory on a local drive, since its calls about it hold the driver's one worker, "
+    + "and every launch's calls waiting behind it, while they run"
   const named = shareProblem(kernel, folder)
   if (named !== undefined) return yield* refused(`${named}, and ${local}`)
   const fileSystem = yield* FileSystem.FileSystem

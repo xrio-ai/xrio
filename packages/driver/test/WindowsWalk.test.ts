@@ -7,9 +7,10 @@ import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import {
   directoryNames,
-  emptiedLaunchDirectory,
   type EntryKind,
+  holdsLauncherFile,
   removedAll,
+  removedLaunchDirectory,
   type WalkCalls
 } from "../src/WindowsWalk.ts"
 
@@ -92,11 +93,12 @@ const file = (): Entry => ({ kind: "file", entries: new Map() })
  * gives them: each open by a name in a directory open as a handle; a
  * directory's names in one part of a listing, with `.` and `..`; a removal
  * that Windows refuses for a directory that is not empty, and for a name
- * `refuses` holds, and that takes the entry once its handle closes. It
- * counts the handles it gave and those closed, and records the names it
- * removed, in order.
+ * `refuses` holds, the root's being empty, and that takes the entry once its
+ * handle closes; and a file's creation, never over an entry already at its
+ * name, which it refuses where `refusesCreation`. It counts the handles it
+ * gave and those closed, and records the names it removed, in order.
  */
-const standIn = (root: Entry, refuses: ReadonlySet<string> = new Set()) => {
+const standIn = (root: Entry, refuses: ReadonlySet<string> = new Set(), refusesCreation = false) => {
   const open = new Map<bigint, { readonly entry: Entry; readonly parent: Entry | undefined; readonly name: string }>()
   const removing = new Set<bigint>()
   const removed: Array<string> = []
@@ -138,6 +140,12 @@ const standIn = (root: Entry, refuses: ReadonlySet<string> = new Set()) => {
         held.parent?.entries.delete(held.name)
         removed.push(Buffer.from(held.name, "hex").toString("utf16le"))
       }
+    },
+    create: (parent, name) => {
+      const held = open.get(parent)
+      if (refusesCreation || held === undefined || held.entry.entries.has(name.toString("hex"))) return false
+      held.entry.entries.set(name.toString("hex"), file())
+      return true
     }
   }
   return { calls, rootHandle, removed, counts: () => ({ given, closed }) }
@@ -145,17 +153,19 @@ const standIn = (root: Entry, refuses: ReadonlySet<string> = new Set()) => {
 
 const hex = (name: string) => wide(name).toString("hex")
 
-describe("emptiedLaunchDirectory", () => {
-  it("removes the launcher's file last, by its exact name, and an entry of the same name but its case before it", () => {
+describe("removedLaunchDirectory", () => {
+  it("removes the launcher's file last, by its exact name, an entry of the same name but its case before it, then the directory", () => {
     const root = directory()
     root.entries.set(hex("XRIO-LAUNCHER"), file())
     root.entries.set(hex("xrio-launcher"), file())
     root.entries.set(hex("user-data"), directory())
-    const { calls, removed, rootHandle } = standIn(root)
+    const { calls, counts, removed, rootHandle } = standIn(root)
 
-    assert.isTrue(emptiedLaunchDirectory(calls, rootHandle, wide("xrio-launcher")))
+    assert.strictEqual(removedLaunchDirectory(calls, rootHandle, wide("xrio-launcher")), "removed")
     assert.strictEqual(removed.at(-1), "xrio-launcher")
     assert.sameMembers(removed, ["XRIO-LAUNCHER", "xrio-launcher", "user-data"])
+    const { given, closed } = counts()
+    assert.strictEqual(closed, given, "every handle it opened is closed")
   })
 
   it("keeps the launcher's file where an entry of the same name but its case is refused", () => {
@@ -164,18 +174,55 @@ describe("emptiedLaunchDirectory", () => {
     root.entries.set(hex("xrio-launcher"), file())
     const { calls, removed, rootHandle } = standIn(root, new Set([hex("XRIO-LAUNCHER")]))
 
-    assert.isFalse(emptiedLaunchDirectory(calls, rootHandle, wide("xrio-launcher")))
+    assert.strictEqual(removedLaunchDirectory(calls, rootHandle, wide("xrio-launcher")), "notEmptied")
     assert.deepStrictEqual(removed, [])
     assert.isTrue(root.entries.has(hex("xrio-launcher")), "the launcher's file stays")
   })
 
-  it("empties nothing where the listing gives no launcher's file", () => {
+  it("touches nothing where the listing gives no launcher's file, but one of the same name and another case", () => {
     const root = directory()
     root.entries.set(hex("XRIO-LAUNCHER"), file())
+    root.entries.set(hex("user-data"), directory())
     const { calls, removed, rootHandle } = standIn(root)
 
-    assert.isFalse(emptiedLaunchDirectory(calls, rootHandle, wide("xrio-launcher")))
+    assert.strictEqual(removedLaunchDirectory(calls, rootHandle, wide("xrio-launcher")), "unmarked")
+    assert.isFalse(holdsLauncherFile(calls, rootHandle, wide("xrio-launcher")))
     assert.deepStrictEqual(removed, [])
+  })
+
+  it("touches nothing where the entry at the launcher's file's name is a directory, and keeps what is in it", () => {
+    const root = directory()
+    const marker = directory()
+    marker.entries.set(hex("kept"), file())
+    root.entries.set(hex("xrio-launcher"), marker)
+    root.entries.set(hex("user-data"), directory())
+    const { calls, counts, removed, rootHandle } = standIn(root)
+
+    assert.strictEqual(removedLaunchDirectory(calls, rootHandle, wide("xrio-launcher")), "unmarked")
+    assert.isFalse(holdsLauncherFile(calls, rootHandle, wide("xrio-launcher")))
+    assert.deepStrictEqual(removed, [])
+    assert.isTrue(marker.entries.has(hex("kept")), "what is in it stays")
+    const { given, closed } = counts()
+    assert.strictEqual(closed, given, "every handle it opened is closed")
+  })
+
+  it("creates the launcher's file again where Windows refuses the directory's own removal, and says when it cannot", () => {
+    for (const refusesCreation of [false, true]) {
+      const root = directory()
+      root.entries.set(hex("xrio-launcher"), file())
+      root.entries.set(hex("user-data"), directory())
+      const { calls, rootHandle } = standIn(root, new Set([""]), refusesCreation)
+
+      assert.strictEqual(
+        removedLaunchDirectory(calls, rootHandle, wide("xrio-launcher")),
+        refusesCreation ? "refusedUnmarked" : "refused"
+      )
+      assert.deepStrictEqual(
+        [...root.entries.keys()],
+        refusesCreation ? [] : [hex("xrio-launcher")],
+        "emptied, with its launcher's file created again where it could be"
+      )
+    }
   })
 })
 

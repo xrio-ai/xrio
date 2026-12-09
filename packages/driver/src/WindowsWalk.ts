@@ -32,6 +32,12 @@ export interface WalkCalls {
   readonly remove: (handle: bigint) => boolean
   /** Closes `handle`. */
   readonly close: (handle: bigint) => void
+  /**
+   * Creates a file named `name`, UTF-16 as Windows holds it, in the
+   * directory open as `parent`, relative to that handle, never opening an
+   * entry already at that name, and closes it; whether it created one.
+   */
+  readonly create: (parent: bigint, name: Buffer) => boolean
 }
 
 /** Where, in a `FILE_FULL_DIR_INFO` record, its name's length in bytes, then the name itself, are. */
@@ -154,21 +160,80 @@ export const removedAll = (calls: WalkCalls, directory: bigint, names: ReadonlyA
 }
 
 /**
- * Empties a launch's directory, open as `directory`, through `calls`
- * (`removedAll`): every entry its listing gives but its launcher's file,
- * named `marker`, then that file, last, once everything else has gone, so
- * that a removal cut short, or refused for an entry some process still
- * holds, keeps it. The file is the entry of exactly that name, as the
- * launcher creates it: another of the same name but its case, which a
- * directory with names of case of their own can hold beside it, is an
- * ordinary entry, removed before it. Says whether it emptied the directory:
- * false where an entry was left, or where the listing gave no such file,
- * which shows it ended early.
+ * The launcher's file of the directory open as `directory`, whose names are
+ * `names`, opened through `calls` relative to that handle: the entry of
+ * exactly the name `marker`, as the launcher creates it, and only where it
+ * is a file, as its handle shows; its handle, which shares no removal, or
+ * undefined. An entry of the same name but its case, which a directory with
+ * names of case of their own can hold beside it, or which a directory
+ * without them gives for that name, is no launcher's file.
  */
-export const emptiedLaunchDirectory = (calls: WalkCalls, directory: bigint, marker: Buffer): boolean => {
+const launcherFileIn = (
+  calls: WalkCalls,
+  directory: bigint,
+  names: ReadonlyArray<Buffer>,
+  marker: Buffer
+): bigint | undefined => {
+  if (!names.some((name) => name.equals(marker))) return undefined
+  const handle = calls.open(directory, marker)
+  if (handle === undefined) return undefined
+  if (calls.kindOf(handle) === "file") return handle
+  calls.close(handle)
+  return undefined
+}
+
+/**
+ * Whether the directory open as `directory` holds its launcher's file,
+ * named `marker` (`launcherFileIn`), read through `calls`: what shows it a
+ * launch's.
+ */
+export const holdsLauncherFile = (calls: WalkCalls, directory: bigint, marker: Buffer): boolean => {
+  const handle = launcherFileIn(calls, directory, namesIn(calls, directory), marker)
+  if (handle === undefined) return false
+  calls.close(handle)
+  return true
+}
+
+/**
+ * How a launch's directory's removal went (`removedLaunchDirectory`):
+ * - `removed`: emptied, and Windows agreed to remove the directory itself;
+ * - `unmarked`: it holds no launcher's file, and nothing in it was touched;
+ * - `notEmptied`: an entry was left, or its listing ended early, and its
+ *   launcher's file kept;
+ * - `refused`: emptied, but Windows refused to remove the directory itself,
+ *   as where an entry was put in it after it was listed, and its launcher's
+ *   file was created again;
+ * - `refusedUnmarked`: the same, but the launcher's file could not be
+ *   created again.
+ */
+export type LaunchRemoval = "removed" | "unmarked" | "notEmptied" | "refused" | "refusedUnmarked"
+
+/**
+ * Removes a launch's directory, open as `directory`, through `calls`, in one
+ * step that no other work of its caller's thread comes into: first its
+ * launcher's file, named `marker` (`launcherFileIn`), is opened and held,
+ * and where there is none, nothing is touched; then every other entry its
+ * listing gives goes (`removedAll`); then that very file, through the handle
+ * held since; then the directory itself, through its own handle, Windows
+ * removing it as that handle closes, and only once it is empty, so that an
+ * entry put in it after it was listed, as by a writer that finishes late, is
+ * never removed unread. Where Windows refuses that, the launcher's file is
+ * created again in it, relative to its handle, so that a later launch knows
+ * it as a launch's and finishes it. A removal refused for an entry some
+ * process still holds keeps the launcher's file, for the same reason. Says
+ * how it went (`LaunchRemoval`).
+ */
+export const removedLaunchDirectory = (calls: WalkCalls, directory: bigint, marker: Buffer): LaunchRemoval => {
   const names = namesIn(calls, directory)
-  const markers = names.filter((name) => name.equals(marker))
-  if (markers.length === 0) return false
-  return removedAll(calls, directory, names.filter((name) => !name.equals(marker))) &&
-    removedAll(calls, directory, markers)
+  const held = launcherFileIn(calls, directory, names, marker)
+  if (held === undefined) return "unmarked"
+  let emptied = false
+  try {
+    emptied = removedAll(calls, directory, names.filter((name) => !name.equals(marker))) && calls.remove(held)
+  } finally {
+    calls.close(held)
+  }
+  if (!emptied) return "notEmptied"
+  if (calls.remove(directory)) return "removed"
+  return calls.create(directory, marker) ? "refused" : "refusedUnmarked"
 }
