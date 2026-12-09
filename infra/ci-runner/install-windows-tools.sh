@@ -32,7 +32,7 @@ fetch() {
 windows_tar=$(cygpath -u 'C:\Windows\System32\tar.exe')
 extract() {
   if [[ ! -f $windows_tar ]]; then
-    echo "install-windows-tools.sh: $windows_tar is missing; it extracts $1" >&2
+    echo "install-windows-tools.sh: cannot extract $1: Windows' tar is missing at $windows_tar" >&2
     exit 1
   fi
   mkdir "$RUNNER_TEMP/$2"

@@ -54,10 +54,16 @@
 //    test/ReleaseFiles.ts, is left out of
 //    the Engine's job, so that a new one fails here, on Linux, before it
 //    fails that job; the rule is shown failing on a copy of the list without
-//    one of them.
+//    one of them;
+// 9. install-windows-tools.sh, run with stand-ins on a PATH without unzip,
+//    as on runner images whose Git for Windows has none, extracts Node's and
+//    uv's archives with Windows' tar named by its full path, and fails with a
+//    message where that tar is missing; the rule is shown failing on copies
+//    that extract either archive with unzip.
 import { execFileSync } from "node:child_process"
-import { readFileSync } from "node:fs"
-import { win32 } from "node:path"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, win32 } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseCLI } from "vitest/node"
 import { parse } from "yaml"
@@ -741,10 +747,106 @@ const runOnWindows = (left) =>
   )
 }
 
+// 9. install-windows-tools.sh, run with stand-ins for the runner's tools and
+// for Windows' tar, on a PATH without unzip.
+{
+  const installer = `${root}/infra/ci-runner/install-windows-tools.sh`
+  const source = readFileSync(installer, "utf8")
+  const nodeVersion = source.match(/^node_version=(.*)$/m)?.[1]
+  const scratch = mkdtempSync(join(tmpdir(), "install-windows-tools-"))
+  try {
+    const bin = join(scratch, "bin")
+    const system32 = join(scratch, "System32")
+    const temp = join(scratch, "temp")
+    for (const folder of [bin, system32, temp]) mkdirSync(folder)
+    const bash = execFileSync("sh", ["-c", "command -v bash"], { encoding: "utf8" }).trim()
+    const stand = (path, body) => writeFileSync(path, `#!${bash}\n${body}\n`, { mode: 0o755 })
+    // curl writes the archive it is asked for; every archive's checksum
+    // holds; cygpath gives Windows' tar at the stand-in's path, and any other
+    // path as it is.
+    stand(join(bin, "curl"), "while [[ $1 != -o ]]; do shift; done\n: >\"$2\"")
+    stand(join(bin, "sha256sum"), "while read -r _; do :; done")
+    stand(
+      join(bin, "cygpath"),
+      `if [[ $1 == -u && $2 == 'C:\\Windows\\System32\\tar.exe' ]]; then echo '${system32}/tar.exe'; else echo "$2"; fi`
+    )
+    symlinkSync(execFileSync("sh", ["-c", "command -v mkdir"], { encoding: "utf8" }).trim(), join(bin, "mkdir"))
+    // Windows' tar records how it was run and gives each archive what the
+    // script runs from it.
+    const calls = join(scratch, "tar-calls")
+    const windowsTar = join(system32, "tar.exe")
+    const standInTar = () =>
+      stand(
+        windowsTar,
+        [
+          `echo "$*" >>'${calls}'`,
+          `case $2 in`,
+          `  *node-*) mkdir -p "$4/node-v${nodeVersion}-win-x64"`,
+          `    printf '#!${bash}\\n' >"$4/node-v${nodeVersion}-win-x64/npm.cmd"`,
+          `    chmod +x "$4/node-v${nodeVersion}-win-x64/npm.cmd" ;;`,
+          `  *uv-*) printf '#!${bash}\\n' >"$4/uv.exe"; chmod +x "$4/uv.exe" ;;`,
+          `esac`
+        ].join("\n")
+      )
+    symlinkSync(execFileSync("sh", ["-c", "command -v chmod"], { encoding: "utf8" }).trim(), join(bin, "chmod"))
+    const install = (script) => {
+      for (const file of [calls, join(scratch, "path"), join(scratch, "env")]) rmSync(file, { force: true })
+      rmSync(temp, { recursive: true, force: true })
+      mkdirSync(temp)
+      try {
+        execFileSync(bash, [script, "node", "python"], {
+          env: {
+            PATH: bin,
+            RUNNER_TEMP: temp,
+            GITHUB_PATH: join(scratch, "path"),
+            GITHUB_ENV: join(scratch, "env")
+          },
+          encoding: "utf8",
+          stdio: "pipe"
+        })
+        return { status: 0, stderr: "" }
+      } catch (error) {
+        return { status: error.status, stderr: String(error.stderr) }
+      }
+    }
+    standInTar()
+    const ran = install(installer)
+    const tarCalls = ran.status === 0 ? readFileSync(calls, "utf8").trim().split("\n") : []
+    expect(
+      same(tarCalls, [
+        `-xf ${temp}/node-v${nodeVersion}-win-x64.zip -C ${temp}/node`,
+        `-xf ${temp}/uv-x86_64-pc-windows-msvc.zip -C ${temp}/uv`
+      ]),
+      `installer: without unzip, it ended with ${ran.status} (${ran.stderr.trim()}), and ran Windows' tar as ${
+        JSON.stringify(tarCalls)
+      }`
+    )
+    rmSync(windowsTar)
+    const missing = install(installer)
+    expect(
+      missing.status === 1 && missing.stderr.includes(`is missing at ${windowsTar}`),
+      `installer: without Windows' tar, it ended with ${missing.status}: ${missing.stderr.trim()}`
+    )
+    // The rule fails on a copy that extracts either archive with unzip again.
+    standInTar()
+    for (const [tool, folder] of [["node", "node"], ["uv", "uv"]]) {
+      const copy = join(scratch, `with-unzip-for-${tool}.sh`)
+      const call = `extract "$archive" ${folder}\n`
+      writeFileSync(copy, source.replace(call, `unzip -q "$RUNNER_TEMP/$archive" -d "$RUNNER_TEMP/${folder}"\n`))
+      expect(
+        source.includes(call) && install(copy).status !== 0,
+        `installer: the rule does not find a copy that extracts ${tool}'s archive with unzip`
+      )
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
 if (failures.length > 0) {
   for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)
   process.exit(1)
 }
 process.stdout.write(
-  "windows.yml's files to run, versions, conditions, left-out files, watch checks, accounts and tar -J tests hold, and require-cases.mjs reads a report\n"
+  "windows.yml's files to run, versions, conditions, left-out files, watch checks, accounts and tar -J tests hold, require-cases.mjs reads a report, and install-windows-tools.sh extracts without unzip\n"
 )
