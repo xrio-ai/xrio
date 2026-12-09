@@ -124,7 +124,8 @@ const mostWorkers = 4
  * A worker that fails or exits fails the call it holds, with why, and only
  * that one, so that a call asked once the first has failed, of another
  * worker, is not failed by the first one's exit, which Node gives after its
- * error.
+ * error. A worker that cannot be started fails, with why, the call it was
+ * started for, whether that call was just asked or waited for a worker.
  */
 export const throughWorker = (script: URL): Calls => {
   let asked = 0
@@ -159,11 +160,24 @@ export const throughWorker = (script: URL): Calls => {
     resume?.(answer)
     refWhileWaited()
   }
-  /** An idle worker for the next call, or one started for it where fewer than `mostWorkers` are alive. */
-  const available = (): Started | undefined => {
+  /**
+   * An idle worker for the next call, or one started for it where fewer than
+   * `mostWorkers` are alive; or why none could be started. Node's `Worker`
+   * throws where it cannot start one, as for a script it cannot load or a
+   * thread the system will not give, and this is also asked from a worker's
+   * `exit` handler, for a call that waited: a throw there would end the
+   * process, so it is given to the call instead.
+   */
+  const available = (): Started | { readonly unstarted: string } | undefined => {
     for (const worker of alive) if (!worker.retired && worker.inHand === undefined) return worker
     if (alive.size >= mostWorkers) return undefined
-    const made: Started = { thread: new Worker(script), inHand: undefined, retired: false }
+    let thread: Worker
+    try {
+      thread = new Worker(script)
+    } catch (error) {
+      return { unstarted: `the worker that asks Windows about it could not be started: ${messageOf(error)}` }
+    }
+    const made: Started = { thread, inHand: undefined, retired: false }
     alive.add(made)
     const ended = (why: string) => {
       made.retired = true
@@ -194,12 +208,17 @@ export const throughWorker = (script: URL): Calls => {
       const id = asked++
       let worker: Started | undefined
       const ask = () => {
-        worker = available()
-        if (worker === undefined) {
+        const found = available()
+        if (found === undefined) {
           queued.add(ask)
           refWhileWaited()
           return
         }
+        if ("unstarted" in found) {
+          resume(Effect.fail(new AccessList.AccessListUnavailable({ path, reason: found.unstarted })))
+          return
+        }
+        worker = found
         worker.inHand = {
           id,
           resume: (answer) => {
@@ -247,6 +266,9 @@ export const throughWorker = (script: URL): Calls => {
       ).pipe(Effect.withSpan("WindowsEntryCalls.makePrivateFolder"))
   }
 }
+
+/** What `error`, thrown by Node, says. */
+const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 /**
  * The failure of a call about `path` whose answer is of another kind than

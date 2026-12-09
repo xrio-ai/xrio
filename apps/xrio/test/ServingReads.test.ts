@@ -7,24 +7,46 @@
 // a request's read held so is given up on in time and holds nothing after
 // it: two cases by an Engine whose read of the default file a stand-in
 // worker holds (FileReadsStall.ts), the others by recording what the worker
-// is asked.
+// is asked. Elsewhere that read is Node's own, and one case holds that it is
+// not given up on, by holding Node's open of the default file.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { SessionPool, Storage, WindowsEntryCalls } from "@xrio-dev/engine"
 import { entryCallsWorkerScript } from "@xrio-dev/engine/Scripts"
+import { libraryInto } from "@xrio-dev/engine/test/BuildFolder"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { DateTime, Duration, Effect, Fiber, FileSystem, Layer, Option, Redacted, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
-import { win32 } from "node:path"
+import { join } from "node:path"
+import { vi } from "vitest"
 import { type AutoUpdateInstall, EngineDescriptionResponse } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { describeTimeout } from "../src/EngineAsked.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as ServeCommand from "../src/ServeCommand.ts"
 import * as Server from "../src/Server.ts"
+import type { Reads } from "../src/Settings.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { key } from "./RestClient.ts"
+
+/** The open of Node's own that the case off Windows holds, and for how long, which `vi.mock`'s factory, hoisted, can reach. */
+const heldOpen = vi.hoisted(() => ({ path: undefined as string | undefined, millis: 0 }))
+
+vi.mock("node:fs/promises", async (original) => {
+  const actual = await original<typeof import("node:fs/promises")>()
+  return {
+    ...actual,
+    // Held once, for the path a case names, as a file system that stalls at an open would hold it.
+    open: async (...args: Parameters<typeof actual.open>) => {
+      if (args[0] === heldOpen.path) {
+        heldOpen.path = undefined
+        await new Promise((done) => setTimeout(done, heldOpen.millis))
+      }
+      return actual.open(...args)
+    }
+  }
+})
 
 /** The folder a build is installed in, within the browser directory, and its executable's name. */
 const buildName = "build"
@@ -38,7 +60,8 @@ const installed = {
 } as const
 
 /**
- * A browser directory, made private as `xrio browser install` makes it,
+ * A browser directory, made private as `xrio browser install` makes it, on
+ * any system,
  * whose default file names a build `autoUpdate` installed and made the
  * default, in its own folder there with its record and an executable: what
  * an Engine started on it reads for each `GET /v1/engine`.
@@ -48,11 +71,12 @@ const installedDirectory = Effect.gen(function*() {
   const version = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
   const defaultName = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this release is made for no version")
   const fileSystem = yield* FileSystem.FileSystem
-  const directory = win32.join(yield* systemPath(yield* fileSystem.makeTempDirectoryScoped()), "browsers")
+  const directory = join(yield* systemPath(yield* fileSystem.makeTempDirectoryScoped()), "browsers")
   yield* Storage.openStateDirectory(directory, { refuseShared: true })
-  const defaultFile = win32.join(directory, defaultName)
-  const build = win32.join(directory, buildName)
+  const defaultFile = join(directory, defaultName)
+  const build = join(directory, buildName)
   const { build: identifier, installedAt, sha256 } = installed
+  // Their modes are the ones an install gives them elsewhere, which Windows, keeping none, does not read.
   writeFileSync(
     defaultFile,
     JSON.stringify({
@@ -63,17 +87,42 @@ const installedDirectory = Effect.gen(function*() {
       executable,
       madeDefaultBy: "autoUpdate",
       madeDefaultAt: installedAt
-    })
+    }),
+    { mode: 0o600 }
   )
-  mkdirSync(build)
-  writeFileSync(win32.join(build, executable), "")
+  mkdirSync(build, { mode: 0o700 })
+  writeFileSync(join(build, executable), "", { mode: 0o700 })
   // The record an install writes in a build's folder, which says the same build as the default file.
   writeFileSync(
-    win32.join(build, ".xrio-installed.json"),
-    JSON.stringify({ version, build: identifier, sha256, executable })
+    join(build, ".xrio-installed.json"),
+    JSON.stringify({ version, build: identifier, sha256, executable }),
+    { mode: 0o600 }
   )
+  // Where Sessions present Personas, a build is run only with a library this release can use, as its archive carries.
+  if (SessionPool.presentsPersonasOn(process.platform)) libraryInto(build)
   return { directory, defaultFile, build, releaseRuns, version }
 })
+
+/**
+ * The settings of an Engine started on `defaultFile`, its release's default
+ * file, as no setting names its browser: what `xrio serve` reads
+ * `GET /v1/engine`'s `lastAutoUpdate` from (`ServeCommand.lastAutoUpdateFor`).
+ */
+const startedOn = (defaultFile: string, build: string): Pick<Reads, "browser"> => ({
+  browser: {
+    names: { key: ["browser"], flag: "browser", variable: "XRIO_BROWSER_PATH", secret: false, kind: "program" },
+    value: Option.some(join(build, executable)),
+    source: { _tag: "Default" },
+    defaultFile
+  }
+})
+
+/** What `given` gives as the build `autoUpdate` made the default, as `GET /v1/engine` would say it. */
+const isInstalled = (given: AutoUpdateInstall | undefined, version: string) => {
+  assert.strictEqual(given?.version, version)
+  assert.strictEqual(given?.build, installed.build)
+  assert.strictEqual(given === undefined ? undefined : DateTime.formatIso(given.installedAt), installed.installedAt)
+}
 
 /** The calls through a worker of this process's own, as `WindowsEntryCalls.Calls` makes them by default. */
 const throughOwnWorker = WindowsEntryCalls.throughWorker(entryCallsWorkerScript)
@@ -185,11 +234,25 @@ describe.runIf(process.platform === "win32")("an Engine's reads while it serves,
         const { build, defaultFile, directory, releaseRuns, version } = yield* installedDirectory
         // One set of workers, as the Engine's process has, for its requests and the update's read alike.
         const calls = stallingTheReadOf(defaultFile)
-        const onCalls = Effect.provideService(WindowsEntryCalls.Calls, calls)
+        // One worker started before the request, as an Engine's is once it has opened its state directory: the request's limit covers its whole
+        // look, and a worker's start on a slow runner could otherwise use it up before the read the stand-in holds.
+        yield* calls.read(directory)
+        // In the order they happened: when the update asked each of its calls, and when a request's call was given up.
+        const events: Array<string> = []
+        const requestCalls: WindowsEntryCalls.Calls = {
+          read: (path, limit) =>
+            calls.read(path, limit).pipe(Effect.onInterrupt(() => Effect.sync(() => events.push(`given up: ${path}`)))),
+          makePrivateFolder: calls.makePrivateFolder
+        }
+        const updateCalls: WindowsEntryCalls.Calls = {
+          read: (path, limit) => Effect.suspend(() => (events.push("the update asked"), calls.read(path, limit))),
+          makePrivateFolder: (path) =>
+            Effect.suspend(() => (events.push("the update asked"), calls.makePrivateFolder(path)))
+        }
         // The read `xrio serve` gives its server, for an Engine started on this default file.
-        const lastAutoUpdate =
-          (yield* ServeCommand.describedAutoUpdate(Option.some(defaultFile), Option.some(releaseRuns)))
-            .pipe(onCalls)
+        const lastAutoUpdate = (yield* ServeCommand.lastAutoUpdateFor(startedOn(defaultFile, build))).pipe(
+          Effect.provideService(WindowsEntryCalls.Calls, requestCalls)
+        )
         const answered = yield* servedWith(
           lastAutoUpdate,
           Effect.gen(function*() {
@@ -210,7 +273,7 @@ describe.runIf(process.platform === "win32")("an Engine's reads while it serves,
             // while the request's read is held and before its limit gives it up.
             const update = yield* Effect.forkChild(
               BrowserBuilds.current(directory, releaseRuns).pipe(
-                onCalls,
+                Effect.provideService(WindowsEntryCalls.Calls, updateCalls),
                 Effect.timeoutOrElse({
                   duration: "5 seconds",
                   orElse: () => Effect.die(new Error("the update waited"))
@@ -227,16 +290,15 @@ describe.runIf(process.platform === "win32")("an Engine's reads while it serves,
         assert.strictEqual(answered.held.status, 200)
         assert.isBelow(answered.held.took, Duration.toMillis(describeTimeout))
         assert.isUndefined(answered.held.lastAutoUpdate)
+        // The update asked its first call while the request's read was held, before its limit gave that read up.
+        const givenUp = events.indexOf(`given up: ${defaultFile}`)
+        assert.isAtLeast(givenUp, 0)
+        assert.isBelow(events.indexOf("the update asked"), givenUp)
+        assert.isAtLeast(events.indexOf("the update asked"), 0)
         // The update's read, asked while the held one waited, and the next request's go to other workers.
-        assert.strictEqual(Option.getOrUndefined(answered.updated)?.executablePath, win32.join(build, executable))
+        assert.strictEqual(Option.getOrUndefined(answered.updated)?.executablePath, join(build, executable))
         assert.strictEqual(answered.next.status, 200)
-        const given = answered.next.lastAutoUpdate
-        assert.strictEqual(given?.version, version)
-        assert.strictEqual(given?.build, installed.build)
-        assert.strictEqual(
-          given === undefined ? undefined : DateTime.formatIso(given.installedAt),
-          installed.installedAt
-        )
+        isInstalled(answered.next.lastAutoUpdate, version)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     30_000
   )
@@ -246,28 +308,49 @@ describe.runIf(process.platform === "win32")("an Engine's reads while it serves,
       const { build, defaultFile, directory, releaseRuns } = yield* installedDirectory
       const asked: Array<string> = []
       const found = yield* recordedIn(asked)(BrowserBuilds.current(directory, releaseRuns))
-      assert.strictEqual(Option.getOrUndefined(found)?.executablePath, win32.join(build, executable))
+      assert.strictEqual(Option.getOrUndefined(found)?.executablePath, join(build, executable))
       // After the browser directory is found (`Storage.findOwnFolder`), each read of the look, one by one: the default
       // file with its bytes (`OwnFiles.readOwnFile`); the folder it is in, for the list it passes on
       // (`AccessList.heldEntryJudgment`); then the build's folder (`AccessList.heldFolderProblem`): the folder it is
-      // in again, the build's folder as an entry there and for its own list, and each of its two entries, its record
-      // and its executable, in the order the folder lists them. A read made on the thread that serves is missing from
+      // in again, the build's folder as an entry there and for its own list, and its two entries, its record and its
+      // executable, in either order, as the folder lists them. A read made on the thread that serves is missing from
       // these, whichever it is.
       const look = asked.indexOf(defaultFile)
       assert.deepStrictEqual(asked.slice(look, look + 5), [defaultFile, directory, directory, build, build])
       assert.sameMembers(asked.slice(look + 5, look + 7), [
-        win32.join(build, ".xrio-installed.json"),
-        win32.join(build, executable)
+        join(build, ".xrio-installed.json"),
+        join(build, executable)
       ])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("reads the Engine's lock on the worker as it holds the state directory", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const directory = win32.join(yield* systemPath(yield* fileSystem.makeTempDirectoryScoped()), "state")
+      const directory = join(yield* systemPath(yield* fileSystem.makeTempDirectoryScoped()), "state")
       yield* Storage.openStateDirectory(directory, { refuseShared: true })
       const asked: Array<string> = []
       yield* recordedIn(asked)(EngineRecord.hold(directory))
-      assert.include(asked, win32.join(directory, EngineRecord.lockFileName))
+      assert.include(asked, join(directory, EngineRecord.lockFileName))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+describe.runIf(process.platform !== "win32")("an Engine's reads while it serves, off Windows", () => {
+  // On the live clock, since the open is held by a timer of Node's own.
+  it.live(
+    "gives GET /v1/engine the default build however long Node's open of the default file takes",
+    () =>
+      Effect.gen(function*() {
+        const { build, defaultFile, version } = yield* installedDirectory
+        // The read `xrio serve` gives its server, for an Engine started on this default file.
+        const lastAutoUpdate = yield* ServeCommand.lastAutoUpdateFor(startedOn(defaultFile, build))
+        // Held past the limit a request's read has on Windows, which an open given up on here could outlast.
+        heldOpen.millis = 1_500
+        heldOpen.path = defaultFile
+        const begun = Date.now()
+        const given = yield* lastAutoUpdate.pipe(Effect.ensuring(Effect.sync(() => (heldOpen.path = undefined))))
+        assert.isAtLeast(Date.now() - begun, 1_500)
+        isInstalled(Option.getOrUndefined(given), version)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    20_000
+  )
 })
