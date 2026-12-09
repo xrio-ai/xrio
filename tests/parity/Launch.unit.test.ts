@@ -3,8 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Connection } from "@xrio-dev/driver"
+import { Browser, Connection } from "@xrio-dev/driver"
 import { makeFakeBrowser } from "@xrio-dev/driver/test/FakeBrowser"
+import { standInBrowser } from "@xrio-dev/driver/test/StandInBrowser"
 import { Clock, Deferred, Effect, Exit, Fiber, FileSystem, Logger, PlatformError, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
@@ -13,6 +14,7 @@ import {
   type Closing,
   follow,
   followChildren,
+  launch,
   launchWithPreferences,
   processesEnded,
   type ProcessFunctions,
@@ -60,11 +62,14 @@ const closing = (steps: Array<string>, parts: Partial<Closing>): Closing => {
 /** Runs `effect`, and gives each line it logged at the warning level, its annotations included. */
 const warningLines = Effect.fn("warningLines")(function*<A, E, R>(effect: Effect.Effect<A, E, R>) {
   const lines: Array<string> = []
+  const annotations: Array<Readonly<Record<string, unknown>>> = []
   const logger = Logger.make((entry) => {
-    if (entry.logLevel === "Warn") lines.push(Logger.formatLogFmt.log(entry))
+    if (entry.logLevel !== "Warn") return
+    lines.push(Logger.formatLogFmt.log(entry))
+    annotations.push(Logger.formatStructured.log(entry).annotations)
   })
   const result = yield* effect.pipe(Effect.provide(Logger.layer([logger])))
-  return { result, lines }
+  return { result, lines, annotations }
 })
 
 /**
@@ -81,23 +86,74 @@ const unopened = (status: number): ProcessFunctions => ({
  * A spawner whose processes stand in for a browser that never answers, never
  * exits and outlives its kill, whose kill never returns, as the spawner's
  * waits for an exit that never comes. Its pipes end at once, so a launch
- * fails just after the spawn.
+ * fails just after the spawn; or, as `failing` names, opening its command
+ * pipe fails, or reading its event pipe, as the connection starts.
  */
-const unkillable = ChildProcessSpawner.make(() =>
-  Effect.succeed(ChildProcessSpawner.makeHandle({
-    pid: ChildProcessSpawner.ProcessId(4242),
-    exitCode: Effect.never,
-    isRunning: Effect.succeed(true),
-    kill: () => Effect.never,
-    stdin: Sink.drain,
-    stdout: Stream.empty,
-    stderr: Stream.empty,
-    all: Stream.empty,
-    getInputFd: () => Sink.drain,
-    getOutputFd: () => Stream.empty,
-    unref: Effect.succeed(Effect.void)
-  }))
-)
+const unkillable = (failing?: "pipe" | "connection") =>
+  ChildProcessSpawner.make(() =>
+    Effect.succeed(ChildProcessSpawner.makeHandle({
+      pid: ChildProcessSpawner.ProcessId(4242),
+      exitCode: Effect.never,
+      isRunning: Effect.succeed(true),
+      kill: () => Effect.never,
+      stdin: Sink.drain,
+      stdout: Stream.empty,
+      stderr: Stream.empty,
+      all: Stream.empty,
+      getInputFd: () => {
+        if (failing === "pipe") throw new Error("The browser's command pipe could not be opened")
+        return Sink.drain
+      },
+      getOutputFd: () => {
+        if (failing === "connection") throw new Error("The browser's event pipe could not be read")
+        return Stream.empty
+      },
+      unref: Effect.succeed(Effect.void)
+    }))
+  )
+
+/**
+ * The file system, but that it makes each temporary directory under a
+ * folder of the scope's whose name holds a space, as a user's own folder's
+ * can, and records each it makes, for a test to check; they go with that
+ * folder.
+ */
+const recordingFolders = Effect.fn("recordingFolders")(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "parity fixtures " })
+  const made: Array<string> = []
+  const recording: FileSystem.FileSystem = {
+    ...fileSystem,
+    makeTempDirectory: (options) =>
+      fileSystem.makeTempDirectory({ ...options, directory: parent }).pipe(
+        Effect.tap((directory) => Effect.sync(() => made.push(directory)))
+      )
+  }
+  return { made, recording }
+})
+
+/**
+ * Runs `launching`, a launch, to its end on the test clock, with `spawner`'s
+ * processes, and the temporary directories it makes recorded under a folder
+ * whose name holds a space. Gives how it ended, the directories made, and
+ * each warning it logged, as its line and as its annotations.
+ */
+const launchedOnTestClock = Effect.fn("launchedOnTestClock")(function*<A, E, R>(
+  launching: Effect.Effect<A, E, R>,
+  spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]
+) {
+  const { made, recording } = yield* recordingFolders()
+  const { result, lines, annotations } = yield* warningLines(
+    onTestClock(
+      Effect.scoped(launching).pipe(
+        Effect.provideService(FileSystem.FileSystem, recording),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+      ),
+      600
+    )
+  )
+  return { result, made, lines, annotations }
+})
 
 /**
  * Runs `effect` on the test clock to its end, a second of the clock at a
@@ -387,27 +443,70 @@ describe("Launch's removal of a profile, on a test clock", () => {
 layer(NodeServices.layer)("Launch's profile, on a test clock", (it) => {
   // A launch that fails after the browser started returns nothing to its
   // caller, but its close may still keep the profile of a browser that
-  // outlived its kill.
+  // outlived its kill: that folder must still be there.
+  const keptAfter = Effect.fn("keptAfter")(function*<A, E, R>(
+    launching: Effect.Effect<A, E, R>,
+    spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]
+  ) {
+    const { result, made, annotations } = yield* launchedOnTestClock(launching, spawner)
+    assert.isTrue(Exit.isFailure(result), "the launch failed")
+    assert.strictEqual(made.length, 1, "the launch made one profile")
+    const folder = made[0] ?? ""
+    assert.include(folder, " ", "the profile's path holds a space")
+    assert.deepEqual(annotations.map((annotation) => annotation["folder"]), [folder], "the warning names it")
+    assert.isTrue(yield* (yield* FileSystem.FileSystem).exists(folder), `${folder} was kept`)
+  })
+
   it.effect(
     "keeps the profile of a browser that outlived its kill, though its launch failed after the spawn",
+    () => keptAfter(launchWithPreferences({}, [], "stand-in-browser"), unkillable()),
+    30_000
+  )
+
+  // Each step of the setup after the spawn can fail, the browser running.
+  it.effect(
+    "keeps the profile of a browser that outlived its kill, though opening its stderr's file failed",
     () =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
-        const { result, lines } = yield* warningLines(
-          onTestClock(
-            Effect.scoped(launchWithPreferences({}, [], "stand-in-browser")).pipe(
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, unkillable)
-            ),
-            600
+        const missing = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: "xrio-parity-unit-" })
+        yield* keptAfter(
+          launch([], undefined, {}, Browser.requestSettings, "stand-in-browser", true, `${missing}/no such folder`),
+          unkillable()
+        )
+      }),
+    30_000
+  )
+
+  it.effect(
+    "keeps the profile of a browser that outlived its kill, though opening its pipe failed",
+    () => keptAfter(launch([], undefined, {}, Browser.requestSettings, "stand-in-browser"), unkillable("pipe")),
+    30_000
+  )
+
+  it.effect(
+    "keeps the profile of a browser that outlived its kill, though starting its connection failed",
+    () => keptAfter(launch([], undefined, {}, Browser.requestSettings, "stand-in-browser"), unkillable("connection")),
+    30_000
+  )
+
+  // A caller's folder may serve several launches in turn.
+  it.effect.skipIf(process.platform === "win32")(
+    "says a launch kept its caller's folder only when its own close did, whatever an earlier launch's did",
+    () =>
+      Effect.gen(function*() {
+        const folder = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: "xrio-parity-unit-" })
+        const first = yield* launchedOnTestClock(
+          launch([], folder, {}, Browser.requestSettings, "stand-in-browser"),
+          unkillable()
+        )
+        assert.strictEqual(first.annotations.length, 1, "the first launch's close kept the folder")
+        const browser = yield* standInBrowser()
+        const kept = yield* TestClock.withLive(
+          Effect.scoped(
+            Effect.map(launch([], folder, {}, Browser.requestSettings, browser), (launched) => launched.profileKept)
           )
         )
-        assert.isTrue(Exit.isFailure(result), "the launch failed")
-        assert.strictEqual(lines.length, 1, lines.join("\n"))
-        const folder = /folder=(\S+)/.exec(lines[0] ?? "")?.[1]?.replaceAll("\"", "")
-        assert.isDefined(folder)
-        const kept = yield* fileSystem.exists(folder ?? "")
-        yield* fileSystem.remove(folder ?? "", { recursive: true, force: true })
-        assert.isTrue(kept, `${folder} was kept`)
+        assert.isFalse(kept(), "the second launch's close kept nothing")
       }),
     30_000
   )

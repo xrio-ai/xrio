@@ -27,8 +27,9 @@ class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySet
 
 /**
  * Processes a browser's close waited for were still running when the wait
- * ended, after the browser's own end. Nothing else would end them: the
- * spawner ends a browser's child processes only while the browser runs.
+ * ended; the browser itself may not have ended either. Nothing else would
+ * end them: the spawner ends a browser's child processes only while the
+ * browser runs.
  */
 class BrowserProcessesLeft extends Schema.TaggedError<BrowserProcessesLeft>()("BrowserProcessesLeft", {
   message: Schema.String
@@ -309,7 +310,7 @@ export const closeLaunched = Effect.fn("Launch.closeLaunched")(function*(closing
   if (!(yield* Deferred.isDone(exited))) {
     yield* Effect.forkChild(closing.kill)
     if ((yield* Deferred.await(exited).pipe(Effect.timeoutOption(bound)))._tag === "None") {
-      yield* Effect.logWarning("A browser was still running after it was killed, so its profile is kept").pipe(
+      yield* Effect.logWarning("A browser was still running after its kill was asked for, so its profile is kept").pipe(
         Effect.annotateLogs({ id: closing.browser.id, folder: closing.browser.folder })
       )
       yield* closing.keep
@@ -378,9 +379,12 @@ const retryFor = Duration.seconds(5)
 
 /**
  * The folders of profiles whose browser outlived its kill, which their
- * close kept. Held here, not by a launch, so that a profile's owner reads it
- * whether or not the launch returned: one that fails after the browser
- * started still closes the browser, and may keep its folder.
+ * close kept, for the removal of the temporary profiles `launch` and
+ * `launchWithPreferences` make, each a folder of its own. Held here, not by
+ * a launch, so that the removal reads it whether or not the launch
+ * returned: one that fails after the browser started still closes the
+ * browser, and may keep its folder. A launch's own `profileKept` says what
+ * its close did, whatever an earlier launch on the same folder's did.
  */
 const keptProfiles = new Set<string>()
 
@@ -541,42 +545,64 @@ export const launch = Effect.fn("Launch.launch")(function*(
       }
     })
   )
-  const stderr = stderrFile === undefined ? undefined : yield* Browser.keepStderrIn(handle.stderr, stderrFile)
-  const connection = yield* Connection.make(yield* PipeTransport.make(handle))
-  // Before the close's finalizer, so that the handles go after the close.
-  const children = yield* followChildren(connection)
+  // What the setup below makes once the browser runs: its stderr reader, its
+  // pipe, its connection and the handles on its children. They go with a
+  // scope of their own, closed after the close, so that the browser closes
+  // itself while its connection is still open.
+  const setup = yield* Scope.make()
+  yield* Effect.addFinalizer((exit) => Scope.close(setup, exit))
+  let stderr: Effect.Success<ReturnType<typeof Browser.keepStderrIn>> | undefined
+  let connection: Connection.Connection | undefined
+  let children: Effect.Success<ReturnType<typeof followChildren>> | undefined
+  let profileKept = false
   const waited: Array<Followed> = []
-  const waitFor = Effect.fn("Launch.waitFor")(function*(id: number, type: string) {
-    waited.push(yield* children.follow({ id, type }))
-  })
-  // Added last, so it runs first: the browser closes itself while the
-  // connection is still open, and its exit is waited for before it would be
-  // killed. Its exit, not its pipe's close: the pipe closes while the browser
-  // is still writing its profile, and on Windows a killed browser's files
-  // stay open or pending deletion for a time after it ends, so removing the
-  // directory then fails. The stderr reader records whether every process
-  // closed its end, either way.
+  // Added right after the spawn, and last, so it runs first: however the
+  // setup below ends, the browser is closed, and a profile it still writes
+  // to is kept; each part does what it can with the setup made so far. The
+  // browser closes itself while the connection is still open, and its exit
+  // is waited for before it would be killed. Its exit, not its pipe's close:
+  // the pipe closes while the browser is still writing its profile, and on
+  // Windows a killed browser's files stay open or pending deletion for a
+  // time after it ends, so removing the directory then fails. The stderr
+  // reader records whether every process closed its end, either way.
   yield* Effect.addFinalizer(() =>
     closeLaunched({
-      children: children.read,
-      close: connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(Effect.ignore),
+      children: Effect.suspend(() => children?.read ?? Effect.succeed([])),
+      close: Effect.suspend(() =>
+        connection === undefined
+          ? Effect.void
+          : connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(Effect.ignore)
+      ),
       exit: Effect.ignore(handle.exitCode),
-      drain: stderr === undefined ? Effect.void : stderr.finish,
+      drain: Effect.suspend(() => stderr?.finish ?? Effect.void),
       kill: Effect.ignore(handle.kill({ forceKillAfter: Duration.seconds(5) })),
-      keep: Effect.sync(() => keptProfiles.add(userDataDir)),
+      keep: Effect.sync(() => {
+        profileKept = true
+        keptProfiles.add(userDataDir)
+      }),
       waited: () => waited,
       browser: { id: handle.pid, folder: userDataDir }
     }, browserExitBound).pipe(Effect.orDie)
   )
+  if (stderrFile !== undefined) {
+    stderr = yield* Browser.keepStderrIn(handle.stderr, stderrFile).pipe(Scope.provide(setup))
+  }
+  const opened = yield* Connection.make(yield* PipeTransport.make(handle)).pipe(Scope.provide(setup))
+  connection = opened
+  const followed = yield* followChildren(opened).pipe(Scope.provide(setup))
+  children = followed
+  const waitFor = Effect.fn("Launch.waitFor")(function*(id: number, type: string) {
+    waited.push(yield* followed.follow({ id, type }))
+  })
   // As the driver does, a browser that started is one that answers.
-  yield* connection.send("Browser.getVersion", {}, { timeout: Duration.seconds(30) })
+  yield* opened.send("Browser.getVersion", {}, { timeout: Duration.seconds(30) })
   return {
-    ...connection,
-    send: children.send,
+    ...opened,
+    send: followed.send,
     exitCode: handle.exitCode,
     userDataDir,
     waitFor,
-    profileKept: () => keptProfiles.has(userDataDir)
+    profileKept: () => profileKept
   }
 })
 
