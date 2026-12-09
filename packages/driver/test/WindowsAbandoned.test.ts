@@ -1078,6 +1078,78 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
+    "creates its launcher's file again only in the directory it removes, never in another put at its name meanwhile",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // The real file system, but a folder appears in a directory moved aside once listed, so that it cannot go,
+        // and once its launcher's file is removed, another process moves it on and puts a directory of its own at
+        // its name, before the file is created again.
+        let replacement = ""
+        const late: FileSystem.FileSystem = {
+          ...fileSystem,
+          readDirectory: (path, options) =>
+            Effect.tap(fileSystem.readDirectory(path, options), () =>
+              basename(path).startsWith("xrio-removed-") ? fileSystem.makeDirectory(join(path, "late")) : Effect.void),
+          remove: (path, options) =>
+            Effect.andThen(
+              fileSystem.remove(path, options),
+              Effect.suspend(() => {
+                const aside = dirname(path)
+                if (
+                  replacement !== "" || basename(path) !== launcherHold || !basename(aside).startsWith("xrio-removed-")
+                ) {
+                  return Effect.void
+                }
+                replacement = aside
+                return fileSystem.rename(aside, join(directory, "moved-on")).pipe(
+                  Effect.andThen(fileSystem.makeDirectory(aside)),
+                  Effect.andThen(fileSystem.writeFileString(join(aside, "kept"), "another's"))
+                )
+              })
+            )
+        }
+        const launch = yield* Scope.make()
+        yield* UserDataDir.make(directory).pipe(
+          Scope.provide(launch),
+          Effect.provideService(FileSystem.FileSystem, late)
+        )
+        yield* Scope.close(launch, Exit.void)
+
+        assert.notStrictEqual(replacement, "", "replaced as it was removed")
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(replacement), ["kept"], "no launcher's file given it")
+        yield* sweep(directory)
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(replacement), ["kept"], "left by a later sweep")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "never writes its launcher's file through a junction already at a launch's path, where it cannot move it on",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        const target = yield* fileSystem.makeTempDirectory({ directory, prefix: "target-" })
+        yield* fileSystem.writeFileString(join(target, "kept"), "another's")
+        // Every further name to move aside to is held, so that the sweep cannot move on what comes to the path.
+        const taken = [1, 2, 3, 4, 5, 6, 7, 8].map((index) => `${Launcher.removalOf(released)}-${index}`)
+        for (const path of taken) yield* fileSystem.writeFileString(path, basename(path))
+        // The real file system, but once the directory is first moved aside, a junction to the target takes its path,
+        // before the launcher's file is written there.
+        const replacing = actingOnFirstMove(fileSystem, () =>
+          Effect.sync(() => symlinkSync(target, released, "junction")))
+
+        yield* sweep(directory).pipe(Effect.provideService(FileSystem.FileSystem, replacing))
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(target), ["kept"], "nothing written through it")
+        for (const path of taken) {
+          assert.strictEqual(yield* fileSystem.readFileString(path), basename(path))
+        }
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
     "never writes its launcher's file through a junction swapped in at a launch's path as it writes, where it cannot move it on",
     () =>
       Effect.gen(function*() {

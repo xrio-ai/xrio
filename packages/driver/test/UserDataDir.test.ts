@@ -596,6 +596,53 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
       })
   )
 
+  it.effect.skipIf(process.platform === "win32")(
+    "leaves a file another process puts at its launch's path after the close looks at it, when it cannot move it aside",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // The real file system, but the close's move aside is refused, and once its removal in place has looked at
+        // the directory, a file of another's takes its place.
+        let refused = ""
+        let replaced = false
+        const replacing: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            Effect.suspend(() => {
+              if (!basename(to).startsWith("xrio-removed-")) return fileSystem.rename(from, to)
+              refused = from
+              return Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "rename",
+                  pathOrDescriptor: from
+                })
+              )
+            }),
+          lstat: (path) =>
+            Effect.tap(fileSystem.lstat(path), () =>
+              Effect.suspend(() => {
+                if (replaced || path !== refused) return Effect.void
+                replaced = true
+                return fileSystem.rename(path, join(directory, "replaced")).pipe(
+                  Effect.andThen(fileSystem.writeFileString(path, "another's"))
+                )
+              }))
+        }
+        const scope = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(scope),
+          Effect.provideService(FileSystem.FileSystem, replacing)
+        )
+        yield* Scope.close(scope, Exit.void)
+
+        assert.isTrue(replaced, "replaced after the look")
+        assert.strictEqual(yield* fileSystem.readFileString(launchDirectory), "another's", "left as it was")
+      })
+  )
+
   it.effect("moves its directory aside while its launcher's socket still answers", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
