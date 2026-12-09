@@ -90,6 +90,24 @@ const kernelSignatures = {
   MoveFileExW: { arguments: ["buffer", "buffer", "uint32"], return: "int32" },
   GetCurrentProcess: { arguments: [], return: "pointer" }
 } as const
+const ntSignatures = {
+  NtCreateFile: {
+    arguments: [
+      "buffer",
+      "uint32",
+      "buffer",
+      "buffer",
+      "uint64",
+      "uint32",
+      "uint32",
+      "uint32",
+      "uint32",
+      "uint64",
+      "uint32"
+    ],
+    return: "uint32"
+  }
+} as const
 const securitySignatures = {
   GetSecurityInfo: {
     arguments: ["pointer", "uint32", "uint32", "buffer", "uint64", "buffer", "uint64", "buffer"],
@@ -171,6 +189,26 @@ export interface Functions {
     readonly GetCurrentProcess: () => bigint
   }
   /**
+   * From `ntdll.dll`: open or make an entry by a name Windows' object
+   * manager reads, or by a name relative to a folder open as a handle, and
+   * give a handle on the very entry opened or made, with Windows' own status.
+   */
+  readonly nt: {
+    readonly NtCreateFile: (
+      handle: Buffer,
+      access: number,
+      objectAttributes: Buffer,
+      ioStatus: Buffer,
+      allocationSize: bigint,
+      fileAttributes: number,
+      share: number,
+      disposition: number,
+      options: number,
+      extendedAttributes: bigint,
+      extendedAttributesLength: number
+    ) => number
+  }
+  /**
    * From `advapi32.dll`: read an open entry's owner and list, its
    * descriptor's flags, and an identifier's length; and read the account of a
    * process's token.
@@ -226,6 +264,7 @@ export interface UserFunctions {
 interface Ffi {
   readonly dlopen: {
     (path: string, signatures: typeof kernelSignatures): { readonly functions: Functions["kernel"] }
+    (path: string, signatures: typeof ntSignatures): { readonly functions: Functions["nt"] }
     (path: string, signatures: typeof securitySignatures): { readonly functions: Functions["security"] }
   }
   readonly toBuffer: Functions["toBuffer"]
@@ -856,6 +895,7 @@ export const functionsOf = Effect.fn("EntrySecurity.functionsOf")(function*(
   return yield* Effect.try({
     try: (): Functions => ({
       kernel: dlopen("kernel32.dll", kernelSignatures).functions,
+      nt: dlopen("ntdll.dll", ntSignatures).functions,
       security: dlopen("advapi32.dll", securitySignatures).functions,
       toBuffer,
       getRawPointer,

@@ -27,6 +27,7 @@ import {
 } from "effect"
 import { execFileSync, spawn } from "node:child_process"
 import {
+  chmodSync,
   closeSync,
   existsSync,
   linkSync,
@@ -37,12 +38,16 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync
 } from "node:fs"
 import { basename, dirname, join, win32 } from "node:path"
-import { type Functions, functionsOf } from "xrio-contract/windows"
+import { performance } from "node:perf_hooks"
+import { functionsOf } from "xrio-contract/windows"
 import * as Browser from "../src/Browser.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
+import type { WindowsFunctions } from "../src/WindowsDirectory.ts"
+import * as WindowsDirectoryCalls from "../src/WindowsDirectoryCalls.ts"
 import * as Launcher from "./Launcher.ts"
 import { nodeProgram, standInBrowser } from "./StandInBrowser.ts"
 
@@ -226,8 +231,9 @@ const refusedOn = (method: string, path: string) =>
   PlatformError.systemError({ _tag: "PermissionDenied", module: "FileSystem", method, pathOrDescriptor: path })
 
 /**
- * What a launch on Windows does through its calls of `kernel32.dll`, by the
- * path each is about, as `watchingCalls` tells it, for a case to act at that
+ * What a launch on Windows does through its calls of `kernel32.dll` and
+ * `ntdll.dll`, by the path each is about, as `watchingCalls` tells it, for a
+ * case to act at that
  * moment, as another process could: an entry about to be opened; an entry
  * opened; a directory's listing read to its end; and an entry removed, once
  * the handle through which its removal was asked has closed. `refusesRemoval`
@@ -242,28 +248,79 @@ interface Watcher {
   readonly refusesRemoval?: (path: string) => boolean
 }
 
-/** `FileDispositionInfo`, by which a removal through a handle is asked. */
-const removalClass = 4
+/** `FileDispositionInfo` and `FileDispositionInfoEx`, by which a removal through a handle is asked. */
+const removalClasses = new Set([4, 21])
 
 /** `FileFullDirectoryRestartInfo` and `FileFullDirectoryInfo`, by which a directory's names are read. */
 const listingClasses = new Set([15, 14])
 
-/** A path as a call gives it, UTF-16 ended by a NUL, as Node writes it: without the extended form's start. */
+/**
+ * A path as a call gives it, UTF-16, ended by a NUL or not, as Node writes
+ * it: without the extended form's start, or the object manager's.
+ */
 const pathOf = (wide: Buffer) => {
   const text = wide.toString("utf16le").replace(/\0$/u, "")
-  return text.startsWith("\\\\?\\") ? text.slice(4) : text
+  return text.startsWith("\\\\?\\") || text.startsWith("\\??\\") ? text.slice(4) : text
 }
 
 /**
- * The calls of `kernel32.dll` as `UserDataDir.WindowsCalls` gives them to a
- * launch, but telling `watcher` what each does (`Watcher`), by the path it
- * opened its handle by.
+ * The root and the name an `OBJECT_ATTRIBUTES` that `UserDataDir` gives
+ * `NtCreateFile` holds: the root's handle at 8, and the name's
+ * `UNICODE_STRING`, then its characters, after the 48 bytes of the record
+ * itself, in the same buffer.
+ */
+const objectNameOf = (attributes: Buffer) => ({
+  root: attributes.readBigUInt64LE(8),
+  name: attributes.subarray(64, 64 + attributes.readUInt16LE(48))
+})
+
+/**
+ * A launch's calls about its directory, made in this thread
+ * (`WindowsDirectoryCalls.inThisThread`), through Windows' own functions, but
+ * telling `watcher` what each does (`Watcher`), by the path it opened its
+ * handle by: for an open relative to a directory's handle, that directory's
+ * path and the name.
  */
 const watchingCalls = (watcher: Watcher) => {
   const paths = new Map<bigint, string>()
   const removing = new Set<bigint>()
-  return (kernel: Functions["kernel"]): Functions["kernel"] => ({
+  return WindowsDirectoryCalls.inThisThread((kernel: WindowsFunctions): WindowsFunctions => ({
     ...kernel,
+    NtCreateFile: (
+      handle,
+      access,
+      attributes,
+      ioStatus,
+      size,
+      fileAttributes,
+      share,
+      disposition,
+      options,
+      ea,
+      eaSize
+    ) => {
+      const { root, name } = objectNameOf(attributes)
+      const path = root === 0n ? pathOf(name) : `${paths.get(root) ?? ""}\\${name.toString("utf16le")}`
+      watcher.opening?.(path)
+      const status = kernel.NtCreateFile(
+        handle,
+        access,
+        attributes,
+        ioStatus,
+        size,
+        fileAttributes,
+        share,
+        disposition,
+        options,
+        ea,
+        eaSize
+      )
+      if (status === 0) {
+        paths.set(handle.readBigUInt64LE(0), path)
+        watcher.opened?.(path)
+      }
+      return status
+    },
     CreateFileW: (path, access, share, security, disposition, flags, template) => {
       const name = pathOf(path)
       watcher.opening?.(name)
@@ -283,7 +340,7 @@ const watchingCalls = (watcher: Watcher) => {
     },
     SetFileInformationByHandle: (handle, informationClass, information, size) => {
       const path = paths.get(handle)
-      const removal = informationClass === removalClass
+      const removal = removalClasses.has(informationClass)
       if (removal && path !== undefined && watcher.refusesRemoval?.(path) === true) return 0
       const set = kernel.SetFileInformationByHandle(handle, informationClass, information, size)
       if (removal && set !== 0) removing.add(handle)
@@ -296,7 +353,7 @@ const watchingCalls = (watcher: Watcher) => {
       if (removing.delete(handle) && path !== undefined) watcher.removed?.(path)
       return closed
     }
-  })
+  }))
 }
 
 /** Whether `rename` from `from` to `to` was refused, as Windows refuses to move an entry a handle holds. */
@@ -309,6 +366,85 @@ const renameRefused = (from: string, to: string) => {
   }
 }
 
+/** What a case calls of `kernel32.dll` to make a directory a junction in place (`junctionInPlace`). */
+interface JunctionCalls {
+  readonly CreateFileW: (
+    path: Buffer,
+    access: number,
+    share: number,
+    security: bigint,
+    disposition: number,
+    flags: number,
+    template: bigint
+  ) => bigint
+  readonly DeviceIoControl: (
+    handle: bigint,
+    code: number,
+    input: Buffer,
+    inputSize: number,
+    output: bigint,
+    outputSize: number,
+    returned: Buffer,
+    overlapped: bigint
+  ) => number
+  readonly CloseHandle: (handle: bigint) => number
+}
+
+/** `node:ffi`'s `dlopen`, as a case opens `kernel32.dll` with it for `JunctionCalls`. */
+type JunctionOpen = (path: string, signatures: object) => { readonly functions: JunctionCalls }
+
+/** Whether `value`, `node:ffi`'s `dlopen` as read, is a function, which `junctionInPlace` calls as `JunctionOpen`. */
+const isJunctionOpen = (value: unknown): value is JunctionOpen => typeof value === "function"
+
+/**
+ * Makes the directory at `folder`, which must be empty, a junction to
+ * `target` in place, as another process of this user could, without moving
+ * it: a mount point's reparse data set on it (`FSCTL_SET_REPARSE_POINT`),
+ * through a handle that shares every access with the handles already open on
+ * it. Says whether Windows did.
+ */
+const junctionInPlace = (folder: string, target: string) => {
+  const dlopen: unknown = Reflect.get(process.getBuiltinModule("node:ffi") ?? {}, "dlopen")
+  if (!isJunctionOpen(dlopen)) return false
+  const { functions } = dlopen("kernel32.dll", {
+    CreateFileW: {
+      arguments: ["buffer", "uint32", "uint32", "uint64", "uint32", "uint32", "uint64"],
+      return: "pointer"
+    },
+    DeviceIoControl: {
+      arguments: ["pointer", "uint32", "buffer", "uint32", "uint64", "uint32", "buffer", "uint64"],
+      return: "int32"
+    },
+    CloseHandle: { arguments: ["pointer"], return: "int32" }
+  })
+  const substitute = Buffer.from(`\\??\\${target}`, "utf16le")
+  // REPARSE_DATA_BUFFER for a mount point: its tag, its data's length, then the substitute name, NUL, an empty
+  // print name, NUL.
+  const data = Buffer.alloc(8 + 8 + substitute.byteLength + 4)
+  data.writeUInt32LE(0xa0000003, 0)
+  data.writeUInt16LE(8 + substitute.byteLength + 4, 4)
+  data.writeUInt16LE(0, 8)
+  data.writeUInt16LE(substitute.byteLength, 10)
+  data.writeUInt16LE(substitute.byteLength + 2, 12)
+  data.writeUInt16LE(0, 14)
+  substitute.copy(data, 16)
+  const handle = functions.CreateFileW(
+    Buffer.from(`${win32.toNamespacedPath(folder)}\0`, "utf16le"),
+    0x40000000,
+    0x7,
+    0n,
+    3,
+    0x02000000 | 0x00200000,
+    0n
+  )
+  if (handle === 0n || BigInt.asUintN(64, handle) === 0xffffffffffffffffn) return false
+  try {
+    return functions.DeviceIoControl(handle, 0x000900a4, data, data.byteLength, 0n, 0, Buffer.alloc(4), 0n) !== 0
+  } finally {
+    functions.CloseHandle(handle)
+  }
+}
+
 /** Windows' own functions, as `node:ffi` opens them, for a case to make what Node cannot. */
 const caseKernel = functionsOf("a case's own calls", process.getBuiltinModule("node:ffi"), "this Node has no node:ffi")
   .pipe(Effect.map((functions) => functions.kernel), Effect.orDie)
@@ -316,9 +452,9 @@ const caseKernel = functionsOf("a case's own calls", process.getBuiltinModule("n
 /**
  * Moves the entry at `from` into `directory`, under a name that holds an
  * unpaired surrogate of UTF-16, `a`, U+D800, then `b`, which Windows keeps as
- * it is and no string of Node's can name: Node lists it with U+FFFD in the
- * surrogate's place, and the path it lists names no entry. Fails the case
- * where it cannot, or where Node lists it otherwise.
+ * it is, and which Node's listing of a directory gives with U+FFFD in the
+ * surrogate's place, so that the path it lists names no entry. Fails the
+ * case where it cannot, or where Node lists it otherwise.
  */
 const toUnpairedName = Effect.fn("toUnpairedName")(function*(from: string, directory: string) {
   const kernel = yield* caseKernel
@@ -329,7 +465,7 @@ const toUnpairedName = Effect.fn("toUnpairedName")(function*(from: string, direc
   ])
   assert.notStrictEqual(kernel.MoveFileExW(Buffer.from(`${win32.toNamespacedPath(from)}\0`, "utf16le"), to, 0), 0)
   const listed = readdirSync(directory).find((name) => name.startsWith("a") && name.endsWith("b")) ?? ""
-  assert.include(listed, "�", "listed with U+FFFD in its place")
+  assert.include(listed, "\uFFFD", "listed with U+FFFD in its place")
   assert.isFalse(existsSync(join(directory, listed)), "the path Node lists names no entry")
 })
 
@@ -561,6 +697,51 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
+    "never removes an empty directory put at its launch's path after it created its own, when its launcher cannot create its file",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // Once the launch has created its directory, at the first look at it after, by the calls or by the file
+        // system, another process moves it on and puts an empty directory of its own at its path; and the
+        // launcher's file cannot be created.
+        let replacement = ""
+        const swap = (path: string) => {
+          if (replacement !== "" || !basename(path).startsWith("xrio-browser-") || !existsSync(path)) return
+          replacement = path
+          renameSync(path, join(directory, "moved-on"))
+          mkdirSync(path)
+        }
+        const failing: FileSystem.FileSystem = {
+          ...fileSystem,
+          open: (path, options) =>
+            Effect.suspend(() => {
+              if (basename(path) !== launcherHold) return fileSystem.open(path, options)
+              swap(dirname(path))
+              return Effect.fail(refusedOn("open", path))
+            })
+        }
+        const launch = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(launch, Exit.void))
+        const made = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(launch),
+          Effect.provideService(FileSystem.FileSystem, failing),
+          Effect.provideService(WindowsDirectoryCalls.Calls, watchingCalls({ opening: swap })),
+          Effect.exit
+        )
+        assert.isTrue(Exit.isFailure(made), "the launch fails")
+        yield* Scope.close(launch, Exit.void)
+
+        assert.notStrictEqual(replacement, "", "replaced after its creation")
+        assert.deepStrictEqual(
+          yield* fileSystem.readDirectory(Launcher.removalOf(replacement)),
+          [],
+          "left as it was, where its close moved it"
+        )
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
     "leaves a directory that is no launch's, though named as one, however old",
     () =>
       Effect.gen(function*() {
@@ -704,7 +885,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         const launch = yield* Scope.make()
         yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
-          Effect.provideService(UserDataDir.WindowsCalls, late)
+          Effect.provideService(WindowsDirectoryCalls.Calls, late)
         )
         yield* Scope.close(launch, Exit.void)
         const aside = (yield* fileSystem.readDirectory(directory)).find((name) => name.startsWith("xrio-removed-"))
@@ -757,7 +938,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
           Effect.provideService(FileSystem.FileSystem, late),
-          Effect.provideService(UserDataDir.WindowsCalls, appearing),
+          Effect.provideService(WindowsDirectoryCalls.Calls, appearing),
           Effect.provide(Logger.layer([logger])),
           Effect.provideService(References.MinimumLogLevel, "All")
         )
@@ -828,7 +1009,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
 
         yield* sweep(directory).pipe(
           Effect.provideService(FileSystem.FileSystem, late),
-          Effect.provideService(UserDataDir.WindowsCalls, refusing)
+          Effect.provideService(WindowsDirectoryCalls.Calls, refusing)
         )
         assert.isTrue(putBack, "put back as it was removed")
         assert.include(yield* fileSystem.readDirectory(again), launcherHold, "given its launcher's file")
@@ -1121,7 +1302,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
           Effect.provideService(FileSystem.FileSystem, swapping),
-          Effect.provideService(UserDataDir.WindowsCalls, late)
+          Effect.provideService(WindowsDirectoryCalls.Calls, late)
         )
         yield* Scope.close(launch, Exit.void)
 
@@ -1205,7 +1386,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         const launch = yield* Scope.make()
         yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
-          Effect.provideService(UserDataDir.WindowsCalls, late)
+          Effect.provideService(WindowsDirectoryCalls.Calls, late)
         )
         yield* Scope.close(launch, Exit.void)
 
@@ -1238,7 +1419,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         const launch = yield* Scope.make()
         yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
-          Effect.provideService(UserDataDir.WindowsCalls, replacing)
+          Effect.provideService(WindowsDirectoryCalls.Calls, replacing)
         )
         yield* Scope.close(launch, Exit.void)
 
@@ -1272,7 +1453,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         const launch = yield* Scope.make()
         yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
-          Effect.provideService(UserDataDir.WindowsCalls, swapping)
+          Effect.provideService(WindowsDirectoryCalls.Calls, swapping)
         )
         yield* Scope.close(launch, Exit.void)
 
@@ -1310,7 +1491,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         const launch = yield* Scope.make()
         const { launchDirectory, userDataDir } = yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
-          Effect.provideService(UserDataDir.WindowsCalls, swapping)
+          Effect.provideService(WindowsDirectoryCalls.Calls, swapping)
         )
         yield* fileSystem.makeDirectory(join(userDataDir, "Default"))
         yield* fileSystem.writeFileString(join(userDataDir, "Default", "kept"), "the profile's")
@@ -1323,6 +1504,50 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
           UserDataDir.placeholderText,
           "its directory is gone, a placeholder in its place"
         )
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "opens each entry relative to its folder's handle, so that a folder made a junction in place as it walks removes nothing through it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const target = yield* fileSystem.makeTempDirectory({ directory, prefix: "target-" })
+        yield* fileSystem.writeFileString(join(target, "a"), "another's")
+        yield* fileSystem.writeFileString(join(target, "b"), "another's")
+        // The real calls, but once the removal has listed the profile's folder in a directory moved aside, another
+        // process removes the entries the walk has yet to open, and makes the folder, empty, a junction to the
+        // target, which holds entries of the same names, in place, without moving it.
+        const converted: Array<boolean> = []
+        const converting = watchingCalls({
+          listed: (path) => {
+            if (
+              converted.length > 0 || basename(path) !== "user-data" ||
+              !basename(dirname(path)).startsWith("xrio-removed-")
+            ) {
+              return
+            }
+            unlinkSync(join(path, "a"))
+            unlinkSync(join(path, "b"))
+            converted.push(junctionInPlace(path, target))
+          }
+        })
+        const launch = yield* Scope.make()
+        const { userDataDir } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(launch),
+          Effect.provideService(WindowsDirectoryCalls.Calls, converting)
+        )
+        yield* fileSystem.writeFileString(join(userDataDir, "a"), "the profile's")
+        yield* fileSystem.writeFileString(join(userDataDir, "b"), "the profile's")
+        yield* Scope.close(launch, Exit.void)
+
+        assert.deepStrictEqual(
+          (yield* fileSystem.readDirectory(target)).toSorted(),
+          ["a", "b"],
+          "nothing removed through the junction"
+        )
+        assert.deepStrictEqual(converted, [true], "Windows made the held folder a junction in place")
       })
   )
 
@@ -1362,7 +1587,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
           Effect.provideService(FileSystem.FileSystem, looking),
-          Effect.provideService(UserDataDir.WindowsCalls, watchingCalls({ opened: swap }))
+          Effect.provideService(WindowsDirectoryCalls.Calls, watchingCalls({ opened: swap }))
         )
         yield* Scope.close(launch, Exit.void)
 
@@ -1390,6 +1615,130 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
 
         yield* Scope.close(launch, Exit.void)
         assert.isTrue(yield* onlyPlaceholders(directory), "its directory is gone, a placeholder in its place")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "removes its own launch's directory as it closes, with a read-only file and a read-only folder in it",
+    () =>
+      Effect.gen(function*() {
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const launch = yield* Scope.make()
+        const { userDataDir } = yield* UserDataDir.make(directory).pipe(Scope.provide(launch))
+        const folder = join(userDataDir, "folder")
+        mkdirSync(folder)
+        writeFileSync(join(folder, "file"), "the profile's")
+        // Node sets Windows' read-only attribute where no one may write.
+        chmodSync(join(folder, "file"), 0o444)
+        chmodSync(folder, 0o555)
+
+        yield* Scope.close(launch, Exit.void)
+        assert.isTrue(yield* onlyPlaceholders(directory), "its directory is gone, a placeholder in its place")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "lets the event loop run while it removes a large launch's directory, holding it no longer than 100 ms at a time",
+    () =>
+      Effect.gen(function*() {
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const launch = yield* Scope.make()
+        const { userDataDir } = yield* UserDataDir.make(directory).pipe(Scope.provide(launch))
+        // As a profile of some size: 5,000 files in 300 folders.
+        for (let index = 0; index < 5000; index++) {
+          const folder = join(userDataDir, `folder${index % 300}`)
+          if (index < 300) mkdirSync(folder)
+          writeFileSync(join(folder, `file${index}`), "x".repeat(1024))
+        }
+        // The longest gap between ticks of a 1 ms timer while the close runs.
+        let last = performance.now()
+        let longest = 0
+        const timer = setInterval(() => {
+          const now = performance.now()
+          longest = Math.max(longest, now - last)
+          last = now
+        }, 1)
+        yield* Scope.close(launch, Exit.void).pipe(
+          // One tick after it, so that a gap that ends with the close is counted.
+          Effect.andThen(Effect.sleep("20 millis")),
+          Effect.ensuring(Effect.sync(() => clearInterval(timer)))
+        )
+
+        assert.isTrue(yield* onlyPlaceholders(directory), "its directory is gone, a placeholder in its place")
+        assert.isBelow(longest, 100, "the longest the event loop waited, in ms")
+      }),
+    { timeout: 120_000 }
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "keeps the event loop running while a call about its launch's directory stalls on the driver's worker",
+    () =>
+      Effect.gen(function*() {
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // A worker that holds itself a second before each walk, as a call a real-time scanner holds would.
+        const stalling = WindowsDirectoryCalls.throughWorker(new URL("./SlowDirectoryCalls.ts", import.meta.url))
+        const launch = yield* Scope.make()
+        yield* UserDataDir.make(directory).pipe(
+          Scope.provide(launch),
+          Effect.provideService(WindowsDirectoryCalls.Calls, stalling)
+        )
+        let last = performance.now()
+        let longest = 0
+        const timer = setInterval(() => {
+          const now = performance.now()
+          longest = Math.max(longest, now - last)
+          last = now
+        }, 1)
+        const started = performance.now()
+        yield* Scope.close(launch, Exit.void).pipe(Effect.ensuring(Effect.sync(() => clearInterval(timer))))
+        const took = performance.now() - started
+
+        assert.isAtLeast(took, 1000, "the close waited for the stalled call")
+        assert.isBelow(longest, 100, "the longest the event loop waited, in ms")
+        assert.isTrue(yield* onlyPlaceholders(directory), "its directory is gone, a placeholder in its place")
+      }),
+    { timeout: 60_000 }
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "closes every handle its removal holds when a sweep is interrupted while a call stalls on the driver's worker",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        yield* fileSystem.makeDirectory(join(released, "user-data", "Default"))
+        yield* fileSystem.writeFileString(join(released, "user-data", "Default", "file"), "the profile's")
+        const stalling = WindowsDirectoryCalls.throughWorker(new URL("./SlowDirectoryCalls.ts", import.meta.url))
+        const sweeping = yield* Effect.forkChild(
+          sweep(directory).pipe(Effect.provideService(WindowsDirectoryCalls.Calls, stalling))
+        )
+        // Within the stalled walk, which starts once the directory is moved aside and held.
+        yield* Effect.sleep("500 millis")
+        yield* Fiber.interrupt(sweeping)
+
+        // Left where it was moved, by the interruption; and Windows refuses to move a directory while a handle in
+        // it, or on it, shares no removal.
+        const left = (yield* fileSystem.readDirectory(directory)).filter((name) => name.startsWith("xrio-removed-"))
+        assert.lengthOf(left, 1, "its removal interrupted before the directory itself went")
+        const path = join(directory, left[0] ?? "")
+        assert.isFalse(renameRefused(path, `${path}-moved`), "no handle holds it or anything in it")
+      }),
+    { timeout: 60_000 }
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "removes, in one sweep, an abandoned directory with a read-only file in it",
+    () =>
+      Effect.gen(function*() {
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        const file = join(released, "user-data", "file")
+        writeFileSync(file, "the profile's")
+        chmodSync(file, 0o444)
+
+        yield* sweep(directory)
+        assert.isTrue(yield* onlyPlaceholders(directory), "removed, a placeholder at its path")
       })
   )
 
@@ -2179,21 +2528,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("make on Windows", (it)
         const { directory } = yield* Launcher.temporaryDirectory()
         const outside = join(yield* fileSystem.makeTempDirectoryScoped(), "outside")
         yield* fileSystem.writeFileString(outside, "kept")
-        // The real file system, but the launch's directory comes with the link in it.
-        const linking: FileSystem.FileSystem = {
-          ...fileSystem,
-          makeTempDirectory: (options) =>
-            Effect.tap(fileSystem.makeTempDirectory(options), (made) =>
-              Effect.sync(() => linkSync(outside, join(made, launcherHold))))
-        }
+        // The real calls, but the launch's directory comes with the link in it, put there once it is created.
+        let linked = false
+        const linking = watchingCalls({
+          opened: (path) => {
+            if (linked || !basename(path).startsWith("xrio-browser-")) return
+            linked = true
+            linkSync(outside, join(path, launcherHold))
+          }
+        })
         const launch = yield* Scope.make()
         const made = yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
-          Effect.provideService(FileSystem.FileSystem, linking),
+          Effect.provideService(WindowsDirectoryCalls.Calls, linking),
           Effect.exit
         )
         yield* Scope.close(launch, Exit.void)
 
+        assert.isTrue(linked, "the link put in once its directory was created")
         assert.isTrue(Exit.isFailure(made), "the launch fails")
         assert.strictEqual(readFileSync(outside, "utf8"), "kept")
       })

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Clock, Context, Duration, Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
+import { Clock, Duration, Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
 import { connect, createServer, type Server } from "node:net"
 import { hostname, tmpdir } from "node:os"
 import { basename, dirname, join, sep, win32 } from "node:path"
-import { firstFfiRelease, folderNameOf, type Functions, functionsOf, windowsReadingOf } from "xrio-contract/windows"
+import { folderNameOf, type Functions, windowsReadingOf } from "xrio-contract/windows"
 import { decimal, statusField } from "./ProcStatus.ts"
-import { moveWithoutReplacing, wideName } from "./WindowsMove.ts"
+import { DELETE, type Identity, openFunctions, problemOf, sameIdentity } from "./WindowsDirectory.ts"
+import { Calls, type Operations, type WindowsCallFailed } from "./WindowsDirectoryCalls.ts"
 
 /**
  * How the temporary directories that `make` creates, one per launch, are
@@ -191,19 +192,36 @@ const writeRecord = Effect.fn("UserDataDir.writeRecord")(function*(
  */
 const moveToFreeName = Effect.fn("UserDataDir.moveToFreeName")(function*(from: string, to: string) {
   if (holdsDirectories) return yield* (yield* FileSystem.FileSystem).rename(from, to)
-  const kernel = yield* windowsKernel().pipe(
-    Effect.mapError((error) =>
-      PlatformError.systemError({
-        _tag: "Unknown",
-        module: "UserDataDir",
-        method: "moveToFreeName",
-        pathOrDescriptor: from,
-        description: error.reason
-      })
-    )
+  return yield* (yield* Calls).move(from, to).pipe(
+    Effect.catchTag("WindowsCallFailed", (error) => Effect.fail(asPlatformError("moveToFreeName", from, error)))
   )
-  return yield* moveWithoutReplacing(kernel.MoveFileExW, from, to)
 })
+
+/**
+ * `calls`, each failing as the file system's, with its reason, naming `path`
+ * and `method`, for the removal that makes them.
+ */
+const asFileSystemCalls = (calls: Operations, method: string, path: string) => {
+  const mapped = <A>(effect: Effect.Effect<A, WindowsCallFailed>) =>
+    Effect.mapError(effect, (error) => asPlatformError(method, path, error))
+  return {
+    open: (at: string, access: number) => mapped(calls.open(at, access)),
+    close: (handle: bigint) => mapped(calls.close(handle)),
+    identity: (handle: bigint) => mapped(calls.identity(handle)),
+    dispose: (handle: bigint) => mapped(calls.dispose(handle)),
+    empty: (handle: bigint, marker: string) => mapped(calls.empty(handle, marker))
+  }
+}
+
+/** A failure of a call about `path` on Windows (`WindowsDirectoryCalls`) as the file system's, with its reason. */
+const asPlatformError = (method: string, path: string, error: WindowsCallFailed) =>
+  PlatformError.systemError({
+    _tag: "Unknown",
+    module: "UserDataDir",
+    method,
+    pathOrDescriptor: path,
+    description: error.reason
+  })
 
 /**
  * Moves the directory `make` created aside (`asideOf`), and says whether it
@@ -244,15 +262,17 @@ const entryIn = (directory: string, name: string) =>
  *
  * On Linux and macOS, a directory goes by a forced recursive removal, which
  * follows no link and reads every name as its bytes. It lists each directory
- * by its path, so it removes what the path names as it lists: a file or a
- * link that this user's own program puts at `path`, or at a path within it,
- * between the look and the removal is removed as itself. In a temporary
- * folder with the sticky bit, only this user's own program can put one there.
+ * by its path, after its own look at it: a file or a link that this user's
+ * own program puts at `path` after the look is removed as itself, and a link
+ * it puts at a folder within it after Node's own look at that folder is
+ * listed through, and what it points to removed. In a temporary folder with
+ * the sticky bit, only this user's own program can put one there.
  *
  * On Windows, what is at `path` is looked at and removed through one handle,
- * and a directory entry by entry, each through a handle of its own
- * (`removeHeld`), where `own`, the identity `make` read of the directory it
- * created, lets the close remove that directory without its launcher's file.
+ * and a directory entry by entry, each opened relative to its parent's handle
+ * and removed through a handle of its own (`removeHeld`), where `own`, the
+ * identity of the directory `make` created, read from the handle that created
+ * it, lets the close remove that directory without its launcher's file.
  */
 const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string, own?: Identity) {
   if (!holdsDirectories) return yield* removeHeld(path, own)
@@ -285,31 +305,33 @@ const leftFile = (path: string) =>
  * warning, and gives false. A directory, judged while it holds, is emptied
  * where it holds its launcher's file (`launcherHold`). One that holds none, as
  * a launch's whose launcher could not create it, is removed only where `own`
- * names it, the close's own directory by the identity `make` read, and where
- * it is empty already, nothing in it touched: never by a sweep, and never
- * another directory put at its name before the handle opened.
+ * names it, the close's own directory by the identity read from the handle
+ * that created it, and where it is empty already, nothing in it touched:
+ * never by a sweep, and never another directory put at its name.
  *
- * A directory is emptied by a walk (`removedAll`) in which each entry is opened
- * by its name as Windows holds it, under its parent's held handle, and
- * removed through its own handle, a directory once the walk has emptied it,
- * with the launcher's file last, once everything else has gone: a removal cut
- * short, or refused for an entry some process still holds, keeps the file, by
- * which a later launch knows the directory as a launch's and finishes it
- * (`removeAbandoned`). The directory itself then goes through its handle,
- * Windows removing it as the handle closes, and only once empty, so that an
- * entry put in it after it was listed, as by a writer that finishes late, is
- * never removed unread: the removal fails, and the launcher's file is created
- * again beside it while the handle still holds it. A removal cut short
- * between the file's removal and the directory's, with an entry put in it
- * late, leaves the directory without it: one folder of this launch's own.
+ * A directory is emptied by a walk
+ * (`WindowsWalk.walkEmptyingLaunchDirectory`) in which each entry is opened
+ * by its name as Windows holds it, relative to its parent's held handle,
+ * never by a path, and removed through its own handle, a read-only one too, a
+ * directory once the walk has emptied it, with the launcher's file, by its
+ * exact name, last, once everything else has gone, each call made on the
+ * driver's worker (`WindowsDirectoryCalls`), so that a call Windows holds for
+ * long holds no other work of the launch's: a removal cut short, or refused for an entry some process still holds, keeps
+ * the file, by which a later launch knows the directory as a launch's and
+ * finishes it (`removeAbandoned`). The directory itself then goes through its
+ * handle, Windows removing it as the handle closes, and only once empty, so
+ * that an entry put in it after it was listed, as by a writer that finishes
+ * late, is never removed unread: the removal fails, and the launcher's file
+ * is created again beside it while the handle still holds it. A removal cut
+ * short between the file's removal and the directory's, with an entry put in
+ * it late, leaves the directory without it: one folder of this launch's own.
  */
 const removeHeld = Effect.fn("UserDataDir.removeHeld")(function*(path: string, own?: Identity) {
   const fileSystem = yield* FileSystem.FileSystem
-  const kernel = yield* windowsKernel()
-  const wide = Buffer.from(win32.toNamespacedPath(path), "utf16le")
+  const calls = asFileSystemCalls(yield* Calls, "removeHeld", path)
   const opened = yield* Effect.acquireRelease(
-    Effect.sync(() => openEntry(kernel, wide, DELETE)),
-    ({ handle }) => Effect.sync(() => handle === undefined ? undefined : void kernel.CloseHandle(handle))
+    calls.open(path, DELETE),
+    ({ handle }) => handle === undefined ? Effect.void : Effect.ignore(calls.close(handle))
   )
   if (opened.handle === undefined) {
     const there = yield* fileSystem.lstat(path).pipe(
@@ -334,36 +356,25 @@ const removeHeld = Effect.fn("UserDataDir.removeHeld")(function*(path: string, o
     return false
   }
   if (opened.kind === "link") {
-    if (disposed(kernel, opened.handle)) return true
+    if (yield* calls.dispose(opened.handle)) return true
     return yield* refused("Windows refused the removal of the link or junction there")
   }
   const marked = yield* holdsMarker(path)
   if (!marked) {
-    const identity = identityOf(kernel, opened.handle)
+    const identity = yield* calls.identity(opened.handle)
     if (own === undefined || identity === undefined || !sameIdentity(own, identity)) {
       return yield* new NotHeldDirectory({
         directory: path,
         reason: "it holds no launcher's file, and is not the directory this launch created"
       })
     }
-    if (disposed(kernel, opened.handle)) return true
+    if (yield* calls.dispose(opened.handle)) return true
     return yield* new NotHeldDirectory({ directory: path, reason: "Windows refused its removal" })
   }
-  const handle = opened.handle
-  const marker = Buffer.from(launcherHold, "utf16le")
-  const isMarker = (name: Buffer) => sameName(kernel, name, marker)
-  const emptiedAll = yield* Effect.try({
-    try: () => {
-      const names = namesIn(kernel, handle)
-      const markers = names.filter(isMarker)
-      // Its listing ended early, as a failure ends it (`namesIn`), since the look above found the file.
-      if (markers.length === 0) return false
-      return removedAll(kernel, wide, names.filter((name) => !isMarker(name))) && removedAll(kernel, wide, markers)
-    },
-    catch: (cause) => refused(`its walk failed: ${String(cause)}`)
-  })
-  if (!emptiedAll) return yield* refused("Windows refused the removal of an entry in it, or its listing ended early")
-  if (disposed(kernel, handle)) return true
+  if (!(yield* calls.empty(opened.handle, launcherHold))) {
+    return yield* refused("Windows refused the removal of an entry in it, or its listing ended early")
+  }
+  if (yield* calls.dispose(opened.handle)) return true
   yield* fileSystem.writeFileString(entryIn(path, launcherHold), "", { flag: "wx" }).pipe(
     Effect.catch((error) =>
       Effect.logWarning("Could not create the launcher's file again in a launch's directory that is not empty")
@@ -374,183 +385,30 @@ const removeHeld = Effect.fn("UserDataDir.removeHeld")(function*(path: string, o
 }, Effect.scoped)
 
 /**
- * A directory's identity on Windows: its volume's serial number and its file
- * index, which no other entry on that volume has while it exists.
+ * Creates a launch's directory in `directory`, on Windows, through one call
+ * that makes a directory and gives a handle on the very directory made, and
+ * reads its identity from that handle (`WindowsDirectory.createDirectory`),
+ * on the driver's worker (`WindowsDirectoryCalls`), so that the identity is
+ * the directory this launch created, whatever is at its path by then. Fails,
+ * with Windows' reason, where it could not.
  */
-interface Identity {
-  readonly volume: number
-  readonly index: bigint
-}
-
-/** Whether two identities (`Identity`) name the same entry. */
-const sameIdentity = (one: Identity, other: Identity) => one.volume === other.volume && one.index === other.index
-
-/** The identity (`Identity`) of the entry open as `handle`, read through `kernel`; undefined where it cannot be read. */
-const identityOf = (kernel: Pick<Functions["kernel"], "GetFileInformationByHandle">, handle: bigint) => {
-  const information = Buffer.alloc(FILE_INFORMATION_SIZE)
-  if (kernel.GetFileInformationByHandle(handle, information) === 0) return undefined
-  return {
-    volume: information.readUInt32LE(VOLUME_AT),
-    index: (BigInt(information.readUInt32LE(INDEX_HIGH_AT)) << 32n) | BigInt(information.readUInt32LE(INDEX_LOW_AT))
-  } satisfies Identity
-}
-
-/**
- * The identity (`Identity`) of the directory `make` created at `path`, on
- * Windows, read once through a handle opened on it as itself (`openEntry`);
- * undefined where it cannot be read, or is no directory.
- */
-const directoryIdentity = Effect.fn("UserDataDir.directoryIdentity")(function*(path: string) {
-  const kernel = yield* windowsKernel()
-  const opened = yield* Effect.acquireRelease(
-    Effect.sync(() => openEntry(kernel, Buffer.from(win32.toNamespacedPath(path), "utf16le"))),
-    ({ handle }) => Effect.sync(() => handle === undefined ? undefined : void kernel.CloseHandle(handle))
+const createLaunchDirectory = Effect.fn("UserDataDir.createLaunchDirectory")(function*(directory: string) {
+  const created = yield* (yield* Calls).create(directory, prefix).pipe(
+    Effect.mapError((error) => asPlatformError("createLaunchDirectory", directory, error))
   )
-  if (opened.handle === undefined || opened.kind !== "directory") return undefined
-  return identityOf(kernel, opened.handle)
-}, Effect.scoped)
-
-/** What an entry opened as itself is (`openEntry`): a directory, a link or a junction, or anything else, a file. */
-type EntryKind = "directory" | "link" | "file"
-
-/**
- * An entry opened as itself (`openEntry`): its handle, to close, undefined
- * where it could not be opened; and what it is, undefined where that could not
- * be read.
- */
-interface OpenedEntry {
-  readonly handle: bigint | undefined
-  readonly kind: EntryKind | undefined
-}
-
-/**
- * Opens the entry at `path`, UTF-16 as Windows holds it, in the extended
- * form, through `kernel`, as itself, never through a link or a junction at
- * that name, to list it, if it is a directory, read it, if a file, and read its
- * attributes, with `access` beside them, sharing no removal, so that while the
- * handle is open no other process can rename, remove or replace it; and reads
- * what it is from that handle. The listing right is what makes the hold on a
- * directory: Windows checks no sharing against an open for attributes alone,
- * so such a handle keeps nothing from moving. A link or a junction is any
- * entry whose reparse tag says it names another entry, which Windows marks so.
- */
-const openEntry = (
-  kernel: Pick<Functions["kernel"], "CreateFileW" | "GetFileInformationByHandleEx">,
-  path: Buffer,
-  access = 0
-): OpenedEntry => {
-  const handle = kernel.CreateFileW(
-    Buffer.concat([path, WIDE_NUL]),
-    access | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
-    FILE_SHARE_READ | FILE_SHARE_WRITE,
-    0n,
-    OPEN_EXISTING,
-    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-    0n
-  )
-  if (handle === 0n || BigInt.asUintN(64, handle) === INVALID_HANDLE_VALUE) {
-    return { handle: undefined, kind: undefined }
+  if ("reason" in created) {
+    return yield* new PlatformError.PlatformError(
+      PlatformError.systemError({
+        _tag: "Unknown",
+        module: "UserDataDir",
+        method: "createLaunchDirectory",
+        pathOrDescriptor: directory,
+        description: created.reason
+      }).reason
+    )
   }
-  const tag = Buffer.alloc(ATTRIBUTE_TAG_SIZE)
-  if (kernel.GetFileInformationByHandleEx(handle, FILE_ATTRIBUTE_TAG_INFO, tag, tag.byteLength) === 0) {
-    return { handle, kind: undefined }
-  }
-  const attributes = tag.readUInt32LE(0)
-  const namesAnother = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0
-    && (tag.readUInt32LE(4) & IO_REPARSE_TAG_NAME_SURROGATE) !== 0
-  if (namesAnother) return { handle, kind: "link" }
-  return { handle, kind: (attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0 ? "directory" : "file" }
-}
-
-/** Why an entry opened as itself (`openEntry`) cannot be held as a directory; undefined where it can. */
-const problemOf = (opened: OpenedEntry) => {
-  if (opened.handle === undefined) return "it could not be opened"
-  if (opened.kind === undefined) return "its attributes could not be read"
-  if (opened.kind === "link") return "it is a link or a junction"
-  if (opened.kind === "file") return "it is no directory"
-  return undefined
-}
-
-/** Asks Windows, through `kernel`, to remove the entry open as `handle` once the handle closes; whether it agreed. */
-const disposed = (kernel: Pick<Functions["kernel"], "SetFileInformationByHandle">, handle: bigint) =>
-  kernel.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO, Buffer.from([1]), 1) !== 0
-
-/** The path, UTF-16, of the entry named `name` in the directory at `directory`, both as Windows holds them. */
-const childOf = (directory: Buffer, name: Buffer) => Buffer.concat([directory, WIDE_SEPARATOR, name])
-
-/**
- * The names the directory open as `handle` holds, read through `kernel` from
- * that handle, each as Windows holds it, UTF-16 never decoded, so that a name
- * no string can hold, as one with an unpaired surrogate, is read as itself;
- * `.` and `..` left out. Windows gives no way here to tell a listing's end
- * from a failure, so a failure ends the listing early: what it did not give
- * is never removed, and the directory's own removal, which Windows refuses
- * while anything is in it, fails.
- */
-const namesIn = (kernel: Pick<Functions["kernel"], "GetFileInformationByHandleEx">, handle: bigint) => {
-  const names: Array<Buffer> = []
-  const listing = Buffer.alloc(LISTING_SIZE)
-  let informationClass = FILE_FULL_DIRECTORY_RESTART_INFO
-  while (kernel.GetFileInformationByHandleEx(handle, informationClass, listing, listing.byteLength) !== 0) {
-    informationClass = FILE_FULL_DIRECTORY_INFO
-    for (let at = 0;;) {
-      const length = listing.readUInt32LE(at + NAME_LENGTH_AT)
-      const name = Buffer.from(listing.subarray(at + NAME_AT, at + NAME_AT + length))
-      if (!name.equals(DOT) && !name.equals(DOT_DOT)) names.push(name)
-      const next = listing.readUInt32LE(at)
-      if (next === 0) break
-      at += next
-    }
-  }
-  return names
-}
-
-/** `CompareStringOrdinal`'s answer for two strings it finds equal. */
-const CSTR_EQUAL = 2
-
-/** Whether two names, UTF-16 as Windows holds them, are one name to Windows, which compares names without case. */
-const sameName = (kernel: Pick<Functions["kernel"], "CompareStringOrdinal">, name: Buffer, other: Buffer) =>
-  kernel.CompareStringOrdinal(name, name.byteLength / 2, other, other.byteLength / 2, 1) === CSTR_EQUAL
-
-/** What the walk (`removedAll`, `removeEntry`) calls of the functions `node:ffi` opens (`windowsKernel`). */
-type WalkFunctions = Pick<
-  Functions["kernel"],
-  "CreateFileW" | "GetFileInformationByHandleEx" | "SetFileInformationByHandle" | "CloseHandle"
->
-
-/**
- * Removes each entry named in `names`, of the directory at `path`, which a
- * handle holds, through `kernel` (`removeEntry`), and says whether each went.
- * One that does not is left, and the others still go.
- */
-const removedAll = (kernel: WalkFunctions, path: Buffer, names: ReadonlyArray<Buffer>): boolean => {
-  let all = true
-  for (const name of names) {
-    if (!removeEntry(kernel, childOf(path, name))) all = false
-  }
-  return all
-}
-
-/**
- * Removes the entry at `path`, in a directory a handle holds, through `kernel`,
- * as itself (`openEntry`): a directory once each entry its listing gives
- * (`namesIn`) is removed, anything else at once, a link or a junction never
- * followed. Its handle shares no
- * removal, so that it cannot be moved away or replaced, nor a directory's
- * path, through which its own entries are opened, changed, while the walk
- * goes on in it. Says whether Windows agreed to remove it.
- */
-const removeEntry = (kernel: WalkFunctions, path: Buffer): boolean => {
-  const opened = openEntry(kernel, path, DELETE)
-  if (opened.handle === undefined) return false
-  try {
-    if (opened.kind === undefined) return false
-    if (opened.kind === "directory" && !removedAll(kernel, path, namesIn(kernel, opened.handle))) return false
-    return disposed(kernel, opened.handle)
-  } finally {
-    kernel.CloseHandle(opened.handle)
-  }
-}
+  return created
+})
 
 /**
  * What a file a launch leaves at a removed directory's path on Windows holds
@@ -692,18 +550,18 @@ const unheld = (launchDirectory: string) => (error: Error) =>
  * the removal ends or the removal fail. On Windows it closes the file first,
  * since the directory cannot be moved while it is open. A directory that
  * cannot be moved is removed in place, with a warning. On Windows, `make`
- * reads the directory's identity as it creates it, so that the close removes
- * that directory, and no other put at its name, should it hold no launcher's
- * file (`removeHeld`).
+ * creates the directory through a call that gives a handle on the very
+ * directory made, and reads its identity from that handle
+ * (`createLaunchDirectory`), so that the close removes that directory, and no
+ * other put at its name, should it hold no launcher's file (`removeHeld`).
  */
 export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const { launchDirectory, movedAside } = yield* Effect.acquireRelease(
     Effect.gen(function*() {
-      const created = yield* fileSystem.makeTempDirectory({ directory, prefix })
-      const own = holdsDirectories ? undefined : yield* directoryIdentity(created).pipe(
-        Effect.orElseSucceed(() => undefined)
-      )
+      const { path: created, identity: own } = holdsDirectories
+        ? { path: yield* fileSystem.makeTempDirectory({ directory, prefix }), identity: undefined }
+        : yield* createLaunchDirectory(directory)
       // Moved once, by whichever release comes first: the socket's, or the directory's own.
       return { launchDirectory: created, movedAside: yield* Effect.cached(moveAside(created)), own }
     }),
@@ -935,10 +793,10 @@ const heldDirectory = Effect.fn("UserDataDir.heldDirectory")(function*(
   directory: string,
   use: Effect.Effect<void, PlatformError.PlatformError>
 ) {
-  const kernel = yield* windowsKernel()
+  const calls = yield* Calls
   const opened = yield* Effect.acquireRelease(
-    Effect.sync(() => openEntry(kernel, Buffer.from(win32.toNamespacedPath(directory), "utf16le"))),
-    ({ handle }) => Effect.sync(() => handle === undefined ? undefined : void kernel.CloseHandle(handle))
+    calls.open(directory, 0),
+    ({ handle }) => handle === undefined ? Effect.void : Effect.ignore(calls.close(handle))
   )
   const problem = problemOf(opened)
   if (problem !== undefined) return yield* new NotHeldDirectory({ directory, reason: problem })
@@ -1081,117 +939,6 @@ const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(pat
   yield* removeBehindFile(path)
 }, (effect) => Effect.ignore(effect))
 
-// From the Windows SDK's `winnt.h`, `fileapi.h` and `minwinbase.h`, for a placeholder's expiry, a directory's hold
-// and the walk that removes one.
-const DELETE = 0x00010000
-const FILE_READ_DATA = 0x1
-/** `FILE_READ_DATA`'s right for a directory: to list it. */
-const FILE_LIST_DIRECTORY = FILE_READ_DATA
-const FILE_READ_ATTRIBUTES = 0x80
-const OPEN_EXISTING = 3
-const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
-/** Lets `CreateFileW` give a handle on a directory, which it gives on a file alone without it. */
-const FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
-const FILE_SHARE_READ = 0x1
-const FILE_SHARE_WRITE = 0x2
-const FILE_ATTRIBUTE_DIRECTORY = 0x10
-const FILE_ATTRIBUTE_REPARSE_POINT = 0x400
-/** The bit of a reparse tag that says the entry names another, as a link's and a junction's do. */
-const IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000
-/** `FileAttributeTagInfo`, whose record holds an entry's attributes, then its reparse tag. */
-const FILE_ATTRIBUTE_TAG_INFO = 9
-const ATTRIBUTE_TAG_SIZE = 8
-/**
- * `FileFullDirectoryRestartInfo` and `FileFullDirectoryInfo`: a directory's
- * entries from its first, then from where the last call stopped, each a
- * `FILE_FULL_DIR_INFO`, with the offset of the next at its start, 0 for the
- * last, and its name's length in bytes, then the name, further in.
- */
-const FILE_FULL_DIRECTORY_RESTART_INFO = 15
-const FILE_FULL_DIRECTORY_INFO = 14
-const NAME_LENGTH_AT = 60
-const NAME_AT = 68
-/** Room for many entries a call, and for the longest name Windows allows, 255 UTF-16 units. */
-const LISTING_SIZE = 64 * 1024
-const WIDE_NUL = Buffer.from("\0", "utf16le")
-const WIDE_SEPARATOR = Buffer.from("\\", "utf16le")
-const DOT = Buffer.from(".", "utf16le")
-const DOT_DOT = Buffer.from("..", "utf16le")
-/** `FileDispositionInfo`, whose record, one byte, asks Windows to remove a file once its handle closes. */
-const FILE_DISPOSITION_INFO = 4
-const INVALID_HANDLE_VALUE = 0xffffffffffffffffn
-/**
- * The size of `BY_HANDLE_FILE_INFORMATION`, and where its attributes, its
- * last write's time, its volume's serial number and its file index, in two
- * halves, the high one first, are in it.
- */
-const FILE_INFORMATION_SIZE = 52
-const ATTRIBUTES_AT = 0
-const LAST_WRITE_AT = 20
-const VOLUME_AT = 28
-const INDEX_HIGH_AT = 44
-const INDEX_LOW_AT = 48
-/** Windows counts a file's times in 100 ns from 1601, this many milliseconds before 1970. */
-const FILE_TIME_EPOCH = 11_644_473_600_000n
-
-/** What a placeholder's expiry calls of the functions `node:ffi` opens (`windowsKernel`). */
-type PlaceholderFunctions = Pick<
-  Functions["kernel"],
-  "CreateFileW" | "GetFileInformationByHandle" | "ReadFile" | "SetFileInformationByHandle" | "CloseHandle"
->
-
-/**
- * Whether the file open as `handle` holds `expected` and nothing more, read
- * through `kernel` from its start, up to one byte past it. Each read goes
- * into a buffer of its own, as `node:ffi` gives a buffer's own start to the
- * call.
- */
-const holdsOnly = (kernel: PlaceholderFunctions, handle: bigint, expected: Buffer) => {
-  const chunks: Array<Buffer> = []
-  let total = 0
-  const count = Buffer.alloc(4)
-  while (total <= expected.byteLength) {
-    const chunk = Buffer.alloc(expected.byteLength + 1 - total)
-    if (kernel.ReadFile(handle, chunk, chunk.byteLength, count, 0n) === 0) return false
-    const read = count.readUInt32LE(0)
-    if (read === 0) break
-    chunks.push(chunk.subarray(0, read))
-    total += read
-  }
-  return Buffer.concat(chunks).equals(expected)
-}
-
-/**
- * Removes the file at `path`, through `kernel`, if it is a placeholder
- * (`placeholderText`) last written a day or more before `now`
- * (`placeholderLife`); see `removeIfOldPlaceholder`.
- */
-const expirePlaceholder = (kernel: PlaceholderFunctions, path: string, now: number) => {
-  const handle = kernel.CreateFileW(
-    wideName(path),
-    DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES,
-    0,
-    0n,
-    OPEN_EXISTING,
-    FILE_FLAG_OPEN_REPARSE_POINT,
-    0n
-  )
-  if (handle === 0n || BigInt.asUintN(64, handle) === INVALID_HANDLE_VALUE) return
-  try {
-    const information = Buffer.alloc(FILE_INFORMATION_SIZE)
-    if (kernel.GetFileInformationByHandle(handle, information) === 0) return
-    if ((information.readUInt32LE(ATTRIBUTES_AT) & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) !== 0) {
-      return
-    }
-    const written = Number(information.readBigUInt64LE(LAST_WRITE_AT) / 10_000n - FILE_TIME_EPOCH)
-    if (now - written < Duration.toMillis(placeholderLife)) return
-    if (!holdsOnly(kernel, handle, Buffer.from(placeholderText))) return
-    kernel.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO, Buffer.from([1]), 1)
-  } finally {
-    kernel.CloseHandle(handle)
-  }
-}
-
 /**
  * Removes `path`, on Windows, if it is a placeholder a launch left at its
  * directory's path (`placeholderText`) a day or more ago (`placeholderLife`),
@@ -1207,8 +954,7 @@ const expirePlaceholder = (kernel: PlaceholderFunctions, path: string, now: numb
  */
 const removeIfOldPlaceholder = Effect.fn("UserDataDir.removeIfOldPlaceholder")(function*(path: string) {
   const now = yield* Clock.currentTimeMillis
-  const kernel = yield* windowsKernel()
-  yield* Effect.try(() => expirePlaceholder(kernel, path, now))
+  yield* (yield* Calls).expire(path, now, placeholderText, Duration.toMillis(placeholderLife))
 }, (effect) => Effect.ignore(effect))
 
 /**
@@ -1291,41 +1037,6 @@ class LaunchFolderRefused extends Schema.TaggedError<LaunchFolderRefused>()("Lau
   reason: Schema.String
 }) {}
 
-/**
- * The functions of `kernel32.dll` a launch on Windows calls through
- * `node:ffi`, opened once a process: to read `LOCALAPPDATA` as Windows reads
- * it (`launchFolder`), to judge and remove a placeholder through one handle
- * (`removeIfOldPlaceholder`), to move a directory aside without replacing an
- * entry (`moveToFreeName`), and to hold and remove a launch's directory
- * through handles (`removeHeld`); or why they cannot be, where this Node
- * has no `node:ffi`, the reason naming the release a launch on Windows needs
- * (`firstFfiRelease`), as the Engine's refusal on Windows names it.
- */
-let opened: Functions["kernel"] | undefined
-const windowsKernel = Effect.fn("UserDataDir.windowsKernel")(function*() {
-  const calls = yield* WindowsCalls
-  if (opened !== undefined) return calls(opened)
-  const functions = yield* functionsOf(
-    "LOCALAPPDATA",
-    process.getBuiltinModule("node:ffi"),
-    `on Windows, a launch needs Node ${firstFfiRelease} or later, and this is Node ${process.versions.node}: `
-      + "it reads LOCALAPPDATA as Windows reads it, through functions of Node's node:ffi that this Node does not have"
-  )
-  opened = functions.kernel
-  return calls(opened)
-})
-
-/**
- * What a launch on Windows calls of `kernel32.dll` (`windowsKernel`): the
- * functions as `node:ffi` opens them, given to this first, which gives them
- * back unchanged, unless a test wraps them to act between two calls, as
- * another process could.
- */
-export const WindowsCalls = Context.Reference<(kernel: Functions["kernel"]) => Functions["kernel"]>(
-  "xrio/driver/UserDataDir/WindowsCalls",
-  { defaultValue: () => (kernel) => kernel }
-)
-
 /** What `GetDriveTypeW` answers for a root on a network drive, a letter mapped to a share among them. */
 const DRIVE_REMOTE = 4
 
@@ -1394,7 +1105,7 @@ export const launchFolder = Effect.fn("UserDataDir.launchFolder")(function*() {
         + "that the two would reach different folders: name it in the ordinary form, as C:\\folder"
     )
   }
-  const kernel = yield* windowsKernel().pipe(Effect.mapError((error) => refused(error.reason)))
+  const kernel = yield* openFunctions().pipe(Effect.mapError((error) => refused(error.reason)))
   const folder = folderNameOf(localAppData, windowsReadingOf(kernel))
   if (folder._tag === "Refused") return yield* refused(folder.reason)
   const local = `a launch keeps its directory on a local drive, since its sweep's reads hold the process while they run`
