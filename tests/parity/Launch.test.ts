@@ -71,11 +71,12 @@ const exclusiveHold = Effect.fn("exclusiveHold")(function*(file: string, lifetim
   if (!hasFfi(module)) assert.fail(NodeFfi.windowsNeeds(process.versions.node))
   const { CreateFileW, CloseHandle } = module.dlopen("kernel32.dll", kernelSignatures).functions
   let held = false
-  const letGo = (handle: bigint) =>
+  const letGo = Effect.fn("exclusiveHold.letGo")((handle: bigint) =>
     Effect.sync(() => {
       if (held) CloseHandle(handle)
       held = false
     })
+  )
   // The open and its close's finalizer are one step, so that no
   // interruption between them leaves the file held.
   const handle = yield* Effect.acquireRelease(

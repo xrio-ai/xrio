@@ -143,20 +143,45 @@ const unkillable = (interrupted?: "spawn" | "pipe" | "connection") =>
   )
 
 /** A command as the driver writes it to the browser's pipe, read for its id and method alone. */
-const decodeCommand = Schema.decodeUnknownSync(
+const decodeCommand = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ id: Schema.Number, method: Schema.String }))
 )
+
+/**
+ * A process of the test's own that stands in for a browser's renderer: it
+ * exits 100 ms after its input ends, which `end` asks for. That input is a
+ * stream the test's scope holds, so nothing that ends the renderer outlives
+ * the test, and asking a renderer that has already ended does nothing.
+ */
+const rendererProcess = Effect.fn("rendererProcess")(function*() {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const asked = yield* Deferred.make<void>()
+  const handle = yield* spawner.spawn(
+    ChildProcess.make(process.execPath, ["-e", "process.stdin.on('end', () => setTimeout(() => {}, 100)).resume()"], {
+      stdin: Stream.drain(Stream.fromEffect(Deferred.await(asked))),
+      stdout: "ignore",
+      stderr: "ignore"
+    })
+  )
+  return { handle, end: Effect.asVoid(Deferred.succeed(asked, undefined)) }
+})
+
+/** A renderer `pipeBrowser` lists and ends: its process ID, and how to ask it to end. */
+interface Renderer {
+  readonly pid: number
+  readonly end: Effect.Effect<void>
+}
 
 /**
  * A spawner whose process stands in for a browser over its pipes, in the
  * driver's framing: each message JSON, ended by a NUL byte. It answers
  * `Browser.getVersion`; `SystemInfo.getProcessInfo`, listing itself and
- * `renderer`; and `Browser.close`, after which it exits with 0
- * and, 100 ms later by the real clock, ends `renderer`, as a browser's
- * children end after it. It records the method of each command it reads,
- * and whether it was killed, which also ends it.
+ * `renderer`; and `Browser.close`, after which it exits with 0 and asks
+ * `renderer` to end, as a browser's children end after it. A command it
+ * cannot read fails its pipe, typed. It records the method of each command
+ * it reads, and whether it was killed, which also ends it.
  */
-const pipeBrowser = Effect.fn("pipeBrowser")(function*(renderer: number) {
+const pipeBrowser = Effect.fn("pipeBrowser")(function*(renderer: Renderer) {
   const events = yield* Queue.unbounded<Uint8Array, Cause.Done>()
   const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>()
   const received: Array<string> = []
@@ -167,19 +192,27 @@ const pipeBrowser = Effect.fn("pipeBrowser")(function*(renderer: number) {
   const answer = (id: number, result: object) =>
     Queue.offer(events, encoder.encode(`${JSON.stringify({ id, result })}\0`))
   const receive = Effect.fn("pipeBrowser.receive")(function*(message: string) {
-    const { id, method } = decodeCommand(message)
+    const { id, method } = yield* decodeCommand(message).pipe(
+      Effect.mapError((error) =>
+        PlatformError.badArgument({
+          module: "pipeBrowser",
+          method: "receive",
+          description: `A command it cannot read: ${error.message}`
+        })
+      )
+    )
     received.push(method)
     if (method === "Browser.getVersion") {
       yield* answer(id, { protocolVersion: "1.3", product: "Stand-in", revision: "", userAgent: "", jsVersion: "" })
     } else if (method === "SystemInfo.getProcessInfo") {
       yield* answer(id, {
-        processInfo: [{ type: "browser", id: 4243, cpuTime: 0 }, { type: "renderer", id: renderer, cpuTime: 0 }]
+        processInfo: [{ type: "browser", id: 4243, cpuTime: 0 }, { type: "renderer", id: renderer.pid, cpuTime: 0 }]
       })
     } else if (method === "Browser.close") {
       yield* answer(id, {})
       yield* Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0))
       yield* Queue.end(events)
-      yield* Effect.sync(() => setTimeout(() => process.kill(renderer), 100))
+      yield* renderer.end
     }
   })
   const commands = Sink.forEach((bytes: Uint8Array) => {
@@ -635,26 +668,54 @@ layer(NodeServices.layer)("Launch's profile, on a test clock", (it) => {
   )
 
   // A test may leave its browser to the launch's scope: the close must
-  // still read the browser's children and ask it to close, through its pipe.
+  // still read the browser's children and ask it to close, through its pipe,
+  // whether its renderer is still running or has already ended.
+  const leftToScope = Effect.fn("leftToScope")(function*(endedFirst: boolean) {
+    const renderer = yield* rendererProcess()
+    if (endedFirst) {
+      yield* Effect.ignore(renderer.handle.kill())
+      yield* Effect.ignore(renderer.handle.exitCode)
+    }
+    const browser = yield* pipeBrowser({ pid: renderer.handle.pid, end: renderer.end })
+    const { result, made, lines } = yield* launchedOnTestClock(
+      launch([], undefined, {}, Browser.requestSettings, "stand-in-browser", true, undefined, [], true),
+      browser.spawner
+    )
+    assert.isTrue(Exit.isSuccess(result), "the launch returned")
+    assert.deepEqual(browser.received, ["Browser.getVersion", "SystemInfo.getProcessInfo", "Browser.close"])
+    assert.isFalse(browser.killed(), "the browser exited on its close, unkilled")
+    assert.isFalse(running(renderer.handle.pid), "its renderer ended before the close did")
+    assert.deepEqual(lines, [], "nothing was warned of")
+    assert.isFalse(yield* (yield* FileSystem.FileSystem).exists(made[0] ?? ""), "its profile was removed")
+  })
+
   it.effect(
     "reads the children of a browser left to its scope, asks it to close through its pipe, and waits for them",
-    () =>
-      Effect.gen(function*() {
-        const renderer = yield* sleeper(60_000)
-        const browser = yield* pipeBrowser(renderer.pid)
-        const { result, made, lines } = yield* launchedOnTestClock(
-          launch([], undefined, {}, Browser.requestSettings, "stand-in-browser", true, undefined, [], true),
-          browser.spawner
-        )
-        assert.isTrue(Exit.isSuccess(result), "the launch returned")
-        assert.deepEqual(browser.received, ["Browser.getVersion", "SystemInfo.getProcessInfo", "Browser.close"])
-        assert.isFalse(browser.killed(), "the browser exited on its close, unkilled")
-        assert.isFalse(running(renderer.pid), "its renderer ended before the close did")
-        assert.deepEqual(lines, [], "nothing was warned of")
-        assert.isFalse(yield* (yield* FileSystem.FileSystem).exists(made[0] ?? ""), "its profile was removed")
-      }),
+    () => leftToScope(false),
     30_000
   )
+
+  it.effect(
+    "closes a browser left to its scope through its pipe, though its renderer had already ended",
+    () => leftToScope(true),
+    30_000
+  )
+
+  // The stand-in's own failure on a command it cannot read is typed, not
+  // thrown into the pipe's writer.
+  it.effect("the stand-in browser fails its pipe, typed, on a command it cannot read", () =>
+    Effect.gen(function*() {
+      const browser = yield* pipeBrowser({ pid: 0, end: Effect.void })
+      const handle = yield* browser.spawner.spawn(ChildProcess.make("stand-in-browser", []))
+      const result = yield* Effect.exit(
+        Stream.run(Stream.make(new TextEncoder().encode("not a command\0")), handle.getInputFd(3))
+      )
+      assert.isTrue(Exit.isFailure(result), "the pipe failed")
+      if (Exit.isFailure(result)) {
+        assert.isFalse(Cause.hasDies(result.cause), `it failed typed: ${Cause.pretty(result.cause)}`)
+        assert.isTrue(Cause.hasFails(result.cause))
+      }
+    }))
 
   // A caller's folder may serve several launches in turn.
   it.effect.skipIf(process.platform === "win32")(
