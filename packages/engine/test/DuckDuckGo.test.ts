@@ -15,7 +15,7 @@ const pageUrl = new URL("https://duckduckgo.com/?q=the+query&ia=web")
  * `scripts`.
  */
 const readingHtml = (html: string, url = pageUrl, scripts: ReadonlyArray<unknown> = []) => {
-  const read = duckDuckGo.read({ html, url, scripting: true, scripts })
+  const read = duckDuckGo.read({ html, url, scripting: true, scripts }, { query: "the query", page: 0 })
   if (Result.isFailure(read)) throw new Error("A hand-written page always parses")
   return read.success
 }

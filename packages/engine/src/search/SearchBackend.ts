@@ -70,15 +70,36 @@ export interface FetchedPage {
 }
 
 /**
+ * Why a backend read a results page as degraded: the search engine reached
+ * it by redirecting its first load (`redirected`); under half of its
+ * results hold a word of the query (`offTopic`); the query has no word to
+ * judge its results by (`nothingToJudge`); it says the search found
+ * nothing where only a page a browser built may (`unconfirmedNoResults`);
+ * it shows fewer results than a first page holds without saying the search
+ * found no more (`thin`); most of its results' titles are in another script
+ * than the query (`decoys`); or it shows it answered another query than the
+ * one asked (`otherQuery`).
+ */
+export type Degradation =
+  | "redirected"
+  | "offTopic"
+  | "nothingToJudge"
+  | "unconfirmedNoResults"
+  | "thin"
+  | "decoys"
+  | "otherQuery"
+
+/**
  * What a backend read on a results page: its organic results, at least
  * one, with the page's extras and whether another page follows; that the
  * page says the search found nothing, with what it shows beside that, as
- * related searches; that the page did not answer the
- * query asked, as one the search engine answered for another query can be,
- * which the Searcher asks for once more; or that it is neither, as a page
- * whose markup changed is. The last is never read as "nothing found", so
- * that a backend that no longer understands its page fails, rather than
- * answering every search with no results.
+ * related searches; that the page cannot be trusted to answer the query
+ * asked, for the reason given, as one the search engine answered for
+ * another query, or with decoys, can be, which the Searcher asks for once
+ * more; or that it is none of these, as a page whose markup changed is. The
+ * last is never read as "nothing found", so that a backend that no longer
+ * understands its page fails, rather than answering every search with no
+ * results.
  */
 export type PageReading =
   | {
@@ -88,7 +109,7 @@ export type PageReading =
     readonly hasNextPage: boolean
   }
   | { readonly _tag: "NoResults"; readonly extras: PageExtras }
-  | { readonly _tag: "Unanswered" }
+  | { readonly _tag: "Degraded"; readonly reason: Degradation }
   /** `reason`, when given, says why, as a page that stopped showing more results when its actions asked. */
   | { readonly _tag: "Unrecognized"; readonly reason?: string }
 
@@ -131,11 +152,11 @@ export interface SearchBackend {
    */
   readonly pageActions?: (wanted: number) => ReadonlyArray<Action>
   /**
-   * Reads a results page, at its URL after any redirect. Parsed as
-   * `parseDocument` parses a page, one nested too deep, or with too many
+   * Reads a results page of `query`, at its URL after any redirect. Parsed
+   * as `parseDocument` parses a page, one nested too deep, or with too many
    * elements, fails as that says.
    */
-  readonly read: (page: FetchedPage) => Result.Result<PageReading, Content.PageRefused>
+  readonly read: (page: FetchedPage, query: PageQuery) => Result.Result<PageReading, Content.PageRefused>
   /**
    * The destination of a link the page wrote as `href`, resolved against
    * `pageUrl`: taken out of the backend's redirect link when it holds it,

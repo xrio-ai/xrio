@@ -90,6 +90,8 @@ export interface Page {
   readonly answer?: Answer
   /** A block of videos among the results, which is no organic result. */
   readonly videos?: ReadonlyArray<ShownResult>
+  /** The query the page's search box shows it answered. */
+  readonly echo?: string
 }
 
 const escaped = (text: string) =>
@@ -180,8 +182,13 @@ export const bingPage = (page: Page): string => {
   const pager = page.next === true
     ? "<li class=\"b_pag\"><nav><ul class=\"sb_pagF\"><li><a class=\"sb_pagN sb_pagN_bp\" href=\"/search?q=the+query&amp;first=11\">Next</a></li></ul></nav></li>"
     : ""
+  const echo = page.echo === undefined
+    ? ""
+    : `<header id="b_header"><form id="sb_form" action="/search"><input id="sb_form_q" name="q" type="search" value="${
+      escaped(page.echo)
+    }"></form></header>`
   return "<!doctype html><html lang=\"en\"><head><title>the query - Search</title></head><body>"
-    + `<div id="b_content"><main><ol id="b_topw">${answer.above}</ol><ol id="b_results">${answer.first}${
+    + `${echo}<div id="b_content"><main><ol id="b_topw">${answer.above}</ol><ol id="b_results">${answer.first}${
       ads.join("")
     }${nothingFound}${results.slice(0, 2).join("")}${questions}${videos}${
       results.slice(2).join("")

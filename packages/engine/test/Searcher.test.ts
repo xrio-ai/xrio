@@ -442,6 +442,23 @@ describe("Searcher", () => {
       assert.include(error.message, "did not answer the query asked")
     }))
 
+  it.effect("fetches once more a page read as the server sent it whose results are not about the query asked", () =>
+    Effect.gen(function*() {
+      const requests: Array<FetchRequest> = []
+      const searcher = searcherOver((request) => {
+        requests.push(request)
+        // The first page's results are about something else; the second's about the query.
+        const shown = requests.length === 1
+          ? results(10)
+          : results(10).map((result) => ({ ...result, title: `Night trains, ${result.title}` }))
+        const page = answered(request, bingPage({ results: shown }))
+        return Effect.succeed({ ...page, meta: { ...page.meta, mode: "http" } })
+      })
+      const { data } = yield* searcher.search(search())
+      assert.strictEqual(requests.length, 2)
+      assert.strictEqual(data.results[0]?.title, "Night trains, Result 1")
+    }))
+
   it.effect("reads a page that answered at once with a single Fetch", () =>
     Effect.gen(function*() {
       const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }))

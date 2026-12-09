@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio-dev/content"
 import { Result } from "effect"
-import type { FetchedPage, PageReading, SearchBackend } from "./SearchBackend.ts"
+import type { FetchedPage, PageQuery, PageReading, SearchBackend } from "./SearchBackend.ts"
 
 /**
  * A backend's `read`, which parses a results page's HTML and reads it with
- * `readDocument`, given the page: parsed with scripting on for a page a
- * browser built, as that browser showed it, and off for one read as the
- * server sent it.
+ * `readDocument`, given the page and its query: parsed with scripting on for
+ * a page a browser built, as that browser showed it, and off for one read as
+ * the server sent it.
  */
 export const readHtmlWith =
-  (readDocument: (document: Document, page: FetchedPage) => PageReading): SearchBackend["read"] =>
-  (page: FetchedPage) =>
+  (readDocument: (document: Document, page: FetchedPage, query: PageQuery) => PageReading): SearchBackend["read"] =>
+  (page: FetchedPage, query: PageQuery) =>
     Result.map(
       Content.parseDocument(page.html, { scripting: page.scripting }),
-      (document) => readDocument(document, page)
+      (document) => readDocument(document, page, query)
     )
 
 /**

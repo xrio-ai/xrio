@@ -111,15 +111,16 @@ export class Searcher extends Context.Service<Searcher, {
    * the Search's time left, on the monotonic clock: it is given the least a
    * Fetch takes when less is left, and the Search's time ends it all the
    * same, the Search answering then while the stopped Fetch finishes closing
-   * what it opened. A page the backend reads as one that did not answer the
-   * query asked is fetched once more, in a new Session, and a second such
-   * page ends the Search with `Blocked`.
+   * what it opened. A page the backend reads as degraded, as one that did
+   * not answer the query asked, or answered it with results for another, is
+   * fetched once more, in a new Session, and a second such page ends the
+   * Search with `Blocked`.
    *
    * A page the site refused ends the Search on its backend with `Blocked`,
    * as its Fetch does, whatever earlier pages found: a block is never a
    * result. When neither the request nor the settings named the backend, a
    * Search that ends with `Blocked` on the Engine's own, for a page the site
-   * refused or one that twice did not answer the query asked, is searched
+   * refused or one that was twice degraded, is searched
    * once more, from its first page, on the Engine's next backend, within
    * the time it has left, and ends as that does, with its results or with
    * its error, `Blocked` among them: no third backend is tried. Its
@@ -325,8 +326,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * the time `run` has left and read, with its Fetch's response, or the
    * error its Fetch or its reading ended with. The Fetch's cost goes into
    * the run's `spent`, whether it answers or fails, when its error gives one. A
-   * page the backend reads as one that did not answer the query asked is
-   * given as such whatever its Verdict, so that it is asked for once more;
+   * page the backend reads as degraded is given as such whatever its
+   * Verdict, so that it is asked for once more;
    * any other page whose Verdict is not `ok` is no results page.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
@@ -406,9 +407,15 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
         url: pageUrl,
         scripting: response.meta.mode !== "http",
         scripts: (response.data.scripts ?? []).map((script) => script.value)
-      })
+      }, query)
     const reading = read !== undefined && Result.isSuccess(read) ? read.success : undefined
-    if (reading?._tag === "Unanswered") return { _tag: "Unanswered" as const, response }
+    if (reading?._tag === "Degraded") {
+      yield* Effect.annotateCurrentSpan({ "search.page.degraded": reading.reason })
+      yield* Effect.logInfo("A results page was degraded").pipe(
+        Effect.annotateLogs({ backend: backend.name, page: query.page, reason: reading.reason })
+      )
+      return { _tag: "Degraded" as const, response }
+    }
     // A Fetch ends a block with `Blocked`, but answers with a page that is
     // no block and not `ok` either, as one with nothing to read or a site's
     // own error page, which is no results page.
@@ -435,8 +442,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * The page of `query` on `backend`, fetched with the actions the backend
    * asks for when the Search still wants `wanted` results and read as
    * `fetchPage` does, each Fetch's cost going into the run's `spent`: a page
-   * that did not answer the query asked is fetched once more, in a new Fetch
-   * and so a new Session, and one that does not again ends the Search with
+   * the backend reads as degraded is fetched once more, in a new Fetch
+   * and so a new Session, and one degraded again ends the Search with
    * `Blocked`.
    */
   const readPage = Effect.fn("Searcher.readPage")(function*(
@@ -455,7 +462,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     if (second._tag === "Read") return second
     return yield* new Blocked({
       message:
-        "The search engine did not answer the query asked, on the results page and again when it was asked once more",
+        "The search engine did not answer the query asked with results to trust, on the results page and again when it was asked once more",
       verdict: "blocked",
       status: second.response.meta.status,
       attempts: first.response.meta.attempts + second.response.meta.attempts

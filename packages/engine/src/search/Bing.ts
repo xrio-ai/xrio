@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Result } from "effect"
+import { Option, Result } from "effect"
 import { Base64Url } from "effect/encoding"
 import { linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
-import type { FetchedPage, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
+import type { Degradation, FetchedPage, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
+import { holdsAWord, inOtherScripts, queryWords, sameQuery, scriptsOf } from "./Topic.ts"
 
 /** How many results the engine's results page holds, which its paging counts in. */
 const resultsPerPage = 10
@@ -117,23 +118,75 @@ const answerBoxOf = (document: Document): string | undefined => {
   return document.querySelector(".wzc-body[aria-label]")?.getAttribute("aria-label")?.trim() || undefined
 }
 
+/** The fewest results a first results page read as the server sent it shows when it is not degraded. */
+const leastFirstPageResults = 5
+
+const decodePercent = Option.liftThrowable(decodeURIComponent)
+
 /**
- * A results page: its organic results are the list's `li.b_algo`, which an
- * advertisement (`li.b_ad`) or a block of videos, images or news
+ * The texts a result is judged on topic by: its title, snippet and
+ * displayed URL, and its destination with its percent-encoding decoded, so
+ * that a word of the query in another script than Latin reads as written.
+ */
+const textsToJudge = (result: PageResult, pageUrl: URL) => {
+  const destination = unwrap(result.link, pageUrl)?.href
+  return [
+    result.title,
+    result.snippet,
+    result.displayedUrl,
+    destination === undefined ? undefined : Option.getOrElse(decodePercent(destination), () => destination)
+  ]
+}
+
+/**
+ * Why a results page read as the server sent it, of `query`, is degraded,
+ * if it is, given its results, none when it says the search found nothing.
+ * As measured, such a page came back with results for another query, or
+ * with decoys in their place, under the very URL a clean page had, and a
+ * page that said the search found nothing for queries that have results;
+ * a page a browser built did neither, and a page a browser built may also
+ * show results the checks below would doubt, as those of a query the engine
+ * corrected, so it alone is read without them.
+ */
+const degradationOf = (
+  document: Document,
+  results: ReadonlyArray<PageResult>,
+  { page, query }: PageQuery,
+  pageUrl: URL
+): Degradation | undefined => {
+  const echoed = document.querySelector("#sb_form_q")?.getAttribute("value")
+  if (echoed !== null && echoed !== undefined && !sameQuery(query, echoed)) return "otherQuery"
+  if (results.length === 0) return "unconfirmedNoResults"
+  const words = queryWords(query)
+  if (words.size === 0) return "nothingToJudge"
+  if (page === 0 && results.length < leastFirstPageResults) return "thin"
+  const scripts = scriptsOf(query)
+  if (
+    scripts !== undefined &&
+    results.filter((result) => inOtherScripts(scripts, result.title)).length * 2 > results.length
+  ) return "decoys"
+  const onTopic = results.filter((result) => holdsAWord(words, textsToJudge(result, pageUrl))).length
+  return onTopic * 2 < results.length ? "offTopic" : undefined
+}
+
+/**
+ * A results page of `query`: its organic results are the list's `li.b_algo`,
+ * which an advertisement (`li.b_ad`) or a block of videos, images or news
  * (`li.b_ans`) never is, so those are left out; its questions people also
  * ask are an accordion whose answers load when one is opened, so only the
  * questions are read; its related searches are in a list of their own
  * (`.b_rs`), in the results' column or beside it.
  *
  * A page the engine reached by redirecting its first load, whose URL then
- * carries `rdr=1`, is not read: as measured, most such pages held results
+ * carries `rdr=1`, is degraded: as measured, most such pages held results
  * for a shortened query or another query altogether, or none of the page's
  * other parts, while their markup showed the query asked, so that the page
  * shows nothing that tells the few that answer from the rest; and no page
- * whose URL lacked the mark held results for another query.
+ * whose URL lacked the mark held results for another query in a browser.
+ * A page read as the server sent it is judged further (`degradationOf`).
  */
-const readDocument = (document: Document, { url }: FetchedPage): PageReading => {
-  if (url.searchParams.get("rdr") === "1") return { _tag: "Unanswered" }
+const readDocument = (document: Document, { scripting, url }: FetchedPage, query: PageQuery): PageReading => {
+  if (url.searchParams.get("rdr") === "1") return { _tag: "Degraded", reason: "redirected" }
   const results = [...document.querySelectorAll("#b_results > li.b_algo")].flatMap((item) => resultOf(item) ?? [])
   const extras = {
     answerBox: answerBoxOf(document),
@@ -141,11 +194,10 @@ const readDocument = (document: Document, { url }: FetchedPage): PageReading => 
     relatedSearches: textsOf(document, ".b_rs li a")
   }
   const [first, ...rest] = results
-  if (first === undefined) {
-    return document.querySelector("#b_results > li.b_no") === null
-      ? { _tag: "Unrecognized" }
-      : { _tag: "NoResults", extras }
-  }
+  if (first === undefined && document.querySelector("#b_results > li.b_no") === null) return { _tag: "Unrecognized" }
+  const degradation = scripting ? undefined : degradationOf(document, results, query, url)
+  if (degradation !== undefined) return { _tag: "Degraded", reason: degradation }
+  if (first === undefined) return { _tag: "NoResults", extras }
   return {
     _tag: "Results",
     results: [first, ...rest],
