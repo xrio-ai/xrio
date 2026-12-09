@@ -506,6 +506,18 @@ describe("Searcher", () => {
         assert.deepStrictEqual(data.results.map((result) => result.title.split(",")[0]), Array(5).fill("Night trains"))
       }))
 
+    it.effect("judges the query's words by the results it returns, never by those past its limit", () =>
+      Effect.gen(function*() {
+        const creams = results(5).map((result) => ({ ...result, title: `Night cream, ${result.title}` }))
+        const timetables = results(5, 6).map((result) => ({ ...result, title: `Trains timetable, ${result.title}` }))
+        const { requests, searcher } = searcherServing((asked) => ({
+          results: asked === 0 ? [...creams, ...timetables] : aboutTrains(10)
+        }))
+        const { data } = yield* searcher.search(search({ limit: 5 }))
+        assert.strictEqual(requests.length, 2)
+        assert.deepStrictEqual(data.results.map((result) => result.title.split(",")[0]), Array(5).fill("Night trains"))
+      }))
+
     it.effect("fetches once more a page that says the search found nothing, on either backend", () =>
       Effect.gen(function*() {
         for (

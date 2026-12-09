@@ -360,9 +360,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * is no results page. A page read as the server sent it is also degraded
    * when it says the search found nothing, which only a page a browser built
    * may say, or when the results it adds are (`Topic.degradationOf`): judged
-   * on those the Search would return, and for the query's words on every
-   * one it could, so that a result the Search leaves out, or one past what it
-   * wants, never stands for one it returns.
+   * on those the Search would return only, so that a result the Search
+   * leaves out, or one past what it wants, never stands for one it returns.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
@@ -486,7 +485,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // page, and one that repeats the pages before it adds nothing, as on a
     // page a browser built.
     const degradation = mode === "http" && added.returned.length > 0
-      ? Topic.degradationOf(query, added.returned, added.usable, soFar.wanted)
+      ? Topic.degradationOf(query, added.returned, soFar.wanted)
       : undefined
     if (degradation !== undefined) return yield* degraded(degradation)
     return { _tag: "Read" as const, reading, page, response, added }
