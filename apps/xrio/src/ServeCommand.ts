@@ -307,7 +307,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
       const fileSystem = yield* FileSystem.FileSystem
       const path = yield* Path.Path
       const lastAutoUpdate = Option.isSome(defaultFile) && Option.isSome(runnable)
-        ? BrowserBuilds.lastAutoUpdate(engineBrowserDirectory(defaultFile.value), runnable.value).pipe(
+        ? BrowserBuilds.lastAutoUpdateForRequest(engineBrowserDirectory(defaultFile.value), runnable.value).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path)
         )

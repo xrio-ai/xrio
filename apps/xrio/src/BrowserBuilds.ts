@@ -384,6 +384,32 @@ export const lastAutoUpdate = Effect.fn("BrowserBuilds.lastAutoUpdate")(
   Effect.orElseSucceed(() => Option.none<AutoUpdateInstall>())
 )
 
+/**
+ * How long `GET /v1/engine` waits for its read of the build `autoUpdate`
+ * made the default (`lastAutoUpdateForRequest`): half the 2 seconds a
+ * client of `xrio` waits for that answer (`EngineAsked`), so that a read the
+ * file system holds still leaves the Engine time to answer without it. A
+ * browser directory on a local disk is read in milliseconds.
+ */
+export const requestReadLimit = Duration.seconds(1)
+
+/**
+ * The build `autoUpdate` made the default, as `lastAutoUpdate` reads it, for
+ * a request: none once `requestReadLimit` has passed, as for a default file
+ * that cannot be read. On Windows the read is made on a worker
+ * (`WindowsEntryCalls.Calls`), and the read given up on at the limit retires
+ * the worker that holds it, so that the next request's read, and the daily
+ * `autoUpdate`'s, go to another rather than wait behind a read a stalled file
+ * system holds.
+ */
+export const lastAutoUpdateForRequest = Effect.fn("BrowserBuilds.lastAutoUpdateForRequest")(
+  function*(directory: string, runnable: ReleaseList.Runnable) {
+    return yield* lastAutoUpdate(directory, runnable).pipe(
+      Effect.timeoutOrElse({ duration: requestReadLimit, orElse: () => Effect.succeedNone })
+    )
+  }
+)
+
 /** A build found in a folder of the browser directory (`findInstalled`): the folder's name, record and executable. */
 export interface Found {
   readonly name: string

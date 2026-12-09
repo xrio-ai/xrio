@@ -11,7 +11,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { SessionPool, Storage, WindowsEntryCalls } from "@xrio-dev/engine"
 import { entryCallsWorkerScript } from "@xrio-dev/engine/Scripts"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
-import { Effect, FileSystem, Layer, Option, Redacted } from "effect"
+import { Duration, Effect, Fiber, FileSystem, Layer, Option, Redacted } from "effect"
 import { HttpServer } from "effect/http"
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { win32 } from "node:path"
@@ -81,7 +81,7 @@ describe.runIf(process.platform === "win32")("an Engine's reads while it serves,
     () =>
       Effect.gen(function*() {
         const { defaultFile, directory, releaseRuns } = yield* installedDirectory
-        // Every read of a file's bytes held in its worker for 30 seconds; the folders read as they are.
+        // The first read of a file's bytes held in its worker for 30 seconds; the folders read as they are.
         const lastAutoUpdate = BrowserBuilds.lastAutoUpdate(directory, releaseRuns).pipe(
           Effect.provideService(
             WindowsEntryCalls.Calls,
@@ -118,6 +118,64 @@ describe.runIf(process.platform === "win32")("an Engine's reads while it serves,
         assert.strictEqual(answered.status, 200)
         assert.isBelow(answered.took, 5_000)
         assert.isTrue(answered.stillHeld)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  // On the live clock, since it listens on a socket and its deadline is the Engine's own.
+  it.live(
+    "answers GET /v1/engine within its limit while its read stalls, then the next request's and the update's reads",
+    () =>
+      Effect.gen(function*() {
+        const { build, defaultFile, directory, releaseRuns } = yield* installedDirectory
+        // One set of workers, as the Engine's process has, for the requests and for the update's read alike; the
+        // first read of a file's bytes held for 30 seconds, every later one made.
+        const calls = WindowsEntryCalls.throughWorker(new URL("./FileReadsStall.ts", import.meta.url))
+        const onCalls = Effect.provideService(WindowsEntryCalls.Calls, calls)
+        const lastAutoUpdate = BrowserBuilds.lastAutoUpdateForRequest(directory, releaseRuns).pipe(
+          onCalls,
+          Effect.provide(NodeServices.layer)
+        )
+        const answered = yield* Effect.gen(function*() {
+          const server = yield* HttpServer.HttpServer
+          const port = server.address._tag === "UnixPathAddress" ? 0 : server.address.port
+          /** `GET /v1/engine`'s status and how long it took, or a failure past 5 seconds. */
+          const described = Effect.tryPromise(async () => {
+            const begun = Date.now()
+            const response = await fetch(`http://127.0.0.1:${port}/v1/engine`, {
+              headers: { authorization: `Bearer ${key}` },
+              signal: AbortSignal.timeout(5_000)
+            })
+            await response.text()
+            return { status: response.status, took: Date.now() - begun }
+          })
+          const first = yield* Effect.forkChild(described)
+          yield* heldReadOf(defaultFile)
+          const held = yield* Fiber.join(first)
+          const next = yield* described
+          // The daily update reads the default build through the same workers (`autoUpdate`, `current`).
+          const update = yield* BrowserBuilds.current(directory, releaseRuns).pipe(
+            onCalls,
+            Effect.timeoutOrElse({
+              duration: "5 seconds",
+              orElse: () => Effect.die(new Error("the update's read waited"))
+            })
+          )
+          return { held, next, update }
+        }).pipe(
+          Effect.provide(
+            Server.layer({ host: "127.0.0.1", port: 0, key: Redacted.make(key), lastAutoUpdate }).pipe(
+              Layer.provide(idleEngine),
+              Layer.provideMerge(NodeServices.layer)
+            )
+          )
+        )
+        // The held read is given up on at the limit, and the request answered without it.
+        assert.strictEqual(answered.held.status, 200)
+        assert.isBelow(answered.held.took, Duration.toMillis(BrowserBuilds.requestReadLimit) + 1_000)
+        // The next request's read, and the update's, go to another worker, which reads the default file.
+        assert.strictEqual(answered.next.status, 200)
+        assert.strictEqual(Option.getOrUndefined(answered.update)?.executablePath, win32.join(build, executable))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     30_000
   )
