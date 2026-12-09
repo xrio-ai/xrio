@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, Exit, FileSystem, Option, PlatformError, Schedule, Schema, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { writeFileSync } from "node:fs"
+import { symlinkSync, writeFileSync } from "node:fs"
 import { connect } from "node:net"
 import { hostname } from "node:os"
 import { basename, join, normalize } from "node:path"
@@ -415,8 +415,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       )
     }))
 
-  // As its owner, the removal cannot empty a folder it may not write; as root it could, and on Windows, where a
-  // folder's mode keeps no one from writing in it, anyone could.
+  // As its owner, the removal cannot empty a folder it may not write; as root it could. On Windows the folder's
+  // mode cannot make that denial, since its access list decides who may write in it.
   it.effect.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "leaves a directory whose launcher could not remove it to a later launch",
     () =>
@@ -478,9 +478,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { directory } = yield* Launcher.temporaryDirectory()
-      // As another user could make one in a shared temporary directory.
+      // As another user could make one in a shared temporary directory: on Windows a junction, which a user may
+      // make without the right to make symbolic links.
       const target = yield* fileSystem.makeTempDirectory({ directory })
-      yield* fileSystem.symlink(target, `${directory}/xrio-removed-link`)
+      symlinkSync(target, `${directory}/xrio-removed-link`, "junction")
 
       yield* UserDataDir.removeAbandoned(directory)
       assert.strictEqual(yield* fileSystem.readLink(`${directory}/xrio-removed-link`), normalize(target))
@@ -756,10 +757,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const { launchDirectory } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
-      // As another user could make one in a shared temporary directory, seeing the directory's name.
+      // As another user could make one in a shared temporary directory, seeing the directory's name: on Windows a
+      // junction, which a user may make without the right to make symbolic links.
       const target = yield* fileSystem.makeTempDirectory({ directory })
       const removing = Launcher.removalOf(launchDirectory)
-      yield* fileSystem.symlink(target, removing)
+      symlinkSync(target, removing, "junction")
       yield* Scope.close(scope, Exit.void)
 
       assert.deepStrictEqual(

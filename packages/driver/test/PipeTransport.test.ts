@@ -10,29 +10,36 @@ import * as PipeTransport from "../src/PipeTransport.ts"
 import { steppableWallClock } from "./SteppableClock.ts"
 
 /**
- * Runs `source` in Node, on every system, with the browser's pipes attached
- * as `commands` and `replies`: sockets, as the stand-in browser's are, which
- * never block a thread on the pipes.
+ * Runs `source` in Node, on every system, with the browser's pipes attached,
+ * and `net` loaded. The pipes stay unread until `source` takes them as
+ * sockets (`takePipes`).
  */
-const spawnWithPipes = Effect.fnUntraced(function*(source: string) {
+const spawnWithPipes = Effect.fn("spawnWithPipes")(function*(source: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const script = [
-    "const net = require(\"node:net\")",
-    `const commands = new net.Socket({ fd: ${PipeTransport.commandFd}, readable: true, writable: false })`,
-    `const replies = new net.Socket({ fd: ${PipeTransport.eventFd}, readable: false, writable: true })`,
-    "replies.on(\"error\", () => {})",
-    source
-  ].join("\n")
-  return yield* spawner.spawn(ChildProcess.make(process.execPath, ["-e", script], {
-    additionalFds: {
-      [`fd${PipeTransport.commandFd}`]: { type: "input" },
-      [`fd${PipeTransport.eventFd}`]: { type: "output" }
-    }
-  }))
+  return yield* spawner.spawn(
+    ChildProcess.make(process.execPath, ["-e", `const net = require("node:net")\n${source}`], {
+      additionalFds: {
+        [`fd${PipeTransport.commandFd}`]: { type: "input" },
+        [`fd${PipeTransport.eventFd}`]: { type: "output" }
+      }
+    })
+  )
 })
 
+/**
+ * Takes the browser's pipes as the sockets `commands` and `replies`, as the
+ * stand-in browser does, which never block a thread on the pipes. A socket
+ * starts reading its pipe as soon as it is made, so a program that must
+ * leave the commands unread does not take them.
+ */
+const takePipes = [
+  `const commands = new net.Socket({ fd: ${PipeTransport.commandFd}, readable: true, writable: false })`,
+  `const replies = new net.Socket({ fd: ${PipeTransport.eventFd}, readable: false, writable: true })`,
+  "replies.on(\"error\", () => {})"
+].join("\n")
+
 /** Echoes each command back as an answer. */
-const echo = "commands.pipe(replies)"
+const echo = `${takePipes}\ncommands.pipe(replies)`
 
 layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) => {
   it.effect("carries messages both ways", () =>
@@ -48,7 +55,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
   it.effect("drops a message whose deadline passes while the writer is held, and writes the others in order", () =>
     Effect.gen(function*() {
       // Reads nothing for half a second, then echoes each command back as an answer.
-      const handle = yield* spawnWithPipes(`setTimeout(() => ${echo}, 500)`)
+      const handle = yield* spawnWithPipes(`setTimeout(() => {\n${echo}\n}, 500)`)
       const transport = yield* PipeTransport.make(handle)
       // More than a pipe holds, so that the writer waits on it until the reader starts.
       const large = JSON.stringify({ id: 1, padding: "x".repeat(1_000_000) })
@@ -100,6 +107,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
   it.effect("fails to send once the browser has closed its command pipe", () =>
     Effect.gen(function*() {
       const handle = yield* spawnWithPipes([
+        takePipes,
         "commands.destroy()",
         "commands.on(\"close\", () => replies.write(\"closed\\0\"))",
         "setTimeout(() => {}, 30000)"
@@ -121,6 +129,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
   // an unhandled ECONNRESET.
   it.effect("survives a browser that exits with unread commands after the transport closed", () =>
     Effect.gen(function*() {
+      // It takes no pipe, so that the command stays in its pipe, unread, when it is ended.
       const handle = yield* spawnWithPipes("setTimeout(() => {}, 30000)")
       yield* Effect.scoped(Effect.gen(function*() {
         const transport = yield* PipeTransport.make(handle)

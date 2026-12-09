@@ -26,6 +26,7 @@ import * as Browser from "../src/Browser.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as UserNamespaces from "../src/UserNamespaces.ts"
 import { exportedSpans } from "./ExportedSpans.ts"
+import * as Launcher from "./Launcher.ts"
 import {
   type HostSigns,
   noUsableSandboxKept,
@@ -36,7 +37,7 @@ import {
   statusWithSeccomp,
   unrestrictedHost
 } from "./RestrictedHost.ts"
-import { browserScript, standInBrowser } from "./StandInBrowser.ts"
+import { browserScript, nodeProgram, standInBrowser } from "./StandInBrowser.ts"
 
 /**
  * Whether this system starts no shell script by its `#!` line, as Windows
@@ -58,6 +59,18 @@ const options: Browser.LaunchOptions = {
   webRtcPolicy: "default",
   environment: Browser.environmentFrom(process.env)
 }
+
+/**
+ * `Browser.launch`, which on Windows makes its directory, and sweeps what
+ * earlier launches left, in a `LOCALAPPDATA` of the case's own
+ * (`Launcher.ownLocalAppData`), never in the user's own.
+ */
+const launch = (launchOptions: Browser.LaunchOptions) =>
+  Effect.andThen(
+    // A folder that cannot be made fails the case, not the launch.
+    process.platform === "win32" ? Effect.orDie(Launcher.ownLocalAppData()) : Effect.void,
+    Browser.launch(launchOptions)
+  )
 
 /**
  * A read of a browser's file in `folder` that holds one of Node's threads for
@@ -88,7 +101,7 @@ const heldRead = Effect.fn("heldRead")(function*(folder: string, name: string) {
 
 /** Why a launch of the browser at `executablePath` failed, its file read by `readProgramFile`, within 200 ms. */
 const launchedReading = (executablePath: string, readProgramFile: typeof Browser.readProgramFile) =>
-  Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis", readProgramFile }))
+  Effect.flip(launch({ ...options, executablePath, startTimeout: "200 millis", readProgramFile }))
 
 /**
  * Two launches of two browsers in `folder`, each refused once its read of the
@@ -119,7 +132,7 @@ const userDataFile = (path: string, launchOptions: Partial<Browser.LaunchOptions
       `cat "$directory/${path}" >&2 2>/dev/null || echo none >&2`,
       "exit 1"
     ].join("\n"))
-    return (yield* Effect.flip(Browser.launch({ ...options, ...launchOptions, executablePath }))).stderr
+    return (yield* Effect.flip(launch({ ...options, ...launchOptions, executablePath }))).stderr
   })
 
 const webRtcSwitches = (webRtcPolicy: Browser.WebRtcPolicy) =>
@@ -514,7 +527,7 @@ const firstWriteFails = Layer.effect(
 layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
   it.effect("fails when the executable does not exist", () =>
     Effect.gen(function*() {
-      const error = yield* Effect.flip(Browser.launch(options))
+      const error = yield* Effect.flip(launch(options))
       assert.strictEqual(error._tag, "BrowserLaunchError")
       assert.include(error.message, options.executablePath)
     }))
@@ -522,7 +535,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
   it.effect("names an executable that names a URL without the URL's secrets, in its message and its cause", () =>
     Effect.gen(function*() {
       const executablePath = "/nonexistent/https://reader:PASSWORD7740@x.test/chrome?token=QUERY8812"
-      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
+      const error = yield* Effect.flip(launch({ ...options, executablePath }))
       assert.strictEqual(error._tag, "BrowserLaunchError")
       for (const text of [error.message, String(error.cause)]) {
         assert.notInclude(text, "QUERY8812")
@@ -530,7 +543,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       }
       // A path is no selector, so a fragment goes from any `#`, with no `:` or `/` before it.
       const bare = yield* Effect.flip(
-        Browser.launch({ ...options, executablePath: "chrome#access_token=FRAGMENT5521" })
+        launch({ ...options, executablePath: "chrome#access_token=FRAGMENT5521" })
       )
       for (const text of [bare.message, String(bare.cause)]) assert.notInclude(text, "FRAGMENT5521")
     }))
@@ -541,7 +554,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       Effect.gen(function*() {
         const executablePath = yield* browserScript("echo 'No usable sandbox!' >&2\nexit 1")
         // On a host without the restriction, whatever host the test runs on.
-        const error = yield* Effect.flip(onHost(unrestrictedHost, Browser.launch({ ...options, executablePath })))
+        const error = yield* Effect.flip(onHost(unrestrictedHost, launch({ ...options, executablePath })))
         // Its path, and its exit code, since it exited, as a wrapper that exits before it answers does.
         assert.strictEqual(
           error.message,
@@ -556,7 +569,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     () =>
       Effect.gen(function*() {
         const executablePath = yield* browserScript(noUsableSandboxScript)
-        const error = yield* Effect.flip(onHost(restrictedHost, Browser.launch({ ...options, executablePath })))
+        const error = yield* Effect.flip(onHost(restrictedHost, launch({ ...options, executablePath })))
         // Named though Chromium's line is further back than the lines a launch error keeps. Written out, so that the
         // tests of each interface, which compare with the constant, hold these words.
         assert.strictEqual(
@@ -578,7 +591,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       Effect.gen(function*() {
         // The browser printed no such line.
         const other = yield* browserScript("echo 'something else' >&2\nexit 1")
-        const failed = yield* Effect.flip(onHost(restrictedHost, Browser.launch({ ...options, executablePath: other })))
+        const failed = yield* Effect.flip(onHost(restrictedHost, launch({ ...options, executablePath: other })))
         assert.strictEqual(failed.message, `The browser at ${other} did not answer after starting: it exited with 1`)
         // A line that only holds the words, as a loader's error naming a folder so called would, is not Chromium's.
         const loaderLine =
@@ -586,7 +599,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
           + "shared object file: No such file or directory"
         const loader = yield* browserScript(`printf '%s\\n' '${loaderLine}' >&2\nexit 127`)
         const unloaded = yield* Effect.flip(
-          onHost(restrictedHost, Browser.launch({ ...options, executablePath: loader }))
+          onHost(restrictedHost, launch({ ...options, executablePath: loader }))
         )
         assert.deepStrictEqual([unloaded.message, unloaded.stderr], [
           `The browser at ${loader} did not answer after starting: it exited with 127`,
@@ -603,7 +616,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
             unrestrictedHost
           ]
         ) {
-          const error = yield* Effect.flip(onHost(signs, Browser.launch({ ...options, executablePath: refused })))
+          const error = yield* Effect.flip(onHost(signs, launch({ ...options, executablePath: refused })))
           assert.strictEqual(
             error.message,
             `The browser at ${refused} did not answer after starting: it was ended by SIGABRT`,
@@ -626,7 +639,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
           }
         })
         const error = yield* Effect.flip(
-          onHost(unrestrictedHost, Browser.launch({ ...options, executablePath })).pipe(
+          onHost(unrestrictedHost, launch({ ...options, executablePath })).pipe(
             Effect.provide(Logger.layer([logger])),
             Effect.provideService(References.MinimumLogLevel, "All")
           )
@@ -642,7 +655,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     () =>
       Effect.gen(function*() {
         const executablePath = yield* browserScript("kill -TERM $$")
-        const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
+        const error = yield* Effect.flip(launch({ ...options, executablePath }))
         assert.strictEqual(
           error.message,
           `The browser at ${executablePath} did not answer after starting: it was ended by SIGTERM`
@@ -655,7 +668,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     () =>
       Effect.gen(function*() {
         const executablePath = yield* browserScript("printf '%s\\n' \"$@\" >&2\nexit 1")
-        const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
+        const error = yield* Effect.flip(launch({ ...options, executablePath }))
         const switches = error.stderr.split("\n")
         for (const expected of Browser.requestSwitches(Browser.requestSettings)) {
           assert.strictEqual(switches.filter((value) => value === expected).length, 1, expected)
@@ -714,7 +727,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
           "exit 1"
         ].join("\n"))
         const environment = { ...options.environment, [name]: tmpdir() }
-        const error = yield* Effect.flip(Browser.launch({ ...options, environment, executablePath }))
+        const error = yield* Effect.flip(launch({ ...options, environment, executablePath }))
         const [given, userDataDir] = error.stderr.split("\n")
         // Unless this host's temporary directory is too long for one.
         const own = yield* Browser.temporaryEnvironment(join(dirname(userDataDir ?? ""), "tmp"))
@@ -737,7 +750,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const before = Object.fromEntries(Object.keys(secrets).map((name) => [name, process.env[name]]))
         Object.assign(process.env, secrets)
         const error = yield* Effect.flip(
-          Browser.launch({ ...options, executablePath, environment: Browser.environmentFrom(process.env) })
+          launch({ ...options, executablePath, environment: Browser.environmentFrom(process.env) })
         ).pipe(
           Effect.ensuring(Effect.sync(() => {
             for (const [name, value] of Object.entries(before)) {
@@ -759,7 +772,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     () =>
       Effect.gen(function*() {
         const executablePath = yield* browserScript("echo \"${ONLY-unset} ${HOME-unset}\" >&2\nexit 1")
-        const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, environment: { ONLY: "this" } }))
+        const error = yield* Effect.flip(launch({ ...options, executablePath, environment: { ONLY: "this" } }))
         assert.strictEqual(error.stderr, "this unset")
       })
   )
@@ -770,7 +783,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const stderrFile = yield* temporaryFile
-        yield* Effect.scoped(Browser.launch({ ...options, executablePath: yield* standInBrowser(), stderrFile }))
+        yield* Effect.scoped(launch({ ...options, executablePath: yield* standInBrowser(), stderrFile }))
         assert.strictEqual(
           yield* fileSystem.readFileString(stderrFile),
           `Starting\nAsserted while shutting down\n\n${Browser.stderrKeptInFull}\n`
@@ -789,7 +802,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         // than the 5 seconds a kept stderr used to wait for it, as a shutdown
         // whose syncs wait for a busy disk can take.
         const executablePath = yield* standInBrowser(0, 6_000)
-        yield* Effect.scoped(Browser.launch({ ...options, executablePath, stderrFile }))
+        yield* Effect.scoped(launch({ ...options, executablePath, stderrFile }))
         assert.strictEqual(
           yield* fileSystem.readFileString(stderrFile),
           `Starting\nAsserted while shutting down\n\n${Browser.stderrKeptInFull}\n`
@@ -810,7 +823,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const exited = join(yield* fileSystem.makeTempDirectoryScoped(), "exited")
         // Exits 2 seconds after it closes its connection, within the 5 seconds it gets.
         const executablePath = yield* standInBrowser(0, 2_000)
-        const { userDataDir } = yield* Effect.scoped(Browser.launch({
+        const { userDataDir } = yield* Effect.scoped(launch({
           ...options,
           executablePath,
           environment: { ...options.environment, STAND_IN_EXITED: exited }
@@ -844,7 +857,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const childExited = join(yield* fileSystem.makeTempDirectoryScoped(), "child-exited")
         // Its child would end 3 seconds after it.
         const executablePath = yield* standInBrowser(0, 300, 3_000)
-        yield* Effect.scoped(Browser.launch({
+        yield* Effect.scoped(launch({
           ...options,
           executablePath,
           environment: { ...options.environment, STAND_IN_CHILD_EXITED: childExited }
@@ -868,7 +881,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         // it gets, and later than a read inside them leaves it.
         const executablePath = yield* standInBrowser(0, 4_500, undefined, { by: 60_000, from: "target" })
         yield* Effect.scoped(Effect.gen(function*() {
-          const browser = yield* Browser.launch({
+          const browser = yield* launch({
             ...options,
             executablePath,
             environment: { ...options.environment, STAND_IN_EXITED: exited }
@@ -892,7 +905,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const exited = join(yield* fileSystem.makeTempDirectoryScoped(), "exited")
         const stderrFile = yield* temporaryFile
         const executablePath = yield* standInBrowser(0, 2_000, undefined, { by: 60_000, from: "start" })
-        const launching = yield* Effect.forkChild(Effect.scoped(Browser.launch({
+        const launching = yield* Effect.forkChild(Effect.scoped(launch({
           ...options,
           executablePath,
           stderrFile,
@@ -917,7 +930,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       const fileSystem = yield* FileSystem.FileSystem
       const stderrFile = yield* temporaryFile
       const executablePath = yield* standInBrowser()
-      yield* Effect.scoped(Browser.launch({ ...options, executablePath, stderrFile })).pipe(
+      yield* Effect.scoped(launch({ ...options, executablePath, stderrFile })).pipe(
         Effect.provide(firstWriteFails)
       )
       assert.strictEqual(
@@ -948,7 +961,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const fileSystem = yield* FileSystem.FileSystem
         const path = yield* Path.Path
         const marker = path.join(yield* fileSystem.makeTempDirectoryScoped(), "started")
-        const executablePath = yield* browserScript(`touch '${marker}'\nexec sleep 60`)
+        // A program every system starts, so that a start would be seen on Windows too.
+        const executablePath = yield* nodeProgram(
+          `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")\nsetTimeout(() => {}, 60000)`
+        )
         // A read of the browser's file that, as on a share that stalls, does not answer until released, and cannot be
         // interrupted, as a read in Node's threads cannot be; released as the case ends, however it ends, and then
         // read for real, so that it finishes, which the case waits for, so that it leaves no read behind.
@@ -969,7 +985,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
             Effect.ensuring(Deferred.succeed(finished, undefined))
           )
         const launched = Effect.flip(
-          Browser.launch({ ...options, executablePath, startTimeout: "200 millis", readProgramFile })
+          launch({ ...options, executablePath, startTimeout: "200 millis", readProgramFile })
         )
         const refused = `Could not start the browser at ${executablePath}: its file could not be read within 200ms`
         // Refused while the read still waits, and again by a second launch, which reads nothing more meanwhile.
@@ -1046,7 +1062,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         // The file system says the path names a file, as it did before a named pipe was put in its place: what the
         // launch acts on is the file it opens, not an earlier look.
         const error = yield* Effect.flip(
-          Browser.launch({ ...options, executablePath, startTimeout: "10 seconds" }).pipe(
+          launch({ ...options, executablePath, startTimeout: "10 seconds" }).pipe(
             Effect.updateService(FileSystem.FileSystem, (real) =>
               FileSystem.FileSystem.of({
                 ...real,
@@ -1073,7 +1089,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const name = `xrio-on-path-${path.basename(folder)}`
         yield* fileSystem.copyFile(yield* browserScript("echo 'Found on PATH' >&2\nexit 1"), path.join(folder, name))
         yield* fileSystem.chmod(path.join(folder, name), 0o755)
-        const error = yield* Effect.flip(Browser.launch({
+        const error = yield* Effect.flip(launch({
           ...options,
           executablePath: name,
           environment: { ...options.environment, PATH: `${folder}:/usr/bin:/bin` }
@@ -1098,7 +1114,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
           "echo 'Starting' >&2",
           "exec sleep 60"
         ].join("\n"))
-        const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis" }))
+        const error = yield* Effect.flip(launch({ ...options, executablePath, startTimeout: "200 millis" }))
         // One still running gives no exit code.
         assert.strictEqual(error.message, `The browser at ${executablePath} did not answer after starting`)
         assert.strictEqual(error.stderr, "Starting")
