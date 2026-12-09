@@ -231,8 +231,10 @@ export interface SoFar {
  * at `soFar`: `returned`, those the Search returns, each that leads to a URL
  * a result may have and that no earlier result has, as {@link resultOf}
  * gives it, as many as the Search wants; the Search's URLs with those it
- * returns; and how many of `found` lead nowhere a result may. It unwraps no
- * link of a result past those it returns, since nothing reads one.
+ * returns; and how many of `found` it read lead nowhere a result may. It
+ * reads `found` only until it has as many as the Search wants, and unwraps
+ * no link past them, since nothing reads one: every one of `found` is read
+ * only when it returns fewer.
  */
 export const resultsAdded = (
   backend: SearchBackend,
@@ -367,7 +369,9 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * when it says the search found nothing, which only a page a browser built
    * may say, or when the results it adds are (`Topic.degradationOf`): judged
    * on those the Search would return only, so that a result the Search
-   * leaves out, or one past what it wants, never stands for one it returns.
+   * leaves out, or one past what it wants, never stands for one it returns,
+   * and on the query's topic, without the operators the backend reads
+   * (`Topic.topicOf`), as `site:`.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
@@ -491,7 +495,11 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // page, and one that repeats the pages before it adds nothing, as on a
     // page a browser built.
     const degradation = mode === "http" && added.returned.length > 0
-      ? Topic.degradationOf(query, added.returned, soFar.wanted)
+      ? Topic.degradationOf(
+        { ...query, query: Topic.topicOf(query.query, backend.operators) },
+        added.returned,
+        soFar.wanted
+      )
       : undefined
     if (degradation !== undefined) return yield* degraded(degradation)
     return { _tag: "Read" as const, reading, page, response, added }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Option } from "effect"
 import type { SearchLanguage } from "xrio-contract"
-import type { PageQuery } from "./SearchBackend.ts"
+import type { PageQuery, QueryOperators } from "./SearchBackend.ts"
 
 /**
  * Whether the results a Search would return from a results page are about
@@ -104,6 +104,26 @@ export const queryWords = (query: string): ReadonlySet<string> =>
       ((word.match(letterOrDigit)?.length ?? 0) >= leastLetters || denseScript.test(word))
     )
   )
+
+/** A word of a query that may use an operator, `name:value`: the letters of its name, and its value. */
+const operatorWord = /^(\p{L}+):(.*)$/su
+
+/**
+ * `query` as its topic is judged, by the `operators` its backend reads: each
+ * of its words, as white space parts them, that uses a filter, or that the
+ * backend excludes, left out; and one that uses an operator naming text,
+ * read as its value. Any other word is left as written, `name:value` too,
+ * as a time, `10:30`, or a title, `re:zero`, is. `query` itself for a
+ * backend that reads no operators.
+ */
+export const topicOf = (query: string, operators: QueryOperators | undefined) =>
+  operators === undefined ? query : query.split(/\s+/u).flatMap((word) => {
+    if (operators.exclusion && word.length > 1 && word.startsWith("-")) return []
+    const [, name, value] = operatorWord.exec(normalized(word)) ?? []
+    if (name === undefined || value === undefined) return [word]
+    if (operators.filters.has(name)) return []
+    return operators.texts.has(name) ? [value] : [word]
+  }).join(" ")
 
 /**
  * Whether `word`, of a text, is `queryWord`, or the one starts with the

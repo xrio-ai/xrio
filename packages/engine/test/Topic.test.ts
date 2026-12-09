@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { SearchLanguage } from "xrio-contract"
+import { bing } from "../src/search/Bing.ts"
 import {
   degradationOf,
   inOtherScripts,
@@ -10,8 +11,12 @@ import {
   queryWords,
   sameQuery,
   scriptsOf,
+  topicOf,
   wordsHeld
 } from "../src/search/Topic.ts"
+
+/** The words of `query`'s topic as Bing's operators leave it, sorted. */
+const topicWords = (query: string) => [...queryWords(topicOf(query, bing.operators))].toSorted()
 
 /** Whether `texts` hold a word of `words`. */
 const holdsAWord = (words: ReadonlySet<string>, texts: ReadonlyArray<string | undefined>) =>
@@ -146,6 +151,23 @@ describe("A query's topic", () => {
     // A query of no letter, or of a script not told apart, judges no text.
     assert.isUndefined(scriptsOf("2026"))
     assert.isUndefined(scriptsOf("ᐃᓄᒃᑎᑐᑦ"))
+  })
+
+  it("reads a query's topic without the operators its backend reads", () => {
+    // A filter says which pages answer, not what they are about.
+    assert.deepStrictEqual(topicWords("site:amtrak.com schedules"), ["schedules"])
+    assert.deepStrictEqual(topicWords("Site:Amtrak.com FILETYPE:pdf rail map"), ["map", "rail"])
+    // A word the query excludes is none of its topic.
+    assert.deepStrictEqual(topicWords("night trains -cheap"), ["night", "trains"])
+    // An operator that names text counts as its value.
+    assert.deepStrictEqual(topicWords("intitle:night trains"), ["night", "trains"])
+    assert.deepStrictEqual(topicWords("inbody:sleeper inanchor:berths"), ["berths", "sleeper"])
+    // Any other `name:value` is a word as written, a time or a title.
+    assert.strictEqual(topicOf("10:30 train", bing.operators), "10:30 train")
+    assert.deepStrictEqual(topicWords("10:30 train"), [...queryWords("10:30 train")].toSorted())
+    assert.deepStrictEqual(topicWords("re:zero anime"), ["anime", "re:zero"])
+    // A backend that reads no operators judges every word.
+    assert.strictEqual(topicOf("site:amtrak.com schedules", undefined), "site:amtrak.com schedules")
   })
 
   it("reads a query the page writes in another case or spacing as the same query", () => {

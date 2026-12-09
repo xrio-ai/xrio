@@ -544,6 +544,19 @@ describe("Searcher", () => {
         assert.deepStrictEqual(data.results.map((result) => result.title.split(",")[0]), Array(5).fill("Night trains"))
       }))
 
+    it.effect("judges a query's topic without the operators its backend reads", () =>
+      Effect.gen(function*() {
+        const schedules = results(5).map((result, index) => ({
+          ...result,
+          title: `Amtrak schedules, ${result.title}`,
+          url: `https://www.amtrak.com/schedules/${index + 1}`
+        }))
+        const { requests, searcher } = searcherServing(() => ({ results: schedules }))
+        const { data } = yield* searcher.search(search({ query: "site:amtrak.com schedules" }))
+        assert.strictEqual(requests.length, 1)
+        assert.strictEqual(data.results.length, 5)
+      }))
+
     it.effect("fetches once more a page that says the search found nothing, on either backend", () =>
       Effect.gen(function*() {
         for (
