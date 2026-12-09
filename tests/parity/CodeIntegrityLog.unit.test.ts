@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Effect, Fiber, FileSystem, Schedule, Schema } from "effect"
+import { Effect, Fiber, FileSystem, Schedule, Schema, Tracer } from "effect"
 import { join } from "node:path"
 import { parseRefusals, readLog, type Refusal, xmlText } from "./CodeIntegrityLog.ts"
 import { running } from "./Launch.ts"
@@ -81,8 +81,10 @@ describe("parseRefusals", () => {
     assert.include(error.message, "without its two paths")
   })
 
+  // `constructor` and `toString` name no XML entity, though every JavaScript
+  // object has them.
   it("fails on a path that is not well-formed text", () => {
-    for (const content of ["a&b", "a&#xD800;b", "a&#0;b", "a&#x110000;b", "a&nbsp;b"]) {
+    for (const content of ["a&b", "a&#xD800;b", "a&#0;b", "a&#x110000;b", "a&nbsp;b", "a&constructor;b", "a&toString;b"]) {
       const xml = event({ process: "p", image: "i" }, [], "'").replace(">i<", `>${content}<`)
       assert.strictEqual(Effect.runSync(Effect.flip(parseRefusals(xml)))._tag, "CodeIntegrityLogError", content)
     }
@@ -90,6 +92,19 @@ describe("parseRefusals", () => {
 
   it("reads no refusal from a log with no event", () => {
     assert.deepStrictEqual(Effect.runSync(parseRefusals("")), [])
+  })
+
+  // So that a reading that fails shows in the case's trace as its own step.
+  it("reads the log in a span of its own", () => {
+    const names: Array<string> = []
+    const tracer = Tracer.make({
+      span(options) {
+        names.push(options.name)
+        return Tracer.nativeTracer.span(options)
+      }
+    })
+    Effect.runSync(parseRefusals("").pipe(Effect.withTracer(tracer)))
+    assert.include(names, "CodeIntegrityLog.parseRefusals")
   })
 })
 
@@ -101,6 +116,12 @@ describe("xmlText", () => {
 
 /** A stand-in for `wevtutil`: Node, running `script`. */
 const standIn = (script: string) => [process.execPath, ["-e", script]] as const
+
+/**
+ * A process ID as the stand-in writes it. Only a positive one names a single
+ * process: 0 would name the case's own process group.
+ */
+const ProcessId = Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThan(0))
 
 layer(NodeServices.layer, { excludeTestServices: true })("readLog", (it) => {
   it.effect("reads the program's output as UTF-16, without its byte order mark", () =>
@@ -120,20 +141,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("readLog", (it) => {
     }))
 
   // The case waits for an event within a bound; a reading that bound
-  // interrupts must not leave its program running.
+  // interrupts must not leave its program running. The stand-in gives its
+  // process ID by renaming a file it has written whole, so that the case
+  // never reads it half written, and ends by itself after 20 seconds, longer
+  // than the case waits, so that a reading that fails to end it fails the
+  // case without leaving it running.
   it.effect("ends the program when interrupted", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const folder = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-code-integrity-log-" })
       const pidFile = join(folder, "pid")
       const [program, args] = standIn(
-        `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`
+        `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(`${pidFile}.part`)}, String(process.pid)); ` +
+          `fs.renameSync(${JSON.stringify(`${pidFile}.part`)}, ${JSON.stringify(pidFile)}); setTimeout(() => {}, 20_000)`
       )
       const reading = yield* Effect.forkChild(readLog(program, args))
-      const pid = Number(
-        yield* fileSystem.readFileString(pidFile).pipe(
-          Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 200 })
-        )
+      const pid = yield* fileSystem.readFileString(pidFile).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(ProcessId)),
+        Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 200 })
       )
       assert.isTrue(running(pid), "the stand-in runs")
       yield* Fiber.interrupt(reading)
