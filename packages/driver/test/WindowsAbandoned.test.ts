@@ -1408,7 +1408,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("a launch's folder on W
   )
 
   it.effect.skipIf(process.platform !== "win32")(
-    "fails a launch where LOCALAPPDATA's Temp folder is a link to a share, and makes nothing there",
+    "fails a launch where LOCALAPPDATA's Temp folder is a link to a share, looking nothing up there and making nothing there",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -1420,11 +1420,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("a launch's folder on W
         yield* fileSystem.makeDirectory(local)
         symlinkSync(`\\\\localhost\\${target.slice(0, 1)}$${target.slice(2)}`, join(local, "Temp"), "dir")
         yield* Launcher.withVariable("LOCALAPPDATA", local)
+        // The real file system, but every stat is recorded: the link's resolution is the one look there.
+        const looked: Array<string> = []
+        const recording: FileSystem.FileSystem = {
+          ...fileSystem,
+          stat: (path) => Effect.andThen(Effect.sync(() => void looked.push(path)), fileSystem.stat(path))
+        }
 
-        const launched = yield* Effect.scoped(Browser.launch(launchOptions(yield* standInBrowser()))).pipe(Effect.exit)
+        const launched = yield* Effect.scoped(Browser.launch(launchOptions(yield* standInBrowser()))).pipe(
+          Effect.provideService(FileSystem.FileSystem, recording),
+          Effect.exit
+        )
         const failure = Exit.isFailure(launched) ? Cause.pretty(launched.cause) : ""
         assert.include(failure, "LOCALAPPDATA")
         assert.include(failure, "is on a share")
+        assert.deepStrictEqual(looked, [], "nothing looked up there")
         assert.deepStrictEqual(yield* fileSystem.readDirectory(target), [], "nothing made there")
       }),
     { timeout: 60_000 }

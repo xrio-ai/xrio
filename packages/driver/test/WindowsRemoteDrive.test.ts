@@ -18,24 +18,31 @@ const DRIVE_REMOTE = 4
 /**
  * `ffi`, `node:ffi` as this Node loads it, but with `kernel32.dll`'s
  * `GetDriveTypeW` answering that every drive is a network drive, as one
- * mapped to a share is.
+ * mapped to a share is, and recording in `asked` each root it is asked about,
+ * as Windows writes one.
  */
-const everyDriveRemote = (ffi: object) => ({
-  dlopen: (library: string, signatures: object): unknown => {
-    const dlopen: unknown = Reflect.get(ffi, "dlopen")
-    if (typeof dlopen !== "function") return undefined
-    const opened: unknown = Reflect.apply(dlopen, ffi, [library, signatures])
-    if (library !== "kernel32.dll" || typeof opened !== "object" || opened === null) return opened
-    const functions: unknown = Reflect.get(opened, "functions")
-    return { functions: Object.assign({}, functions, { GetDriveTypeW: () => DRIVE_REMOTE }) }
-  },
-  toBuffer: Reflect.get(ffi, "toBuffer"),
-  getRawPointer: Reflect.get(ffi, "getRawPointer")
-})
+const everyDriveRemote = (asked: Array<string>) => {
+  const GetDriveTypeW = (root: Buffer) => {
+    asked.push(root.toString("utf16le").replace(/\0$/u, ""))
+    return DRIVE_REMOTE
+  }
+  return (ffi: object) => ({
+    dlopen: (library: string, signatures: object): unknown => {
+      const dlopen: unknown = Reflect.get(ffi, "dlopen")
+      if (typeof dlopen !== "function") return undefined
+      const opened: unknown = Reflect.apply(dlopen, ffi, [library, signatures])
+      if (library !== "kernel32.dll" || typeof opened !== "object" || opened === null) return opened
+      const functions: unknown = Reflect.get(opened, "functions")
+      return { functions: Object.assign({}, functions, { GetDriveTypeW }) }
+    },
+    toBuffer: Reflect.get(ffi, "toBuffer"),
+    getRawPointer: Reflect.get(ffi, "getRawPointer")
+  })
+}
 
 /** Gives `node:ffi`, as `process.getBuiltinModule` loads it, as `replace` makes it, until the scope closes. */
-const withFfiReplaced = (replace: (ffi: object) => object) =>
-  Effect.acquireRelease(
+const withFfiReplaced = Effect.fn("withFfiReplaced")(function*(replace: (ffi: object) => object) {
+  yield* Effect.acquireRelease(
     Effect.sync(() => {
       const own = Object.getOwnPropertyDescriptor(process, "getBuiltinModule")
       const load = process.getBuiltinModule.bind(process)
@@ -52,6 +59,7 @@ const withFfiReplaced = (replace: (ffi: object) => object) =>
         else Object.defineProperty(process, "getBuiltinModule", own)
       })
   )
+})
 
 /** A launch of Browser's own, with a stand-in browser, in this process. */
 const launchOptions = (executablePath: string): Browser.LaunchOptions => ({
@@ -64,19 +72,33 @@ const launchOptions = (executablePath: string): Browser.LaunchOptions => ({
 
 layer(NodeServices.layer, { excludeTestServices: true })("a launch's folder on a network drive", (it) => {
   it.effect.skipIf(process.platform !== "win32")(
-    "fails a launch where LOCALAPPDATA is on a drive Windows reads as a network drive, and makes nothing there",
+    "fails a launch where LOCALAPPDATA is on a drive Windows reads as a network drive, asking of its root and looking nothing up",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const local = yield* fileSystem.makeTempDirectoryScoped()
         yield* fileSystem.makeDirectory(join(local, "Temp"))
         yield* Launcher.withVariable("LOCALAPPDATA", local)
-        yield* withFfiReplaced(everyDriveRemote)
+        const asked: Array<string> = []
+        yield* withFfiReplaced(everyDriveRemote(asked))
+        const program = yield* standInBrowser()
+        // The real file system, but every look at a path is recorded.
+        const looked: Array<string> = []
+        const recording: FileSystem.FileSystem = {
+          ...fileSystem,
+          realPath: (path) => Effect.andThen(Effect.sync(() => void looked.push(path)), fileSystem.realPath(path)),
+          stat: (path) => Effect.andThen(Effect.sync(() => void looked.push(path)), fileSystem.stat(path))
+        }
 
-        const launched = yield* Effect.scoped(Browser.launch(launchOptions(yield* standInBrowser()))).pipe(Effect.exit)
+        const launched = yield* Effect.scoped(Browser.launch(launchOptions(program))).pipe(
+          Effect.provideService(FileSystem.FileSystem, recording),
+          Effect.exit
+        )
         const failure = Exit.isFailure(launched) ? Cause.pretty(launched.cause) : ""
         assert.include(failure, "LOCALAPPDATA")
         assert.include(failure, "which Windows reads as a network drive")
+        assert.deepStrictEqual(asked, [`${local.slice(0, 2).toUpperCase()}\\`], "asked of the drive's root, as C:\\")
+        assert.deepStrictEqual(looked, [], "nothing looked up")
         assert.deepStrictEqual(yield* fileSystem.readDirectory(join(local, "Temp")), [], "nothing made there")
       }),
     { timeout: 60_000 }

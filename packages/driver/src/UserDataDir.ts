@@ -903,17 +903,20 @@ const windowsKernel = Effect.fn("UserDataDir.windowsKernel")(function*() {
 const DRIVE_REMOTE = 4
 
 /**
- * Why `path`, as Windows reads it, is on a share, which a launch's folder may
- * not be (`launchFolder`): a share's name, in the extended form or not, or a
- * drive that Windows reads as a network drive (`GetDriveTypeW`), as a letter
- * mapped to a share; undefined for any other.
+ * Why the folder `folderNameOf` opened as `named`, by its root, is on a
+ * share, which a launch's folder may not be (`launchFolder`): a share's root,
+ * `\\?\UNC\server\share\`, or a drive's, `\\?\C:\`, that Windows reads as a
+ * network drive (`GetDriveTypeW`, asked of `C:\`), as a letter mapped to a
+ * share; undefined for any other.
  */
-const shareProblem = (kernel: Pick<Functions["kernel"], "GetDriveTypeW">, path: string): string | undefined => {
-  if (/^\\\\(?:\?\\UNC\\|(?![?.]\\))/iu.test(path)) return `${path} is on a share`
-  const drive = /^(?:\\\\[?.]\\)?([A-Za-z]:)/u.exec(path)?.[1]
-  if (drive === undefined) return undefined
-  return kernel.GetDriveTypeW(Buffer.from(`${drive}\\\0`, "utf16le")) === DRIVE_REMOTE
-    ? `${path} is on ${drive}, which Windows reads as a network drive`
+const shareProblem = (
+  kernel: Pick<Functions["kernel"], "GetDriveTypeW">,
+  named: { readonly root: string; readonly read: string }
+): string | undefined => {
+  const root = named.root.slice("\\\\?\\".length)
+  if (root.toUpperCase().startsWith("UNC\\")) return `${named.read} is on a share`
+  return kernel.GetDriveTypeW(Buffer.from(`${root}\0`, "utf16le")) === DRIVE_REMOTE
+    ? `${named.read} is on ${root}, which Windows reads as a network drive`
     : undefined
 }
 
@@ -941,14 +944,16 @@ const shareProblem = (kernel: Pick<Functions["kernel"], "GetDriveTypeW">, path: 
  * that Node would read otherwise than as written, as one with a `..` part,
  * since Node's file calls read such a path by its text, where Windows opens
  * it as written, so the two would reach different folders; and a path on a
- * share, by its name or as a network drive (`shareProblem`). Refused after
- * the look: a path that names no folder with a `Temp` folder in it, and one
- * whose `Temp` folder leads, through a link, to a share. The folder must be
- * on a local drive since a sweep judges and removes a placeholder through
- * synchronous `node:ffi` calls (`removeIfOldPlaceholder`), which hold the
- * process while they run: on a local drive, one open and one short read for
- * each placeholder of the last day, where a share that stalls would hold it
- * for as long as it stalls.
+ * share, by its name or as a network drive (`shareProblem`). Refused once
+ * its `Temp` folder is resolved, before anything is looked up there: one that
+ * leads, through a link, to a path the rule refuses or to a share. Refused
+ * after the look: a path that names no folder with a `Temp` folder in it.
+ * The folder must be on a local drive since a sweep judges and removes a
+ * placeholder through synchronous `node:ffi` calls
+ * (`removeIfOldPlaceholder`), which hold the process while they run: on a
+ * local drive, an open tried for each `xrio-browser-*` entry, which a folder
+ * fails at once, and a short read of a file a day old, where a share that
+ * stalls would hold it for as long as it stalls.
  */
 export const launchFolder = Effect.fn("UserDataDir.launchFolder")(function*() {
   if (holdsDirectories) return tmpdir()
@@ -966,15 +971,18 @@ export const launchFolder = Effect.fn("UserDataDir.launchFolder")(function*() {
   const folder = folderNameOf(localAppData, windowsReadingOf(kernel))
   if (folder._tag === "Refused") return yield* refused(folder.reason)
   const local = `a launch keeps its directory on a local drive, since its sweep's reads hold the process while they run`
-  const named = shareProblem(kernel, folder.name)
+  const named = shareProblem(kernel, folder)
   if (named !== undefined) return yield* refused(`${named}, and ${local}`)
   const fileSystem = yield* FileSystem.FileSystem
   const own = yield* fileSystem.realPath(`${folder.name.replace(/\\+$/u, "")}\\Temp`).pipe(Effect.option)
-  const info = Option.isSome(own) ? yield* fileSystem.stat(own.value).pipe(Effect.option) : Option.none()
-  if (Option.isNone(own) || Option.isNone(info) || info.value.type !== "Directory") {
+  if (Option.isNone(own)) return yield* refused("it names no folder with a Temp folder in it")
+  const reached = folderNameOf(own.value, windowsReadingOf(kernel))
+  if (reached._tag === "Refused") return yield* refused(`its Temp folder leads to ${own.value}: ${reached.reason}`)
+  const remote = shareProblem(kernel, reached)
+  if (remote !== undefined) return yield* refused(`its Temp folder leads to ${own.value}: ${remote}, and ${local}`)
+  const info = yield* fileSystem.stat(own.value).pipe(Effect.option)
+  if (Option.isNone(info) || info.value.type !== "Directory") {
     return yield* refused("it names no folder with a Temp folder in it")
   }
-  const reached = shareProblem(kernel, own.value)
-  if (reached !== undefined) return yield* refused(`its Temp folder leads to ${own.value}: ${reached}, and ${local}`)
   return own.value
 })
