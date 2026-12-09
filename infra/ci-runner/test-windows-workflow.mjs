@@ -764,7 +764,11 @@ const runOnWindows = (left) =>
     // curl writes the archive it is asked for; every archive's checksum
     // holds; cygpath gives Windows' tar at the stand-in's path, and any other
     // path as it is.
-    stand(join(bin, "curl"), "while [[ $1 != -o ]]; do shift; done\n: >\"$2\"")
+    stand(
+      join(bin, "curl"),
+      "while (($# > 1)) && [[ $1 != -o ]]; do shift; done\n"
+        + "(($# > 1)) || { echo 'curl stand-in: no -o <file>' >&2; exit 2; }\n: >\"$2\""
+    )
     stand(join(bin, "sha256sum"), "while read -r _; do :; done")
     stand(
       join(bin, "cygpath"),
