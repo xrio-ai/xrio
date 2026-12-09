@@ -27,7 +27,9 @@
 #include "content/browser/devtools/protocol/target_handler.h"
 #include "content/common/content_switches_internal.h"
 #include "content/common/features.h"
+#include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/reduce_accept_language_utils.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
 #include "gpu/config/gpu_finch_features.h"
 #include "gpu/config/gpu_switches.h"
@@ -45,6 +47,7 @@
 #include "ui/display/util/display_util.h"
 #include "ui/gfx/switches.h"
 #include "ui/gl/gl_switches.h"
+#include "url/gurl.h"
 #include "xrio/browser/linux_fonts.h"
 #include "xrio/browser/session_context.h"
 #include "xrio/browser/session_fonts.h"
@@ -849,6 +852,22 @@ Response SessionContextHandler::SetEarlyHintsIgnored(
     return response;
   }
   SetIgnoresEarlyHints(*context, ignored);
+  return Response::Success();
+}
+
+Response SessionContextHandler::MarkAnsweredNavigation(
+    const std::string& target_id,
+    const std::string& url) {
+  scoped_refptr<content::DevToolsAgentHost> host =
+      content::DevToolsAgentHost::GetForId(target_id);
+  content::WebContents* web_contents =
+      host && host->GetType() == content::DevToolsAgentHost::kTypePage
+          ? host->GetWebContents()
+          : nullptr;
+  if (!web_contents) {
+    return Response::InvalidParams("No page with the given target id found");
+  }
+  xrio::MarkAnsweredNavigation(*web_contents, GURL(url));
   return Response::Success();
 }
 

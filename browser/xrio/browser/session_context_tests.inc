@@ -24,6 +24,7 @@
 #include "build/build_config.h"
 #include "components/version_info/version_info.h"
 #include "content/browser/storage_partition_impl.h"
+#include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_manager_delegate.h"
 #include "content/public/test/test_browser_context.h"
 #include "content/public/test/test_devtools_protocol_client.h"
@@ -52,6 +53,7 @@
 #include "ui/gl/gl_switches.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+#include "xrio/browser/session_context.h"
 #include "xrio/browser/session_settings.h"
 #include "xrio/common/session_field_trials.h"
 #include "xrio/common/session_locale.h"
@@ -525,6 +527,39 @@ TEST_F(SessionContextTest, SetEarlyHintsIgnoredNeedsAContext) {
         client.error() ? client.error()->FindString("message") : nullptr;
     ASSERT_TRUE(message);
     EXPECT_EQ(*message, "Failed to find browser context for id " + unknown);
+  }
+}
+
+// The client's mark of a page's next navigation names the page by its
+// target: a page's marks it, a later mark replacing the earlier, and an id
+// that names no page is refused, with nothing marked.
+TEST_F(SessionContextTest, MarkAnsweredNavigationNeedsAPage) {
+  SessionContextProtocolClient client;
+  client.AttachToBrowserTarget();
+  base::ScopedClosureRunner detach_client(
+      base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
+                     base::Unretained(&client)));
+
+  EXPECT_FALSE(client.SendCommandSync(
+      "Xrio.markAnsweredNavigation",
+      base::DictValue()
+          .Set("targetId", "no-such-target")
+          .Set("url", "https://b.test/goto")));
+  const auto* message =
+      client.error() ? client.error()->FindString("message") : nullptr;
+  ASSERT_TRUE(message);
+  EXPECT_EQ(*message, "No page with the given target id found");
+  EXPECT_FALSE(xrio::AnsweredNavigationMark(*web_contents()));
+
+  const std::string target_id =
+      DevToolsAgentHost::GetOrCreateFor(web_contents())->GetId();
+  for (const char* url :
+       {"https://b.test/goto?url=first", "https://b.test/goto?url=second"}) {
+    EXPECT_TRUE(client.SendCommandSync(
+        "Xrio.markAnsweredNavigation",
+        base::DictValue().Set("targetId", target_id).Set("url", url)))
+        << (client.error() ? client.error()->DebugString() : "");
+    EXPECT_EQ(xrio::AnsweredNavigationMark(*web_contents()), GURL(url));
   }
 }
 

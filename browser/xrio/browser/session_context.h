@@ -2,11 +2,15 @@
 #ifndef XRIO_BROWSER_SESSION_CONTEXT_H_
 #define XRIO_BROWSER_SESSION_CONTEXT_H_
 
+#include <optional>
+
 #include "base/files/file_path.h"
 #include "content/common/content_export.h"
+#include "url/gurl.h"
 
 namespace content {
 class BrowserContext;
+class WebContents;
 }
 
 namespace xrio {
@@ -55,6 +59,17 @@ CONTENT_EXPORT void SetIgnoresEarlyHints(content::BrowserContext& context,
 // BrowserContext acts on them, as Chrome's do, unless SetIgnoresEarlyHints
 // says otherwise.
 CONTENT_EXPORT bool IgnoresEarlyHints(const content::BrowserContext& context);
+
+// Marks the next navigation of `web_contents` that DevTools starts, when it
+// is to `url`, as one the client answers itself before it is sent: the
+// Xrio.markAnsweredNavigation command, which the Engine sends right before it
+// navigates to its arrival's page. A later mark replaces it.
+CONTENT_EXPORT void MarkAnsweredNavigation(content::WebContents& web_contents,
+                                           const GURL& url);
+
+// The URL of the navigation the client's mark is for, or none.
+CONTENT_EXPORT std::optional<GURL> AnsweredNavigationMark(
+    const content::WebContents& web_contents);
 
 }  // namespace xrio
 
