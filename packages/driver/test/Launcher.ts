@@ -261,7 +261,7 @@ export const temporaryDirectory = Effect.gen(function*() {
   const directory = join(made, "Temp")
   yield* fileSystem.makeDirectory(directory)
   return { directory, environment: { ...process.env, LOCALAPPDATA: made, TEMP: directory, TMP: directory } }
-})
+}).pipe(Effect.withSpan("Launcher.temporaryDirectory"))
 
 /** Where a launch's directory is moved before it is removed. */
 export const removalOf = (launchDirectory: string) =>

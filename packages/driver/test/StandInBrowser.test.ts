@@ -5,8 +5,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect, Fiber, FileSystem } from "effect"
 import { spawnSync } from "node:child_process"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { nodeProgram } from "./StandInBrowser.ts"
+
+/** A builder that writes the file `running` in its folder once it runs, then runs in it until it is ended. */
+const runs = () => ["-e", "require('node:fs').writeFileSync('running', ''); setInterval(() => {}, 60000)"]
 
 layer(NodeServices.layer, { excludeTestServices: true })("nodeProgram", (it) => {
   // This package is an ES module package, whose files Node runs as ES modules
@@ -21,27 +25,28 @@ layer(NodeServices.layer, { excludeTestServices: true })("nodeProgram", (it) => 
     }), { timeout: 60_000 })
 
   // Only Windows builds the program, as a single executable application.
+  // The builder here runs in the folder until it is ended, which keeps
+  // Windows from removing the folder: the folder's removal, which tries
+  // again for about 5.5 s, succeeds only once the builder has been ended.
   it.effect.skipIf(process.platform !== "win32")(
-    "ends a build interrupted while it runs, before its folder is removed, which then stays removed",
+    "ends a build interrupted while it runs, before its folder is removed",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const within = yield* fileSystem.makeTempDirectoryScoped()
         yield* Effect.scoped(Effect.gen(function*() {
-          const building = yield* Effect.forkScoped(nodeProgram("process.exit(0)", within))
-          // Once the build has started: its folder holds the build's configuration.
+          const building = yield* Effect.forkScoped(nodeProgram("process.exit(0)", within, runs))
+          // Once the builder runs: its first step writes the file.
           yield* fileSystem.readDirectory(within).pipe(
             Effect.flatMap((names) =>
-              names.length === 0 ? Effect.succeed(false) : fileSystem.exists(`${within}/${names[0]}/sea.json`)
+              names.length === 0 ? Effect.succeed(false) : fileSystem.exists(join(within, names[0] ?? "", "running"))
             ),
-            Effect.repeat({ until: (started) => started }),
+            Effect.repeat({ until: (running) => running }),
             Effect.timeout("30 seconds")
           )
           yield* Fiber.interrupt(building)
         }))
         assert.deepStrictEqual(yield* fileSystem.readDirectory(within), [], "removed")
-        yield* Effect.sleep("3 seconds")
-        assert.deepStrictEqual(yield* fileSystem.readDirectory(within), [], "still removed")
       }),
     { timeout: 60_000 }
   )

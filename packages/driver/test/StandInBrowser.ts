@@ -37,10 +37,16 @@ const shellQuoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
  * default, has a name that holds an apostrophe, so that every case that runs
  * a stand-in runs that quoting. The folder is removed with the scope, trying
  * again while the program's file is still held, as on Windows. A build
- * interrupted is ended, and waited for, before that.
+ * interrupted is ended, and waited for, before that. `buildArguments`, where given,
+ * names the arguments Node builds with in the folder, given the build's
+ * configuration, in place of `--build-sea` and it.
  */
 export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
-  function*(source: string, within: string = tmpdir()) {
+  function*(
+    source: string,
+    within: string = tmpdir(),
+    buildArguments: (config: string) => ReadonlyArray<string> = (config) => ["--build-sea", config]
+  ) {
     const fileSystem = yield* FileSystem.FileSystem
     const folder = yield* Effect.acquireRelease(
       Effect.promise(() => mkdtemp(join(within, "xrio-stand-in's-"))),
@@ -64,7 +70,8 @@ export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
     yield* Effect.callback<void>((resume) => {
       const builder = execFile(
         process.execPath,
-        ["--build-sea", config],
+        buildArguments(config),
+        { cwd: folder },
         (error) => resume(error === null ? Effect.void : Effect.die(error))
       )
       return Effect.callback<void>((ended) => {

@@ -54,8 +54,9 @@ const recordFile = "xrio-browser.json"
  * sockets on a path: on Windows, Node's local sockets are named pipes,
  * outside the directory. There it holds it with a file it keeps open in it
  * instead, created with it so that it exists only once held: Windows refuses
- * to rename a directory that holds an open file, as it refuses one whose
- * browser runs, the test a later launch makes (`removeIfReleased`).
+ * to rename a directory in which a process keeps a file open, as its
+ * launcher keeps that one and its browser its profile's, the test a later
+ * launch makes (`removeIfReleased`).
  */
 const holdsDirectories = process.platform !== "win32"
 
@@ -253,7 +254,16 @@ const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
   const marker = entryIn(path, launcherHold)
   yield* fileSystem.remove(marker, { force: true })
   yield* removeEmptyDirectory(path).pipe(
-    Effect.tapError(() => Effect.ignore(fileSystem.writeFileString(marker, "", { flag: "wx" })))
+    Effect.tapError(() =>
+      fileSystem.writeFileString(marker, "", { flag: "wx" }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not create the launcher's file again in a launch's directory that is not empty")
+            .pipe(
+              Effect.annotateLogs({ directory: path, reason: error.message })
+            )
+        )
+      )
+    )
   )
 })
 
@@ -456,7 +466,10 @@ const removeAside = Effect.fn("UserDataDir.removeAside")(function*(path: string)
  * created. The directory is moved aside first, so that the
  * file is in place however long the removal takes. A writer can create the
  * directory again before the file is there, so moving repeats until it is.
- * The file holds nothing, and stays.
+ * The file holds nothing, and stays. On Windows, where a directory that a
+ * process keeps a file open in cannot be moved, one put back and held so is
+ * given its launcher's file (`launcherHold`), so that a later launch removes
+ * it once let go (`removeIfReleased`).
  */
 const removeBehindFile = Effect.fn("UserDataDir.removeBehindFile")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -464,7 +477,12 @@ const removeBehindFile = Effect.fn("UserDataDir.removeBehindFile")(function*(pat
   while (!(yield* succeeded(fileSystem.writeFileString(path, "", { flag: "wx" })))) {
     const aside = moved.length === 0 ? asideOf(path) : `${asideOf(path)}-${moved.length}`
     // Another Engine starting may have taken it first.
-    if (!(yield* succeeded(fileSystem.rename(path, aside)))) break
+    if (!(yield* succeeded(fileSystem.rename(path, aside)))) {
+      if (!holdsDirectories && moved.length > 0) {
+        yield* Effect.ignore(fileSystem.writeFileString(entryIn(path, launcherHold), "", { flag: "wx" }))
+      }
+      break
+    }
     moved.push(aside)
   }
   for (const aside of moved) yield* remove(aside)
