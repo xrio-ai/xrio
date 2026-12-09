@@ -53,7 +53,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const executablePath = yield* standInBrowser()
         const killed = yield* Launcher.start(executablePath, environment)
         const running = yield* Launcher.start(executablePath, environment)
@@ -70,7 +70,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
   it.effect("leaves a running launcher's directory whichever processes its record names", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory, environment } = yield* Launcher.temporaryDirectory
+      const { directory, environment } = yield* Launcher.temporaryDirectory()
       const executablePath = yield* standInBrowser()
       const killed = yield* Launcher.start(executablePath, environment)
       const running = yield* Launcher.start(executablePath, environment)
@@ -88,7 +88,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const launched = yield* Launcher.start(yield* standInBrowser("forever"), environment)
         // A `ps` that could not be read is not ignored with the rest: it fails the case.
         yield* Effect.addFinalizer(() =>
@@ -109,7 +109,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const launched = yield* Launcher.start(yield* standInBrowser("writes late"), environment)
         // A `ps` that could not be read is not ignored with the rest: it fails the case.
         yield* Effect.addFinalizer(() =>
@@ -135,7 +135,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
         yield* rewriteRecord(killed.launchDirectory, (record) => ({ ...record, processNamespace: "pid:[1]" }))
@@ -171,7 +171,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { environment } = yield* Launcher.temporaryDirectory
+        const { environment } = yield* Launcher.temporaryDirectory()
         const launched = yield* Launcher.start(yield* standInBrowser(), environment)
         const record = yield* Schema.decodeUnknownEffect(DirectoryRecord)(
           yield* fileSystem.readFileString(`${launched.launchDirectory}/xrio-browser.json`)
@@ -186,7 +186,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
         // As when ids wrap around in this PID namespace: the id names a
@@ -202,7 +202,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
   it.effect("leaves a directory whose browser ran on another host", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory, environment } = yield* Launcher.temporaryDirectory
+      const { directory, environment } = yield* Launcher.temporaryDirectory()
       const killed = yield* Launcher.start(yield* standInBrowser(), environment)
       yield* Launcher.kill(killed)
       // Another name, and on Linux another kernel's boot id.
@@ -221,7 +221,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
         yield* rewriteRecord(killed.launchDirectory, (record) => ({ ...record, host: `not-${record.host}` }))
@@ -237,7 +237,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
         yield* rewriteRecord(killed.launchDirectory, (record) => ({ ...record, boot: `not-${record.boot}` }))
@@ -253,7 +253,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
         yield* fileSystem.remove(`${killed.launchDirectory}/xrio-launcher`)
@@ -267,7 +267,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
   it.effect("removes the directory of a launcher killed before its browser started", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory, environment } = yield* Launcher.temporaryDirectory
+      const { directory, environment } = yield* Launcher.temporaryDirectory()
       const killed = yield* Launcher.start(yield* standInBrowser(), environment)
       yield* Launcher.kill(killed)
       // As the record is until the browser starts: this host alone.
@@ -286,7 +286,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
         // As a launcher starting: its record names this host alone, and its
@@ -315,7 +315,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
   it.effect("removes what a removal cut short left", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory
+      const { directory } = yield* Launcher.temporaryDirectory()
       // As a removal leaves it: renamed once judged abandoned, partly removed.
       const removing = yield* fileSystem.makeTempDirectory({ directory, prefix: "xrio-removed-" })
       yield* fileSystem.writeFileString(`${removing}/Local State`, "{}")
@@ -332,7 +332,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         yield* fileSystem.makeDirectory(`${directory}/real/inner`, { recursive: true })
         yield* fileSystem.symlink(`${directory}/real/inner`, `${directory}/link`)
         const listed = `${directory}/real/xrio-removed-listed`
@@ -350,7 +350,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
   it.effect("keeps the browser's user data and temporary directories apart from the launch's own files", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory
+      const { directory } = yield* Launcher.temporaryDirectory()
       const { launchDirectory, temporaryDirectory, userDataDir } = yield* UserDataDir.make(directory)
       assert.strictEqual(userDataDir, join(launchDirectory, "user-data"))
       assert.strictEqual(temporaryDirectory, join(launchDirectory, "tmp"))
@@ -370,7 +370,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const scope = yield* Scope.make()
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
         const { launchDirectory } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
@@ -397,7 +397,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const launched = yield* Launcher.start(yield* standInBrowser(), environment)
         // Enough files that the removal is still going on when the kill lands.
         yield* Effect.forEach(
@@ -425,7 +425,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
   it.effect("leaves a link named as a removal, and what it points to", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory
+      const { directory } = yield* Launcher.temporaryDirectory()
       // As another user could make one in a shared temporary directory.
       const target = yield* fileSystem.makeTempDirectory({ directory })
       yield* fileSystem.symlink(target, `${directory}/xrio-removed-link`)
@@ -440,7 +440,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment, { neverCollected: true })
         yield* Launcher.kill(killed)
         yield* UserDataDir.removeAbandoned(directory)
@@ -454,7 +454,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
   it.effect("removes its directory when its scope closes", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory
+      const { directory } = yield* Launcher.temporaryDirectory()
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const { userDataDir } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
@@ -466,7 +466,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
   it.effect("moves its directory aside while its launcher's socket still answers", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory
+      const { directory } = yield* Launcher.temporaryDirectory()
       // The real file system, which notes, for every directory it moves,
       // whether a launcher's socket in it still answers.
       const answered = new Map<string, boolean>()
@@ -491,7 +491,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
   it.effect("removes in place a directory whose removal name another entry holds, and leaves that entry", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory
+      const { directory } = yield* Launcher.temporaryDirectory()
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const { launchDirectory } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))

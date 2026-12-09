@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
+import { Clock, Duration, Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
 import { rmdir } from "node:fs/promises"
 import { connect, createServer, type Server } from "node:net"
 import { hostname, tmpdir } from "node:os"
-import { basename, dirname, join, sep } from "node:path"
+import { basename, dirname, join, sep, win32 } from "node:path"
 import { decimal, statusField } from "./ProcStatus.ts"
 
 /**
@@ -27,7 +27,9 @@ const temporaryName = "tmp"
 /**
  * How a directory is renamed before it is removed, by the launcher that made
  * it or by a launch that judged it abandoned: should the removal be cut
- * short, the next scan removes what is left without judging it again. A
+ * short, the next scan removes what is left: on Linux and macOS without
+ * judging it again, and on Windows while it still holds its launcher's file
+ * (`launcherHold`), which a removal takes last (`removeTree`). A
  * writer that holds a file open writes into the renamed tree, and one that
  * opens a file by path fails while nothing is under the old path. Only a
  * writer that creates the directories of the file it writes can put them
@@ -268,6 +270,27 @@ const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
 })
 
 /**
+ * How long an empty file that a launch left at its directory's path, on
+ * Windows (`leavePlaceholder`), stays before a later launch removes it
+ * (`removeIfOldPlaceholder`): long past any write a browser's process that
+ * outlived its close could still make there.
+ */
+const placeholderLife = Duration.days(1)
+
+/**
+ * On Windows, leaves an empty file at `path`, where a launch's directory
+ * was, so that a process of its browser that outlived the browser's close
+ * and writes late, creating the directories of its file, can put nothing
+ * back there: a directory put back would hold none of its launcher's file,
+ * and no launch would remove it. A later launch removes the file once it is
+ * a day old (`placeholderLife`). Nothing where something is already there.
+ */
+const leavePlaceholder = Effect.fn("UserDataDir.leavePlaceholder")(function*(path: string) {
+  if (holdsDirectories) return
+  yield* Effect.ignore((yield* FileSystem.FileSystem).writeFileString(path, "", { flag: "wx" }))
+})
+
+/**
  * Removes the directory `make` created, from where `movedAside` put it, or
  * in place if it could not be moved. A removal that fails is logged, and a
  * later launch removes a directory moved aside. The browser's close waits
@@ -275,20 +298,27 @@ const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
  * (`Browser.launch`): on Windows, a child started after the first list, as
  * a network service started again, that still holds a file once the
  * connection is lost can make the removal fail, and a later launch removes
- * what it left.
+ * what it left. On Windows, an empty file then takes its path
+ * (`leavePlaceholder`): at once where the directory was moved aside, and once
+ * it is removed where it was not.
  */
 const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   launchDirectory: string,
   movedAside: Effect.Effect<boolean, never, FileSystem.FileSystem>
 ) {
-  const path = (yield* movedAside) ? asideOf(launchDirectory) : launchDirectory
-  yield* removeTree(path).pipe(
+  const moved = yield* movedAside
+  const path = moved ? asideOf(launchDirectory) : launchDirectory
+  if (moved) yield* leavePlaceholder(launchDirectory)
+  const removed = yield* removeTree(path).pipe(
+    Effect.as(true),
     Effect.catch((error) =>
       Effect.logWarning("Could not remove the launch's directory").pipe(
-        Effect.annotateLogs({ directory: path, reason: error.message })
+        Effect.annotateLogs({ directory: path, reason: error.message }),
+        Effect.as(false)
       )
     )
   )
+  if (!moved && removed) yield* leavePlaceholder(launchDirectory)
 })
 
 /**
@@ -478,14 +508,31 @@ const removeBehindFile = Effect.fn("UserDataDir.removeBehindFile")(function*(pat
     const aside = moved.length === 0 ? asideOf(path) : `${asideOf(path)}-${moved.length}`
     // Another Engine starting may have taken it first.
     if (!(yield* succeeded(fileSystem.rename(path, aside)))) {
-      if (!holdsDirectories && moved.length > 0) {
-        yield* Effect.ignore(fileSystem.writeFileString(entryIn(path, launcherHold), "", { flag: "wx" }))
-      }
+      if (!holdsDirectories && moved.length > 0) yield* markPutBack(path)
       break
     }
+    if (!holdsDirectories && moved.length > 0) yield* markPutBack(aside)
     moved.push(aside)
   }
   for (const aside of moved) yield* remove(aside)
+})
+
+/**
+ * Gives a directory a writer put back at a launch's path while it was
+ * removed its launcher's file (`launcherHold`), on Windows, so that a later
+ * launch removes it: where it is still at that path, held, and where it was
+ * moved aside, should its removal fail or be cut short. A failure to write
+ * the file is logged, naming the directory.
+ */
+const markPutBack = Effect.fn("UserDataDir.markPutBack")(function*(directory: string) {
+  yield* (yield* FileSystem.FileSystem).writeFileString(entryIn(directory, launcherHold), "", { flag: "wx" }).pipe(
+    Effect.catchIf((error) => error.reason._tag === "AlreadyExists", () => Effect.void),
+    Effect.catch((error) =>
+      Effect.logWarning("Could not give a directory put back at a launch's path its launcher's file").pipe(
+        Effect.annotateLogs({ directory, reason: error.message })
+      )
+    )
+  )
 })
 
 /** Removes a directory once its browser has ended (`isRunning`), however long that takes. */
@@ -587,6 +634,21 @@ const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(pat
 }, (effect) => Effect.ignore(effect))
 
 /**
+ * Removes `path`, on Windows, if it is an empty file a launch left at its
+ * directory's path (`leavePlaceholder`) a day or more ago
+ * (`placeholderLife`), as its file's time says. A file that holds anything,
+ * a folder and a link are never taken so.
+ */
+const removeIfOldPlaceholder = Effect.fn("UserDataDir.removeIfOldPlaceholder")(function*(path: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const info = yield* fileSystem.lstat(path)
+  if (info.type !== "File" || info.size !== 0n || Option.isNone(info.mtime)) return
+  const now = yield* Clock.currentTimeMillis
+  if (now - info.mtime.value.getTime() < Duration.toMillis(placeholderLife)) return
+  yield* fileSystem.remove(path)
+}, (effect) => Effect.ignore(effect))
+
+/**
  * Removes the directories in `directory` that `make` created and that outlived
  * the process that launched their browser, killed without removing them, by
  * SIGKILL, an out-of-memory kill or a power loss: their profiles, their
@@ -633,7 +695,8 @@ const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(pat
  * each behind an empty file at its path, which stays: one whose launcher
  * still holds it, or in which any process, its browser among them, keeps a
  * file open, it leaves, and so it does one without that file, however old
- * (`removeIfReleased`). A launcher's browser seldom
+ * (`removeIfReleased`). It also removes the empty files launches left at
+ * their directories' paths once a day old (`removeIfOldPlaceholder`). A launcher's browser seldom
  * outlives it there: Node puts a child it does not detach, as the spawner
  * does not detach the browser on Windows, in a job that Windows ends with
  * its parent. A directory moved aside, `xrio-removed-*`, it removes only
@@ -648,7 +711,11 @@ export const removeAbandoned = Effect.fn("UserDataDir.removeAbandoned")(function
     if (name.startsWith(removalPrefix)) {
       if ((yield* ownOrNot(path)) && (holdsDirectories || (yield* holdsMarker(path)))) yield* remove(path)
     } else if (name.startsWith(prefix)) {
-      yield* holdsDirectories ? removeIfAbandoned(path) : removeIfReleased(path)
+      if (holdsDirectories) yield* removeIfAbandoned(path)
+      else {
+        yield* removeIfOldPlaceholder(path)
+        yield* removeIfReleased(path)
+      }
     }
   }
 })
@@ -664,15 +731,17 @@ export const removeAbandoned = Effect.fn("UserDataDir.removeAbandoned")(function
  * account can write in a launch's directory, rename it or put an entry in its
  * place. A `TEMP` set elsewhere can be a folder other accounts may change, as
  * one made at a drive's root is, whose folders let every signed-in account
- * change what they hold. None on Windows where `LOCALAPPDATA` is not set, or
- * names no folder with a `Temp` folder in it.
+ * change what they hold. None on Windows where `LOCALAPPDATA` is not set to
+ * a full path, one with a drive or a share, as an empty or a relative one,
+ * which would be read from the working folder, or names no folder with a
+ * `Temp` folder in it.
  */
 export const launchFolder = Effect.fn("UserDataDir.launchFolder")(function*() {
   if (holdsDirectories) return Option.some(tmpdir())
   const localAppData = process.env["LOCALAPPDATA"]
-  if (localAppData === undefined) return Option.none()
+  if (localAppData === undefined || !/^([A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(localAppData)) return Option.none()
   const fileSystem = yield* FileSystem.FileSystem
-  const own = yield* fileSystem.realPath(join(localAppData, "Temp")).pipe(Effect.option)
+  const own = yield* fileSystem.realPath(win32.join(localAppData, "Temp")).pipe(Effect.option)
   if (Option.isNone(own)) return own
   const info = yield* fileSystem.stat(own.value).pipe(Effect.option)
   return Option.isSome(info) && info.value.type === "Directory" ? own : Option.none()

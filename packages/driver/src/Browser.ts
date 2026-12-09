@@ -1307,7 +1307,7 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
         Effect.fail(
           new BrowserLaunchError({
             message:
-              "LOCALAPPDATA is not set, or names no folder with a Temp folder in it, where a launch on Windows makes its directory",
+              "LOCALAPPDATA is not set to a full path, or names no folder with a Temp folder in it, where a launch on Windows makes its directory",
             stderr: "",
             cause: undefined
           })

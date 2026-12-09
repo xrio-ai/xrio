@@ -10,6 +10,7 @@ import { assert, layer } from "@effect/vitest"
 import { Effect, FileSystem, Logger, References } from "effect"
 import { dirname } from "node:path"
 import * as Browser from "../src/Browser.ts"
+import * as Launcher from "./Launcher.ts"
 import { standInBrowser } from "./StandInBrowser.ts"
 
 const options: Browser.LaunchOptions = {
@@ -28,10 +29,12 @@ const removalFailed = "Could not remove the launch's directory"
 
 /**
  * Launches the browser at `executablePath` and closes it, keeping the
- * messages of what it logged. Gives its user data directory and those
+ * messages of what it logged, in a `LOCALAPPDATA` of the case's own
+ * (`Launcher.ownLocalAppData`). Gives its user data directory and those
  * messages.
  */
 const launchAndClose = Effect.fn("launchAndClose")(function*(executablePath: string) {
+  yield* Launcher.ownLocalAppData()
   const logged: Array<string> = []
   const logger = Logger.make((entry) => void logged.push(String(entry.message)))
   const { userDataDir } = yield* Effect.scoped(Browser.launch({ ...options, executablePath })).pipe(
@@ -51,7 +54,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("a browser's close on W
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { userDataDir, logged } = yield* launchAndClose(yield* standInBrowser(0, 300, 2_000))
-        assert.isFalse(yield* fileSystem.exists(dirname(userDataDir)), "its launch's directory is removed")
+        assert.strictEqual(
+          yield* fileSystem.readFileString(dirname(userDataDir)),
+          "",
+          "its launch's directory is removed, an empty file in its place"
+        )
         for (const warning of [childrenLeft, removalFailed]) assert.notInclude(logged, warning)
       }),
     { timeout: 30_000 }
@@ -67,7 +74,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("a browser's close on W
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { userDataDir, logged } = yield* launchAndClose(yield* standInBrowser(0, "ignoresClose", 60_000))
-        assert.isFalse(yield* fileSystem.exists(dirname(userDataDir)), "its launch's directory is removed")
+        assert.strictEqual(
+          yield* fileSystem.readFileString(dirname(userDataDir)),
+          "",
+          "its launch's directory is removed, an empty file in its place"
+        )
         assert.notInclude(logged, childrenLeft)
       }),
     { timeout: 30_000 }
@@ -90,7 +101,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("a browser's close on W
         const { userDataDir, logged } = yield* launchAndClose(yield* standInBrowser(0, 300, 1_000)).pipe(
           Effect.provideService(FileSystem.FileSystem, stalling)
         )
-        assert.isFalse(yield* fileSystem.exists(dirname(userDataDir)), "its launch's directory is removed")
+        assert.strictEqual(
+          yield* fileSystem.readFileString(dirname(userDataDir)),
+          "",
+          "its launch's directory is removed, an empty file in its place"
+        )
         assert.notInclude(logged, childrenLeft)
       }),
     { timeout: 30_000 }

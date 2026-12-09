@@ -19,6 +19,7 @@ import {
   Fiber,
   FileSystem,
   Logger,
+  Option,
   PlatformError,
   References,
   Schedule,
@@ -187,16 +188,6 @@ const holderIn = Effect.fn("holderIn")(function*(
   return holder
 })
 
-/** Sets the environment variable `name` to `value`, or unsets it, until the scope closes, which sets it back. */
-const withVariable = Effect.fn("withVariable")(function*(name: string, value: string | undefined) {
-  const set = (to: string | undefined) =>
-    Effect.sync(() => {
-      if (to === undefined) delete process.env[name]
-      else process.env[name] = to
-    })
-  yield* Effect.acquireRelease(Effect.sync(() => process.env[name]).pipe(Effect.tap(() => set(value))), set)
-})
-
 /** A launch of Browser's own, with a stand-in browser, in this process. */
 const launchOptions = (executablePath: string): Browser.LaunchOptions => ({
   executablePath,
@@ -223,6 +214,21 @@ const accessListOf = Effect.fn("accessListOf")(function*(path: string) {
 /** Whether an access list `accessListOf` gave has an entry for Authenticated Users. */
 const letsAuthenticatedUsers = (list: string) => list.includes(";AU)")
 
+/**
+ * Whether every entry of `directory` is an empty file named as a launch's
+ * directory, as a launch leaves at its directory's path on Windows once it
+ * is removed.
+ */
+const onlyPlaceholders = Effect.fn("onlyPlaceholders")(function*(directory: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  for (const name of yield* fileSystem.readDirectory(directory)) {
+    if (!name.startsWith("xrio-browser-")) return false
+    const text = yield* fileSystem.readFileString(join(directory, name)).pipe(Effect.option)
+    if (Option.getOrUndefined(text) !== "") return false
+  }
+  return true
+})
+
 /** Closes the DevTools pipes of a stand-in browser this process started, as a launcher that ends closes them. */
 const closePipes = (browser: ReturnType<typeof spawn>) => {
   for (const pipe of [browser.stdio[3], browser.stdio[4]]) pipe?.destroy()
@@ -245,7 +251,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const launched = yield* endedLaunch(environment)
         assert.isTrue(yield* fileSystem.exists(launched.launchDirectory), "left behind by the ended launcher")
 
@@ -266,7 +272,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         // As `make` leaves it between creating it and opening its file.
         const starting = yield* launchDirectoryIn(directory, false)
 
@@ -280,7 +286,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         // The real file system, but the launcher's file cannot be created.
         const failing: FileSystem.FileSystem = {
           ...fileSystem,
@@ -306,7 +312,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         assert.isTrue(Exit.isFailure(made), "the launch fails")
 
         yield* Scope.close(launch, Exit.void)
-        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
+        assert.isTrue(yield* onlyPlaceholders(directory), "its directory is gone, an empty file in its place")
       })
   )
 
@@ -315,7 +321,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const backup = join(directory, "xrio-browser-backup")
         yield* fileSystem.makeDirectory(backup)
         yield* fileSystem.writeFileString(join(backup, "kept"), "a user's own")
@@ -330,7 +336,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const { launchDirectory, letEnd } = yield* runningBrowser(directory)
 
         yield* sweep(directory)
@@ -348,7 +354,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const launch = yield* Scope.make()
         yield* Effect.addFinalizer(() => Scope.close(launch, Exit.void))
         const { launchDirectory } = yield* UserDataDir.make(directory).pipe(Scope.provide(launch))
@@ -370,7 +376,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         yield* sweep(directory)
         assert.strictEqual((yield* fileSystem.stat(opened)).type, "File", "an empty file in its place")
         yield* Scope.close(launch, Exit.void)
-        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [basename(opened)])
+        assert.isTrue(yield* onlyPlaceholders(directory), "both gone, an empty file in the place of each")
+        assert.deepStrictEqual(
+          (yield* fileSystem.readDirectory(directory)).toSorted(),
+          [basename(opened), basename(launchDirectory)].toSorted()
+        )
       }),
     { timeout: 30_000 }
   )
@@ -380,7 +390,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         // As a removal cut short leaves it: the launcher's file goes last.
         const removing = yield* fileSystem.makeTempDirectory({ directory, prefix: "xrio-removed-" })
         yield* fileSystem.writeFileString(join(removing, launcherHold), "")
@@ -408,7 +418,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const launch = yield* Scope.make()
         const { launchDirectory, userDataDir } = yield* UserDataDir.make(directory).pipe(Scope.provide(launch))
         const holding = yield* Scope.make()
@@ -436,7 +446,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const holding = yield* Scope.make()
         yield* Effect.addFinalizer(() => Scope.close(holding, Exit.void))
         // The real file system, but a folder that a process runs in appears in a directory moved aside once listed.
@@ -456,8 +466,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
           Effect.provideService(FileSystem.FileSystem, late)
         )
         yield* Scope.close(launch, Exit.void)
-        const [aside] = yield* fileSystem.readDirectory(directory)
-        assert.isTrue(aside?.startsWith("xrio-removed-"), "moved aside")
+        const aside = (yield* fileSystem.readDirectory(directory)).find((name) => name.startsWith("xrio-removed-"))
+        assert.isDefined(aside, "moved aside")
         assert.deepStrictEqual(
           (yield* fileSystem.readDirectory(join(directory, aside ?? ""))).toSorted(),
           [launcherHold, "late"].toSorted(),
@@ -466,7 +476,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
 
         yield* Scope.close(holding, Exit.void)
         yield* UserDataDir.removeAbandoned(directory)
-        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
+        assert.isTrue(yield* onlyPlaceholders(directory), "removed, an empty file at the launch's path")
       }),
     { timeout: 30_000 }
   )
@@ -476,7 +486,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const holding = yield* Scope.make()
         yield* Effect.addFinalizer(() => Scope.close(holding, Exit.void))
         // The real file system, but a folder that a process runs in appears in a directory moved aside once listed,
@@ -515,7 +525,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
           Effect.provideService(References.MinimumLogLevel, "All")
         )
         yield* Scope.close(launch, Exit.void)
-        const [aside] = yield* fileSystem.readDirectory(directory)
+        const aside = (yield* fileSystem.readDirectory(directory)).find((name) => name.startsWith("xrio-removed-"))
         assert.include(
           warned,
           `Could not create the launcher's file again in a launch's directory that is not empty ${
@@ -531,7 +541,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const released = yield* launchDirectoryIn(directory, true)
         const holding = yield* Scope.make()
         yield* Effect.addFinalizer(() => Scope.close(holding, Exit.void))
@@ -565,11 +575,169 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
+    "gives its launcher's file to a directory put back as it was removed and moved aside again, should its removal fail",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        const again = `${join(directory, basename(released).replace("xrio-browser-", "xrio-removed-"))}-1`
+        // The real file system, but once the directory is moved aside, a writer puts its profile back at its path,
+        // without holding it, and the removal of what is moved aside after that fails.
+        let putBack = false
+        const late: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            Effect.andThen(
+              fileSystem.rename(from, to),
+              Effect.suspend(() => {
+                if (from !== released || putBack) return Effect.void
+                putBack = true
+                return fileSystem.makeDirectory(join(released, "user-data", "Default"), { recursive: true })
+              })
+            ),
+          remove: (path, options) =>
+            path.startsWith(again)
+              ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Busy",
+                  module: "FileSystem",
+                  method: "remove",
+                  pathOrDescriptor: path
+                })
+              )
+              : fileSystem.remove(path, options)
+        }
+
+        yield* sweep(directory).pipe(Effect.provideService(FileSystem.FileSystem, late))
+        assert.isTrue(putBack, "put back as it was removed")
+        assert.include(yield* fileSystem.readDirectory(again), launcherHold, "given its launcher's file")
+
+        yield* sweep(directory)
+        assert.isFalse(yield* fileSystem.exists(again), "removed by a later sweep")
+      }),
+    { timeout: 30_000 }
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "warns, naming the directory, when it cannot give its launcher's file to a directory put back and held",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        const holding = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(holding, Exit.void))
+        // As the put-back case, but the launcher's file cannot be written.
+        let putBack = false
+        const late: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            Effect.andThen(
+              fileSystem.rename(from, to),
+              Effect.suspend(() => {
+                if (from !== released || putBack) return Effect.void
+                putBack = true
+                return fileSystem.makeDirectory(join(released, "user-data", "Default"), { recursive: true }).pipe(
+                  Effect.andThen(holderIn(join(released, "user-data")).pipe(Scope.provide(holding)))
+                )
+              })
+            ),
+          writeFileString: (path, data, options) =>
+            basename(path) === launcherHold
+              ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "writeFileString",
+                  pathOrDescriptor: path
+                })
+              )
+              : fileSystem.writeFileString(path, data, options)
+        }
+        const warned: Array<string> = []
+        const logger = Logger.make((entry) => {
+          const named = entry.fiber.getRef(References.CurrentLogAnnotations)["directory"]
+          if (entry.logLevel === "Warn") warned.push(`${String(entry.message)} ${String(named)}`)
+        })
+
+        yield* sweep(directory).pipe(
+          Effect.provideService(FileSystem.FileSystem, late),
+          Effect.provide(Logger.layer([logger])),
+          Effect.provideService(References.MinimumLogLevel, "All")
+        )
+        assert.include(warned, `Could not give a directory put back at a launch's path its launcher's file ${released}`)
+      }),
+    { timeout: 30_000 }
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "leaves an empty file where its own launch's directory was, which a writer that finishes late cannot put back",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const launch = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(Scope.provide(launch))
+        yield* Scope.close(launch, Exit.void)
+
+        // As a process of its browser's that outlived its close makes the directories of the file it writes.
+        const late = yield* fileSystem.makeDirectory(join(launchDirectory, "user-data", "Default"), { recursive: true })
+          .pipe(Effect.exit)
+        assert.isTrue(Exit.isFailure(late), "nothing can be made at its path")
+        assert.strictEqual(yield* fileSystem.readFileString(launchDirectory), "", "an empty file in its place")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "removes the empty file a launch left at its directory's path once it is a day old, and leaves a younger one",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const launch = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(Scope.provide(launch))
+        yield* Scope.close(launch, Exit.void)
+
+        // A launch a minute later leaves it; one a day later removes it.
+        yield* sweep(directory)
+        assert.strictEqual(yield* fileSystem.readFileString(launchDirectory), "", "left while young")
+        yield* Clock.clockWith((clock) =>
+          UserDataDir.removeAbandoned(directory).pipe(
+            Effect.provideService(Clock.Clock, later(clock, Duration.hours(25)))
+          )
+        )
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [], "removed once a day old")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "never takes, however old, a file that holds anything or a folder named as a launch's directory",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const kept = join(directory, "xrio-browser-notes")
+        yield* fileSystem.writeFileString(kept, "a user's own")
+        const folder = join(directory, "xrio-browser-folder")
+        yield* fileSystem.makeDirectory(folder)
+
+        yield* Clock.clockWith((clock) =>
+          UserDataDir.removeAbandoned(directory).pipe(
+            Effect.provideService(Clock.Clock, later(clock, Duration.days(30)))
+          )
+        )
+        assert.strictEqual(yield* fileSystem.readFileString(kept), "a user's own")
+        assert.isTrue(yield* fileSystem.exists(folder))
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
     "removes a junction put where its launch's directory was moved aside as itself, and leaves what it points to",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const target = yield* fileSystem.makeTempDirectory({ directory, prefix: "target-" })
         yield* fileSystem.writeFileString(join(target, "kept"), "another's")
         const replaced = join(directory, "replaced")
@@ -587,7 +755,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
             )
         }
         const launch = yield* Scope.make()
-        yield* UserDataDir.make(directory).pipe(
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
           Effect.provideService(FileSystem.FileSystem, replacing)
         )
@@ -596,7 +764,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         assert.deepStrictEqual(yield* fileSystem.readDirectory(target), ["kept"])
         assert.deepStrictEqual(
           (yield* fileSystem.readDirectory(directory)).toSorted(),
-          [basename(target), "replaced"].toSorted(),
+          [basename(target), "replaced", basename(launchDirectory)].toSorted(),
           "the junction is gone"
         )
       })
@@ -607,7 +775,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const abandoned = yield* launchDirectoryIn(directory, true)
 
         yield* UserDataDir.removeAbandoned(`\\\\?\\${directory}`)
@@ -620,7 +788,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const released = yield* launchDirectoryIn(directory, true)
 
         yield* sweep(directory)
@@ -638,7 +806,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const released = yield* launchDirectoryIn(directory, true)
         // The real file system, but a look at a directory moved aside to be removed is refused.
         const refusing: FileSystem.FileSystem = {
@@ -675,7 +843,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     "fails the case at once when its holder cannot start, saying so",
     () =>
       Effect.gen(function*() {
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const held = yield* holderIn(join(directory, "missing")).pipe(Effect.scoped, Effect.exit)
         assert.include(Exit.isFailure(held) ? Cause.pretty(held.cause) : "", "the holder did not start")
       }),
@@ -686,7 +854,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     "fails the case at once when its holder ends before it runs, saying so",
     () =>
       Effect.gen(function*() {
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const held = yield* holderIn(directory, "process.exit(3)").pipe(Effect.scoped, Effect.exit)
         assert.include(Exit.isFailure(held) ? Cause.pretty(held.cause) : "", "the holder exited with 3")
       }),
@@ -697,7 +865,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     "ends by force a holder that runs on once its input closes, and waits for its exit",
     () =>
       Effect.gen(function*() {
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const holder = yield* holderIn(
           directory,
           "console.log('running'); process.stdin.resume(); setInterval(() => {}, 60000)"
@@ -711,7 +879,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     "ends a browser it started that never gets ready and ignores its stop, when the case is interrupted, and waits for its exit",
     () =>
       Effect.gen(function*() {
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         // Says nothing, so is never ready, and runs until it is ended by force.
         const program = yield* nodeProgram("setInterval(() => {}, 60000)")
         let browser: ReturnType<typeof spawn> | undefined
@@ -735,7 +903,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const target = yield* fileSystem.makeTempDirectory({ directory, prefix: "target-" })
         yield* fileSystem.writeFileString(join(target, launcherHold), "")
         // A junction, which a user may make without the right to make symbolic links.
@@ -766,7 +934,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("a launch's folder on W
         const ownLeft = yield* launchDirectoryIn(join(local, "Temp"), true)
         const sharedLeft = yield* launchDirectoryIn(shared, true)
         for (const [name, value] of [["LOCALAPPDATA", local], ["TEMP", shared], ["TMP", shared]] as const) {
-          yield* withVariable(name, value)
+          yield* Launcher.withVariable(name, value)
         }
 
         const where = yield* Effect.scoped(Effect.gen(function*() {
@@ -786,10 +954,32 @@ layer(NodeServices.layer, { excludeTestServices: true })("a launch's folder on W
   )
 
   it.effect.skipIf(process.platform !== "win32")(
+    "fails a launch where LOCALAPPDATA is relative, and leaves the Temp folder it would name in the working folder",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        // A folder of the case's own in the working folder, named by a relative LOCALAPPDATA.
+        const relative = basename(
+          yield* fileSystem.makeTempDirectoryScoped({ directory: process.cwd(), prefix: "xrio-local-" })
+        )
+        const temporary = join(process.cwd(), relative, "Temp")
+        yield* fileSystem.makeDirectory(temporary)
+        const left = yield* launchDirectoryIn(temporary, true)
+        yield* Launcher.withVariable("LOCALAPPDATA", relative)
+
+        const launched = yield* Effect.scoped(Browser.launch(launchOptions(yield* standInBrowser()))).pipe(Effect.exit)
+        assert.include(Exit.isFailure(launched) ? Cause.pretty(launched.cause) : "", "LOCALAPPDATA")
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(temporary), [basename(left)], "left as it was")
+        assert.strictEqual((yield* fileSystem.stat(left)).type, "Directory")
+      }),
+    { timeout: 60_000 }
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
     "fails a launch where LOCALAPPDATA is not set, with an error that names it",
     () =>
       Effect.gen(function*() {
-        yield* withVariable("LOCALAPPDATA", undefined)
+        yield* Launcher.withVariable("LOCALAPPDATA", undefined)
         const launched = yield* Effect.scoped(Browser.launch(launchOptions(yield* standInBrowser()))).pipe(Effect.exit)
         assert.isTrue(Exit.isFailure(launched), "the launch fails")
         assert.include(Exit.isFailure(launched) ? Cause.pretty(launched.cause) : "", "LOCALAPPDATA")
@@ -806,7 +996,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("make on Windows", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const outside = join(yield* fileSystem.makeTempDirectoryScoped(), "outside")
         yield* fileSystem.writeFileString(outside, "kept")
         // The real file system, but the launch's directory comes with the link in it.

@@ -193,7 +193,7 @@ const xvfbGiven = Effect.fn("xvfbGiven")(function*(path: string) {
  */
 const xvfbEndsOnceKilled = Effect.fn("xvfbEndsOnceKilled")(function*(browser: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const { directory, environment } = yield* Launcher.temporaryDirectory
+  const { directory, environment } = yield* Launcher.temporaryDirectory()
   const launched = yield* Launcher.start(browser, environment, { headless: false })
   // Wherever in the temporary directory its cookie is, so that the check below sees one left.
   const xvfb = yield* xvfbGiven(`${directory}/`)

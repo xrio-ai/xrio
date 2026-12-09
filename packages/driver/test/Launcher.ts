@@ -252,7 +252,7 @@ export const killBrowser = Effect.fn("Launcher.killBrowser")(function*(launched:
  * (`UserDataDir.launchFolder`), it is the `Temp` folder of a folder the
  * environment names as `LOCALAPPDATA`.
  */
-export const temporaryDirectory = Effect.gen(function*() {
+export const temporaryDirectory = Effect.fn("Launcher.temporaryDirectory()")(function*() {
   const fileSystem = yield* FileSystem.FileSystem
   const made = yield* fileSystem.makeTempDirectoryScoped()
   if (process.platform !== "win32") {
@@ -261,7 +261,33 @@ export const temporaryDirectory = Effect.gen(function*() {
   const directory = join(made, "Temp")
   yield* fileSystem.makeDirectory(directory)
   return { directory, environment: { ...process.env, LOCALAPPDATA: made, TEMP: directory, TMP: directory } }
-}).pipe(Effect.withSpan("Launcher.temporaryDirectory"))
+})
+
+/** Sets the environment variable `name` to `value`, or unsets it, until the scope closes, which sets it back. */
+export const withVariable = Effect.fn("Launcher.withVariable")(function*(name: string, value: string | undefined) {
+  const set = (to: string | undefined) =>
+    Effect.sync(() => {
+      if (to === undefined) delete process.env[name]
+      else process.env[name] = to
+    })
+  yield* Effect.acquireRelease(Effect.sync(() => process.env[name]).pipe(Effect.tap(() => set(value))), set)
+})
+
+/**
+ * Sets `LOCALAPPDATA`, in this process, to a folder of the test's own with a
+ * `Temp` folder in it, until the scope closes, so that the test's launches on
+ * Windows make their directories, and sweep, there
+ * (`UserDataDir.launchFolder`), never in the user's own. Gives that `Temp`
+ * folder.
+ */
+export const ownLocalAppData = Effect.fn("Launcher.ownLocalAppData")(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const made = yield* fileSystem.makeTempDirectoryScoped()
+  const folder = join(made, "Temp")
+  yield* fileSystem.makeDirectory(folder)
+  yield* withVariable("LOCALAPPDATA", made)
+  return folder
+})
 
 /** Where a launch's directory is moved before it is removed. */
 export const removalOf = (launchDirectory: string) =>
