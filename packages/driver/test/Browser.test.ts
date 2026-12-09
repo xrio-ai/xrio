@@ -63,7 +63,9 @@ const options: Browser.LaunchOptions = {
 /**
  * `Browser.launch`, which on Windows makes its directory, and sweeps what
  * earlier launches left, in a `LOCALAPPDATA` of the case's own
- * (`Launcher.ownLocalAppData`), never in the user's own.
+ * (`Launcher.ownLocalAppData`), never in the user's own. That folder goes
+ * with the launch's scope: a case that reads what the close leaves takes its
+ * own folder first, and launches with `Browser.launch`.
  */
 const launch = (launchOptions: Browser.LaunchOptions) =>
   Effect.andThen(
@@ -823,7 +825,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const exited = join(yield* fileSystem.makeTempDirectoryScoped(), "exited")
         // Exits 2 seconds after it closes its connection, within the 5 seconds it gets.
         const executablePath = yield* standInBrowser(0, 2_000)
-        const { userDataDir } = yield* Effect.scoped(launch({
+        // On Windows a LOCALAPPDATA of the case's own that outlives the launch, so that what its close leaves can be
+        // read after it.
+        if (process.platform === "win32") yield* Launcher.ownLocalAppData()
+        const { userDataDir } = yield* Effect.scoped(Browser.launch({
           ...options,
           executablePath,
           environment: { ...options.environment, STAND_IN_EXITED: exited }
