@@ -40,9 +40,10 @@ const unopened = (to: string, description: string) =>
  * Moves the file at `from` to `to`, absolute paths on one volume, in one
  * step, failing with `AlreadyExists` where an entry has the name `to`
  * already, which it leaves as it is, and with `NotFound` where `from` is
- * gone (the driver's `WindowsMove.moveWithoutReplacing`), so that a reader of `to`
- * finds the whole file or none, and the file never has two names. For
- * Windows alone; a Node without `node:ffi` fails, naming the release needed.
+ * gone or a look at it fails (the driver's
+ * `WindowsMove.moveWithoutReplacing`), so that a reader of `to` finds the
+ * whole file or none, and the file never has two names. For Windows alone;
+ * a Node without `node:ffi` fails, naming the release needed.
  */
 export const moveWithoutReplacing = Effect.fn("WindowsMove.moveWithoutReplacing")(function*(from: string, to: string) {
   if (opened === undefined) {

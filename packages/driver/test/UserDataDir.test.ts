@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Effect, Exit, FileSystem, Option, Schedule, Schema, Scope, Stream } from "effect"
+import { Effect, Exit, FileSystem, Option, PlatformError, Schedule, Schema, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { connect } from "node:net"
 import { hostname } from "node:os"
@@ -510,6 +510,89 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
           [],
           "nothing left under a name to remove"
         )
+      })
+  )
+
+  it.effect.skipIf(process.platform === "win32")(
+    "leaves a file another process puts at its launch's path before the close moves it, when it cannot look at what it moved",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // As the case above, but the look at what was moved is refused.
+        let replaced = ""
+        const replacing: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            Effect.suspend(() => {
+              if (replaced !== "" || !basename(to).startsWith("xrio-removed-")) return fileSystem.rename(from, to)
+              replaced = from
+              return fileSystem.rename(from, join(directory, "replaced")).pipe(
+                Effect.andThen(fileSystem.writeFileString(from, "another's")),
+                Effect.andThen(fileSystem.rename(from, to))
+              )
+            }),
+          lstat: (path) =>
+            basename(path).startsWith("xrio-removed-")
+              ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "lstat",
+                  pathOrDescriptor: path
+                })
+              )
+              : fileSystem.lstat(path)
+        }
+        const scope = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(scope),
+          Effect.provideService(FileSystem.FileSystem, replacing)
+        )
+        yield* Scope.close(scope, Exit.void)
+
+        assert.strictEqual(replaced, launchDirectory, "replaced as it closed")
+        assert.strictEqual(yield* fileSystem.readFileString(Launcher.removalOf(launchDirectory)), "another's", "left")
+      })
+  )
+
+  it.effect.skipIf(process.platform === "win32")(
+    "leaves a file another process puts at its launch's path when the close cannot move it aside",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // The real file system, but right before the close moves its directory aside, a file of another's takes its
+        // place, and the move is refused.
+        let replaced = ""
+        const replacing: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            Effect.suspend(() => {
+              if (!basename(to).startsWith("xrio-removed-")) return fileSystem.rename(from, to)
+              replaced = from
+              return fileSystem.rename(from, join(directory, "replaced")).pipe(
+                Effect.andThen(fileSystem.writeFileString(from, "another's")),
+                Effect.andThen(Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "rename",
+                    pathOrDescriptor: from
+                  })
+                ))
+              )
+            })
+        }
+        const scope = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(scope),
+          Effect.provideService(FileSystem.FileSystem, replacing)
+        )
+        yield* Scope.close(scope, Exit.void)
+
+        assert.strictEqual(replaced, launchDirectory, "replaced as it closed")
+        assert.strictEqual(yield* fileSystem.readFileString(launchDirectory), "another's", "left as it was")
       })
   )
 

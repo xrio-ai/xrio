@@ -162,6 +162,31 @@ const actingOnFirstMove = (
 }
 
 /**
+ * `fileSystem`, the real one, but trying, as each launcher's file is written
+ * in a directory, before the write, to move that directory away and put a
+ * junction to `target` at its path, as another process could; `refused`
+ * records, for each try, whether Windows refused the move.
+ */
+const swappingAtMarker = (
+  fileSystem: FileSystem.FileSystem,
+  target: string,
+  refused: Array<boolean>
+): FileSystem.FileSystem => ({
+  ...fileSystem,
+  writeFileString: (path, data, options) =>
+    Effect.suspend(() => {
+      if (basename(path) !== launcherHold) return fileSystem.writeFileString(path, data, options)
+      const directory = dirname(path)
+      const swap = fileSystem.rename(directory, `${directory}-swapped`).pipe(
+        Effect.andThen(Effect.sync(() => symlinkSync(target, directory, "junction"))),
+        Effect.match({ onFailure: () => true, onSuccess: () => false }),
+        Effect.tap((wasRefused) => Effect.sync(() => void refused.push(wasRefused)))
+      )
+      return Effect.andThen(swap, fileSystem.writeFileString(path, data, options))
+    })
+})
+
+/**
  * `fileSystem`, the real one, but running `act` with the launch's path the
  * first time a placeholder is written, before the write: right after a
  * launch's close moves its directory aside, through `node:ffi` on Windows,
@@ -946,7 +971,114 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
-    "never writes its launcher's file through a junction put at a launch's path, where it cannot move it on",
+    "holds a directory put back at its launch's path while it gives it its launcher's file, so that no junction can take its place",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const target = yield* fileSystem.makeTempDirectory({ directory, prefix: "target-" })
+        yield* fileSystem.writeFileString(join(target, "kept"), "another's")
+        // The real file system, but once the close moves its directory aside, a writer puts its profile back at its
+        // path, and as the launcher's file is written there, another process tries to swap in a junction.
+        const refused: Array<boolean> = []
+        const late = actingBeforePlaceholder(
+          swappingAtMarker(fileSystem, target, refused),
+          (path) => fileSystem.makeDirectory(join(path, "user-data", "Default"), { recursive: true })
+        )
+        const launch = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(launch),
+          Effect.provideService(FileSystem.FileSystem, late)
+        )
+        yield* Scope.close(launch, Exit.void)
+
+        assert.deepStrictEqual(refused, [true], "the move refused while the directory is held")
+        assert.include(yield* fileSystem.readDirectory(launchDirectory), launcherHold, "given its launcher's file")
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(target), ["kept"], "nothing written through a junction")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "holds a directory while it creates its launcher's file again beside a late entry, so that no junction can take its place",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const target = yield* fileSystem.makeTempDirectory({ directory, prefix: "target-" })
+        yield* fileSystem.writeFileString(join(target, "kept"), "another's")
+        // The real file system, but a folder appears in a directory moved aside once listed, so that it cannot go,
+        // and as its launcher's file is written there again, another process tries to swap in a junction.
+        const refused: Array<boolean> = []
+        const swapping = swappingAtMarker(fileSystem, target, refused)
+        const late: FileSystem.FileSystem = {
+          ...swapping,
+          readDirectory: (path, options) =>
+            Effect.tap(fileSystem.readDirectory(path, options), () =>
+              basename(path).startsWith("xrio-removed-") ? fileSystem.makeDirectory(join(path, "late")) : Effect.void)
+        }
+        const launch = yield* Scope.make()
+        yield* UserDataDir.make(directory).pipe(
+          Scope.provide(launch),
+          Effect.provideService(FileSystem.FileSystem, late)
+        )
+        yield* Scope.close(launch, Exit.void)
+
+        const aside = (yield* fileSystem.readDirectory(directory)).find((name) =>
+          name.startsWith("xrio-removed-")
+        )
+        assert.isDefined(aside, "left, its late entry in it")
+        assert.deepStrictEqual(refused, [true], "the move refused while the directory is held")
+        assert.deepStrictEqual(
+          (yield* fileSystem.readDirectory(join(directory, aside ?? ""))).toSorted(),
+          [launcherHold, "late"].toSorted()
+        )
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(target), ["kept"], "nothing written through a junction")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "leaves what its close moved aside where it was moved, with no placeholder at its path, when it cannot look at it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // As the case of a file put at the path before the close's move, but the look at what was moved is refused.
+        let replaced = ""
+        const replacing: FileSystem.FileSystem = {
+          ...fileSystem,
+          open: (path, options) =>
+            Effect.andThen(
+              Effect.addFinalizer(() =>
+                Effect.suspend(() => {
+                  replaced = dirname(path)
+                  return fileSystem.rename(replaced, join(directory, "replaced")).pipe(
+                    Effect.andThen(fileSystem.writeFileString(replaced, "another's")),
+                    Effect.orDie
+                  )
+                })
+              ),
+              fileSystem.open(path, options)
+            ),
+          lstat: (path) =>
+            basename(path).startsWith("xrio-removed-")
+              ? Effect.fail(refusedOn("lstat", path))
+              : fileSystem.lstat(path)
+        }
+        const launch = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(launch),
+          Effect.provideService(FileSystem.FileSystem, replacing)
+        )
+        yield* Scope.close(launch, Exit.void)
+
+        assert.strictEqual(replaced, launchDirectory, "replaced as it closed")
+        assert.isFalse(yield* fileSystem.exists(launchDirectory), "no placeholder at its path")
+        assert.strictEqual(yield* fileSystem.readFileString(Launcher.removalOf(launchDirectory)), "another's")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "never writes its launcher's file through a junction swapped in at a launch's path as it writes, where it cannot move it on",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -957,11 +1089,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         // Every further name to move aside to is held, so that the sweep cannot move on what comes to the path.
         const taken = [1, 2, 3, 4, 5, 6, 7, 8].map((index) => `${Launcher.removalOf(released)}-${index}`)
         for (const path of taken) yield* fileSystem.writeFileString(path, basename(path))
-        // The real file system, but once the directory is first moved aside, a junction to the target takes its path.
-        const replacing = actingOnFirstMove(fileSystem, () =>
-          Effect.sync(() => symlinkSync(target, released, "junction")))
+        // The real file system, but once the directory is first moved aside, a writer puts a folder back at its path,
+        // and as the launcher's file is written there, another process tries to swap in a junction to the target.
+        const refused: Array<boolean> = []
+        const replacing = actingOnFirstMove(
+          swappingAtMarker(fileSystem, target, refused),
+          () => fileSystem.makeDirectory(released)
+        )
 
         yield* sweep(directory).pipe(Effect.provideService(FileSystem.FileSystem, replacing))
+        assert.deepStrictEqual(refused, [true], "the move refused while the directory is held")
+        assert.include(yield* fileSystem.readDirectory(released), launcherHold, "given its launcher's file")
         assert.deepStrictEqual(yield* fileSystem.readDirectory(target), ["kept"], "nothing written through it")
         for (const path of taken) {
           assert.strictEqual(yield* fileSystem.readFileString(path), basename(path))

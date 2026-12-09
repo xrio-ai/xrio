@@ -259,25 +259,23 @@ const removeEmptyDirectory = Effect.fn("UserDataDir.removeEmptyDirectory")((path
  * last, once everything else has gone: a removal cut short, or refused for
  * a file some process still holds, keeps the file, by which a later launch
  * knows the directory as a launch's and finishes it (`removeAbandoned`).
- * The directory itself goes only once empty, so that an entry put in it
- * after it was listed, as by a writer that finishes late, is never removed
- * unread: its removal fails, and the file is created again beside it. A
- * link or a junction at `path` is removed as itself, never read through,
- * since what it points to is not the launch's; a file there, which no
- * launch's directory is, as one another process put where the directory was
- * moved, is left, with a warning. Says whether it removed what was at
- * `path`: false only for such a file. Nothing at `path` counts as
- * removed; a look at it that fails otherwise, as when it is refused, fails
- * the removal. A removal cut short between the file's removal and the
- * directory's, with an entry put in it late, leaves the directory without
- * it: one folder of this launch's own.
+ * There the directory itself goes only once empty, so that an entry put in
+ * it after it was listed, as by a writer that finishes late, is never
+ * removed unread: its removal fails, and the file is created again beside
+ * it, while a handle holds the directory (`heldDirectory`), so that it never
+ * goes through a junction put at its path. On every system, a link or a
+ * junction at `path` is removed as itself, never read through, since what it
+ * points to is not the launch's; a file there, which no launch's directory
+ * is, as one another process put at a launch's path or where its directory
+ * was moved, is left, with a warning. Says whether it removed what was at
+ * `path`: false only for such a file. Nothing at `path` counts as removed; a
+ * look at it that fails otherwise, as when it is refused, fails the removal.
+ * A removal cut short between the file's removal and the directory's, with
+ * an entry put in it late, leaves the directory without it: one folder of
+ * this launch's own.
  */
 const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  if (holdsDirectories) {
-    yield* fileSystem.remove(path, { recursive: true, force: true })
-    return true
-  }
   const info = yield* fileSystem.lstat(path).pipe(
     Effect.map(Option.some),
     Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeedNone)
@@ -292,6 +290,10 @@ const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
     yield* fileSystem.remove(path, { force: true })
     return true
   }
+  if (holdsDirectories) {
+    yield* fileSystem.remove(path, { recursive: true, force: true })
+    return true
+  }
   const names = yield* fileSystem.readDirectory(path).pipe(
     Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed([]))
   )
@@ -302,7 +304,7 @@ const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
   yield* fileSystem.remove(marker, { force: true })
   yield* removeEmptyDirectory(path).pipe(
     Effect.tapError(() =>
-      fileSystem.writeFileString(marker, "", { flag: "wx" }).pipe(
+      heldDirectory(path, fileSystem.writeFileString(marker, "", { flag: "wx" })).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Could not create the launcher's file again in a launch's directory that is not empty")
             .pipe(
@@ -359,10 +361,11 @@ const leavePlaceholder = Effect.fn("UserDataDir.leavePlaceholder")(function*(pat
  * what it left. On Windows, a placeholder (`placeholderText`) then takes its
  * path (`leavePlaceholder`): at once where the directory was moved aside, and
  * once it is removed where it was not. What the move moved is looked at
- * first: anything but a directory, as a file another process put at the
- * launch's path before the move, is no launch's, and is put back (`putBack`)
- * and left, with a warning, and no placeholder; one that cannot be looked at
- * is removed as a directory, as the sweep does (`moveDirectoryAside`).
+ * first, and only a directory goes on: anything else, as a file another
+ * process put at the launch's path before the move, is no launch's, and is
+ * put back (`putBack`) and left, with a warning, and no placeholder; and
+ * what cannot be looked at is left where it was moved, with a warning that
+ * names both paths, and no placeholder either.
  */
 const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   launchDirectory: string,
@@ -372,7 +375,12 @@ const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   const path = moved ? asideOf(launchDirectory) : launchDirectory
   if (moved) {
     const what = yield* (yield* FileSystem.FileSystem).lstat(path).pipe(Effect.option)
-    if (Option.isSome(what) && what.value.type !== "Directory") {
+    if (Option.isNone(what)) {
+      yield* Effect.logWarning("Could not look at what a launch's close moved aside, which is left where it was moved")
+        .pipe(Effect.annotateLogs({ path: launchDirectory, moved: path }))
+      return
+    }
+    if (what.value.type !== "Directory") {
       yield* Effect.logWarning("Left an entry another process put at the path of a launch's directory as it closed")
         .pipe(Effect.annotateLogs({ path: launchDirectory }))
       yield* putBack(path, launchDirectory)
@@ -671,16 +679,18 @@ const removeBehindFile = Effect.fn("UserDataDir.removeBehindFile")(function*(pat
 
 /**
  * Opens `directory` through `kernel`, as itself, never through a link or a
- * junction at its path, for its attributes alone and sharing no removal, so
- * that while the handle is open no other process can rename, remove or
- * replace it; says whether it is a directory and no link or junction, and
- * gives the handle to close (`heldDirectory`).
+ * junction at its path, to list it and read its attributes, sharing no
+ * removal, so that while the handle is open no other process can rename,
+ * remove or replace it; says whether it is a directory and no link or
+ * junction, and gives the handle to close (`heldDirectory`). The listing
+ * right is what makes the hold: Windows checks no sharing against an open
+ * for attributes alone, so such a handle keeps nothing from moving.
  */
 const openDirectory =
   (kernel: Pick<Functions["kernel"], "CreateFileW" | "GetFileInformationByHandle">) => (directory: string) => {
     const handle = kernel.CreateFileW(
       wideName(directory),
-      FILE_READ_ATTRIBUTES,
+      FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
       FILE_SHARE_READ | FILE_SHARE_WRITE,
       0n,
       OPEN_EXISTING,
@@ -849,6 +859,8 @@ const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(pat
 // From the Windows SDK's `winnt.h`, `fileapi.h` and `minwinbase.h`, for a placeholder's expiry and a directory's hold.
 const DELETE = 0x00010000
 const FILE_READ_DATA = 0x1
+/** `FILE_READ_DATA`'s right for a directory: to list it. */
+const FILE_LIST_DIRECTORY = FILE_READ_DATA
 const FILE_READ_ATTRIBUTES = 0x80
 const OPEN_EXISTING = 3
 const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
