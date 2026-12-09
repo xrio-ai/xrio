@@ -14,8 +14,10 @@ constructed and keeps.
 The navigation's loader asks the network service for the answer in its
 request's trusted parameters, which only the browser process sets and
 the network service refuses from any other loader factory, and sends
-the request for that page to the network service past every
-interceptor, so that no service worker or other interceptor takes it.
+the chain's first request for that page, and a Critical-CH restart's
+return to it, to the network service past every interceptor, so that no
+service worker or other interceptor takes it; a site's own redirect back
+to that page goes through them as any redirect does.
 The network service gives it to net's request for a navigation request
 alone, and net's job factory answers the first request of the chain for
 that page with a redirect job, in place of a request to the network. net
@@ -32,25 +34,25 @@ navigation that has the redirect. Every other navigation is unchanged.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
-Verified-By: content_unittests --gtest_filter=AnsweredRedirectNetworkTest.*:AnsweredRedirectTest.*:SessionContextTest.NavigateThrough*; tests/parity/SessionReferrer.test.ts, "a navigation sent through a page the browser answers is answered before a service worker for that page sees it", "a navigation sent through a page the browser answers sends the redirect's next request as a click through a redirect does", "a navigation sent through a page the browser answers opens no connection to that page's origin", "a navigation sent through a page the browser answers is answered again when the site asks for a client hint critically, as the network's redirect is followed again"
+Verified-By: content_unittests --gtest_filter=AnsweredRedirectNetworkTest.*:AnsweredRedirectTest.*:SessionContextTest.NavigateThrough*; tests/parity/SessionReferrer.test.ts, "a navigation sent through a page the browser answers is answered before a service worker for that page sees it", "a navigation sent through a page the browser answers leaves a site's redirect back to that page to its service worker", "a navigation sent through a page the browser answers sends the redirect's next request as a click through a redirect does", "a navigation sent through a page the browser answers opens no connection to that page's origin", "a navigation sent through a page the browser answers is answered again when the site asks for a client hint critically, as the network's redirect is followed again"
 ---
  chrome/browser/predictors/BUILD.gn            |  1 +
- .../loading_predictor_tab_helper.cc           |  9 ++++++++
+ .../loading_predictor_tab_helper.cc           |  9 +++++++
  content/browser/BUILD.gn                      |  1 +
  content/browser/devtools/protocol_config.json |  2 +-
- .../loader/navigation_url_loader_impl.cc      | 23 +++++++++++++++++++
- .../renderer_host/navigation_request.cc       |  9 +++++++-
+ .../loader/navigation_url_loader_impl.cc      | 27 +++++++++++++++++++
+ .../renderer_host/navigation_request.cc       |  9 ++++++-
  content/test/BUILD.gn                         |  2 ++
  net/BUILD.gn                                  |  1 +
- net/url_request/url_request_job_factory.cc    | 13 +++++++++++
+ net/url_request/url_request_job_factory.cc    | 13 +++++++++
  services/network/BUILD.gn                     |  1 +
  .../network/public/cpp/resource_request.cc    |  6 ++++-
  .../network/public/cpp/resource_request.h     |  5 ++++
- .../public/cpp/url_request_mojom_traits.cc    |  4 ++++
- .../public/cpp/url_request_mojom_traits.h     | 10 ++++++++
- .../network/public/mojom/url_request.mojom    |  8 +++++++
+ .../public/cpp/url_request_mojom_traits.cc    |  4 +++
+ .../public/cpp/url_request_mojom_traits.h     | 10 +++++++
+ .../network/public/mojom/url_request.mojom    |  8 ++++++
  services/network/url_loader_util.cc           |  6 +++++
- 16 files changed, 98 insertions(+), 3 deletions(-)
+ 16 files changed, 102 insertions(+), 3 deletions(-)
 
 diff --git a/chrome/browser/predictors/BUILD.gn b/chrome/browser/predictors/BUILD.gn
 index ff09d0f89a0c69ab8e80b5fe8d1a5640f5783c97..d7608b7cea212b08f7993ab21a1fa54841281751 100644
@@ -117,7 +119,7 @@ index 6b5984403312fb9203016c385d23cfc571a94daa..13ac328682773229193eb70eff02d59e
              {
                  "domain": "Target",
 diff --git a/content/browser/loader/navigation_url_loader_impl.cc b/content/browser/loader/navigation_url_loader_impl.cc
-index 5dab528e03613c12e398cc2c9a5b9f10051086e6..3334032f71e7902f36a5cd547ea78e7915add5bd 100644
+index 5dab528e03613c12e398cc2c9a5b9f10051086e6..47c7363be3b150cda17cac0c7244a79a760d363c 100644
 --- a/content/browser/loader/navigation_url_loader_impl.cc
 +++ b/content/browser/loader/navigation_url_loader_impl.cc
 @@ -122,6 +122,7 @@
@@ -148,15 +150,19 @@ index 5dab528e03613c12e398cc2c9a5b9f10051086e6..3334032f71e7902f36a5cd547ea78e79
    CreateInterceptors();
    Restart();
  }
-@@ -868,6 +882,15 @@ void NavigationURLLoaderImpl::MaybeStartLoader(
+@@ -868,6 +882,19 @@ void NavigationURLLoaderImpl::MaybeStartLoader(
      return;
    }
  
-+  // A request for the page a navigation is sent through goes to the network
-+  // service, which answers it with a redirect: no interceptor, such as a
-+  // service worker for that page, takes it (xrio::IsForThePageSentThrough).
++  // The first request for the page a navigation is sent through, or a
++  // Critical-CH restart's return to it, goes to the network service, which
++  // answers it with a redirect: no interceptor, such as a service worker for
++  // that page, takes it (xrio::IsForThePageSentThrough). A site's own
++  // redirect back to that page goes through them as any redirect does.
 +  if (next_interceptor_index == 0 && !interceptor_result &&
-+      xrio::IsForThePageSentThrough(*resource_request_)) {
++      xrio::IsForThePageSentThrough(*resource_request_) &&
++      (resource_request_->navigation_redirect_chain.size() <= 1 ||
++       !redirect_info_.critical_ch_restart_time.is_null())) {
 +    StartNonInterceptedRequest(ResponseHeadUpdateParams());
 +    return;
 +  }

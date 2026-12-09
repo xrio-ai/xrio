@@ -136,7 +136,10 @@ export const setEarlyHintsIgnored = Effect.fn("BrowserContext.setEarlyHintsIgnor
  * has committed or failed, so it is sent with `options` as that command is.
  * The page must be a Session's, and `params.through` an https URL without a
  * fragment: an http page could be upgraded to https before its request is
- * sent, and the upgraded request would not be answered.
+ * sent, and the upgraded request would not be answered. A Fetch pattern of
+ * the client's own at the Request stage for `params.through` is shown that
+ * request, as for any navigation: continued, Xrio Browser answers it;
+ * fulfilled or failed, the client's answer stands.
  * Only Xrio Browser knows the command; any other Chrome refuses it as one it
  * lacks. See `Xrio.NavigateThroughParams`.
  */

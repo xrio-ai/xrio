@@ -96,6 +96,15 @@ const fixture = Effect.fn("SessionReferrer.fixture")(function*() {
       }).end("")
       return
     }
+    if (path === "/back") {
+      const self = `https://${request.headers.host ?? ""}${target}`
+      response.writeHead(302, {
+        location: `/goto?${new URLSearchParams({ url: self }).toString()}`,
+        "cache-control": "no-store"
+      })
+        .end()
+      return
+    }
     if (path === "/sw.js") {
       response.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" }).end(serviceWorker)
       return
@@ -180,6 +189,20 @@ const fixture = Effect.fn("SessionReferrer.fixture")(function*() {
     throughSecure: (arrival: string, path: string) => {
       const target = crossSite(to(arrival))
       return { target, through: throughSecure(path, target) }
+    },
+    /**
+     * A page of the fixture's TLS origin that redirects back to the page a
+     * navigation to it is sent through, its origin's `/goto` for it, as
+     * `arrival`.
+     */
+    backThroughSecure: (arrival: string) => {
+      const target = secureUrl(`/back?${arrival}`)
+      return { target, through: throughSecure("/goto", target) }
+    },
+    /** A page of another site that asks for a client hint critically, sent through the fixture's TLS origin. */
+    hintedThroughSecure: (arrival: string) => {
+      const target = crossSite(`http://127.0.0.1:${site}/hinted?${arrival}`)
+      return { target, through: throughSecure("/goto", target) }
     },
     /** The page to arrive at as `arrival` on the fixture's TLS origin, through its own `/goto`. */
     sameOrigin: (arrival: string) => {
@@ -504,6 +527,94 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         assert.isUndefined(navigated.errorText)
         assert.strictEqual((yield* served.viewOf("worker")).redirectCount, "0")
         // Neither navigation reached the page's server.
+        assert.isUndefined(served.received.find(({ target: sent }) => sent.startsWith("/goto?")))
+      })
+  )
+
+  it.effect.skipIf(!onLinux)(
+    "a navigation sent through a page the browser answers leaves a site's redirect back to that page to its service worker",
+    () =>
+      Effect.gen(function*() {
+        const served = yield* fixture()
+        const connection = yield* launch([], undefined, { XDG_DATA_HOME: yield* trustDirectory() })
+        const context = yield* BrowserContext.make(connection)
+        assert.strictEqual(yield* titleOf(yield* openPageIn(context, served.secureUrl("/worker")), "ready"), "ready")
+        // The page arrived at redirects back to the page the navigation was sent through.
+        const { target, through } = served.backThroughSecure("back")
+        const page = yield* Page.open(context)
+        yield* connection.send("Xrio.navigateThrough", { targetId: page.targetId, url: target, through })
+        // The first request for that page was answered, the site's redirect back to it was the worker's.
+        assert.strictEqual(yield* titleOf(page, "worker"), "worker")
+        assert.lengthOf(served.received.filter(({ target: sent }) => sent === "/back?back"), 1)
+        assert.isUndefined(served.received.find(({ target: sent }) => sent.startsWith("/goto?")))
+      })
+  )
+
+  it.effect.skipIf(!onLinux)(
+    "a navigation sent through a page the browser answers is answered again past that page's service worker when the site asks for a client hint critically",
+    () =>
+      Effect.gen(function*() {
+        const served = yield* fixture()
+        const connection = yield* launch([], undefined, { XDG_DATA_HOME: yield* trustDirectory() })
+        const context = yield* BrowserContext.make(connection)
+        assert.strictEqual(yield* titleOf(yield* openPageIn(context, served.secureUrl("/worker")), "ready"), "ready")
+        const { target, through } = served.hintedThroughSecure("critical-worker")
+        const page = yield* Page.open(context)
+        const navigated = yield* connection.send("Xrio.navigateThrough", {
+          targetId: page.targetId,
+          url: target,
+          through
+        })
+        assert.isUndefined(navigated.errorText)
+        // The restart went back through the page, answered again, past the worker, and carried the hint.
+        const hints = served.received.filter((request) => request.target === "/hinted?critical-worker")
+          .map((request) => headerValue(request.headers, "sec-ch-ua-platform-version") !== undefined)
+        assert.deepStrictEqual(hints, [false, true])
+        assert.notStrictEqual(yield* titleOf(page, "worker"), "worker")
+        assert.isUndefined(served.received.find(({ target: sent }) => sent.startsWith("/goto?")))
+      })
+  )
+
+  it.effect(
+    "a navigation sent through a page the browser answers shows a client's own Request-stage pattern that page's request, and is answered when the client continues it",
+    () =>
+      Effect.gen(function*() {
+        const served = yield* fixture()
+        const connection = yield* launch()
+        const referred = served.throughRedirect("continued")
+        const page = yield* Page.open(yield* BrowserContext.make(connection))
+        const paused: Array<{ readonly url: string; readonly status: number | undefined }> = []
+        const pausedEvents = yield* page.listen("Fetch.requestPaused")
+        yield* pausedEvents.pipe(
+          Stream.runForEach((event) => {
+            paused.push({ url: event.request.url, status: event.responseStatusCode })
+            return page.send("Fetch.continueRequest", { requestId: event.requestId })
+          }),
+          Effect.forkScoped
+        )
+        yield* page.send("Fetch.enable", {
+          patterns: [
+            {
+              urlPattern: referred.through.replace(/[*?\\]/g, "\\$&"),
+              resourceType: "Document",
+              requestStage: "Request"
+            },
+            { urlPattern: "*", resourceType: "Document", requestStage: "Response" }
+          ]
+        })
+        const navigated = yield* connection.send("Xrio.navigateThrough", {
+          targetId: page.targetId,
+          url: referred.target,
+          through: referred.through
+        })
+        assert.isUndefined(navigated.errorText)
+        yield* served.viewOf("continued")
+        // The request, continued, then its 302, which the browser made, then the page's own response.
+        assert.deepStrictEqual(paused, [
+          { url: referred.through, status: undefined },
+          { url: referred.through, status: 302 },
+          { url: referred.target, status: 200 }
+        ])
         assert.isUndefined(served.received.find(({ target: sent }) => sent.startsWith("/goto?")))
       })
   )

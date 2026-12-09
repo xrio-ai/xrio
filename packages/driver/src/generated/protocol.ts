@@ -25478,8 +25478,12 @@ export declare namespace Xrio {
      * restart from it, as when a site asks for client hints, and no other: a
      * request for `through` that a site's redirect leads to, or that another
      * navigation starts, is sent. The browser opens no connection ahead of the
-     * navigation for `through`'s origin. It answers as Page.navigate does, once
-     * the navigation has committed or failed. A target id that names no target
+     * navigation for `through`'s origin. No service worker or other interceptor
+     * of the page's loader sees the request it answers. A client's own Fetch
+     * pattern at the Request stage for `through` is shown that request, as it is
+     * for any navigation: continued, the browser answers it; fulfilled or failed,
+     * the client's answer stands. It answers as Page.navigate does, once the
+     * navigation has committed or failed. A target id that names no target
      * of type `page`, as a tab's does, a page outside a Session's context, or a
      * page no DevTools session is attached to, is refused, and so is a `url`
      * other than a valid http or https URL, or a `through` other than a valid
