@@ -225,6 +225,8 @@ describe("Judging the results a page adds", () => {
     assert.strictEqual(judged(elsewhere(5), "HTTPS certificate renewal"), "offTopic")
     const displayed = elsewhere(5).map((result) => ({ ...result, displayedUrl: `https://example.net › garden` }))
     assert.strictEqual(judged(displayed, "HTTPS certificate renewal"), "offTopic")
+    // A query of one word, which every displayed URL's scheme would hold.
+    assert.strictEqual(judged(displayed, "HTTPS"), "offTopic")
     const numbered = Array.from({ length: 5 }, (_, index) => ({
       title: `RFC${index + 12} summary`,
       url: `https://example.net/${index}`
