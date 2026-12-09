@@ -90,6 +90,7 @@ source_set("session_context") {
   public_deps = [
     "//base",
     "//content:export",
+    "//url",
   ]
 }
 

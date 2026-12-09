@@ -110,6 +110,20 @@ describe("BrowserContext", () => {
       }
     }).pipe(Effect.scoped))
 
+  it.effect("tells the browser that the client answers a page's next navigation to a URL itself", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answerContexts)
+      const connection = yield* Connection.make(browser.transport)
+      const context = yield* BrowserContext.make(connection, { session: { persona } })
+      yield* browser.nextSent
+      yield* BrowserContext.markAnsweredNavigation(context, "T1", "https://b.test/goto")
+      const sent = yield* browser.nextSent
+      assert.strictEqual(sent.method, "Xrio.markAnsweredNavigation")
+      // The browser's own session, which alone knows the Xrio domain, with the page named by its target.
+      assert.isUndefined(sent.sessionId)
+      assert.deepStrictEqual(sent.params, { targetId: "T1", url: "https://b.test/goto" })
+    }).pipe(Effect.scoped))
+
   it.effect("fails with the browser's refusal and creates no context", () =>
     Effect.gen(function*() {
       const browser = yield* makeFakeBrowser((command) =>

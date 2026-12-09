@@ -6,6 +6,7 @@
 # Commands for the Sessions of Xrio's Engine.
 experimental domain Xrio
   depends on Browser
+  depends on Target
 
   # Creates a BrowserContext for one Session, with its Persona, if it has one,
   # and its proxy, timezone and languages in place before any target exists in
@@ -84,3 +85,20 @@ experimental domain Xrio
       Browser.BrowserContextID browserContextId
       # Whether its navigations ignore Early Hints.
       boolean ignored
+
+  # Marks a page's next navigation that DevTools starts (Page.navigate), when
+  # it is to `url`, as one the client answers itself before its request is
+  # sent, by a Fetch pattern at the Request stage, as a client does that
+  # sends a navigation through a redirecting page it answers itself: nothing
+  # of that request is sent, so nothing need be readied for it either. The
+  # page keeps the mark until another replaces it. Send it right before that
+  # Page.navigate. A target id that names no target of type `page`, as a
+  # tab's does, is refused, and so is a URL other than a valid http or https
+  # one, either refusal leaving the page's mark as it was.
+  command markAnsweredNavigation
+    parameters
+      # The page, by the id of its target of type `page`, as
+      # Target.createTarget returns it by default.
+      Target.TargetID targetId
+      # The URL of the navigation the client answers, an http or https one.
+      string url

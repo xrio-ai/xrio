@@ -45,6 +45,13 @@ class SessionContextHandler final
       const std::string& browser_context_id,
       bool ignored) override;
 
+  // Marks a page's next navigation from DevTools as one the client answers
+  // itself before it is sent (xrio::MarkAnsweredNavigation), for a page that
+  // exists and an http or https URL.
+  content::protocol::Response MarkAnsweredNavigation(
+      const std::string& target_id,
+      const std::string& url) override;
+
  private:
   // Creates the context with settings loaded off the UI thread, or refuses
   // the command with the reason they could not be. A Linux Session's
