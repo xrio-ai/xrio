@@ -7,15 +7,16 @@ The patch "Write no dump of Crashpad's handler" keeps Crashpad's handler
 unmonitored on Linux alone. On Windows, Chromium's client monitors it
 with a probability of one half in a build that is not Google Chrome's:
 the handler starts a second handler and becomes its client, outside the
-processes that tell their handler to write nothing. In the other half,
-the handler sets up a fallback handler, which starts when the handler
-crashes and writes a dump of it. Measured on a hosted Windows runner
-(Windows 10.0.26100): a fault in the handler that went through its
-exception filters left Crashpad\reports\<id>.dmp, 282 to 294 KB, in the
-launch's crash database while the browser ran, in each of nine launches,
-by the second handler in the four monitored, and in the other five,
-where no second handler ran, by the fallback handler, as the source has
-it; it lived too briefly for a read every half second to list it.
+processes that tell their handler to write nothing. Every handler also
+sets up a fallback handler, which takes a crash of the handler that no
+monitor takes: it starts, and writes a dump of the handler. Measured on
+a hosted Windows runner (Windows 10.0.26100): a fault in the handler
+that went through its exception filters left Crashpad\reports\<id>.dmp,
+282 to 294 KB, in the launch's crash database while the browser ran, in
+each of nine launches, by the second handler in the four monitored, and
+in the other five, where no second handler ran, by the fallback handler,
+as the source has it; it lived too briefly for a read every half second
+to list it.
 
 ShouldMonitorCrashHandlerExpensively now returns false on Windows too,
 and the handler sets up no fallback handler, so nothing writes a dump of
@@ -28,8 +29,8 @@ Verified-By: none in CI, which builds no Windows browser; tests/parity/CrashDump
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../app/chrome_crash_reporter_client_win.cc   | 33 ++++---------------
- chrome/app/chrome_exe_main_win.cc             |  6 +++-
- 2 files changed, 12 insertions(+), 27 deletions(-)
+ chrome/app/chrome_exe_main_win.cc             |  7 +++-
+ 2 files changed, 13 insertions(+), 27 deletions(-)
 
 diff --git a/chrome/app/chrome_crash_reporter_client_win.cc b/chrome/app/chrome_crash_reporter_client_win.cc
 index 8a7a65bb2abf76a097deb247c73f5052f5b775fc..9f6b1413148f9794fe2f0239849509fdd88b85bd 100644
@@ -83,19 +84,20 @@ index 8a7a65bb2abf76a097deb247c73f5052f5b775fc..9f6b1413148f9794fe2f0239849509fd
  
  bool ChromeCrashReporterClient::EnableBreakpadForProcess(
 diff --git a/chrome/app/chrome_exe_main_win.cc b/chrome/app/chrome_exe_main_win.cc
-index 389d54e28936bd4fe4be2c548b9f943edf792b6b..56650a98aec241d796700a046f46458d6a53431d 100644
+index 389d54e28936bd4fe4be2c548b9f943edf792b6b..347406d765bf60287822f7f98ac4e3938376a845 100644
 --- a/chrome/app/chrome_exe_main_win.cc
 +++ b/chrome/app/chrome_exe_main_win.cc
-@@ -324,7 +324,11 @@ int main() {
+@@ -324,7 +324,12 @@ int main() {
      // Check if we should monitor the exit code of this process
      std::unique_ptr<ExitCodeWatcher> exit_code_watcher;
  
 -    crash_reporter::SetupFallbackCrashHandling(*command_line);
-+    // Xrio Browser writes no crash dumps. Chromium has an unmonitored
-+    // handler start a fallback handler when it crashes, which writes a dump
-+    // of the handler's memory into the crash database while the browser
-+    // runs, so none is set up. A crashing handler ends, and Windows Error
-+    // Reporting saves nothing of it under the error mode the browser gives it.
++    // Xrio Browser writes no crash dumps. Chromium has every handler set up
++    // a fallback handler, which takes a crash of the handler that no monitor
++    // takes: it starts, and writes a dump of the handler's memory into the
++    // crash database while the browser runs. So none is set up. A crashing
++    // handler ends, and Windows Error Reporting saves nothing of it under the
++    // error mode the browser gives it.
      // no-periodic-tasks is specified for self monitoring crashpad instances.
      // This is to ensure we are a crashpad process monitoring the browser
      // process and not another crashpad process.
