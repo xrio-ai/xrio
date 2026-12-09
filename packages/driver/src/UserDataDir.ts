@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Clock, Duration, Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
+import { randomBytes } from "node:crypto"
 import { rmdir } from "node:fs/promises"
 import { connect, createServer, type Server } from "node:net"
 import { hostname, tmpdir } from "node:os"
 import { basename, dirname, join, sep, win32 } from "node:path"
-import { isFullyQualifiedOn } from "xrio-contract"
+import {
+  firstFfiRelease,
+  folderNameOf,
+  functionsOf,
+  type WindowsReading,
+  windowsReadingOf
+} from "xrio-contract/windows"
 import { decimal, statusField } from "./ProcStatus.ts"
 
 /**
@@ -227,7 +234,9 @@ const removeEmptyDirectory = Effect.fn("UserDataDir.removeEmptyDirectory")((path
  * after it was listed, as by a writer that finishes late, is never removed
  * unread: its removal fails, and the file is created again beside it. A
  * link or a junction at `path` is removed as itself, never read through,
- * since what it points to is not the launch's. Nothing at `path` counts as
+ * since what it points to is not the launch's; a file there, which no
+ * launch's directory is, as one another process put where the directory was
+ * moved, is left, with a warning. Nothing at `path` counts as
  * removed; a look at it that fails otherwise, as when it is refused, fails
  * the removal. A removal cut short between the file's removal and the
  * directory's, with an entry put in it late, leaves the directory without
@@ -244,6 +253,11 @@ const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
     Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeedNone)
   )
   if (Option.isNone(info)) return
+  if (info.value.type === "File") {
+    yield* Effect.logWarning("Left a file at the path of a launch's directory being removed, which is no launch's")
+      .pipe(Effect.annotateLogs({ path }))
+    return
+  }
   if (info.value.type !== "Directory") {
     yield* fileSystem.remove(path, { force: true })
     return
@@ -311,9 +325,9 @@ const leavePlaceholder = Effect.fn("UserDataDir.leavePlaceholder")(function*(pat
  * (`Browser.launch`): on Windows, a child started after the first list, as
  * a network service started again, that still holds a file once the
  * connection is lost can make the removal fail, and a later launch removes
- * what it left. On Windows, an empty file then takes its path
- * (`leavePlaceholder`): at once where the directory was moved aside, and once
- * it is removed where it was not.
+ * what it left. On Windows, a placeholder (`placeholderText`) then takes its
+ * path (`leavePlaceholder`): at once where the directory was moved aside, and
+ * once it is removed where it was not.
  */
 const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   launchDirectory: string,
@@ -494,14 +508,54 @@ const remove = Effect.fn("UserDataDir.remove")(function*(path: string) {
 const succeeded = <E, R>(operation: Effect.Effect<void, E, R>) =>
   operation.pipe(Effect.as(true), Effect.orElseSucceed(() => false))
 
+/**
+ * Puts back at `path` the entry that a removal moved to `moved` and found
+ * not to be what it removes, by a link made at `path` that never replaces an
+ * entry there, then the removal of the name `moved`, so that nothing at
+ * `path` is overwritten and nothing is removed but a second name. Where it
+ * cannot, as when the file system refuses or an entry has come to `path`
+ * meanwhile, the entry stays at `moved`, never removed, and a warning names
+ * both paths.
+ */
+const putBack = Effect.fn("UserDataDir.putBack")(function*(moved: string, path: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  yield* fileSystem.link(moved, path).pipe(
+    Effect.andThen(fileSystem.remove(moved)),
+    Effect.catch((error) =>
+      Effect.logWarning("Could not put back an entry moved from a launch's path, which stays where it was moved")
+        .pipe(Effect.annotateLogs({ path, moved, reason: error.message }))
+    )
+  )
+})
+
+/**
+ * Moves the directory at `path` to `aside`, and says how it went: `moved`;
+ * `refused`, where the rename fails, as when another Engine starting has
+ * taken it first or a process keeps a file in it open; or `notDirectory`,
+ * where what the rename moved is no directory, as a file another process put
+ * at `path` after it was judged, which is put back (`putBack`) and never
+ * removed. What it moved but cannot look at counts as moved: the removal
+ * looks at it again on Windows and fails, with its warning, where the look is
+ * refused (`removeTree`); on Linux and macOS, a look and a removal are
+ * refused alike, by the folder that holds the entry.
+ */
+const moveDirectoryAside = Effect.fn("UserDataDir.moveDirectoryAside")(function*(path: string, aside: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  if (!(yield* succeeded(fileSystem.rename(path, aside)))) return "refused" as const
+  const moved = yield* fileSystem.lstat(aside).pipe(Effect.option)
+  if (Option.isNone(moved) || moved.value.type === "Directory") return "moved" as const
+  yield* putBack(aside, path)
+  return "notDirectory" as const
+})
+
 /** Moves a directory aside (`asideOf`) and removes it, unless another Engine starting has taken it first. */
 const removeAside = Effect.fn("UserDataDir.removeAside")(function*(path: string) {
-  if (yield* succeeded((yield* FileSystem.FileSystem).rename(path, asideOf(path)))) yield* remove(asideOf(path))
+  if ((yield* moveDirectoryAside(path, asideOf(path))) === "moved") yield* remove(asideOf(path))
 })
 
 /**
  * Removes a directory whose browser may still be writing in it, and leaves
- * an empty file at its path, as Xrio Browser does with an ended Session's
+ * a file at its path, as Xrio Browser does with an ended Session's
  * directory. A writer that finishes late creates the directories of the file
  * it writes, so it would put the directory back, with some of the
  * browser's data, and nothing by which a later launch knows it as a
@@ -509,6 +563,9 @@ const removeAside = Effect.fn("UserDataDir.removeAside")(function*(path: string)
  * created. The directory is moved aside first, so that the
  * file is in place however long the removal takes. A writer can create the
  * directory again before the file is there, so moving repeats until it is.
+ * Only a directory is moved on: anything else that has come to `path`
+ * meanwhile, as another process's file, is put back and left, with no file
+ * left for it (`moveDirectoryAside`).
  * On Linux and macOS the file holds nothing, and stays. On Windows it is a
  * placeholder (`placeholderText`), which a later launch removes once a day
  * old (`removeIfOldPlaceholder`); and, where a directory that a process
@@ -522,9 +579,10 @@ const removeBehindFile = Effect.fn("UserDataDir.removeBehindFile")(function*(pat
   const text = holdsDirectories ? "" : placeholderText
   while (!(yield* succeeded(fileSystem.writeFileString(path, text, { flag: "wx" })))) {
     const aside = moved.length === 0 ? asideOf(path) : `${asideOf(path)}-${moved.length}`
-    // Another Engine starting may have taken it first.
-    if (!(yield* succeeded(fileSystem.rename(path, aside)))) {
-      if (!holdsDirectories && moved.length > 0) yield* markPutBack(path)
+    const outcome = yield* moveDirectoryAside(path, aside)
+    if (outcome !== "moved") {
+      // Another Engine starting may have taken it first, or a directory put back is held; what is no directory is left.
+      if (outcome === "refused" && !holdsDirectories && moved.length > 0) yield* markPutBack(path)
       break
     }
     if (!holdsDirectories && moved.length > 0) yield* markPutBack(aside)
@@ -650,21 +708,36 @@ const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(pat
 }, (effect) => Effect.ignore(effect))
 
 /**
- * Removes `path`, on Windows, if it is a placeholder a launch left at its
- * directory's path (`placeholderText`) a day or more ago (`placeholderLife`),
- * as its file's time says. A file that holds anything else, an empty one
- * included, a folder and a link are never taken so.
+ * Whether `path` is a placeholder a launch left at its directory's path
+ * (`placeholderText`) a day or more ago (`placeholderLife`), as its file's
+ * time says: false for a file that holds anything else, an empty one
+ * included, a folder, a link, and anything that cannot be read.
  */
-const removeIfOldPlaceholder = Effect.fn("UserDataDir.removeIfOldPlaceholder")(function*(path: string) {
+const isOldPlaceholder = Effect.fn("UserDataDir.isOldPlaceholder")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const info = yield* fileSystem.lstat(path)
   if (info.type !== "File" || info.size !== BigInt(Buffer.byteLength(placeholderText)) || Option.isNone(info.mtime)) {
-    return
+    return false
   }
-  if ((yield* fileSystem.readFileString(path)) !== placeholderText) return
-  const now = yield* Clock.currentTimeMillis
-  if (now - info.mtime.value.getTime() < Duration.toMillis(placeholderLife)) return
-  yield* fileSystem.remove(path)
+  if ((yield* fileSystem.readFileString(path)) !== placeholderText) return false
+  return (yield* Clock.currentTimeMillis) - info.mtime.value.getTime() >= Duration.toMillis(placeholderLife)
+}, (effect) => Effect.orElseSucceed(effect, () => false))
+
+/**
+ * Removes `path`, on Windows, if it is an old placeholder
+ * (`isOldPlaceholder`). Another process can put a file of its own at `path`
+ * between that look and a removal by path, so the file is first moved to a
+ * name of its own, `asideOf` with a random end that nothing else holds, and
+ * the look is made again there: a placeholder is removed, and anything else
+ * is put back (`putBack`), never removed.
+ */
+const removeIfOldPlaceholder = Effect.fn("UserDataDir.removeIfOldPlaceholder")(function*(path: string) {
+  if (!(yield* isOldPlaceholder(path))) return
+  const fileSystem = yield* FileSystem.FileSystem
+  const aside = `${asideOf(path)}-${randomBytes(8).toString("hex")}`
+  if (!(yield* succeeded(fileSystem.rename(path, aside)))) return
+  if (yield* isOldPlaceholder(aside)) yield* fileSystem.remove(aside)
+  else yield* putBack(aside, path)
 }, (effect) => Effect.ignore(effect))
 
 /**
@@ -740,6 +813,33 @@ export const removeAbandoned = Effect.fn("UserDataDir.removeAbandoned")(function
 })
 
 /**
+ * Why a launch on Windows has no folder to make its directory in
+ * (`launchFolder`), in words that name `LOCALAPPDATA`.
+ */
+class LaunchFolderRefused extends Schema.TaggedError<LaunchFolderRefused>()("LaunchFolderRefused", {
+  reason: Schema.String
+}) {}
+
+/**
+ * How Windows reads a path and a share's name (`windowsReadingOf`), through
+ * `node:ffi`, opened once a process; or why it cannot be, where this Node
+ * has no `node:ffi`, the reason naming the release a launch on Windows needs
+ * (`firstFfiRelease`), as the Engine's refusal on Windows names it.
+ */
+let opened: WindowsReading | undefined
+const windowsReading = Effect.fn("UserDataDir.windowsReading")(function*() {
+  if (opened !== undefined) return opened
+  const functions = yield* functionsOf(
+    "LOCALAPPDATA",
+    process.getBuiltinModule("node:ffi"),
+    `on Windows, a launch needs Node ${firstFfiRelease} or later, and this is Node ${process.versions.node}: `
+      + "it reads LOCALAPPDATA as Windows reads it, through functions of Node's node:ffi that this Node does not have"
+  )
+  opened = windowsReadingOf(functions.kernel)
+  return opened
+})
+
+/**
  * The folder a launch makes its directory in (`make`), and so where it looks
  * for what earlier launches left (`removeAbandoned`): on Linux and macOS, the
  * system's temporary folder, where each directory's record and its socket
@@ -750,32 +850,43 @@ export const removeAbandoned = Effect.fn("UserDataDir.removeAbandoned")(function
  * account can write in a launch's directory, rename it or put an entry in its
  * place. A `TEMP` set elsewhere can be a folder other accounts may change, as
  * one made at a drive's root is, whose folders let every signed-in account
- * change what they hold. None on Windows where `LOCALAPPDATA` is not set to
- * a full path, one with a drive or a share (`isFullyQualifiedOn`), as an
- * empty or a relative one, which would be read from the working folder, or a
- * server's name alone; where it names a device or a share of pipes or
- * mailslots (`deviceOrPipe`); or where it names no folder with a `Temp`
- * folder in it.
+ * change what they hold.
+ *
+ * On Windows, `LOCALAPPDATA` is read as Windows reads it, by the contract's
+ * rule for a folder (`folderNameOf`), and `Temp` is joined to the name that
+ * rule gives, in the extended form, which Node opens as written. Refused,
+ * with the reason, before anything is looked up: `LOCALAPPDATA` not set; a
+ * path the rule refuses, as an empty or a relative one, which would be read
+ * from the working folder, a server's name alone, a device, or a share of
+ * pipes or mailslots, `IPC$` among them, through which opening a name
+ * connects to whatever process serves it; and a path in the extended form
+ * that Node would read otherwise than as written, as one with a `..` part,
+ * since Node's file calls read such a path by its text, where Windows opens
+ * it as written, so the two would reach different folders. Refused after
+ * the look: a path that names no folder with a `Temp` folder in it.
  */
-/**
- * A path that names a device rather than a folder on a drive or a share: in
- * Windows' device namespace, `\\.\` or `\\?\` before anything but a
- * drive's letter or `UNC`, or a share through which a server gives its named
- * pipes or mailslots, `pipe` or `mailslot`, which opening by name would
- * connect to whatever process serves it.
- */
-const deviceOrPipe =
-  /^[\\/]{2}(?:[?.][\\/](?![A-Za-z]:[\\/]|unc[\\/])|(?:[?.][\\/]unc[\\/]+)?[^\\/]+[\\/]+(?:pipe|mailslot)(?:[\\/]|$))/iu
-
 export const launchFolder = Effect.fn("UserDataDir.launchFolder")(function*() {
-  if (holdsDirectories) return Option.some(tmpdir())
+  if (holdsDirectories) return tmpdir()
   const localAppData = process.env["LOCALAPPDATA"]
-  if (localAppData === undefined || !isFullyQualifiedOn("win32", localAppData) || deviceOrPipe.test(localAppData)) {
-    return Option.none()
+  if (localAppData === undefined) return yield* new LaunchFolderRefused({ reason: "LOCALAPPDATA is not set" })
+  const refused = (reason: string) => new LaunchFolderRefused({ reason: `LOCALAPPDATA, ${localAppData}: ${reason}` })
+  const opens = win32.toNamespacedPath(localAppData)
+  if (localAppData.startsWith("\\\\?\\") && opens !== localAppData && opens !== localAppData.replace(/[\\/]$/u, "")) {
+    return yield* refused(
+      `Node, which opens it, reads it as ${opens}, where Windows opens a path in the extended form as written, so `
+        + "that the two would reach different folders: name it in the ordinary form, as C:\\folder"
+    )
   }
+  const folder = folderNameOf(
+    localAppData,
+    yield* windowsReading().pipe(Effect.mapError((error) => refused(error.reason)))
+  )
+  if (folder._tag === "Refused") return yield* refused(folder.reason)
   const fileSystem = yield* FileSystem.FileSystem
-  const own = yield* fileSystem.realPath(win32.join(localAppData, "Temp")).pipe(Effect.option)
-  if (Option.isNone(own)) return own
-  const info = yield* fileSystem.stat(own.value).pipe(Effect.option)
-  return Option.isSome(info) && info.value.type === "Directory" ? own : Option.none()
+  const own = yield* fileSystem.realPath(`${folder.name.replace(/\\+$/u, "")}\\Temp`).pipe(Effect.option)
+  const info = Option.isSome(own) ? yield* fileSystem.stat(own.value).pipe(Effect.option) : Option.none()
+  if (Option.isNone(own) || Option.isNone(info) || info.value.type !== "Directory") {
+    return yield* refused("it names no folder with a Temp folder in it")
+  }
+  return own.value
 })

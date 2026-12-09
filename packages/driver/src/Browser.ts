@@ -1302,18 +1302,13 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
 
   // Where `make` puts the launch's directory, and so where earlier ones are.
   const launchFolder = yield* UserDataDir.launchFolder().pipe(
-    Effect.flatMap(Option.match({
-      onNone: () =>
-        Effect.fail(
-          new BrowserLaunchError({
-            message:
-              "LOCALAPPDATA is not set to a full path, or names no folder with a Temp folder in it, where a launch on Windows makes its directory",
-            stderr: "",
-            cause: undefined
-          })
-        ),
-      onSome: Effect.succeed
-    }))
+    Effect.mapError((error) =>
+      new BrowserLaunchError({
+        message: `A launch on Windows makes its directory in LOCALAPPDATA's Temp folder, and has none: ${error.reason}`,
+        stderr: "",
+        cause: error
+      })
+    )
   )
   yield* UserDataDir.removeAbandoned(launchFolder)
 
@@ -1514,7 +1509,7 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * has, while this browser runs, and one whose browser runs in another goes
  * at once, behind an empty file; on Windows, in this user's own temporary
  * folder, where it makes its own (`UserDataDir.launchFolder`), one that its launcher held and in
- * which no process keeps a file open any longer goes, behind an empty file
+ * which no process keeps a file open any longer goes, behind a placeholder
  * at its path, and one in which a process still does is left to a later
  * launch. See `UserDataDir.removeAbandoned`. On Linux, once the browser
  * answers, it warns if the network service runs without its sandbox: see

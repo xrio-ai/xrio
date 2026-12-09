@@ -159,17 +159,33 @@ export const silentWithChild = Effect.fn("WindowsLaunching.silentWithChild")(fun
 
 /**
  * Runs `effect` with `node:ffi`, as `process.getBuiltinModule` gives it,
- * replaced by `ffi`: `undefined` for a Node that has none.
+ * replaced by `ffi`: `undefined` for a Node that has none. A launch on
+ * Windows first reads `LOCALAPPDATA` as Windows reads it, through `node:ffi`,
+ * once a process, and is refused where it cannot: so a launch of a program
+ * that does not exist reads it first, through the real module, and fails as
+ * the program's file is read, before anything starts; only the process
+ * spawner's read of the system folder, as it stops a browser, is given
+ * `ffi`. The cases rely on that order: on the driver keeping the functions it
+ * opened through it for the rest of the process, so that their launch reads no
+ * `node:ffi` but the spawner's.
  */
 export const withFfi = <A, E, R>(ffi: object | undefined, effect: Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
-    Effect.sync(() => {
-      // Put back as it was, the very function, once `effect` has run.
-      const own = Object.getOwnPropertyDescriptor(process, "getBuiltinModule")
-      const load = process.getBuiltinModule.bind(process)
-      const replaced: typeof process.getBuiltinModule = (id: string) => id === "node:ffi" ? ffi : load(id)
-      process.getBuiltinModule = replaced
-      return own
+    Effect.gen(function*() {
+      const missing = win32.join(tmpdir(), "xrio-no-such-folder", "missing.exe")
+      const read = yield* Effect.flip(Effect.scoped(Browser.launch(launchOptions(missing, "5 seconds"))))
+      // Refused as its file is read, before anything is started, so that the spawner reads no system folder yet.
+      if (!read.message.startsWith(`Could not start the browser at ${missing}`)) {
+        return yield* Effect.die(`the launch folder was not read first: ${read.message}`)
+      }
+      return yield* Effect.sync(() => {
+        // Put back as it was, the very function, once `effect` has run.
+        const own = Object.getOwnPropertyDescriptor(process, "getBuiltinModule")
+        const load = process.getBuiltinModule.bind(process)
+        const replaced: typeof process.getBuiltinModule = (id: string) => id === "node:ffi" ? ffi : load(id)
+        process.getBuiltinModule = replaced
+        return own
+      })
     }),
     () => effect,
     (own) =>
