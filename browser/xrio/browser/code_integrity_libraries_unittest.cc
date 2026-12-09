@@ -21,9 +21,11 @@ std::vector<std::wstring_view> Admitted(Sandbox sandbox_type) {
   return {libraries.begin(), libraries.end()};
 }
 
-// The process types that load chrome.dll under the rule at Chromium's
-// defaults: renderers everywhere, and the WebNN compiler, which exists as a
-// process type on Windows and macOS and runs under the rule on Windows alone.
+// The process types that, on Windows, load chrome.dll under the rule at
+// Chromium's defaults: renderers, and the WebNN compiler, a process type on
+// Windows and macOS that runs under the rule on Windows alone. The rule
+// itself is Windows's; on other systems this list only selects what the
+// library list returns, which these cases hold.
 std::vector<Sandbox> TypesThatLoadTheCodecLibrary() {
   return {
       Sandbox::kRenderer,

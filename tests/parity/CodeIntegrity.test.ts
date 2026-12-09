@@ -2,9 +2,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
-import { Effect, FileSystem, Schema, Stream } from "effect"
+import { Effect, FileSystem, Schedule, Schema, Stream } from "effect"
 import { execFile } from "node:child_process"
-import { realpathSync } from "node:fs"
 import { dirname, join, win32 } from "node:path"
 import { browserEventBound, launch } from "./Launch.ts"
 import { renameImport } from "./PortableExecutable.ts"
@@ -33,22 +32,44 @@ class CodeIntegrityLogError extends Schema.TaggedError<CodeIntegrityLogError>()(
 }) {}
 
 /**
- * The CodeIntegrity Operational log's events 3033 written from `from` to now,
- * as `wevtutil` gives them in text. Each says which process tried to load
- * which image that did not meet Microsoft's signing level, both by their
- * device paths. A log that cannot be read fails the case, so that a refusal
- * nothing records never passes as one.
+ * One event 3033 of the CodeIntegrity Operational log: `process` tried to load
+ * `image`, which did not meet Microsoft's signing level. Both are device
+ * paths, as the event's own data gives them, whatever language Windows
+ * renders its message in.
  */
-const refusalsSince = (from: Date) =>
-  Effect.callback<string, CodeIntegrityLogError>((resume) => {
-    const window = `@SystemTime>='${from.toISOString()}' and @SystemTime<='${new Date().toISOString()}'`
+interface Refusal {
+  readonly process: string
+  readonly image: string
+}
+
+const xmlText = (text: string) =>
+  text.replace(
+    /&(lt|gt|quot|apos|amp);/g,
+    (_, name: string) => ({ lt: "<", gt: ">", quot: "\"", apos: "'", amp: "&" })[name] ?? ""
+  )
+
+/** An event's data field by its name, as `wevtutil` writes it in XML. */
+const dataField = (event: string, name: string) => {
+  const value = new RegExp(`<Data Name=['"]${name}['"]>([^<]*)</Data>`).exec(event)?.[1]
+  return value === undefined ? undefined : xmlText(value)
+}
+
+/**
+ * The CodeIntegrity Operational log's events 3033 written from `from` to now,
+ * read from their structured data. A log that cannot be read, or an event
+ * without its two paths, fails the case, so that a refusal nothing records
+ * never passes as one.
+ */
+const refusalsSince = Effect.fn("CodeIntegrity.refusalsSince")(function*(from: Date) {
+  const window = `@SystemTime>='${from.toISOString()}' and @SystemTime<='${new Date().toISOString()}'`
+  const xml = yield* Effect.callback<string, CodeIntegrityLogError>((resume) => {
     execFile(
       win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "wevtutil.exe"),
       [
         "qe",
         "Microsoft-Windows-CodeIntegrity/Operational",
         `/q:*[System[(EventID=3033) and TimeCreated[${window}]]]`,
-        "/f:text",
+        "/f:xml",
         "/c:1000"
       ],
       { windowsHide: true, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
@@ -62,17 +83,29 @@ const refusalsSince = (from: Date) =>
         )
     )
   })
+  const refusals: Array<Refusal> = []
+  for (const [event] of xml.matchAll(/<Event[\s>][\s\S]*?<\/Event>/g)) {
+    const loader = dataField(event, "ProcessNameBuffer")
+    const image = dataField(event, "FileNameBuffer")
+    if (loader === undefined || image === undefined) {
+      return yield* new CodeIntegrityLogError({ message: `an event 3033 without its two paths: ${event}` })
+    }
+    refusals.push({ process: loader, image })
+  }
+  return refusals
+})
 
 /**
- * A pattern for `path`, a file under the browser's copy, as the CodeIntegrity
- * log names it: on its volume's device, by its full, long path, so that a
- * temporary folder given in its short form still matches.
+ * A pattern for the whole of `path`, a file under the browser's copy, as the
+ * CodeIntegrity log names it: on its volume's device, by its full, long path,
+ * so that a temporary folder given in its short form still matches.
  */
-const devicePath = (path: string): string => {
-  const long = join(realpathSync.native(dirname(path)), win32.basename(path))
+const devicePath = Effect.fn("CodeIntegrity.devicePath")(function*(path: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const long = join(yield* fileSystem.realPath(dirname(path)), win32.basename(path))
   const escaped = long.replace(/^[A-Za-z]:/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  return `\\\\Device\\\\HarddiskVolume\\d+${escaped}`
-}
+  return new RegExp(`^\\\\Device\\\\HarddiskVolume\\d+${escaped}$`, "i")
+})
 
 /**
  * A copy of the browser's whole folder, in a temporary folder that is removed
@@ -112,14 +145,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("CodeIntegrity", (it) =
         const started = new Date()
         const copy = yield* copyOfBrowser()
         assert.strictEqual(yield* openPage(copy.executable), "about:blank")
-        assert.notMatch(yield* refusalsSince(started), new RegExp(devicePath(join(copy.folder, "chrome.exe")), "i"))
+        const copied = yield* devicePath(copy.executable)
+        const refused = (yield* refusalsSince(started)).filter((refusal) => copied.test(refusal.process))
+        assert.deepStrictEqual(refused, [], "no image refused to the copy's processes")
       })
   )
 
   // Patch "Admit the codec library to Windows renderers": the codec library
-  // is admitted by its exact name and path, not as any library beside the
-  // browser. The same bytes under another name, which chrome.dll is made to
-  // import instead, are refused, and the renderer exits as it starts.
+  // is admitted by its name. The same bytes under another name, which
+  // chrome.dll is made to import instead, are refused, and the renderer exits
+  // as it starts. That the name is joined to the browser's own folder, as
+  // chrome.dll's is, is the patch's source: Chromium's GetModulePath, whose
+  // full path the sandbox opens the file by.
   it.effect.skipIf(!ruleApplies)(
     "the codec library under another name is refused in a renderer",
     () =>
@@ -145,15 +182,32 @@ layer(NodeServices.layer, { excludeTestServices: true })("CodeIntegrity", (it) =
         const connection = yield* launch([], undefined, {}, undefined, copy.executable)
         yield* connection.send("Target.setDiscoverTargets", { discover: true })
         const crashed = yield* connection.listen("Target.targetCrashed")
-        yield* Page.open(yield* BrowserContext.make(connection)).pipe(Effect.ignore, Effect.forkScoped)
-        const crash = yield* crashed.pipe(Stream.runHead, Effect.timeout(browserEventBound))
-        assert.isTrue(crash._tag === "Some", "a renderer ended")
+        const browserContext = yield* BrowserContext.make(connection)
+        // The case's own page: the launch's first tab has a renderer too.
+        const { targetId } = yield* connection.send("Target.createTarget", {
+          url: "about:blank",
+          browserContextId: browserContext.id
+        })
+        const crash = yield* crashed.pipe(
+          Stream.filter((event) => event.targetId === targetId),
+          Stream.runHead,
+          Effect.timeout(browserEventBound)
+        )
+        assert.isTrue(crash._tag === "Some", "the case's page's renderer ended")
         assert.strictEqual(crash._tag === "Some" ? crash.value.errorCode : undefined, missingData)
-        // Exit code 7 says only that chrome.dll did not load; the log says why.
-        const refusal = `\\(${devicePath(copy.executable)}\\) attempted to load ${
-          devicePath(join(copy.folder, renamedLibrary))
-        } that did not meet the Microsoft signing level requirements`
-        assert.match(yield* refusalsSince(started), new RegExp(refusal, "i"))
+        // Exit code 7 says only that chrome.dll did not load; the log says
+        // why. Windows can write the event after the crash is reported, so it
+        // is read until it is there, within the bound a browser's event has.
+        const loader = yield* devicePath(copy.executable)
+        const image = yield* devicePath(join(copy.folder, renamedLibrary))
+        const recorded = yield* refusalsSince(started).pipe(
+          Effect.map((refusals) =>
+            refusals.some((refusal) => loader.test(refusal.process) && image.test(refusal.image))
+          ),
+          Effect.repeat({ until: (found) => found, schedule: Schedule.spaced("500 millis") }),
+          Effect.timeout(browserEventBound)
+        )
+        assert.isTrue(recorded, "event 3033 records the copy's chrome.exe refused the renamed library")
       })
   )
 })
