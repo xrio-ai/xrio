@@ -1,0 +1,4 @@
+# The patches of Xrio Browser to third_party/dawn, applied in this order by
+# tools/import.sh. Written by tools/export.sh from the commits of its
+# xrio branch: change the commits, not this file.
+Keep-shader-modules-per-cache-partition.patch

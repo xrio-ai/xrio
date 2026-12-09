@@ -183,11 +183,38 @@ uint32_t BrowserContextShaders::CachePartition(
   base::AutoLock lock(lock_);
   uint32_t& partition = cache_partitions_[browser_context];
   if (partition == 0) {
-    // EGL carries the number as a positive EGLint.
-    CHECK_LT(last_cache_partition_, uint32_t{INT32_MAX});
-    partition = ++last_cache_partition_;
+    partition = NewPartitionLocked();
   }
   return partition;
+}
+
+uint32_t BrowserContextShaders::NewPartition() {
+  base::AutoLock lock(lock_);
+  return NewPartitionLocked();
+}
+
+uint32_t BrowserContextShaders::NewPartitionLocked() {
+  // EGL carries the number as a positive EGLint.
+  CHECK_LT(last_cache_partition_, uint32_t{INT32_MAX});
+  return ++last_cache_partition_;
+}
+
+void BrowserContextShaders::ReleasePartition(uint32_t partition) {
+  // Lets a trace show that a window's partition went, apart from the
+  // BrowserContexts' releases.
+  TRACE_EVENT_INSTANT("gpu", "BrowserContextShaders::ReleasePartition",
+                      "partition", partition);
+  release_callbacks_.Notify(partition);
+}
+
+base::CallbackListSubscription BrowserContextShaders::AddReleaseCallback(
+    ReleaseCachePartition released) {
+  return release_callbacks_.Add(std::move(released));
+}
+
+void BrowserContextShaders::Release(uint32_t partition) {
+  release_cache_partition_.Run(partition);
+  release_callbacks_.Notify(partition);
 }
 
 void BrowserContextShaders::EndBrowserContext(
@@ -201,7 +228,7 @@ void BrowserContextShaders::EndBrowserContext(
         ReleaseLocked(browser_context, channel_remains, "browser context");
   }
   if (partition != 0) {
-    release_cache_partition_.Run(partition);
+    Release(partition);
   }
 }
 
@@ -214,7 +241,7 @@ void BrowserContextShaders::EndChannel(
     partition = ReleaseLocked(browser_context, channel_remains, "channel");
   }
   if (partition != 0) {
-    release_cache_partition_.Run(partition);
+    Release(partition);
   }
 }
 
@@ -249,6 +276,13 @@ uint32_t WebGLCachePartition(const base::UnguessableToken& browser_context) {
   if (browser_context.is_empty() ||
       (angle != gl::ANGLEImplementation::kSwiftShader &&
        angle != gl::ANGLEImplementation::kMetal)) {
+    return 0;
+  }
+  return BrowserContextShaders::Get().CachePartition(browser_context);
+}
+
+uint32_t GraphitePartition(const base::UnguessableToken& browser_context) {
+  if (browser_context.is_empty()) {
     return 0;
   }
   return BrowserContextShaders::Get().CachePartition(browser_context);

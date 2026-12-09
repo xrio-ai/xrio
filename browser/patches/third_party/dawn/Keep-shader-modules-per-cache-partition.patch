@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:37:47 +0000
+Subject: Keep shader modules per cache partition
+
+A native client can chain a cache partition to a shader module's
+descriptor. Modules of different partitions hash and compare as
+different modules, so the device's module and pipeline caches and its
+blob cache keep them apart, and the Metal backend compiles a partition's
+libraries with a macro of its own, which the source never reads, since
+Metal hands any caller in the process a library it compiled before from
+the same source and options. The struct is native only, so a renderer
+cannot name a partition through the wire.
+
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipelines.test.ts on macOS
+---
+ src/dawn/dawn.json                       | 12 +++++++++++-
+ src/dawn/native/Device.cpp               | 16 +++++++++-------
+ src/dawn/native/ShaderModule.cpp         | 13 ++++++++++++-
+ src/dawn/native/ShaderModule.h           |  6 ++++++
+ src/dawn/native/metal/ShaderModuleMTL.mm |  7 +++++++
+ 5 files changed, 45 insertions(+), 9 deletions(-)
+
+diff --git a/src/dawn/dawn.json b/src/dawn/dawn.json
+index 27d3aca937afefdcc0256521a209ed2c47fc0e98..5a5ad82253a2a4d667bdaa9898da202e6595ae56 100644
+--- a/src/dawn/dawn.json
++++ b/src/dawn/dawn.json
+@@ -3921,6 +3921,15 @@
+             {"name": "strict math", "type": "bool"}
+         ]
+     },
++    "shader module cache partition XRIO": {
++        "category": "structure",
++        "chained": "in",
++        "chain roots": ["shader module descriptor"],
++        "tags": ["dawn", "native"],
++        "members": [
++            {"name": "partition", "type": "uint32_t", "default": "0"}
++        ]
++    },
+     "shader stage": {
+         "category": "bitmask",
+         "values": [
+@@ -4235,7 +4244,8 @@
+             {"value": 81, "name": "adapter properties drm", "tags": ["dawn", "native"]},
+             {"value": 82, "name": "render bundle encoder resource table", "tags": ["dawn"]},
+             {"value": 83, "name": "dawn shader source SPIRV", "tags": ["dawn"]},
+-            {"value": 84, "name": "shared buffer memory host pointer descriptor", "tags": ["dawn", "native"]}
++            {"value": 84, "name": "shared buffer memory host pointer descriptor", "tags": ["dawn", "native"]},
++            {"value": 22610, "name": "shader module cache partition XRIO", "tags": ["dawn", "native"]}
+         ]
+     },
+     "texture": {
+diff --git a/src/dawn/native/Device.cpp b/src/dawn/native/Device.cpp
+index bc64b3288fc2765718b6b6976a90b12681f040a9..2fc1fd55c86297eea4cfdde33ab90f2c2d296e31 100644
+--- a/src/dawn/native/Device.cpp
++++ b/src/dawn/native/Device.cpp
+@@ -2291,16 +2291,18 @@ ResultOrValError<Ref<ShaderModuleBase>> DeviceBase::CreateShaderModule(
+                             descriptor);
+ 
+     // A WGSL (xor SPIR-V, if enabled) subdescriptor is required, and a Dawn-specific SPIR-V
+-    // options descriptor is allowed when using SPIR-V.
++    // options descriptor is allowed when using SPIR-V. A cache partition, which only native
++    // clients can chain, is allowed with any source.
+     wgpu::SType moduleType = wgpu::SType(0u);
+     DAWN_TRY_ASSIGN(
+         moduleType,
+-        (unpacked
+-             .ValidateBranches<Branch<ShaderSourceWGSL, ShaderModuleCompilationOptions>,
+-                               Branch<ShaderSourceSPIRV, DawnShaderModuleSPIRVOptionsDescriptor,
+-                                      ShaderModuleCompilationOptions>,
+-                               Branch<DawnShaderSourceSPIRV, DawnShaderModuleSPIRVOptionsDescriptor,
+-                                      ShaderModuleCompilationOptions>>()));
++        (unpacked.ValidateBranches<
++            Branch<ShaderSourceWGSL, ShaderModuleCompilationOptions,
++                   ShaderModuleCachePartitionXRIO>,
++            Branch<ShaderSourceSPIRV, DawnShaderModuleSPIRVOptionsDescriptor,
++                   ShaderModuleCompilationOptions, ShaderModuleCachePartitionXRIO>,
++            Branch<DawnShaderSourceSPIRV, DawnShaderModuleSPIRVOptionsDescriptor,
++                   ShaderModuleCompilationOptions, ShaderModuleCachePartitionXRIO>>()));
+ 
+     // Module type specific validation
+     switch (moduleType) {
+diff --git a/src/dawn/native/ShaderModule.cpp b/src/dawn/native/ShaderModule.cpp
+index e13538312bdd800ac42a9cc4c79c6729d3ce6160..ca3a68aeb98d42f4f84932c78b40e63e6ca52be0 100644
+--- a/src/dawn/native/ShaderModule.cpp
++++ b/src/dawn/native/ShaderModule.cpp
+@@ -1835,6 +1835,9 @@ ShaderModuleBase::ShaderModuleBase(DeviceBase* device,
+     if (const auto* compileOptions = descriptor.Get<ShaderModuleCompilationOptions>()) {
+         mStrictMath = compileOptions->strictMath;
+     }
++    if (const auto* cachePartition = descriptor.Get<ShaderModuleCachePartitionXRIO>()) {
++        mCachePartition = cachePartition->partition;
++    }
+ 
+     ShaderModuleHasher hasher;
+     // Hash the metadata.
+@@ -1846,6 +1849,9 @@ ShaderModuleBase::ShaderModuleBase(DeviceBase* device,
+     bool strictMathValue = mStrictMath.value_or(false);
+     hasher.Update(ByteSpanFromRef(strictMathAssigned));
+     hasher.Update(ByteSpanFromRef(strictMathValue));
++    // Modules of different cache partitions are different modules, so that neither the device's
++    // caches nor a backend's find one partition's compiled work for another.
++    hasher.Update(ByteSpanFromRef(mCachePartition));
+     // mInternalExtensions is a length-variable vector, so we need to hash its size and its content
+     // if any.
+     hasher.Update(ByteSpanFromRef(mInternalExtensions.size()));
+@@ -1998,6 +2004,10 @@ std::optional<bool> ShaderModuleBase::GetStrictMath() const {
+     return mStrictMath;
+ }
+ 
++uint32_t ShaderModuleBase::GetCachePartition() const {
++    return mCachePartition;
++}
++
+ const EntryPointMetadata& ShaderModuleBase::GetEntryPoint(absl::string_view entryPoint) const {
+     DAWN_ASSERT(HasEntryPoint(entryPoint));
+     return *mCompiledState.entryPoints.at(entryPoint);
+@@ -2013,7 +2023,8 @@ size_t ShaderModuleBase::ComputeContentHash() {
+ bool ShaderModuleBase::EqualityFunc::operator()(const ShaderModuleBase* a,
+                                                 const ShaderModuleBase* b) const {
+     bool membersEq = a->mType == b->mType && a->mOriginalSpirv == b->mOriginalSpirv &&
+-                     a->mWgsl == b->mWgsl && a->mStrictMath == b->mStrictMath;
++                     a->mWgsl == b->mWgsl && a->mStrictMath == b->mStrictMath &&
++                     a->mCachePartition == b->mCachePartition;
+     // Assert that the hash is equal if and only if the members are equal.
+     DAWN_ASSERT(membersEq == (a->mHash == b->mHash));
+     return membersEq;
+diff --git a/src/dawn/native/ShaderModule.h b/src/dawn/native/ShaderModule.h
+index bdfa5ed77b695d2f8da4ecc05d782ba907662f1a..2a8aed8e9a99c49178a9cd1e63f7fd41d0dd2e97 100644
+--- a/src/dawn/native/ShaderModule.h
++++ b/src/dawn/native/ShaderModule.h
+@@ -404,6 +404,10 @@ class ShaderModuleBase : public RefCountedWithExternalCount<ApiObjectBase>,
+ 
+     std::optional<bool> GetStrictMath() const;
+ 
++    // The cache partition a native client chained, or 0 for none. Modules of different partitions
++    // never share compiled work, in the device's caches or a backend's.
++    uint32_t GetCachePartition() const;
++
+     using ShaderModuleHasher = Sha3_256;
+     using ShaderModuleHash = ShaderModuleHasher::Output;
+     const ShaderModuleHash& GetHash() const;
+@@ -454,6 +458,8 @@ class ShaderModuleBase : public RefCountedWithExternalCount<ApiObjectBase>,
+     // Right now D3D uses strictness by default, and Vulkan/Metal use fast math by default.
+     std::optional<bool> mStrictMath;
+ 
++    uint32_t mCachePartition = 0;
++
+     const std::vector<tint::wgsl::Extension> mInternalExtensions;
+ 
+     struct TintData {
+diff --git a/src/dawn/native/metal/ShaderModuleMTL.mm b/src/dawn/native/metal/ShaderModuleMTL.mm
+index 5afa241c090c6af66eca92a63b42307b9ba2a264..35f1985f022e512127c182acd1f2c56ab575905b 100644
+--- a/src/dawn/native/metal/ShaderModuleMTL.mm
++++ b/src/dawn/native/metal/ShaderModuleMTL.mm
+@@ -536,6 +536,13 @@ MaybeError ShaderModule::CreateFunction(SingleShaderStage stage,
+         (*compileOptions).preserveInvariance = true;
+     }
+ 
++    // Metal hands any caller in the process a library it compiled before from the same source and
++    // options, so a partition's own macro, which the source never reads, keeps each partition's
++    // libraries apart.
++    if (const uint32_t partition = GetCachePartition(); partition != 0) {
++        (*compileOptions).preprocessorMacros = @{@"XRIO_PIPELINE_PARTITION" : @(partition)};
++    }
++
+     // TODO(433534277): Warn if the pipeline uses print but it is not available or enabled.
+ #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+     if (GetDevice()->IsToggleEnabled(Toggle::EnableShaderPrint)) {

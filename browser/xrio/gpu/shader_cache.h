@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "base/base64.h"
+#include "base/callback_list.h"
 #include "base/containers/lru_cache.h"
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
@@ -102,6 +103,25 @@ class BrowserContextShaders {
   void EndChannel(const base::UnguessableToken& browser_context,
                   bool channel_remains);
 
+  // A cache partition of no BrowserContext, for a client the GPU process ends
+  // itself, a window's display compositor, which draws in it
+  // (pipeline_partitions.h). Numbered as the BrowserContexts' are, so that no
+  // number names two partitions.
+  uint32_t NewPartition();
+
+  // Releases a partition from NewPartition() once its client has ended,
+  // through the release callbacks alone: no WebGL context names such a
+  // partition, so the device under ANGLE keeps nothing in it.
+  void ReleasePartition(uint32_t partition);
+
+  // Calls `released` with each cache partition released from now on, after
+  // the device under ANGLE has released it, for Graphite's pipelines, which
+  // the GPU process keeps by the same partitions. Partitions are released on
+  // the GPU main thread, where callbacks are added, and their subscriptions
+  // end, too.
+  base::CallbackListSubscription AddReleaseCallback(
+      ReleaseCachePartition released);
+
  private:
   struct Entries {
     Entries();
@@ -114,6 +134,13 @@ class BrowserContextShaders {
   // Evicts the least recently used of `entries` until they hold `limit` bytes.
   static void TrimEntries(Entries& entries, size_t limit);
 
+  // Numbers a partition, under the lock.
+  uint32_t NewPartitionLocked() EXCLUSIVE_LOCKS_REQUIRED(lock_);
+
+  // Releases a BrowserContext's `partition` everywhere it is kept, outside
+  // the lock.
+  void Release(uint32_t partition);
+
   // Drops an ended BrowserContext's entries once no channel of it remains, and
   // returns its cache partition, which the caller releases outside the lock,
   // or 0. `ended_by` names the end that came last, for the release's trace
@@ -123,6 +150,9 @@ class BrowserContextShaders {
                          const char* ended_by) EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   const ReleaseCachePartition release_cache_partition_;
+  // Not thread-safe: partitions are released, and callbacks added and
+  // removed, on the GPU main thread.
+  base::RepeatingCallbackList<void(uint32_t)> release_callbacks_;
   base::Lock lock_;
   std::map<base::UnguessableToken, Entries> entries_ GUARDED_BY(lock_);
   std::map<base::UnguessableToken, uint32_t> cache_partitions_
@@ -138,6 +168,12 @@ class BrowserContextShaders {
 // libraries, functions and pipeline states by them, each held until the
 // BrowserContext's entries go and then released with its last context.
 uint32_t WebGLCachePartition(const base::UnguessableToken& browser_context);
+
+// The pipeline partition (pipeline_partitions.h) in which the Graphite work of
+// `browser_context`'s renderers draws: the BrowserContext's cache partition,
+// or 0, the shared partition, for the browser's own work, whose channel names
+// no BrowserContext.
+uint32_t GraphitePartition(const base::UnguessableToken& browser_context);
 
 // Whether one of `channels` belongs to `browser_context`.
 template <typename Channels>

@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:55:36 +0000
+Subject: Keep WebGL's copy libraries per BrowserContext
+
+A WebGL context copies shared images, as for a texture of a video or
+of a canvas, on a GL context of its decoder's own, on which Ganesh
+draws the copies. That context named no cache partition, so ANGLE's
+Metal backend kept the libraries it compiled for it in the display's
+own partition.
+
+The copy context is now made in its BrowserContext's cache partition,
+as its WebGL contexts are.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipelines.test.ts on macOS, "a WebGL copy's conversion another Session's page made first costs a Session's page what a new one does"
+---
+ gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+index 69b9333b2baf406724bee1e7139dac85740d43c3..11ff5e0e8fc36c417c1c75c4d16c86f920a8822a 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+@@ -2175,6 +2175,10 @@ bool GLES2DecoderPassthroughImpl::LazySharedContextState::Initialize() {
+   attribs.robust_buffer_access = true;
+   attribs.allow_client_arrays = false;
+   attribs.allow_es_version_fallback = true;
++  // What ANGLE compiles for a renderer's copies is kept in its
++  // BrowserContext's cache partition, as for its WebGL contexts.
++  attribs.cache_partition =
++      xrio::WebGLCachePartition(impl_->client()->BrowserContextToken());
+   auto gl_context = gl::init::CreateGLContext(impl_->context_->share_group(),
+                                               gl_surface.get(), attribs);
+   if (!gl_context) {

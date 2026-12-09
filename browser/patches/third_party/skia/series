@@ -1,0 +1,4 @@
+# The patches of Xrio Browser to third_party/skia, applied in this order by
+# tools/import.sh. Written by tools/export.sh from the commits of its
+# xrio branch: change the commits, not this file.
+Keep-Graphite-pipelines-per-pipeline-partition.patch

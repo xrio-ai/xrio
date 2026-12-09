@@ -4,10 +4,12 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "base/base64.h"
+#include "base/callback_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/memory_pressure_listener_registry.h"
@@ -276,6 +278,75 @@ TEST(BrowserContextShadersTest, ReleasesACachePartitionOutsideItsLock) {
   shaders->CachePartition(a);
   shaders->EndBrowserContext(a, /*channel_remains=*/false);
   EXPECT_NE(given_while_releasing, 0u);
+}
+
+TEST(BrowserContextShadersTest, TellsReleaseCallbacksAfterTheDevice) {
+  std::vector<std::string> order;
+  BrowserContextShaders shaders(base::BindLambdaForTesting(
+      [&](uint32_t partition) { order.push_back("device"); }));
+  std::vector<uint32_t> heard;
+  const base::CallbackListSubscription subscription =
+      shaders.AddReleaseCallback(
+          base::BindLambdaForTesting([&](uint32_t partition) {
+            order.push_back("graphite");
+            heard.push_back(partition);
+          }));
+  const auto a = base::UnguessableToken::Create();
+  const uint32_t partition = shaders.CachePartition(a);
+  shaders.EndBrowserContext(a, /*channel_remains=*/true);
+  EXPECT_TRUE(heard.empty());
+  shaders.EndChannel(a, /*channel_remains=*/false);
+  EXPECT_EQ(heard, std::vector<uint32_t>{partition});
+  EXPECT_EQ(order, (std::vector<std::string>{"device", "graphite"}));
+}
+
+TEST(BrowserContextShadersTest, TellsNoReleaseCallbackWhoseSubscriptionEnded) {
+  BrowserContextShaders shaders(base::DoNothing());
+  int heard = 0;
+  std::optional<base::CallbackListSubscription> subscription =
+      shaders.AddReleaseCallback(
+          base::BindLambdaForTesting([&](uint32_t) { ++heard; }));
+  const auto a = base::UnguessableToken::Create();
+  shaders.CachePartition(a);
+  subscription.reset();
+  shaders.EndBrowserContext(a, /*channel_remains=*/false);
+  EXPECT_EQ(heard, 0);
+}
+
+TEST(BrowserContextShadersTest, NumbersAWindowsPartitionApartAndReleasesIt) {
+  std::vector<uint32_t> released;
+  BrowserContextShaders shaders(base::BindLambdaForTesting(
+      [&](uint32_t partition) { released.push_back(partition); }));
+  std::vector<uint32_t> heard;
+  const base::CallbackListSubscription subscription =
+      shaders.AddReleaseCallback(base::BindLambdaForTesting(
+          [&](uint32_t partition) { heard.push_back(partition); }));
+  const auto a = base::UnguessableToken::Create();
+  const uint32_t session = shaders.CachePartition(a);
+  const uint32_t window = shaders.NewPartition();
+  const uint32_t other_window = shaders.NewPartition();
+  EXPECT_NE(window, 0u);
+  EXPECT_NE(window, session);
+  EXPECT_NE(window, other_window);
+  EXPECT_NE(shaders.CachePartition(base::UnguessableToken::Create()), window);
+  shaders.ReleasePartition(window);
+  // No WebGL context names a window's partition, so the device keeps
+  // nothing in it to release.
+  EXPECT_TRUE(released.empty());
+  EXPECT_EQ(heard, std::vector<uint32_t>{window});
+  // The Session keeps its partition.
+  EXPECT_EQ(shaders.CachePartition(a), session);
+}
+
+TEST(BrowserContextShadersTest, GivesTheBrowsersOwnWorkTheSharedPipelines) {
+  EXPECT_EQ(GraphitePartition(base::UnguessableToken()), 0u);
+  const auto a = base::UnguessableToken::Create();
+  const uint32_t partition = GraphitePartition(a);
+  EXPECT_NE(partition, 0u);
+  EXPECT_EQ(GraphitePartition(a), partition);
+  // The process's own entries number it, as for its WebGL. Ending it would
+  // release it on a device under ANGLE this test has none of.
+  EXPECT_EQ(BrowserContextShaders::Get().CachePartition(a), partition);
 }
 
 // The decoder's callbacks, with the GPU process's program cache.
