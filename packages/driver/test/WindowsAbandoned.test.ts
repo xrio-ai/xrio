@@ -172,12 +172,13 @@ const holderIn = Effect.fn("holderIn")(function*(folder: string) {
       )
   )
   // Its working folder is opened as it starts to run, after Node's spawn event; its line comes once it runs.
-  const ready = yield* Effect.callback<string>((resume) => {
-    holder.stdout?.once("data", () => resume(Effect.succeed("ready")))
-    holder.once("exit", (code) => resume(Effect.succeed(`exited with ${code}`)))
-    holder.once("error", (error) => resume(Effect.succeed(`did not start: ${error.message}`)))
-  }).pipe(Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.succeed("said nothing within 10 s") }))
-  if (ready !== "ready") yield* Effect.die(`the holder ${ready}`)
+  yield* Effect.callback<void>((resume) => {
+    holder.stdout?.once("data", () => resume(Effect.void))
+    holder.once("exit", (code) => resume(Effect.die(`the holder exited with ${code}`)))
+    holder.once("error", (error) => resume(Effect.die(`the holder did not start: ${error.message}`)))
+  }).pipe(
+    Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("the holder said nothing within 10 s") })
+  )
 })
 
 /** Sets the environment variable `name` to `value`, or unsets it, until the scope closes, which sets it back. */
