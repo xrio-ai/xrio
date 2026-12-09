@@ -980,6 +980,88 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
+    "puts back a file at a launch's path in one move, never removing an entry that takes the name it was moved to",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        const moved = `${Launcher.removalOf(released)}-1`
+        // The real file system, but once the directory is first moved aside, a file of another's comes to its path,
+        // and should that file be put back by a link, a second's takes the name it was moved to right after.
+        const put = new Map<string, string>()
+        const replacing: FileSystem.FileSystem = {
+          ...actingOnFirstMove(fileSystem, () =>
+            Effect.andThen(
+              fileSystem.writeFileString(released, "another's"),
+              Effect.sync(() => void put.set(released, "another's"))
+            )),
+          link: (from, to) =>
+            Effect.andThen(
+              fileSystem.link(from, to),
+              from === moved
+                ? fileSystem.remove(moved).pipe(
+                  Effect.andThen(fileSystem.writeFileString(moved, "a second's")),
+                  Effect.andThen(Effect.sync(() => void put.set(moved, "a second's")))
+                )
+                : Effect.void
+            )
+        }
+
+        yield* sweep(directory).pipe(Effect.provideService(FileSystem.FileSystem, replacing))
+        assert.strictEqual(put.get(released), "another's", "a file came to its path")
+        for (const [path, text] of put) assert.strictEqual(yield* fileSystem.readFileString(path), text, path)
+        assert.deepStrictEqual(
+          (yield* fileSystem.readDirectory(directory)).toSorted(),
+          [...put.keys()].map((path) => basename(path)).toSorted(),
+          "nothing else left"
+        )
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "moves a released directory aside to the next name where an entry holds its first, which it leaves",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        const taken = Launcher.removalOf(released)
+        yield* fileSystem.writeFileString(taken, "a user's own")
+
+        yield* sweep(directory)
+        assert.strictEqual(yield* fileSystem.readFileString(released), UserDataDir.placeholderText, "removed")
+        assert.strictEqual(yield* fileSystem.readFileString(taken), "a user's own", "left as it was")
+        assert.deepStrictEqual(
+          (yield* fileSystem.readDirectory(directory)).toSorted(),
+          [basename(released), basename(taken)].toSorted()
+        )
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "leaves a released directory whose first eight names to move aside to are all held, and each entry that holds one",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        const taken = [0, 1, 2, 3, 4, 5, 6, 7].map((index) =>
+          index === 0 ? Launcher.removalOf(released) : `${Launcher.removalOf(released)}-${index}`
+        )
+        for (const path of taken) yield* fileSystem.writeFileString(path, basename(path))
+
+        yield* sweep(directory)
+        assert.deepStrictEqual(
+          (yield* fileSystem.readDirectory(released)).toSorted(),
+          [launcherHold, "user-data"].toSorted(),
+          "left"
+        )
+        for (const path of taken) assert.strictEqual(yield* fileSystem.readFileString(path), basename(path))
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
     "leaves a folder another process puts in a day-old placeholder's place as the sweep judges its age, where it is",
     () =>
       Effect.gen(function*() {
@@ -1039,21 +1121,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
-    "warns, naming both paths, when it cannot put back a file another process puts at a launch's path after its directory is moved aside, and leaves it",
+    "warns, naming both paths, when an entry comes to a launch's path before it can put back a file another process put there, and leaves both",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { directory } = yield* Launcher.temporaryDirectory()
         const released = yield* launchDirectoryIn(directory, true)
-        // As the case above it, but the link that puts the file back is refused.
-        let replaced = false
+        // As the case above it, but once that file is moved aside in turn, a third's comes to the path before the
+        // file can be put back.
+        let looks = 0
         const replacing: FileSystem.FileSystem = {
-          ...actingOnFirstMove(fileSystem, () =>
+          ...fileSystem,
+          lstat: (path) =>
             Effect.suspend(() => {
-              replaced = true
-              return fileSystem.writeFileString(released, "another's")
-            })),
-          link: (from) => Effect.fail(refusedOn("link", from))
+              if (!basename(path).startsWith("xrio-removed-")) return fileSystem.lstat(path)
+              looks += 1
+              const first = looks === 1 ? fileSystem.writeFileString(released, "another's") : Effect.void
+              const second = looks === 2 ? fileSystem.writeFileString(released, "a third's") : Effect.void
+              return Effect.andThen(Effect.andThen(first, second), fileSystem.lstat(path))
+            })
         }
         const warned: Array<{ readonly path: unknown; readonly moved: unknown }> = []
         const logger = Logger.make((entry) => {
@@ -1067,8 +1153,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
           Effect.provideService(References.MinimumLogLevel, "All")
         )
         const moved = `${Launcher.removalOf(released)}-1`
-        assert.isTrue(replaced, "moved aside once")
+        assert.isAtLeast(looks, 2, "moved aside twice")
         assert.strictEqual(yield* fileSystem.readFileString(moved), "another's", "left where it was moved")
+        assert.strictEqual(yield* fileSystem.readFileString(released), "a third's", "left as it was")
         assert.deepStrictEqual(warned, [{ path: released, moved }])
       })
   )

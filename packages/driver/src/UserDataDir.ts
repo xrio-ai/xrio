@@ -4,7 +4,14 @@ import { rmdir } from "node:fs/promises"
 import { connect, createServer, type Server } from "node:net"
 import { hostname, tmpdir } from "node:os"
 import { basename, dirname, join, sep, win32 } from "node:path"
-import { firstFfiRelease, folderNameOf, type Functions, functionsOf, windowsReadingOf } from "xrio-contract/windows"
+import {
+  firstFfiRelease,
+  folderNameOf,
+  type Functions,
+  functionsOf,
+  moveWithoutReplacing,
+  windowsReadingOf
+} from "xrio-contract/windows"
 import { decimal, statusField } from "./ProcStatus.ts"
 
 /**
@@ -177,28 +184,30 @@ const wideName = (path: string) => Buffer.from(`${win32.toNamespacedPath(path)}\
 
 /**
  * Moves the entry at `from` to `to`, a name in the same folder. On Windows,
- * it fails where an entry already holds `to`, which stays as it was: it is
- * `MoveFileExW` asked with no flags, which refuses an occupied name in the
- * same step as the move, where Node's `rename` asks it to replace a file
- * there. On Linux and macOS it is `rename`, which replaces a file at `to`:
- * Node has no move there that refuses one, and both names are in the
- * system's temporary folder, whose sticky bit lets no other account rename
- * or replace this user's entries, so only this user's own program can put
- * files at both.
+ * it fails, with `AlreadyExists`, where an entry already holds `to`, which
+ * stays as it was (the contract's `moveWithoutReplacing`), where Node's
+ * `rename` asks Windows to replace a file there. On Linux and macOS it is
+ * `rename`, which replaces a file at `to`, since Node has no move there that
+ * refuses one. In a temporary folder with the sticky bit, as `/tmp` is, no
+ * other account can rename or replace this user's entries, so only this
+ * user's own program can put files at both names. In a `TMPDIR` that other
+ * accounts can write in without the sticky bit, nothing a launch makes there
+ * is kept from them, at this name or any other.
  */
 const moveToFreeName = Effect.fn("UserDataDir.moveToFreeName")(function*(from: string, to: string) {
   if (holdsDirectories) return yield* (yield* FileSystem.FileSystem).rename(from, to)
-  const failed = (description: string) =>
-    PlatformError.systemError({
-      _tag: "Unknown",
-      module: "UserDataDir",
-      method: "moveToFreeName",
-      pathOrDescriptor: from,
-      description
-    })
-  const kernel = yield* windowsKernel().pipe(Effect.mapError((error) => failed(error.reason)))
-  if (kernel.MoveFileExW(wideName(from), wideName(to), 0) !== 0) return yield* Effect.void
-  return yield* failed(`Windows did not move it to ${to}, which an entry may hold`)
+  const kernel = yield* windowsKernel().pipe(
+    Effect.mapError((error) =>
+      PlatformError.systemError({
+        _tag: "Unknown",
+        module: "UserDataDir",
+        method: "moveToFreeName",
+        pathOrDescriptor: from,
+        description: error.reason
+      })
+    )
+  )
+  return yield* moveWithoutReplacing(kernel.MoveFileExW, from, to)
 })
 
 /**
@@ -536,17 +545,22 @@ const succeeded = <E, R>(operation: Effect.Effect<void, E, R>) =>
 
 /**
  * Puts back at `path` the entry that a removal moved to `moved` and found
- * not to be what it removes, by a link made at `path` that never replaces an
- * entry there, then the removal of the name `moved`, so that nothing at
- * `path` is overwritten and nothing is removed but a second name. Where it
- * cannot, as when the file system refuses or an entry has come to `path`
- * meanwhile, the entry stays at `moved`, never removed, and a warning names
- * both paths.
+ * not to be what it removes, never replacing an entry at `path`. On Windows,
+ * by one move that refuses an occupied name (`moveToFreeName`), so that
+ * nothing is removed. On Linux and macOS, where a move would replace a file,
+ * by a link made at `path`, which never replaces an entry there, then the
+ * removal of the name `moved`, which removes an entry put at `moved` between
+ * the two, as only this user's own program can in a temporary folder with
+ * the sticky bit (`moveToFreeName`). Where it cannot, as when the file system
+ * refuses or an entry has come to `path` meanwhile, the entry stays at
+ * `moved`, never removed, and a warning names both paths.
  */
 const putBack = Effect.fn("UserDataDir.putBack")(function*(moved: string, path: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  yield* fileSystem.link(moved, path).pipe(
-    Effect.andThen(fileSystem.remove(moved)),
+  const restored = holdsDirectories
+    ? fileSystem.link(moved, path).pipe(Effect.andThen(fileSystem.remove(moved)))
+    : moveToFreeName(moved, path)
+  yield* restored.pipe(
     Effect.catch((error) =>
       Effect.logWarning("Could not put back an entry moved from a launch's path, which stays where it was moved")
         .pipe(Effect.annotateLogs({ path, moved, reason: error.message }))
@@ -555,30 +569,55 @@ const putBack = Effect.fn("UserDataDir.putBack")(function*(moved: string, path: 
 })
 
 /**
- * Moves the directory at `path` to `aside`, and says how it went: `moved`;
- * `refused`, where the move fails, as when another Engine starting has
- * taken it first, a process keeps a file in it open, or, on Windows, an
- * entry already holds `aside`, which is left as it was (`moveToFreeName`);
- * or `notDirectory`,
- * where what the rename moved is no directory, as a file another process put
- * at `path` after it was judged, which is put back (`putBack`) and never
- * removed. What it moved but cannot look at counts as moved: the removal
- * looks at it again on Windows and fails, with its warning, where the look is
- * refused (`removeTree`); on Linux and macOS, a look and a removal are
- * refused alike, by the folder that holds the entry.
+ * How many names a move aside tries (`moveDirectoryAside`), each further one
+ * only where an entry holds the one before: enough for what only this user's
+ * own program can put there, and few enough that a sweep never loops on it.
  */
-const moveDirectoryAside = Effect.fn("UserDataDir.moveDirectoryAside")(function*(path: string, aside: string) {
+const asideTries = 8
+
+/** The `index`th name a directory at `path` is moved aside to: `asideOf(path)`, then with `-1`, `-2` and on. */
+const asideAt = (path: string, index: number) => index === 0 ? asideOf(path) : `${asideOf(path)}-${index}`
+
+/** How a move aside went (`moveDirectoryAside`), with the index of the next name a later move tries (`asideAt`). */
+type MovedAside =
+  | { readonly outcome: "moved"; readonly aside: string; readonly next: number }
+  | { readonly outcome: "refused" | "notDirectory"; readonly next: number }
+
+/**
+ * Moves the directory at `path` aside, to the first name from the `first`th
+ * (`asideAt`) that no entry holds, and says how it went: `moved`, with the
+ * name; `refused`, where the move fails, as when another Engine starting has
+ * taken it first or a process keeps a file in it open, or where `asideTries`
+ * names in a row are held; or `notDirectory`, where what the move moved is no
+ * directory, as a file another process put at `path` after it was judged,
+ * which is put back (`putBack`) and never removed. A name another entry
+ * holds, which fails the move on Windows (`moveToFreeName`), is left as it
+ * is, and the next one tried. What it moved but cannot look at counts as
+ * moved: the removal looks at it again on Windows and fails, with its
+ * warning, where the look is refused (`removeTree`); on Linux and macOS, a
+ * look and a removal are refused alike, by the folder that holds the entry.
+ */
+const moveDirectoryAside = Effect.fn("UserDataDir.moveDirectoryAside")(function*(path: string, first: number) {
   const fileSystem = yield* FileSystem.FileSystem
-  if (!(yield* succeeded(moveToFreeName(path, aside)))) return "refused" as const
-  const moved = yield* fileSystem.lstat(aside).pipe(Effect.option)
-  if (Option.isNone(moved) || moved.value.type === "Directory") return "moved" as const
-  yield* putBack(aside, path)
-  return "notDirectory" as const
+  for (let index = first; index < first + asideTries; index++) {
+    const aside = asideAt(path, index)
+    const failure = yield* moveToFreeName(path, aside).pipe(Effect.flip, Effect.option)
+    if (Option.isSome(failure) && failure.value.reason._tag === "AlreadyExists") continue
+    if (Option.isSome(failure)) return { outcome: "refused", next: index + 1 } satisfies MovedAside
+    const moved = yield* fileSystem.lstat(aside).pipe(Effect.option)
+    if (Option.isNone(moved) || moved.value.type === "Directory") {
+      return { outcome: "moved", aside, next: index + 1 } satisfies MovedAside
+    }
+    yield* putBack(aside, path)
+    return { outcome: "notDirectory", next: index + 1 } satisfies MovedAside
+  }
+  return { outcome: "refused", next: first + asideTries } satisfies MovedAside
 })
 
-/** Moves a directory aside (`asideOf`) and removes it, unless another Engine starting has taken it first. */
+/** Moves a directory aside (`moveDirectoryAside`) and removes it, unless another Engine starting has taken it first. */
 const removeAside = Effect.fn("UserDataDir.removeAside")(function*(path: string) {
-  if ((yield* moveDirectoryAside(path, asideOf(path))) === "moved") yield* remove(asideOf(path))
+  const moved: MovedAside = yield* moveDirectoryAside(path, 0)
+  if (moved.outcome === "moved") yield* remove(moved.aside)
 })
 
 /**
@@ -605,16 +644,17 @@ const removeBehindFile = Effect.fn("UserDataDir.removeBehindFile")(function*(pat
   const fileSystem = yield* FileSystem.FileSystem
   const moved: Array<string> = []
   const text = holdsDirectories ? "" : placeholderText
+  let next = 0
   while (!(yield* succeeded(fileSystem.writeFileString(path, text, { flag: "wx" })))) {
-    const aside = moved.length === 0 ? asideOf(path) : `${asideOf(path)}-${moved.length}`
-    const outcome = yield* moveDirectoryAside(path, aside)
-    if (outcome !== "moved") {
+    const aside: MovedAside = yield* moveDirectoryAside(path, next)
+    next = aside.next
+    if (aside.outcome !== "moved") {
       // Another Engine starting may have taken it first, or a directory put back is held; what is no directory is left.
-      if (outcome === "refused" && !holdsDirectories && moved.length > 0) yield* markPutBack(path)
+      if (aside.outcome === "refused" && !holdsDirectories && moved.length > 0) yield* markPutBack(path)
       break
     }
-    if (!holdsDirectories && moved.length > 0) yield* markPutBack(aside)
-    moved.push(aside)
+    if (!holdsDirectories && moved.length > 0) yield* markPutBack(aside.aside)
+    moved.push(aside.aside)
   }
   for (const aside of moved) yield* remove(aside)
 })
