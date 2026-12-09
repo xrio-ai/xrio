@@ -130,10 +130,10 @@ export const setEarlyHintsIgnored = Effect.fn("BrowserContext.setEarlyHintsIgnor
 
 /**
  * Tells Xrio Browser that the client answers the page's next navigation from
- * DevTools to `url` itself, before its request is sent, as the Engine answers
- * its arrival through a redirecting page. Send it right before that
- * navigation's `Page.navigate`. Only Xrio Browser knows the command; any
- * other Chrome refuses it. See `Xrio.MarkAnsweredNavigationParams`.
+ * DevTools to `url` itself, before its request is sent, as a client does that
+ * sends a navigation through a redirecting page it answers itself. Send it
+ * right before that navigation's `Page.navigate`. Only Xrio Browser knows the
+ * command; any other Chrome refuses it. See `Xrio.MarkAnsweredNavigationParams`.
  */
 export const markAnsweredNavigation = Effect.fn("BrowserContext.markAnsweredNavigation")(
   function*(browserContext: BrowserContext, targetId: Target.TargetID, url: string) {
