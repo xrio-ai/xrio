@@ -206,6 +206,23 @@ describe("removedLaunchDirectory", () => {
     assert.strictEqual(closed, given, "every handle it opened is closed")
   })
 
+  it("closes the launcher's file's handle when reading what it is throws", () => {
+    const root = directory()
+    root.entries.set(hex("xrio-launcher"), file())
+    const { calls, counts, rootHandle } = standIn(root)
+    const throwing: WalkCalls = {
+      ...calls,
+      kindOf: () => {
+        throw new Error("a stand-in's failure")
+      }
+    }
+
+    assert.throws(() => removedLaunchDirectory(throwing, rootHandle, wide("xrio-launcher")), "a stand-in's failure")
+    const { given, closed } = counts()
+    assert.strictEqual(given, 1, "the launcher's file was opened")
+    assert.strictEqual(closed, given, "and closed")
+  })
+
   it("creates the launcher's file again where Windows refuses the directory's own removal, and says when it cannot", () => {
     for (const refusesCreation of [false, true]) {
       const root = directory()

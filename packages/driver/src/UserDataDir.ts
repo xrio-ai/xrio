@@ -5,7 +5,7 @@ import { hostname, tmpdir } from "node:os"
 import { basename, dirname, join, sep, win32 } from "node:path"
 import { folderNameOf, type Functions, windowsReadingOf } from "xrio-contract/windows"
 import { decimal, statusField } from "./ProcStatus.ts"
-import { type Identity, openFunctions, problemOf, REMOVAL, sameIdentity } from "./WindowsDirectory.ts"
+import { DELETE, type Identity, openFunctions, problemOf, sameIdentity } from "./WindowsDirectory.ts"
 import { Calls, type Operations, type WindowsCallFailed } from "./WindowsDirectoryCalls.ts"
 
 /**
@@ -330,7 +330,7 @@ const removeHeld = Effect.fn("UserDataDir.removeHeld")(function*(path: string, o
   const fileSystem = yield* FileSystem.FileSystem
   const calls = asFileSystemCalls(yield* Calls, "removeHeld", path)
   const opened = yield* Effect.acquireRelease(
-    calls.open(path, REMOVAL),
+    calls.open(path, DELETE),
     ({ handle }) => handle === undefined ? Effect.void : Effect.ignore(calls.close(handle))
   )
   if (opened.handle === undefined) {

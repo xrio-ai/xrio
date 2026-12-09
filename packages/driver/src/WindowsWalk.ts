@@ -164,7 +164,8 @@ export const removedAll = (calls: WalkCalls, directory: bigint, names: ReadonlyA
  * `names`, opened through `calls` relative to that handle: the entry of
  * exactly the name `marker`, as the launcher creates it, and only where it
  * is a file, as its handle shows; its handle, which shares no removal, or
- * undefined. An entry of the same name but its case, which a directory with
+ * undefined, the handle closed otherwise, should a call throw too. An entry
+ * of the same name but its case, which a directory with
  * names of case of their own can hold beside it, or which a directory
  * without them gives for that name, is no launcher's file.
  */
@@ -177,9 +178,13 @@ const launcherFileIn = (
   if (!names.some((name) => name.equals(marker))) return undefined
   const handle = calls.open(directory, marker)
   if (handle === undefined) return undefined
-  if (calls.kindOf(handle) === "file") return handle
-  calls.close(handle)
-  return undefined
+  let handedOn = false
+  try {
+    handedOn = calls.kindOf(handle) === "file"
+    return handedOn ? handle : undefined
+  } finally {
+    if (!handedOn) calls.close(handle)
+  }
 }
 
 /**

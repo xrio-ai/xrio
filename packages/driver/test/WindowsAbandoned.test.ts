@@ -37,6 +37,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync
@@ -481,7 +482,7 @@ const junctionInPlace = (folder: string, target: string) => {
  * and gives what lets it go. It listens from when it is made, until the
  * scope closes.
  */
-const heldRemovals = Effect.gen(function*() {
+const heldRemovals = Effect.fn("heldRemovals")(function*() {
   let gate: Int32Array | undefined
   let waiting: ((gate: Int32Array) => void) | undefined
   yield* Effect.acquireRelease(
@@ -1087,6 +1088,41 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
 
         yield* sweep(directory)
         assert.isFalse(yield* fileSystem.exists(again), "removed by a later sweep")
+      }),
+    { timeout: 30_000 }
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "warns, naming the directory, when a file of its launcher's file's name in another case holds that name in a directory put back as it was removed",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        const again = `${Launcher.removalOf(released)}-1`
+        // The real file system, but once the directory is moved aside, a writer puts a directory back at its path with
+        // a file of the launcher's file's name in another case, which takes that name where names have no case of their
+        // own, and which no sweep takes as the launcher's file.
+        const other = launcherHold.toUpperCase()
+        const late = actingOnFirstMove(fileSystem, () =>
+          fileSystem.makeDirectory(released).pipe(
+            Effect.andThen(fileSystem.writeFileString(join(released, other), ""))
+          ))
+        const warned: Array<string> = []
+        const logger = Logger.make((entry) => {
+          const named = entry.fiber.getRef(References.CurrentLogAnnotations)["directory"]
+          if (entry.logLevel === "Warn") {
+            warned.push(`${String(entry.message)} ${String(named)}`)
+          }
+        })
+
+        yield* sweep(directory).pipe(
+          Effect.provideService(FileSystem.FileSystem, late),
+          Effect.provide(Logger.layer([logger])),
+          Effect.provideService(References.MinimumLogLevel, "All")
+        )
+        assert.include(warned, `Could not give a directory put back at a launch's path its launcher's file ${again}`)
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(again), [other], "left where it was moved, as it was")
       }),
     { timeout: 30_000 }
   )
@@ -1823,6 +1859,55 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
+    "keeps the read-only attribute of a file whose other name outlives the profile, where Windows offers no removal of a read-only entry in one call",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const outside = join(yield* fileSystem.makeTempDirectoryScoped(), "outside")
+        writeFileSync(outside, "another's")
+        // The real calls, but Windows refuses `FileDispositionInfoEx`, as one before Windows 10's 1809 release does.
+        const older = watchingCalls({ refusesRemovalOfReadOnly: true })
+        const launch = yield* Scope.make()
+        const { userDataDir } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(launch),
+          Effect.provideService(WindowsDirectoryCalls.Calls, older)
+        )
+        // A second name of a file of another's, in the profile; Node sets Windows' read-only attribute, which is the
+        // file's, on both names, where no one may write.
+        linkSync(outside, join(userDataDir, "linked"))
+        chmodSync(outside, 0o444)
+
+        yield* Scope.close(launch, Exit.void)
+        assert.isTrue(yield* onlyPlaceholders(directory), "its directory is gone, a placeholder in its place")
+        assert.strictEqual(readFileSync(outside, "utf8"), "another's", "the other name is left")
+        assert.strictEqual(statSync(outside).mode & 0o222, 0, "and still read-only")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "removes a file whose access list allows its removal and denies writing its attributes, by a close and by a sweep",
+    () =>
+      Effect.gen(function*() {
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const user = `${process.env["USERDOMAIN"] ?? ""}\\${process.env["USERNAME"] ?? ""}`
+        const denyingAttributes = (file: string) => {
+          writeFileSync(file, "the profile's")
+          execFileSync(icacls, [file, "/deny", `${user}:(WA)`])
+        }
+        const launch = yield* Scope.make()
+        const { userDataDir } = yield* UserDataDir.make(directory).pipe(Scope.provide(launch))
+        denyingAttributes(join(userDataDir, "file"))
+        const released = yield* launchDirectoryIn(directory, true)
+        denyingAttributes(join(released, "user-data", "file"))
+
+        yield* Scope.close(launch, Exit.void)
+        yield* sweep(directory)
+        assert.isTrue(yield* onlyPlaceholders(directory), "both gone, a placeholder in the place of each")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
     "removes a large launch's directory as it closes",
     () =>
       Effect.gen(function*() {
@@ -1848,7 +1933,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
       Effect.gen(function*() {
         const { directory } = yield* Launcher.temporaryDirectory()
         // A worker that holds each removal until the case lets it go, as a call a real-time scanner holds would.
-        const held = yield* heldRemovals
+        const held = yield* heldRemovals()
         const launch = yield* Scope.make()
         yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
@@ -1883,7 +1968,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         const released = yield* launchDirectoryIn(directory, true)
         yield* fileSystem.makeDirectory(join(released, "user-data", "Default"))
         yield* fileSystem.writeFileString(join(released, "user-data", "Default", "file"), "the profile's")
-        const held = yield* heldRemovals
+        const held = yield* heldRemovals()
         const sweeping = yield* Effect.forkChild(
           sweep(directory).pipe(Effect.provideService(WindowsDirectoryCalls.Calls, held.calls))
         )
