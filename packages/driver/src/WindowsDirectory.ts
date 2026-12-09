@@ -220,12 +220,13 @@ export interface OpenedEntry {
  * that name, to list it, if it is a directory, read it, if a file, and read its
  * attributes, with `access` beside them, sharing no removal, so that while the
  * handle is open no other process can rename, remove or replace it; and reads
- * what it is from that handle (`kindOf`). The listing right is what makes the
+ * what it is from that handle (`kindOf`), the handle closed should that read
+ * throw. The listing right is what makes the
  * hold on a directory: Windows checks no sharing against an open for
  * attributes alone, so such a handle keeps nothing from moving.
  */
 export const openEntry = (
-  kernel: Pick<Functions["kernel"], "CreateFileW" | "GetFileInformationByHandleEx">,
+  kernel: Pick<Functions["kernel"], "CreateFileW" | "GetFileInformationByHandleEx" | "CloseHandle">,
   path: Buffer,
   access = 0
 ): OpenedEntry => {
@@ -241,7 +242,14 @@ export const openEntry = (
   if (handle === 0n || BigInt.asUintN(64, handle) === INVALID_HANDLE_VALUE) {
     return { handle: undefined, kind: undefined }
   }
-  return { handle, kind: kindOf(kernel, handle) }
+  let handedOn = false
+  try {
+    const opened: OpenedEntry = { handle, kind: kindOf(kernel, handle) }
+    handedOn = true
+    return opened
+  } finally {
+    if (!handedOn) kernel.CloseHandle(handle)
+  }
 }
 
 /**
@@ -279,9 +287,12 @@ export const problemOf = (opened: OpenedEntry) => {
  * (`FileBasicInfo`) through a second handle on the same entry, opened for
  * that alone (`reopened`): `handle` asks no right to write attributes, which
  * an entry's access list may deny while it allows the entry's removal. The
- * attribute is set again where Windows still refuses the removal, and where
- * the file has another name than this one, as a hard link elsewhere, which
- * outlives this name's removal: attributes are the file's, not a name's.
+ * attribute is set again where Windows still refuses the removal. It is
+ * cleared only where the file is shown to have this one name: attributes are
+ * the file's, not a name's, so clearing it for a file with another name, as a
+ * hard link elsewhere, which outlives this name's removal, would leave that
+ * name writable should Windows then refuse to set it again. Such a file is
+ * left, with the directory that holds it.
  */
 export const disposed = (calls: WindowsFunctions, handle: bigint) => {
   if (calls.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO_EX, removalFlags(), 4) !== 0) return true
@@ -290,13 +301,13 @@ export const disposed = (calls: WindowsFunctions, handle: bigint) => {
   if (calls.GetFileInformationByHandleEx(handle, FILE_BASIC_INFO, basic, basic.byteLength) === 0) return removed()
   const attributes = basic.readUInt32LE(BASIC_ATTRIBUTES_AT)
   if ((attributes & FILE_ATTRIBUTE_READONLY) === 0) return removed()
-  const onlyName = namesOf(calls, handle) === 1
+  if (namesOf(calls, handle) !== 1) return false
   const writer = reopened(calls, handle, FILE_WRITE_ATTRIBUTES)
   if (writer === undefined) return false
   try {
     if (!setAttributes(calls, writer, (attributes & ~FILE_ATTRIBUTE_READONLY) >>> 0)) return false
     const gone = removed()
-    if (!gone || !onlyName) setAttributes(calls, writer, attributes)
+    if (!gone) setAttributes(calls, writer, attributes)
     return gone
   } finally {
     calls.CloseHandle(writer)
@@ -388,26 +399,44 @@ const objectAttributes = (root: bigint, name: Buffer, getRawPointer: (buffer: Bu
  * handle, never by a path, so that no folder above it is read again: a
  * directory changed into a junction in place, once emptied, holds no entries
  * of its own, and nothing it points to is reached. As itself, never through a
- * link or a junction, with the same rights and sharing as `openEntry`, and
- * the right to remove it; gives the handle, or undefined where it cannot be
- * opened.
+ * link or a junction, with the sharing of `openEntry`, the right to remove it
+ * and to read its attributes; gives the handle, or undefined where it cannot
+ * be opened. A directory is opened with the right to list it too, which makes
+ * the hold on it, and a file without it: on a file that right is the one to
+ * read its data, which an access list may deny while it allows the file's
+ * removal. Each open asks Windows for its kind (`FILE_DIRECTORY_FILE`,
+ * `FILE_NON_DIRECTORY_FILE`), so an entry swapped for one of the other kind
+ * between the two is refused, not opened with the wrong rights.
  */
 const openRelative = (calls: WindowsFunctions, parent: bigint, name: Buffer) => {
+  const asDirectory = openRelativeAs(calls, parent, name, FILE_LIST_DIRECTORY, FILE_DIRECTORY_FILE)
+  if (asDirectory !== STATUS_NOT_A_DIRECTORY) return typeof asDirectory === "bigint" ? asDirectory : undefined
+  const asFile = openRelativeAs(calls, parent, name, 0, FILE_NON_DIRECTORY_FILE)
+  return typeof asFile === "bigint" ? asFile : undefined
+}
+
+/**
+ * One open of `openRelative`'s, with `access` beside the rights to remove
+ * the entry and read its attributes, and `kind`, the option that asks
+ * Windows for a directory or for anything else; the handle, or the status
+ * Windows refused it with.
+ */
+const openRelativeAs = (calls: WindowsFunctions, parent: bigint, name: Buffer, access: number, kind: number) => {
   const handle = Buffer.alloc(8)
   const status = calls.NtCreateFile(
     handle,
-    (DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE) >>> 0,
+    (DELETE | access | FILE_READ_ATTRIBUTES | SYNCHRONIZE) >>> 0,
     objectAttributes(parent, name, calls.getRawPointer),
     Buffer.alloc(IO_STATUS_BLOCK_SIZE),
     0n,
     0,
     FILE_SHARE_READ | FILE_SHARE_WRITE,
     FILE_OPEN,
-    FILE_OPEN_REPARSE_POINT_OPTION | FILE_SYNCHRONOUS_IO_NONALERT,
+    kind | FILE_OPEN_REPARSE_POINT_OPTION | FILE_SYNCHRONOUS_IO_NONALERT,
     0n,
     0
   )
-  return status === 0 ? handle.readBigUInt64LE(0) : undefined
+  return status === 0 ? handle.readBigUInt64LE(0) : status
 }
 
 /** Windows' own calls, as the walk asks them (`WindowsWalk.WalkCalls`), through `calls`. */
@@ -573,6 +602,8 @@ const FILE_SYNCHRONOUS_IO_NONALERT = 0x20
 const FILE_OPEN_REPARSE_POINT_OPTION = 0x00200000
 /** `NtCreateFile`'s status where an entry already holds the name it was to make. */
 const STATUS_OBJECT_NAME_COLLISION = 0xc0000035
+/** `NtCreateFile`'s status where an open asks for a directory and the entry is none. */
+const STATUS_NOT_A_DIRECTORY = 0xc0000103
 /**
  * The sizes of `OBJECT_ATTRIBUTES`, `UNICODE_STRING` and `IO_STATUS_BLOCK`
  * on a 64-bit Windows, where the fields set here are in them, and where

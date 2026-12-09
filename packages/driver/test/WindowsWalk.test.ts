@@ -5,6 +5,7 @@
 // (`WindowsAbandoned.test.ts`).
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
+import { openEntry } from "../src/WindowsDirectory.ts"
 import {
   directoryNames,
   type EntryKind,
@@ -221,6 +222,23 @@ describe("removedLaunchDirectory", () => {
     const { given, closed } = counts()
     assert.strictEqual(given, 1, "the launcher's file was opened")
     assert.strictEqual(closed, given, "and closed")
+  })
+
+  it("closes an entry's handle, opened by its path, when reading what it is throws", () => {
+    const closed: Array<bigint> = []
+    const kernel = {
+      CreateFileW: () => 7n,
+      GetFileInformationByHandleEx: () => {
+        throw new Error("a stand-in's failure")
+      },
+      CloseHandle: (handle: bigint) => {
+        closed.push(handle)
+        return 1
+      }
+    }
+
+    assert.throws(() => openEntry(kernel, wide("C:\\launch")), "a stand-in's failure")
+    assert.deepStrictEqual(closed, [7n], "the handle it was given is closed")
   })
 
   it("creates the launcher's file again where Windows refuses the directory's own removal, and says when it cannot", () => {
