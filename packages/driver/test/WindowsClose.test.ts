@@ -10,6 +10,7 @@ import { assert, layer } from "@effect/vitest"
 import { Effect, FileSystem, Logger, References } from "effect"
 import { dirname } from "node:path"
 import * as Browser from "../src/Browser.ts"
+import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
 import { standInBrowser } from "./StandInBrowser.ts"
 
@@ -56,8 +57,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("a browser's close on W
         const { userDataDir, logged } = yield* launchAndClose(yield* standInBrowser(0, 300, 2_000))
         assert.strictEqual(
           yield* fileSystem.readFileString(dirname(userDataDir)),
-          "",
-          "its launch's directory is removed, an empty file in its place"
+          UserDataDir.placeholderText,
+          "its launch's directory is removed, a placeholder in its place"
         )
         for (const warning of [childrenLeft, removalFailed]) assert.notInclude(logged, warning)
       }),
@@ -76,8 +77,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("a browser's close on W
         const { userDataDir, logged } = yield* launchAndClose(yield* standInBrowser(0, "ignoresClose", 60_000))
         assert.strictEqual(
           yield* fileSystem.readFileString(dirname(userDataDir)),
-          "",
-          "its launch's directory is removed, an empty file in its place"
+          UserDataDir.placeholderText,
+          "its launch's directory is removed, a placeholder in its place"
         )
         assert.notInclude(logged, childrenLeft)
       }),
@@ -103,8 +104,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("a browser's close on W
         )
         assert.strictEqual(
           yield* fileSystem.readFileString(dirname(userDataDir)),
-          "",
-          "its launch's directory is removed, an empty file in its place"
+          UserDataDir.placeholderText,
+          "its launch's directory is removed, a placeholder in its place"
         )
         assert.notInclude(logged, childrenLeft)
       }),
