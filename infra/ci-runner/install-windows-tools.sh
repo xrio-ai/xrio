@@ -25,12 +25,26 @@ fetch() {
   echo "$3  $RUNNER_TEMP/$2" | sha256sum -c -
 }
 
+# Extracts the zip $RUNNER_TEMP/$1 into the new folder $RUNNER_TEMP/$2 with
+# Windows' own tar, a bsdtar that reads zips: some runner images' Git for
+# Windows has no unzip, and its own tar, GNU tar, reads no zip. Named by its
+# full path, so that Git's tar is never the one run.
+windows_tar=$(cygpath -u 'C:\Windows\System32\tar.exe')
+extract() {
+  if [[ ! -f $windows_tar ]]; then
+    echo "install-windows-tools.sh: cannot extract $1: Windows' tar is missing at $windows_tar" >&2
+    exit 1
+  fi
+  mkdir "$RUNNER_TEMP/$2"
+  "$windows_tar" -xf "$(cygpath -w "$RUNNER_TEMP/$1")" -C "$(cygpath -w "$RUNNER_TEMP/$2")"
+}
+
 for tool in "$@"; do
   case $tool in
     node)
       archive=node-v$node_version-win-x64.zip
       fetch "https://nodejs.org/dist/v$node_version/$archive" "$archive" "$node_sha256"
-      unzip -q "$RUNNER_TEMP/$archive" -d "$RUNNER_TEMP/node"
+      extract "$archive" node
       node=$RUNNER_TEMP/node/node-v$node_version-win-x64
       "$node/npm.cmd" install --global --prefix "$node" "pnpm@$pnpm_version"
       cygpath -w "$node" >>"$GITHUB_PATH"
@@ -38,7 +52,7 @@ for tool in "$@"; do
     python)
       archive=uv-x86_64-pc-windows-msvc.zip
       fetch "https://github.com/astral-sh/uv/releases/download/$uv_version/$archive" "$archive" "$uv_sha256"
-      unzip -q "$RUNNER_TEMP/$archive" -d "$RUNNER_TEMP/uv"
+      extract "$archive" uv
       # The Pythons go in the runner's temporary folder, where the listener
       # watch takes a program whose parent has ended for one of the job's.
       pythons=$(cygpath -w "$RUNNER_TEMP/python")
