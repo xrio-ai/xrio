@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, Exit, FileSystem, Option, PlatformError, Schedule, Schema, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { writeFileSync } from "node:fs"
 import { connect } from "node:net"
 import { hostname } from "node:os"
 import { basename, join } from "node:path"
@@ -597,13 +598,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
   )
 
   it.effect.skipIf(process.platform === "win32")(
-    "leaves a file another process puts at its launch's path after the close looks at it, when it cannot move it aside",
+    "removes a link another process puts at its launch's path after the close looks at it as itself, and nothing it points to",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { directory } = yield* Launcher.temporaryDirectory()
+        const target = `${directory}/target`
+        yield* fileSystem.makeDirectory(target)
+        yield* fileSystem.writeFileString(`${target}/kept`, "another's")
         // The real file system, but the close's move aside is refused, and once its removal in place has looked at
-        // the directory, a file of another's takes its place.
+        // the directory, a link to a folder of another's takes its place.
         let refused = ""
         let replaced = false
         const replacing: FileSystem.FileSystem = {
@@ -627,19 +631,53 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
                 if (replaced || path !== refused) return Effect.void
                 replaced = true
                 return fileSystem.rename(path, join(directory, "replaced")).pipe(
-                  Effect.andThen(fileSystem.writeFileString(path, "another's"))
+                  Effect.andThen(fileSystem.symlink(target, path))
                 )
               }))
         }
         const scope = yield* Scope.make()
-        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+        yield* UserDataDir.make(directory).pipe(
           Scope.provide(scope),
           Effect.provideService(FileSystem.FileSystem, replacing)
         )
         yield* Scope.close(scope, Exit.void)
 
         assert.isTrue(replaced, "replaced after the look")
-        assert.strictEqual(yield* fileSystem.readFileString(launchDirectory), "another's", "left as it was")
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(target), ["kept"], "nothing removed through the link")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "linux")(
+    "removes its launch's directory with an entry whose name is no UTF-8, when it cannot move it aside",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // The real file system, but the close's move aside is refused, so that it removes the directory in place.
+        const refusing: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            basename(to).startsWith("xrio-removed-")
+              ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "rename",
+                  pathOrDescriptor: from
+                })
+              )
+              : fileSystem.rename(from, to)
+        }
+        const scope = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(scope),
+          Effect.provideService(FileSystem.FileSystem, refusing)
+        )
+        // Linux keeps a name's bytes as given; 0xff is in no UTF-8 text.
+        writeFileSync(Buffer.concat([Buffer.from(`${launchDirectory}/`), Buffer.from([0x6e, 0xff])]), "")
+        yield* Scope.close(scope, Exit.void)
+
+        assert.isFalse(yield* fileSystem.exists(launchDirectory), "removed, the entry with it")
       })
   )
 

@@ -1078,15 +1078,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
-    "creates its launcher's file again only in the directory it removes, never in another put at its name meanwhile",
+    "holds the directory it removes through its removal, so that no other directory takes its name before its launcher's file is created again",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { directory } = yield* Launcher.temporaryDirectory()
         // The real file system, but a folder appears in a directory moved aside once listed, so that it cannot go,
-        // and once its launcher's file is removed, another process moves it on and puts a directory of its own at
-        // its name, before the file is created again.
-        let replacement = ""
+        // and once its launcher's file is removed, another process tries to move it on, to put a directory of its own
+        // at its name.
+        const refused: Array<boolean> = []
+        let aside = ""
         const late: FileSystem.FileSystem = {
           ...fileSystem,
           readDirectory: (path, options) =>
@@ -1096,16 +1097,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
             Effect.andThen(
               fileSystem.remove(path, options),
               Effect.suspend(() => {
-                const aside = dirname(path)
                 if (
-                  replacement !== "" || basename(path) !== launcherHold || !basename(aside).startsWith("xrio-removed-")
+                  aside !== "" || basename(path) !== launcherHold ||
+                  !basename(dirname(path)).startsWith("xrio-removed-")
                 ) {
                   return Effect.void
                 }
-                replacement = aside
+                aside = dirname(path)
                 return fileSystem.rename(aside, join(directory, "moved-on")).pipe(
-                  Effect.andThen(fileSystem.makeDirectory(aside)),
-                  Effect.andThen(fileSystem.writeFileString(join(aside, "kept"), "another's"))
+                  Effect.match({
+                    onFailure: () =>
+                      true,
+                    onSuccess: () =>
+                      false
+                  }),
+                  Effect.tap((wasRefused) => Effect.sync(() => void refused.push(wasRefused)))
                 )
               })
             )
@@ -1117,10 +1123,89 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         )
         yield* Scope.close(launch, Exit.void)
 
-        assert.notStrictEqual(replacement, "", "replaced as it was removed")
-        assert.deepStrictEqual(yield* fileSystem.readDirectory(replacement), ["kept"], "no launcher's file given it")
+        assert.deepStrictEqual(refused, [true], "the move refused while the directory is held")
+        assert.deepStrictEqual(
+          (yield* fileSystem.readDirectory(aside)).toSorted(),
+          [launcherHold, "late"].toSorted(),
+          "its launcher's file created again beside the late entry"
+        )
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "neither removes nor gives its launcher's file to a directory put at the name its close moved to before its removal holds it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // The real file system, but once the removal has looked at the directory its close moved aside, another
+        // process moves it on and puts a directory of its own, holding a file, at its name.
+        let looks = 0
+        let replacement = ""
+        const replacing: FileSystem.FileSystem = {
+          ...fileSystem,
+          lstat: (path) =>
+            Effect.tap(fileSystem.lstat(path), () =>
+              Effect.suspend(() => {
+                if (!basename(path).startsWith("xrio-removed-")) return Effect.void
+                looks += 1
+                // The close's own look first, then the removal's.
+                if (looks !== 2) return Effect.void
+                replacement = path
+                return fileSystem.rename(path, join(directory, "moved-on")).pipe(
+                  Effect.andThen(fileSystem.makeDirectory(path)),
+                  Effect.andThen(fileSystem.writeFileString(join(path, "kept"), "another's"))
+                )
+              }))
+        }
+        const launch = yield* Scope.make()
+        yield* UserDataDir.make(directory).pipe(
+          Scope.provide(launch),
+          Effect.provideService(FileSystem.FileSystem, replacing)
+        )
+        yield* Scope.close(launch, Exit.void)
+
+        assert.notStrictEqual(replacement, "", "replaced after the removal's look")
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(replacement), ["kept"], "left as it was")
         yield* sweep(directory)
         assert.deepStrictEqual(yield* fileSystem.readDirectory(replacement), ["kept"], "left by a later sweep")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "holds the directory it removes through its listing, so that no junction can take its place",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const target = yield* fileSystem.makeTempDirectory({ directory, prefix: "target-" })
+        yield* fileSystem.makeDirectory(join(target, "user-data"))
+        yield* fileSystem.writeFileString(join(target, "user-data", "kept"), "another's")
+        // The real file system, but once a directory moved aside is listed, another process tries to move it on and
+        // put a junction to the target, which holds entries of the same names, at its path.
+        const refused: Array<boolean> = []
+        const swapping: FileSystem.FileSystem = {
+          ...fileSystem,
+          readDirectory: (path, options) =>
+            Effect.tap(fileSystem.readDirectory(path, options), () =>
+              Effect.suspend(() => {
+                if (refused.length > 0 || !basename(path).startsWith("xrio-removed-")) return Effect.void
+                return fileSystem.rename(path, join(directory, "moved-on")).pipe(
+                  Effect.andThen(Effect.sync(() => symlinkSync(target, path, "junction"))),
+                  Effect.match({ onFailure: () => true, onSuccess: () => false }),
+                  Effect.tap((wasRefused) => Effect.sync(() => void refused.push(wasRefused)))
+                )
+              }))
+        }
+        const launch = yield* Scope.make()
+        yield* UserDataDir.make(directory).pipe(
+          Scope.provide(launch),
+          Effect.provideService(FileSystem.FileSystem, swapping)
+        )
+        yield* Scope.close(launch, Exit.void)
+
+        assert.deepStrictEqual(refused, [true], "the move refused while the directory is held")
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(join(target, "user-data")), ["kept"], "nothing removed")
       })
   )
 

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Clock, Duration, Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
-import { rmdir } from "node:fs/promises"
 import { connect, createServer, type Server } from "node:net"
 import { hostname, tmpdir } from "node:os"
 import { basename, dirname, join, sep, win32 } from "node:path"
@@ -235,52 +234,21 @@ const entryIn = (directory: string, name: string) =>
   directory.endsWith(sep) ? `${directory}${name}` : `${directory}${sep}${name}`
 
 /**
- * Removes the directory at `path` if it is empty, which the platform's
- * `FileSystem` cannot do: its removal of a directory is recursive. One
- * already gone counts as removed.
- */
-const removeEmptyDirectory = Effect.fn("UserDataDir.removeEmptyDirectory")((path: string) =>
-  Effect.tryPromise({
-    try: () => rmdir(path),
-    catch: (cause) =>
-      PlatformError.systemError({
-        _tag: cause instanceof Error && "code" in cause && cause.code === "ENOENT" ? "NotFound" : "Unknown",
-        module: "UserDataDir",
-        method: "removeEmptyDirectory",
-        pathOrDescriptor: path,
-        cause
-      })
-  }).pipe(Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.void))
-)
-
-/**
- * Removes the directory at `path` and all it holds: each entry its listing
- * gave, as a forced recursive removal does, then the directory itself, once
- * empty, never by a recursive removal of `path`, so that a file that takes
- * the directory's place after its look fails the listing or the last removal
- * and is left. An entry put in the directory after it was listed, as by a
- * writer that finishes late, is never removed unread: the directory's removal
- * fails. On Windows, its launcher's file (`launcherHold`) goes last, once
- * everything else has gone: a removal cut short, or refused for a file some
- * process still holds, keeps the file, by which a later launch knows the
- * directory as a launch's and finishes it (`removeAbandoned`). Where an entry
- * put in late keeps the directory, the file is created again beside it, while
- * a handle holds the directory (`heldDirectory`), and only in the directory
- * this removal looked at, by its identity (`directoryIdentity`), so that it
- * goes neither through a junction put at its path nor into another directory
- * put there. On Linux and macOS, another of this user's own directories put
- * at `path` between the listing and the entries' removal loses those entries
- * of the same names: in a temporary folder with the sticky bit, only this
- * user's own program can put one there. On every system, a link or a
- * junction at `path` is removed as itself, never read through, since what it
- * points to is not the launch's; a file there, which no launch's directory
- * is, as one another process put at a launch's path or where its directory
- * was moved, is left, with a warning. Says whether it removed what was at
- * `path`: false only for such a file. Nothing at `path` counts as removed; a
- * look at it that fails otherwise, as when it is refused, fails the removal.
- * A removal cut short between the file's removal and the directory's, with
- * an entry put in it late, leaves the directory without it: one folder of
- * this launch's own.
+ * Removes the directory at `path` and all it holds. A link or a junction at
+ * `path` is removed as itself, never read through, since what it points to is
+ * not the launch's; a file there, which no launch's directory is, as one
+ * another process put at a launch's path or where its directory was moved, is
+ * left, with a warning. Says whether it removed what was at `path`: false
+ * only for such a file. Nothing at `path` counts as removed; a look at it that
+ * fails otherwise, as when it is refused, fails the removal.
+ *
+ * On Linux and macOS, a directory goes by a forced recursive removal, which
+ * follows no link and reads every name as its bytes. A file or a link that
+ * this user's own program puts at `path` between the look and the removal is
+ * removed as itself: in a temporary folder with the sticky bit, only this
+ * user's own program can put one there.
+ *
+ * On Windows, a directory goes while a handle holds it (`removeHeld`).
  */
 const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -298,36 +266,72 @@ const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
     yield* fileSystem.remove(path, { force: true })
     return true
   }
-  // Which directory this is, on Windows, so that the launcher's file is only ever created again in it.
-  const identity = holdsDirectories ? undefined : yield* directoryIdentity(path)
-  const names = yield* fileSystem.readDirectory(path).pipe(
-    Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed([]))
-  )
-  for (const name of names) {
-    if (holdsDirectories || name !== launcherHold) {
-      yield* fileSystem.remove(entryIn(path, name), { recursive: true, force: true })
-    }
-  }
-  if (identity === undefined) {
-    yield* removeEmptyDirectory(path)
+  if (holdsDirectories) {
+    yield* fileSystem.remove(path, { recursive: true, force: true })
     return true
   }
+  return yield* removeHeld(path)
+})
+
+/**
+ * Removes the directory at `path`, on Windows, while one handle holds it,
+ * opened on it as itself, never through a link or a junction, sharing no
+ * removal, so that no other process can move it away or put anything at its
+ * path meanwhile (`openDirectory`): what the handle shows decides that it is
+ * a directory and no link or junction. Judged while it holds, one that holds
+ * its launcher's file (`launcherHold`) is emptied; one that holds none, as a
+ * launch's whose launcher could not create it, or another directory put at
+ * its name before the handle opened, is removed only where it is empty
+ * already, and nothing in it is touched. Each entry its listing gave goes, as
+ * a forced recursive removal takes it, with the launcher's file last, once
+ * everything else has gone: a removal cut short, or refused for a
+ * file some process still holds, keeps the file, by which a later launch
+ * knows the directory as a launch's and finishes it (`removeAbandoned`). The
+ * directory itself then goes through the handle, Windows removing it as the
+ * handle closes, and only once empty, so that an entry put in it after it was
+ * listed, as by a writer that finishes late, is never removed unread: the
+ * removal fails, and the launcher's file is created again beside it while the
+ * handle still holds it. A removal cut short between the file's removal and
+ * the directory's, with an entry put in it late, leaves the directory without
+ * it: one folder of this launch's own.
+ */
+const removeHeld = Effect.fn("UserDataDir.removeHeld")(function*(path: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const kernel = yield* windowsKernel()
+  const opened = yield* Effect.acquireRelease(
+    Effect.sync(() => openDirectory(kernel, DELETE)(path)),
+    ({ handle }) => Effect.sync(() => handle === undefined ? undefined : void kernel.CloseHandle(handle))
+  )
+  if (opened.handle === undefined || opened.problem !== undefined) {
+    return yield* new NotHeldDirectory({ directory: path, reason: opened.problem ?? "it could not be opened" })
+  }
   const marker = entryIn(path, launcherHold)
-  yield* fileSystem.remove(marker, { force: true })
-  yield* removeEmptyDirectory(path).pipe(
-    Effect.tapError(() =>
-      heldDirectory(path, fileSystem.writeFileString(marker, "", { flag: "wx" }), identity).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Could not create the launcher's file again in a launch's directory that is not empty")
-            .pipe(
-              Effect.annotateLogs({ directory: path, reason: error.message })
-            )
-        )
-      )
+  const marked = yield* holdsMarker(path)
+  if (marked) {
+    const names = yield* fileSystem.readDirectory(path)
+    for (const name of names) {
+      if (name !== launcherHold) yield* fileSystem.remove(entryIn(path, name), { recursive: true, force: true })
+    }
+    yield* fileSystem.remove(marker, { force: true })
+  }
+  if (kernel.SetFileInformationByHandle(opened.handle, FILE_DISPOSITION_INFO, Buffer.from([1]), 1) !== 0) return true
+  if (!marked) {
+    return yield* new NotHeldDirectory({ directory: path, reason: "it holds no launcher's file, and is not empty" })
+  }
+  yield* fileSystem.writeFileString(marker, "", { flag: "wx" }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Could not create the launcher's file again in a launch's directory that is not empty")
+        .pipe(Effect.annotateLogs({ directory: path, reason: error.message }))
     )
   )
-  return true
-})
+  return yield* PlatformError.systemError({
+    _tag: "Unknown",
+    module: "UserDataDir",
+    method: "removeHeld",
+    pathOrDescriptor: path,
+    description: "it is not empty, as when an entry was put in it after it was listed"
+  })
+}, Effect.scoped)
 
 /**
  * What a file a launch leaves at a removed directory's path on Windows holds
@@ -691,18 +695,19 @@ const removeBehindFile = Effect.fn("UserDataDir.removeBehindFile")(function*(pat
 
 /**
  * Opens `directory` through `kernel`, as itself, never through a link or a
- * junction at its path, to list it and read its attributes, sharing no
- * removal, so that while the handle is open no other process can rename,
- * remove or replace it; says whether it is a directory and no link or
- * junction, and gives the handle to close (`heldDirectory`). The listing
- * right is what makes the hold: Windows checks no sharing against an open
- * for attributes alone, so such a handle keeps nothing from moving.
+ * junction at its path, to list it and read its attributes, with `access`
+ * beside them, sharing no removal, so that while the handle is open no other
+ * process can rename, remove or replace it; gives the handle to close, and,
+ * where it is not a directory that can be held so, why (`problem`). The
+ * listing right is what makes the hold: Windows checks no sharing against an
+ * open for attributes alone, so such a handle keeps nothing from moving.
  */
 const openDirectory =
-  (kernel: Pick<Functions["kernel"], "CreateFileW" | "GetFileInformationByHandle">) => (directory: string) => {
+  (kernel: Pick<Functions["kernel"], "CreateFileW" | "GetFileInformationByHandle">, access = 0) =>
+  (directory: string): { readonly handle: bigint | undefined; readonly problem: string | undefined } => {
     const handle = kernel.CreateFileW(
       wideName(directory),
-      FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+      access | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
       FILE_SHARE_READ | FILE_SHARE_WRITE,
       0n,
       OPEN_EXISTING,
@@ -710,62 +715,43 @@ const openDirectory =
       0n
     )
     if (handle === 0n || BigInt.asUintN(64, handle) === INVALID_HANDLE_VALUE) {
-      return { handle: undefined, ok: false }
+      return { handle: undefined, problem: "it could not be opened" }
     }
     const information = Buffer.alloc(FILE_INFORMATION_SIZE)
-    if (kernel.GetFileInformationByHandle(handle, information) === 0) return { handle, ok: false }
+    if (kernel.GetFileInformationByHandle(handle, information) === 0) {
+      return { handle, problem: "its attributes could not be read" }
+    }
     const attributes = information.readUInt32LE(ATTRIBUTES_AT)
-    const ok = (attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0 && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) === 0
-    // Its volume's serial number and its index on the volume, which name the directory whatever its path.
-    const identity = [VOLUME_AT, INDEX_HIGH_AT, INDEX_LOW_AT].map((at) => information.readUInt32LE(at)).join(":")
-    return { handle, ok, identity }
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0) return { handle, problem: "it is a link or a junction" }
+    if ((attributes & FILE_ATTRIBUTE_DIRECTORY) === 0) return { handle, problem: "it is no directory" }
+    return { handle, problem: undefined }
   }
 
 /**
  * Runs `use` while a handle holds `directory` (`openDirectory`), if it is a
- * directory and no link or junction, and, where `identity` is given, the
- * directory of that identity (`directoryIdentity`), and closes the handle
- * after; fails, naming the directory, otherwise.
+ * directory and no link or junction, and closes the handle after; fails,
+ * naming the directory and why, otherwise.
  */
 const heldDirectory = Effect.fn("UserDataDir.heldDirectory")(function*(
   directory: string,
-  use: Effect.Effect<void, PlatformError.PlatformError>,
-  identity?: string
+  use: Effect.Effect<void, PlatformError.PlatformError>
 ) {
   const kernel = yield* windowsKernel()
   const opened = yield* Effect.acquireRelease(
     Effect.sync(() => openDirectory(kernel)(directory)),
     ({ handle }) => Effect.sync(() => handle === undefined ? undefined : void kernel.CloseHandle(handle))
   )
-  if (!opened.ok) return yield* new NotHeldDirectory({ directory, reason: "no directory, or a link or a junction" })
-  if (identity !== undefined && opened.identity !== identity) {
-    return yield* new NotHeldDirectory({ directory, reason: "another directory than the one looked at" })
-  }
+  if (opened.problem !== undefined) return yield* new NotHeldDirectory({ directory, reason: opened.problem })
   return yield* use
 }, Effect.scoped)
 
-/**
- * The identity of the directory at `path` (`openDirectory`), read through a
- * handle opened on it as itself and closed at once; fails, naming it, where
- * it is no directory, or a link or a junction.
- */
-const directoryIdentity = Effect.fn("UserDataDir.directoryIdentity")(function*(path: string) {
-  const kernel = yield* windowsKernel()
-  const opened = openDirectory(kernel)(path)
-  if (opened.handle !== undefined) kernel.CloseHandle(opened.handle)
-  if (!opened.ok || opened.identity === undefined) {
-    return yield* new NotHeldDirectory({ directory: path, reason: "no directory, or a link or a junction" })
-  }
-  return opened.identity
-})
-
-/** A path that was to be held as a directory (`heldDirectory`) is not one, is a link or a junction to one, or is another. */
+/** A path that was to be held as a launch's directory (`heldDirectory`, `removeHeld`) cannot be, and why. */
 class NotHeldDirectory extends Schema.TaggedError<NotHeldDirectory>()("NotHeldDirectory", {
   directory: Schema.String,
   reason: Schema.String
 }) {
   override get message() {
-    return `${this.directory} could not be held as the directory meant: ${this.reason}`
+    return `${this.directory} could not be held as a launch's directory: ${this.reason}`
   }
 }
 
@@ -913,10 +899,6 @@ const INVALID_HANDLE_VALUE = 0xffffffffffffffffn
 const FILE_INFORMATION_SIZE = 52
 const ATTRIBUTES_AT = 0
 const LAST_WRITE_AT = 20
-/** Where `BY_HANDLE_FILE_INFORMATION` keeps its volume's serial number and the two halves of its index on the volume. */
-const VOLUME_AT = 28
-const INDEX_HIGH_AT = 44
-const INDEX_LOW_AT = 48
 /** Windows counts a file's times in 100 ns from 1601, this many milliseconds before 1970. */
 const FILE_TIME_EPOCH = 11_644_473_600_000n
 
