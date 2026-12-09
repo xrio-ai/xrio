@@ -310,7 +310,9 @@ const leftFile = (path: string) =>
  * name, a file as its handle shows, opened relative to the directory's handle
  * and held; every other entry, each opened by its name as Windows holds it,
  * relative to its parent's held handle, never by a path, and removed through
- * its own handle, a read-only one too; then that file; then the directory
+ * its own handle, a read-only one too where Windows removes one in one call,
+ * and otherwise left, with the directory, which the close's warning names
+ * (`WindowsDirectory.disposed`); then that file; then the directory
  * itself, only once empty, so that an entry put in it after it was listed, as
  * by a writer that finishes late, is never removed unread, and where Windows
  * refuses that, the launcher's file created again in it, relative to its
@@ -1096,14 +1098,17 @@ const shareProblem = (
  * its `Temp` folder is resolved, before anything is looked up there: one that
  * leads, through a link, to a path the rule refuses or to a share. Refused
  * after the look: a path that names no folder with a `Temp` folder in it.
- * The folder must be on a local drive since a launch makes every call about
- * its directory, and its sweep every judgment of a placeholder
- * (`removeIfOldPlaceholder`), on the driver's one worker
+ * The folder must be on a local drive since a launch makes its Windows calls
+ * about its directory, the walk, the moves aside and the creation, and its
+ * sweep every judgment of a placeholder (`removeIfOldPlaceholder`), on the
+ * driver's one worker
  * (`WindowsDirectoryCalls`), each a synchronous `node:ffi` call that holds
  * that worker while it runs: on a local drive, an open tried for each
  * `xrio-browser-*` entry, which a folder fails at once, and a short read of a
  * file a day old, where a share that stalls would hold the worker, and every
- * launch's calls waiting behind it, for as long as it stalls.
+ * launch's calls waiting behind it, for as long as it stalls. These checks
+ * themselves run where they are called: the drive's type read through
+ * `node:ffi`, and the folder resolved and looked at through the file system.
  */
 export const launchFolder = Effect.fn("UserDataDir.launchFolder")(function*() {
   if (holdsDirectories) return tmpdir()

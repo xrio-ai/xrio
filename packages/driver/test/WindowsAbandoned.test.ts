@@ -1835,7 +1835,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
-    "leaves a read-only file, as read-only, and its launch's directory, warning, where Windows offers no removal of a read-only entry in one call, whether or not the file has another name",
+    "leaves a launch's directory holding a read-only file, warning, and another name of that file read-only, where Windows offers no removal of a read-only entry in one call",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
