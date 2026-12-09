@@ -94,7 +94,7 @@ const launchAtErrorModeZero = Effect.fn("CrashDumps.launchAtErrorModeZero")(func
 const crashHandler = Effect.fn("CrashDumps.crashHandler")(function*(fault: WindowsCrashes.Fault) {
   const { launched, browser } = yield* launchAtErrorModeZero(true)
   const database = join(launched.userDataDir, "Crashpad")
-  const tree = yield* WindowsCrashes.readTree(browser, executable())
+  const tree = yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir)
   const listed = tree.find((read) =>
     read.parent === browser && WindowsCrashes.processType(read.arguments) === "crashpad-handler"
     && WindowsCrashes.switchValue(read.arguments, "--database")?.toLowerCase() === database.toLowerCase()
@@ -124,7 +124,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows
         Effect.gen(function*() {
           const { launched, browser } = yield* launchAtErrorModeZero(headless)
           yield* Page.open(yield* BrowserContext.make(launched))
-          const read = yield* WindowsCrashes.readTree(browser, executable())
+          const read = yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir)
           const types = new Set(read.map((process) => WindowsCrashes.processType(process.arguments)))
           for (const type of ["browser", "crashpad-handler", "renderer"]) {
             assert.isTrue(types.has(type), `the browser runs a process of type ${type}`)
@@ -192,7 +192,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows
         const { launched, browser } = yield* launchAtErrorModeZero(true)
         const sessionScope = yield* Scope.make()
         const page = yield* BrowserContext.make(launched).pipe(Effect.flatMap(Page.open), Scope.provide(sessionScope))
-        const ids = new Set((yield* WindowsCrashes.readTree(browser, executable())).map((read) => read.id))
+        const ids = new Set(
+          (yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir)).map((read) => read.id)
+        )
         const before = yield* dumpPlaces(launched, ids)
 
         // Chromium handles a debug URL without navigating to it, so each

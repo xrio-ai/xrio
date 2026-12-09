@@ -195,8 +195,9 @@ export const processEntry = (entry: Buffer): ListedProcess => {
  * parent each was listed with, of those running `executable`. Windows gives
  * an ended process's ID to another, and keeps a process's parent ID after
  * that parent ends, so the executable keeps a stranger whose parent's ID was
- * reused out of the tree; a case that acts on a process checks it is its own
- * on the handle it acts through (`openHandler`).
+ * reused out of the tree; a case keeps the launch's own by their command
+ * lines (`ofLaunch`), and checks a process it acts on through the handle it
+ * acts through (`openHandler`).
  */
 export const treeOf = (processes: ReadonlyArray<ListedProcess>, root: number, executable: string) => {
   const ours = processes.filter((listed) => listed.executable.toLowerCase() === executable.toLowerCase())
@@ -313,6 +314,10 @@ export const hasSwitch = (args: ReadonlyArray<string>, name: string) => args.sli
 /** What a process of the browser's is, by its arguments: its `--type`, or `browser` for the one without. */
 export const processType = (args: ReadonlyArray<string>) => switchValue(args, "--type") ?? "browser"
 
+/** Whether two Windows paths name the same place as written: compared without case, as Windows compares names. */
+const samePath = (first: string, second: string) =>
+  win32.normalize(first).toLowerCase() === win32.normalize(second).toLowerCase()
+
 /** The command line of the process open as `handle`, or the status Windows gave instead of it. */
 const commandLineOn = (functions: Pick<Functions, "nt" | "getRawPointer">, handle: bigint) => {
   // A command line has at most 32,767 characters, after the string's 16 bytes.
@@ -367,10 +372,36 @@ const readProcess = Effect.fn("WindowsCrashes.readProcess")(function*(listed: Li
   }).pipe(Effect.ensuring(Effect.sync(() => kernel.CloseHandle(opened.handle))))
 })
 
-/** `root`'s tree of `executable` (`treeOf`), each process read, without those that ended in between. */
-export const readTree = Effect.fn("WindowsCrashes.readTree")(function*(root: number, executable: string) {
+/**
+ * Of `read`, the processes of the launch whose user data directory is
+ * `userDataDir`: those whose `--user-data-dir` names it, as the browser's
+ * own does, by the driver's switch, and Chromium gives every process it
+ * starts, Crashpad's handler among them. A stranger in a tree, whose
+ * parent's ID one of the launch's processes took (`treeOf`), names another
+ * or none, and is left out.
+ */
+export const ofLaunch = <A extends { readonly arguments: ReadonlyArray<string> }>(
+  read: ReadonlyArray<A>,
+  userDataDir: string
+) =>
+  read.filter((process) => {
+    const named = switchValue(process.arguments, "--user-data-dir")
+    return named !== undefined && samePath(named, userDataDir)
+  })
+
+/**
+ * The processes of `root`'s tree of `executable` (`treeOf`) that are the
+ * launch's of `userDataDir` (`ofLaunch`), each read on one handle, its
+ * command line and its error mode alike, without those that ended in
+ * between.
+ */
+export const readLaunch = Effect.fn("WindowsCrashes.readLaunch")(function*(
+  root: number,
+  executable: string,
+  userDataDir: string
+) {
   const read = yield* Effect.forEach(treeOf(yield* processes(), root, executable), readProcess)
-  return read.filter((process) => process !== undefined)
+  return ofLaunch(read.filter((process) => process !== undefined), userDataDir)
 })
 
 /**
@@ -406,10 +437,6 @@ export type HandlerFunctions = {
   readonly nt: Pick<Functions["nt"], "NtOpenProcess" | "NtQueryInformationProcess">
   readonly getRawPointer: Functions["getRawPointer"]
 }
-
-/** Whether two Windows paths name the same place as written: compared without case, as Windows compares names. */
-const samePath = (first: string, second: string) =>
-  win32.normalize(first).toLowerCase() === win32.normalize(second).toLowerCase()
 
 /**
  * Opens process `id` through `functions`, until the scope closes, as the

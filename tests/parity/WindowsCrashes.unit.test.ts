@@ -6,6 +6,7 @@ import {
   dumpFolders,
   type HandlerFunctions,
   hasSwitch,
+  ofLaunch,
   openHandlerWith,
   PROCESS_ENTRY_SIZE,
   processEntry,
@@ -135,6 +136,22 @@ describe("WindowsCrashes", () => {
       { id: 20, parent: 2, executable: "chrome.exe" }
     ]
     assert.deepStrictEqual(treeOf(listed, 10, "chrome.exe").map((found) => found.id), [10, 11, 12])
+  })
+
+  it("keeps the launch's processes by the user data directory each names, and no stranger", () => {
+    const userDataDir = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\xrio-parity-a1"
+    const read = [
+      { id: 1, arguments: commandLineArguments(`chrome.exe --user-data-dir=${userDataDir} --remote-debugging-pipe`) },
+      {
+        id: 2,
+        arguments: commandLineArguments(`chrome.exe --type=renderer --user-data-dir=${userDataDir.toLowerCase()}`)
+      },
+      // Another launch's browser, a browser that names none, and a path that only starts as the launch's.
+      { id: 3, arguments: commandLineArguments("chrome.exe --user-data-dir=C:\\Other") },
+      { id: 4, arguments: commandLineArguments("chrome.exe --no-startup-window") },
+      { id: 5, arguments: commandLineArguments(`chrome.exe --type=gpu-process --user-data-dir=${userDataDir}2`) }
+    ]
+    assert.deepStrictEqual(ofLaunch(read, userDataDir).map((process) => process.id), [1, 2])
   })
 
   it.prop(
