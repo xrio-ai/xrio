@@ -220,7 +220,7 @@ const resultOf = (
 }
 
 /** Where a Search stands as it asks for a page: the URLs of its results so far, how many, and how many more it wants. */
-interface SoFar {
+export interface SoFar {
   readonly seen: ReadonlySet<string>
   readonly count: number
   readonly wanted: number
@@ -228,22 +228,28 @@ interface SoFar {
 
 /**
  * The results `found`, a page's at `pageUrl`, adds to a Search that stands
- * at `soFar`: `usable`, each that leads to a URL a result may have and that
- * no earlier result has, as {@link resultOf} gives it; `returned`, those of
- * them the Search returns, as many as it wants; the Search's URLs with
- * those it returns; and how many of `found` lead nowhere a result may.
+ * at `soFar`: `returned`, those the Search returns, each that leads to a URL
+ * a result may have and that no earlier result has, as {@link resultOf}
+ * gives it, as many as the Search wants; the Search's URLs with those it
+ * returns; and how many of `found` lead nowhere a result may. It unwraps no
+ * link of a result past those it returns, since nothing reads one.
  */
-const resultsAdded = (backend: SearchBackend, found: ReadonlyArray<PageResult>, pageUrl: URL, soFar: SoFar) => {
+export const resultsAdded = (
+  backend: SearchBackend,
+  found: ReadonlyArray<PageResult>,
+  pageUrl: URL,
+  soFar: SoFar
+) => {
   const urls = new Set(soFar.seen)
-  const usable: Array<SearchResult> = []
+  const returned: Array<SearchResult> = []
   let leadingNowhere = 0
   for (const item of found) {
-    const result = resultOf(backend, item, pageUrl, soFar.count + usable.length + 1, urls)
+    if (returned.length >= soFar.wanted) break
+    const result = resultOf(backend, item, pageUrl, soFar.count + returned.length + 1, urls)
     if (result === "nowhere") leadingNowhere++
-    else if (result !== "seen") usable.push(result)
+    else if (result !== "seen") returned.push(result)
   }
-  const returned = usable.slice(0, soFar.wanted)
-  return { usable, returned, seen: new Set([...soFar.seen, ...returned.map(({ url }) => url)]), leadingNowhere }
+  return { returned, seen: new Set([...soFar.seen, ...returned.map(({ url }) => url)]), leadingNowhere }
 }
 
 /** A Search's data: its results, with what a page shows beside them. */

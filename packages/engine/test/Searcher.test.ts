@@ -210,6 +210,32 @@ const PageTurn = Schema.Struct({
 
 const blocked = new Blocked({ message: "The site refused the page", verdict: "captcha", status: 200, attempts: 3 })
 
+describe("The results a page adds", () => {
+  it("unwraps a page's links only up to the results the Search wants", () => {
+    const unwrapped: Array<string> = []
+    const counting = {
+      ...backends.bing,
+      unwrap: (link: string, pageUrl: URL) => {
+        unwrapped.push(link)
+        return backends.bing.unwrap(link, pageUrl)
+      }
+    }
+    const found = results(10).map((result, index) => ({
+      title: result.title,
+      link: result.url,
+      sitelinks: [{ title: "Schedule", link: `https://example.com/schedule/${index + 1}` }]
+    }))
+    const added = Searcher.resultsAdded(counting, found, new URL("https://www.bing.com/search?q=night+trains"), {
+      seen: new Set(),
+      count: 0,
+      wanted: 5
+    })
+    assert.deepStrictEqual(added.returned.map((result) => result.url), results(5).map((result) => result.url))
+    // Each of the five results' link and its sitelink, and none of the five after them.
+    assert.strictEqual(unwrapped.length, 10)
+  })
+})
+
 describe("Searcher", () => {
   it.effect("returns 10 results by default from one page, numbered from 1, each link unwrapped", () =>
     Effect.gen(function*() {

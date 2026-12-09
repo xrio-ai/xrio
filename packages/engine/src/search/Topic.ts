@@ -17,9 +17,8 @@ import type { PageQuery } from "./SearchBackend.ts"
  * word to judge them by (`nothingToJudge`); a first page adds fewer than it
  * should (`thin`); most of their titles are in another script than the
  * query and the language asked for (`decoys`); or under half of them hold a
- * word of the query, together they hold half of the query's words or
- * fewer, or they write another number where the query has one
- * (`offTopic`).
+ * word of the query, or together they hold half of the query's words or
+ * fewer (`offTopic`).
  */
 export type ResultsDegradation = "nothingToJudge" | "thin" | "decoys" | "offTopic"
 
@@ -147,45 +146,6 @@ const heldIn = (words: ReadonlySet<string>, read: ReadTexts) =>
 export const wordsHeld = (words: ReadonlySet<string>, texts: ReadonlyArray<string | undefined>) =>
   heldIn(words, readTexts(texts))
 
-/** A number of a query, a word made only of digits, and the query's word just before it. */
-interface Numbered {
-  readonly before: string
-  readonly number: string
-}
-
-/**
- * The numbers of `query` that follow one of its `words`, each with that
- * word: `15` after `iphone` in `iphone 15 cases`. A number after a stop
- * word or a short word is left out, as `2000` in `water at 2000 meters`,
- * since what follows such a word is any number a text gives, as `at 100`.
- */
-const numberedWords = (query: string, words: ReadonlySet<string>): ReadonlyArray<Numbered> => {
-  const segments = wordsOf(normalized(query))
-  return segments.flatMap((number, index) => {
-    const before = segments[index - 1]
-    return before !== undefined && digitsOnly.test(number) && !digitsOnly.test(before) && words.has(before)
-      ? [{ before, number }]
-      : []
-  })
-}
-
-/**
- * Whether `read`, the returned results' texts, write after the word before
- * one of the query's numbers another number, and none of them writes that
- * number: `iphone 14` cases for `iphone 15 cases`. Its mere absence is no
- * such sign, since a result about the query need not repeat its number.
- */
-const writesAnotherNumber = (numbered: ReadonlyArray<Numbered>, read: ReadonlyArray<ReadTexts>) =>
-  numbered.some(({ before, number }) =>
-    !read.some(({ words }) => words.includes(number)) &&
-    read.some(({ words }) =>
-      words.some((word, index) => {
-        const next = words[index + 1]
-        return next !== undefined && next !== number && digitsOnly.test(next) && isWord(before, word)
-      })
-    )
-  )
-
 const utf8 = new TextDecoder()
 
 /**
@@ -202,13 +162,17 @@ const decodedRuns = (text: string) =>
 /** A URL's scheme and the `//` after it, as a displayed URL starts with it. */
 const scheme = /^[a-z][a-z\d+.-]*:\/\//iu
 
+/** A URL's fragment, from its first `#` on. */
+const fragment = /#.*$/su
+
 /**
  * The URL a page displays for a result as it is judged: without its scheme,
- * which every result's URL shares, and with its percent-encoding decoded,
- * so that a word of the query in another script than Latin reads as
- * written.
+ * which every result's URL shares, nor its fragment, as a destination is
+ * judged, and with its percent-encoding decoded, so that a word of the
+ * query in another script than Latin reads as written.
  */
-const displayedText = (url: string | undefined) => url === undefined ? undefined : decodedRuns(url.replace(scheme, ""))
+const displayedText = (url: string | undefined) =>
+  url === undefined ? undefined : decodedRuns(url.replace(scheme, "").replace(fragment, ""))
 
 /**
  * A result's destination as it is judged: its host, path and query, decoded
@@ -339,11 +303,19 @@ const plainQuery = (text: string) => normalized(text).replace(/\s+/gu, " ").trim
  * five, or than the Search wants when that is fewer; more than half of
  * their titles are mostly in another script than the query and its
  * language (`scriptsOf`); under half of them hold a word of the query in
- * their title, snippet, displayed URL or destination; together they hold
- * half of the query's words or fewer; or they write another number after
- * the query's word before one of its numbers, and never that number
- * (`writesAnotherNumber`). A result the Search does not return never
- * counts, so that one past what it wants never stands for one it returns.
+ * their title, snippet, displayed URL or destination; or together they hold
+ * half of the query's words or fewer. A result the Search does not return
+ * never counts, so that one past what it wants never stands for one it
+ * returns.
+ *
+ * Whether a result is about the query's number, as `iphone 15` is and
+ * `iphone 14` is not for `iphone 15 cases`, is not judged, but for a word
+ * made only of digits matching only itself: that is a result's relevance,
+ * which a page a browser built has as much as one read as the server sent
+ * it, and not a sign of a page served degraded. No rule on numbers told
+ * them apart on the pages measured without flagging clean ones: requiring
+ * every number of the query flagged 9 of the 259 below, all for a query
+ * whose answers do not restate its number (`2000 meters`).
  *
  * As measured on results pages read as the server sent them: on every
  * page of another query's results, no result held a word of the query. The
@@ -353,11 +325,7 @@ const plainQuery = (text: string) => normalized(text).replace(/\s+/gu, " ").trim
  * two of a browser's own did); they were 3 of 60 pages asked for with no
  * referer, and none of 259 that a browser built, that another backend
  * served, or that another client read. A page of decoys titled them in
- * another script. Another number where the query has one flagged none of
- * the 431 pages recorded, clean or not. A query's number missing from every
- * result would have flagged 9 of the 259, all for a query whose answers do
- * not restate its number; and another number after any word of the query,
- * a stop word too, 11 clean pages of that query.
+ * another script.
  */
 export const degradationOf = (
   { language, page, query }: PageQuery,
@@ -376,6 +344,5 @@ export const degradationOf = (
   const heldByEach = read.map((each) => heldIn(words, each))
   if (heldByEach.filter((held) => held.size > 0).length * 2 < returned.length) return "offTopic"
   const held = new Set(heldByEach.flatMap((each) => Array.from(each)))
-  if (held.size * 2 <= words.size) return "offTopic"
-  return writesAnotherNumber(numberedWords(query, words), read) ? "offTopic" : undefined
+  return held.size * 2 <= words.size ? "offTopic" : undefined
 }

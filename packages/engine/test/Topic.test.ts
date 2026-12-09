@@ -47,13 +47,6 @@ const holding = (count: number, part: Partial<JudgedResult>): Array<JudgedResult
     ...part
   }))
 
-/** Five results about cases for the iPhone `model`. */
-const cases = (model: number): Array<JudgedResult> =>
-  Array.from({ length: 5 }, (_, index) => ({
-    title: `iPhone ${model} case, ${index + 1}`,
-    url: `https://example.net/cases/${index + 1}`
-  }))
-
 const language = Schema.decodeSync(SearchLanguage)
 
 /**
@@ -255,28 +248,13 @@ describe("Judging the results a page adds", () => {
     assert.isUndefined(judged(years, "2024"))
   })
 
-  it("finds results that write another number where the query has one, and never the query's, off topic", () => {
-    assert.strictEqual(judged(cases(14), "iPhone 15 cases"), "offTopic")
-    // One result that writes the query's number is enough.
-    assert.isUndefined(judged([...cases(14).slice(0, 4), ...cases(15).slice(0, 1)], "iPhone 15 cases"))
-    // A number after a word the query is not judged by, a stop word or a short one, is no other number.
-    const boiling = Array.from({ length: 5 }, (_, index) => ({
-      title: `Water boils at 100 degrees, lower at altitude, ${index + 1}`,
-      url: `https://example.org/boiling-point/${index + 1}`
-    }))
-    assert.isUndefined(judged(boiling, "boiling point of water at 2000 meters altitude"))
-    // Nor is a number with a decimal part, as a version's.
-    const documentation = Array.from({ length: 5 }, (_, index) => ({
-      title: `Python 3.15 documentation, ${index + 1}`,
-      url: `https://example.org/docs/${index + 1}`
-    }))
-    assert.isUndefined(judged(documentation, "python 3 documentation"))
-  })
-
-  it("judges a destination by its host, path and query, never its fragment", () => {
+  it("judges a destination by its host, path and query, and a displayed URL, never their fragments", () => {
     // A fragment the page links to, such as a text fragment, says nothing of what the destination is.
     const fragments = holding(5, {}).map((result) => ({ ...result, url: `${result.url}#:~:text=night%20trains` }))
     assert.strictEqual(judged(fragments), "offTopic")
+    // Nor where the page displays it.
+    const displayed = fragments.map((result) => ({ ...result, displayedUrl: result.url }))
+    assert.strictEqual(judged(displayed), "offTopic")
     const searched = holding(5, {}).map((result) => ({ ...result, url: `${result.url}?q=night+trains#top` }))
     assert.isUndefined(judged(searched))
     const pathed = holding(5, { url: "https://example.org/night-trains/#garden" })
