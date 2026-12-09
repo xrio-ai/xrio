@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// A launch on Windows where LOCALAPPDATA is on a network drive: a file of its
+// own, since the driver keeps the functions it opens through node:ffi, here a
+// stand-in's, for the rest of this process.
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, layer } from "@effect/vitest"
+import { Cause, Effect, Exit, FileSystem } from "effect"
+import { join } from "node:path"
+import * as Browser from "../src/Browser.ts"
+import * as Launcher from "./Launcher.ts"
+import { standInBrowser } from "./StandInBrowser.ts"
+
+/** What `GetDriveTypeW` answers for a root on a network drive. */
+const DRIVE_REMOTE = 4
+
+/**
+ * `ffi`, `node:ffi` as this Node loads it, but with `kernel32.dll`'s
+ * `GetDriveTypeW` answering that every drive is a network drive, as one
+ * mapped to a share is.
+ */
+const everyDriveRemote = (ffi: object) => ({
+  dlopen: (library: string, signatures: object): unknown => {
+    const dlopen: unknown = Reflect.get(ffi, "dlopen")
+    if (typeof dlopen !== "function") return undefined
+    const opened: unknown = Reflect.apply(dlopen, ffi, [library, signatures])
+    if (library !== "kernel32.dll" || typeof opened !== "object" || opened === null) return opened
+    const functions: unknown = Reflect.get(opened, "functions")
+    return { functions: Object.assign({}, functions, { GetDriveTypeW: () => DRIVE_REMOTE }) }
+  },
+  toBuffer: Reflect.get(ffi, "toBuffer"),
+  getRawPointer: Reflect.get(ffi, "getRawPointer")
+})
+
+/** Gives `node:ffi`, as `process.getBuiltinModule` loads it, as `replace` makes it, until the scope closes. */
+const withFfiReplaced = (replace: (ffi: object) => object) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const own = Object.getOwnPropertyDescriptor(process, "getBuiltinModule")
+      const load = process.getBuiltinModule.bind(process)
+      const replaced: typeof process.getBuiltinModule = (id: string) => {
+        const module: object | undefined = load(id)
+        return id === "node:ffi" && module !== undefined ? replace(module) : module
+      }
+      process.getBuiltinModule = replaced
+      return own
+    }),
+    (own) =>
+      Effect.sync(() => {
+        if (own === undefined) Reflect.deleteProperty(process, "getBuiltinModule")
+        else Object.defineProperty(process, "getBuiltinModule", own)
+      })
+  )
+
+/** A launch of Browser's own, with a stand-in browser, in this process. */
+const launchOptions = (executablePath: string): Browser.LaunchOptions => ({
+  executablePath,
+  headless: true,
+  screen: { width: 1920, height: 1080 },
+  webRtcPolicy: "default",
+  environment: Browser.environmentFrom(process.env)
+})
+
+layer(NodeServices.layer, { excludeTestServices: true })("a launch's folder on a network drive", (it) => {
+  it.effect.skipIf(process.platform !== "win32")(
+    "fails a launch where LOCALAPPDATA is on a drive Windows reads as a network drive, and makes nothing there",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const local = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.makeDirectory(join(local, "Temp"))
+        yield* Launcher.withVariable("LOCALAPPDATA", local)
+        yield* withFfiReplaced(everyDriveRemote)
+
+        const launched = yield* Effect.scoped(Browser.launch(launchOptions(yield* standInBrowser()))).pipe(Effect.exit)
+        const failure = Exit.isFailure(launched) ? Cause.pretty(launched.cause) : ""
+        assert.include(failure, "LOCALAPPDATA")
+        assert.include(failure, "which Windows reads as a network drive")
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(join(local, "Temp")), [], "nothing made there")
+      }),
+    { timeout: 60_000 }
+  )
+})

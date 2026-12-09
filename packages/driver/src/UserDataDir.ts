@@ -899,6 +899,24 @@ const windowsKernel = Effect.fn("UserDataDir.windowsKernel")(function*() {
   return opened
 })
 
+/** What `GetDriveTypeW` answers for a root on a network drive, a letter mapped to a share among them. */
+const DRIVE_REMOTE = 4
+
+/**
+ * Why `path`, as Windows reads it, is on a share, which a launch's folder may
+ * not be (`launchFolder`): a share's name, in the extended form or not, or a
+ * drive that Windows reads as a network drive (`GetDriveTypeW`), as a letter
+ * mapped to a share; undefined for any other.
+ */
+const shareProblem = (kernel: Pick<Functions["kernel"], "GetDriveTypeW">, path: string): string | undefined => {
+  if (/^\\\\(?:\?\\UNC\\|(?![?.]\\))/iu.test(path)) return `${path} is on a share`
+  const drive = /^(?:\\\\[?.]\\)?([A-Za-z]:)/u.exec(path)?.[1]
+  if (drive === undefined) return undefined
+  return kernel.GetDriveTypeW(Buffer.from(`${drive}\\\0`, "utf16le")) === DRIVE_REMOTE
+    ? `${path} is on ${drive}, which Windows reads as a network drive`
+    : undefined
+}
+
 /**
  * The folder a launch makes its directory in (`make`), and so where it looks
  * for what earlier launches left (`removeAbandoned`): on Linux and macOS, the
@@ -922,8 +940,15 @@ const windowsKernel = Effect.fn("UserDataDir.windowsKernel")(function*() {
  * connects to whatever process serves it; and a path in the extended form
  * that Node would read otherwise than as written, as one with a `..` part,
  * since Node's file calls read such a path by its text, where Windows opens
- * it as written, so the two would reach different folders. Refused after
- * the look: a path that names no folder with a `Temp` folder in it.
+ * it as written, so the two would reach different folders; and a path on a
+ * share, by its name or as a network drive (`shareProblem`). Refused after
+ * the look: a path that names no folder with a `Temp` folder in it, and one
+ * whose `Temp` folder leads, through a link, to a share. The folder must be
+ * on a local drive since a sweep judges and removes a placeholder through
+ * synchronous `node:ffi` calls (`removeIfOldPlaceholder`), which hold the
+ * process while they run: on a local drive, one open and one short read for
+ * each placeholder of the last day, where a share that stalls would hold it
+ * for as long as it stalls.
  */
 export const launchFolder = Effect.fn("UserDataDir.launchFolder")(function*() {
   if (holdsDirectories) return tmpdir()
@@ -937,16 +962,19 @@ export const launchFolder = Effect.fn("UserDataDir.launchFolder")(function*() {
         + "that the two would reach different folders: name it in the ordinary form, as C:\\folder"
     )
   }
-  const folder = folderNameOf(
-    localAppData,
-    windowsReadingOf(yield* windowsKernel().pipe(Effect.mapError((error) => refused(error.reason))))
-  )
+  const kernel = yield* windowsKernel().pipe(Effect.mapError((error) => refused(error.reason)))
+  const folder = folderNameOf(localAppData, windowsReadingOf(kernel))
   if (folder._tag === "Refused") return yield* refused(folder.reason)
+  const local = `a launch keeps its directory on a local drive, since its sweep's reads hold the process while they run`
+  const named = shareProblem(kernel, folder.name)
+  if (named !== undefined) return yield* refused(`${named}, and ${local}`)
   const fileSystem = yield* FileSystem.FileSystem
   const own = yield* fileSystem.realPath(`${folder.name.replace(/\\+$/u, "")}\\Temp`).pipe(Effect.option)
   const info = Option.isSome(own) ? yield* fileSystem.stat(own.value).pipe(Effect.option) : Option.none()
   if (Option.isNone(own) || Option.isNone(info) || info.value.type !== "Directory") {
     return yield* refused("it names no folder with a Temp folder in it")
   }
+  const reached = shareProblem(kernel, own.value)
+  if (reached !== undefined) return yield* refused(`its Temp folder leads to ${own.value}: ${reached}, and ${local}`)
   return own.value
 })

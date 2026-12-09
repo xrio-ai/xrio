@@ -1378,6 +1378,59 @@ layer(NodeServices.layer, { excludeTestServices: true })("a launch's folder on W
   )
 
   it.effect.skipIf(process.platform !== "win32")(
+    "fails a launch where LOCALAPPDATA is on a share, looking nothing up",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        // A folder of the case's own with a Temp folder in it, named through the administrative share of its drive.
+        const made = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.makeDirectory(join(made, "Temp"))
+        yield* Launcher.withVariable("LOCALAPPDATA", `\\\\localhost\\${made.slice(0, 1)}$${made.slice(2)}`)
+        // The real file system, but every look at a path is recorded.
+        const looked: Array<string> = []
+        const recording: FileSystem.FileSystem = {
+          ...fileSystem,
+          realPath: (path) => Effect.andThen(Effect.sync(() => void looked.push(path)), fileSystem.realPath(path)),
+          stat: (path) => Effect.andThen(Effect.sync(() => void looked.push(path)), fileSystem.stat(path))
+        }
+
+        const launched = yield* Effect.scoped(Browser.launch(launchOptions(yield* standInBrowser()))).pipe(
+          Effect.provideService(FileSystem.FileSystem, recording),
+          Effect.exit
+        )
+        const failure = Exit.isFailure(launched) ? Cause.pretty(launched.cause) : ""
+        assert.include(failure, "LOCALAPPDATA")
+        assert.include(failure, "is on a share")
+        assert.deepStrictEqual(looked, [], "nothing looked up")
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(join(made, "Temp")), [], "nothing made there")
+      }),
+    { timeout: 60_000 }
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "fails a launch where LOCALAPPDATA's Temp folder is a link to a share, and makes nothing there",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        // A local LOCALAPPDATA whose Temp is a symbolic link to a folder named through its drive's administrative share.
+        const made = yield* fileSystem.makeTempDirectoryScoped()
+        const target = join(made, "target")
+        yield* fileSystem.makeDirectory(target)
+        const local = join(made, "local")
+        yield* fileSystem.makeDirectory(local)
+        symlinkSync(`\\\\localhost\\${target.slice(0, 1)}$${target.slice(2)}`, join(local, "Temp"), "dir")
+        yield* Launcher.withVariable("LOCALAPPDATA", local)
+
+        const launched = yield* Effect.scoped(Browser.launch(launchOptions(yield* standInBrowser()))).pipe(Effect.exit)
+        const failure = Exit.isFailure(launched) ? Cause.pretty(launched.cause) : ""
+        assert.include(failure, "LOCALAPPDATA")
+        assert.include(failure, "is on a share")
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(target), [], "nothing made there")
+      }),
+    { timeout: 60_000 }
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
     "fails a launch where LOCALAPPDATA is not set, with an error that names it",
     () =>
       Effect.gen(function*() {
