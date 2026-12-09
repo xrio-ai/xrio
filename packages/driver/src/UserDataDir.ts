@@ -1,17 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Clock, Duration, Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
-import { randomBytes } from "node:crypto"
 import { rmdir } from "node:fs/promises"
 import { connect, createServer, type Server } from "node:net"
 import { hostname, tmpdir } from "node:os"
 import { basename, dirname, join, sep, win32 } from "node:path"
-import {
-  firstFfiRelease,
-  folderNameOf,
-  functionsOf,
-  type WindowsReading,
-  windowsReadingOf
-} from "xrio-contract/windows"
+import { firstFfiRelease, folderNameOf, type Functions, functionsOf, windowsReadingOf } from "xrio-contract/windows"
 import { decimal, statusField } from "./ProcStatus.ts"
 
 /**
@@ -236,7 +229,8 @@ const removeEmptyDirectory = Effect.fn("UserDataDir.removeEmptyDirectory")((path
  * link or a junction at `path` is removed as itself, never read through,
  * since what it points to is not the launch's; a file there, which no
  * launch's directory is, as one another process put where the directory was
- * moved, is left, with a warning. Nothing at `path` counts as
+ * moved, is left, with a warning. Says whether it removed what was at
+ * `path`: false only for such a file. Nothing at `path` counts as
  * removed; a look at it that fails otherwise, as when it is refused, fails
  * the removal. A removal cut short between the file's removal and the
  * directory's, with an entry put in it late, leaves the directory without
@@ -246,21 +240,21 @@ const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
   if (holdsDirectories) {
     yield* fileSystem.remove(path, { recursive: true, force: true })
-    return
+    return true
   }
   const info = yield* fileSystem.lstat(path).pipe(
     Effect.map(Option.some),
     Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeedNone)
   )
-  if (Option.isNone(info)) return
+  if (Option.isNone(info)) return true
   if (info.value.type === "File") {
     yield* Effect.logWarning("Left a file at the path of a launch's directory being removed, which is no launch's")
       .pipe(Effect.annotateLogs({ path }))
-    return
+    return false
   }
   if (info.value.type !== "Directory") {
     yield* fileSystem.remove(path, { force: true })
-    return
+    return true
   }
   const names = yield* fileSystem.readDirectory(path).pipe(
     Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed([]))
@@ -282,6 +276,7 @@ const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
       )
     )
   )
+  return true
 })
 
 /**
@@ -337,7 +332,6 @@ const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   const path = moved ? asideOf(launchDirectory) : launchDirectory
   if (moved) yield* leavePlaceholder(launchDirectory)
   const removed = yield* removeTree(path).pipe(
-    Effect.as(true),
     Effect.catch((error) =>
       Effect.logWarning("Could not remove the launch's directory").pipe(
         Effect.annotateLogs({ directory: path, reason: error.message }),
@@ -490,11 +484,13 @@ const isOwnDirectory = Effect.fn("UserDataDir.isOwnDirectory")(function*(path: s
   return info.type === "Directory" && (user === undefined || Option.getOrUndefined(info.uid) === user)
 })
 
-/** Removes a directory, logging how it went. */
+/** Removes a directory, logging how it went: removed, or not, where `removeTree` left a file, which it logs. */
 const remove = Effect.fn("UserDataDir.remove")(function*(path: string) {
   // Forced, since another Engine starting, or its own launcher, may be removing it too.
   yield* removeTree(path).pipe(
-    Effect.andThen(Effect.logInfo("Removed a launch's directory that its launcher no longer holds")),
+    Effect.flatMap((removed) =>
+      removed ? Effect.logInfo("Removed a launch's directory that its launcher no longer holds") : Effect.void
+    ),
     Effect.catch((error) =>
       Effect.logWarning("Could not remove a launch's directory that its launcher no longer holds").pipe(
         Effect.annotateLogs("reason", error.message)
@@ -707,37 +703,99 @@ const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(pat
   yield* removeBehindFile(path)
 }, (effect) => Effect.ignore(effect))
 
-/**
- * Whether `path` is a placeholder a launch left at its directory's path
- * (`placeholderText`) a day or more ago (`placeholderLife`), as its file's
- * time says: false for a file that holds anything else, an empty one
- * included, a folder, a link, and anything that cannot be read.
- */
-const isOldPlaceholder = Effect.fn("UserDataDir.isOldPlaceholder")(function*(path: string) {
-  const fileSystem = yield* FileSystem.FileSystem
-  const info = yield* fileSystem.lstat(path)
-  if (info.type !== "File" || info.size !== BigInt(Buffer.byteLength(placeholderText)) || Option.isNone(info.mtime)) {
-    return false
-  }
-  if ((yield* fileSystem.readFileString(path)) !== placeholderText) return false
-  return (yield* Clock.currentTimeMillis) - info.mtime.value.getTime() >= Duration.toMillis(placeholderLife)
-}, (effect) => Effect.orElseSucceed(effect, () => false))
+// From the Windows SDK's `winnt.h`, `fileapi.h` and `minwinbase.h`, for a placeholder's expiry.
+const DELETE = 0x00010000
+const FILE_READ_DATA = 0x1
+const FILE_READ_ATTRIBUTES = 0x80
+const OPEN_EXISTING = 3
+const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+const FILE_ATTRIBUTE_DIRECTORY = 0x10
+const FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+/** `FileDispositionInfo`, whose record, one byte, asks Windows to remove a file once its handle closes. */
+const FILE_DISPOSITION_INFO = 4
+const INVALID_HANDLE_VALUE = 0xffffffffffffffffn
+/** The size of `BY_HANDLE_FILE_INFORMATION`, and where its attributes and its last write's time are in it. */
+const FILE_INFORMATION_SIZE = 52
+const ATTRIBUTES_AT = 0
+const LAST_WRITE_AT = 20
+/** Windows counts a file's times in 100 ns from 1601, this many milliseconds before 1970. */
+const FILE_TIME_EPOCH = 11_644_473_600_000n
+
+/** What a placeholder's expiry calls of the functions `node:ffi` opens (`windowsKernel`). */
+type PlaceholderFunctions = Pick<
+  Functions["kernel"],
+  "CreateFileW" | "GetFileInformationByHandle" | "ReadFile" | "SetFileInformationByHandle" | "CloseHandle"
+>
 
 /**
- * Removes `path`, on Windows, if it is an old placeholder
- * (`isOldPlaceholder`). Another process can put a file of its own at `path`
- * between that look and a removal by path, so the file is first moved to a
- * name of its own, `asideOf` with a random end that nothing else holds, and
- * the look is made again there: a placeholder is removed, and anything else
- * is put back (`putBack`), never removed.
+ * Whether the file open as `handle` holds `expected` and nothing more, read
+ * through `kernel` from its start, up to one byte past it. Each read goes
+ * into a buffer of its own, as `node:ffi` gives a buffer's own start to the
+ * call.
+ */
+const holdsOnly = (kernel: PlaceholderFunctions, handle: bigint, expected: Buffer) => {
+  const chunks: Array<Buffer> = []
+  let total = 0
+  const count = Buffer.alloc(4)
+  while (total <= expected.byteLength) {
+    const chunk = Buffer.alloc(expected.byteLength + 1 - total)
+    if (kernel.ReadFile(handle, chunk, chunk.byteLength, count, 0n) === 0) return false
+    const read = count.readUInt32LE(0)
+    if (read === 0) break
+    chunks.push(chunk.subarray(0, read))
+    total += read
+  }
+  return Buffer.concat(chunks).equals(expected)
+}
+
+/**
+ * Removes the file at `path`, through `kernel`, if it is a placeholder
+ * (`placeholderText`) last written a day or more before `now`
+ * (`placeholderLife`); see `removeIfOldPlaceholder`.
+ */
+const expirePlaceholder = (kernel: PlaceholderFunctions, path: string, now: number) => {
+  const handle = kernel.CreateFileW(
+    Buffer.from(`${win32.toNamespacedPath(path)}\0`, "utf16le"),
+    DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+    0,
+    0n,
+    OPEN_EXISTING,
+    FILE_FLAG_OPEN_REPARSE_POINT,
+    0n
+  )
+  if (handle === 0n || BigInt.asUintN(64, handle) === INVALID_HANDLE_VALUE) return
+  try {
+    const information = Buffer.alloc(FILE_INFORMATION_SIZE)
+    if (kernel.GetFileInformationByHandle(handle, information) === 0) return
+    if ((information.readUInt32LE(ATTRIBUTES_AT) & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) !== 0) {
+      return
+    }
+    const written = Number(information.readBigUInt64LE(LAST_WRITE_AT) / 10_000n - FILE_TIME_EPOCH)
+    if (now - written < Duration.toMillis(placeholderLife)) return
+    if (!holdsOnly(kernel, handle, Buffer.from(placeholderText))) return
+    kernel.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO, Buffer.from([1]), 1)
+  } finally {
+    kernel.CloseHandle(handle)
+  }
+}
+
+/**
+ * Removes `path`, on Windows, if it is a placeholder a launch left at its
+ * directory's path (`placeholderText`) a day or more ago (`placeholderLife`),
+ * as its last write's time says. It is judged and removed through one handle,
+ * opened through `node:ffi` with no sharing, so that no other process can
+ * open, rename, replace or remove it while it is held, and removed through
+ * that handle, Windows removing it as the handle closes: what is removed is
+ * the file that was read, and nothing is ever moved. The open takes a file
+ * only, not following a link or a junction at the name, so a folder fails it
+ * and is left, as is a link, a file that holds anything else, an empty one
+ * included, and one another process holds open, which a later sweep tries
+ * again, as it does one whose removal failed.
  */
 const removeIfOldPlaceholder = Effect.fn("UserDataDir.removeIfOldPlaceholder")(function*(path: string) {
-  if (!(yield* isOldPlaceholder(path))) return
-  const fileSystem = yield* FileSystem.FileSystem
-  const aside = `${asideOf(path)}-${randomBytes(8).toString("hex")}`
-  if (!(yield* succeeded(fileSystem.rename(path, aside)))) return
-  if (yield* isOldPlaceholder(aside)) yield* fileSystem.remove(aside)
-  else yield* putBack(aside, path)
+  const now = yield* Clock.currentTimeMillis
+  const kernel = yield* windowsKernel()
+  yield* Effect.try(() => expirePlaceholder(kernel, path, now))
 }, (effect) => Effect.ignore(effect))
 
 /**
@@ -821,13 +879,15 @@ class LaunchFolderRefused extends Schema.TaggedError<LaunchFolderRefused>()("Lau
 }) {}
 
 /**
- * How Windows reads a path and a share's name (`windowsReadingOf`), through
- * `node:ffi`, opened once a process; or why it cannot be, where this Node
+ * The functions of `kernel32.dll` a launch on Windows calls through
+ * `node:ffi`, opened once a process: to read `LOCALAPPDATA` as Windows reads
+ * it (`launchFolder`), and to judge and remove a placeholder through one
+ * handle (`removeIfOldPlaceholder`); or why they cannot be, where this Node
  * has no `node:ffi`, the reason naming the release a launch on Windows needs
  * (`firstFfiRelease`), as the Engine's refusal on Windows names it.
  */
-let opened: WindowsReading | undefined
-const windowsReading = Effect.fn("UserDataDir.windowsReading")(function*() {
+let opened: Functions["kernel"] | undefined
+const windowsKernel = Effect.fn("UserDataDir.windowsKernel")(function*() {
   if (opened !== undefined) return opened
   const functions = yield* functionsOf(
     "LOCALAPPDATA",
@@ -835,7 +895,7 @@ const windowsReading = Effect.fn("UserDataDir.windowsReading")(function*() {
     `on Windows, a launch needs Node ${firstFfiRelease} or later, and this is Node ${process.versions.node}: `
       + "it reads LOCALAPPDATA as Windows reads it, through functions of Node's node:ffi that this Node does not have"
   )
-  opened = windowsReadingOf(functions.kernel)
+  opened = functions.kernel
   return opened
 })
 
@@ -879,7 +939,7 @@ export const launchFolder = Effect.fn("UserDataDir.launchFolder")(function*() {
   }
   const folder = folderNameOf(
     localAppData,
-    yield* windowsReading().pipe(Effect.mapError((error) => refused(error.reason)))
+    windowsReadingOf(yield* windowsKernel().pipe(Effect.mapError((error) => refused(error.reason))))
   )
   if (folder._tag === "Refused") return yield* refused(folder.reason)
   const fileSystem = yield* FileSystem.FileSystem

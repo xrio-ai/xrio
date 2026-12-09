@@ -84,6 +84,7 @@ const kernelSignatures = {
   GetFileType: { arguments: ["pointer"], return: "uint32" },
   GetFileInformationByHandle: { arguments: ["pointer", "buffer"], return: "int32" },
   ReadFile: { arguments: ["pointer", "buffer", "uint32", "buffer", "uint64"], return: "int32" },
+  SetFileInformationByHandle: { arguments: ["pointer", "int32", "buffer", "uint32"], return: "int32" },
   GetCurrentProcess: { arguments: [], return: "pointer" }
 } as const
 const securitySignatures = {
@@ -121,8 +122,9 @@ export interface Functions {
    * two names without case as Windows compares them, open an entry, read
    * whether a handle is on a disk's file or folder, or on a pipe or another
    * device, read its attributes and names, read a file's bytes from where the
-   * handle stands, give this process's own handle, close a handle, and free
-   * what was given.
+   * handle stands, set what Windows does with a file open as a handle, as
+   * removing it once the handle closes, give this process's own handle, close
+   * a handle, and free what was given.
    */
   readonly kernel: {
     readonly GetFullPathNameW: (path: Buffer, size: number, buffer: Buffer, filePart: bigint) => number
@@ -147,6 +149,12 @@ export interface Functions {
     readonly GetFileType: (handle: bigint) => number
     readonly GetFileInformationByHandle: (handle: bigint, information: Buffer) => number
     readonly ReadFile: (handle: bigint, buffer: Buffer, length: number, read: Buffer, overlapped: bigint) => number
+    readonly SetFileInformationByHandle: (
+      handle: bigint,
+      informationClass: number,
+      information: Buffer,
+      size: number
+    ) => number
     readonly GetCurrentProcess: () => bigint
   }
   /**

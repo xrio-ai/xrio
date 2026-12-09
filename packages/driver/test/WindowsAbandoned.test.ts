@@ -26,7 +26,7 @@ import {
   Scope
 } from "effect"
 import { execFileSync, spawn } from "node:child_process"
-import { linkSync, readFileSync, symlinkSync } from "node:fs"
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, win32 } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
@@ -55,6 +55,30 @@ const later = (clock: Clock.Clock, by: Duration.Duration): Clock.Clock => {
 }
 
 /**
+ * `clock`, which runs `first` the first time its time is read as an effect,
+ * as a sweep reads it to judge a placeholder's age, before giving the time.
+ */
+const readingFirst = (clock: Clock.Clock, first: Effect.Effect<void>): Clock.Clock => {
+  let ran = false
+  return {
+    currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+    currentTimeMillis: Effect.andThen(
+      Effect.suspend(() => {
+        if (ran) return Effect.void
+        ran = true
+        return first
+      }),
+      clock.currentTimeMillis
+    ),
+    currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+    currentTimeNanos: clock.currentTimeNanos,
+    monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+    monotonicTimeNanos: clock.monotonicTimeNanos,
+    sleep: (duration) => clock.sleep(duration)
+  }
+}
+
+/**
  * A launch's sweep of `directory`, as one made a minute and more after the
  * case's directories runs it, so that no case holds only because its
  * directories are young.
@@ -65,6 +89,10 @@ const sweep = (directory: string) =>
       Effect.provideService(Clock.Clock, later(clock, Duration.seconds(61)))
     )
   )
+
+/** `effect`, as a launch made a day and more after the case's directories runs it, past a placeholder's life. */
+const dayLater = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Clock.clockWith((clock) => effect.pipe(Effect.provideService(Clock.Clock, later(clock, Duration.hours(25)))))
 
 /** A directory in `directory` named as a launch's, with a profile's folder in it, and its launcher's file, closed, where `held` says so. */
 const launchDirectoryIn = Effect.fn("launchDirectoryIn")(function*(directory: string, held: boolean) {
@@ -919,7 +947,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
-    "puts back a file another process puts in a day-old placeholder's place after the look at it, and removes it nowhere",
+    "leaves a folder another process puts in a day-old placeholder's place as the sweep judges its age, where it is",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -927,37 +955,32 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         const launch = yield* Scope.make()
         const { launchDirectory } = yield* UserDataDir.make(directory).pipe(Scope.provide(launch))
         yield* Scope.close(launch, Exit.void)
-        // The real file system, but right after the placeholder is read, a file of another's takes its place.
+        // As the sweep reads the time to judge the placeholder's age, a folder of another's takes its place.
         let replaced = false
-        const replacing: FileSystem.FileSystem = {
-          ...fileSystem,
-          readFileString: (path, encoding) =>
-            Effect.tap(fileSystem.readFileString(path, encoding), () =>
-              Effect.suspend(() => {
-                if (path !== launchDirectory || replaced) return Effect.void
-                replaced = true
-                return fileSystem.writeFileString(launchDirectory, "another's")
-              }))
-        }
+        const replace = Effect.sync(() => {
+          rmSync(launchDirectory)
+          mkdirSync(launchDirectory)
+          writeFileSync(join(launchDirectory, "kept"), "another's")
+          replaced = true
+        })
 
         yield* Clock.clockWith((clock) =>
           UserDataDir.removeAbandoned(directory).pipe(
-            Effect.provideService(Clock.Clock, later(clock, Duration.hours(25))),
-            Effect.provideService(FileSystem.FileSystem, replacing)
+            Effect.provideService(Clock.Clock, readingFirst(later(clock, Duration.hours(25)), replace))
           )
         )
-        assert.isTrue(replaced, "read once")
-        assert.strictEqual(yield* fileSystem.readFileString(launchDirectory), "another's", "put back as it was")
+        assert.isTrue(replaced, "replaced once")
         assert.deepStrictEqual(
           yield* fileSystem.readDirectory(directory),
           [basename(launchDirectory)],
-          "nothing else left"
+          "left where it is, nothing moved"
         )
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(launchDirectory), ["kept"])
       })
   )
 
   it.effect.skipIf(process.platform !== "win32")(
-    "warns, naming both paths, when it cannot put back a file moved from a placeholder's place, and leaves it",
+    "leaves a day-old placeholder another handle holds open, and a later sweep removes it once let go",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -965,17 +988,43 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         const launch = yield* Scope.make()
         const { launchDirectory } = yield* UserDataDir.make(directory).pipe(Scope.provide(launch))
         yield* Scope.close(launch, Exit.void)
-        // As the case above, but the link that puts it back is refused.
+
+        // Opened as Node opens a file, letting others read, write and remove it.
+        const descriptor = openSync(launchDirectory, "r")
+        yield* dayLater(UserDataDir.removeAbandoned(directory)).pipe(
+          Effect.ensuring(Effect.sync(() => closeSync(descriptor)))
+        )
+        assert.strictEqual(
+          yield* fileSystem.readFileString(launchDirectory),
+          UserDataDir.placeholderText,
+          "left while held"
+        )
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [basename(launchDirectory)], "nothing moved")
+        yield* dayLater(UserDataDir.removeAbandoned(directory))
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [], "removed once let go")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "warns, naming both paths, when it cannot put back a file another process puts at a launch's path after its directory is moved aside, and leaves it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        // As the case above it, but the link that puts the file back is refused.
         let replaced = false
         const replacing: FileSystem.FileSystem = {
           ...fileSystem,
-          readFileString: (path, encoding) =>
-            Effect.tap(fileSystem.readFileString(path, encoding), () =>
+          rename: (from, to) =>
+            Effect.andThen(
+              fileSystem.rename(from, to),
               Effect.suspend(() => {
-                if (path !== launchDirectory || replaced) return Effect.void
+                if (from !== released || replaced) return Effect.void
                 replaced = true
-                return fileSystem.writeFileString(launchDirectory, "another's")
-              })),
+                return fileSystem.writeFileString(released, "another's")
+              })
+            ),
           link: (from) => Effect.fail(refusedOn("link", from))
         }
         const warned: Array<{ readonly path: unknown; readonly moved: unknown }> = []
@@ -984,22 +1033,51 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
           if (entry.logLevel === "Warn") warned.push({ path: annotations["path"], moved: annotations["moved"] })
         })
 
-        yield* Clock.clockWith((clock) =>
-          UserDataDir.removeAbandoned(directory).pipe(
-            Effect.provideService(Clock.Clock, later(clock, Duration.hours(25))),
-            Effect.provideService(FileSystem.FileSystem, replacing),
-            Effect.provide(Logger.layer([logger])),
-            Effect.provideService(References.MinimumLogLevel, "All")
-          )
+        yield* sweep(directory).pipe(
+          Effect.provideService(FileSystem.FileSystem, replacing),
+          Effect.provide(Logger.layer([logger])),
+          Effect.provideService(References.MinimumLogLevel, "All")
         )
-        const [left, ...more] = (yield* fileSystem.readDirectory(directory)).filter((name) =>
-          name.startsWith("xrio-removed-")
+        const moved = `${Launcher.removalOf(released)}-1`
+        assert.isTrue(replaced, "moved aside once")
+        assert.strictEqual(yield* fileSystem.readFileString(moved), "another's", "left where it was moved")
+        assert.deepStrictEqual(warned, [{ path: released, moved }])
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "logs no removal of a directory it moved aside when it leaves a file another process put in its place",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        // The real file system, but once the directory moved aside is found a directory, a file of another's takes its place.
+        let replaced = false
+        const replacing: FileSystem.FileSystem = {
+          ...fileSystem,
+          lstat: (path) =>
+            Effect.tap(fileSystem.lstat(path), () =>
+              Effect.suspend(() => {
+                if (replaced || !basename(path).startsWith("xrio-removed-")) return Effect.void
+                replaced = true
+                return fileSystem.rename(path, join(directory, "replaced")).pipe(
+                  Effect.andThen(fileSystem.writeFileString(path, "another's"))
+                )
+              }))
+        }
+        const logged: Array<string> = []
+        const logger = Logger.make((entry) => void logged.push(String(entry.message)))
+
+        yield* sweep(directory).pipe(
+          Effect.provideService(FileSystem.FileSystem, replacing),
+          Effect.provide(Logger.layer([logger])),
+          Effect.provideService(References.MinimumLogLevel, "All")
         )
-        assert.isDefined(left, "left where it was moved")
-        assert.deepStrictEqual(more, [])
-        const moved = join(directory, left ?? "")
-        assert.strictEqual(yield* fileSystem.readFileString(moved), "another's")
-        assert.deepStrictEqual(warned, [{ path: launchDirectory, moved }])
+        assert.isTrue(replaced, "replaced once")
+        assert.include(logged, "Left a file at the path of a launch's directory being removed, which is no launch's")
+        assert.notInclude(logged, "Removed a launch's directory that its launcher no longer holds")
+        assert.strictEqual(yield* fileSystem.readFileString(Launcher.removalOf(released)), "another's")
       })
   )
 
@@ -1260,8 +1338,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("a launch's folder on W
               Effect.exit
             )
           }))
-          assert.include(Exit.isFailure(launched) ? Cause.pretty(launched.cause) : "", "LOCALAPPDATA", named)
-          assert.deepStrictEqual(looked.filter((path) => path.startsWith(named)), [], `nothing looked up: ${named}`)
+          const failure = Exit.isFailure(launched) ? Cause.pretty(launched.cause) : ""
+          assert.include(failure, "LOCALAPPDATA", named)
+          if (named.endsWith("IPC$")) assert.include(failure, "through which a server gives its pipes and mailslots")
+          assert.deepStrictEqual(looked, [], `nothing looked up: ${named}`)
         }
       }),
     { timeout: 60_000 }
