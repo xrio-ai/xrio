@@ -67,8 +67,7 @@ const letterOrDigit = /[\p{L}\p{N}]/gu
  * what follows it, whose words a text holds inside its own: a query's word
  * of them is found anywhere in a text, and counts however short.
  */
-const denseScript =
-  /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}]/u
+const denseScript = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 
 const segmenter = new Intl.Segmenter("und", { granularity: "word" })
 
@@ -151,30 +150,29 @@ const destinationText = (url: string) => {
 /**
  * The scripts letters are told apart by, by their ISO 15924 codes, with the
  * scripts of Chinese and Japanese as one, `Hani`, since a Japanese text
- * mixes them. A letter is in a script when that script uses it, as the
- * Japanese prolonged sound mark is in kana.
+ * mixes them.
  */
 const scripts: ReadonlyArray<{ readonly code: string; readonly pattern: RegExp }> = [
-  { code: "Latn", pattern: /\p{Script_Extensions=Latin}/u },
-  { code: "Cyrl", pattern: /\p{Script_Extensions=Cyrillic}/u },
-  { code: "Grek", pattern: /\p{Script_Extensions=Greek}/u },
-  { code: "Armn", pattern: /\p{Script_Extensions=Armenian}/u },
-  { code: "Geor", pattern: /\p{Script_Extensions=Georgian}/u },
-  { code: "Hebr", pattern: /\p{Script_Extensions=Hebrew}/u },
-  { code: "Arab", pattern: /\p{Script_Extensions=Arabic}/u },
-  { code: "Deva", pattern: /\p{Script_Extensions=Devanagari}/u },
-  { code: "Beng", pattern: /\p{Script_Extensions=Bengali}/u },
-  { code: "Guru", pattern: /\p{Script_Extensions=Gurmukhi}/u },
-  { code: "Gujr", pattern: /\p{Script_Extensions=Gujarati}/u },
-  { code: "Taml", pattern: /\p{Script_Extensions=Tamil}/u },
-  { code: "Telu", pattern: /\p{Script_Extensions=Telugu}/u },
-  { code: "Knda", pattern: /\p{Script_Extensions=Kannada}/u },
-  { code: "Mlym", pattern: /\p{Script_Extensions=Malayalam}/u },
-  { code: "Thai", pattern: /\p{Script_Extensions=Thai}/u },
-  { code: "Hang", pattern: /\p{Script_Extensions=Hangul}/u },
+  { code: "Latn", pattern: /\p{Script=Latin}/u },
+  { code: "Cyrl", pattern: /\p{Script=Cyrillic}/u },
+  { code: "Grek", pattern: /\p{Script=Greek}/u },
+  { code: "Armn", pattern: /\p{Script=Armenian}/u },
+  { code: "Geor", pattern: /\p{Script=Georgian}/u },
+  { code: "Hebr", pattern: /\p{Script=Hebrew}/u },
+  { code: "Arab", pattern: /\p{Script=Arabic}/u },
+  { code: "Deva", pattern: /\p{Script=Devanagari}/u },
+  { code: "Beng", pattern: /\p{Script=Bengali}/u },
+  { code: "Guru", pattern: /\p{Script=Gurmukhi}/u },
+  { code: "Gujr", pattern: /\p{Script=Gujarati}/u },
+  { code: "Taml", pattern: /\p{Script=Tamil}/u },
+  { code: "Telu", pattern: /\p{Script=Telugu}/u },
+  { code: "Knda", pattern: /\p{Script=Kannada}/u },
+  { code: "Mlym", pattern: /\p{Script=Malayalam}/u },
+  { code: "Thai", pattern: /\p{Script=Thai}/u },
+  { code: "Hang", pattern: /\p{Script=Hangul}/u },
   {
     code: "Hani",
-    pattern: /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]/u
+    pattern: /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u
   }
 ]
 
@@ -187,7 +185,11 @@ const languageScripts: ReadonlyMap<string, ReadonlyArray<string>> = new Map<stri
   ["Kore", ["Hang", "Hani"]]
 ])
 
-/** A letter in no script of its own, as a modifier letter all scripts share, which no script judgment counts. */
+/**
+ * A letter in no script of its own, which no script judgment counts: one
+ * several scripts share, as the Japanese prolonged sound mark that hiragana
+ * and katakana both write.
+ */
 const sharedLetter = /[\p{Script=Common}\p{Script=Inherited}]/u
 
 const lettersOf = (text: string): ReadonlyArray<string> => text.match(/\p{L}/gu) ?? []
