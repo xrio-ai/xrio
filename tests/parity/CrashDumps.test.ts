@@ -2,28 +2,35 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
-import { Duration, Effect, FileSystem, Schedule } from "effect"
+import { Duration, Effect, Exit, FileSystem, Option, Schedule, Scope, Stream } from "effect"
 import { basename, join } from "node:path"
-import { browserEventBound, follow, launch, type Launched } from "./Launch.ts"
+import { browserEventBound, launch, type Launched } from "./Launch.ts"
 import * as WindowsCrashes from "./WindowsCrashes.ts"
 
 /**
  * On Windows, three writers could leave a dump of Crashpad's handler on disk:
  * a second handler that monitors it, a fallback handler, and Windows Error
  * Reporting. The handler is the one process of the browser's that tells no
- * handler to write nothing, so the cases crash it; a crash of any other
- * process, Crashpad's handler sees and writes nothing of. Each case starts
- * the browser with an error mode of 0, as a program started with that mode
- * would, rather than with Node's, which already holds the flag that keeps
- * Windows Error Reporting away.
+ * handler to write nothing, so most cases crash it; the last crashes a
+ * Session's processes, which Crashpad's handler sees and writes nothing of.
+ * Each case starts the browser with an error mode of 0, as a program started
+ * with that mode would, rather than with Node's, which already holds the flag
+ * that keeps Windows Error Reporting away.
  */
 const windows = process.platform === "win32"
 
 /**
- * How long after Crashpad's handler has ended a case looks for a dump of it,
- * a wait meant to run out. Each writer finishes while the handler waits for
+ * Whether the cases that crash processes run. Not on an ASan build, which
+ * reports each crash they cause, as the crash dump case of the driver's
+ * integration tests has it.
+ */
+const crashesProcesses = windows && process.env["XRIO_BROWSER_VARIANT"] !== "asan"
+
+/**
+ * How long after a crashed process has ended a case looks for a dump of it,
+ * a wait meant to run out. Each writer finishes while the process waits for
  * it, before it ends, and the measurement that found them read every dump 3
- * seconds after the handler ended.
+ * seconds after the process ended.
  */
 const afterTheEnd = Duration.seconds(3)
 
@@ -35,21 +42,36 @@ const afterTheEnd = Duration.seconds(3)
  */
 const werFolders = windows ? Effect.runSync(WindowsCrashes.localDumpFolders()) : []
 
-/** Every file and folder under `folder`, as paths under it; none where it does not exist. */
-const entriesUnder = Effect.fn("CrashDumps.entriesUnder")(function*(folder: string) {
+/** The executable of the build under test, whose processes alone the cases read. */
+const executable = () => basename(process.env["XRIO_BROWSER_PATH"] ?? "chrome.exe")
+
+/** The entries under `folder`, as paths under it, read whole or as its own files alone; none where it does not exist. */
+const entriesIn = Effect.fn("CrashDumps.entriesIn")(function*(folder: string, recursive: boolean) {
   const fileSystem = yield* FileSystem.FileSystem
-  if (!(yield* fileSystem.exists(folder))) return new Set<string>()
-  return new Set((yield* fileSystem.readDirectory(folder, { recursive: true })).map((entry) => join(folder, entry)))
+  if (!(yield* fileSystem.exists(folder))) return []
+  return (yield* fileSystem.readDirectory(folder, { recursive })).map((entry) => join(folder, entry))
 })
 
 /**
- * What could hold a dump of the launch's processes: its Crashpad database,
- * `<user data dir>\Crashpad` on Windows, and Windows Error Reporting's
- * folders. Each is read whole, so that a dump under any name counts.
+ * What could hold a dump of the launch's processes `ids`: its Crashpad
+ * database, `<user data dir>\Crashpad` on Windows, which is the launch's
+ * own and read whole, so that anything under any name counts; and Windows
+ * Error Reporting's dumps of those processes alone (`werDumpsOf`), in folders
+ * every program shares.
  */
-const dumpPlaces = Effect.fn("CrashDumps.dumpPlaces")(function*(launched: Launched) {
-  const places = yield* Effect.forEach([join(launched.userDataDir, "Crashpad"), ...werFolders], entriesUnder)
-  return new Set(places.flatMap((entries) => Array.from(entries)))
+const dumpPlaces = Effect.fn("CrashDumps.dumpPlaces")(function*(launched: Launched, ids: ReadonlySet<number>) {
+  const database = yield* entriesIn(join(launched.userDataDir, "Crashpad"), true)
+  const wer = yield* Effect.forEach(werFolders, (folder) => entriesIn(folder, false))
+  return new Set([...database, ...WindowsCrashes.werDumpsOf(wer.flat(), executable(), ids)])
+})
+
+/** What appeared where a dump could be since `before`. */
+const appearedSince = Effect.fn("CrashDumps.appearedSince")(function*(
+  launched: Launched,
+  ids: ReadonlySet<number>,
+  before: ReadonlySet<string>
+) {
+  return [...(yield* dumpPlaces(launched, ids))].filter((entry) => !before.has(entry))
 })
 
 /** Starts the browser as `launch` does, but with an error mode of 0, and gives it and its own process's ID. */
@@ -61,38 +83,34 @@ const launchAtErrorModeZero = Effect.fn("CrashDumps.launchAtErrorModeZero")(func
   return { launched, browser: browser.id }
 })
 
-/** The executable of the build under test, whose processes alone the cases read. */
-const executable = () => basename(process.env["XRIO_BROWSER_PATH"] ?? "chrome.exe")
-
-/** Crashpad's handler the browser `browser` started, read. */
-const handlerOf = Effect.fn("CrashDumps.handlerOf")(function*(browser: number) {
-  const handler = (yield* WindowsCrashes.readTree(browser, executable())).find((read) =>
-    read.parent === browser && WindowsCrashes.processType(read.commandLine) === "crashpad-handler"
-  )
-  assert.isDefined(handler, "the browser runs Crashpad's handler")
-  return handler
-})
-
 /**
  * Faults Crashpad's handler of a browser started at error mode 0, by
  * `fault`, waits for it to end, then gives every file and folder that
- * appeared where a dump could be, and whether the handler was monitored.
+ * appeared where a dump could be, and whether the handler was monitored. The
+ * handler is the browser's child that names the launch's crash database, and
+ * is checked again, faulted and followed through one handle
+ * (`openHandler`).
  */
 const crashHandler = Effect.fn("CrashDumps.crashHandler")(function*(fault: WindowsCrashes.Fault) {
   const { launched, browser } = yield* launchAtErrorModeZero(true)
-  const handler = yield* handlerOf(browser)
-  // Followed by a handle, since Windows may give its ID to another process once it ends.
-  const followed = yield* follow({ id: handler.id, type: "crashpad-handler" })
-  const before = yield* dumpPlaces(launched)
-  yield* WindowsCrashes.startFault(handler.id, fault)
-  const ended = yield* Effect.sync(followed.ended).pipe(
+  const database = join(launched.userDataDir, "Crashpad")
+  const tree = yield* WindowsCrashes.readTree(browser, executable())
+  const listed = tree.find((read) =>
+    read.parent === browser && WindowsCrashes.processType(read.arguments) === "crashpad-handler"
+    && WindowsCrashes.switchValue(read.arguments, "--database")?.toLowerCase() === database.toLowerCase()
+  )
+  assert.isDefined(listed, "the browser runs the Crashpad handler of its crash database")
+  const handler = yield* WindowsCrashes.openHandler(listed.id, database)
+  const ids = new Set(tree.map((read) => read.id))
+  const before = yield* dumpPlaces(launched, ids)
+  yield* handler.fault(fault)
+  const ended = yield* Effect.sync(handler.ended).pipe(
     Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("100 millis") }),
     Effect.timeoutOption(browserEventBound)
   )
-  assert.isTrue(ended._tag === "Some", "Crashpad's handler ended after its fault")
+  assert.isTrue(Option.isSome(ended), "Crashpad's handler ended after its fault")
   yield* Effect.sleep(afterTheEnd)
-  const appeared = [...(yield* dumpPlaces(launched))].filter((entry) => !before.has(entry))
-  return { monitored: WindowsCrashes.hasSwitch(handler.commandLine, "--monitor-self"), appeared }
+  return { monitored: handler.monitored, appeared: yield* appearedSince(launched, ids, before) }
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows", (it) => {
@@ -107,14 +125,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows
           const { launched, browser } = yield* launchAtErrorModeZero(headless)
           yield* Page.open(yield* BrowserContext.make(launched))
           const read = yield* WindowsCrashes.readTree(browser, executable())
-          const types = new Set(read.map((process) => WindowsCrashes.processType(process.commandLine)))
+          const types = new Set(read.map((process) => WindowsCrashes.processType(process.arguments)))
           for (const type of ["browser", "crashpad-handler", "renderer"]) {
             assert.isTrue(types.has(type), `the browser runs a process of type ${type}`)
           }
           const without = read.filter((process) => (process.errorMode & WindowsCrashes.SEM_NOGPFAULTERRORBOX) === 0)
           assert.deepStrictEqual(
             without.map((process) =>
-              `${WindowsCrashes.processType(process.commandLine)} ${process.id}: 0x${process.errorMode.toString(16)}`
+              `${WindowsCrashes.processType(process.arguments)} ${process.id}: 0x${process.errorMode.toString(16)}`
             ),
             [],
             "every process of the browser's has SEM_NOGPFAULTERRORBOX"
@@ -126,12 +144,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows
   // Patch "Write no dump of Crashpad's handler on Windows": without it, the
   // handler was monitored in a launch with a probability of one half, and a
   // second handler wrote a dump of it into the crash database; in the other
-  // launches, a fallback handler did. Six launches, so that a build without
-  // it leaves a dump in each, by the monitor in some and by the fallback
-  // handler in the others, and the case shows which; that a launch is
-  // monitored at all fails a build that has it back, in all but one of 64
-  // runs.
-  it.effect.skipIf(!windows)(
+  // launches, the fallback handler did. Six launches, so that a build without
+  // it leaves a dump in each, by the monitor in the monitored ones and by the
+  // fallback handler in the others, and the case shows which; a build that
+  // monitors the handler again fails the case in all but one run of 64,
+  // whatever else it writes.
+  it.effect.skipIf(!crashesProcesses)(
     "leaves no dump of Crashpad's handler that crashes through its exception filters",
     () =>
       Effect.gen(function*() {
@@ -153,12 +171,55 @@ layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows
   // of the handler that its filters did not see left Windows Error
   // Reporting's dump of it, chrome.exe.<pid>.dmp, in its LocalDumps folder.
   // Only where its LocalDumps settings save one, as on a hosted runner.
-  it.effect.skipIf(!windows || werFolders.length === 0)(
+  it.effect.skipIf(!crashesProcesses || werFolders.length === 0)(
     "leaves Windows Error Reporting no dump of Crashpad's handler that crashes around its filters",
     () =>
       Effect.gen(function*() {
         const { appeared } = yield* crashHandler("around its filters")
         assert.deepStrictEqual(appeared, [], "nothing of the handler's crash where a dump could be")
+      })
+  )
+
+  // On Windows, as the driver's integration case on Linux and macOS: a
+  // Session's GPU process and renderer crash, the renderer after it has
+  // asked for a dump without crashing, as Chromium does when some of its
+  // checks fail, and nothing of them is written, while the Session is open
+  // nor once it has closed. Its pages' data is in their memory.
+  it.effect.skipIf(!crashesProcesses)(
+    "writes no dump of a Session's processes, while it is open nor once it has closed",
+    () =>
+      Effect.gen(function*() {
+        const { launched, browser } = yield* launchAtErrorModeZero(true)
+        const sessionScope = yield* Scope.make()
+        const page = yield* BrowserContext.make(launched).pipe(Effect.flatMap(Page.open), Scope.provide(sessionScope))
+        const ids = new Set((yield* WindowsCrashes.readTree(browser, executable())).map((read) => read.id))
+        const before = yield* dumpPlaces(launched, ids)
+
+        // Chromium handles a debug URL without navigating to it, so each
+        // `Page.navigate` here answers at once; the GPU process's only as if
+        // typed in the address bar.
+        const gpuProcess = launched.send("SystemInfo.getProcessInfo", {}).pipe(
+          Effect.map(({ processInfo }) => processInfo.find((info) => info.type === "GPU")?.id)
+        )
+        const gpu = yield* gpuProcess
+        assert.isDefined(gpu, "the browser runs a GPU process")
+        yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://gpucrash/", transitionType: "address_bar" }))
+        const replaced = yield* gpuProcess.pipe(
+          Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (id) => id !== gpu }),
+          Effect.timeoutOption(browserEventBound)
+        )
+        assert.isTrue(Option.isSome(replaced), "the GPU process ended")
+
+        const targetCrashed = yield* page.listen("Inspector.targetCrashed")
+        yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crashdump/" }))
+        yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crash/" }))
+        const crashed = yield* Stream.runHead(targetCrashed).pipe(Effect.timeoutOption(browserEventBound))
+        assert.isTrue(Option.isSome(crashed) && Option.isSome(crashed.value), "the page's renderer crashed")
+        yield* Effect.sleep(afterTheEnd)
+        assert.deepStrictEqual(yield* appearedSince(launched, ids, before), [], "nothing while the Session is open")
+
+        yield* Scope.close(sessionScope, Exit.void)
+        assert.deepStrictEqual(yield* appearedSince(launched, ids, before), [], "nothing once it has closed")
       })
   )
 })

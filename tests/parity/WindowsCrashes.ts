@@ -1,28 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * What the crash dump cases read and do on Windows, through `node:ffi`: the
- * processes running, each one's command line and error mode, a fault started
- * in one of them, the error mode a browser is started with, and the folders
- * Windows Error Reporting keeps dumps in.
+ * processes running, each one's command line and error mode, a launch's
+ * Crashpad handler, opened and faulted by one handle, the error mode a
+ * browser is started with, and the dumps Windows Error Reporting saves.
  */
 import { NodeFfi } from "@xrio-dev/engine"
 import { Effect, Schema } from "effect"
 import { win32 } from "node:path"
-import { openProcess, STATUS_INVALID_CID } from "./Launch.ts"
+import {
+  kernelSignatures as followSignatures,
+  ntSignatures as openSignatures,
+  openProcess,
+  STATUS_INVALID_CID
+} from "./Launch.ts"
 
-/** Windows refused or failed a call the crash dump cases make. */
-export class WindowsCrashError extends Schema.TaggedError<WindowsCrashError>()("WindowsCrashError", {
+/** Windows refused or failed a call the crash dump cases make, or a process was not the one the case asked for. */
+class WindowsCrashError extends Schema.TaggedError<WindowsCrashError>()("WindowsCrashError", {
   message: Schema.String
 }) {}
 
 // What `node:ffi` takes for the functions below, in their C order, by the
-// library that holds them. A handle or an address is a pointer, which it
-// gives and takes as a bigint.
+// library that holds them, beside the launcher's own, which open, wait for
+// and close a process's handle. A handle or an address is a pointer, which
+// it gives and takes as a bigint.
 const kernelSignatures = {
+  ...followSignatures,
   CreateToolhelp32Snapshot: { arguments: ["uint32", "uint32"], return: "pointer" },
   Process32FirstW: { arguments: ["pointer", "buffer"], return: "int32" },
   Process32NextW: { arguments: ["pointer", "buffer"], return: "int32" },
-  CloseHandle: { arguments: ["pointer"], return: "int32" },
   GetErrorMode: { arguments: [], return: "uint32" },
   SetErrorMode: { arguments: ["uint32"], return: "uint32" },
   GetModuleHandleW: { arguments: ["buffer"], return: "pointer" },
@@ -33,7 +39,7 @@ const kernelSignatures = {
   }
 } as const
 const ntSignatures = {
-  NtOpenProcess: { arguments: ["buffer", "uint32", "buffer", "buffer"], return: "uint32" },
+  ...openSignatures,
   NtQueryInformationProcess: { arguments: ["pointer", "uint32", "buffer", "uint32", "pointer"], return: "uint32" }
 } as const
 const registrySignatures = {
@@ -46,12 +52,13 @@ const registrySignatures = {
 } as const
 
 /** The Windows functions the cases call, as `node:ffi` opens them, and its way of finding where a buffer is. */
-interface Functions {
+export interface Functions {
   /** From `kernel32.dll`. */
   readonly kernel: {
     readonly CreateToolhelp32Snapshot: (flags: number, process: number) => bigint
     readonly Process32FirstW: (snapshot: bigint, entry: Buffer) => number
     readonly Process32NextW: (snapshot: bigint, entry: Buffer) => number
+    readonly WaitForSingleObject: (handle: bigint, milliseconds: number) => number
     readonly CloseHandle: (handle: bigint) => number
     readonly GetErrorMode: () => number
     readonly SetErrorMode: (mode: number) => number
@@ -108,23 +115,23 @@ interface Ffi {
 
 const isFfi = (module: object | undefined): module is Ffi => NodeFfi.offers(module, "getRawPointer")
 
-let functions: Functions | undefined
+let loaded: Functions | undefined
 
 /** The functions above, opened once; a Node without `node:ffi` fails the case that asks. */
 const windows = Effect.fn("WindowsCrashes.windows")(function*() {
-  if (functions === undefined) {
+  if (loaded === undefined) {
     const module = NodeFfi.load()
     if (!isFfi(module)) {
       return yield* new WindowsCrashError({ message: `Node ${process.version} has no node:ffi to read processes with` })
     }
-    functions = {
+    loaded = {
       kernel: module.dlopen("kernel32.dll", kernelSignatures).functions,
       nt: module.dlopen("ntdll.dll", ntSignatures).functions,
       registry: module.dlopen("advapi32.dll", registrySignatures).functions,
       getRawPointer: module.getRawPointer
     }
   }
-  return functions
+  return loaded
 })
 
 // From the Windows SDK's `winbase.h`, `winnt.h`, `tlhelp32.h`, `winternl.h`,
@@ -135,10 +142,16 @@ export const SEM_NOGPFAULTERRORBOX = 0x2
 const SEM_FAILCRITICALERRORS = 0x1
 const TH32CS_SNAPPROCESS = 0x2
 const INVALID_HANDLE_VALUE = 0xffff_ffff_ffff_ffffn
+const SYNCHRONIZE = 0x0010_0000
 /** The rights a process's command line and error mode are read with. */
 const PROCESS_QUERY_INFORMATION = 0x400
-/** The rights `CreateRemoteThread` asks of the process a thread is started in. */
-const PROCESS_CREATE_THREAD_RIGHTS = 0x2 | 0x8 | 0x10 | 0x20 | PROCESS_QUERY_INFORMATION
+/**
+ * The rights a handler is opened with: to read its command line, to start a
+ * thread in it, as `CreateRemoteThread` asks, and to wait for it to end.
+ */
+const HANDLER_RIGHTS = SYNCHRONIZE | PROCESS_QUERY_INFORMATION | 0x2 | 0x8 | 0x10 | 0x20
+/** What `WaitForSingleObject` gives for a process that has ended. */
+const WAIT_OBJECT_0 = 0
 const ProcessDefaultHardErrorMode = 12
 const ProcessCommandLineInformation = 60
 /** `HKEY_LOCAL_MACHINE`, a sign-extended 32-bit value, as a 64-bit handle. */
@@ -150,7 +163,7 @@ const ERROR_SUCCESS = 0
 const ERROR_FILE_NOT_FOUND = 2
 
 /** The size of `PROCESSENTRY32W` on 64-bit Windows, and where its fields are. */
-const PROCESS_ENTRY_SIZE = 568
+export const PROCESS_ENTRY_SIZE = 568
 const ENTRY_PROCESS_ID = 8
 const ENTRY_PARENT_ID = 32
 const ENTRY_EXECUTABLE = 44
@@ -182,7 +195,8 @@ export const processEntry = (entry: Buffer): ListedProcess => {
  * parent each was listed with, of those running `executable`. Windows gives
  * an ended process's ID to another, and keeps a process's parent ID after
  * that parent ends, so the executable keeps a stranger whose parent's ID was
- * reused out of the tree.
+ * reused out of the tree; a case that acts on a process checks it is its own
+ * on the handle it acts through (`openHandler`).
  */
 export const treeOf = (processes: ReadonlyArray<ListedProcess>, root: number, executable: string) => {
   const ours = processes.filter((listed) => listed.executable.toLowerCase() === executable.toLowerCase())
@@ -200,7 +214,7 @@ export const treeOf = (processes: ReadonlyArray<ListedProcess>, root: number, ex
 }
 
 /** The processes running now, as Windows lists them. */
-export const processes = Effect.fn("WindowsCrashes.processes")(function*() {
+const processes = Effect.fn("WindowsCrashes.processes")(function*() {
   const { kernel } = yield* windows()
   return yield* Effect.acquireUseRelease(
     Effect.sync(() => kernel.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)),
@@ -237,17 +251,87 @@ export const unicodeString = (information: Buffer, address: bigint): string | un
   return information.toString("utf16le", Number(offset), Number(offset) + length)
 }
 
-/** What a process of the browser's is, by its command line: its `--type`, or `browser` for the one without. */
-export const processType = (commandLine: string) =>
-  /(?:^|\s)--type=([\w-]+)(?=\s|$)/.exec(commandLine)?.[1] ?? "browser"
+/**
+ * The arguments of a Windows command line, as a program started with it reads
+ * them: the program's name, to its closing quote when quoted and otherwise to
+ * the first space or tab, with no escapes; then the rest, split at spaces and
+ * tabs outside quotes, where a quote starts or ends a quoted part, two quotes
+ * in a quoted part give one, and backslashes are themselves but before a
+ * quote, where each two give one, and an odd one left makes the quote a
+ * character of the argument. So a quoted path that holds ` --monitor-self `
+ * stays one argument.
+ */
+export const commandLineArguments = (commandLine: string): ReadonlyArray<string> => {
+  const quotedProgram = commandLine.startsWith("\"")
+  const programEnd = quotedProgram ? commandLine.indexOf("\"", 1) : commandLine.search(/[ \t]/)
+  const end = programEnd === -1 ? commandLine.length : programEnd
+  const found = [quotedProgram ? commandLine.slice(1, end) : commandLine.slice(0, end)]
+  let current: string | undefined
+  let quoted = false
+  for (let index = quotedProgram && programEnd !== -1 ? end + 1 : end; index < commandLine.length;) {
+    const character = commandLine[index]!
+    if (!quoted && (character === " " || character === "\t")) {
+      if (current !== undefined) found.push(current)
+      current = undefined
+      index++
+    } else if (character === "\\") {
+      let backslashes = 0
+      while (commandLine[index + backslashes] === "\\") backslashes++
+      const beforeQuote = commandLine[index + backslashes] === "\""
+      current = (current ?? "") + "\\".repeat(beforeQuote ? Math.floor(backslashes / 2) : backslashes)
+      if (beforeQuote && backslashes % 2 === 1) {
+        current += "\""
+        index += backslashes + 1
+      } else {
+        index += backslashes
+      }
+    } else if (character === "\"") {
+      current ??= ""
+      if (quoted && commandLine[index + 1] === "\"") {
+        current += "\""
+        index += 2
+      } else {
+        quoted = !quoted
+        index++
+      }
+    } else {
+      current = (current ?? "") + character
+      index++
+    }
+  }
+  if (current !== undefined) found.push(current)
+  return found
+}
 
-/** Whether `commandLine` holds `name` as a whole argument, as `--monitor-self` and not `--monitor-self-annotation=`. */
-export const hasSwitch = (commandLine: string, name: string) =>
-  commandLine.split(/\s+/).some((argument) => argument === name)
+/** The value of the first argument after the program's name that is `name=<value>`, as Chromium's `--type=`. */
+export const switchValue = (args: ReadonlyArray<string>, name: string) =>
+  args.slice(1).find((argument) => argument.startsWith(`${name}=`))?.slice(name.length + 1)
 
-/** A process of the browser's, read: its command line and its error mode, as `GetErrorMode` would give it there. */
-export interface ReadProcess extends ListedProcess {
+/** Whether an argument after the program's name is `name` itself, as `--monitor-self` and not `--monitor-self-argument=`. */
+export const hasSwitch = (args: ReadonlyArray<string>, name: string) => args.slice(1).includes(name)
+
+/** What a process of the browser's is, by its arguments: its `--type`, or `browser` for the one without. */
+export const processType = (args: ReadonlyArray<string>) => switchValue(args, "--type") ?? "browser"
+
+/** The command line of the process open as `handle`, or the status Windows gave instead of it. */
+const commandLineOn = (functions: Pick<Functions, "nt" | "getRawPointer">, handle: bigint) => {
+  // A command line has at most 32,767 characters, after the string's 16 bytes.
+  const information = Buffer.alloc(16 + 65_536)
+  const status = functions.nt.NtQueryInformationProcess(
+    handle,
+    ProcessCommandLineInformation,
+    information,
+    information.length,
+    0n
+  )
+  const commandLine = status === 0 ? unicodeString(information, functions.getRawPointer(information)) : undefined
+  return commandLine === undefined ? { _tag: "Unread" as const, status } : { _tag: "Read" as const, commandLine }
+}
+
+/** A process of the browser's, read: its command line, its arguments, and its error mode, as `GetErrorMode` would give it there. */
+interface ReadProcess extends ListedProcess {
   readonly commandLine: string
+  readonly arguments: ReadonlyArray<string>
   readonly errorMode: number
 }
 
@@ -256,7 +340,7 @@ export interface ReadProcess extends ListedProcess {
  * when it has ended since it was listed, so that a process that ended in
  * between fails nothing.
  */
-export const readProcess = Effect.fn("WindowsCrashes.readProcess")(function*(listed: ListedProcess) {
+const readProcess = Effect.fn("WindowsCrashes.readProcess")(function*(listed: ListedProcess) {
   const { kernel, nt, getRawPointer } = yield* windows()
   const opened = openProcess(nt, listed.id, PROCESS_QUERY_INFORMATION)
   if (opened._tag === "Unopened") {
@@ -264,20 +348,22 @@ export const readProcess = Effect.fn("WindowsCrashes.readProcess")(function*(lis
     return yield* new WindowsCrashError({ message: `Windows did not open process ${listed.id}: ${hex(opened.status)}` })
   }
   return yield* Effect.gen(function*() {
-    // A command line has at most 32,767 characters, after the string's 16 bytes.
-    const line = Buffer.alloc(16 + 65_536)
-    const lineStatus = nt.NtQueryInformationProcess(opened.handle, ProcessCommandLineInformation, line, line.length, 0n)
+    const line = commandLineOn({ nt, getRawPointer }, opened.handle)
     const mode = Buffer.alloc(4)
     const modeStatus = nt.NtQueryInformationProcess(opened.handle, ProcessDefaultHardErrorMode, mode, mode.length, 0n)
-    const commandLine = lineStatus === 0 ? unicodeString(line, getRawPointer(line)) : undefined
-    if (commandLine === undefined || modeStatus !== 0) {
+    if (line._tag === "Unread" || modeStatus !== 0) {
       return yield* new WindowsCrashError({
-        message: `Windows did not read process ${listed.id}: command line ${hex(lineStatus)}, error mode ${
-          hex(modeStatus)
-        }`
+        message: `Windows did not read process ${listed.id}: command line ${
+          line._tag === "Unread" ? hex(line.status) : "read"
+        }, error mode ${hex(modeStatus)}`
       })
     }
-    return { ...listed, commandLine, errorMode: mode.readUInt32LE(0) ^ SEM_FAILCRITICALERRORS } satisfies ReadProcess
+    return {
+      ...listed,
+      commandLine: line.commandLine,
+      arguments: commandLineArguments(line.commandLine),
+      errorMode: mode.readUInt32LE(0) ^ SEM_FAILCRITICALERRORS
+    } satisfies ReadProcess
   }).pipe(Effect.ensuring(Effect.sync(() => kernel.CloseHandle(opened.handle))))
 })
 
@@ -296,26 +382,96 @@ export const readTree = Effect.fn("WindowsCrashes.readTree")(function*(root: num
 export type Fault = "through its filters" | "around its filters"
 
 /**
- * Starts a thread in process `id` at the address `fault` names. ntdll is at
- * the same address in every process of a boot, so its `DbgBreakPoint` is
- * read here.
+ * A launch's Crashpad handler, open as one handle until the scope closes:
+ * the case checked on that handle that it is the handler of the launch's
+ * crash database, faults it through that handle, and reads its end from it,
+ * so that no process that takes its ID once it ends is acted on.
  */
-export const startFault = Effect.fn("WindowsCrashes.startFault")(function*(id: number, fault: Fault) {
-  const { kernel, nt } = yield* windows()
-  const start = fault === "around its filters"
-    ? 1n
-    : kernel.GetProcAddress(kernel.GetModuleHandleW(wide("ntdll.dll")), Buffer.from("DbgBreakPoint\0", "latin1"))
-  if (start === 0n) return yield* new WindowsCrashError({ message: "ntdll.dll has no DbgBreakPoint here" })
-  const opened = openProcess(nt, id, PROCESS_CREATE_THREAD_RIGHTS)
+interface Handler {
+  readonly id: number
+  /** Whether it was started to start a second handler that monitors it (`--monitor-self`). */
+  readonly monitored: boolean
+  /** Starts a thread in it at the address `fault` names. */
+  readonly fault: (fault: Fault) => Effect.Effect<void, WindowsCrashError>
+  /** Whether it has ended. */
+  readonly ended: () => boolean
+}
+
+/** What opening, checking, faulting and following a handler calls. */
+export type HandlerFunctions = {
+  readonly kernel: Pick<
+    Functions["kernel"],
+    "CloseHandle" | "WaitForSingleObject" | "CreateRemoteThread" | "GetModuleHandleW" | "GetProcAddress"
+  >
+  readonly nt: Pick<Functions["nt"], "NtOpenProcess" | "NtQueryInformationProcess">
+  readonly getRawPointer: Functions["getRawPointer"]
+}
+
+/** Whether two Windows paths name the same place as written: compared without case, as Windows compares names. */
+const samePath = (first: string, second: string) =>
+  win32.normalize(first).toLowerCase() === win32.normalize(second).toLowerCase()
+
+/**
+ * Opens process `id` through `functions`, until the scope closes, as the
+ * Crashpad handler whose crash database is `database`, or fails without
+ * acting on it: when it has ended, when Windows does not open it, or when
+ * its command line, read on that handle, is not a Crashpad handler's with
+ * that `--database`.
+ */
+export const openHandlerWith = Effect.fn("WindowsCrashes.openHandlerWith")(function*(
+  functions: HandlerFunctions,
+  id: number,
+  database: string
+) {
+  const { kernel } = functions
+  const opened = yield* Effect.acquireRelease(
+    Effect.sync(() => openProcess(functions.nt, id, HANDLER_RIGHTS)),
+    (result) => result._tag === "Opened" ? Effect.sync(() => kernel.CloseHandle(result.handle)) : Effect.void
+  )
   if (opened._tag === "Unopened") {
-    return yield* new WindowsCrashError({ message: `Windows did not open process ${id}: ${hex(opened.status)}` })
+    return yield* new WindowsCrashError({
+      message: opened.status === STATUS_INVALID_CID
+        ? `process ${id} has ended`
+        : `Windows did not open process ${id}: ${hex(opened.status)}`
+    })
   }
-  const thread = kernel.CreateRemoteThread(opened.handle, 0n, 0n, start, 0n, 0, 0n)
-  kernel.CloseHandle(opened.handle)
-  if (thread === 0n) return yield* new WindowsCrashError({ message: `Windows started no thread in process ${id}` })
-  return yield* Effect.sync(() => {
-    kernel.CloseHandle(thread)
+  const { handle } = opened
+  const line = commandLineOn(functions, handle)
+  if (line._tag === "Unread") {
+    return yield* new WindowsCrashError({
+      message: `Windows did not read process ${id}'s command line: ${hex(line.status)}`
+    })
+  }
+  const args = commandLineArguments(line.commandLine)
+  const named = switchValue(args, "--database")
+  if (processType(args) !== "crashpad-handler" || named === undefined || !samePath(named, database)) {
+    return yield* new WindowsCrashError({
+      message: `process ${id} is not the Crashpad handler of ${database}: ${line.commandLine}`
+    })
+  }
+  const fault = Effect.fn("WindowsCrashes.fault")(function*(where: Fault) {
+    const start = where === "around its filters"
+      ? 1n
+      : kernel.GetProcAddress(kernel.GetModuleHandleW(wide("ntdll.dll")), Buffer.from("DbgBreakPoint\0", "latin1"))
+    if (start === 0n) return yield* new WindowsCrashError({ message: "ntdll.dll has no DbgBreakPoint here" })
+    // ntdll is at the same address in every process of a boot.
+    const thread = kernel.CreateRemoteThread(handle, 0n, 0n, start, 0n, 0, 0n)
+    if (thread === 0n) return yield* new WindowsCrashError({ message: `Windows started no thread in process ${id}` })
+    return yield* Effect.sync(() => {
+      kernel.CloseHandle(thread)
+    })
   })
+  return {
+    id,
+    monitored: hasSwitch(args, "--monitor-self"),
+    fault,
+    ended: () => kernel.WaitForSingleObject(handle, 0) === WAIT_OBJECT_0
+  } satisfies Handler
+})
+
+/** `openHandlerWith` with Windows' own functions. */
+export const openHandler = Effect.fn("WindowsCrashes.openHandler")(function*(id: number, database: string) {
+  return yield* openHandlerWith(yield* windows(), id, database)
 })
 
 /**
@@ -331,6 +487,18 @@ export const withErrorMode = <A, E, R>(mode: number, effect: Effect.Effect<A, E,
       () => effect,
       (previous) => Effect.sync(() => kernel.SetErrorMode(previous))
     ))
+
+/**
+ * The names among `names`, files of a `LocalDumps` folder, that Windows Error
+ * Reporting saved of a process of `executable` whose ID is among `ids`:
+ * `<executable>.<id>.dmp`, compared without case. A dump of any other
+ * program, or of another process of the same program, is left out.
+ */
+export const werDumpsOf = (names: ReadonlyArray<string>, executable: string, ids: ReadonlySet<number>) =>
+  names.filter((name) => {
+    const dump = /^(.+)\.(\d+)\.dmp$/i.exec(win32.basename(name))
+    return dump !== null && dump[1]!.toLowerCase() === executable.toLowerCase() && ids.has(Number(dump[2]))
+  })
 
 /** What one `LocalDumps` key of Windows Error Reporting says: whether it exists, and its `DumpFolder`. */
 export interface LocalDumpsKey {

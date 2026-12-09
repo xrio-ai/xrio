@@ -74,11 +74,11 @@ export const running = (id: number): boolean => {
 // What `node:ffi` takes for the functions that follow a process by a
 // handle, in their C order, by the library that holds them. A handle is a
 // pointer, which it gives and takes as a bigint.
-const kernelSignatures = {
+export const kernelSignatures = {
   WaitForSingleObject: { arguments: ["pointer", "uint32"], return: "uint32" },
   CloseHandle: { arguments: ["pointer"], return: "int32" }
 } as const
-const ntSignatures = {
+export const ntSignatures = {
   NtOpenProcess: { arguments: ["buffer", "uint32", "buffer", "buffer"], return: "uint32" }
 } as const
 
