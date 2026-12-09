@@ -70,15 +70,24 @@ const exclusiveHold = Effect.fn("exclusiveHold")(function*(file: string, lifetim
   const module = NodeFfi.load()
   if (!hasFfi(module)) assert.fail(NodeFfi.windowsNeeds(process.versions.node))
   const { CreateFileW, CloseHandle } = module.dlopen("kernel32.dll", kernelSignatures).functions
-  const handle = CreateFileW(Buffer.from(`${file}\0`, "utf16le"), GENERIC_WRITE, 0, 0n, CREATE_ALWAYS, 0, 0n)
-  assert.isTrue(handle !== 0n && BigInt.asUintN(64, handle) !== INVALID_HANDLE_VALUE, "the file is held")
-  let held = true
-  const letGo = Effect.sync(() => {
-    if (held) CloseHandle(handle)
-    held = false
-  })
-  yield* Effect.addFinalizer(() => letGo)
-  yield* letGo.pipe(Effect.delay(lifetime), Effect.forkScoped)
+  let held = false
+  const letGo = (handle: bigint) =>
+    Effect.sync(() => {
+      if (held) CloseHandle(handle)
+      held = false
+    })
+  // The open and its close's finalizer are one step, so that no
+  // interruption between them leaves the file held.
+  const handle = yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      const opened = CreateFileW(Buffer.from(`${file}\0`, "utf16le"), GENERIC_WRITE, 0, 0n, CREATE_ALWAYS, 0, 0n)
+      held = opened !== 0n && BigInt.asUintN(64, opened) !== INVALID_HANDLE_VALUE
+      return opened
+    }),
+    letGo
+  )
+  assert.isTrue(held, "the file is held")
+  yield* letGo(handle).pipe(Effect.delay(lifetime), Effect.forkScoped)
 })
 
 /**

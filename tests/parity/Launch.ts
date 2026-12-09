@@ -173,7 +173,12 @@ export const follow = Effect.fn("Launch.follow")(function*(
   functions: ProcessFunctions | undefined = process.platform === "win32" ? windowsProcesses() : undefined
 ) {
   if (functions === undefined) return { ...info, ended: () => !running(info.id) } satisfies Followed
-  const opened = openProcess(functions, info.id)
+  // The open and its close's finalizer are one step, so that no
+  // interruption between them leaves the handle open.
+  const opened = yield* Effect.acquireRelease(
+    Effect.sync(() => openProcess(functions, info.id)),
+    (result) => result._tag === "Opened" ? Effect.sync(() => functions.CloseHandle(result.handle)) : Effect.void
+  )
   if (opened._tag === "Unopened") {
     if (opened.status === STATUS_INVALID_CID) return { ...info, ended: () => true } satisfies Followed
     yield* Effect.logWarning("A process a browser's close waits for could not be opened, so it reads as running").pipe(
@@ -182,7 +187,6 @@ export const follow = Effect.fn("Launch.follow")(function*(
     return { ...info, ended: () => false } satisfies Followed
   }
   const { handle } = opened
-  yield* Effect.addFinalizer(() => Effect.sync(() => functions.CloseHandle(handle)))
   return { ...info, ended: () => functions.WaitForSingleObject(handle, 0) === WAIT_OBJECT_0 } satisfies Followed
 })
 
@@ -470,7 +474,9 @@ export const launchScreen = { width: 1920, height: 1080 }
  * for a regression that tests the capture without changing global state.
  * `droppedDriverSwitches` leaves those of the driver's switches out, for a
  * regression that shows the browser holds without them, as when a user starts
- * it without the Engine.
+ * it without the Engine. `windows` reads and waits for the browser's child
+ * processes as on Windows (`followChildren`); it defaults to whether this
+ * runs on Windows, and a regression sets it to test that path elsewhere.
  *
  * Closing the scope closes the browser as `closeLaunched` says, with
  * `browserExitBound`: it asks the browser to close, waits for its exit, and
@@ -498,7 +504,8 @@ export const launch = Effect.fn("Launch.launch")(function*(
   executablePath: string | undefined = process.env["XRIO_BROWSER_PATH"],
   headless: boolean = true,
   stderrDirectory?: string,
-  droppedDriverSwitches: ReadonlyArray<string> = []
+  droppedDriverSwitches: ReadonlyArray<string> = [],
+  windows: boolean = process.platform === "win32"
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
@@ -605,9 +612,12 @@ export const launch = Effect.fn("Launch.launch")(function*(
   if (stderrFile !== undefined) {
     stderr = yield* Browser.keepStderrIn(handle.stderr, stderrFile).pipe(Scope.provide(setup))
   }
-  const opened = yield* Connection.make(yield* PipeTransport.make(handle)).pipe(Scope.provide(setup))
+  // The pipe and the connection both go with the setup's scope, so that
+  // both are still open when the close reads the browser's children and
+  // asks it to close.
+  const opened = yield* PipeTransport.make(handle).pipe(Effect.flatMap(Connection.make), Scope.provide(setup))
   connection = opened
-  const followed = yield* followChildren(opened).pipe(Scope.provide(setup))
+  const followed = yield* followChildren(opened, windows).pipe(Scope.provide(setup))
   children = followed
   const waitFor = Effect.fn("Launch.waitFor")(function*(id: number, type: string) {
     waited.push(yield* followed.follow({ id, type }))
