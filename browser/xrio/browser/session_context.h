@@ -2,14 +2,14 @@
 #ifndef XRIO_BROWSER_SESSION_CONTEXT_H_
 #define XRIO_BROWSER_SESSION_CONTEXT_H_
 
-#include <optional>
-
 #include "base/files/file_path.h"
+#include "base/memory/weak_ptr.h"
 #include "content/common/content_export.h"
 #include "url/gurl.h"
 
 namespace content {
 class BrowserContext;
+class NavigationHandle;
 class WebContents;
 }
 
@@ -32,6 +32,43 @@ CONTENT_EXPORT void MarkSessionContext(
 // BrowserContext, so content and the components below Chrome's profiles can
 // ask too.
 CONTENT_EXPORT bool IsSessionContext(const content::BrowserContext& context);
+
+// A navigation sent through a page that the browser answers itself
+// (Xrio.navigateThrough): its request for `from`, the page it is sent
+// through, is answered with a redirect to `to` before it is sent.
+struct CONTENT_EXPORT AnsweredRedirect {
+  GURL from;
+  GURL to;
+};
+
+// Gives the navigation to `redirect.from` that starts in `web_contents` while
+// it lives the redirect to answer. The navigation keeps it from its start
+// (AnsweredRedirectOf), so it still has it when it goes on later, after the
+// page's beforeunload.
+class CONTENT_EXPORT ScopedAnsweredRedirect {
+ public:
+  ScopedAnsweredRedirect(content::WebContents& web_contents,
+                         AnsweredRedirect redirect);
+  ScopedAnsweredRedirect(const ScopedAnsweredRedirect&) = delete;
+  ScopedAnsweredRedirect& operator=(const ScopedAnsweredRedirect&) = delete;
+  ~ScopedAnsweredRedirect();
+
+ private:
+  const base::WeakPtr<content::WebContents> web_contents_;
+};
+
+// The redirect the browser answers for `navigation`, if it is a navigation
+// sent through a page, or none. Asked first while it starts, in
+// NavigationRequest's constructor, inside a ScopedAnsweredRedirect, it takes
+// that redirect as its own when it is the primary main frame's navigation from
+// DevTools to the redirect's `from`, neither a reload nor a history one, and
+// keeps it. Its first request for `from` is answered by the network service,
+// which its loader asks to (xrio::GiveAnsweredRedirect), and the preconnects
+// Chrome starts with a navigation, which would open a connection to `from`'s
+// origin, are skipped for it (in LoadingPredictorTabHelper and
+// NavigationRequest). Every other navigation is Chrome's.
+CONTENT_EXPORT const AnsweredRedirect* AnsweredRedirectOf(
+    content::NavigationHandle& navigation);
 
 // Whether a BrowserContext keeps its storage in memory: an off-the-record one
 // does, except a Session's. A page can measure where storage is, from what an
@@ -59,17 +96,6 @@ CONTENT_EXPORT void SetIgnoresEarlyHints(content::BrowserContext& context,
 // BrowserContext acts on them, as Chrome's do, unless SetIgnoresEarlyHints
 // says otherwise.
 CONTENT_EXPORT bool IgnoresEarlyHints(const content::BrowserContext& context);
-
-// Marks the next navigation of `web_contents` that DevTools starts, when it
-// is to `url`, as one the client answers itself before it is sent: the
-// Xrio.markAnsweredNavigation command, which a client sends right before that
-// navigation. A later mark replaces it.
-CONTENT_EXPORT void MarkAnsweredNavigation(content::WebContents& web_contents,
-                                           const GURL& url);
-
-// The URL of the navigation the client's mark is for, or none.
-CONTENT_EXPORT std::optional<GURL> AnsweredNavigationMark(
-    const content::WebContents& web_contents);
 
 }  // namespace xrio
 

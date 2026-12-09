@@ -45,12 +45,17 @@ class SessionContextHandler final
       const std::string& browser_context_id,
       bool ignored) override;
 
-  // Marks a page's next navigation from DevTools as one the client answers
-  // itself before it is sent (xrio::MarkAnsweredNavigation), for a page that
-  // exists and an http or https URL.
-  content::protocol::Response MarkAnsweredNavigation(
+  // Navigates a page to `url` through `through`, whose request the browser
+  // answers with a redirect to `url` (xrio::AnsweredRedirect): by Page.navigate
+  // of a DevTools session attached to the page, which answers as it does, with
+  // the redirect given to the navigation it starts.
+  void NavigateThrough(
       const std::string& target_id,
-      const std::string& url) override;
+      const std::string& url,
+      const std::string& through,
+      std::optional<std::string> referrer,
+      std::optional<std::string> referrer_policy,
+      std::unique_ptr<NavigateThroughCallback> callback) override;
 
  private:
   // Creates the context with settings loaded off the UI thread, or refuses

@@ -1,5 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
+# The redirect the browser asked a navigation's first request to be answered
+# with, given to net's request from its trusted parameters.
+source_set("answered_redirect") {
+  sources = [
+    "answered_redirect.cc",
+    "answered_redirect.h",
+  ]
+  deps = [
+    "//net",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//xrio/net:answered_redirect",
+  ]
+}
+
 # Network service code: the names a frame's WebRTC asks for, resolved through
 # its network context's proxy.
 source_set("proxied_name_resolver") {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect } from "effect"
 import type { Persona } from "xrio-contract"
-import { acquireMade, type Connection } from "./Connection.ts"
-import type { Browser, Target } from "./generated/protocol.ts"
+import { acquireMade, type Connection, type SendOptions } from "./Connection.ts"
+import type { Browser, Xrio } from "./generated/protocol.ts"
 
 /**
  * A BrowserContext: Chromium's isolated container for cookies, storage and
@@ -129,14 +129,16 @@ export const setEarlyHintsIgnored = Effect.fn("BrowserContext.setEarlyHintsIgnor
 )
 
 /**
- * Tells Xrio Browser that the client answers the page's next navigation from
- * DevTools to `url` itself, before its request is sent, as a client does that
- * sends a navigation through a redirecting page it answers itself. Send it
- * right before that navigation's `Page.navigate`. Only Xrio Browser knows the
- * command; any other Chrome refuses it. See `Xrio.MarkAnsweredNavigationParams`.
+ * Navigates the page `params.targetId` to `params.url` through the page
+ * `params.through`, whose request Xrio Browser answers itself with a redirect
+ * to `params.url` before it is sent, as a link does that leads through a
+ * redirecting page. It answers as `Page.navigate` does, once the navigation
+ * has committed or failed, so it is sent with `options` as that command is.
+ * Only Xrio Browser knows the command; any other Chrome refuses it as one it
+ * lacks. See `Xrio.NavigateThroughParams`.
  */
-export const markAnsweredNavigation = Effect.fn("BrowserContext.markAnsweredNavigation")(
-  function*(browserContext: BrowserContext, targetId: Target.TargetID, url: string) {
-    yield* browserContext.connection.send("Xrio.markAnsweredNavigation", { targetId, url })
+export const navigateThrough = Effect.fn("BrowserContext.navigateThrough")(
+  function*(browserContext: BrowserContext, params: Xrio.NavigateThroughParams, options?: SendOptions) {
+    return yield* browserContext.connection.send("Xrio.navigateThrough", params, options)
   }
 )

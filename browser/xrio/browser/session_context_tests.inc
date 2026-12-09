@@ -530,49 +530,51 @@ TEST_F(SessionContextTest, SetEarlyHintsIgnoredNeedsAContext) {
   }
 }
 
-// The client's mark of a page's next navigation names the page by its
-// target: a page target id marks that page, a later mark replacing the
-// earlier; an id that names no page is refused, with nothing marked, and a
-// URL other than a valid http or https one is refused, with the mark kept.
-TEST_F(SessionContextTest, MarkAnsweredNavigationNeedsAPage) {
+// A navigation sent through a page names the page by its target, and starts
+// only from a DevTools session attached to it, to valid http or https URLs,
+// the page sent through without a fragment: anything else is refused before
+// anything starts.
+TEST_F(SessionContextTest, NavigateThroughNeedsAPageAndWebURLs) {
   SessionContextProtocolClient client;
   client.AttachToBrowserTarget();
   base::ScopedClosureRunner detach_client(
       base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
                      base::Unretained(&client)));
-
-  EXPECT_FALSE(client.SendCommandSync(
-      "Xrio.markAnsweredNavigation",
-      base::DictValue()
-          .Set("targetId", "no-such-target")
-          .Set("url", "https://b.test/goto")));
-  const auto* message =
-      client.error() ? client.error()->FindString("message") : nullptr;
-  ASSERT_TRUE(message);
-  EXPECT_EQ(*message, "No page with the given target id found");
-  EXPECT_FALSE(xrio::AnsweredNavigationMark(*web_contents()));
-
   const std::string target_id =
       DevToolsAgentHost::GetOrCreateFor(web_contents())->GetId();
-  for (const char* url :
-       {"https://b.test/goto?url=first", "https://b.test/goto?url=second"}) {
-    EXPECT_TRUE(client.SendCommandSync(
-        "Xrio.markAnsweredNavigation",
-        base::DictValue().Set("targetId", target_id).Set("url", url)))
-        << (client.error() ? client.error()->DebugString() : "");
-    EXPECT_EQ(xrio::AnsweredNavigationMark(*web_contents()), GURL(url));
-  }
-  for (const char* url : {"https://", "", "data:text/plain,x"}) {
-    SCOPED_TRACE(url);
+  struct Refusal {
+    const char* target_id;
+    const char* url;
+    const char* through;
+    const char* message;
+  };
+  const Refusal refusals[] = {
+      {"no-such-target", "https://a.test/", "https://b.test/goto",
+       "No page with the given target id found"},
+      {target_id.c_str(), "https://", "https://b.test/goto",
+       "The URL is not a valid http or https URL"},
+      {target_id.c_str(), "data:text/plain,x", "https://b.test/goto",
+       "The URL is not a valid http or https URL"},
+      {target_id.c_str(), "https://a.test/", "data:text/plain,x",
+       "The page to send the navigation through is not a valid http or https "
+       "URL without a fragment"},
+      {target_id.c_str(), "https://a.test/", "https://b.test/goto#",
+       "The page to send the navigation through is not a valid http or https "
+       "URL without a fragment"},
+      {target_id.c_str(), "https://a.test/", "https://b.test/goto",
+       "No DevTools session is attached to the page"},
+  };
+  for (const Refusal& refusal : refusals) {
+    SCOPED_TRACE(refusal.message);
     EXPECT_FALSE(client.SendCommandSync(
-        "Xrio.markAnsweredNavigation",
-        base::DictValue().Set("targetId", target_id).Set("url", url)));
-    const auto* refusal =
+        "Xrio.navigateThrough", base::DictValue()
+                                    .Set("targetId", refusal.target_id)
+                                    .Set("url", refusal.url)
+                                    .Set("through", refusal.through)));
+    const auto* message =
         client.error() ? client.error()->FindString("message") : nullptr;
-    ASSERT_TRUE(refusal);
-    EXPECT_EQ(*refusal, "The URL is not a valid http or https URL");
-    EXPECT_EQ(xrio::AnsweredNavigationMark(*web_contents()),
-              GURL("https://b.test/goto?url=second"));
+    ASSERT_TRUE(message);
+    EXPECT_EQ(*message, refusal.message);
   }
 }
 

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# The redirect the network service answers a navigation's first request for
+# the page it is sent through with, as user data on net's URLRequest, which
+# net's job factory reads. It depends on //base and //url alone, so that //net
+# can depend on it.
+source_set("answered_redirect") {
+  sources = [
+    "answered_redirect.cc",
+    "answered_redirect.h",
+  ]
+  deps = [
+    "//base",
+    "//url",
+  ]
+}

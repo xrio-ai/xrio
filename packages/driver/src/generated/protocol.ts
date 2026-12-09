@@ -25467,29 +25467,66 @@ export declare namespace Xrio {
     export type SetEarlyHintsIgnoredResult = Readonly<Record<string, never>>
 
     /**
-     * Marks a page's next navigation that DevTools starts (Page.navigate), when
-     * it is to `url`, as one the client answers itself before its request is
-     * sent, by a Fetch pattern at the Request stage, as a client does that
-     * sends a navigation through a redirecting page it answers itself: nothing
-     * of that request is sent, so nothing need be readied for it either. The
-     * page keeps the mark until another replaces it. Send it right before that
-     * Page.navigate. A target id that names no target of type `page`, as a
-     * tab's does, is refused, and so is a URL other than a valid http or https
-     * one, either refusal leaving the page's mark as it was.
+     * Navigates a page to `url` through the page `through`, as a link does that
+     * leads through a redirecting page: the navigation starts at `through`, as
+     * Page.navigate would start it there, with the referrer given, and the
+     * browser answers its request for `through` with a 302 to `url` before that
+     * request is sent, so nothing of it reaches the network. The request for
+     * `url` then follows that redirect as one from the network does, with the
+     * headers, in their order, the browser sends after such a redirect. It
+     * answers the request the navigation starts with, and the navigation's
+     * restart from it, as when a site asks for client hints, and no other: a
+     * request for `through` that a site's redirect leads to, or that another
+     * navigation starts, is sent. The browser opens no connection ahead of the
+     * navigation for `through`'s origin. It answers as Page.navigate does, once
+     * the navigation has committed or failed. A target id that names no target
+     * of type `page`, as a tab's does, or a page no DevTools session is attached
+     * to, is refused, and so is a `url` or `through` other than a valid http or
+     * https URL, or a `through` with a fragment, before anything starts.
      */
-    export interface MarkAnsweredNavigationParams {
+    export interface NavigateThroughParams {
       /**
        * The page, by the id of its target of type `page`, as
        * Target.createTarget returns it by default.
        */
       readonly targetId: Target.TargetID
       /**
-       * The URL of the navigation the client answers, an http or https one.
+       * The URL the navigation is for, an http or https one.
        */
       readonly url: string
+      /**
+       * The page the navigation is sent through, an http or https URL with no
+       * fragment.
+       */
+      readonly through: string
+      /**
+       * The referrer, as Page.navigate takes it.
+       */
+      readonly referrer?: string
+      /**
+       * The referrer policy, as Page.navigate takes it.
+       */
+      readonly referrerPolicy?: Page.ReferrerPolicy
     }
 
-    export type MarkAnsweredNavigationResult = Readonly<Record<string, never>>
+    export interface NavigateThroughResult {
+      /**
+       * The frame that navigated, or failed to.
+       */
+      readonly frameId: Page.FrameId
+      /**
+       * The navigation's loader, as Page.navigate gives it.
+       */
+      readonly loaderId?: Network.LoaderId
+      /**
+       * The navigation's error, present if and only if it failed.
+       */
+      readonly errorText?: string
+      /**
+       * Whether the navigation resulted in a download.
+       */
+      readonly isDownload?: boolean
+    }
 }
 
 /** Every command, by method name, with its parameters and result. */
@@ -28198,9 +28235,9 @@ export interface Commands {
     readonly params: Xrio.SetEarlyHintsIgnoredParams
     readonly result: Xrio.SetEarlyHintsIgnoredResult
   }
-  readonly "Xrio.markAnsweredNavigation": {
-    readonly params: Xrio.MarkAnsweredNavigationParams
-    readonly result: Xrio.MarkAnsweredNavigationResult
+  readonly "Xrio.navigateThrough": {
+    readonly params: Xrio.NavigateThroughParams
+    readonly result: Xrio.NavigateThroughResult
   }
 }
 

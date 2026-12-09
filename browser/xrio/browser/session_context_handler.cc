@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "xrio/browser/session_context_handler.h"
 
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -23,7 +24,9 @@
 #include "components/embedder_support/user_agent_utils.h"
 #include "components/version_info/version_info.h"
 #include "content/browser/devtools/devtools_session.h"
+#include "content/browser/devtools/devtools_agent_host_impl.h"
 #include "content/browser/devtools/protocol/browser_handler.h"
+#include "content/browser/devtools/protocol/page_handler.h"
 #include "content/browser/devtools/protocol/target_handler.h"
 #include "content/common/content_switches_internal.h"
 #include "content/common/features.h"
@@ -649,6 +652,48 @@ class ContextCreated final
   std::unique_ptr<SessionContextHandler::CreateSessionContextCallback>
       callback_;
 };
+
+// Page.navigate's answer for a navigation sent through a page, given as
+// Xrio.navigateThrough's. A session that goes before it answers, which drops
+// the answer, refuses the command instead.
+class AnsweredNavigation final
+    : public content::protocol::Page::Backend::NavigateCallback {
+ public:
+  explicit AnsweredNavigation(
+      std::unique_ptr<content::protocol::Xrio::Backend::NavigateThroughCallback>
+          callback)
+      : callback_(std::move(callback)) {}
+  AnsweredNavigation(const AnsweredNavigation&) = delete;
+  AnsweredNavigation& operator=(const AnsweredNavigation&) = delete;
+  ~AnsweredNavigation() override {
+    if (callback_) {
+      callback_->sendFailure(Response::ServerError(
+          "The page's DevTools session ended before the navigation was "
+          "answered"));
+    }
+  }
+
+  void sendSuccess(const std::string& frame_id,
+                   std::optional<std::string> loader_id,
+                   std::optional<std::string> error_text,
+                   std::optional<bool> is_download) override {
+    std::exchange(callback_, nullptr)
+        ->sendSuccess(frame_id, std::move(loader_id), std::move(error_text),
+                      is_download);
+  }
+  void sendFailure(const Response& response) override {
+    std::exchange(callback_, nullptr)->sendFailure(response);
+  }
+  void fallThrough() override {
+    std::exchange(callback_, nullptr)
+        ->sendFailure(Response::ServerError("The page could not navigate"));
+  }
+
+ private:
+  std::unique_ptr<content::protocol::Xrio::Backend::NavigateThroughCallback>
+      callback_;
+};
+
 }  // namespace
 
 SessionContextHandler::SessionContextHandler()
@@ -855,9 +900,13 @@ Response SessionContextHandler::SetEarlyHintsIgnored(
   return Response::Success();
 }
 
-Response SessionContextHandler::MarkAnsweredNavigation(
+void SessionContextHandler::NavigateThrough(
     const std::string& target_id,
-    const std::string& url) {
+    const std::string& url,
+    const std::string& through,
+    std::optional<std::string> referrer,
+    std::optional<std::string> referrer_policy,
+    std::unique_ptr<NavigateThroughCallback> callback) {
   scoped_refptr<content::DevToolsAgentHost> host =
       content::DevToolsAgentHost::GetForId(target_id);
   content::WebContents* web_contents =
@@ -865,15 +914,38 @@ Response SessionContextHandler::MarkAnsweredNavigation(
           ? host->GetWebContents()
           : nullptr;
   if (!web_contents) {
-    return Response::InvalidParams("No page with the given target id found");
+    callback->sendFailure(
+        Response::InvalidParams("No page with the given target id found"));
+    return;
   }
-  // Refused before the mark changes, so that a page keeps the mark it had.
-  const GURL navigation_url(url);
-  if (!navigation_url.is_valid() || !navigation_url.SchemeIsHTTPOrHTTPS()) {
-    return Response::InvalidParams("The URL is not a valid http or https URL");
+  const GURL to(url);
+  if (!to.is_valid() || !to.SchemeIsHTTPOrHTTPS()) {
+    callback->sendFailure(
+        Response::InvalidParams("The URL is not a valid http or https URL"));
+    return;
   }
-  xrio::MarkAnsweredNavigation(*web_contents, navigation_url);
-  return Response::Success();
+  const GURL from(through);
+  if (!from.is_valid() || !from.SchemeIsHTTPOrHTTPS() || from.has_ref()) {
+    callback->sendFailure(Response::InvalidParams(
+        "The page to send the navigation through is not a valid http or "
+        "https URL without a fragment"));
+    return;
+  }
+  std::vector<content::protocol::PageHandler*> pages =
+      content::protocol::PageHandler::ForAgentHost(
+          static_cast<content::DevToolsAgentHostImpl*>(host.get()));
+  if (pages.empty()) {
+    callback->sendFailure(Response::InvalidParams(
+        "No DevTools session is attached to the page"));
+    return;
+  }
+  // The navigation Page.navigate starts takes the redirect as it starts, in
+  // this call, so no other navigation can take it, and none is left after.
+  ScopedAnsweredRedirect answered(*web_contents, {from, to});
+  pages.front()->Navigate(
+      from.spec(), std::move(referrer), /*transition_type=*/std::nullopt,
+      /*frame_id=*/std::nullopt, std::move(referrer_policy),
+      std::make_unique<AnsweredNavigation>(std::move(callback)));
 }
 
 }  // namespace xrio

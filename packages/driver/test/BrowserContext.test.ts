@@ -110,18 +110,31 @@ describe("BrowserContext", () => {
       }
     }).pipe(Effect.scoped))
 
-  it.effect("tells the browser that the client answers a page's next navigation to a URL itself", () =>
+  it.effect("navigates a page through another page whose request the browser answers itself", () =>
     Effect.gen(function*() {
-      const browser = yield* makeFakeBrowser(answerContexts)
+      // The navigation answered as Page.navigate's is, once it has committed.
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Xrio.navigateThrough"
+          ? { result: { frameId: "F1", loaderId: "L1" } }
+          : answerContexts(command)
+      )
       const connection = yield* Connection.make(browser.transport)
       const context = yield* BrowserContext.make(connection, { session: { persona } })
       yield* browser.nextSent
-      yield* BrowserContext.markAnsweredNavigation(context, "T1", "https://b.test/goto")
+      const params = {
+        targetId: "T1",
+        url: "https://a.test/",
+        through: "https://b.test/goto",
+        referrer: "https://b.test/",
+        referrerPolicy: "origin" as const
+      }
+      const navigated = yield* BrowserContext.navigateThrough(context, params)
       const sent = yield* browser.nextSent
-      assert.strictEqual(sent.method, "Xrio.markAnsweredNavigation")
+      assert.strictEqual(sent.method, "Xrio.navigateThrough")
       // The browser's own session, which alone knows the Xrio domain, with the page named by its target.
       assert.isUndefined(sent.sessionId)
-      assert.deepStrictEqual(sent.params, { targetId: "T1", url: "https://b.test/goto" })
+      assert.deepStrictEqual(sent.params, params)
+      assert.deepStrictEqual(navigated, { frameId: "F1", loaderId: "L1" })
     }).pipe(Effect.scoped))
 
   it.effect("fails with the browser's refusal and creates no context", () =>
