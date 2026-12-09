@@ -466,14 +466,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         // Through the site's own redirect, from the network.
         const network = served.hintedThroughRedirect("critical-network")
         const networkPage = yield* Page.open(yield* BrowserContext.make(connection))
-        assert.isUndefined((yield* networkPage.send("Page.navigate", { url: network.goto })).errorText)
+        assert.isUndefined(
+          (yield* networkPage.send("Page.navigate", {
+            url: network.goto,
+            referrer: "https://www.google.com/",
+            referrerPolicy: "origin"
+          })).errorText
+        )
         // Through the page the browser answers.
         const answered = served.hintedThroughRedirect("critical-answered")
         const page = yield* Page.open(yield* BrowserContext.make(connection))
         const navigated = yield* connection.send("Xrio.navigateThrough", {
           targetId: page.targetId,
           url: answered.target,
-          through: answered.through
+          through: answered.through,
+          referrer: "https://www.google.com/",
+          referrerPolicy: "origin"
         })
         assert.isUndefined(navigated.errorText)
         const hints = (arrival: string) =>
@@ -513,7 +521,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         yield* connection.send("Xrio.navigateThrough", {
           targetId: page.targetId,
           url: referred.target,
-          through: referred.through
+          through: referred.through,
+          referrer: "https://www.google.com/",
+          referrerPolicy: "origin"
         })
         assert.deepStrictEqual(reports, [
           { url: referred.through, redirectStatus: undefined },
@@ -541,7 +551,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         const navigated = yield* connection.send("Xrio.navigateThrough", {
           targetId: page.targetId,
           url: target,
-          through
+          through,
+          referrer: "https://www.google.com/",
+          referrerPolicy: "origin"
         })
         assert.isUndefined(navigated.errorText)
         assert.strictEqual((yield* served.viewOf("worker")).redirectCount, "0")
@@ -561,7 +573,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         // The page arrived at redirects back to the page the navigation was sent through.
         const { target, through } = served.backThroughSecure("back")
         const page = yield* Page.open(context)
-        yield* connection.send("Xrio.navigateThrough", { targetId: page.targetId, url: target, through })
+        yield* connection.send("Xrio.navigateThrough", {
+          targetId: page.targetId,
+          url: target,
+          through,
+          referrer: "https://www.google.com/",
+          referrerPolicy: "origin"
+        })
         // The first request for that page was answered, the site's redirect back to it was the worker's.
         assert.strictEqual(yield* titleOf(page, "worker"), "worker")
         assert.lengthOf(served.received.filter(({ target: sent }) => sent === "/back?back"), 1)
@@ -586,7 +604,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         const navigated = yield* connection.send("Xrio.navigateThrough", {
           targetId: page.targetId,
           url: target,
-          through
+          through,
+          referrer: "https://www.google.com/",
+          referrerPolicy: "origin"
         })
         assert.isUndefined(navigated.errorText)
         // The first request was answered; the worker's redirect back went to the server, whose redirect led to the
@@ -609,7 +629,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         const navigated = yield* connection.send("Xrio.navigateThrough", {
           targetId: page.targetId,
           url: target,
-          through
+          through,
+          referrer: "https://www.google.com/",
+          referrerPolicy: "origin"
         })
         assert.isUndefined(navigated.errorText)
         // The restart went back through the page, answered again, past the worker, and carried the hint.
@@ -651,7 +673,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         const navigated = yield* connection.send("Xrio.navigateThrough", {
           targetId: page.targetId,
           url: referred.target,
-          through: referred.through
+          through: referred.through,
+          referrer: "https://www.google.com/",
+          referrerPolicy: "origin"
         })
         assert.isUndefined(navigated.errorText)
         yield* served.viewOf("continued")
@@ -662,6 +686,47 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
           { url: referred.target, status: 200 }
         ])
         assert.isUndefined(served.received.find(({ target: sent }) => sent.startsWith("/goto?")))
+      })
+  )
+
+  it.effect(
+    "a navigation sent through a page the browser answers is answered when a client's own Request-stage pattern changes only that page's request's headers",
+    () =>
+      Effect.gen(function*() {
+        const served = yield* fixture()
+        const connection = yield* launch()
+        const referred = served.throughRedirect("headers-changed")
+        const page = yield* Page.open(yield* BrowserContext.make(connection))
+        const pausedEvents = yield* page.listen("Fetch.requestPaused")
+        yield* pausedEvents.pipe(
+          Stream.runForEach((event) =>
+            page.send("Fetch.continueRequest", {
+              requestId: event.requestId,
+              headers: [
+                ...Object.entries(event.request.headers).map(([name, value]) => ({ name, value: String(value) })),
+                { name: "x-changed", value: "1" }
+              ]
+            })
+          ),
+          Effect.forkScoped
+        )
+        yield* page.send("Fetch.enable", {
+          patterns: [{
+            urlPattern: referred.through.replace(/[*?\\]/g, "\\$&"),
+            resourceType: "Document",
+            requestStage: "Request"
+          }]
+        })
+        const navigated = yield* connection.send("Xrio.navigateThrough", {
+          targetId: page.targetId,
+          url: referred.target,
+          through: referred.through,
+          referrer: referred.referring
+        })
+        assert.isUndefined(navigated.errorText)
+        yield* served.viewOf("headers-changed")
+        // Its URL unchanged, the request was answered, and nothing of it reached a server.
+        assert.isUndefined(served.received.find(({ target }) => target.startsWith("/goto?")))
       })
   )
 
@@ -694,7 +759,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         const navigated = yield* connection.send("Xrio.navigateThrough", {
           targetId: page.targetId,
           url: target,
-          through
+          through,
+          referrer: "https://www.google.com/",
+          referrerPolicy: "origin"
         })
         assert.isUndefined(navigated.errorText)
         yield* served.viewOf("overridden")
@@ -718,7 +785,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         const navigated = yield* connection.send("Xrio.navigateThrough", {
           targetId: page.targetId,
           url: target,
-          through
+          through,
+          referrer: "https://www.google.com/",
+          referrerPolicy: "origin"
         })
         assert.isUndefined(navigated.errorText)
         yield* served.viewOf("shown")
@@ -736,14 +805,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
         // Through the origin's own redirect, from the network.
         const network = served.sameOrigin("same-network")
         const networkPage = yield* Page.open(yield* BrowserContext.make(connection))
-        assert.isUndefined((yield* networkPage.send("Page.navigate", { url: network.through })).errorText)
+        assert.isUndefined(
+          (yield* networkPage.send("Page.navigate", {
+            url: network.through,
+            referrer: "https://www.google.com/",
+            referrerPolicy: "origin"
+          })).errorText
+        )
         // Through the same page, which the browser answers.
         const answered = served.sameOrigin("same-answered")
         const page = yield* Page.open(yield* BrowserContext.make(connection))
         const navigated = yield* connection.send("Xrio.navigateThrough", {
           targetId: page.targetId,
           url: answered.target,
-          through: answered.through
+          through: answered.through,
+          referrer: "https://www.google.com/",
+          referrerPolicy: "origin"
         })
         assert.isUndefined(navigated.errorText)
         const [byNetwork = []] = yield* served.arrivals("same-network", 1)

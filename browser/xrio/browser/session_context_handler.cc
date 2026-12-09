@@ -905,7 +905,7 @@ void SessionContextHandler::NavigateThrough(
     const std::string& target_id,
     const std::string& url,
     const std::string& through,
-    std::optional<std::string> referrer,
+    const std::string& referrer,
     std::optional<std::string> referrer_policy,
     std::unique_ptr<NavigateThroughCallback> callback) {
   scoped_refptr<content::DevToolsAgentHost> host =
@@ -944,6 +944,15 @@ void SessionContextHandler::NavigateThrough(
         "The URL is the page to send the navigation through"));
     return;
   }
+  // A referring page, as a link that leads through a redirecting page has:
+  // the navigation starts from its origin, and takes the place of the blank
+  // page a new tab shows, as that link opened in a new tab does.
+  if (const GURL referring(referrer);
+      !referring.is_valid() || !referring.SchemeIsHTTPOrHTTPS()) {
+    callback->sendFailure(Response::InvalidParams(
+        "The referrer is not a valid http or https URL"));
+    return;
+  }
   // A Session's page alone, whose navigations from DevTools start as a link
   // on their referrer's page does.
   if (!IsSessionContext(*web_contents->GetBrowserContext())) {
@@ -963,7 +972,7 @@ void SessionContextHandler::NavigateThrough(
   // this call, so no other navigation can take it, and none is left after.
   ScopedAnsweredRedirect answered(*web_contents, {from, to});
   pages.front()->Navigate(
-      from.spec(), std::move(referrer), /*transition_type=*/std::nullopt,
+      from.spec(), referrer, /*transition_type=*/std::nullopt,
       /*frame_id=*/std::nullopt, std::move(referrer_policy),
       std::make_unique<AnsweredNavigation>(std::move(callback)));
 }

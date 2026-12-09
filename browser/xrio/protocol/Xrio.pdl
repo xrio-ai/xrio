@@ -98,20 +98,23 @@ experimental domain Xrio
   # answers the request the navigation starts with, and the navigation's
   # restart from it, as when a site asks for client hints, and no other: a
   # request for `through` that a site's redirect leads to, or that another
-  # navigation starts, is sent. The navigation starts none of the preconnects
-  # a navigation starts to `through`'s origin. No service worker or other
-  # interceptor of the page's loader sees the request it answers. A client's
-  # own Fetch pattern at the Request stage for `through` is shown that
-  # request, as it is for any navigation: continued unchanged, the browser
-  # answers it; continued with changes, fulfilled or failed, the client's
-  # request or answer stands. It answers as Page.navigate does, once the
-  # navigation has committed or failed. A target id that names no target
-  # of type `page`, as a tab's does, a page outside a Session's context, or a
-  # page no DevTools session is attached to, is refused, and so is a `url`
-  # other than a valid http or https URL, or the page `through` itself, or a
-  # `through` other than a valid https URL without a fragment, before
-  # anything starts: an http page could be upgraded to https before its
-  # request is sent, and the upgraded request would not be answered.
+  # navigation starts, follows ordinary navigation handling, as a service
+  # worker for that page answering it. The navigation starts none of the
+  # preconnects a navigation starts to `through`'s origin. No service worker
+  # or other interceptor of the page's loader sees the request it answers. A
+  # client's own Fetch pattern at the Request stage for `through` is shown
+  # that request, as it is for any navigation: continued unchanged or with
+  # only its headers changed, the browser answers it; continued with another
+  # URL, fulfilled or failed, the client's request or answer stands. It
+  # answers as Page.navigate does, once the navigation has committed or
+  # failed. A target id that names no target of type `page`, as a tab's does,
+  # a page outside a Session's context, or a page no DevTools session is
+  # attached to, is refused, and so is a `url` other than a valid http or
+  # https URL, or the page `through` itself, or a `through` other than a valid
+  # https URL without a fragment, or a `referrer` other than a valid http or
+  # https URL, before anything starts. `through` is https alone since an http
+  # page could be upgraded to https before its request is sent, and the
+  # upgraded request would not be answered.
   command navigateThrough
     parameters
       # The page, by the id of its target of type `page`, as
@@ -122,8 +125,11 @@ experimental domain Xrio
       # The page the navigation is sent through, an https URL with no
       # fragment.
       string through
-      # The referrer, as Page.navigate takes it.
-      optional string referrer
+      # The referring page, an http or https URL, as Page.navigate takes it:
+      # a link that leads through a redirecting page has one, and the
+      # navigation starts from its origin and takes the place of the blank
+      # page a new tab shows, as that link opened in a new tab does.
+      string referrer
       # The referrer policy, as Page.navigate takes it.
       optional Page.ReferrerPolicy referrerPolicy
     returns

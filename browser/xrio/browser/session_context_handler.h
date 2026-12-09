@@ -53,7 +53,7 @@ class SessionContextHandler final
       const std::string& target_id,
       const std::string& url,
       const std::string& through,
-      std::optional<std::string> referrer,
+      const std::string& referrer,
       std::optional<std::string> referrer_policy,
       std::unique_ptr<NavigateThroughCallback> callback) override;
 

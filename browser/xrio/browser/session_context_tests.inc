@@ -534,8 +534,9 @@ TEST_F(SessionContextTest, SetEarlyHintsIgnoredNeedsAContext) {
 
 // A navigation sent through a page names the page by its target, a Session's
 // page, and starts only from a DevTools session attached to it, to a valid
-// http or https URL through another, valid https page without a fragment:
-// anything else is refused before anything starts.
+// http or https URL through another, valid https page without a fragment,
+// from an http or https referrer: anything else is refused before anything
+// starts.
 TEST_F(SessionContextTest, NavigateThroughNeedsASessionsPageAndWebURLs) {
   SessionContextProtocolClient client;
   client.AttachToBrowserTarget();
@@ -559,38 +560,49 @@ TEST_F(SessionContextTest, NavigateThroughNeedsASessionsPageAndWebURLs) {
   const std::string not_an_https_page =
       "The page to send the navigation through is not a valid https URL "
       "without a fragment";
+  const std::string google = "https://www.google.com/";
   struct Refusal {
     std::string target_id;
     std::string url;
     std::string through;
+    std::optional<std::string> referrer;
     std::string message;
   };
   const Refusal refusals[] = {
-      {"no-such-target", "https://a.test/", "https://b.test/goto",
+      {"no-such-target", "https://a.test/", "https://b.test/goto", google,
        "No page with the given target id found"},
-      {session_target, "https://", "https://b.test/goto", not_a_page_url},
-      {session_target, "data:text/plain,x", "https://b.test/goto",
+      {session_target, "https://", "https://b.test/goto", google,
        not_a_page_url},
-      {session_target, "https://a.test/", "data:text/plain,x",
+      {session_target, "data:text/plain,x", "https://b.test/goto", google,
+       not_a_page_url},
+      {session_target, "https://a.test/", "data:text/plain,x", google,
        not_an_https_page},
-      {session_target, "https://a.test/", "http://b.test/goto",
+      {session_target, "https://a.test/", "http://b.test/goto", google,
        not_an_https_page},
-      {session_target, "https://a.test/", "https://b.test/goto#",
+      {session_target, "https://a.test/", "https://b.test/goto#", google,
        not_an_https_page},
       {session_target, "https://b.test/goto#top", "https://b.test/goto",
-       "The URL is the page to send the navigation through"},
-      {regular_page, "https://a.test/", "https://b.test/goto",
-       "The page is not in a Session's context"},
+       google, "The URL is the page to send the navigation through"},
+      {session_target, "https://a.test/", "https://b.test/goto", std::nullopt,
+       "Invalid parameters"},
       {session_target, "https://a.test/", "https://b.test/goto",
+       "data:text/plain,x", "The referrer is not a valid http or https URL"},
+      {regular_page, "https://a.test/", "https://b.test/goto", google,
+       "The page is not in a Session's context"},
+      {session_target, "https://a.test/", "https://b.test/goto", google,
        "No DevTools session is attached to the page"},
   };
   for (const Refusal& refusal : refusals) {
     SCOPED_TRACE(refusal.message);
-    EXPECT_FALSE(client.SendCommandSync(
-        "Xrio.navigateThrough", base::DictValue()
-                                    .Set("targetId", refusal.target_id)
-                                    .Set("url", refusal.url)
-                                    .Set("through", refusal.through)));
+    base::DictValue params = base::DictValue()
+                                 .Set("targetId", refusal.target_id)
+                                 .Set("url", refusal.url)
+                                 .Set("through", refusal.through);
+    if (refusal.referrer) {
+      params.Set("referrer", *refusal.referrer);
+    }
+    EXPECT_FALSE(
+        client.SendCommandSync("Xrio.navigateThrough", std::move(params)));
     const auto* message =
         client.error() ? client.error()->FindString("message") : nullptr;
     ASSERT_TRUE(message);
