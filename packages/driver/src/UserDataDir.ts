@@ -2,7 +2,7 @@
 import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
 import { connect, createServer, type Server } from "node:net"
 import { hostname } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, join, sep } from "node:path"
 import { decimal, statusField } from "./ProcStatus.ts"
 
 /**
@@ -185,6 +185,38 @@ const moveAside = Effect.fn("UserDataDir.moveAside")(function*(launchDirectory: 
 })
 
 /**
+ * `name`, an entry `directory`'s listing gave, by the path the listing read:
+ * joined with the system's separator, as given, never normalized, so that a
+ * path through a link and `..`, and one in Windows' extended form, which
+ * takes no `/`, name the entry listed.
+ */
+const entryIn = (directory: string, name: string) =>
+  directory.endsWith(sep) ? `${directory}${name}` : `${directory}${sep}${name}`
+
+/**
+ * Removes the directory at `path` and all it holds, as a forced recursive
+ * removal does, but on Windows with its launcher's file (`launcherHold`)
+ * last, once everything else has gone: a removal cut short, or refused for
+ * a file some process still holds, keeps the file, by which a later launch
+ * knows the directory as a launch's and finishes it (`removeAbandoned`).
+ * An interrupted removal can still leave the directory empty, without it.
+ */
+const removeTree = Effect.fn("UserDataDir.removeTree")(function*(path: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  if (holdsDirectories) {
+    yield* fileSystem.remove(path, { recursive: true, force: true })
+    return
+  }
+  const names = yield* fileSystem.readDirectory(path).pipe(
+    Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed([]))
+  )
+  for (const name of names) {
+    if (name !== launcherHold) yield* fileSystem.remove(entryIn(path, name), { recursive: true, force: true })
+  }
+  yield* fileSystem.remove(path, { recursive: true, force: true })
+})
+
+/**
  * Removes the directory `make` created, from where `movedAside` put it, or
  * in place if it could not be moved. A removal that fails is logged, and a
  * later launch removes a directory moved aside. The browser's close waits
@@ -199,7 +231,7 @@ const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   movedAside: Effect.Effect<boolean, never, FileSystem.FileSystem>
 ) {
   const path = (yield* movedAside) ? asideOf(launchDirectory) : launchDirectory
-  yield* (yield* FileSystem.FileSystem).remove(path, { recursive: true, force: true }).pipe(
+  yield* removeTree(path).pipe(
     Effect.catch((error) =>
       Effect.logWarning("Could not remove the launch's directory").pipe(
         Effect.annotateLogs({ directory: path, reason: error.message })
@@ -352,7 +384,7 @@ const isOwnDirectory = Effect.fn("UserDataDir.isOwnDirectory")(function*(path: s
 /** Removes a directory, logging how it went. */
 const remove = Effect.fn("UserDataDir.remove")(function*(path: string) {
   // Forced, since another Engine starting, or its own launcher, may be removing it too.
-  yield* (yield* FileSystem.FileSystem).remove(path, { recursive: true, force: true }).pipe(
+  yield* removeTree(path).pipe(
     Effect.andThen(Effect.logInfo("Removed a launch's directory that its launcher no longer holds")),
     Effect.catch((error) =>
       Effect.logWarning("Could not remove a launch's directory that its launcher no longer holds").pipe(
@@ -453,85 +485,35 @@ const removeIfAbandoned = Effect.fn("UserDataDir.removeIfAbandoned")(function*(p
   }
 }, (effect) => Effect.ignore(effect))
 
-/** `node:ffi`, as this runtime's `import` loads it, or nothing where it has none, as Node 24 has none. */
-const loadFfi = (): Promise<object | undefined> =>
-  // @ts-expect-error Node 24's types, which the packages compile against, do not declare node:ffi, which Node 26.1 added.
-  import("node:ffi").then((module: object) => module, () => undefined)
-
 /**
- * How a sweep on Windows tells this user's directories, where Node gives no
- * owner: from one handle on the entry, its kind, whether it is a link or a
- * junction, and its owner, through `node:ffi` (`xrio-contract/windows`),
- * loaded only there. Its owner must be the account this process runs as, or
- * the Administrators group, which Windows makes the owner of what an
- * elevated administrator creates and whose members may take any entry
- * anyway; never the system or another account. Fails where those cannot be
- * read, as on a Node without `node:ffi`.
+ * Whether the directory at `path` holds its launcher's file (`launcherHold`),
+ * which a launcher on Windows creates as it holds its directory and which a
+ * launch's removal takes last (`removeTree`): what shows it a launch's there.
  */
-const ownership = Effect.fn("UserDataDir.ownership")(function*(directory: string) {
-  const Windows = yield* Effect.promise(() => import("xrio-contract/windows"))
-  const functions = yield* Windows.functionsOf(
-    directory,
-    yield* Effect.promise(loadFfi),
-    `a directory's owner is read through Node's node:ffi, which Node ${Windows.firstFfiRelease} and later have and this runtime has not`
+const holdsMarker = Effect.fn("UserDataDir.holdsMarker")(function*(path: string) {
+  return yield* (yield* FileSystem.FileSystem).exists(entryIn(path, launcherHold)).pipe(
+    Effect.orElseSucceed(() => false)
   )
-  const user = yield* Windows.userWith(functions)
-  const owns: Owns = (path) =>
-    Effect.map(
-      Windows.entryWith(functions, path),
-      (entry) =>
-        entry !== undefined && entry.kind === "Folder" && !entry.reparsePoint
-        && (entry.owner === user || Windows.isAdministrator(entry.owner))
-    )
-  return owns
 })
 
-/**
- * On Linux and macOS, whether `path` is this user's directory, not a link
- * (`isOwnDirectory`); one that cannot be read, as one another launch has
- * just removed, is not.
- */
-const ownOrNot: Owns = (path) => isOwnDirectory(path).pipe(Effect.orElseSucceed(() => false))
-
-/**
- * Whether `path` is this user's directory (`owns`); one whose owner cannot
- * be read is left, with a warning.
- */
-const ownedOrLeft = (
-  owns: Effect.Effect<Owns, unknown, FileSystem.FileSystem>,
-  path: string
-): Effect.Effect<boolean, never, FileSystem.FileSystem> =>
-  Effect.flatMap(owns, (read) => read(path)).pipe(
-    Effect.catch((error) =>
-      Effect.logWarning("Could not tell whether a launch's directory is this user's, so it is left").pipe(
-        Effect.annotateLogs({ directory: path, reason: error instanceof Error ? error.message : String(error) }),
-        Effect.as(false)
-      )
-    )
-  )
-
-/**
- * Whether a directory is this user's, not a link to one, as a sweep reads it
- * (`isOwnDirectory`, `ownership`). Fails where that cannot be read.
- */
-type Owns = (path: string) => Effect.Effect<boolean, unknown, FileSystem.FileSystem>
+/** Whether `path` is this user's directory, not a link (`isOwnDirectory`); one that cannot be read, as one another launch has just removed, is not. */
+const ownOrNot = (path: string) => isOwnDirectory(path).pipe(Effect.orElseSucceed(() => false))
 
 /**
  * Removes `path`, on Windows, if it is a launch's directory that nothing
- * holds: this user's directory, not a link (`owns`), that holds its
- * launcher's file (`launcherHold`) and can be renamed aside. The launcher
- * creates that file as it opens it, so a directory that holds it was held
- * once; and Windows refuses, with `EPERM`, to rename a directory that holds
- * a file some process keeps open, as its launcher keeps that one (`make`)
- * and its browser keeps its profile's while it runs, so a rename that
- * succeeds finds both ended, and moves the directory out of their reach. A
- * directory without the file is left however old: one whose launcher has not
- * yet opened it, or could not, which its own launch removes, or one that is
- * no launch's.
+ * holds: a directory, not a link, that holds its launcher's file
+ * (`launcherHold`) and can be renamed aside. The launcher creates that file
+ * as it opens it, so a directory that holds it was held once; and Windows
+ * refuses, with `EPERM`, to rename a directory that holds a file some process
+ * keeps open, as its launcher keeps that one (`make`) and its browser keeps
+ * its profile's while it runs, so a rename that succeeds shows the hold
+ * released and the browser ended, and moves the directory out of their
+ * reach. A directory without the file is left however old: one whose
+ * launcher has not yet opened it, or could not, which its own launch
+ * removes, or one that is no launch's.
  */
-const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(path: string, owns: Owns) {
-  if (!(yield* owns(path))) return
-  if (!(yield* (yield* FileSystem.FileSystem).exists(join(path, launcherHold)))) return
+const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(path: string) {
+  if (!(yield* ownOrNot(path)) || !(yield* holdsMarker(path))) return
   yield* removeAside(path)
 }, (effect) => Effect.ignore(effect))
 
@@ -576,29 +558,67 @@ const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(pat
  * that share the directory must have different names: a record is this
  * host's when its kernel's boot id or its host name is this one's.
  *
- * On Windows, where no record says who uses a directory, it removes this
- * user's directories, by their owner, never a link, that hold their
- * launcher's file and that Windows lets it rename: one whose launcher still
- * holds it, whose browser still runs, or in which any other process keeps a
- * file open, it leaves, and so it does one without that file, however old
- * (`removeIfReleased`). A launcher's browser seldom outlives it there: Node
- * puts a child it does not detach, as the spawner does not detach the
- * browser on Windows, in a job that Windows ends with its parent. A directory
- * moved aside, `xrio-removed-*`, it removes when it is this user's. One
- * whose owner cannot be read is left, with a warning.
+ * On Windows, where no record says who uses a directory, and only in this
+ * user's own temporary folder (`sweeps`), it removes directories, never a
+ * link, that hold their launcher's file and that Windows lets it rename: one
+ * whose launcher still holds it, whose browser still runs, or in which any
+ * other process keeps a file open, it leaves, and so it does one without
+ * that file, however old (`removeIfReleased`). A launcher's browser seldom
+ * outlives it there: Node puts a child it does not detach, as the spawner
+ * does not detach the browser on Windows, in a job that Windows ends with
+ * its parent. A directory moved aside, `xrio-removed-*`, it removes only
+ * while it holds its launcher's file, which a launch's removal takes last
+ * (`removeTree`).
  */
 export const removeAbandoned = Effect.fn("UserDataDir.removeAbandoned")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const names = yield* fileSystem.readDirectory(directory).pipe(Effect.orElseSucceed(() => []))
-  // Read once a sweep, and only once there is something to judge.
-  const owns = yield* Effect.cached(holdsDirectories ? Effect.succeed(ownOrNot) : ownership(directory))
-  // Each entry by the path the listing read, as given, so that a path through a link and `..` names one directory.
   for (const name of names) {
-    const path = `${directory}/${name}`
+    const path = entryIn(directory, name)
     if (name.startsWith(removalPrefix)) {
-      if (yield* ownedOrLeft(owns, path)) yield* remove(path)
+      if ((yield* ownOrNot(path)) && (holdsDirectories || (yield* holdsMarker(path)))) yield* remove(path)
     } else if (name.startsWith(prefix)) {
-      yield* holdsDirectories ? removeIfAbandoned(path) : removeIfReleased(path, (each) => ownedOrLeft(owns, each))
+      yield* holdsDirectories ? removeIfAbandoned(path) : removeIfReleased(path)
     }
   }
+})
+
+/**
+ * `path` without Windows' extended prefix, `\\?\` or, for a share,
+ * `\\?\UNC\`, which names the same entry without it.
+ */
+const withoutExtendedPrefix = (path: string) =>
+  path.startsWith("\\\\?\\UNC\\")
+    ? `\\\\${path.slice("\\\\?\\UNC\\".length)}`
+    : path.startsWith("\\\\?\\")
+    ? path.slice("\\\\?\\".length)
+    : path
+
+/**
+ * The folder `path` names, as Windows reads a path: resolved through links
+ * and junctions, without the extended prefix, in one letter case, since
+ * Windows compares names in any. None where it cannot be resolved.
+ */
+const asWindowsReads = Effect.fn("UserDataDir.asWindowsReads")(function*(path: string) {
+  const resolved = yield* (yield* FileSystem.FileSystem).realPath(withoutExtendedPrefix(path)).pipe(Effect.option)
+  return Option.map(resolved, (folder) => withoutExtendedPrefix(folder).toLowerCase())
+})
+
+/**
+ * Whether a launch sweeps `directory`, the temporary folder it makes its own
+ * directory in, for what earlier launches left (`removeAbandoned`): on Linux
+ * and macOS, where each directory's record and its socket tell, always; on
+ * Windows, only when it is this user's own temporary folder,
+ * `%LOCALAPPDATA%\Temp`, Windows' default for `TEMP`, which Windows makes
+ * private to the user, the system and the administrators, so that no other
+ * account can put, replace or name an entry there. Both are read as Windows
+ * reads them (`asWindowsReads`). A temporary folder set elsewhere, as to one
+ * other accounts share, is not swept.
+ */
+export const sweeps = Effect.fn("UserDataDir.sweeps")(function*(directory: string) {
+  if (holdsDirectories) return true
+  const localAppData = process.env["LOCALAPPDATA"]
+  if (localAppData === undefined) return false
+  const [given, own] = yield* Effect.all([asWindowsReads(directory), asWindowsReads(join(localAppData, "Temp"))])
+  return Option.isSome(given) && Option.isSome(own) && given.value === own.value
 })

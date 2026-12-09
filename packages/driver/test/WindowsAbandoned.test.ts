@@ -9,10 +9,22 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Clock, Duration, Effect, Exit, FileSystem, Logger, PlatformError, References, Scope } from "effect"
-import { execFileSync, spawn } from "node:child_process"
+import {
+  Clock,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Logger,
+  PlatformError,
+  References,
+  Schedule,
+  Scope
+} from "effect"
+import { spawn } from "node:child_process"
 import { linkSync, readFileSync, symlinkSync } from "node:fs"
-import { basename, join, win32 } from "node:path"
+import { basename, join } from "node:path"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
 import { standInBrowser } from "./StandInBrowser.ts"
@@ -68,7 +80,8 @@ const launchDirectoryIn = Effect.fn("launchDirectoryIn")(function*(directory: st
 const endedLaunch = Effect.fn("endedLaunch")(function*(environment: Readonly<Record<string, string | undefined>>) {
   const launched = yield* Launcher.start(yield* standInBrowser(), environment)
   yield* launched.endAtOnce
-  assert.isFalse(yield* UserDataDir.isRunning(launched.browser), "its browser ended with it")
+  // As Windows ends the job, a moment after the launcher itself.
+  yield* Launcher.untilEnded(launched.browser, "5 seconds")
   return launched
 })
 
@@ -78,25 +91,38 @@ const endedLaunch = Effect.fn("endedLaunch")(function*(environment: Readonly<Rec
  * `directory`, which its launcher held and let go. It keeps its profile's
  * `lockfile` open, as Chromium does, and once its pipes are closed runs until
  * the case lets it end, which `letEnd` does, waiting for its exit. When the
- * scope closes, from its start on, it is let end too, and ended by Node's
- * handle on it should it not end within 10 s.
+ * scope closes, from its start on, its pipes are closed and it is let end
+ * too, ended by Node's handle on it should it not end within 10 s, and
+ * waited for 5 s more, past which the case fails. `started` is given the
+ * process as it starts.
  */
-const runningBrowser = Effect.fn("runningBrowser")(function*(directory: string) {
+const runningBrowser = Effect.fn("runningBrowser")(function*(
+  directory: string,
+  started: (browser: ReturnType<typeof spawn>) => void = () => {}
+) {
   const fileSystem = yield* FileSystem.FileSystem
   const stop = join(yield* fileSystem.makeTempDirectoryScoped(), "stop")
   const program = yield* standInBrowser({ until: stop })
   const launchDirectory = yield* launchDirectoryIn(directory, true)
   const browser = yield* Effect.acquireRelease(
-    Effect.sync(() =>
-      spawn(program, [`--user-data-dir=${join(launchDirectory, "user-data")}`], {
+    Effect.sync(() => {
+      const process = spawn(program, [`--user-data-dir=${join(launchDirectory, "user-data")}`], {
         stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
         detached: true
       })
-    ),
-    (started) =>
-      Effect.ignore(fileSystem.writeFileString(stop, "")).pipe(
-        Effect.andThen(endedWithin(started, 10_000)),
-        Effect.flatMap((ended) => ended ? Effect.void : Effect.sync(() => void started.kill()))
+      started(process)
+      return process
+    }),
+    (process) =>
+      Effect.sync(() => closePipes(process)).pipe(
+        Effect.andThen(Effect.ignore(fileSystem.writeFileString(stop, ""))),
+        Effect.andThen(endedWithin(process, 10_000)),
+        Effect.flatMap((ended) =>
+          ended ? Effect.succeed(true) : Effect.sync(() => process.kill()).pipe(
+            Effect.andThen(endedWithin(process, 5_000))
+          )
+        ),
+        Effect.flatMap((ended) => ended ? Effect.void : Effect.die("the stand-in browser did not end"))
       )
   )
   // Its first line comes once it holds its lockfile; an exit or a failed start before it fails the case.
@@ -106,13 +132,18 @@ const runningBrowser = Effect.fn("runningBrowser")(function*(directory: string) 
     browser.once("error", (error) => resume(Effect.succeed(`did not start: ${error.message}`)))
   }).pipe(Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.succeed("said nothing within 10 s") }))
   assert.strictEqual(ready, "ready", "the stand-in browser started")
-  for (const pipe of [browser.stdio[3], browser.stdio[4]]) pipe?.destroy()
+  closePipes(browser)
   const letEnd = fileSystem.writeFileString(stop, "").pipe(
     Effect.andThen(endedWithin(browser, 10_000)),
     Effect.flatMap((ended) => ended ? Effect.void : Effect.die("the stand-in browser did not end within 10 s"))
   )
   return { launchDirectory, letEnd }
 })
+
+/** Closes the DevTools pipes of a stand-in browser this process started, as a launcher that ends closes them. */
+const closePipes = (browser: ReturnType<typeof spawn>) => {
+  for (const pipe of [browser.stdio[3], browser.stdio[4]]) pipe?.destroy()
+}
 
 /** Whether `child` has ended within `millis` milliseconds, as Node's handle on it says. */
 const endedWithin = (child: ReturnType<typeof spawn>, millis: number) =>
@@ -259,41 +290,86 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
-    "removes this user's directory already moved aside",
+    "removes a directory already moved aside that holds its launcher's file, and leaves one that does not",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { directory } = yield* Launcher.temporaryDirectory
-        // As a removal cut short leaves it.
+        // As a removal cut short leaves it: the launcher's file goes last.
         const removing = yield* fileSystem.makeTempDirectory({ directory, prefix: "xrio-removed-" })
+        yield* fileSystem.writeFileString(join(removing, launcherHold), "")
         yield* fileSystem.writeFileString(join(removing, "Local State"), "{}")
+        // A user's own, named as one.
+        const unrelated = join(directory, "xrio-removed-backup")
+        yield* fileSystem.makeDirectory(unrelated)
+        yield* fileSystem.writeFileString(join(unrelated, "kept"), "a user's own")
 
         yield* UserDataDir.removeAbandoned(directory)
-        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [basename(unrelated)])
       })
   )
 
-  // Given to the system's account, the one owner besides this user and the
-  // Administrators group that the runner's elevated account may set without
-  // another account of its own; as on a temporary folder other accounts share.
+  // A process whose working folder is in the profile keeps Windows from
+  // removing it, as a file another process keeps open there without sharing
+  // its removal does, and ends 1.5 s later.
   it.effect.skipIf(process.platform !== "win32")(
-    "leaves another account's directories under both names",
+    "keeps the launcher's file of a directory whose removal was refused, and removes the rest once let go",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { directory } = yield* Launcher.temporaryDirectory
-        const launchDirectory = yield* launchDirectoryIn(directory, true)
-        const removing = yield* fileSystem.makeTempDirectory({ directory, prefix: "xrio-removed-" })
-        // By its path in the system folder, never looked up on PATH.
-        const icacls = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe")
-        for (const path of [launchDirectory, removing]) execFileSync(icacls, [path, "/setowner", "*S-1-5-18"])
-
-        yield* sweep(directory)
+        const launch = yield* Scope.make()
+        const { launchDirectory, userDataDir } = yield* UserDataDir.make(directory).pipe(Scope.provide(launch))
+        const holder = spawn(process.execPath, ["-e", "console.log('running'); setTimeout(() => {}, 1500)"], {
+          cwd: userDataDir,
+          stdio: ["ignore", "pipe", "ignore"]
+        })
+        // Its working folder is opened as it starts to run, after Node's spawn event; its line comes once it runs.
+        yield* Effect.callback<void>((resume) => void holder.stdout?.once("data", () => resume(Effect.void)))
+        yield* Scope.close(launch, Exit.void)
         assert.deepStrictEqual(
-          (yield* fileSystem.readDirectory(directory)).toSorted(),
-          [basename(launchDirectory), basename(removing)].toSorted()
+          (yield* fileSystem.readDirectory(launchDirectory)).toSorted(),
+          [launcherHold, "user-data"],
+          "the launcher's file stays beside what could not go"
         )
+
+        assert.isTrue(yield* endedWithin(holder, 10_000), "the holder ended")
+        yield* UserDataDir.removeAbandoned(directory)
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
+      }),
+    { timeout: 30_000 }
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "removes an abandoned directory in a temporary folder given in Windows' extended form",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory
+        const abandoned = yield* launchDirectoryIn(directory, true)
+
+        yield* UserDataDir.removeAbandoned(`\\\\?\\${directory}`)
+        assert.isFalse(yield* fileSystem.exists(abandoned))
       })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "ends a running browser it started when the case is interrupted before the browser is ready",
+    () =>
+      Effect.gen(function*() {
+        const { directory } = yield* Launcher.temporaryDirectory
+        let browser: ReturnType<typeof spawn> | undefined
+        yield* Effect.scoped(Effect.gen(function*() {
+          const starting = yield* Effect.forkScoped(runningBrowser(directory, (process) => (browser = process)))
+          yield* Effect.sync(() => browser).pipe(
+            Effect.repeat({ schedule: Schedule.spaced("1 millis"), until: (found) => found !== undefined }),
+            Effect.timeout("30 seconds")
+          )
+          yield* Fiber.interrupt(starting)
+        }))
+        assert.isTrue(browser !== undefined && (browser.exitCode !== null || browser.signalCode !== null))
+      }),
+    { timeout: 60_000 }
   )
 
   it.effect.skipIf(process.platform !== "win32")(
@@ -310,6 +386,34 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         yield* sweep(directory)
         assert.isTrue(yield* fileSystem.exists(join(directory, "xrio-browser-link")))
         assert.isTrue(yield* fileSystem.exists(target))
+      })
+  )
+})
+
+/** This user's own temporary folder, Windows' default for `TEMP`. */
+const ownTemporaryFolder = () => join(process.env["LOCALAPPDATA"] ?? "", "Temp")
+
+layer(NodeServices.layer, { excludeTestServices: true })("sweeps on Windows", (it) => {
+  it.effect.skipIf(process.platform !== "win32")(
+    "sweeps this user's own temporary folder, however a path names it",
+    () =>
+      Effect.gen(function*() {
+        const own = ownTemporaryFolder()
+        const { directory } = yield* Launcher.temporaryDirectory
+        const junction = join(directory, "temporary")
+        symlinkSync(own, junction, "junction")
+        for (const path of [own, own.toUpperCase(), `\\\\?\\${own}`, junction]) {
+          assert.isTrue(yield* UserDataDir.sweeps(path), path)
+        }
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "sweeps nothing in a temporary folder elsewhere",
+    () =>
+      Effect.gen(function*() {
+        const { directory } = yield* Launcher.temporaryDirectory
+        assert.isFalse(yield* UserDataDir.sweeps(directory))
       })
   )
 })

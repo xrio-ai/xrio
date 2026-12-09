@@ -1303,7 +1303,14 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
 
   // Where `make` puts the launch's directory, and so where earlier ones are.
   const systemTemporaryDirectory = tmpdir()
-  yield* UserDataDir.removeAbandoned(systemTemporaryDirectory)
+  if (yield* UserDataDir.sweeps(systemTemporaryDirectory)) {
+    yield* UserDataDir.removeAbandoned(systemTemporaryDirectory)
+  } else {
+    yield* Effect.logDebug("Leaves earlier launches' directories, in a temporary folder that is not this user's own")
+      .pipe(
+        Effect.annotateLogs("directory", systemTemporaryDirectory)
+      )
+  }
 
   const { launchDirectory, temporaryDirectory, userDataDir } = yield* UserDataDir.make(systemTemporaryDirectory).pipe(
     Effect.mapError((cause) =>
@@ -1500,8 +1507,9 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * without waiting for their browsers to close: on Linux and macOS, a
  * profile whose browser is still closing in this PID namespace goes once it
  * has, while this browser runs, and one whose browser runs in another goes
- * at once, behind an empty file; on Windows, one that its launcher held and
- * that nothing holds open any longer goes, and one whose browser still runs is
+ * at once, behind an empty file; on Windows, in this user's own temporary
+ * folder alone (`UserDataDir.sweeps`), one that its launcher held and that
+ * nothing holds open any longer goes, and one whose browser still runs is
  * left to a later launch. See `UserDataDir.removeAbandoned`. On Linux, once the browser
  * answers, it warns if the network service runs without its sandbox: see
  * `checkNetworkServiceSandbox`.

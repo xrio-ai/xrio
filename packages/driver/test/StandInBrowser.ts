@@ -31,40 +31,44 @@ const shellQuoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
  * browser's arguments in `process.argv`, from a file beside it: on Linux and
  * macOS a shell script that runs that file with `node`, by its path quoted for
  * the shell; on Windows, which starts no script by its `#!` line, a Node
- * single executable application made with `node --build-sea`. Its folder's
- * name holds an apostrophe, so that every case that runs a stand-in runs that
- * quoting. The folder is removed with the scope, trying again while the
- * program's file is still held, as on Windows.
+ * single executable application made with `node --build-sea`. The source is
+ * CommonJS, its file named so, so that a folder inside an ES module package
+ * runs it the same. Its folder, made in `within`, the temporary directory by
+ * default, has a name that holds an apostrophe, so that every case that runs
+ * a stand-in runs that quoting. The folder is removed with the scope, trying
+ * again while the program's file is still held, as on Windows.
  */
-export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(function*(source: string) {
-  const fileSystem = yield* FileSystem.FileSystem
-  const folder = yield* Effect.acquireRelease(
-    Effect.promise(() => mkdtemp(join(tmpdir(), "xrio-stand-in's-"))),
-    (made) => Effect.promise(() => rm(made, { recursive: true, maxRetries: programRemovalRetries, retryDelay: 100 }))
-  )
-  const main = join(folder, "main.js")
-  yield* fileSystem.writeFileString(main, source)
-  if (process.platform !== "win32") {
-    const script = join(folder, "browser")
-    yield* fileSystem.writeFileString(script, `#!/bin/sh\nexec node ${shellQuoted(main)} "$@"\n`)
-    yield* fileSystem.chmod(script, 0o755)
-    return script
-  }
-  const program = join(folder, "browser.exe")
-  const config = join(folder, "sea.json")
-  yield* fileSystem.writeFileString(
-    config,
-    JSON.stringify({ main, output: program, disableExperimentalSEAWarning: true })
-  )
-  yield* Effect.callback<void>((resume) => {
-    execFile(
-      process.execPath,
-      ["--build-sea", config],
-      (error) => resume(error === null ? Effect.void : Effect.die(error))
+export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
+  function*(source: string, within: string = tmpdir()) {
+    const fileSystem = yield* FileSystem.FileSystem
+    const folder = yield* Effect.acquireRelease(
+      Effect.promise(() => mkdtemp(join(within, "xrio-stand-in's-"))),
+      (made) => Effect.promise(() => rm(made, { recursive: true, maxRetries: programRemovalRetries, retryDelay: 100 }))
     )
-  })
-  return program
-})
+    const main = join(folder, "main.cjs")
+    yield* fileSystem.writeFileString(main, source)
+    if (process.platform !== "win32") {
+      const script = join(folder, "browser")
+      yield* fileSystem.writeFileString(script, `#!/bin/sh\nexec node ${shellQuoted(main)} "$@"\n`)
+      yield* fileSystem.chmod(script, 0o755)
+      return script
+    }
+    const program = join(folder, "browser.exe")
+    const config = join(folder, "sea.json")
+    yield* fileSystem.writeFileString(
+      config,
+      JSON.stringify({ main, output: program, disableExperimentalSEAWarning: true })
+    )
+    yield* Effect.callback<void>((resume) => {
+      execFile(
+        process.execPath,
+        ["--build-sea", config],
+        (error) => resume(error === null ? Effect.void : Effect.die(error))
+      )
+    })
+    return program
+  }
+)
 
 /**
  * A browser that answers on the DevTools pipes what a launch and a launcher
