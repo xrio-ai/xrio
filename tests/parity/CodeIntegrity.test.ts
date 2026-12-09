@@ -112,6 +112,24 @@ const devicePath = Effect.fn("CodeIntegrity.devicePath")(function*(path: string)
 })
 
 /**
+ * How long the copy's removal waits out a file Windows still holds. On a
+ * hosted runner, right after the browser started from the copy has closed,
+ * no process whose program or command line names the copy is left, yet its
+ * removal can find a file busy; 10 seconds later it succeeds. What holds the
+ * file then is outside the browser, so the removal waits for it, within a
+ * browser event's bound, and fails on anything but a busy file.
+ */
+const releaseWait = Schedule.spaced("250 millis").pipe(Schedule.upTo({ duration: browserEventBound }))
+
+/** Removes the copy's temporary folder, waiting out a busy file as `releaseWait` says. */
+const removeCopy = Effect.fn("CodeIntegrity.removeCopy")(function*(temporary: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  yield* fileSystem.remove(temporary, { recursive: true }).pipe(
+    Effect.retry({ while: (error) => error.reason._tag === "Busy", schedule: releaseWait })
+  )
+})
+
+/**
  * A copy of the browser's whole folder, in a temporary folder that is removed
  * by its path with the scope, once the browser started from it has closed.
  */
@@ -119,7 +137,11 @@ const copyOfBrowser = Effect.fn("CodeIntegrity.copyOfBrowser")(function*() {
   const executable = process.env["XRIO_BROWSER_PATH"]
   assert.isDefined(executable, "XRIO_BROWSER_PATH names the build")
   const fileSystem = yield* FileSystem.FileSystem
-  const folder = join(yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-code-integrity-" }), "browser")
+  const temporary = yield* Effect.acquireRelease(
+    fileSystem.makeTempDirectory({ prefix: "xrio-parity-code-integrity-" }),
+    (made) => removeCopy(made).pipe(Effect.orDie)
+  )
+  const folder = join(temporary, "browser")
   yield* fileSystem.copy(dirname(executable), folder)
   return { folder, executable: join(folder, "chrome.exe") }
 })
