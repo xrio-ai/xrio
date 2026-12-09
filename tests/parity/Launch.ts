@@ -118,7 +118,7 @@ const OBJECT_ATTRIBUTES_SIZE = 48
 /** The size of `CLIENT_ID`, a process's ID and a thread's, on 64-bit Windows. */
 const CLIENT_ID_SIZE = 16
 /** What `NtOpenProcess` gives for an ID no process has. */
-const STATUS_INVALID_CID = 0xc000000b
+export const STATUS_INVALID_CID = 0xc000000b
 
 let processFunctions: ProcessFunctions | undefined
 
@@ -137,13 +137,17 @@ const windowsProcesses = (): ProcessFunctions | undefined => {
 }
 
 /**
- * Opens the process of `id` to wait for it, and gives its handle, or the
- * status Windows gave instead. `NtOpenProcess` gives its status as its
- * result. `OpenProcess` leaves its error for a second call, `GetLastError`,
- * and `node:ffi` keeps nothing of it between the two, so a call the runtime
- * makes between them could change it.
+ * Opens the process of `id` with `access`, by default to wait for it, and
+ * gives its handle, or the status Windows gave instead. `NtOpenProcess`
+ * gives its status as its result. `OpenProcess` leaves its error for a
+ * second call, `GetLastError`, and `node:ffi` keeps nothing of it between
+ * the two, so a call the runtime makes between them could change it.
  */
-const openProcess = (functions: ProcessFunctions, id: number) => {
+export const openProcess = (
+  functions: Pick<ProcessFunctions, "NtOpenProcess">,
+  id: number,
+  access: number = SYNCHRONIZE
+) => {
   const handle = Buffer.alloc(8)
   // Names no object: an open by ID reads only the length.
   const objectAttributes = Buffer.alloc(OBJECT_ATTRIBUTES_SIZE)
@@ -151,7 +155,7 @@ const openProcess = (functions: ProcessFunctions, id: number) => {
   // The process, and no thread.
   const clientId = Buffer.alloc(CLIENT_ID_SIZE)
   clientId.writeBigUInt64LE(BigInt(id), 0)
-  const status = functions.NtOpenProcess(handle, SYNCHRONIZE, objectAttributes, clientId)
+  const status = functions.NtOpenProcess(handle, access, objectAttributes, clientId)
   return status === 0
     ? { _tag: "Opened" as const, handle: handle.readBigUInt64LE(0) }
     : { _tag: "Unopened" as const, status }
