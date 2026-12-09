@@ -218,13 +218,9 @@ describe("The Bing backend", () => {
       assert.strictEqual(read._tag, "Results")
     })
 
-    it("reads a page that says the search found nothing as degraded, which only a page a browser built may say", () => {
-      assert.deepStrictEqual(readingOf({ nothingFound: true }, { served: true }), {
-        _tag: "Degraded",
-        reason: "unconfirmedNoResults"
-      })
-      assert.strictEqual(readingOf({ nothingFound: true }, { served: false })._tag, "NoResults")
-      // A page it cannot read stays one, rather than degraded.
+    it("reads a page that says the search found nothing as such, and one it cannot read as unrecognized", () => {
+      // Whether such a page may answer is the Searcher's to judge.
+      assert.strictEqual(readingOf({ nothingFound: true }, { served: true })._tag, "NoResults")
       assert.deepStrictEqual(readingOf({}, { served: true }), { _tag: "Unrecognized" })
     })
   })

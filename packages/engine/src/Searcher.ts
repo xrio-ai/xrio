@@ -228,22 +228,22 @@ interface SoFar {
 
 /**
  * The results `found`, a page's at `pageUrl`, adds to a Search that stands
- * at `soFar`: each that leads to a URL a result may have and that no earlier
- * result has, as {@link resultOf} gives it, at most as many as it wants;
- * the Search's URLs with theirs; and how many of `found` lead nowhere a
- * result may, counted until it has as many as it wants.
+ * at `soFar`: `usable`, each that leads to a URL a result may have and that
+ * no earlier result has, as {@link resultOf} gives it; `returned`, those of
+ * them the Search returns, as many as it wants; the Search's URLs with
+ * those it returns; and how many of `found` lead nowhere a result may.
  */
 const resultsAdded = (backend: SearchBackend, found: ReadonlyArray<PageResult>, pageUrl: URL, soFar: SoFar) => {
-  const seen = new Set(soFar.seen)
-  const added: Array<SearchResult> = []
+  const urls = new Set(soFar.seen)
+  const usable: Array<SearchResult> = []
   let leadingNowhere = 0
   for (const item of found) {
-    if (added.length === soFar.wanted) break
-    const result = resultOf(backend, item, pageUrl, soFar.count + added.length + 1, seen)
+    const result = resultOf(backend, item, pageUrl, soFar.count + usable.length + 1, urls)
     if (result === "nowhere") leadingNowhere++
-    else if (result !== "seen") added.push(result)
+    else if (result !== "seen") usable.push(result)
   }
-  return { added, seen, leadingNowhere }
+  const returned = usable.slice(0, soFar.wanted)
+  return { usable, returned, seen: new Set([...soFar.seen, ...returned.map(({ url }) => url)]), leadingNowhere }
 }
 
 /** A Search's data: its results, with what a page shows beside them. */
@@ -357,10 +357,12 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * with the results it adds to the Search as it stands at `soFar`. A page
    * the backend reads as degraded is given as such whatever its Verdict, so
    * that it is asked for once more; any other page whose Verdict is not `ok`
-   * is no results page. A page of results read as the server sent it is also
-   * degraded when the results it adds are (`Topic.degradationOf`): judged
-   * on those alone, so that a result the Search leaves out, or one past
-   * what it wants, never stands for one it returns.
+   * is no results page. A page read as the server sent it is also degraded
+   * when it says the search found nothing, which only a page a browser built
+   * may say, or when the results it adds are (`Topic.degradationOf`): judged
+   * on those the Search would return, and for the query's words on every
+   * one it could, so that a result the Search leaves out, or one past what it
+   * wants, never stands for one it returns.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
@@ -442,13 +444,15 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
         scripts: (response.data.scripts ?? []).map((script) => script.value)
       }, query)
     const reading = read !== undefined && Result.isSuccess(read) ? read.success : undefined
-    const degraded = Effect.fn("Searcher.degraded")(function*(reason: PageDegradation | Topic.ResultsDegradation) {
-      yield* Effect.annotateCurrentSpan({ "search.page.degraded": reason })
-      yield* Effect.logInfo("A results page was degraded").pipe(
-        Effect.annotateLogs({ backend: backend.name, page: query.page, reason })
-      )
-      return { _tag: "Degraded" as const, response }
-    })
+    const degraded = Effect.fn("Searcher.degraded")(
+      function*(reason: PageDegradation | Topic.ResultsDegradation | "unconfirmedNoResults") {
+        yield* Effect.annotateCurrentSpan({ "search.page.degraded": reason })
+        yield* Effect.logInfo("A results page was degraded").pipe(
+          Effect.annotateLogs({ backend: backend.name, page: query.page, reason })
+        )
+        return { _tag: "Degraded" as const, response }
+      }
+    )
     if (reading?._tag === "Degraded") return yield* degraded(reading.reason)
     // A Fetch ends a block with `Blocked`, but answers with a page that is
     // no block and not `ok` either, as one with nothing to read or a site's
@@ -469,13 +473,20 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       })
     )
     const page: SearchPageMeta = { status, verdict, mode, session, attempts }
-    if (reading._tag === "NoResults") return { _tag: "Read" as const, reading, page, response, added: undefined }
+    // Only a page a browser built may say the search found nothing: as
+    // measured, a page read as the server sent it said so for queries that
+    // have results.
+    if (reading._tag === "NoResults") {
+      if (mode === "http") return yield* degraded("unconfirmedNoResults")
+      return { _tag: "Read" as const, reading, page, response, added: undefined }
+    }
     const added = resultsAdded(backend, reading.results, pageUrl, soFar)
-    // A page whose results the Search leaves out, every one, is judged
-    // nowhere here: as one whose links lead nowhere, or one that repeats
-    // pages before it, the Search reads it as such.
-    const degradation = mode === "http" && added.added.length > 0
-      ? Topic.degradationOf(query, added.added, soFar.wanted)
+    // A page none of whose results the Search would return is not judged
+    // here: one whose every link leads nowhere a result may is no results
+    // page, and one that repeats the pages before it adds nothing, as on a
+    // page a browser built.
+    const degradation = mode === "http" && added.returned.length > 0
+      ? Topic.degradationOf(query, added.returned, added.usable, soFar.wanted)
       : undefined
     if (degradation !== undefined) return yield* degraded(degradation)
     return { _tag: "Read" as const, reading, page, response, added }
@@ -543,7 +554,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       pages.push(pageRead)
       if (page === 0) data = dataWith(results, reading.extras)
       if (reading._tag === "NoResults" || added === undefined) break
-      results.push(...added.added)
+      results.push(...added.returned)
       seen = added.seen
       // A page whose every result leads nowhere a result may is no search
       // that found nothing: its links are of a form the backend does not

@@ -4,14 +4,18 @@ import { Schema } from "effect"
 import { SearchLanguage } from "xrio-contract"
 import {
   degradationOf,
-  holdsAWord,
   inOtherScripts,
   type JudgedResult,
   normalized,
   queryWords,
   sameQuery,
-  scriptsOf
+  scriptsOf,
+  wordsHeld
 } from "../src/search/Topic.ts"
+
+/** Whether `texts` hold a word of `words`. */
+const holdsAWord = (words: ReadonlySet<string>, texts: ReadonlyArray<string | undefined>) =>
+  wordsHeld(words, texts).size > 0
 
 /** `count` results about night trains. */
 const onTopic = (count: number): Array<JudgedResult> =>
@@ -45,21 +49,29 @@ const holding = (count: number, part: Partial<JudgedResult>): Array<JudgedResult
 
 const language = Schema.decodeSync(SearchLanguage)
 
-/** Why `results` of the first page of `query`, for a Search that wants ten, are degraded. */
+/**
+ * Why `results` of the first page of `query`, for a Search that wants ten,
+ * are degraded, each one returned, or the first as many as it wants, beside
+ * `usable` more it would not return.
+ */
 const judged = (results: ReadonlyArray<JudgedResult>, query = "night trains", options: {
   readonly page?: number
   readonly wanted?: number
   readonly language?: string
-} = {}) =>
-  degradationOf(
+  readonly usable?: ReadonlyArray<JudgedResult>
+} = {}) => {
+  const wanted = options.wanted ?? 10
+  return degradationOf(
     {
       query,
       page: options.page ?? 0,
       ...(options.language === undefined ? {} : { language: language(options.language) })
     },
-    results,
-    options.wanted ?? 10
+    results.slice(0, wanted),
+    [...results, ...(options.usable ?? [])],
+    wanted
   )
+}
 
 describe("A query's topic", () => {
   it("takes a query's words by word segmentation, normalized, without stop words and short words", () => {
@@ -106,6 +118,10 @@ describe("A query's topic", () => {
     assert.isFalse(holdsAWord(words, ["Overnight", undefined]))
     assert.isFalse(holdsAWord(queryWords("cat adoption"), ["Electrical catalogue", "All categories"]))
     assert.isTrue(holdsAWord(queryWords("cat adoption"), ["Cats near you"]))
+    // An ending of digits is no ending.
+    assert.isFalse(holdsAWord(queryWords("RFC 9110"), ["RFC12 summary"]))
+    assert.isFalse(holdsAWord(queryWords("2024"), ["Model 202400"]))
+    assert.isTrue(holdsAWord(queryWords("2024"), ["The 2024 season"]))
     assert.isFalse(holdsAWord(new Set(), ["night trains"]))
     // A word of a script that joins its words is found inside a text's own.
     assert.isTrue(holdsAWord(queryWords("東京"), ["東京都の天気"]))
@@ -186,11 +202,34 @@ describe("Judging the results a page adds", () => {
     // Half is enough.
     assert.isUndefined(judged([...onTopic(5), ...elsewhere(5)]))
     // The one result a Search that wants one would return.
-    assert.strictEqual(judged(elsewhere(1), "night trains", { wanted: 1 }), "offTopic")
+    assert.strictEqual(judged([...elsewhere(1), ...onTopic(9)], "night trains", { wanted: 1 }), "offTopic")
   })
 
-  it("never counts the scheme every destination shares, nor a word inside another", () => {
+  it("finds results among which half of the query's words or fewer appear off topic", () => {
+    const skincare = Array.from({ length: 10 }, (_, index) => ({
+      title: `Night cream ${index + 1}`,
+      url: `https://example.net/skincare/${index + 1}`
+    }))
+    assert.strictEqual(judged(skincare), "offTopic")
+    // Every result need not hold every word: together they hold more than half.
+    const mixed = Array.from({ length: 10 }, (_, index) => ({
+      title: index % 2 === 0 ? `Night departures ${index}` : `Sleeper trains ${index}`,
+      url: `https://example.org/${index}`
+    }))
+    assert.isUndefined(judged(mixed))
+    // Any result the Search could return counts, past what it wants too.
+    assert.isUndefined(judged(skincare.slice(0, 3), "night trains", { wanted: 3, usable: onTopic(1) }))
+  })
+
+  it("never counts the scheme every URL shares, nor a word inside another or with digits after it", () => {
     assert.strictEqual(judged(elsewhere(5), "HTTPS certificate renewal"), "offTopic")
+    const displayed = elsewhere(5).map((result) => ({ ...result, displayedUrl: `https://example.net › garden` }))
+    assert.strictEqual(judged(displayed, "HTTPS certificate renewal"), "offTopic")
+    const numbered = Array.from({ length: 5 }, (_, index) => ({
+      title: `RFC${index + 12} summary`,
+      url: `https://example.net/${index}`
+    }))
+    assert.strictEqual(judged(numbered, "RFC 9110"), "offTopic")
     const catalogues = Array.from({ length: 5 }, (_, index) => ({
       title: `Electrical catalogue ${index}`,
       url: `https://example.net/categories/${index}`
@@ -201,9 +240,9 @@ describe("Judging the results a page adds", () => {
   it("finds a word of the query in a result's snippet, its displayed URL or its destination, decoded", () => {
     for (
       const part of [
-        { snippet: "Every night of the week." },
-        { displayedUrl: "https://example.org › trains" },
-        { url: "https://example.org/sleeper-trains" }
+        { snippet: "Every night train of the week." },
+        { displayedUrl: "https://example.org › night-trains" },
+        { url: "https://example.org/night/sleeper-trains" }
       ]
     ) {
       assert.isUndefined(judged(holding(5, part)))

@@ -2,14 +2,7 @@
 import { Result } from "effect"
 import { Base64Url } from "effect/encoding"
 import { linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
-import type {
-  FetchedPage,
-  PageDegradation,
-  PageQuery,
-  PageReading,
-  PageResult,
-  SearchBackend
-} from "./SearchBackend.ts"
+import type { FetchedPage, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
 import { sameQuery } from "./Topic.ts"
 
 /** How many results the engine's results page holds, which its paging counts in. */
@@ -126,19 +119,14 @@ const answerBoxOf = (document: Document): string | undefined => {
 }
 
 /**
- * Why a results page read as the server sent it, of `query`, is degraded by
- * what it shows of itself, if it is, given whether it shows results: its
- * search box shows another query than the one asked, or it says the search
- * found nothing. As measured, such a page came back with results for another
- * query under the very URL a clean page had, and said the search found
- * nothing for queries that have results; a page a browser built did
- * neither, so it alone may say the search found nothing. Its results
- * themselves are judged by the Searcher, on those it would return.
+ * Whether a results page read as the server sent it shows, in its search
+ * box, that it answered another query than `query`: as measured, such a
+ * page came back with results for another query under the very URL a clean
+ * page had, while a page a browser built did not.
  */
-const degradationOf = (document: Document, hasResults: boolean, { query }: PageQuery): PageDegradation | undefined => {
+const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
   const echoed = document.querySelector("#sb_form_q")?.getAttribute("value")
-  if (echoed !== null && echoed !== undefined && !sameQuery(query, echoed)) return "otherQuery"
-  return hasResults ? undefined : "unconfirmedNoResults"
+  return echoed !== null && echoed !== undefined && !sameQuery(query, echoed)
 }
 
 /**
@@ -155,7 +143,8 @@ const degradationOf = (document: Document, hasResults: boolean, { query }: PageQ
  * other parts, while their markup showed the query asked, so that the page
  * shows nothing that tells the few that answer from the rest; and no page
  * whose URL lacked the mark held results for another query in a browser.
- * A page read as the server sent it is judged further (`degradationOf`).
+ * A page read as the server sent it is also degraded when its search box
+ * shows another query (`answersAnotherQuery`).
  */
 const readDocument = (document: Document, { scripting, url }: FetchedPage, query: PageQuery): PageReading => {
   if (url.searchParams.get("rdr") === "1") return { _tag: "Degraded", reason: "redirected" }
@@ -167,8 +156,7 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
   }
   const [first, ...rest] = results
   if (first === undefined && document.querySelector("#b_results > li.b_no") === null) return { _tag: "Unrecognized" }
-  const degradation = scripting ? undefined : degradationOf(document, first !== undefined, query)
-  if (degradation !== undefined) return { _tag: "Degraded", reason: degradation }
+  if (!scripting && answersAnotherQuery(document, query)) return { _tag: "Degraded", reason: "otherQuery" }
   if (first === undefined) return { _tag: "NoResults", extras }
   return {
     _tag: "Results",

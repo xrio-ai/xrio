@@ -52,10 +52,11 @@ const stopWords: ReadonlySet<string> = new Set([
 const leastLetters = 3
 
 /**
- * The most letters a word of a text may have past a query's word it starts
- * with, or lack of it, and still be that word, as a plural is.
+ * An ending a word of a text may have past a query's word it starts with,
+ * or lack of it, and still be that word, as a plural's: one or two letters,
+ * never a digit, so that `rfc12` is not `rfc` nor `202400` `2024`.
  */
-const endingLetters = 2
+const shortEnding = /^\p{L}{1,2}$/u
 
 /** The fewest results a first page adds, or as many as the Search wants when that is fewer. */
 const leastFirstPageResults = 5
@@ -99,29 +100,28 @@ export const queryWords = (query: string): ReadonlySet<string> =>
 
 /**
  * Whether `word`, of a text, is `queryWord`, or the one starts with the
- * other and the longer has at most two letters more, as a plural does, so
- * that `train` reads as `trains` but `cat` not as `catalogue`.
+ * other and the longer has a short ending more, as a plural does, so that
+ * `train` reads as `trains` but `cat` not as `catalogue`.
  */
 const isWord = (queryWord: string, word: string) => {
   const [shorter, longer] = queryWord.length <= word.length ? [queryWord, word] : [word, queryWord]
-  return longer.startsWith(shorter) && longer.length - shorter.length <= endingLetters &&
-    shorter.length >= leastLetters
+  return longer === shorter ||
+    (longer.startsWith(shorter) && shorter.length >= leastLetters && shortEnding.test(longer.slice(shorter.length)))
 }
 
 /**
- * Whether `texts`, a result's title, snippet, displayed URL and destination,
- * hold one of `words`: as a word of theirs, segmented as the query is, or,
- * for a word of a script that joins its words, anywhere in them.
+ * Those of `words` that `texts`, a result's title, snippet, displayed URL
+ * and destination, hold: as a word of theirs, segmented as the query is,
+ * or, for a word of a script that joins its words, anywhere in them.
  */
-export const holdsAWord = (words: ReadonlySet<string>, texts: ReadonlyArray<string | undefined>) => {
+export const wordsHeld = (words: ReadonlySet<string>, texts: ReadonlyArray<string | undefined>) => {
   const text = normalized(texts.filter((part) => part !== undefined).join(" "))
   const textWords = wordsOf(text)
-  for (const word of words) {
-    if (denseScript.test(word) ? text.includes(word) : textWords.some((textWord) => isWord(word, textWord))) {
-      return true
-    }
-  }
-  return false
+  return new Set(
+    [...words].filter((word) =>
+      denseScript.test(word) ? text.includes(word) : textWords.some((textWord) => isWord(word, textWord))
+    )
+  )
 }
 
 const utf8 = new TextDecoder()
@@ -137,15 +137,21 @@ const decodedRuns = (text: string) =>
     (run) => utf8.decode(Uint8Array.from(run.slice(1).split("%"), (byte) => Number.parseInt(byte, 16)))
   )
 
+/** A URL's scheme and the `//` after it, as a URL or a displayed URL starts with it. */
+const scheme = /^[a-z][a-z\d+.-]*:\/\//iu
+
 /**
- * A destination's text, judged as a result's: its host, path and query,
- * decoded, so that a word of the query in another script than Latin reads
- * as written, without its scheme, which every result's URL shares.
+ * A URL as a result's text is judged by, its destination's or the one the
+ * page displays: without its scheme, which every result's URL shares, and
+ * with its percent-encoding decoded, so that a word of the query in another
+ * script than Latin reads as written.
  */
-const destinationText = (url: string) => {
-  const parsed = URL.parse(url)
-  return parsed === null ? url : decodedRuns(`${parsed.host}${parsed.pathname}${parsed.search}`)
-}
+const urlText = (url: string | undefined) => url === undefined ? undefined : decodedRuns(url.replace(scheme, ""))
+
+/** The texts `result` is judged by. */
+const textsOf = (
+  result: JudgedResult
+) => [result.title, result.snippet, urlText(result.displayedUrl), urlText(result.url)]
 
 /**
  * The scripts letters are told apart by, by their ISO 15924 codes, with the
@@ -252,35 +258,41 @@ export const sameQuery = (query: string, echoed: string) => plainQuery(query) ==
 const plainQuery = (text: string) => normalized(text).replace(/\s+/gu, " ").trim()
 
 /**
- * Why `results`, those a results page of `query` adds to a Search that
- * wants `wanted` more, every one a result the Search would return, are
- * degraded, if they are: the query has no word to judge them by; a first
- * page adds fewer than five, or than the Search wants when that is fewer;
- * more than half of their titles are mostly in another script than the
- * query and its language (`scriptsOf`); or under half of them hold a word
- * of the query in their title, snippet, displayed URL or destination.
+ * Why the results a results page of `query` adds to a Search are degraded,
+ * if they are: `returned`, those the Search would return of them, at most
+ * the `wanted` it wants; and `usable`, every one it could return. The
+ * query has no word to judge them by; a first page adds fewer than five,
+ * or than the Search wants when that is fewer; more than half of the
+ * returned results' titles are mostly in another script than the query and
+ * its language (`scriptsOf`); under half of the returned results hold a
+ * word of the query in their title, snippet, displayed URL or destination;
+ * or half of the query's words or fewer are held by any usable result.
  *
- * As measured on results pages served degraded, every result of a page of
- * another query's results held no word of the query, while every page of
- * the query's own had most of its results hold one; and a page of decoys
- * titled them in another script.
+ * As measured on the cohort's results pages served as the server sent
+ * them: on every page of another query's results, no result held a word of
+ * the query. The pages where half of the query's words or fewer were held
+ * by any result had results unlike a browser's for the same query (a median
+ * overlap of none, where the pages that held more had the overlap two of a
+ * browser's own pages have); and they were 3 of 60 on the route that reads
+ * them so, and none of 242 a browser built, or other clients read. A page
+ * of decoys titled them in another script.
  */
 export const degradationOf = (
   { language, page, query }: PageQuery,
-  results: ReadonlyArray<JudgedResult>,
+  returned: ReadonlyArray<JudgedResult>,
+  usable: ReadonlyArray<JudgedResult>,
   wanted: number
 ): ResultsDegradation | undefined => {
   const words = queryWords(query)
   if (words.size === 0) return "nothingToJudge"
-  if (page === 0 && results.length < Math.min(leastFirstPageResults, wanted)) return "thin"
+  if (page === 0 && returned.length < Math.min(leastFirstPageResults, wanted)) return "thin"
   const allowed = scriptsOf(query, language)
   if (
     allowed !== undefined &&
-    results.filter((result) => inOtherScripts(allowed, result.title)).length * 2 > results.length
+    returned.filter((result) => inOtherScripts(allowed, result.title)).length * 2 > returned.length
   ) return "decoys"
-  const onTopic =
-    results.filter((result) =>
-      holdsAWord(words, [result.title, result.snippet, result.displayedUrl, destinationText(result.url)])
-    ).length
-  return onTopic * 2 < results.length ? "offTopic" : undefined
+  const onTopic = returned.filter((result) => wordsHeld(words, textsOf(result)).size > 0).length
+  if (onTopic * 2 < returned.length) return "offTopic"
+  const held = new Set(usable.flatMap((result) => [...wordsHeld(words, textsOf(result))]))
+  return held.size * 2 <= words.size ? "offTopic" : undefined
 }

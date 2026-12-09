@@ -506,6 +506,27 @@ describe("Searcher", () => {
         assert.deepStrictEqual(data.results.map((result) => result.title.split(",")[0]), Array(5).fill("Night trains"))
       }))
 
+    it.effect("fetches once more a page that says the search found nothing, on either backend", () =>
+      Effect.gen(function*() {
+        for (
+          const [backend, page] of [
+            ["bing", bingPage({ nothingFound: true })],
+            ["duckduckgo", duckDuckGoPage({ nothingFound: true })]
+          ] as const
+        ) {
+          const requests: Array<FetchRequest> = []
+          const searcher = searcherOver((request) => {
+            requests.push(request)
+            const answer = answered(request, page)
+            return Effect.succeed({ ...answer, meta: { ...answer.meta, mode: "http" } })
+          })
+          // The query the hand-written pages say found nothing.
+          const error = yield* searcher.search(search({ backend, query: "the query" })).pipe(Effect.flip)
+          assert.strictEqual(requests.length, 2, `${backend}: ${error._tag} ${error.message}`)
+          assert.strictEqual(error._tag, "Blocked", backend)
+        }
+      }))
+
     it.effect("ends with Blocked when the page fetched once more is degraded too", () =>
       Effect.gen(function*() {
         const { requests, searcher } = searcherServing(() => ({ results: results(10) }))

@@ -72,12 +72,11 @@ export interface FetchedPage {
 /**
  * Why a backend read a results page as degraded by what the page shows of
  * itself: the search engine reached it by redirecting its first load
- * (`redirected`); it shows it answered another query than the one asked
- * (`otherQuery`); or it says the search found nothing where only a page a
- * browser built may (`unconfirmedNoResults`). Its results are judged apart,
- * by the Searcher (`Topic.ResultsDegradation`).
+ * (`redirected`), or it shows it answered another query than the one asked
+ * (`otherQuery`). Its results are judged apart, by the Searcher
+ * (`Topic.ResultsDegradation`).
  */
-export type PageDegradation = "redirected" | "otherQuery" | "unconfirmedNoResults"
+export type PageDegradation = "redirected" | "otherQuery"
 
 /**
  * What a backend read on a results page: its organic results, at least
