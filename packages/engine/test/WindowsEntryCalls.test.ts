@@ -5,7 +5,7 @@
 // the record's cases, and Storage's of a state directory, which read through
 // it.
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect } from "effect"
+import { Duration, Effect, Fiber } from "effect"
 import { execFile } from "node:child_process"
 import * as diagnosticsChannel from "node:diagnostics_channel"
 import { fileURLToPath } from "node:url"
@@ -112,6 +112,24 @@ describe("WindowsEntryCalls.throughWorker", () => {
         const next = yield* read("another", 1_024).pipe(giveUpAfter(Duration.seconds(1)))
         assert.strictEqual(textOf(next), "another")
         assert.isBelow(Date.now() - begun, 1_000)
+      }),
+    20_000
+  )
+
+  it.live(
+    "asks no call of a worker that holds another: a read asked while one is held, its caller still waiting, is answered",
+    () =>
+      Effect.gen(function*() {
+        const read = WindowsEntryCalls.throughWorker(standIn).read
+        // Held for three seconds, its caller waiting, and not yet given up on, as a request's read is before its limit.
+        const held = yield* Effect.forkChild(read("hold:3000", 1_024))
+        yield* Effect.sleep(Duration.millis(100))
+        const begun = Date.now()
+        const next = yield* read("another", 1_024).pipe(giveUpAfter(Duration.seconds(1)))
+        assert.strictEqual(textOf(next), "another")
+        assert.isBelow(Date.now() - begun, 1_000)
+        // The held read is answered too, once its worker returns: the stand-in finds nothing at a held name.
+        assert.isUndefined(yield* Fiber.join(held))
       }),
     20_000
   )

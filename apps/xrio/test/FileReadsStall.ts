@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A stand-in for the Engine's `EntryCallsWorker.ts`, which
 // ServingReads.test.ts gives `WindowsEntryCalls.throughWorker` in its place.
-// The first read of a file's bytes, in any of the workers started from it,
-// it holds in one synchronous wait of 30 seconds, as a call through
-// `node:ffi` to a file system that stalls at an open would, longer than any
-// case waits: before it waits it writes a file beside the one it holds, that
-// one's name and `.held`, which tells the case it holds the read and every
-// later worker that the read is held already; then it answers that nothing
-// is there, so that the worker it holds ends. Every other request it makes
-// as that worker does, through `AccessList`, so that the folders a caller
-// finds before it reads a file, and a file read once the held one has been
-// given up on, are read as they are.
+// It holds one read a case names: a read of a file's bytes where the case
+// put a file beside it, that file's name and `.stall`. It moves that file to
+// the name and `.held`, which tells the case it holds the read and every
+// worker after it that the read is held already, and holds this thread in
+// one synchronous wait of 30 seconds, as a call through `node:ffi` to a file
+// system that stalls at an open would, longer than any case waits; then it
+// answers that nothing is there, so that the worker it holds ends. Every
+// other request it makes as that worker does, through `AccessList`.
 import type { WindowsEntryCalls } from "@xrio-dev/engine"
 import * as AccessList from "@xrio-dev/engine/AccessList"
 import { Effect } from "effect"
-import { existsSync, writeFileSync } from "node:fs"
+import { renameSync } from "node:fs"
 import { parentPort } from "node:worker_threads"
 
 // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker thread's port, which takes no origin; the rule is for a window's.
@@ -47,10 +45,18 @@ const made = (request: WindowsEntryCalls.Request): Effect.Effect<WindowsEntryCal
   )
 }
 
+/** Whether the read of `path` is the one the case named, taking that name so that no other worker holds it too. */
+const named = (path: string) => {
+  try {
+    renameSync(`${path}.stall`, `${path}.held`)
+    return true
+  } catch {
+    return false
+  }
+}
+
 parentPort?.on("message", (request: WindowsEntryCalls.Request) => {
-  const marker = `${request.path}.held`
-  if (request.kind === "Read" && request.limit !== undefined && !existsSync(marker)) {
-    writeFileSync(marker, "")
+  if (request.kind === "Read" && request.limit !== undefined && named(request.path)) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000)
     answer({ id: request.id, kind: "Read", found: undefined })
     return

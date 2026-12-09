@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Engine, SessionPool, Storage } from "@xrio-dev/engine"
+import { Engine, type ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { Config, Deferred, Duration, Effect, FileSystem, Layer, Option, Path, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"
@@ -84,6 +84,28 @@ const serveFlags = {
   config: configFlag,
   settings: settingsFlags
 }
+
+/**
+ * What `GET /v1/engine` reads for each request of the build `autoUpdate`
+ * made the default (`Server`'s `lastAutoUpdate`): for an Engine started on
+ * `defaultFile`, its release's default file, that runs the builds
+ * `runnable`, the read for a request in that file's browser directory
+ * (`BrowserBuilds.lastAutoUpdateForRequest`), with the file system and paths
+ * given to the Engine; none for an Engine whose browser a setting names, or
+ * whose runnable builds could not be read.
+ */
+export const describedAutoUpdate = Effect.fn("ServeCommand.describedAutoUpdate")(function*(
+  defaultFile: Option.Option<string>,
+  runnable: Option.Option<ReleaseList.Runnable>
+) {
+  if (Option.isNone(defaultFile) || Option.isNone(runnable)) return Effect.succeedNone
+  const fileSystem = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  return BrowserBuilds.lastAutoUpdateForRequest(engineBrowserDirectory(defaultFile.value), runnable.value).pipe(
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path)
+  )
+})
 
 /**
  * A server's key, from `XRIO_API_KEY` alone, never a flag, where a process
@@ -304,14 +326,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
       const runnable = Option.isSome(defaultFile)
         ? yield* SessionPool.runnableBuilds().pipe(Effect.option)
         : Option.none()
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const lastAutoUpdate = Option.isSome(defaultFile) && Option.isSome(runnable)
-        ? BrowserBuilds.lastAutoUpdateForRequest(engineBrowserDirectory(defaultFile.value), runnable.value).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path)
-        )
-        : Effect.succeedNone
+      const lastAutoUpdate = yield* describedAutoUpdate(defaultFile, runnable)
       // A server's key is the one a client on another machine is given; were it the key file's, that client would
       // hold what every client of this user on this machine reads, and be given what only the key file's key is given, as the
       // Engine's settings (`Server.fromThisMachine`).
