@@ -19,11 +19,11 @@ const DRIVE_REMOTE = 4
  * `ffi`, `node:ffi` as this Node loads it, but with `kernel32.dll`'s
  * `GetDriveTypeW` answering that every drive is a network drive, as one
  * mapped to a share is, and recording in `asked` each root it is asked about,
- * as Windows writes one.
+ * as the bytes Windows reads, its ending NUL included.
  */
-const everyDriveRemote = (asked: Array<string>) => {
+const everyDriveRemote = (asked: Array<Buffer>) => {
   const GetDriveTypeW = (root: Buffer) => {
-    asked.push(root.toString("utf16le").replace(/\0$/u, ""))
+    asked.push(Buffer.from(root))
     return DRIVE_REMOTE
   }
   return (ffi: object) => ({
@@ -79,7 +79,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("a launch's folder on a
         const local = yield* fileSystem.makeTempDirectoryScoped()
         yield* fileSystem.makeDirectory(join(local, "Temp"))
         yield* Launcher.withVariable("LOCALAPPDATA", local)
-        const asked: Array<string> = []
+        const asked: Array<Buffer> = []
         yield* withFfiReplaced(everyDriveRemote(asked))
         const program = yield* standInBrowser()
         // The real file system, but every look at a path is recorded.
@@ -97,7 +97,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("a launch's folder on a
         const failure = Exit.isFailure(launched) ? Cause.pretty(launched.cause) : ""
         assert.include(failure, "LOCALAPPDATA")
         assert.include(failure, "which Windows reads as a network drive")
-        assert.deepStrictEqual(asked, [`${local.slice(0, 2).toUpperCase()}\\`], "asked of the drive's root, as C:\\")
+        assert.deepStrictEqual(
+          asked,
+          [Buffer.from(`${local.slice(0, 2).toUpperCase()}\\\0`, "utf16le")],
+          "asked of the drive's root, as C:\\, ended by a NUL"
+        )
         assert.deepStrictEqual(looked, [], "nothing looked up")
         assert.deepStrictEqual(yield* fileSystem.readDirectory(join(local, "Temp")), [], "nothing made there")
       }),

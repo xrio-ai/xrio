@@ -172,13 +172,43 @@ const writeRecord = Effect.fn("UserDataDir.writeRecord")(function*(
   yield* fileSystem.rename(`${launchDirectory}/${recordFile}.new`, `${launchDirectory}/${recordFile}`)
 })
 
+/** `path` as Windows' wide functions take it: in the extended form, which Node opens as written, ended by a NUL. */
+const wideName = (path: string) => Buffer.from(`${win32.toNamespacedPath(path)}\0`, "utf16le")
+
+/**
+ * Moves the entry at `from` to `to`, a name in the same folder. On Windows,
+ * it fails where an entry already holds `to`, which stays as it was: it is
+ * `MoveFileExW` asked with no flags, which refuses an occupied name in the
+ * same step as the move, where Node's `rename` asks it to replace a file
+ * there. On Linux and macOS it is `rename`, which replaces a file at `to`:
+ * Node has no move there that refuses one, and both names are in the
+ * system's temporary folder, whose sticky bit lets no other account rename
+ * or replace this user's entries, so only this user's own program can put
+ * files at both.
+ */
+const moveToFreeName = Effect.fn("UserDataDir.moveToFreeName")(function*(from: string, to: string) {
+  if (holdsDirectories) return yield* (yield* FileSystem.FileSystem).rename(from, to)
+  const failed = (description: string) =>
+    PlatformError.systemError({
+      _tag: "Unknown",
+      module: "UserDataDir",
+      method: "moveToFreeName",
+      pathOrDescriptor: from,
+      description
+    })
+  const kernel = yield* windowsKernel().pipe(Effect.mapError((error) => failed(error.reason)))
+  if (kernel.MoveFileExW(wideName(from), wideName(to), 0) !== 0) return yield* Effect.void
+  return yield* failed(`Windows did not move it to ${to}, which an entry may hold`)
+})
+
 /**
  * Moves the directory `make` created aside (`asideOf`), and says whether it
  * did. It cannot when something already holds that name, such as another
- * user's entry in a shared temporary directory, which is left as it is.
+ * user's entry in a shared temporary directory, which is left as it is
+ * (`moveToFreeName`).
  */
 const moveAside = Effect.fn("UserDataDir.moveAside")(function*(launchDirectory: string) {
-  return yield* (yield* FileSystem.FileSystem).rename(launchDirectory, asideOf(launchDirectory)).pipe(
+  return yield* moveToFreeName(launchDirectory, asideOf(launchDirectory)).pipe(
     Effect.as(true),
     Effect.catch((error) =>
       Effect.logWarning("Could not move the launch's directory aside, so it is removed in place").pipe(
@@ -526,8 +556,10 @@ const putBack = Effect.fn("UserDataDir.putBack")(function*(moved: string, path: 
 
 /**
  * Moves the directory at `path` to `aside`, and says how it went: `moved`;
- * `refused`, where the rename fails, as when another Engine starting has
- * taken it first or a process keeps a file in it open; or `notDirectory`,
+ * `refused`, where the move fails, as when another Engine starting has
+ * taken it first, a process keeps a file in it open, or, on Windows, an
+ * entry already holds `aside`, which is left as it was (`moveToFreeName`);
+ * or `notDirectory`,
  * where what the rename moved is no directory, as a file another process put
  * at `path` after it was judged, which is put back (`putBack`) and never
  * removed. What it moved but cannot look at counts as moved: the removal
@@ -537,7 +569,7 @@ const putBack = Effect.fn("UserDataDir.putBack")(function*(moved: string, path: 
  */
 const moveDirectoryAside = Effect.fn("UserDataDir.moveDirectoryAside")(function*(path: string, aside: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  if (!(yield* succeeded(fileSystem.rename(path, aside)))) return "refused" as const
+  if (!(yield* succeeded(moveToFreeName(path, aside)))) return "refused" as const
   const moved = yield* fileSystem.lstat(aside).pipe(Effect.option)
   if (Option.isNone(moved) || moved.value.type === "Directory") return "moved" as const
   yield* putBack(aside, path)
@@ -755,7 +787,7 @@ const holdsOnly = (kernel: PlaceholderFunctions, handle: bigint, expected: Buffe
  */
 const expirePlaceholder = (kernel: PlaceholderFunctions, path: string, now: number) => {
   const handle = kernel.CreateFileW(
-    Buffer.from(`${win32.toNamespacedPath(path)}\0`, "utf16le"),
+    wideName(path),
     DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES,
     0,
     0n,
@@ -881,8 +913,9 @@ class LaunchFolderRefused extends Schema.TaggedError<LaunchFolderRefused>()("Lau
 /**
  * The functions of `kernel32.dll` a launch on Windows calls through
  * `node:ffi`, opened once a process: to read `LOCALAPPDATA` as Windows reads
- * it (`launchFolder`), and to judge and remove a placeholder through one
- * handle (`removeIfOldPlaceholder`); or why they cannot be, where this Node
+ * it (`launchFolder`), to judge and remove a placeholder through one handle
+ * (`removeIfOldPlaceholder`), and to move a directory aside without
+ * replacing an entry (`moveToFreeName`); or why they cannot be, where this Node
  * has no `node:ffi`, the reason naming the release a launch on Windows needs
  * (`firstFfiRelease`), as the Engine's refusal on Windows names it.
  */
@@ -903,7 +936,7 @@ const windowsKernel = Effect.fn("UserDataDir.windowsKernel")(function*() {
 const DRIVE_REMOTE = 4
 
 /**
- * Why the folder `folderNameOf` opened as `named`, by its root, is on a
+ * Why the folder `folderNameOf` read as `named`, by its root, is on a
  * share, which a launch's folder may not be (`launchFolder`): a share's root,
  * `\\?\UNC\server\share\`, or a drive's, `\\?\C:\`, that Windows reads as a
  * network drive (`GetDriveTypeW`, asked of `C:\`), as a letter mapped to a

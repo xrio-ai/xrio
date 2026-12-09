@@ -138,6 +138,51 @@ const untilReleased = Effect.fn("untilReleased")(function*(directory: string) {
   )
 })
 
+/**
+ * `fileSystem`, the real one, but running `act` with the path the first time
+ * an `xrio-removed-*` entry is looked at (`lstat`), before the look: right
+ * after a sweep moves a launch's directory aside, as its first look at what
+ * it moved. Windows moves it through `node:ffi`, which `fileSystem` does not
+ * reach.
+ */
+const actingOnFirstMove = (
+  fileSystem: FileSystem.FileSystem,
+  act: (aside: string) => Effect.Effect<void, PlatformError.PlatformError>
+): FileSystem.FileSystem => {
+  let acted = false
+  return {
+    ...fileSystem,
+    lstat: (path) =>
+      Effect.suspend(() => {
+        if (acted || !basename(path).startsWith("xrio-removed-")) return fileSystem.lstat(path)
+        acted = true
+        return Effect.andThen(act(path), fileSystem.lstat(path))
+      })
+  }
+}
+
+/**
+ * `fileSystem`, the real one, but running `act` with the launch's path the
+ * first time a placeholder is written, before the write: right after a
+ * launch's close moves its directory aside, through `node:ffi` on Windows,
+ * and before the placeholder takes its path.
+ */
+const actingBeforePlaceholder = (
+  fileSystem: FileSystem.FileSystem,
+  act: (path: string) => Effect.Effect<void, PlatformError.PlatformError>
+): FileSystem.FileSystem => {
+  let acted = false
+  return {
+    ...fileSystem,
+    writeFileString: (path, data, options) =>
+      Effect.suspend(() => {
+        if (acted || data !== UserDataDir.placeholderText) return fileSystem.writeFileString(path, data, options)
+        acted = true
+        return Effect.andThen(act(path), fileSystem.writeFileString(path, data, options))
+      })
+  }
+}
+
 /** A failure of `method` on `path` as Windows gives one for an entry a process holds: refused. */
 const refusedOn = (method: string, path: string) =>
   PlatformError.systemError({ _tag: "PermissionDenied", module: "FileSystem", method, pathOrDescriptor: path })
@@ -605,20 +650,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         // The real file system, but once the directory is moved aside, a writer that finishes late puts its profile
         // back at its path and keeps running in it.
         let putBack = false
-        const late: FileSystem.FileSystem = {
-          ...fileSystem,
-          rename: (from, to) =>
-            Effect.andThen(
-              fileSystem.rename(from, to),
-              Effect.suspend(() => {
-                if (from !== released || putBack) return Effect.void
-                putBack = true
-                return fileSystem.makeDirectory(join(released, "user-data", "Default"), { recursive: true }).pipe(
-                  Effect.andThen(holderIn(join(released, "user-data")).pipe(Scope.provide(holding)))
-                )
-              })
+        const late = actingOnFirstMove(fileSystem, () =>
+          Effect.suspend(() => {
+            putBack = true
+            return fileSystem.makeDirectory(join(released, "user-data", "Default"), { recursive: true }).pipe(
+              Effect.andThen(holderIn(join(released, "user-data")).pipe(Scope.provide(holding)))
             )
-        }
+          }))
 
         yield* sweep(directory).pipe(Effect.provideService(FileSystem.FileSystem, late))
         assert.isTrue(putBack, "put back as it was removed")
@@ -647,16 +685,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         // without holding it, and the removal of what is moved aside after that fails.
         let putBack = false
         const late: FileSystem.FileSystem = {
-          ...fileSystem,
-          rename: (from, to) =>
-            Effect.andThen(
-              fileSystem.rename(from, to),
-              Effect.suspend(() => {
-                if (from !== released || putBack) return Effect.void
-                putBack = true
-                return fileSystem.makeDirectory(join(released, "user-data", "Default"), { recursive: true })
-              })
-            ),
+          ...actingOnFirstMove(fileSystem, () =>
+            Effect.suspend(() => {
+              putBack = true
+              return fileSystem.makeDirectory(join(released, "user-data", "Default"), { recursive: true })
+            })),
           remove: (path, options) =>
             path.startsWith(again)
               ? Effect.fail(
@@ -692,18 +725,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         // As the put-back case, but the launcher's file cannot be written.
         let putBack = false
         const late: FileSystem.FileSystem = {
-          ...fileSystem,
-          rename: (from, to) =>
-            Effect.andThen(
-              fileSystem.rename(from, to),
-              Effect.suspend(() => {
-                if (from !== released || putBack) return Effect.void
-                putBack = true
-                return fileSystem.makeDirectory(join(released, "user-data", "Default"), { recursive: true }).pipe(
-                  Effect.andThen(holderIn(join(released, "user-data")).pipe(Scope.provide(holding)))
-                )
-              })
-            ),
+          ...actingOnFirstMove(fileSystem, () =>
+            Effect.suspend(() => {
+              putBack = true
+              return fileSystem.makeDirectory(join(released, "user-data", "Default"), { recursive: true }).pipe(
+                Effect.andThen(holderIn(join(released, "user-data")).pipe(Scope.provide(holding)))
+              )
+            })),
           writeFileString: (path, data, options) =>
             basename(path) === launcherHold
               ? Effect.fail(
@@ -727,6 +755,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
           Effect.provide(Logger.layer([logger])),
           Effect.provideService(References.MinimumLogLevel, "All")
         )
+        assert.isTrue(putBack, "put back as it was removed")
         assert.include(warned, `Could not give a directory put back at a launch's path its launcher's file ${released}`)
       }),
     { timeout: 30_000 }
@@ -740,18 +769,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         const { directory } = yield* Launcher.temporaryDirectory()
         // The real file system, but once the close moves the directory aside, a writer puts its profile back first.
         let putBack = ""
-        const late: FileSystem.FileSystem = {
-          ...fileSystem,
-          rename: (from, to) =>
-            Effect.andThen(
-              fileSystem.rename(from, to),
-              Effect.suspend(() => {
-                if (!basename(to).startsWith("xrio-removed-") || putBack !== "") return Effect.void
-                putBack = from
-                return fileSystem.makeDirectory(join(from, "user-data", "Default"), { recursive: true })
-              })
-            )
-        }
+        const late = actingBeforePlaceholder(fileSystem, (path) =>
+          Effect.suspend(() => {
+            putBack = path
+            return fileSystem.makeDirectory(join(path, "user-data", "Default"), { recursive: true })
+          }))
         const launch = yield* Scope.make()
         const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
@@ -858,18 +880,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         yield* fileSystem.writeFileString(join(target, "kept"), "another's")
         const replaced = join(directory, "replaced")
         // The real file system, but the directory moved aside is moved on at once, a junction to the target in its place.
-        const replacing: FileSystem.FileSystem = {
-          ...fileSystem,
-          rename: (from, to) =>
-            Effect.andThen(
-              fileSystem.rename(from, to),
-              basename(to).startsWith("xrio-removed-")
-                ? fileSystem.rename(to, replaced).pipe(
-                  Effect.andThen(Effect.sync(() => symlinkSync(target, to, "junction")))
-                )
-                : Effect.void
-            )
-        }
+        const replacing = actingBeforePlaceholder(fileSystem, (path) =>
+          fileSystem.rename(Launcher.removalOf(path), replaced).pipe(
+            Effect.andThen(Effect.sync(() =>
+              symlinkSync(target, Launcher.removalOf(path), "junction")
+            ))
+          ))
         const launch = yield* Scope.make()
         const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
@@ -893,18 +909,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         const fileSystem = yield* FileSystem.FileSystem
         const { directory } = yield* Launcher.temporaryDirectory()
         // The real file system, but the directory moved aside is moved on at once, a file of another's in its place.
-        const replacing: FileSystem.FileSystem = {
-          ...fileSystem,
-          rename: (from, to) =>
-            Effect.andThen(
-              fileSystem.rename(from, to),
-              basename(to).startsWith("xrio-removed-")
-                ? fileSystem.rename(to, join(directory, "replaced")).pipe(
-                  Effect.andThen(fileSystem.writeFileString(to, "another's"))
-                )
-                : Effect.void
-            )
-        }
+        const replacing = actingBeforePlaceholder(fileSystem, (path) =>
+          fileSystem.rename(Launcher.removalOf(path), join(directory, "replaced")).pipe(
+            Effect.andThen(fileSystem.writeFileString(Launcher.removalOf(path), "another's"))
+          ))
         const launch = yield* Scope.make()
         const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
           Scope.provide(launch),
@@ -926,23 +934,48 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         const released = yield* launchDirectoryIn(directory, true)
         // The real file system, but once the directory is first moved aside, a file of another's comes to its path.
         let replaced = false
-        const replacing: FileSystem.FileSystem = {
-          ...fileSystem,
-          rename: (from, to) =>
-            Effect.andThen(
-              fileSystem.rename(from, to),
-              Effect.suspend(() => {
-                if (from !== released || replaced) return Effect.void
-                replaced = true
-                return fileSystem.writeFileString(released, "another's")
-              })
-            )
-        }
+        const replacing = actingOnFirstMove(fileSystem, () =>
+          Effect.suspend(() => {
+            replaced = true
+            return fileSystem.writeFileString(released, "another's")
+          }))
 
         yield* sweep(directory).pipe(Effect.provideService(FileSystem.FileSystem, replacing))
         assert.isTrue(replaced, "moved aside once")
         assert.strictEqual(yield* fileSystem.readFileString(released), "another's", "put back as it was")
         assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [basename(released)], "nothing else left")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "never replaces a file at the name a launch's directory is moved aside to, should a file take the directory's place",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        const aside = Launcher.removalOf(released)
+        yield* fileSystem.writeFileString(aside, "a user's own")
+        // The real file system, but once the sweep has found the launcher's file, a file of another's takes the
+        // directory's place.
+        let replaced = false
+        const replacing: FileSystem.FileSystem = {
+          ...fileSystem,
+          lstat: (path) =>
+            Effect.tap(fileSystem.lstat(path), () =>
+              Effect.suspend(() => {
+                if (replaced || path !== join(released, launcherHold)) return Effect.void
+                replaced = true
+                return fileSystem.rename(released, join(directory, "replaced")).pipe(
+                  Effect.andThen(fileSystem.writeFileString(released, "another's"))
+                )
+              }))
+        }
+
+        yield* sweep(directory).pipe(Effect.provideService(FileSystem.FileSystem, replacing))
+        assert.isTrue(replaced, "replaced once")
+        assert.strictEqual(yield* fileSystem.readFileString(released), "another's", "left as it was")
+        assert.strictEqual(yield* fileSystem.readFileString(aside), "a user's own", "never replaced")
       })
   )
 
@@ -1015,16 +1048,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         // As the case above it, but the link that puts the file back is refused.
         let replaced = false
         const replacing: FileSystem.FileSystem = {
-          ...fileSystem,
-          rename: (from, to) =>
-            Effect.andThen(
-              fileSystem.rename(from, to),
-              Effect.suspend(() => {
-                if (from !== released || replaced) return Effect.void
-                replaced = true
-                return fileSystem.writeFileString(released, "another's")
-              })
-            ),
+          ...actingOnFirstMove(fileSystem, () =>
+            Effect.suspend(() => {
+              replaced = true
+              return fileSystem.writeFileString(released, "another's")
+            })),
           link: (from) => Effect.fail(refusedOn("link", from))
         }
         const warned: Array<{ readonly path: unknown; readonly moved: unknown }> = []
