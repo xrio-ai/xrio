@@ -2,10 +2,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
-import { Effect, FileSystem, Schedule, Schema, Stream } from "effect"
-import { execFile } from "node:child_process"
+import { Duration, Effect, FileSystem, Schedule, Stream } from "effect"
 import { dirname, join, win32 } from "node:path"
-import { browserEventBound, launch } from "./Launch.ts"
+import { parseRefusals, readLog } from "./CodeIntegrityLog.ts"
+import { browserEventBound, launch, removeHeld } from "./Launch.ts"
 import { renameImport } from "./PortableExecutable.ts"
 
 /**
@@ -27,72 +27,21 @@ const renamedLibrary = "ffmpeh.dll"
  */
 const missingData = 7
 
-class CodeIntegrityLogError extends Schema.TaggedError<CodeIntegrityLogError>()("CodeIntegrityLogError", {
-  message: Schema.String
-}) {}
-
-/**
- * One event 3033 of the CodeIntegrity Operational log: `process` tried to load
- * `image`, which did not meet Microsoft's signing level. Both are device
- * paths, as the event's own data gives them, whatever language Windows
- * renders its message in.
- */
-interface Refusal {
-  readonly process: string
-  readonly image: string
-}
-
-const xmlText = (text: string) =>
-  text.replace(
-    /&(lt|gt|quot|apos|amp);/g,
-    (_, name: string) => ({ lt: "<", gt: ">", quot: "\"", apos: "'", amp: "&" })[name] ?? ""
-  )
-
-/** An event's data field by its name, as `wevtutil` writes it in XML. */
-const dataField = (event: string, name: string) => {
-  const value = new RegExp(`<Data Name=['"]${name}['"]>([^<]*)</Data>`).exec(event)?.[1]
-  return value === undefined ? undefined : xmlText(value)
-}
-
 /**
  * The CodeIntegrity Operational log's events 3033 written from `from` to now,
- * read from their structured data. A log that cannot be read, or an event
- * without its two paths, fails the case, so that a refusal nothing records
- * never passes as one.
+ * read from their structured data, in UTF-16, by Windows's own `wevtutil`.
  */
 const refusalsSince = Effect.fn("CodeIntegrity.refusalsSince")(function*(from: Date) {
   const window = `@SystemTime>='${from.toISOString()}' and @SystemTime<='${new Date().toISOString()}'`
-  const xml = yield* Effect.callback<string, CodeIntegrityLogError>((resume) => {
-    execFile(
-      win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "wevtutil.exe"),
-      [
-        "qe",
-        "Microsoft-Windows-CodeIntegrity/Operational",
-        `/q:*[System[(EventID=3033) and TimeCreated[${window}]]]`,
-        "/f:xml",
-        "/c:1000"
-      ],
-      { windowsHide: true, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
-      (error, stdout, stderr) =>
-        resume(
-          error === null
-            ? Effect.succeed(stdout)
-            : Effect.fail(
-              new CodeIntegrityLogError({ message: `wevtutil cannot read the log: ${error.message} ${stderr}` })
-            )
-        )
-    )
-  })
-  const refusals: Array<Refusal> = []
-  for (const [event] of xml.matchAll(/<Event[\s>][\s\S]*?<\/Event>/g)) {
-    const loader = dataField(event, "ProcessNameBuffer")
-    const image = dataField(event, "FileNameBuffer")
-    if (loader === undefined || image === undefined) {
-      return yield* new CodeIntegrityLogError({ message: `an event 3033 without its two paths: ${event}` })
-    }
-    refusals.push({ process: loader, image })
-  }
-  return refusals
+  const xml = yield* readLog(win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "wevtutil.exe"), [
+    "qe",
+    "Microsoft-Windows-CodeIntegrity/Operational",
+    `/q:*[System[(EventID=3033) and TimeCreated[${window}]]]`,
+    "/f:xml",
+    "/uni:true",
+    "/c:1000"
+  ])
+  return yield* parseRefusals(xml)
 })
 
 /** `path` as a pattern for its place on its volume, after the volume's device. */
@@ -112,22 +61,22 @@ const devicePath = Effect.fn("CodeIntegrity.devicePath")(function*(path: string)
 })
 
 /**
- * How long the copy's removal waits out a file Windows still holds. On a
- * hosted runner, right after the browser started from the copy has closed,
- * no process whose program or command line names the copy is left, yet its
- * removal can find a file busy; 10 seconds later it succeeds. What holds the
- * file then is outside the browser, so the removal waits for it, within a
- * browser event's bound, and fails on anything but a busy file.
+ * Removes the cases' copy of the browser's folder. On a hosted runner, right
+ * after the browser started from the copy had closed, its removal found a
+ * file busy, though no process whose program or command line named the copy
+ * was listed then, nor 10 seconds later, when a removal succeeded. What held
+ * the file was not identified; Windows scanning executables that were just
+ * copied and run is the likeliest, which no run has shown. So a removal that
+ * fails on a held file is tried again within a browser event's bound, each
+ * failure warned of with the time since the first, as `removeHeld` does. This
+ * is the test's own copy: nothing of the product's removes a folder so.
  */
-const releaseWait = Schedule.spaced("250 millis").pipe(Schedule.upTo({ duration: browserEventBound }))
-
-/** Removes the copy's temporary folder, waiting out a busy file as `releaseWait` says. */
-const removeCopy = Effect.fn("CodeIntegrity.removeCopy")(function*(temporary: string) {
-  const fileSystem = yield* FileSystem.FileSystem
-  yield* fileSystem.remove(temporary, { recursive: true }).pipe(
-    Effect.retry({ while: (error) => error.reason._tag === "Busy", schedule: releaseWait })
-  )
-})
+const removeCopy = (temporary: string) =>
+  removeHeld(temporary, {
+    what: "The CodeIntegrity cases' copy of the browser",
+    within: Duration.fromInputUnsafe(browserEventBound),
+    retryHeld: true
+  })
 
 /**
  * A copy of the browser's whole folder, in a temporary folder that is removed
@@ -163,7 +112,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("CodeIntegrity", (it) =
     }))
 
   // The control for the case after it: a copy of the folder, unchanged, runs
-  // pages as the folder itself does, and the rule refuses nothing in it.
+  // pages as the folder itself does. The log, read once while the browser
+  // still runs, shows no refusal to the copy's processes by then.
   it.effect.skipIf(!ruleApplies)(
     "a copy of the browser's folder starts a page's renderer",
     () =>
@@ -173,7 +123,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("CodeIntegrity", (it) =
         assert.strictEqual(yield* openPage(copy.executable), "about:blank")
         const copied = yield* devicePath(copy.executable)
         const refused = (yield* refusalsSince(started)).filter((refusal) => copied.test(refusal.process))
-        assert.deepStrictEqual(refused, [], "no image refused to the copy's processes")
+        assert.deepStrictEqual(refused, [], "no refusal to the copy's processes in the log by then")
       })
   )
 

@@ -10,6 +10,7 @@ import {
   Cause,
   Clock,
   Deferred,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -32,6 +33,7 @@ import {
   launchWithPreferences,
   processesEnded,
   type ProcessFunctions,
+  removeHeld,
   removeProfile,
   running
 } from "./Launch.ts"
@@ -310,6 +312,16 @@ const busy = (path: string) =>
     method: "remove",
     pathOrDescriptor: path,
     cause: Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${path}'`), { code: "EBUSY" })
+  })
+
+/** A removal of a file Windows has marked for deletion, as Node's `remove` fails there. */
+const pendingDeletion = (path: string) =>
+  PlatformError.systemError({
+    _tag: "PermissionDenied",
+    module: "FileSystem",
+    method: "remove",
+    pathOrDescriptor: path,
+    cause: Object.assign(new Error(`EPERM: operation not permitted, rmdir '${path}'`), { code: "EPERM" })
   })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Launch's wait for a browser's processes", (it) => {
@@ -594,6 +606,37 @@ describe("Launch's removal of a profile, on a test clock", () => {
       const last = starts.at(-1) ?? 0
       assert.isAtMost(last - (firstFailure ?? 0), 5_000, tries)
       assert.isAbove(last - (firstFailure ?? 0), 4_600, tries)
+    }))
+
+  // As the CodeIntegrity cases remove their copy of the browser: a folder
+  // Windows still holds, pending deletion, is tried again within the bound
+  // given, each failure warned of with the time since the first.
+  it.effect("tries a held folder pending deletion again, warning of each failure with the time since the first", () =>
+    Effect.gen(function*() {
+      let tries = 0
+      const pending = FileSystem.makeNoop({
+        remove: (path) =>
+          Effect.sync(() => ++tries).pipe(
+            Effect.flatMap((attempt) => attempt <= 3 ? Effect.fail(pendingDeletion(path)) : Effect.void)
+          )
+      })
+      const removal = yield* warningLines(
+        removeHeld("copy", { what: "A copy", within: Duration.seconds(30), retryHeld: true }).pipe(
+          Effect.provideService(FileSystem.FileSystem, pending)
+        )
+      ).pipe(Effect.forkChild)
+      yield* TestClock.adjust("1 second")
+      const { result, lines, annotations } = yield* Fiber.join(removal)
+      assert.strictEqual(tries, 4)
+      assert.strictEqual(result?.reason._tag, "PermissionDenied", "the first failure is returned")
+      assert.lengthOf(lines, 4)
+      lines.slice(0, 3).forEach((line) => assert.include(line, "A copy was held, so its removal is tried again"))
+      assert.include(lines[3], "A copy was removed only when tried again")
+      assert.deepStrictEqual(annotations.slice(0, 3).map((annotation) => annotation["sinceFirst"]), [
+        "0 ms",
+        "100 ms",
+        "200 ms"
+      ])
     }))
 })
 
