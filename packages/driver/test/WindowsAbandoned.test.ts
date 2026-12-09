@@ -329,7 +329,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
         yield* Scope.close(launch, Exit.void)
         assert.deepStrictEqual(
           (yield* fileSystem.readDirectory(launchDirectory)).toSorted(),
-          [launcherHold, "user-data"],
+          [launcherHold, "user-data"].toSorted(),
           "the launcher's file stays beside what could not go"
         )
 
