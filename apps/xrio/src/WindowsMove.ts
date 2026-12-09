@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { WindowsMove } from "@xrio-dev/driver"
 import { NodeFfi } from "@xrio-dev/engine"
 import { Effect, PlatformError } from "effect"
-import * as Windows from "xrio-contract/windows"
 
 // On Windows, a file moved to a name in the same folder only where nothing
 // has that name yet, in one step, through `node:ffi`: Node's `rename`
@@ -18,13 +18,13 @@ interface Ffi {
   readonly dlopen: (
     path: string,
     given: typeof signatures
-  ) => { readonly functions: { readonly MoveFileExW: Windows.MoveFunction } }
+  ) => { readonly functions: { readonly MoveFileExW: WindowsMove.MoveFunction } }
 }
 
 const hasFfi = (module: object | undefined): module is Ffi => NodeFfi.offers(module)
 
 /** `MoveFileExW`, opened once a process. */
-let opened: Windows.MoveFunction | undefined
+let opened: WindowsMove.MoveFunction | undefined
 
 /** Why `MoveFileExW` could not be opened, as the move's own failure. */
 const unopened = (to: string, description: string) =>
@@ -40,7 +40,7 @@ const unopened = (to: string, description: string) =>
  * Moves the file at `from` to `to`, absolute paths on one volume, in one
  * step, failing with `AlreadyExists` where an entry has the name `to`
  * already, which it leaves as it is, and with `NotFound` where `from` is
- * gone (the contract's `moveWithoutReplacing`), so that a reader of `to`
+ * gone (the driver's `WindowsMove.moveWithoutReplacing`), so that a reader of `to`
  * finds the whole file or none, and the file never has two names. For
  * Windows alone; a Node without `node:ffi` fails, naming the release needed.
  */
@@ -63,5 +63,5 @@ export const moveWithoutReplacing = Effect.fn("WindowsMove.moveWithoutReplacing"
       catch: (cause) => unopened(to, `Windows' file functions could not be opened: ${String(cause)}`)
     })
   }
-  return yield* Windows.moveWithoutReplacing(opened, from, to)
+  return yield* WindowsMove.moveWithoutReplacing(opened, from, to)
 })

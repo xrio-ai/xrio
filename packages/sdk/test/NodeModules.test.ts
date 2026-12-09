@@ -61,9 +61,8 @@ describe("A client", () => {
         ).pipe(Effect.tap(makePrivate))
         yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key, { mode: 0o600 }))
         const loaded = yield* nodeModulesFor({ url, stateDirectory })
-        // On Windows, the key file is read through node:ffi, by the contract's read, which only Windows loads, with
-        // the rest of the contract's Windows entry, its move.
-        const windowsEntry = [join("contract", "src", "EntrySecurity.ts"), join("contract", "src", "WindowsMove.ts")]
+        // On Windows, the key file is read through node:ffi, by the contract's read, which only Windows loads.
+        const windowsRead = join("contract", "src", "EntrySecurity.ts")
         assert.sameMembers([...new Set(loaded.map(({ module }) => module))], [
           "node:fs",
           "node:fs/promises",
@@ -71,9 +70,7 @@ describe("A client", () => {
           ...(onWindows ? ["node:ffi", "node:path"] : [])
         ])
         assert.isTrue(
-          loaded.every(({ by }) =>
-            by.endsWith(join("src", "KeyFile.ts")) || (onWindows && windowsEntry.some((file) => by.endsWith(file)))
-          ),
+          loaded.every(({ by }) => by.endsWith(join("src", "KeyFile.ts")) || (onWindows && by.endsWith(windowsRead))),
           JSON.stringify(loaded)
         )
       }).pipe(Effect.scoped),

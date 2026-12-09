@@ -903,6 +903,73 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
+    "puts back a file another process puts at its launch's path once its launcher's file is closed, before the close moves it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // The real file system, but once the launcher's file is closed, and before the close moves its directory
+        // aside, a file of another's takes the directory's place: the swap is a finalizer added before the file's
+        // own, which runs after it.
+        let replaced = ""
+        const replacing: FileSystem.FileSystem = {
+          ...fileSystem,
+          open: (path, options) =>
+            Effect.andThen(
+              Effect.addFinalizer(() =>
+                Effect.suspend(() => {
+                  replaced = dirname(path)
+                  return fileSystem.rename(replaced, join(directory, "replaced")).pipe(
+                    Effect.andThen(fileSystem.writeFileString(replaced, "another's")),
+                    Effect.orDie
+                  )
+                })
+              ),
+              fileSystem.open(path, options)
+            )
+        }
+        const launch = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(launch),
+          Effect.provideService(FileSystem.FileSystem, replacing)
+        )
+        yield* Scope.close(launch, Exit.void)
+
+        assert.strictEqual(replaced, launchDirectory, "replaced as it closed")
+        assert.strictEqual(yield* fileSystem.readFileString(launchDirectory), "another's", "put back as it was")
+        assert.deepStrictEqual(
+          (yield* fileSystem.readDirectory(directory)).filter((name) => name.startsWith("xrio-removed-")),
+          [],
+          "nothing left under a name to remove"
+        )
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "never writes its launcher's file through a junction put at a launch's path, where it cannot move it on",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const released = yield* launchDirectoryIn(directory, true)
+        const target = yield* fileSystem.makeTempDirectory({ directory, prefix: "target-" })
+        yield* fileSystem.writeFileString(join(target, "kept"), "another's")
+        // Every further name to move aside to is held, so that the sweep cannot move on what comes to the path.
+        const taken = [1, 2, 3, 4, 5, 6, 7, 8].map((index) => `${Launcher.removalOf(released)}-${index}`)
+        for (const path of taken) yield* fileSystem.writeFileString(path, basename(path))
+        // The real file system, but once the directory is first moved aside, a junction to the target takes its path.
+        const replacing = actingOnFirstMove(fileSystem, () =>
+          Effect.sync(() => symlinkSync(target, released, "junction")))
+
+        yield* sweep(directory).pipe(Effect.provideService(FileSystem.FileSystem, replacing))
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(target), ["kept"], "nothing written through it")
+        for (const path of taken) {
+          assert.strictEqual(yield* fileSystem.readFileString(path), basename(path))
+        }
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "win32")(
     "leaves a file another process puts where its launch's directory was moved aside, and removes no other",
     () =>
       Effect.gen(function*() {

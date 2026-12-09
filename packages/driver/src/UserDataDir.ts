@@ -4,15 +4,9 @@ import { rmdir } from "node:fs/promises"
 import { connect, createServer, type Server } from "node:net"
 import { hostname, tmpdir } from "node:os"
 import { basename, dirname, join, sep, win32 } from "node:path"
-import {
-  firstFfiRelease,
-  folderNameOf,
-  type Functions,
-  functionsOf,
-  moveWithoutReplacing,
-  windowsReadingOf
-} from "xrio-contract/windows"
+import { firstFfiRelease, folderNameOf, type Functions, functionsOf, windowsReadingOf } from "xrio-contract/windows"
 import { decimal, statusField } from "./ProcStatus.ts"
+import { moveWithoutReplacing, wideName } from "./WindowsMove.ts"
 
 /**
  * How the temporary directories that `make` creates, one per launch, are
@@ -45,9 +39,14 @@ const temporaryName = "tmp"
  */
 const removalPrefix = "xrio-removed-"
 
-/** Where a launch's directory goes before it is removed (`removalPrefix`). */
+/**
+ * Where a launch's directory goes before it is removed (`removalPrefix`): in
+ * its parent as its path spells it, never normalized (`entryIn`), so that a
+ * path through a link and `..` keeps both names in the folder the link
+ * reaches.
+ */
 const asideOf = (launchDirectory: string) =>
-  join(dirname(launchDirectory), `${removalPrefix}${basename(launchDirectory).slice(prefix.length)}`)
+  entryIn(dirname(launchDirectory), `${removalPrefix}${basename(launchDirectory).slice(prefix.length)}`)
 
 /**
  * What holds the directory while its launcher runs: on Linux and macOS, a
@@ -179,13 +178,10 @@ const writeRecord = Effect.fn("UserDataDir.writeRecord")(function*(
   yield* fileSystem.rename(`${launchDirectory}/${recordFile}.new`, `${launchDirectory}/${recordFile}`)
 })
 
-/** `path` as Windows' wide functions take it: in the extended form, which Node opens as written, ended by a NUL. */
-const wideName = (path: string) => Buffer.from(`${win32.toNamespacedPath(path)}\0`, "utf16le")
-
 /**
  * Moves the entry at `from` to `to`, a name in the same folder. On Windows,
  * it fails, with `AlreadyExists`, where an entry already holds `to`, which
- * stays as it was (the contract's `moveWithoutReplacing`), where Node's
+ * stays as it was (`WindowsMove.moveWithoutReplacing`), where Node's
  * `rename` asks Windows to replace a file there. On Linux and macOS it is
  * `rename`, which replaces a file at `to`, since Node has no move there that
  * refuses one. In a temporary folder with the sticky bit, as `/tmp` is, no
@@ -212,9 +208,10 @@ const moveToFreeName = Effect.fn("UserDataDir.moveToFreeName")(function*(from: s
 
 /**
  * Moves the directory `make` created aside (`asideOf`), and says whether it
- * did. It cannot when something already holds that name, such as another
- * user's entry in a shared temporary directory, which is left as it is
- * (`moveToFreeName`).
+ * did. On Windows it cannot where an entry already holds that name, which is
+ * left as it is (`moveToFreeName`). On Linux and macOS a file there is
+ * replaced, and it cannot where a folder there holds anything or another
+ * user's entry holds the name in a temporary folder with the sticky bit.
  */
 const moveAside = Effect.fn("UserDataDir.moveAside")(function*(launchDirectory: string) {
   return yield* moveToFreeName(launchDirectory, asideOf(launchDirectory)).pipe(
@@ -361,7 +358,11 @@ const leavePlaceholder = Effect.fn("UserDataDir.leavePlaceholder")(function*(pat
  * connection is lost can make the removal fail, and a later launch removes
  * what it left. On Windows, a placeholder (`placeholderText`) then takes its
  * path (`leavePlaceholder`): at once where the directory was moved aside, and
- * once it is removed where it was not.
+ * once it is removed where it was not. What the move moved is looked at
+ * first: anything but a directory, as a file another process put at the
+ * launch's path before the move, is no launch's, and is put back (`putBack`)
+ * and left, with a warning, and no placeholder; one that cannot be looked at
+ * is removed as a directory, as the sweep does (`moveDirectoryAside`).
  */
 const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   launchDirectory: string,
@@ -369,7 +370,16 @@ const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
 ) {
   const moved = yield* movedAside
   const path = moved ? asideOf(launchDirectory) : launchDirectory
-  if (moved) yield* leavePlaceholder(launchDirectory)
+  if (moved) {
+    const what = yield* (yield* FileSystem.FileSystem).lstat(path).pipe(Effect.option)
+    if (Option.isSome(what) && what.value.type !== "Directory") {
+      yield* Effect.logWarning("Left an entry another process put at the path of a launch's directory as it closed")
+        .pipe(Effect.annotateLogs({ path: launchDirectory }))
+      yield* putBack(path, launchDirectory)
+      return
+    }
+    yield* leavePlaceholder(launchDirectory)
+  }
   const removed = yield* removeTree(path).pipe(
     Effect.catch((error) =>
       Effect.logWarning("Could not remove the launch's directory").pipe(
@@ -660,15 +670,76 @@ const removeBehindFile = Effect.fn("UserDataDir.removeBehindFile")(function*(pat
 })
 
 /**
+ * Opens `directory` through `kernel`, as itself, never through a link or a
+ * junction at its path, for its attributes alone and sharing no removal, so
+ * that while the handle is open no other process can rename, remove or
+ * replace it; says whether it is a directory and no link or junction, and
+ * gives the handle to close (`heldDirectory`).
+ */
+const openDirectory =
+  (kernel: Pick<Functions["kernel"], "CreateFileW" | "GetFileInformationByHandle">) => (directory: string) => {
+    const handle = kernel.CreateFileW(
+      wideName(directory),
+      FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE,
+      0n,
+      OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+      0n
+    )
+    if (handle === 0n || BigInt.asUintN(64, handle) === INVALID_HANDLE_VALUE) return { handle: undefined, ok: false }
+    const information = Buffer.alloc(FILE_INFORMATION_SIZE)
+    const attributes = kernel.GetFileInformationByHandle(handle, information) === 0
+      ? 0
+      : information.readUInt32LE(ATTRIBUTES_AT)
+    const ok = (attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0 && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) === 0
+    return { handle, ok }
+  }
+
+/**
+ * Runs `use` while a handle holds `directory` (`openDirectory`), if it is a
+ * directory and no link or junction, and closes the handle after; fails,
+ * naming the directory, otherwise.
+ */
+const heldDirectory = Effect.fn("UserDataDir.heldDirectory")(function*(
+  directory: string,
+  use: Effect.Effect<void, PlatformError.PlatformError>
+) {
+  const kernel = yield* windowsKernel()
+  const opened = yield* Effect.acquireRelease(
+    Effect.sync(() => openDirectory(kernel)(directory)),
+    ({ handle }) => Effect.sync(() => handle === undefined ? undefined : void kernel.CloseHandle(handle))
+  )
+  if (!opened.ok) return yield* new NotHeldDirectory({ directory })
+  return yield* use
+}, Effect.scoped)
+
+/** A path that was to be held as a directory (`heldDirectory`) is not one, or is a link or a junction to one. */
+class NotHeldDirectory extends Schema.TaggedError<NotHeldDirectory>()("NotHeldDirectory", {
+  directory: Schema.String
+}) {
+  override get message() {
+    return `${this.directory} is no directory that could be held, or a link or a junction`
+  }
+}
+
+/**
  * Gives a directory a writer put back at a launch's path while it was
  * removed its launcher's file (`launcherHold`), on Windows, so that a later
  * launch removes it: where it is still at that path, held, and where it was
- * moved aside, should its removal fail or be cut short. A failure to write
- * the file is logged, naming the directory.
+ * moved aside, should its removal fail or be cut short. The file is written
+ * while a handle holds the directory (`heldDirectory`), so that it goes into
+ * the directory looked at, never through a junction another process put at
+ * its path. A failure to write the file, or to hold the directory, is
+ * logged, naming the directory.
  */
 const markPutBack = Effect.fn("UserDataDir.markPutBack")(function*(directory: string) {
-  yield* (yield* FileSystem.FileSystem).writeFileString(entryIn(directory, launcherHold), "", { flag: "wx" }).pipe(
-    Effect.catchIf((error) => error.reason._tag === "AlreadyExists", () => Effect.void),
+  const write = (yield* FileSystem.FileSystem).writeFileString(entryIn(directory, launcherHold), "", { flag: "wx" })
+  yield* heldDirectory(directory, write).pipe(
+    Effect.catchIf(
+      (error) => error._tag === "PlatformError" && error.reason._tag === "AlreadyExists",
+      () => Effect.void
+    ),
     Effect.catch((error) =>
       Effect.logWarning("Could not give a directory put back at a launch's path its launcher's file").pipe(
         Effect.annotateLogs({ directory, reason: error.message })
@@ -775,12 +846,16 @@ const removeIfReleased = Effect.fn("UserDataDir.removeIfReleased")(function*(pat
   yield* removeBehindFile(path)
 }, (effect) => Effect.ignore(effect))
 
-// From the Windows SDK's `winnt.h`, `fileapi.h` and `minwinbase.h`, for a placeholder's expiry.
+// From the Windows SDK's `winnt.h`, `fileapi.h` and `minwinbase.h`, for a placeholder's expiry and a directory's hold.
 const DELETE = 0x00010000
 const FILE_READ_DATA = 0x1
 const FILE_READ_ATTRIBUTES = 0x80
 const OPEN_EXISTING = 3
 const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+/** Opens a directory as itself, which `CreateFileW` does only with it. */
+const FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+const FILE_SHARE_READ = 0x1
+const FILE_SHARE_WRITE = 0x2
 const FILE_ATTRIBUTE_DIRECTORY = 0x10
 const FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 /** `FileDispositionInfo`, whose record, one byte, asks Windows to remove a file once its handle closes. */
