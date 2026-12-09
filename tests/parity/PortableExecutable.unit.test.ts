@@ -39,8 +39,9 @@ const image = (imports: ReadonlyArray<string>, decoy: string) => {
   view.setUint32(sectionTable + 16, end - rawData, true)
   view.setUint32(sectionTable + 20, rawData, true)
   imports.forEach((name, index) => {
-    view.setUint32(rawData + index * 20 + 12, sectionAddress + names[index]! - rawData, true)
-    bytes.set(Buffer.from(name, "latin1"), names[index]!)
+    const at = names[index]!
+    view.setUint32(rawData + index * 20 + 12, sectionAddress + at - rawData, true)
+    bytes.set(Buffer.from(name, "latin1"), at)
   })
   bytes.set(Buffer.from(decoy, "latin1"), decoyAt)
   return { bytes, names }
