@@ -268,14 +268,15 @@ const plainQuery = (text: string) => normalized(text).replace(/\s+/gu, " ").trim
  * word of the query in their title, snippet, displayed URL or destination;
  * or half of the query's words or fewer are held by any usable result.
  *
- * As measured on the cohort's results pages served as the server sent
- * them: on every page of another query's results, no result held a word of
- * the query. The pages where half of the query's words or fewer were held
- * by any result had results unlike a browser's for the same query (a median
- * overlap of none, where the pages that held more had the overlap two of a
- * browser's own pages have); and they were 3 of 60 on the route that reads
- * them so, and none of 242 a browser built, or other clients read. A page
- * of decoys titled them in another script.
+ * As measured on results pages read as the server sent them: on every
+ * page of another query's results, no result held a word of the query. The
+ * pages where half of the query's words or fewer were held by any result
+ * had results unlike a browser's for the same query (a median overlap of
+ * none, where the pages that held more overlapped a browser's as much as
+ * two of a browser's own did); they were 3 of 60 pages asked for with no
+ * referer, and none of 259 that a browser built, that another backend
+ * served, or that another client read. A page of decoys titled them in
+ * another script.
  */
 export const degradationOf = (
   { language, page, query }: PageQuery,
