@@ -253,9 +253,7 @@ const replacingAtClose = (directory: string, replace: (path: string) => void) =>
  * names, as Windows does one a process holds; `refusesCreation`, the
  * creation of a file it names, as Windows does where it is denied; and
  * `refusesRemovalOfReadOnly`, the one call that removes a read-only entry,
- * as a Windows or a file system that does not offer it does; and
- * `refusesReadOnlyAttribute`, setting an entry's read-only attribute, as
- * Windows does where an entry's access list denies writing its attributes.
+ * as a Windows or a file system that does not offer it does.
  */
 interface Watcher {
   readonly opening?: (path: string) => void
@@ -267,7 +265,6 @@ interface Watcher {
   readonly refusesRemoval?: (path: string) => boolean
   readonly refusesCreation?: (path: string) => boolean
   readonly refusesRemovalOfReadOnly?: boolean
-  readonly refusesReadOnlyAttribute?: boolean
 }
 
 /** `FileDispositionInfo` and `FileDispositionInfoEx`, by which a removal through a handle is asked. */
@@ -275,11 +272,6 @@ const removalClasses = new Set([4, 21])
 
 /** `FileDispositionInfoEx`, by which one call removes a read-only entry too. */
 const removalOfReadOnlyClass = 21
-
-/** `FileBasicInfo`, by which an entry's attributes are set, where in its record they are, and the read-only one. */
-const basicInformationClass = 0
-const basicAttributesAt = 32
-const readOnlyAttribute = 0x1
 
 /** `NtCreateFile`'s disposition that creates an entry, and never opens one, and its status where Windows denies it. */
 const FILE_CREATE = 2
@@ -379,9 +371,6 @@ const watchingCalls = (watcher: Watcher) => {
       const removal = removalClasses.has(informationClass)
       if (removal && path !== undefined && watcher.refusesRemoval?.(path) === true) return 0
       if (informationClass === removalOfReadOnlyClass && watcher.refusesRemovalOfReadOnly === true) return 0
-      const setsReadOnly = informationClass === basicInformationClass
-        && (information.readUInt32LE(basicAttributesAt) & readOnlyAttribute) !== 0
-      if (setsReadOnly && watcher.refusesReadOnlyAttribute === true) return 0
       const set = kernel.SetFileInformationByHandle(handle, informationClass, information, size)
       if (removal && set !== 0) removing.add(handle)
       return set
@@ -1846,50 +1835,27 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
   )
 
   it.effect.skipIf(process.platform !== "win32")(
-    "removes its own launch's directory as it closes, with a read-only file and a read-only folder in it, where Windows offers no removal of a read-only entry in one call",
-    () =>
-      Effect.gen(function*() {
-        const { directory } = yield* Launcher.temporaryDirectory()
-        // The real calls, but Windows refuses `FileDispositionInfoEx`, as one before Windows 10's 1809 release does.
-        const older = watchingCalls({ refusesRemovalOfReadOnly: true })
-        const launch = yield* Scope.make()
-        const { userDataDir } = yield* UserDataDir.make(directory).pipe(
-          Scope.provide(launch),
-          Effect.provideService(WindowsDirectoryCalls.Calls, older)
-        )
-        const folder = join(userDataDir, "folder")
-        mkdirSync(folder)
-        writeFileSync(join(folder, "file"), "the profile's")
-        // Node sets Windows' read-only attribute where no one may write.
-        chmodSync(join(folder, "file"), 0o444)
-        chmodSync(folder, 0o555)
-
-        yield* Scope.close(launch, Exit.void)
-        assert.isTrue(yield* onlyPlaceholders(directory), "its directory is gone, a placeholder in its place")
-      })
-  )
-
-  it.effect.skipIf(process.platform !== "win32")(
-    "leaves, read-only, a file whose other name outlives the profile, and the profile, warning, where Windows offers no removal of a read-only entry in one call",
+    "leaves a read-only file, as read-only, and its launch's directory, warning, where Windows offers no removal of a read-only entry in one call, whether or not the file has another name",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        // Where Windows would set the attribute again, and where it would refuse to.
-        for (const refusesReadOnlyAttribute of [false, true]) {
+        for (const otherName of [false, true]) {
           const { directory } = yield* Launcher.temporaryDirectory()
-          const outside = join(yield* fileSystem.makeTempDirectoryScoped(), "outside")
-          writeFileSync(outside, "another's")
           // The real calls, but Windows refuses `FileDispositionInfoEx`, as one before Windows 10's 1809 release does.
-          const older = watchingCalls({ refusesRemovalOfReadOnly: true, refusesReadOnlyAttribute })
+          const older = watchingCalls({ refusesRemovalOfReadOnly: true })
           const launch = yield* Scope.make()
           const { userDataDir } = yield* UserDataDir.make(directory).pipe(
             Scope.provide(launch),
             Effect.provideService(WindowsDirectoryCalls.Calls, older)
           )
-          // A second name of a file of another's, in the profile; Node sets Windows' read-only attribute, which is the
-          // file's, on both names, where no one may write.
-          linkSync(outside, join(userDataDir, "linked"))
-          chmodSync(outside, 0o444)
+          // The profile's own file, or a second name of a file of another's, in the profile; Node sets Windows'
+          // read-only attribute, which is the file's, on every name, where no one may write.
+          const file = otherName
+            ? join(yield* fileSystem.makeTempDirectoryScoped(), "outside")
+            : join(userDataDir, "file")
+          writeFileSync(file, "kept")
+          if (otherName) linkSync(file, join(userDataDir, "linked"))
+          chmodSync(file, 0o444)
           const warned: Array<string> = []
           const logger = Logger.make((entry) => {
             const named = entry.fiber.getRef(References.CurrentLogAnnotations)["directory"]
@@ -1900,14 +1866,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
             Effect.provide(Logger.layer([logger])),
             Effect.provideService(References.MinimumLogLevel, "All")
           )
-          assert.strictEqual(readFileSync(outside, "utf8"), "another's", "the other name is left")
-          assert.strictEqual(statSync(outside).mode & 0o222, 0, "and still read-only")
-          assert.isFalse(yield* onlyPlaceholders(directory), "the profile is left")
+          assert.isFalse(
+            yield* onlyPlaceholders(directory),
+            `the launch's directory is left, another name: ${otherName}`
+          )
           assert.isTrue(
             warned.some((line) => line.startsWith(`Could not remove the launch's directory ${directory}`)),
             `a warning names the directory left: ${warned.join("; ")}`
           )
-          chmodSync(outside, 0o644)
+          if (otherName) {
+            assert.strictEqual(readFileSync(file, "utf8"), "kept", "the other name is left")
+            assert.strictEqual(statSync(file).mode & 0o222, 0, "and still read-only")
+            chmodSync(file, 0o644)
+          }
+          // Writable again, so that the case's folders can be removed with what was left in them.
+          for (const entry of readdirSync(directory, { recursive: true, encoding: "utf8" })) {
+            chmodSync(join(directory, entry), 0o666)
+          }
         }
       })
   )

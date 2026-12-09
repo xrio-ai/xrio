@@ -281,86 +281,17 @@ export const problemOf = (opened: OpenedEntry) => {
  * Asks Windows, through `calls`, to remove the entry open as `handle` once
  * the handle closes, a read-only one too; whether it agreed. Where Windows
  * offers it, as it has since Windows 10's 1809 release on NTFS, one call
- * does both (`FileDispositionInfoEx`), and the entry's attributes are never
- * changed. Elsewhere the flag alone does (`FileDispositionInfo`), which
- * refuses a read-only entry, so the read-only attribute is first cleared
- * (`FileBasicInfo`) through a second handle on the same entry, opened for
- * that alone (`reopened`): `handle` asks no right to write attributes, which
- * an entry's access list may deny while it allows the entry's removal. The
- * attribute is set again where Windows still refuses the removal. It is
- * cleared only where the file is shown to have this one name: attributes are
- * the file's, not a name's, so clearing it for a file with another name, as a
- * hard link elsewhere, which outlives this name's removal, would leave that
- * name writable should Windows then refuse to set it again. Such a file is
- * left, with the directory that holds it.
+ * does both (`FileDispositionInfoEx`). Elsewhere the flag alone is asked
+ * (`FileDispositionInfo`), which Windows refuses for a read-only entry, and
+ * such an entry is left, with the directory that holds it: its read-only
+ * attribute is never cleared, since attributes are the file's, not a
+ * name's, and another process can give the file a name outside the
+ * directory while a handle holds it, which clearing the attribute would
+ * leave writable.
  */
-export const disposed = (calls: WindowsFunctions, handle: bigint) => {
-  if (calls.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO_EX, removalFlags(), 4) !== 0) return true
-  const removed = () => calls.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO, Buffer.from([1]), 1) !== 0
-  const basic = Buffer.alloc(BASIC_INFO_SIZE)
-  if (calls.GetFileInformationByHandleEx(handle, FILE_BASIC_INFO, basic, basic.byteLength) === 0) return removed()
-  const attributes = basic.readUInt32LE(BASIC_ATTRIBUTES_AT)
-  if ((attributes & FILE_ATTRIBUTE_READONLY) === 0) return removed()
-  if (namesOf(calls, handle) !== 1) return false
-  const writer = reopened(calls, handle, FILE_WRITE_ATTRIBUTES)
-  if (writer === undefined) return false
-  try {
-    if (!setAttributes(calls, writer, (attributes & ~FILE_ATTRIBUTE_READONLY) >>> 0)) return false
-    const gone = removed()
-    if (!gone) setAttributes(calls, writer, attributes)
-    return gone
-  } finally {
-    calls.CloseHandle(writer)
-  }
-}
-
-/** How many names the file open as `handle` has, read through `kernel`; undefined where it cannot be read. */
-const namesOf = (kernel: Pick<Functions["kernel"], "GetFileInformationByHandle">, handle: bigint) => {
-  const information = Buffer.alloc(FILE_INFORMATION_SIZE)
-  if (kernel.GetFileInformationByHandle(handle, information) === 0) return undefined
-  return information.readUInt32LE(LINKS_AT)
-}
-
-/**
- * A second handle on the entry open as `handle`, through `calls`, with
- * `access` beside the right to wait on it: by `NtCreateFile` relative to
- * that handle with an empty name, which opens the very entry it holds, never
- * by a path; sharing every access, since `handle` itself is open. Undefined
- * where Windows refuses it.
- */
-const reopened = (calls: WindowsFunctions, handle: bigint, access: number) => {
-  const opened = Buffer.alloc(8)
-  const status = calls.NtCreateFile(
-    opened,
-    (access | SYNCHRONIZE) >>> 0,
-    objectAttributes(handle, Buffer.alloc(0), calls.getRawPointer),
-    Buffer.alloc(IO_STATUS_BLOCK_SIZE),
-    0n,
-    0,
-    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-    FILE_OPEN,
-    FILE_OPEN_REPARSE_POINT_OPTION | FILE_SYNCHRONOUS_IO_NONALERT,
-    0n,
-    0
-  )
-  return status === 0 ? opened.readBigUInt64LE(0) : undefined
-}
-
-/**
- * Sets the attributes of the entry open as `handle` to `attributes`, through
- * `kernel`, its times left as they are; whether Windows did. Windows reads
- * attributes of 0 as "leave them", so none is written as
- * `FILE_ATTRIBUTE_NORMAL`, which stands for none.
- */
-const setAttributes = (
-  kernel: Pick<Functions["kernel"], "SetFileInformationByHandle">,
-  handle: bigint,
-  attributes: number
-) => {
-  const basic = Buffer.alloc(BASIC_INFO_SIZE)
-  basic.writeUInt32LE(attributes === 0 ? FILE_ATTRIBUTE_NORMAL : attributes, BASIC_ATTRIBUTES_AT)
-  return kernel.SetFileInformationByHandle(handle, FILE_BASIC_INFO, basic, basic.byteLength) !== 0
-}
+export const disposed = (calls: WindowsFunctions, handle: bigint) =>
+  calls.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO_EX, removalFlags(), 4) !== 0
+  || calls.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO, Buffer.from([1]), 1) !== 0
 
 /** `FILE_DISPOSITION_INFO_EX`'s record: remove, and remove a read-only entry as any other. */
 const removalFlags = () => {
@@ -558,8 +489,6 @@ export const openFunctions = Effect.fn("WindowsDirectory.openFunctions")(functio
 // From the Windows SDK's `winnt.h`, `fileapi.h` and `minwinbase.h`, for a placeholder's expiry, a directory's hold
 // and the walk that removes one.
 export const DELETE = 0x00010000
-const FILE_WRITE_ATTRIBUTES = 0x100
-const FILE_SHARE_DELETE = 0x4
 const FILE_READ_DATA = 0x1
 /** `FILE_READ_DATA`'s right for a directory: to list it. */
 const FILE_LIST_DIRECTORY = FILE_READ_DATA
@@ -571,7 +500,6 @@ const FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 const FILE_SHARE_READ = 0x1
 const FILE_SHARE_WRITE = 0x2
 const FILE_ATTRIBUTE_DIRECTORY = 0x10
-const FILE_ATTRIBUTE_READONLY = 0x1
 const FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 /** The bit of a reparse tag that says the entry names another, as a link's and a junction's do. */
 const IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000
@@ -620,24 +548,16 @@ const OBJECT_NAME_FROM = OBJECT_ATTRIBUTES_SIZE
 const CHARACTERS_FROM = OBJECT_NAME_FROM + UNICODE_STRING_SIZE
 /** `FileDispositionInfo`, whose record, one byte, asks Windows to remove a file once its handle closes. */
 const FILE_DISPOSITION_INFO = 4
-/**
- * `FileBasicInfo`, whose record, `FILE_BASIC_INFO`, holds an entry's four
- * times, then its attributes; a time of 0 written leaves it as it is.
- */
-const FILE_BASIC_INFO = 0
-const BASIC_INFO_SIZE = 40
-const BASIC_ATTRIBUTES_AT = 32
 const INVALID_HANDLE_VALUE = 0xffffffffffffffffn
 /**
  * The size of `BY_HANDLE_FILE_INFORMATION`, and where its attributes, its
- * last write's time, its volume's serial number, its count of names and its
- * file index, in two halves, the high one first, are in it.
+ * last write's time, its volume's serial number and its file index, in two
+ * halves, the high one first, are in it.
  */
 const FILE_INFORMATION_SIZE = 52
 const ATTRIBUTES_AT = 0
 const LAST_WRITE_AT = 20
 const VOLUME_AT = 28
-const LINKS_AT = 40
 const INDEX_HIGH_AT = 44
 const INDEX_LOW_AT = 48
 /** Windows counts a file's times in 100 ns from 1601, this many milliseconds before 1970. */
