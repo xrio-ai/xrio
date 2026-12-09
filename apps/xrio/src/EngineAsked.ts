@@ -21,7 +21,7 @@ import * as EngineRecord from "./EngineRecord.ts"
 import type { FoundEngine } from "./Finder.ts"
 
 /** How long the Engine may take to say what it is before a command goes on without it. */
-const describeTimeout = Duration.seconds(2)
+export const describeTimeout = Duration.seconds(2)
 
 /**
  * The most bytes of the answer read: more than one holds, its settings'

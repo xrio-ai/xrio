@@ -7,10 +7,10 @@
  * or `AccessList.makePrivateFolder`, whose calls through `node:ffi` hold
  * this thread, and not the one that asked, for as long as the file system
  * takes; then its answer, what it read or made or why it could not, by the
- * request's number: a read of a name with nothing there ends after Node's
- * own `lstat`, so a later request's answer may come first. It imports
- * `AccessList` alone, so that a worker loads no more of the Engine than the
- * calls need.
+ * request's number. A worker is asked one request at a time, so its answers
+ * come in the order it was asked; the answers of several workers come in
+ * whatever order their calls end. It imports `AccessList` alone, so that a
+ * worker loads no more of the Engine than the calls need.
  */
 import { Effect } from "effect"
 import { parentPort } from "node:worker_threads"

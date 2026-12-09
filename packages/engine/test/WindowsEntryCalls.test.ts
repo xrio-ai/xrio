@@ -5,7 +5,7 @@
 // the record's cases, and Storage's of a state directory, which read through
 // it.
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect } from "effect"
+import { Duration, Effect, Fiber } from "effect"
 import { execFile } from "node:child_process"
 import * as diagnosticsChannel from "node:diagnostics_channel"
 import { fileURLToPath } from "node:url"
@@ -117,6 +117,25 @@ describe("WindowsEntryCalls.throughWorker", () => {
   )
 
   it.live(
+    "asks no call of a worker that holds another: a read asked while one is held, its caller still waiting, is answered",
+    () =>
+      Effect.gen(function*() {
+        const read = WindowsEntryCalls.throughWorker(standIn).read
+        // Held for ten seconds, its caller waiting, and not yet given up on, as a request's read is before its limit.
+        const held = yield* Effect.forkChild(read("hold:10000", 1_024))
+        yield* Effect.sleep(Duration.millis(100))
+        // Its deadline leaves room for a worker of its own to start, and ends well before the held read returns: a
+        // read sent to the held worker would wait the ten seconds out.
+        const next = yield* read("another", 1_024).pipe(giveUpAfter(Duration.seconds(5)))
+        assert.strictEqual(textOf(next), "another")
+        assert.isUndefined(held.pollUnsafe())
+        // The held read is answered too, once its worker returns: the stand-in finds nothing at a held name.
+        assert.isUndefined(yield* Fiber.join(held))
+      }),
+    30_000
+  )
+
+  it.live(
     "keeps no more than four workers alive, those held in reads given up on among them: a fifth read starts none and ends by its deadline",
     () =>
       Effect.gen(function*() {
@@ -139,6 +158,61 @@ describe("WindowsEntryCalls.throughWorker", () => {
         const after = yield* read("after", 1_024).pipe(giveUpAfter(Duration.seconds(10)))
         assert.strictEqual(textOf(after), "after")
       }).pipe(Effect.scoped),
+    20_000
+  )
+
+  it.live(
+    "gives a read that waited for one of four busy workers to the first of them that answers",
+    () =>
+      Effect.gen(function*() {
+        const read = WindowsEntryCalls.throughWorker(standIn).read
+        // Four reads, each held by a worker of its own, their callers still waiting: none is given up on, so no
+        // worker is retired or ends.
+        const held: Array<Fiber.Fiber<AccessList.ReadFile | undefined, AccessList.AccessListUnavailable>> = []
+        for (let busy = 0; busy < 4; busy++) held.push(yield* Effect.forkChild(read("hold:1500", 1_024)))
+        yield* Effect.sleep(Duration.millis(200))
+        const fifth = yield* read("fifth", 1_024).pipe(giveUpAfter(Duration.seconds(3)))
+        assert.strictEqual(textOf(fifth), "fifth")
+        for (const fiber of held) assert.isUndefined(yield* Fiber.join(fiber))
+      }),
+    20_000
+  )
+
+  it.live("fails a read with why, and throws nothing, where Node cannot start the worker it needs", () =>
+    Effect.gen(function*() {
+      // Node starts no worker from a script that is not a file, and throws as the worker is made.
+      const calls = WindowsEntryCalls.throughWorker(new URL("http://127.0.0.1/"))
+      const failed = yield* Effect.flip(calls.read("a file", 1_024))
+      assert.strictEqual(failed._tag, "AccessListUnavailable")
+      assert.strictEqual(failed.path, "a file")
+      assert.include(failed.reason, "the worker that asks Windows about it could not be started: ")
+      const made = yield* Effect.flip(calls.makePrivateFolder("a folder"))
+      assert.include(made.reason, "could not be started")
+    }))
+
+  it.live(
+    "fails a read that waited for a worker where the one started for it as another ends cannot be, and throws nothing",
+    () =>
+      Effect.gen(function*() {
+        // A script of its own, which the case makes one Node cannot start from once four workers are alive.
+        const script = new URL(standIn)
+        const read = WindowsEntryCalls.throughWorker(script).read
+        for (let held = 0; held < 4; held++) {
+          assert.strictEqual(yield* read("hold:1500", 1_024).pipe(giveUpAfter(Duration.millis(100))), "gave up")
+        }
+        const waiting = yield* Effect.forkChild(read("queued", 1_024))
+        yield* Effect.sleep(Duration.millis(100))
+        script.href = "http://127.0.0.1/"
+        // A held worker answers, is ended, and the waiting read asks for a worker from its exit.
+        const failed = yield* Effect.flip(Fiber.join(waiting)).pipe(
+          Effect.timeoutOrElse({
+            duration: Duration.seconds(10),
+            orElse: () => Effect.die(new Error("the waiting read was never answered"))
+          })
+        )
+        assert.strictEqual(failed.path, "queued")
+        assert.include(failed.reason, "the worker that asks Windows about it could not be started: ")
+      }),
     20_000
   )
 

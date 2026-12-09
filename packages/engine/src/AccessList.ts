@@ -760,10 +760,11 @@ export const requirePrivate = Effect.fn("AccessList.requirePrivate")(function*(
 
 /**
  * The entries the folder that holds `path`, a private folder, passes on to
- * what it holds at each depth (`passedAtDepth`), its own list read once.
+ * what it holds at each depth (`passedAtDepth`), its own list read once, by
+ * `readAt`.
  */
-const passingAbove = Effect.fn("AccessList.passingAbove")(function*(path: string) {
-  return passedAtDepth((yield* read(win32.dirname(path))).entries ?? [])
+const passingAbove = Effect.fn("AccessList.passingAbove")(function*(path: string, readAt: EntryRead) {
+  return passedAtDepth((yield* read(win32.dirname(path), readAt)).entries ?? [])
 })
 
 /**
@@ -772,24 +773,31 @@ const passingAbove = Effect.fn("AccessList.passingAbove")(function*(path: string
  * private folder it is in may hold, or `undefined` when it is: judged as the
  * walk judges an entry within it, one folder down: no link or junction, one
  * name, and a list exactly what the folder passes on to an entry of its
- * kind. What is judged is the entry given, not the name read again.
+ * kind. What is judged is the entry given, not the name read again. The
+ * folder's own list is read by `readAt`, which the caller gives, as an
+ * Engine that serves reads it on a worker (`EntryRead`).
  */
-export const heldEntryJudgment = Effect.fn("AccessList.heldEntryJudgment")(function*(path: string, entry: Read) {
-  const passing = yield* passingAbove(path)
-  return entryJudgment(path, entry, passing(1, entry.kind), yield* user)
-})
+export const heldEntryJudgment = Effect.fn("AccessList.heldEntryJudgment")(
+  function*(path: string, entry: Read, readAt: EntryRead) {
+    const passing = yield* passingAbove(path, readAt)
+    return entryJudgment(path, entry, passing(1, entry.kind), yield* user)
+  }
+)
 
 /**
  * Why the folder at `folder`, held in a private folder, as a build's folder
  * in the browser directory, is not private as all such a folder holds must
  * be, or `undefined` when it is: read as an entry within the folder it is
  * in, one folder down (`heldProblem`), and then what it holds
- * (`problemWithin`).
+ * (`problemWithin`). Each entry is read by `readAt`, which the caller gives,
+ * as `heldEntryJudgment`'s.
  */
-export const heldFolderProblem = Effect.fn("AccessList.heldFolderProblem")(function*(folder: string) {
-  return (yield* heldProblem(folder, 1, yield* passingAbove(folder), yield* user, readEntry))
-    ?? (yield* problemWithin(folder))
-})
+export const heldFolderProblem = Effect.fn("AccessList.heldFolderProblem")(
+  function*(folder: string, readAt: EntryRead) {
+    return (yield* heldProblem(folder, 1, yield* passingAbove(folder, readAt), yield* user, readAt))
+      ?? (yield* problemWithin(folder, undefined, readAt))
+  }
+)
 
 /**
  * The list `makePrivateFolder` gives a folder for the user whose security

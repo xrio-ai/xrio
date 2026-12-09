@@ -86,6 +86,34 @@ const serveFlags = {
 }
 
 /**
+ * What `GET /v1/engine` reads for each request of the build `autoUpdate`
+ * made the default (`Server`'s `lastAutoUpdate`), for an Engine run with
+ * `reads`: where it was started on this release's default file, as no
+ * setting names its browser (`defaultBuildFile`), the one case in which
+ * `autoUpdate` installs, the read for a request in that file's browser
+ * directory of the builds this release runs
+ * (`BrowserBuilds.lastAutoUpdateForRequest`), with the file system and paths
+ * given to the Engine. None for an Engine whose browser a setting names,
+ * which installs nothing and may run a build other than the default; none
+ * either where the Persona library cannot be read, since no build is then
+ * one this release runs.
+ */
+export const lastAutoUpdateFor = Effect.fn("ServeCommand.lastAutoUpdateFor")(function*(
+  reads: Pick<Reads, "browser">
+) {
+  const defaultFile = defaultBuildFile(reads)
+  if (Option.isNone(defaultFile)) return Effect.succeedNone
+  const runnable = yield* SessionPool.runnableBuilds().pipe(Effect.option)
+  if (Option.isNone(runnable)) return Effect.succeedNone
+  const fileSystem = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  return BrowserBuilds.lastAutoUpdateForRequest(engineBrowserDirectory(defaultFile.value), runnable.value).pipe(
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path)
+  )
+})
+
+/**
  * A server's key, from `XRIO_API_KEY` alone, never a flag, where a process
  * list would show it: none when the variable is unset, empty or blank, as
  * every secret variable is read (`Settings.secret`).
@@ -295,23 +323,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         )
       }
       const key = yield* KeyFile.ensure(opened.path)
-      // Read for each `GET /v1/engine`, from this release's default file, only where the Engine was started on the
-      // build that file named, as no setting names its browser (`defaultBuildFile`): the one case in which
-      // `autoUpdate` installs. An Engine whose browser a setting names installs nothing, and may run a build other
-      // than the default, so it gives none. None either where the Persona library cannot be read, since no build is
-      // then one this release runs.
-      const defaultFile = defaultBuildFile(reads)
-      const runnable = Option.isSome(defaultFile)
-        ? yield* SessionPool.runnableBuilds().pipe(Effect.option)
-        : Option.none()
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const lastAutoUpdate = Option.isSome(defaultFile) && Option.isSome(runnable)
-        ? BrowserBuilds.lastAutoUpdate(engineBrowserDirectory(defaultFile.value), runnable.value).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path)
-        )
-        : Effect.succeedNone
+      const lastAutoUpdate = yield* lastAutoUpdateFor(reads)
       // A server's key is the one a client on another machine is given; were it the key file's, that client would
       // hold what every client of this user on this machine reads, and be given what only the key file's key is given, as the
       // Engine's settings (`Server.fromThisMachine`).
@@ -323,7 +335,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         // What `GET /v1/engine` gives a client of this machine, to tell whether it runs with the client's settings.
         settings: comparable(reads, key, Option.some(options)),
         // The build `autoUpdate` made the default in the browser directory these settings name, while it is, where no
-        // setting names the browser (above).
+        // setting names the browser (`lastAutoUpdateFor`).
         lastAutoUpdate,
         // Why the Engine did not load what it found for its browsers as it started, which `xrio status` says.
         startWarnings,

@@ -13,7 +13,7 @@
  * changing each other's default.
  */
 import { Browser } from "@xrio-dev/driver"
-import { AccessList, ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
+import { AccessList, ReleaseList, SessionPool, Storage, WindowsEntryCalls } from "@xrio-dev/engine"
 import { DateTime, Duration, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
@@ -184,7 +184,9 @@ type BuildFolder =
  * not read, with why. On Windows, which keeps no mode, it and each entry
  * within it must hold exactly the access list the browser directory passes
  * on to it, as a folder an install makes there does
- * (`AccessList.heldFolderProblem`): there any account may open a file by its
+ * (`AccessList.heldFolderProblem`, each entry read on a worker thread,
+ * `WindowsEntryCalls.readEntry`, as an Engine that runs on the default build
+ * reads it for each `GET /v1/engine`): there any account may open a file by its
  * full path through a folder it cannot list, so each of the build's files is
  * only as private as its own list. Elsewhere it must be a folder this user
  * owns that no other user may read, enter or change, mode `0700`: a browser
@@ -206,7 +208,7 @@ const buildFolder = Effect.fn("BrowserBuilds.buildFolder")(function*(build: stri
   if ("_tag" in found) return found
   if (found.type !== "Directory") return { _tag: "NotFolder" } satisfies BuildFolder
   if (process.platform === "win32") {
-    const held = yield* AccessList.heldFolderProblem(build).pipe(
+    const held = yield* AccessList.heldFolderProblem(build, WindowsEntryCalls.readEntry).pipe(
       Effect.map((why): BuildFolder => why === undefined ? { _tag: "Alone" } : { _tag: "Shared", why }),
       Effect.catch((error) => Effect.succeed<BuildFolder>({ _tag: "Unread", why: `${error.path}: ${error.reason}` }))
     )
@@ -304,7 +306,7 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
   if (entry !== undefined) {
     // On Windows, the list that came with the text, judged as the walk judges an entry within the private browser
     // directory, before anything of the text is used.
-    const held = yield* AccessList.heldEntryJudgment(file, entry).pipe(
+    const held = yield* AccessList.heldEntryJudgment(file, entry, WindowsEntryCalls.readEntry).pipe(
       Effect.mapError((error) => problem(`${file} cannot be read: ${error.reason}; ${repair}`))
     )
     if (held !== undefined) return yield* problem(`The browser directory ${folder.value} cannot be used: ${held}`)
@@ -380,6 +382,36 @@ export const lastAutoUpdate = Effect.fn("BrowserBuilds.lastAutoUpdate")(
     )
   },
   Effect.orElseSucceed(() => Option.none<AutoUpdateInstall>())
+)
+
+/**
+ * How long `GET /v1/engine` waits on Windows for its read of the build
+ * `autoUpdate` made the default (`lastAutoUpdateForRequest`): half the
+ * 2 seconds a client of `xrio` waits for that answer
+ * (`EngineAsked.describeTimeout`), so that a read the file system holds still
+ * leaves the Engine time to answer without it. A browser directory on a local
+ * disk is read in milliseconds.
+ */
+const requestReadLimit = Duration.seconds(1)
+
+/**
+ * The build `autoUpdate` made the default, as `lastAutoUpdate` reads it, for
+ * a request. On Windows the read is made on a worker
+ * (`WindowsEntryCalls.Calls`), so it is given up on once `requestReadLimit`
+ * has passed, and gives none, as for a default file that cannot be read: the
+ * read given up on retires the worker that holds it, which a file system
+ * that stalls may hold until it returns, and the request is answered.
+ * Elsewhere the read is Node's own, on its pool's threads, and is not cut
+ * short: an open given up on there could give its handle after its caller
+ * has gone.
+ */
+export const lastAutoUpdateForRequest = Effect.fn("BrowserBuilds.lastAutoUpdateForRequest")(
+  function*(directory: string, runnable: ReleaseList.Runnable) {
+    const read = lastAutoUpdate(directory, runnable)
+    return yield* process.platform === "win32"
+      ? read.pipe(Effect.timeoutOrElse({ duration: requestReadLimit, orElse: () => Effect.succeedNone }))
+      : read
+  }
 )
 
 /** A build found in a folder of the browser directory (`findInstalled`): the folder's name, record and executable. */

@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * On Windows, a file of the Engine's own, as the key file or the Engine's
- * record, is read through one handle on its entry, which gives its kind,
- * whether it is a link or a junction, its access list and its bytes
- * (`AccessList.readFile`), and so is each folder Storage judges as it finds
- * or opens a state directory or a browser directory, its bytes unread
- * (`AccessList.readEntry`), and each folder Storage makes private there is
+ * On Windows, a file of the Engine's or `xrio`'s own, as the key file, the
+ * Engine's record or a browser directory's default file, is read through one
+ * handle on its entry, which gives its kind, whether it is a link or a
+ * junction, its access list and its bytes (`AccessList.readFile`); each
+ * folder Storage judges as it finds or opens a state directory or a browser
+ * directory, and each entry `xrio` judges within a browser directory, is read
+ * the same way, its bytes unread (`AccessList.readEntry`); and each folder
+ * Storage makes private there is
  * made so in the call that makes it (`AccessList.makePrivateFolder`). Those
  * are synchronous calls through `node:ffi`, and a file system that stalls,
  * as a network share or a filter driver can at an open, would hold the
- * thread that makes them. So they are made on a worker thread
- * (`EntryCallsWorker.ts`), and a caller waits for its answer, which a time
- * limit or an exit it watches for can cut short, as it could cut Node's own
- * open: the caller returns, and the worker finishes the call it holds, whose
- * answer no one takes, while later calls go to another (`throughWorker`).
+ * thread that makes them. So they are made on worker threads
+ * (`EntryCallsWorker.ts`), one call to a worker at a time, and a caller
+ * waits for its answer, which a time limit or an exit it watches for can cut
+ * short, as it could cut Node's own open: the caller returns, and the worker
+ * finishes the call it holds, whose answer no one takes, while other calls
+ * go to other workers (`throughWorker`).
  */
 import { Context, Effect } from "effect"
 import { Worker } from "node:worker_threads"
@@ -69,14 +72,19 @@ export type Answered =
   | { readonly id: number; readonly kind: "Read"; readonly found: AccessList.ReadFile | undefined }
   | { readonly id: number; readonly kind: "Make"; readonly made: boolean }
 
-/** A worker this module started, with the calls it was asked and has not answered. */
+/** A call a worker was asked and has not answered. */
+interface InHand {
+  readonly id: number
+  /** How its caller resumes, or none once its caller gave up on it. */
+  resume: ((answer: Answer | string) => void) | undefined
+}
+
+/** A worker this module started, with the one call it holds, if any. */
 interface Started {
   readonly thread: Worker
-  /** Every call asked of it whose answer has not come, those given up on among them. */
-  readonly unanswered: Set<number>
-  /** Of those, the ones a caller still waits for, each with how its caller resumes. */
-  readonly waiting: Map<number, (answer: Answer | string) => void>
-  /** Set once it holds a call its caller gave up on: it is asked nothing more, and ends once it has answered all. */
+  /** The call it was asked and has not answered: a worker is asked one at a time. */
+  inHand: InHand | undefined
+  /** Set once its caller gave up on the call it holds: it is asked nothing more, and ends once it has answered. */
   retired: boolean
 }
 
@@ -92,98 +100,103 @@ const mostWorkers = 4
 
 /**
  * Windows' calls about an entry, its read and the making of a private
- * folder, made on a worker started from `script` at the first call, and kept
- * for the calls after it, each answer taken by the number its call was asked
- * under. While a call waits, its worker keeps the event loop running, and
- * otherwise it does not (`unref`), so that a call a caller gave up on keeps
- * nothing of this process waiting for it.
+ * folder, each made on a worker started from `script` that holds no other
+ * call: one that is idle, or one started for it. A worker is kept once it
+ * has answered, for the calls after it, and each answer is taken by the
+ * number its call was asked under. So a call never waits behind another
+ * one's: a worker a file system holds in a call holds that call alone, and
+ * calls asked meanwhile go to other workers, as Node's own pool gives each
+ * open a thread of its own. While a call waits, its worker keeps the event
+ * loop running, and otherwise it does not (`unref`), so that a call a caller
+ * gave up on keeps nothing of this process waiting for it.
  *
  * A worker holding a call its caller gave up on, as at a deadline, may be
- * held in it by a file system that stalls, so it is retired: no later call
- * is sent to it, the next call starts another worker, and the retired one is
- * ended once it has answered every call it was asked. At most
- * `mostWorkers`, four, are alive at once, the retired ones counted, as
- * Node's own pool holds four threads by default: a call that would need a
- * fifth waits for one of them to end, and its caller's deadline answers it
- * meanwhile, as it answers an open that waits for a thread of Node's pool.
- * At the process's end, Node still waits for a worker held in a call that
- * has not returned, as it waits for one of its own threads held in an open:
- * neither can be cut short.
+ * held in it by a file system that stalls, so it is retired: it is asked
+ * nothing more, and is ended once it has answered. At most `mostWorkers`,
+ * four, are alive at once, the retired and the busy ones counted, as Node's
+ * own pool holds four threads by default: a call that would need a fifth
+ * waits for one of them to answer or end, and its caller's deadline answers
+ * it meanwhile, as it answers an open that waits for a thread of Node's
+ * pool. At the process's end, Node still waits for a worker held in a call
+ * that has not returned, as it waits for one of its own threads held in an
+ * open: neither can be cut short.
  *
- * A worker that fails or exits fails every call waiting on it, with why, and
- * only those: each worker keeps its own, so that a call a caller asks once
- * the first has failed, of the worker after it, is not failed by the first
- * one's exit, which Node gives after its error. The next call starts
- * another worker.
+ * A worker that fails or exits fails the call it holds, with why, and only
+ * that one, so that a call asked once the first has failed, of another
+ * worker, is not failed by the first one's exit, which Node gives after its
+ * error. A worker that cannot be started fails, with why, the call it was
+ * started for, whether that call was just asked or waited for a worker.
  */
 export const throughWorker = (script: URL): Calls => {
-  let current: Started | undefined
   let asked = 0
   /** Every worker started and not yet exited, the retired among them. */
   const alive = new Set<Started>()
-  /** The calls that wait for a worker to end, since `mostWorkers` are alive; each asks again when one does. */
+  /** The calls that wait for a worker, since `mostWorkers` are alive and none is idle; each asks again when one is. */
   const queued = new Set<() => void>()
   /**
    * Lets the event loop end once no call waits: a worker keeps it running
    * while a call waits on it, and every worker while a call waits for one
-   * of them to end.
+   * of them.
    */
   const refWhileWaited = () => {
     for (const worker of alive) {
-      if (worker.waiting.size > 0 || queued.size > 0) worker.thread.ref()
+      if (worker.inHand?.resume !== undefined || queued.size > 0) worker.thread.ref()
       else worker.thread.unref()
     }
   }
-  const endIfDone = (worker: Started) => {
-    if (worker.retired && worker.unanswered.size === 0) void worker.thread.terminate()
+  /** Asks again each call that waited for a worker, once one is idle or has ended. */
+  const askQueued = () => {
+    const waited = Array.from(queued)
+    queued.clear()
+    for (const ask of waited) ask()
   }
-  /** Stops waiting for the answer to `id` from `worker`. */
-  const forget = (worker: Started, id: number) => {
-    worker.waiting.delete(id)
+  /** `worker` has answered the call it held, or failed it: the call is no longer in hand. */
+  const settle = (worker: Started, answer: Answer | string) => {
+    const resume = worker.inHand?.resume
+    worker.inHand = undefined
+    if (worker.retired) void worker.thread.terminate()
+    // Taken first: a caller resumed here may ask its next call at once.
+    else askQueued()
+    resume?.(answer)
     refWhileWaited()
   }
-  const settle = (worker: Started, id: number, answer: Answer | string) => {
-    const resume = worker.waiting.get(id)
-    worker.unanswered.delete(id)
-    forget(worker, id)
-    resume?.(answer)
-  }
-  /** A caller gave up on `id`: if `worker` has not answered it yet, it may be held in it, and is retired. */
-  const givenUp = (worker: Started, id: number) => {
-    forget(worker, id)
-    if (!worker.unanswered.has(id)) return
-    worker.retired = true
-    if (current === worker) current = undefined
-  }
-  /** The worker the next call goes to, started if none is and fewer than `mostWorkers` are alive. */
-  const available = (): Started | undefined => {
-    if (current !== undefined || alive.size >= mostWorkers) return current
-    const made: Started = { thread: new Worker(script), unanswered: new Set(), waiting: new Map(), retired: false }
+  /**
+   * An idle worker for the next call, or one started for it where fewer than
+   * `mostWorkers` are alive; or why none could be started. Node's `Worker`
+   * throws where it cannot start one, as for a script it cannot load or a
+   * thread the system will not give, and this is also asked from a worker's
+   * `exit` handler, for a call that waited: a throw there would end the
+   * process, so it is given to the call instead.
+   */
+  const available = (): Started | { readonly unstarted: string } | undefined => {
+    for (const worker of alive) if (!worker.retired && worker.inHand === undefined) return worker
+    if (alive.size >= mostWorkers) return undefined
+    let thread: Worker
+    try {
+      thread = new Worker(script)
+    } catch (error) {
+      return { unstarted: `the worker that asks Windows about it could not be started: ${messageOf(error)}` }
+    }
+    const made: Started = { thread, inHand: undefined, retired: false }
     alive.add(made)
     const ended = (why: string) => {
       made.retired = true
-      if (current === made) current = undefined
-      // Taken first: a caller resumed here may ask its next call at once, of the next worker.
-      for (const id of Array.from(made.waiting.keys())) settle(made, id, why)
+      if (made.inHand !== undefined) settle(made, why)
     }
     made.thread.on("message", (answer: Answer) => {
-      settle(made, answer.id, answer)
-      endIfDone(made)
+      if (made.inHand?.id === answer.id) settle(made, answer)
     })
     made.thread.on("error", (error) => ended(`the worker that asks Windows about it failed: ${error.message}`))
     made.thread.on("exit", (code) => {
       ended(`the worker that asks Windows about it exited with ${code}`)
       alive.delete(made)
-      const waited = Array.from(queued)
-      queued.clear()
-      for (const ask of waited) ask()
+      askQueued()
       refWhileWaited()
     })
-    current = made
     return made
   }
   /**
-   * Asks the worker `request`, given the number it is asked under, and gives
+   * Asks a worker `request`, given the number it is asked under, and gives
    * what `taken` makes of its answer, or fails with why it could not be had.
    */
   const call = <A>(
@@ -195,31 +208,42 @@ export const throughWorker = (script: URL): Calls => {
       const id = asked++
       let worker: Started | undefined
       const ask = () => {
-        worker = available()
-        if (worker === undefined) {
+        const found = available()
+        if (found === undefined) {
           queued.add(ask)
           refWhileWaited()
           return
         }
-        worker.unanswered.add(id)
-        worker.waiting.set(id, (answer) => {
-          if (typeof answer === "string") {
-            resume(Effect.fail(new AccessList.AccessListUnavailable({ path, reason: answer })))
-          } else if ("failure" in answer) {
-            resume(Effect.fail(new AccessList.AccessListUnavailable(answer.failure)))
-          } else {
-            resume(taken(answer))
+        if ("unstarted" in found) {
+          resume(Effect.fail(new AccessList.AccessListUnavailable({ path, reason: found.unstarted })))
+          return
+        }
+        worker = found
+        worker.inHand = {
+          id,
+          resume: (answer) => {
+            if (typeof answer === "string") {
+              resume(Effect.fail(new AccessList.AccessListUnavailable({ path, reason: answer })))
+            } else if ("failure" in answer) {
+              resume(Effect.fail(new AccessList.AccessListUnavailable(answer.failure)))
+            } else {
+              resume(taken(answer))
+            }
           }
-        })
+        }
         refWhileWaited()
         // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker thread's port, which takes no origin; the rule is for a window's.
         worker.thread.postMessage(request(id))
       }
       ask()
-      // Given up on: its answer, when it comes, finds no one waiting, and a call still waiting for a worker asks none.
+      // Given up on: a call still waiting for a worker asks none; one a worker holds may hold it, which is retired.
       return Effect.sync(() => {
-        if (queued.delete(ask)) refWhileWaited()
-        if (worker !== undefined) givenUp(worker, id)
+        queued.delete(ask)
+        if (worker?.inHand?.id === id) {
+          worker.inHand.resume = undefined
+          worker.retired = true
+        }
+        refWhileWaited()
       })
     })
   return {
@@ -242,6 +266,9 @@ export const throughWorker = (script: URL): Calls => {
       ).pipe(Effect.withSpan("WindowsEntryCalls.makePrivateFolder"))
   }
 }
+
+/** What `error`, thrown by Node, says. */
+const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 /**
  * The failure of a call about `path` whose answer is of another kind than
@@ -267,4 +294,16 @@ const throughOwnWorker = throughWorker(entryCallsWorkerScript)
  */
 export const Calls = Context.Reference<Calls>("xrio/engine/WindowsEntryCalls/Calls", {
   defaultValue: () => throughOwnWorker
+})
+
+/**
+ * What the entry at `path` is, as `AccessList.readEntry` reads it, its bytes
+ * unread, made through `Calls`: the read every caller in the Engine and
+ * `xrio` gives `AccessList`'s judgments (`AccessList.EntryRead`), so that no
+ * judgment of an entry holds the thread that serves requests while a file
+ * system stalls.
+ */
+export const readEntry: AccessList.EntryRead = Effect.fn("WindowsEntryCalls.readEntry")(function*(path: string) {
+  const { read } = yield* Calls
+  return yield* read(path)
 })
