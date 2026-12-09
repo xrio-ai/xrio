@@ -11,10 +11,13 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/task/thread_pool.h"
+#include "content/browser/renderer_host/frame_tree_node.h"
+#include "content/browser/renderer_host/navigation_request.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/reload_type.h"
 #include "content/public/browser/web_contents.h"
+#include "net/url_request/redirect_info.h"
 #include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 
@@ -167,6 +170,21 @@ const AnsweredRedirect* AnsweredRedirectOf(
   return &static_cast<const AnsweredRedirectData*>(
               navigation.GetUserData(kAnsweredRedirectKey))
               ->redirect();
+}
+
+bool SkipsInterceptors(content::FrameTreeNodeId frame_tree_node_id,
+                       const GURL& url,
+                       size_t chain_length,
+                       const net::RedirectInfo& last_redirect) {
+  content::FrameTreeNode* frame =
+      content::FrameTreeNode::GloballyFindByID(frame_tree_node_id);
+  if (!frame || !frame->navigation_request()) {
+    return false;
+  }
+  const AnsweredRedirect* redirect =
+      AnsweredRedirectOf(*frame->navigation_request());
+  return redirect && url == redirect->from &&
+         (chain_length <= 1 || !last_redirect.critical_ch_restart_time.is_null());
 }
 
 bool KeepsStorageInMemory(content::BrowserContext& context) {

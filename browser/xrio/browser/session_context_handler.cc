@@ -936,6 +936,14 @@ void SessionContextHandler::NavigateThrough(
         "without a fragment"));
     return;
   }
+  // Another page than the one sent through: a redirect to that page itself
+  // would lead to a later request for it, which the network service does not
+  // answer.
+  if (to.GetWithoutRef() == from) {
+    callback->sendFailure(Response::InvalidParams(
+        "The URL is the page to send the navigation through"));
+    return;
+  }
   // A Session's page alone, whose navigations from DevTools start as a link
   // on their referrer's page does.
   if (!IsSessionContext(*web_contents->GetBrowserContext())) {

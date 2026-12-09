@@ -2,15 +2,22 @@
 #ifndef XRIO_BROWSER_SESSION_CONTEXT_H_
 #define XRIO_BROWSER_SESSION_CONTEXT_H_
 
+#include <cstddef>
+
 #include "base/files/file_path.h"
 #include "base/memory/weak_ptr.h"
 #include "content/common/content_export.h"
+#include "content/public/browser/frame_tree_node_id.h"
 #include "url/gurl.h"
 
 namespace content {
 class BrowserContext;
 class NavigationHandle;
 class WebContents;
+}
+
+namespace net {
+struct RedirectInfo;
 }
 
 namespace xrio {
@@ -69,6 +76,19 @@ class CONTENT_EXPORT ScopedAnsweredRedirect {
 // NavigationRequest). Every other navigation is Chrome's.
 CONTENT_EXPORT const AnsweredRedirect* AnsweredRedirectOf(
     content::NavigationHandle& navigation);
+
+// Whether the loader of the navigation in the frame `frame_tree_node_id` sends
+// its request for `url` to the network service past the loader's own
+// interceptors, as a service worker's, so that the network service answers
+// it: the navigation is one sent through a page (AnsweredRedirectOf), `url` is
+// that page, and the request is its chain's first (`chain_length` 1) or a
+// Critical-CH restart's return to it, which its redirect, `last_redirect`,
+// says. A site's own redirect back to that page goes through them as any
+// redirect does. DevTools' interception, outside the loader, still sees it.
+CONTENT_EXPORT bool SkipsInterceptors(content::FrameTreeNodeId frame_tree_node_id,
+                                      const GURL& url,
+                                      size_t chain_length,
+                                      const net::RedirectInfo& last_redirect);
 
 // Whether a BrowserContext keeps its storage in memory: an off-the-record one
 // does, except a Session's. A page can measure where storage is, from what an

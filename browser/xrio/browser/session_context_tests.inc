@@ -534,8 +534,8 @@ TEST_F(SessionContextTest, SetEarlyHintsIgnoredNeedsAContext) {
 
 // A navigation sent through a page names the page by its target, a Session's
 // page, and starts only from a DevTools session attached to it, to a valid
-// http or https URL through a valid https page without a fragment: anything
-// else is refused before anything starts.
+// http or https URL through another, valid https page without a fragment:
+// anything else is refused before anything starts.
 TEST_F(SessionContextTest, NavigateThroughNeedsASessionsPageAndWebURLs) {
   SessionContextProtocolClient client;
   client.AttachToBrowserTarget();
@@ -577,6 +577,8 @@ TEST_F(SessionContextTest, NavigateThroughNeedsASessionsPageAndWebURLs) {
        not_an_https_page},
       {session_target, "https://a.test/", "https://b.test/goto#",
        not_an_https_page},
+      {session_target, "https://b.test/goto#top", "https://b.test/goto",
+       "The URL is the page to send the navigation through"},
       {regular_page, "https://a.test/", "https://b.test/goto",
        "The page is not in a Session's context"},
       {session_target, "https://a.test/", "https://b.test/goto",

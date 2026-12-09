@@ -22,13 +22,13 @@ void GiveAnsweredRedirect(const GURL& from,
                           const GURL& to,
                           network::ResourceRequest& request);
 
-// Whether `request` is for the page its navigation is sent through. Its
-// loader sends the chain's first such request, and a Critical-CH restart's
-// return to that page, to the network service past every interceptor, such as
-// a service worker for that page, and the network service answers it. A
-// site's own redirect back to that page goes through the interceptors as any
-// redirect does.
-bool IsForThePageSentThrough(const network::ResourceRequest& request);
+// Takes the redirect GiveAnsweredRedirect asked for back out of `request`, as
+// its navigation's loader follows a redirect: only the first request is
+// answered, by the network loader it started with, whose own copy a
+// Critical-CH restart's return reuses. A later request for that page that
+// starts a network loader of its own, as after a service worker's redirect
+// back to it, goes to the network.
+void FollowedRedirect(network::ResourceRequest& request);
 
 }  // namespace xrio
 

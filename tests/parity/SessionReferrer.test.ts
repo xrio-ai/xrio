@@ -31,13 +31,21 @@ const arrivedPage = `<!doctype html><script>
   }));
 </script>`
 
-// A service worker that answers a navigation to its origin's `/goto` with a
-// page of its own, active as soon as it is installed.
+// A service worker, active as soon as it is installed, that answers a
+// navigation to its origin's `/goto` with a page of its own, and the first
+// navigation to its origin's `/sw-back` with a redirect back to the fixture's
+// TLS page on 127.0.0.1 it was sent through.
 const serviceWorker = `self.addEventListener("install", () => self.skipWaiting())
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()))
+let returned = false
 self.addEventListener("fetch", (event) => {
-  if (new URL(event.request.url).pathname === "/goto") {
+  const url = new URL(event.request.url)
+  if (url.pathname === "/goto") {
     event.respondWith(new Response("<!doctype html><title>worker</title>", { headers: { "content-type": "text/html" } }))
+  } else if (url.pathname === "/sw-back" && !returned) {
+    returned = true
+    const back = "https://127.0.0.1:" + url.port + "/goto?" + new URLSearchParams({ url: event.request.url }).toString()
+    event.respondWith(Response.redirect(back, 302))
   }
 })`
 
@@ -197,6 +205,17 @@ const fixture = Effect.fn("SessionReferrer.fixture")(function*() {
      */
     backThroughSecure: (arrival: string) => {
       const target = secureUrl(`/back?${arrival}`)
+      return { target, through: throughSecure("/goto", target) }
+    },
+    /** A page of the fixture's TLS server on `localhost`, another origin than 127.0.0.1's, at `path`. */
+    secureLocalhostUrl: (path: string) => `https://localhost:${secure}${path}`,
+    /**
+     * A page on `localhost`'s TLS origin, whose worker redirects the
+     * navigation back to the page it was sent through on 127.0.0.1's, as
+     * `arrival`.
+     */
+    swBackThroughSecure: (arrival: string) => {
+      const target = `https://localhost:${secure}/sw-back?${arrival}`
       return { target, through: throughSecure("/goto", target) }
     },
     /** A page of another site that asks for a client hint critically, sent through the fixture's TLS origin. */
@@ -551,6 +570,33 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
   )
 
   it.effect.skipIf(!onLinux)(
+    "a navigation sent through a page the browser answers leaves a service worker's redirect back to that page to the network",
+    () =>
+      Effect.gen(function*() {
+        const served = yield* fixture()
+        const connection = yield* launch([], undefined, { XDG_DATA_HOME: yield* trustDirectory() })
+        const context = yield* BrowserContext.make(connection)
+        // The destination's worker, on another origin than the page the navigation is sent through.
+        assert.strictEqual(
+          yield* titleOf(yield* openPageIn(context, served.secureLocalhostUrl("/worker")), "ready"),
+          "ready"
+        )
+        const { target, through } = served.swBackThroughSecure("sw-back")
+        const page = yield* Page.open(context)
+        const navigated = yield* connection.send("Xrio.navigateThrough", {
+          targetId: page.targetId,
+          url: target,
+          through
+        })
+        assert.isUndefined(navigated.errorText)
+        // The first request was answered; the worker's redirect back went to the server, whose redirect led to the
+        // destination, which the worker sent on the second time.
+        assert.lengthOf(served.received.filter(({ target: sent }) => sent.startsWith("/goto?")), 1)
+        assert.lengthOf(served.received.filter(({ target: sent }) => sent === "/sw-back?sw-back"), 1)
+      })
+  )
+
+  it.effect.skipIf(!onLinux)(
     "a navigation sent through a page the browser answers is answered again past that page's service worker when the site asks for a client hint critically",
     () =>
       Effect.gen(function*() {
@@ -616,6 +662,47 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
           { url: referred.target, status: 200 }
         ])
         assert.isUndefined(served.received.find(({ target: sent }) => sent.startsWith("/goto?")))
+      })
+  )
+
+  it.effect.skipIf(!onLinux)(
+    "a navigation sent through a page the browser answers sends the request a client's own Request-stage pattern changes as changed",
+    () =>
+      Effect.gen(function*() {
+        const served = yield* fixture()
+        const connection = yield* launch([], undefined, { XDG_DATA_HOME: yield* trustDirectory() })
+        const { target, through } = served.throughSecure("overridden", "/goto")
+        // Another page of the same origin, which the server redirects to the destination too.
+        const changed = `${through}&changed`
+        const page = yield* Page.open(yield* BrowserContext.make(connection))
+        const pausedEvents = yield* page.listen("Fetch.requestPaused")
+        yield* pausedEvents.pipe(
+          Stream.runForEach((event) =>
+            event.request.url === through
+              ? page.send("Fetch.continueRequest", { requestId: event.requestId, url: changed })
+              : page.send("Fetch.continueRequest", { requestId: event.requestId })
+          ),
+          Effect.forkScoped
+        )
+        yield* page.send("Fetch.enable", {
+          patterns: [{
+            urlPattern: through.replace(/[*?\\]/g, "\\$&"),
+            resourceType: "Document",
+            requestStage: "Request"
+          }]
+        })
+        const navigated = yield* connection.send("Xrio.navigateThrough", {
+          targetId: page.targetId,
+          url: target,
+          through
+        })
+        assert.isUndefined(navigated.errorText)
+        yield* served.viewOf("overridden")
+        // The changed request went to the server, which the browser does not answer.
+        assert.lengthOf(
+          served.received.filter(({ target: sent }) => sent.startsWith("/goto?") && sent.endsWith("&changed")),
+          1
+        )
       })
   )
 
