@@ -83,8 +83,30 @@ const kernelSignatures = {
   LocalFree: { arguments: ["pointer"], return: "pointer" },
   GetFileType: { arguments: ["pointer"], return: "uint32" },
   GetFileInformationByHandle: { arguments: ["pointer", "buffer"], return: "int32" },
+  GetFileInformationByHandleEx: { arguments: ["pointer", "int32", "buffer", "uint32"], return: "int32" },
   ReadFile: { arguments: ["pointer", "buffer", "uint32", "buffer", "uint64"], return: "int32" },
+  SetFileInformationByHandle: { arguments: ["pointer", "int32", "buffer", "uint32"], return: "int32" },
+  GetDriveTypeW: { arguments: ["buffer"], return: "uint32" },
+  MoveFileExW: { arguments: ["buffer", "buffer", "uint32"], return: "int32" },
   GetCurrentProcess: { arguments: [], return: "pointer" }
+} as const
+const ntSignatures = {
+  NtCreateFile: {
+    arguments: [
+      "buffer",
+      "uint32",
+      "buffer",
+      "buffer",
+      "uint64",
+      "uint32",
+      "uint32",
+      "uint32",
+      "uint32",
+      "uint64",
+      "uint32"
+    ],
+    return: "uint32"
+  }
 } as const
 const securitySignatures = {
   GetSecurityInfo: {
@@ -120,9 +142,12 @@ export interface Functions {
    * From `kernel32.dll`: read the full path Windows reads a path as, compare
    * two names without case as Windows compares them, open an entry, read
    * whether a handle is on a disk's file or folder, or on a pipe or another
-   * device, read its attributes and names, read a file's bytes from where the
-   * handle stands, give this process's own handle, close a handle, and free
-   * what was given.
+   * device, read its attributes and names, read the names a folder holds, as
+   * Windows keeps them, and an entry's reparse tag, read a file's bytes from
+   * where the handle stands, set what Windows does with a file open as a
+   * handle, as removing it once the handle closes, read what kind of drive a
+   * root is on, as a network drive, move an entry to another name, give this
+   * process's own handle, close a handle, and free what was given.
    */
   readonly kernel: {
     readonly GetFullPathNameW: (path: Buffer, size: number, buffer: Buffer, filePart: bigint) => number
@@ -146,8 +171,42 @@ export interface Functions {
     readonly LocalFree: (memory: bigint) => bigint
     readonly GetFileType: (handle: bigint) => number
     readonly GetFileInformationByHandle: (handle: bigint, information: Buffer) => number
+    readonly GetFileInformationByHandleEx: (
+      handle: bigint,
+      informationClass: number,
+      information: Buffer,
+      size: number
+    ) => number
     readonly ReadFile: (handle: bigint, buffer: Buffer, length: number, read: Buffer, overlapped: bigint) => number
+    readonly SetFileInformationByHandle: (
+      handle: bigint,
+      informationClass: number,
+      information: Buffer,
+      size: number
+    ) => number
+    readonly GetDriveTypeW: (root: Buffer) => number
+    readonly MoveFileExW: (from: Buffer, to: Buffer, flags: number) => number
     readonly GetCurrentProcess: () => bigint
+  }
+  /**
+   * From `ntdll.dll`: open or make an entry by a name Windows' object
+   * manager reads, or by a name relative to a folder open as a handle, and
+   * give a handle on the very entry opened or made, with Windows' own status.
+   */
+  readonly nt: {
+    readonly NtCreateFile: (
+      handle: Buffer,
+      access: number,
+      objectAttributes: Buffer,
+      ioStatus: Buffer,
+      allocationSize: bigint,
+      fileAttributes: number,
+      share: number,
+      disposition: number,
+      options: number,
+      extendedAttributes: bigint,
+      extendedAttributesLength: number
+    ) => number
   }
   /**
    * From `advapi32.dll`: read an open entry's owner and list, its
@@ -205,6 +264,7 @@ export interface UserFunctions {
 interface Ffi {
   readonly dlopen: {
     (path: string, signatures: typeof kernelSignatures): { readonly functions: Functions["kernel"] }
+    (path: string, signatures: typeof ntSignatures): { readonly functions: Functions["nt"] }
     (path: string, signatures: typeof securitySignatures): { readonly functions: Functions["security"] }
   }
   readonly toBuffer: Functions["toBuffer"]
@@ -835,6 +895,7 @@ export const functionsOf = Effect.fn("EntrySecurity.functionsOf")(function*(
   return yield* Effect.try({
     try: (): Functions => ({
       kernel: dlopen("kernel32.dll", kernelSignatures).functions,
+      nt: dlopen("ntdll.dll", ntSignatures).functions,
       security: dlopen("advapi32.dll", securitySignatures).functions,
       toBuffer,
       getRawPointer,

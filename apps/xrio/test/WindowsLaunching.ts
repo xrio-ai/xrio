@@ -7,9 +7,10 @@ import { Browser } from "@xrio-dev/driver"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect } from "effect"
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { win32 } from "node:path"
+import { withVariable } from "./ProcessVariable.ts"
 import { windowsProgram } from "./ServedBuilds.ts"
 
 /** A headless launch of the browser at `executablePath`, as `xrio` makes one, within `startTimeout` to answer. */
@@ -159,24 +160,57 @@ export const silentWithChild = Effect.fn("WindowsLaunching.silentWithChild")(fun
 
 /**
  * Runs `effect` with `node:ffi`, as `process.getBuiltinModule` gives it,
- * replaced by `ffi`: `undefined` for a Node that has none.
+ * replaced by `ffi`: `undefined` for a Node that has none. A launch on
+ * Windows first reads `LOCALAPPDATA` as Windows reads it, through `node:ffi`,
+ * once a process, and is refused where it cannot: so a launch of a program
+ * that does not exist reads it first, through the real module, and fails as
+ * the program's file is read, before anything starts; only the process
+ * spawner's read of the system folder, as it stops a browser, is given
+ * `ffi`. The cases rely on that order: on the driver keeping the functions it
+ * opened through it for the rest of the process, so that their launch reads no
+ * `node:ffi` but the spawner's. Both that launch and `effect` run with
+ * `LOCALAPPDATA` set to a new folder with a `Temp` folder in it, where the
+ * missing program is named too, so that their sweeps reach only what they
+ * made, never this user's own launches; the folder is removed afterwards, as
+ * `programFolder` removes its own.
  */
 export const withFfi = <A, E, R>(ffi: object | undefined, effect: Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
-    Effect.sync(() => {
-      // Put back as it was, the very function, once `effect` has run.
-      const own = Object.getOwnPropertyDescriptor(process, "getBuiltinModule")
-      const load = process.getBuiltinModule.bind(process)
-      const replaced: typeof process.getBuiltinModule = (id: string) => id === "node:ffi" ? ffi : load(id)
-      process.getBuiltinModule = replaced
-      return own
+    Effect.promise(async () => {
+      const local = await mkdtemp(win32.join(tmpdir(), "xrio-local-"))
+      await mkdir(win32.join(local, "Temp"))
+      return local
     }),
-    () => effect,
-    (own) =>
-      Effect.sync(() => {
-        if (own === undefined) Reflect.deleteProperty(process, "getBuiltinModule")
-        else Object.defineProperty(process, "getBuiltinModule", own)
-      })
+    (local) =>
+      withVariable(
+        "LOCALAPPDATA",
+        local,
+        Effect.acquireUseRelease(
+          Effect.gen(function*() {
+            const missing = win32.join(local, "missing.exe")
+            const read = yield* Effect.flip(Effect.scoped(Browser.launch(launchOptions(missing, "5 seconds"))))
+            // Refused as its file is read, before anything is started, so that the spawner reads no system folder yet.
+            if (!read.message.startsWith(`Could not start the browser at ${missing}`)) {
+              return yield* Effect.die(`the launch folder was not read first: ${read.message}`)
+            }
+            return yield* Effect.sync(() => {
+              // Put back as it was, the very function, once `effect` has run.
+              const own = Object.getOwnPropertyDescriptor(process, "getBuiltinModule")
+              const load = process.getBuiltinModule.bind(process)
+              const replaced: typeof process.getBuiltinModule = (id: string) => id === "node:ffi" ? ffi : load(id)
+              process.getBuiltinModule = replaced
+              return own
+            })
+          }),
+          () => effect,
+          (own) =>
+            Effect.sync(() => {
+              if (own === undefined) Reflect.deleteProperty(process, "getBuiltinModule")
+              else Object.defineProperty(process, "getBuiltinModule", own)
+            })
+        )
+      ),
+    (local) => Effect.promise(() => rm(local, { recursive: true, maxRetries: removalRetries, retryDelay: 100 }))
   )
 
 /**

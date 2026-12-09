@@ -3,9 +3,11 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Effect, Exit, FileSystem, Option, Schedule, Schema, Scope, Stream } from "effect"
+import { Effect, Exit, FileSystem, Option, PlatformError, Schedule, Schema, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { writeFileSync } from "node:fs"
 import { connect } from "node:net"
+import { hostname } from "node:os"
 import { basename, join } from "node:path"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
@@ -53,7 +55,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const executablePath = yield* standInBrowser()
         const killed = yield* Launcher.start(executablePath, environment)
         const running = yield* Launcher.start(executablePath, environment)
@@ -70,7 +72,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
   it.effect("leaves a running launcher's directory whichever processes its record names", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory, environment } = yield* Launcher.temporaryDirectory
+      const { directory, environment } = yield* Launcher.temporaryDirectory()
       const executablePath = yield* standInBrowser()
       const killed = yield* Launcher.start(executablePath, environment)
       const running = yield* Launcher.start(executablePath, environment)
@@ -88,7 +90,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const launched = yield* Launcher.start(yield* standInBrowser("forever"), environment)
         // A `ps` that could not be read is not ignored with the rest: it fails the case.
         yield* Effect.addFinalizer(() =>
@@ -109,7 +111,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const launched = yield* Launcher.start(yield* standInBrowser("writes late"), environment)
         // A `ps` that could not be read is not ignored with the rest: it fails the case.
         yield* Effect.addFinalizer(() =>
@@ -135,7 +137,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
         yield* rewriteRecord(killed.launchDirectory, (record) => ({ ...record, processNamespace: "pid:[1]" }))
@@ -171,7 +173,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { environment } = yield* Launcher.temporaryDirectory
+        const { environment } = yield* Launcher.temporaryDirectory()
         const launched = yield* Launcher.start(yield* standInBrowser(), environment)
         const record = yield* Schema.decodeUnknownEffect(DirectoryRecord)(
           yield* fileSystem.readFileString(`${launched.launchDirectory}/xrio-browser.json`)
@@ -186,7 +188,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
         // As when ids wrap around in this PID namespace: the id names a
@@ -202,7 +204,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
   it.effect("leaves a directory whose browser ran on another host", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory, environment } = yield* Launcher.temporaryDirectory
+      const { directory, environment } = yield* Launcher.temporaryDirectory()
       const killed = yield* Launcher.start(yield* standInBrowser(), environment)
       yield* Launcher.kill(killed)
       // Another name, and on Linux another kernel's boot id.
@@ -221,7 +223,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
         yield* rewriteRecord(killed.launchDirectory, (record) => ({ ...record, host: `not-${record.host}` }))
@@ -237,7 +239,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
         yield* rewriteRecord(killed.launchDirectory, (record) => ({ ...record, boot: `not-${record.boot}` }))
@@ -253,7 +255,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
         yield* fileSystem.remove(`${killed.launchDirectory}/xrio-launcher`)
@@ -267,7 +269,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
   it.effect("removes the directory of a launcher killed before its browser started", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory, environment } = yield* Launcher.temporaryDirectory
+      const { directory, environment } = yield* Launcher.temporaryDirectory()
       const killed = yield* Launcher.start(yield* standInBrowser(), environment)
       yield* Launcher.kill(killed)
       // As the record is until the browser starts: this host alone.
@@ -286,7 +288,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
         // As a launcher starting: its record names this host alone, and its
@@ -315,7 +317,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
   it.effect("removes what a removal cut short left", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory
+      const { directory } = yield* Launcher.temporaryDirectory()
       // As a removal leaves it: renamed once judged abandoned, partly removed.
       const removing = yield* fileSystem.makeTempDirectory({ directory, prefix: "xrio-removed-" })
       yield* fileSystem.writeFileString(`${removing}/Local State`, "{}")
@@ -324,10 +326,44 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       assert.isFalse(yield* fileSystem.exists(removing))
     }))
 
+  // A temporary directory given through a link and `..`: the system reads
+  // `link/..` as the link's target's parent, `real`, where `path.join` would
+  // read it as the directory the link is in.
+  it.effect.skipIf(process.platform === "win32")(
+    "removes what it listed by the path it listed it at, and moves aside there, given a directory through a link and ..",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        yield* fileSystem.makeDirectory(`${directory}/real/inner`, { recursive: true })
+        yield* fileSystem.symlink(`${directory}/real/inner`, `${directory}/link`)
+        const listed = `${directory}/real/xrio-removed-listed`
+        yield* fileSystem.makeDirectory(listed)
+        // A launch's directory whose launcher has ended before its browser started, its socket's place refusing
+        // connections, as a file there does, which is moved aside before it is removed.
+        const abandoned = `${directory}/real/xrio-browser-abandoned`
+        yield* fileSystem.makeDirectory(abandoned)
+        yield* fileSystem.writeFileString(`${abandoned}/xrio-browser.json`, JSON.stringify({ host: hostname() }))
+        yield* fileSystem.writeFileString(`${abandoned}/xrio-launcher`, "")
+        // Of the same names, beside the link, which the listing does not reach, each holding something of its own.
+        const beside = [`${directory}/xrio-removed-listed`, `${directory}/xrio-removed-abandoned`]
+        for (const folder of beside) {
+          yield* fileSystem.makeDirectory(folder)
+          yield* fileSystem.writeFileString(`${folder}/kept`, "its own")
+        }
+
+        yield* UserDataDir.removeAbandoned(`${directory}/link/..`)
+        assert.isFalse(yield* fileSystem.exists(listed))
+        assert.isFalse(yield* fileSystem.exists(abandoned), "moved aside in the folder listed, and removed")
+        for (const folder of beside) assert.deepStrictEqual(yield* fileSystem.readDirectory(folder), ["kept"])
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(`${directory}/real`), ["inner"])
+      })
+  )
+
   it.effect("keeps the browser's user data and temporary directories apart from the launch's own files", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory
+      const { directory } = yield* Launcher.temporaryDirectory()
       const { launchDirectory, temporaryDirectory, userDataDir } = yield* UserDataDir.make(directory)
       assert.strictEqual(userDataDir, join(launchDirectory, "user-data"))
       assert.strictEqual(temporaryDirectory, join(launchDirectory, "tmp"))
@@ -335,7 +371,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       assert.deepStrictEqual(yield* fileSystem.readDirectory(temporaryDirectory), [])
       assert.deepStrictEqual(
         (yield* fileSystem.readDirectory(launchDirectory)).toSorted(),
-        process.platform === "win32" ? ["tmp", "user-data"] : ["tmp", "user-data", "xrio-browser.json", "xrio-launcher"]
+        process.platform === "win32"
+          ? ["tmp", "user-data", "xrio-launcher"]
+          : ["tmp", "user-data", "xrio-browser.json", "xrio-launcher"]
       )
     }))
 
@@ -345,7 +383,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory } = yield* Launcher.temporaryDirectory
+        const { directory } = yield* Launcher.temporaryDirectory()
         const scope = yield* Scope.make()
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
         const { launchDirectory } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
@@ -372,7 +410,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const launched = yield* Launcher.start(yield* standInBrowser(), environment)
         // Enough files that the removal is still going on when the kill lands.
         yield* Effect.forEach(
@@ -400,7 +438,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
   it.effect("leaves a link named as a removal, and what it points to", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory
+      const { directory } = yield* Launcher.temporaryDirectory()
       // As another user could make one in a shared temporary directory.
       const target = yield* fileSystem.makeTempDirectory({ directory })
       yield* fileSystem.symlink(target, `${directory}/xrio-removed-link`)
@@ -415,7 +453,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* Launcher.temporaryDirectory
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(yield* standInBrowser(), environment, { neverCollected: true })
         yield* Launcher.kill(killed)
         yield* UserDataDir.removeAbandoned(directory)
@@ -429,7 +467,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
   it.effect("removes its directory when its scope closes", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory
+      const { directory } = yield* Launcher.temporaryDirectory()
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const { userDataDir } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
@@ -438,10 +476,215 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
       assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
     }))
 
+  it.effect.skipIf(process.platform === "win32")(
+    "puts back a file another process puts at its launch's path before the close moves it, and removes it nowhere",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // The real file system, but right before the close moves its directory aside, a file of another's takes its
+        // place.
+        let replaced = ""
+        const replacing: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            Effect.suspend(() => {
+              if (replaced !== "" || !basename(to).startsWith("xrio-removed-")) return fileSystem.rename(from, to)
+              replaced = from
+              return fileSystem.rename(from, join(directory, "replaced")).pipe(
+                Effect.andThen(fileSystem.writeFileString(from, "another's")),
+                Effect.andThen(fileSystem.rename(from, to))
+              )
+            })
+        }
+        const scope = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(scope),
+          Effect.provideService(FileSystem.FileSystem, replacing)
+        )
+        yield* Scope.close(scope, Exit.void)
+
+        assert.strictEqual(replaced, launchDirectory, "replaced as it closed")
+        assert.strictEqual(yield* fileSystem.readFileString(launchDirectory), "another's", "put back as it was")
+        assert.deepStrictEqual(
+          (yield* fileSystem.readDirectory(directory)).filter((name) => name.startsWith("xrio-removed-")),
+          [],
+          "nothing left under a name to remove"
+        )
+      })
+  )
+
+  it.effect.skipIf(process.platform === "win32")(
+    "leaves a file another process puts at its launch's path before the close moves it, when it cannot look at what it moved",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // As the case above, but the look at what was moved is refused.
+        let replaced = ""
+        const replacing: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            Effect.suspend(() => {
+              if (replaced !== "" || !basename(to).startsWith("xrio-removed-")) return fileSystem.rename(from, to)
+              replaced = from
+              return fileSystem.rename(from, join(directory, "replaced")).pipe(
+                Effect.andThen(fileSystem.writeFileString(from, "another's")),
+                Effect.andThen(fileSystem.rename(from, to))
+              )
+            }),
+          lstat: (path) =>
+            basename(path).startsWith("xrio-removed-")
+              ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "lstat",
+                  pathOrDescriptor: path
+                })
+              )
+              : fileSystem.lstat(path)
+        }
+        const scope = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(scope),
+          Effect.provideService(FileSystem.FileSystem, replacing)
+        )
+        yield* Scope.close(scope, Exit.void)
+
+        assert.strictEqual(replaced, launchDirectory, "replaced as it closed")
+        assert.strictEqual(yield* fileSystem.readFileString(Launcher.removalOf(launchDirectory)), "another's", "left")
+      })
+  )
+
+  it.effect.skipIf(process.platform === "win32")(
+    "leaves a file another process puts at its launch's path when the close cannot move it aside",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // The real file system, but right before the close moves its directory aside, a file of another's takes its
+        // place, and the move is refused.
+        let replaced = ""
+        const replacing: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            Effect.suspend(() => {
+              if (!basename(to).startsWith("xrio-removed-")) return fileSystem.rename(from, to)
+              replaced = from
+              return fileSystem.rename(from, join(directory, "replaced")).pipe(
+                Effect.andThen(fileSystem.writeFileString(from, "another's")),
+                Effect.andThen(Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "rename",
+                    pathOrDescriptor: from
+                  })
+                ))
+              )
+            })
+        }
+        const scope = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(scope),
+          Effect.provideService(FileSystem.FileSystem, replacing)
+        )
+        yield* Scope.close(scope, Exit.void)
+
+        assert.strictEqual(replaced, launchDirectory, "replaced as it closed")
+        assert.strictEqual(yield* fileSystem.readFileString(launchDirectory), "another's", "left as it was")
+      })
+  )
+
+  it.effect.skipIf(process.platform === "win32")(
+    "removes a link another process puts at its launch's path after the close looks at it as itself, and nothing it points to",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        const target = `${directory}/target`
+        yield* fileSystem.makeDirectory(target)
+        yield* fileSystem.writeFileString(`${target}/kept`, "another's")
+        // The real file system, but the close's move aside is refused, and once its removal in place has looked at
+        // the directory, a link to a folder of another's takes its place.
+        let refused = ""
+        let replaced = false
+        const replacing: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            Effect.suspend(() => {
+              if (!basename(to).startsWith("xrio-removed-")) return fileSystem.rename(from, to)
+              refused = from
+              return Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "rename",
+                  pathOrDescriptor: from
+                })
+              )
+            }),
+          lstat: (path) =>
+            Effect.tap(fileSystem.lstat(path), () =>
+              Effect.suspend(() => {
+                if (replaced || path !== refused) return Effect.void
+                replaced = true
+                return fileSystem.rename(path, join(directory, "replaced")).pipe(
+                  Effect.andThen(fileSystem.symlink(target, path))
+                )
+              }))
+        }
+        const scope = yield* Scope.make()
+        yield* UserDataDir.make(directory).pipe(
+          Scope.provide(scope),
+          Effect.provideService(FileSystem.FileSystem, replacing)
+        )
+        yield* Scope.close(scope, Exit.void)
+
+        assert.isTrue(replaced, "replaced after the look")
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(target), ["kept"], "nothing removed through the link")
+      })
+  )
+
+  it.effect.skipIf(process.platform !== "linux")(
+    "removes its launch's directory with an entry whose name is no UTF-8, when it cannot move it aside",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // The real file system, but the close's move aside is refused, so that it removes the directory in place.
+        const refusing: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            basename(to).startsWith("xrio-removed-")
+              ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "rename",
+                  pathOrDescriptor: from
+                })
+              )
+              : fileSystem.rename(from, to)
+        }
+        const scope = yield* Scope.make()
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(scope),
+          Effect.provideService(FileSystem.FileSystem, refusing)
+        )
+        // Linux keeps a name's bytes as given; 0xff is in no UTF-8 text.
+        writeFileSync(Buffer.concat([Buffer.from(`${launchDirectory}/`), Buffer.from([0x6e, 0xff])]), "")
+        yield* Scope.close(scope, Exit.void)
+
+        assert.isFalse(yield* fileSystem.exists(launchDirectory), "removed, the entry with it")
+      })
+  )
+
   it.effect("moves its directory aside while its launcher's socket still answers", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory
+      const { directory } = yield* Launcher.temporaryDirectory()
       // The real file system, which notes, for every directory it moves,
       // whether a launcher's socket in it still answers.
       const answered = new Map<string, boolean>()
@@ -466,7 +709,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
   it.effect("removes in place a directory whose removal name another entry holds, and leaves that entry", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory
+      const { directory } = yield* Launcher.temporaryDirectory()
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const { launchDirectory } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))

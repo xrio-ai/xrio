@@ -829,7 +829,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         const fileSystem = yield* FileSystem.FileSystem
         // A temporary directory of this test's own, so that no other file's
         // launch removes what this one leaves for its own launch to remove.
-        const { environment } = yield* Launcher.temporaryDirectory
+        const { environment } = yield* Launcher.temporaryDirectory()
         const killed = yield* Launcher.start(executablePath ?? "", environment)
         // As a SIGKILL of the Engine alone does, and a supervisor that starts
         // it again at once: the browser is still closing, which takes seconds

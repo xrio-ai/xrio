@@ -21,7 +21,9 @@ const launchOf = (
   browserContextId: "context",
   ...processes,
   launcherStarted: starts.launcherStarted ?? startOf(processes.launcher),
-  browserStarted: starts.browserStarted ?? startOf(processes.browser)
+  browserStarted: starts.browserStarted ?? startOf(processes.browser),
+  // No case here ends one this way.
+  endAtOnce: Effect.die("a launch no launcher started")
 })
 
 /**
@@ -57,7 +59,7 @@ const groupOf = (processId: number) => {
 describe("the tests' launcher, as it signals", () => {
   it.live("starts a launcher in this process's own process group, not one it leads", () =>
     Effect.gen(function*() {
-      const { environment } = yield* Launcher.temporaryDirectory
+      const { environment } = yield* Launcher.temporaryDirectory()
       const launched = yield* Launcher.start(yield* standInBrowser(), environment)
       assert.strictEqual(
         groupOf(launched.launcher),

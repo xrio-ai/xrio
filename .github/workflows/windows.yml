@@ -172,6 +172,58 @@ jobs:
         shell: pwsh
         run: infra/ci-runner/test-run-as-account.ps1
 
+  driver:
+    name: Windows, the driver's tests
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+      && contains(github.event.pull_request.labels.*.name, 'windows')
+      && (github.event.action != 'labeled' || github.event.label.name == 'windows'))
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start the listener watch
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
+      # Node with node:ffi, as the Engine's job says, through which the
+      # spawner finds taskkill.exe.
+      - name: Install Node and pnpm
+        run: bash infra/ci-runner/install-windows-tools.sh node
+      - run: pnpm install --frozen-lockfile
+      - name: Test the driver
+        run: |
+          left_out=(
+            # Stand-in browsers that are shell scripts, started by their #!
+            # line, which Windows does not start; a named pipe made with
+            # mkfifo; and Linux's own /proc. The cases of a browser's close on
+            # Windows are in WindowsClose.test.ts.
+            packages/driver/test/Browser.test.ts
+            # A launch's directory held by a Unix socket and judged by its
+            # record, as on Linux and macOS; processes signalled by process
+            # group; and modes. The cases of the sweep on Windows are in
+            # WindowsAbandoned.test.ts.
+            packages/driver/test/UserDataDir.test.ts
+            # The tests' launcher as it signals, by ps, which Windows does not
+            # have, and by process group.
+            packages/driver/test/Launcher.test.ts
+            # A browser stood in for by /bin/sh.
+            packages/driver/test/PipeTransport.test.ts
+          )
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
+          node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 --reporter=default --reporter=json --outputFile.json=vitest-driver.json packages/driver/ --except "${left_out[@]}"
+      - name: Stop the listener watch
+        if: always()
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 stop "$env:RUNNER_TEMP\listeners"
+
   others:
     name: Windows, the CLI's, the contract's and the SDKs' tests
     if: >-

@@ -18,7 +18,6 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { access, constants, open } from "node:fs/promises"
 import { connect as connectSocket, type Socket } from "node:net"
-import { tmpdir } from "node:os"
 import { basename } from "node:path"
 import * as CallerText from "./CallerText.ts"
 import * as Connection from "./Connection.ts"
@@ -1302,10 +1301,18 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const startTimeout = options.startTimeout ?? defaultStartTimeout
 
   // Where `make` puts the launch's directory, and so where earlier ones are.
-  const systemTemporaryDirectory = tmpdir()
-  yield* UserDataDir.removeAbandoned(systemTemporaryDirectory)
+  const launchFolder = yield* UserDataDir.launchFolder().pipe(
+    Effect.mapError((error) =>
+      new BrowserLaunchError({
+        message: `A launch on Windows makes its directory in LOCALAPPDATA's Temp folder, and has none: ${error.reason}`,
+        stderr: "",
+        cause: error
+      })
+    )
+  )
+  yield* UserDataDir.removeAbandoned(launchFolder)
 
-  const { launchDirectory, temporaryDirectory, userDataDir } = yield* UserDataDir.make(systemTemporaryDirectory).pipe(
+  const { launchDirectory, temporaryDirectory, userDataDir } = yield* UserDataDir.make(launchFolder).pipe(
     Effect.mapError((cause) =>
       new BrowserLaunchError({ message: "Could not create the launch's directory", stderr: "", cause })
     )
@@ -1495,13 +1502,16 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * the system folder, of the browser and its child processes; where that
  * folder cannot be read, Windows refuses to start `taskkill.exe`, or
  * `taskkill.exe` exits with an error, Node's own kill stops the browser
- * alone, and its child processes can be left running. First, on Linux and
- * macOS, it removes the
+ * alone, and its child processes can be left running. First, it removes the
  * temporary profiles left by launchers killed before they could remove them,
- * without waiting for their browsers to close: a profile whose browser is
- * still closing in this PID namespace goes once it has, while this browser
- * runs, and one whose browser runs in another goes at once, behind an empty
- * file. See `UserDataDir.removeAbandoned`. On Linux, once the browser
+ * without waiting for their browsers to close: on Linux and macOS, a
+ * profile whose browser is still closing in this PID namespace goes once it
+ * has, while this browser runs, and one whose browser runs in another goes
+ * at once, behind an empty file; on Windows, in this user's own temporary
+ * folder, where it makes its own (`UserDataDir.launchFolder`), one that its launcher held and in
+ * which no process keeps a file open any longer goes, behind a placeholder
+ * at its path, and one in which a process still does is left to a later
+ * launch. See `UserDataDir.removeAbandoned`. On Linux, once the browser
  * answers, it warns if the network service runs without its sandbox: see
  * `checkNetworkServiceSandbox`.
  */

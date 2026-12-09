@@ -7,8 +7,9 @@
  *
  *   node scripts/build.ts [--release-list LIST]
  *
- * - `dist/main.js`, the command, the content package's two worker scripts
- *   and the Engine's, which it starts by path, as entry points of their own,
+ * - `dist/main.js`, the command, the content package's two worker scripts,
+ *   the Engine's and the driver's, which it starts by path, as entry points
+ *   of their own,
  *   with the modules they share beside them: all in one folder, so that
  *   every lookup a module makes from its own file, as `../package.json`,
  *   `../skill/SKILL.md` and `../personas` are, reaches the package's root
@@ -40,6 +41,7 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import * as WorkspaceFiles from "@xrio-dev/content/Files"
+import * as WorkspaceDriverScripts from "@xrio-dev/driver/Scripts"
 import { personaLibraryFolder } from "@xrio-dev/engine/Files"
 import * as WorkspaceScripts from "@xrio-dev/engine/Scripts"
 import { Console, Effect, FileSystem, Option, Path, Schema } from "effect"
@@ -49,6 +51,7 @@ import { type Plugin, rolldown } from "rolldown"
 import * as WorkspaceOutputScripts from "../src/OutputScripts.ts"
 import { pinFileName } from "../src/PinnedBuild.ts"
 import { widevineShips } from "../src/WidevineRelease.ts"
+import * as BundledDriverScripts from "./BundledDriverScripts.ts"
 import * as BundledFiles from "./BundledFiles.ts"
 import * as BundledOutputScripts from "./BundledOutputScripts.ts"
 import * as BundledScripts from "./BundledScripts.ts"
@@ -69,7 +72,8 @@ const outputs = ["dist", "personas", "cmaps", noticesFileName, pinFileName] as c
  * Each module the bundle takes another in the place of, with that other: the
  * workspace modules of where scripts the bundle starts are, the content
  * package's (`Files.ts`, and `BundledFiles.ts` in its place), the
- * Engine's (`Scripts.ts`, and `BundledScripts.ts`) and the CLI's own
+ * Engine's (`Scripts.ts`, and `BundledScripts.ts`), the driver's
+ * (`Scripts.ts`, and `BundledDriverScripts.ts`) and the CLI's own
  * (`OutputScripts.ts`, and `BundledOutputScripts.ts`); and, while
  * `widevineShips` is off, the Widevine commands (`WidevineCommand.ts`, and
  * `NoWidevineCommand.ts`).
@@ -82,6 +86,10 @@ const bundledInPlace: ReadonlyMap<string, string> = new Map([
   [
     fileURLToPath(import.meta.resolve("@xrio-dev/engine/Scripts")),
     fileURLToPath(new URL("./BundledScripts.ts", import.meta.url))
+  ],
+  [
+    fileURLToPath(import.meta.resolve("@xrio-dev/driver/Scripts")),
+    fileURLToPath(new URL("./BundledDriverScripts.ts", import.meta.url))
   ],
   [
     fileURLToPath(new URL("../src/OutputScripts.ts", import.meta.url)),
@@ -114,8 +122,8 @@ const bundledModulesInPlace: Plugin = {
 }
 
 const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
-  // An entry point is written as `<name>.js`, by the name `BundledFiles.ts`, `BundledScripts.ts` or
-  // `BundledOutputScripts.ts` gives its file.
+  // An entry point is written as `<name>.js`, by the name `BundledFiles.ts`, `BundledScripts.ts`,
+  // `BundledDriverScripts.ts` or `BundledOutputScripts.ts` gives its file.
   const entryName = (bundled: URL) => path.basename(fileURLToPath(bundled), ".js")
   const written = yield* Effect.acquireUseRelease(
     Effect.tryPromise({
@@ -127,6 +135,9 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
             [entryName(BundledFiles.workerScript)]: fileURLToPath(WorkspaceFiles.workerScript),
             [entryName(BundledFiles.memoryWatchScript)]: fileURLToPath(WorkspaceFiles.memoryWatchScript),
             [entryName(BundledScripts.entryCallsWorkerScript)]: fileURLToPath(WorkspaceScripts.entryCallsWorkerScript),
+            [entryName(BundledDriverScripts.directoryCallsWorkerScript)]: fileURLToPath(
+              WorkspaceDriverScripts.directoryCallsWorkerScript
+            ),
             [entryName(BundledOutputScripts.outputWriterScript)]: fileURLToPath(
               WorkspaceOutputScripts.outputWriterScript
             )

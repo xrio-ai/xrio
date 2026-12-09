@@ -33,11 +33,14 @@ const decodeLaunched = Schema.decodeUnknownEffect(Schema.fromJsonString(Launched
  * does, headless or, given `headed`, with windows, opens the test server's
  * `/stores` page in a BrowserContext of its own, which Xrio Browser keeps on
  * disk as a Session's, waits until the page has stored its data, and keeps
- * both until it is stopped. On SIGTERM, it closes them.
+ * both until it is stopped. On SIGTERM, it closes them. On a line on its
+ * standard input, it ends at once, running no finalizer, as a kill leaves
+ * it, closing nothing (`endAtOnce`).
  */
 const main = Effect.gen(function*() {
   const [executablePath, mode] = process.argv.slice(2)
   if (executablePath === undefined) return yield* Effect.die("usage: node Launcher.ts <browser> [headed]")
+  process.stdin.once("data", () => process.exit(137))
   const { connection, userDataDir } = yield* Browser.launch({
     executablePath,
     headless: mode !== "headed",
@@ -121,6 +124,10 @@ export const start = Effect.fn("Launcher.start")(function*(
   // have the start of the process given it read for it, a stated limit.
   const started: Started = {
     ...launched,
+    endAtOnce: Stream.run(Stream.make(new TextEncoder().encode("end\n")), handle.stdin).pipe(
+      Effect.andThen(untilEnded(launched.launcher)),
+      Effect.asVoid
+    ),
     parent: neverCollected ? handle.pid : process.pid,
     launcherStarted: startOf(launched.launcher),
     browserStarted: startOf(launched.browser)
@@ -130,10 +137,15 @@ export const start = Effect.fn("Launcher.start")(function*(
 
 /**
  * A launcher `start` started: what it printed; the process that is its
- * parent, the one that collects it once it ends; and, on Linux, when the
- * launcher and its browser started, as `start` read them.
+ * parent, the one that collects it once it ends; on Linux, when the
+ * launcher and its browser started, as `start` read them; and `endAtOnce`,
+ * which ends the launcher alone, as a kill of it would, by a line on its
+ * standard input rather than a signal by its process id, which Windows
+ * could have given another process, and waits until it has ended. Its
+ * browser outlives it if it can.
  */
 export type Started = typeof Launched.Type & {
+  readonly endAtOnce: Effect.Effect<void, unknown, FileSystem.FileSystem>
   readonly parent: number
   readonly launcherStarted: string | undefined
   readonly browserStarted: string | undefined
@@ -234,12 +246,47 @@ export const killBrowser = Effect.fn("Launcher.killBrowser")(function*(launched:
 
 /**
  * A temporary directory of the test's own, removed with its scope, and an
- * environment whose `TMPDIR` names it, for launchers whose launches only
- * this test's should see.
+ * environment whose `TMPDIR`, and on Windows `TEMP` and `TMP`, name it, for
+ * launchers whose launches only this test's should see. On Windows, where a
+ * launch makes its directory in `%LOCALAPPDATA%\Temp` whatever `TEMP` says
+ * (`UserDataDir.launchFolder`), it is the `Temp` folder of a folder the
+ * environment names as `LOCALAPPDATA`.
  */
-export const temporaryDirectory = Effect.gen(function*() {
-  const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-  return { directory, environment: { ...process.env, TMPDIR: directory } }
+export const temporaryDirectory = Effect.fn("Launcher.temporaryDirectory()")(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const made = yield* fileSystem.makeTempDirectoryScoped()
+  if (process.platform !== "win32") {
+    return { directory: made, environment: { ...process.env, TMPDIR: made, TEMP: made, TMP: made } }
+  }
+  const directory = join(made, "Temp")
+  yield* fileSystem.makeDirectory(directory)
+  return { directory, environment: { ...process.env, LOCALAPPDATA: made, TEMP: directory, TMP: directory } }
+})
+
+/** Sets the environment variable `name` to `value`, or unsets it, until the scope closes, which sets it back. */
+export const withVariable = Effect.fn("Launcher.withVariable")(function*(name: string, value: string | undefined) {
+  const set = (to: string | undefined) =>
+    Effect.sync(() => {
+      if (to === undefined) delete process.env[name]
+      else process.env[name] = to
+    })
+  yield* Effect.acquireRelease(Effect.sync(() => process.env[name]).pipe(Effect.tap(() => set(value))), set)
+})
+
+/**
+ * Sets `LOCALAPPDATA`, in this process, to a folder of the test's own with a
+ * `Temp` folder in it, until the scope closes, so that the test's launches on
+ * Windows make their directories, and sweep, there
+ * (`UserDataDir.launchFolder`), never in the user's own. Gives that `Temp`
+ * folder.
+ */
+export const ownLocalAppData = Effect.fn("Launcher.ownLocalAppData")(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const made = yield* fileSystem.makeTempDirectoryScoped()
+  const folder = join(made, "Temp")
+  yield* fileSystem.makeDirectory(folder)
+  yield* withVariable("LOCALAPPDATA", made)
+  return folder
 })
 
 /** Where a launch's directory is moved before it is removed. */
