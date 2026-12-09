@@ -404,9 +404,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned on Win
           "the launcher's file stays beside what could not go"
         )
 
+        // Windows refused to move it aside while the holder ran in it, so it is still at its own path, which the sweep
+        // leaves an empty file at.
         yield* Scope.close(holding, Exit.void)
         yield* UserDataDir.removeAbandoned(directory)
-        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [basename(launchDirectory)])
+        assert.strictEqual(yield* fileSystem.readFileString(launchDirectory), "", "an empty file in its place")
       }),
     { timeout: 30_000 }
   )
