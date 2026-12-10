@@ -656,22 +656,25 @@ const nowhere: Location = { country: undefined, city: undefined, timezone: undef
 export const presentsPersonasOn = (platform: NodeJS.Platform): boolean => platform === "linux"
 
 /**
+ * Why a build's Persona library was refused, as a clause: the entry refused
+ * and why, which the library's error gives in place of a message. The entry
+ * can be the library's folder, beside the browser's path, and the reason can
+ * repeat it, so both are cut as a launch's message cuts that path. A
+ * Session's refusal and `xrio`'s line for an Engine that could not start
+ * both say it so.
+ */
+export const libraryRefusal = (error: PersonaLibrary.PersonaLibraryError): string =>
+  `the Persona library's ${CallerText.withoutPlainTextSecrets(error.entry)} does not fit this browser: ${
+    CallerText.withoutPlainTextSecrets(error.reason)
+  }`
+
+/**
  * Why a browser the pool launched for a Session could not start, in its
- * error's own words: a launch's message, or the library entry a build's
- * Persona library was refused for and why, which that error gives in place
- * of a message. The entry can be the library's folder, beside the browser's
- * path, and the reason can repeat it, so both are cut as a launch's message
- * cuts that path: a client of the Engine reads them. An error a launch gains
- * fails to compile here until it has its words.
+ * error's own words. An error a launch gains fails to compile here until it
+ * has its words.
  */
 const launchProblem = (error: Browser.BrowserLaunchError | PersonaLibrary.PersonaLibraryError): string =>
-  Match.valueTags(error, {
-    BrowserLaunchError: (launch) => launch.message,
-    PersonaLibraryError: (library) =>
-      `the Persona library's ${CallerText.withoutPlainTextSecrets(library.entry)} does not fit this browser: ${
-        CallerText.withoutPlainTextSecrets(library.reason)
-      }`
-  })
+  Match.valueTags(error, { BrowserLaunchError: (launch) => launch.message, PersonaLibraryError: libraryRefusal })
 
 /** The one value `values` hold, if they hold one alone. */
 const onlyOf = <A>(values: ReadonlyArray<A>): Option.Option<A> => {

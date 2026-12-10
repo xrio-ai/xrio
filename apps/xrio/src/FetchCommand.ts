@@ -28,6 +28,7 @@ import {
   failWithBody,
   sayNoScreenshot,
   screenshotNotWritten,
+  sentence,
   warn,
   writeContent,
   writeFetched,
@@ -145,7 +146,7 @@ export const startProblem = (
     case "InvalidWebhookAllowEntry":
       return allowProblem(error.entry, reads.webhookAllow)
     case "PersonaLibraryError":
-      return `The Persona library's ${error.entry} does not fit this browser: ${error.reason}`
+      return sentence(SessionPool.libraryRefusal(error))
     case "InvalidSiteLimits":
       return `The Site limits cannot be used: ${error.reason}`
     case "InvalidBrowserLimits":
