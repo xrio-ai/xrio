@@ -877,50 +877,71 @@ const timeoutUnlessEnded = (page: Page, during: string, duration: Duration.Input
 /** How often `readyAfterLoad` looks at the page once its load has been held long enough. */
 const readyCheckMs = 100
 
+/** The last document asked for in each frame, by the frame's id, as `askedDocuments` hears their requests. */
+type AskedDocuments = Ref.Ref<ReadonlyMap<string, Network.LoaderId>>
+
+/**
+ * Hears, until the calling scope closes, each document a frame of `page`
+ * asks for, from its request on, though it has not yet begun, keeping the
+ * last of each frame. Started before a navigation, so that a request the
+ * browser reports before it answers the navigation is heard too.
+ */
+const askedDocuments = Effect.fn("Page.askedDocuments")(function*(page: Page) {
+  const asked: AskedDocuments = yield* Ref.make<ReadonlyMap<string, Network.LoaderId>>(new Map())
+  const requests = yield* page.listenAll(["Network.requestWillBeSent"])
+  yield* requests.pipe(
+    Stream.runForEach(({ params }) =>
+      params.type === "Document" && params.frameId !== undefined
+        ? Ref.update(asked, (before) => new Map([...before, [params.frameId ?? "", params.loaderId]]))
+        : Effect.void
+    ),
+    Effect.forkScoped
+  )
+  return asked
+})
+
 /**
  * Waits until the page navigated in `frameId` is ready as `ready` says
  * (`ReadyAfterLoad`), as `navigate`'s events record it in `progress` and
- * `loaded`. Each document of the main frame asked for is heard from its
- * request on, so that one a script asks for in place of the current
- * document holds the wait, though it has not yet begun. Never fails: it
- * ends only once the page is ready.
+ * `loaded`, and `asked` the documents its frames asked for: one the main
+ * frame asks for in place of the current document holds the wait, though
+ * it has not yet begun. The page is read again after its selector is
+ * checked, so that a document asked for or begun during the check is not
+ * taken for the one checked. Never fails: it ends only once the page is
+ * ready.
  */
-const readyAfterLoad = (
+const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
   page: Page,
   frameId: PageDomain.FrameId,
   progress: Ref.Ref<Progress>,
   loaded: Ref.Ref<{ readonly loaderId: Network.LoaderId; readonly atMs: number } | undefined>,
+  asked: AskedDocuments,
   ready: ReadyAfterLoad
-) =>
-  Effect.gen(function*() {
-    // The last document of the main frame asked for, which a scripted navigation away from the current one names.
-    const asked = yield* Ref.make<Network.LoaderId | undefined>(undefined)
-    const requests = yield* page.listenAll(["Network.requestWillBeSent"])
-    yield* requests.pipe(
-      Stream.runForEach(({ params }) =>
-        params.type === "Document" && params.frameId === frameId ? Ref.set(asked, params.loaderId) : Effect.void
-      ),
-      Effect.forkScoped
-    )
-    while (true) {
-      const current = yield* Ref.get(progress)
-      const load = yield* Ref.get(loaded)
-      const other = yield* Ref.get(asked)
-      const held = load !== undefined && load.loaderId === current.loaderId &&
+) {
+  // Whether the current document has loaded and no other was asked for in its place since, with when it loaded.
+  const heldSince = Effect.gen(function*() {
+    const current = yield* Ref.get(progress)
+    const load = yield* Ref.get(loaded)
+    const other = (yield* Ref.get(asked)).get(frameId)
+    return load !== undefined && load.loaderId === current.loaderId &&
         (other === undefined || other === current.loaderId)
-      if (held) {
-        const left = load.atMs + ready.heldMs - (yield* nowMs)
-        if (left > 0) {
-          yield* Effect.sleep(Duration.millis(Math.min(left, readyCheckMs)))
-          continue
-        }
-        const holds = yield* hasSelector(page, ready.selector).pipe(Effect.orElseSucceed(() => false))
-        // Read again after the check, so that a document that began meanwhile is not taken for the one checked.
-        if (holds && (yield* Ref.get(progress)).loaderId === current.loaderId) return
+      ? load
+      : undefined
+  })
+  while (true) {
+    const load = yield* heldSince
+    if (load !== undefined) {
+      const left = load.atMs + ready.heldMs - (yield* nowMs)
+      if (left > 0) {
+        yield* Effect.sleep(Duration.millis(Math.min(left, readyCheckMs)))
+        continue
       }
-      yield* Effect.sleep(Duration.millis(readyCheckMs))
+      const holds = yield* hasSelector(page, ready.selector).pipe(Effect.orElseSucceed(() => false))
+      if (holds && (yield* heldSince)?.loaderId === load.loaderId) return
     }
-  }).pipe(Effect.scoped)
+    yield* Effect.sleep(Duration.millis(readyCheckMs))
+  }
+})
 
 /**
  * Navigates the page and waits for it to load and the network to go quiet,
@@ -942,6 +963,8 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     // One subscription, so that events arrive in the browser's order, made
     // before navigating, so that none is missed.
     const events = yield* page.listenAll(navigationEvents)
+    // The documents asked for, heard from before the navigation, for `readyAfterLoad`.
+    const asked = options.readyAfterLoad === undefined ? undefined : yield* askedDocuments(page)
     const sentRequests = yield* watchSentRequests(page)
     // A crashed renderer leaves the navigation's command unanswered, which
     // would otherwise wait out `maxWait`: the crash ends it at once.
@@ -992,9 +1015,9 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     const loaded = yield* Ref.make<{ readonly loaderId: Network.LoaderId; readonly atMs: number } | undefined>(
       undefined
     )
-    const ready = options.readyAfterLoad === undefined
+    const ready = options.readyAfterLoad === undefined || asked === undefined
       ? Effect.never
-      : readyAfterLoad(page, started.frameId, progress, loaded, options.readyAfterLoad)
+      : readyAfterLoad(page, started.frameId, progress, loaded, asked, options.readyAfterLoad)
     const settled = yield* Effect.gen(function*() {
       const readyFirst = yield* Effect.raceFirst(
         events.pipe(

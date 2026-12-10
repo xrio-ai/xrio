@@ -767,6 +767,77 @@ describe("Page.navigate", () => {
       })
     }))
 
+  it.effect("holds the wait for a document the page asked for before the browser answered the navigation", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage({})
+      const fiber = yield* Effect.forkChild(
+        Page.navigate(page, "https://a.test/", { maxWait, readyAfterLoad: { selector: "#ready", heldMs: 1_000 } })
+      )
+      const command = yield* browser.waitFor("Page.navigate")
+      // The page loads, and its script asks for the next document, all before the browser answers the command.
+      for (const [loaderId, url] of [["L1", "https://a.test/"], ["L2", "https://a.test/next"]] as const) {
+        const { method, params } = documentRequest(loaderId, url)
+        if (loaderId === "L2") {
+          yield* responded("https://a.test/", 200)
+          yield* committed("https://a.test/")
+          yield* lifecycle("init")
+          yield* lifecycle("load")
+        }
+        yield* browser.emit(method, params, "S1")
+      }
+      yield* browser.reply({ id: command.id, result: { frameId: "F1", loaderId: "L1" }, sessionId: "S1" })
+      yield* drain
+      yield* TestClock.adjust("2 seconds")
+      yield* drain
+      assert.isUndefined(fiber.pollUnsafe(), "while the next document has not begun")
+      yield* responded("https://a.test/next", 200, "L2")
+      yield* committed("https://a.test/next", "L2")
+      yield* lifecycle("init", "L2")
+      yield* lifecycle("load", "L2")
+      yield* drain
+      yield* TestClock.adjust("1100 millis")
+      yield* drain
+      assert.strictEqual((yield* Fiber.join(fiber)).url, "https://a.test/next")
+    }))
+
+  it.effect("holds the wait for a document the page asks for while its selector is checked", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        unanswered: ["DOM.querySelector"]
+      })
+      const fiber = yield* Effect.forkChild(
+        Page.navigate(page, "https://a.test/", { maxWait, readyAfterLoad: { selector: "#ready", heldMs: 1_000 } })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      yield* drain
+      yield* TestClock.adjust("1 second")
+      // The hold is over, and the page's selector is being checked when its script asks for the next document.
+      const check = yield* browser.waitFor("DOM.querySelector")
+      const { method, params } = documentRequest("L2", "https://a.test/next")
+      yield* browser.emit(method, params, "S1")
+      yield* drain
+      yield* browser.reply({ id: check.id, result: { nodeId: 5 }, sessionId: "S1" })
+      yield* drain
+      yield* TestClock.adjust("2 seconds")
+      yield* drain
+      assert.isUndefined(fiber.pollUnsafe(), "while the next document has not begun")
+      yield* responded("https://a.test/next", 200, "L2")
+      yield* committed("https://a.test/next", "L2")
+      yield* lifecycle("init", "L2")
+      yield* lifecycle("load", "L2")
+      yield* drain
+      yield* TestClock.adjust("1 second")
+      const next = yield* browser.waitFor("DOM.querySelector")
+      yield* browser.reply({ id: next.id, result: { nodeId: 6 }, sessionId: "S1" })
+      yield* drain
+      assert.strictEqual((yield* Fiber.join(fiber)).url, "https://a.test/next")
+    }))
+
   it.effect("fails with the connection's own closing when it closes on a defect while the page loads", () =>
     Effect.gen(function*() {
       const { browser, committed, page } = yield* openPage()
