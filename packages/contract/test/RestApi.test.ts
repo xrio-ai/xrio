@@ -185,8 +185,13 @@ describe("RestApi", () => {
   it("says which attempt a blocked error's details are of, when the time ran out during one the site had not answered", () => {
     assert.strictEqual(spec.components.schemas["BlockedError"]?.description, blockedDescription)
     assert.include(blockedDescription, "the last attempt the site sent a response to")
-    // Only a page the site's limits hold stands for the refusal of the page as the server sent it.
-    assert.include(blockedDescription, "When the site's limits, as its Retry-After, hold the page a browser builds")
+    // Only a page the site's limits hold stands for the refusal of the page as the server sent it, and only when
+    // that page was refused.
+    assert.include(
+      blockedDescription,
+      "When the site refused the page as the server sent it, and its limits, as that refusal's Retry-After, hold " +
+        "the page a browser builds"
+    )
     assert.include(blockedDescription, "count to the last attempt that began")
   })
 

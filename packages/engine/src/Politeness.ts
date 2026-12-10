@@ -518,6 +518,11 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     }
   ): NoTurnInTime | undefined => {
     const until = holdPast(read.heldUntil, read.now, deadline)
+    // A hold read once the deadline has come is the Site's limits too, even
+    // one that came after the deadline, as when the request's page took that
+    // long to open while another request was refused: the Site refuses its
+    // requests then, so a caller that turns to another site for a page its
+    // Site holds does so rightly.
     if (until !== undefined) return held(site, until, read)
     if (read.now >= deadline) return noTimeLeft(site)
     if (read.nextStart !== undefined && read.nextStart >= deadline) {

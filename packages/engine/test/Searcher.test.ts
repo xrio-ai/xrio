@@ -2053,7 +2053,7 @@ describe("Searcher's second try", () => {
       const navigation = searcherOnBackends(() => failed)
       assert.deepStrictEqual(yield* navigation.searcher.search(searchNamingNone()).pipe(Effect.flip), failed)
       // A page that could not be loaded as the server sends it is asked for as a browser builds it; an error of
-      // that page's Fetch but a refusal, or a Timeout before any attempt began, ends the Search where it is.
+      // that page's Fetch but a refusal, or a page its Site's limits hold, ends the Search where it is.
       assert.deepStrictEqual(navigation.fetched.map(({ backend, request }) => [backend, request.mode]), [
         [first, "http"],
         [first, "headless"]
