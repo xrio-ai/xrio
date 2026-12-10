@@ -529,12 +529,14 @@ _READ_IN_A_PROCESS = """
 import asyncio, sys
 sys.path.insert(0, sys.argv[1])
 from test_stand_in import read, with_content_type
-print("started", flush=True)
+sys.stdout.buffer.write(b"started\\n")
+sys.stdout.buffer.flush()
 steps, error = asyncio.run(read(sys.argv[2], with_content_type(sys.stdin.buffer.read())))
-print(len(steps), type(error).__name__)
+sys.stdout.buffer.write(f"{len(steps)} {type(error).__name__}\\n".encode())
 """
 """Reads a follow through the client its second argument names, of an answer whose ``Content-Type`` is the bytes it is
-given, once it says it has started, and writes how many steps it gave and its error's class."""
+given, once it says it has started, and writes how many steps it gave and its error's class, as bytes, so that each
+line ends in ``\\n`` on Windows too, where text written to a pipe ends its lines in ``\\r\\n``."""
 
 
 def with_content_type(field: bytes) -> Answer:

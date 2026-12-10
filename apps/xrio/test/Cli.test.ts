@@ -21,7 +21,7 @@ import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { unusedPort } from "@xrio-dev/engine/test/Servers"
 import { Effect, FileSystem, Option, Redacted, Schema, Terminal } from "effect"
 import { spawnSync } from "node:child_process"
-import { dirname } from "node:path"
+import { dirname, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 import { ErrorBody, isFullyQualifiedOn, makeEngineKey, replacementMeaning, webhookSecretForm } from "xrio-contract"
@@ -40,8 +40,20 @@ import { namings } from "./BackendNames.ts"
 import { nameRefused } from "./HeaderReasons.ts"
 import { pressed, quietTerminal, scriptedTerminal, typed, xrio } from "./Xrio.ts"
 
-// A browser that does not exist: nothing in these tests gets as far as starting one.
-const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
+// A browser that does not exist, by a path absolute on this system, on Windows on the current drive: nothing in these
+// tests gets as far as starting one.
+const missingBrowser = resolve("/nonexistent/xrio-browser")
+const noBrowser = ["--browser", missingBrowser]
+
+/**
+ * Whether this system reads the Linux places some cases give `xrio`, such as
+ * a working directory `/work/here` and a home `/home/someone`: `xrio` reads
+ * a place by the system it runs on, and Windows reads such a path as one
+ * from the current drive's root, which it refuses, and joins one with its
+ * own separator. Those cases hold how Linux reads its paths, and are skipped
+ * on Windows, whose reading SettingsWindowsPaths.test.ts holds.
+ */
+const readsLinuxPlaces = process.platform !== "win32"
 
 // What `xrio` tells a user with no location database to do, which no cut of the line may take away.
 const locationDatabaseAdvice = "No location database. Where no setting names one, xrio browser install fetches the "
@@ -103,7 +115,7 @@ describe("xrio fetch, before any page is fetched", () => {
         "https://example.com/",
         ...noBrowser,
         "--location-database",
-        "/nonexistent/location.mmdb"
+        resolve("/nonexistent/location.mmdb")
       ])
       assert.strictEqual(ran.code, engineUnavailable)
       assert.match(ran.stderr, /^xrio: .*(location database|browser)/)
@@ -537,13 +549,15 @@ const ownSettings = {
     XRIO_BROWSER_PATH: undefined,
     XRIO_LOCATION_DATABASE: undefined,
     XRIO_CONFIG: undefined,
-    XRIO_STATE_DIRECTORY: "/work/here/state",
-    XRIO_BROWSER_DIRECTORY: "/work/here/browsers",
+    XRIO_STATE_DIRECTORY: resolve("/work/here/state"),
+    XRIO_BROWSER_DIRECTORY: resolve("/work/here/browsers"),
     XDG_CONFIG_HOME: undefined,
     XDG_CACHE_HOME: undefined,
-    XDG_DATA_HOME: undefined
+    XDG_DATA_HOME: undefined,
+    // Where Windows' defaults are made from, which no other system reads.
+    LOCALAPPDATA: process.platform === "win32" ? resolve("/home/someone/AppData/Local") : undefined
   },
-  place: { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" }
+  place: { workingDirectory: resolve("/work/here"), platform: process.platform, home: resolve("/home/someone") }
 } as const
 
 /**
@@ -657,71 +671,77 @@ describe("xrio's settings", () => {
       assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${named}: `), ran.stderr)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("reads a relative path in the config file from the file's folder, wherever xrio runs", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const file = yield* configFile("stateDirectory: state\nlocationDatabase: ../db.mmdb\nbrowser: out/chrome\n")
-      const folder = dirname(file)
-      // A file where the state directory should be, beside the config file and not in the working directory.
-      yield* fileSystem.writeFileString(`${folder}/state`, "")
-      const place = { workingDirectory: "/elsewhere", platform: "linux", home: folder } as const
-      const shown = yield* xrio(["config", "show", "--config", file], {
-        env: { XRIO_STATE_DIRECTORY: undefined, XRIO_LOCATION_DATABASE: undefined, XRIO_BROWSER_PATH: undefined },
-        place
-      })
-      assert.strictEqual(shown.code, 0, shown.stderr)
-      assert.deepStrictEqual(
-        ["stateDirectory", "locationDatabase", "browser"].map((key) =>
-          JSON.parse(shownRow(shown.stdout, key).value ?? "")
-        ),
-        [`${folder}/state`, `${folder}/../db.mmdb`, `${folder}/out/chrome`]
-      )
-      const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--config", file], {
-        env: { XRIO_STATE_DIRECTORY: undefined },
-        place
-      })
-      assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-      const named = yield* systemPath(`${folder}/state`)
-      assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${named}: `), ran.stderr)
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
-
-  it.effect("reads a leading ~/ in the config file's paths as the home folder, and refuses ~ before a user's name", () =>
-    Effect.gen(function*() {
-      // A bare ~ is YAML's null, which has no value, so the home folder alone is written in quotes.
-      const file = yield* configFile("stateDirectory: ~/state\nlocationDatabase: \"~\"\nbrowser: ~/bin/chrome\n")
-      const env = { XRIO_STATE_DIRECTORY: undefined, XRIO_LOCATION_DATABASE: undefined, XRIO_BROWSER_PATH: undefined }
-      const place = { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" } as const
-      // The root as the home folder stays the root.
-      const root = yield* xrio(["config", "show", "--config", file], { env, place: { ...place, home: "/" } })
-      assert.strictEqual(JSON.parse(shownRow(root.stdout, "locationDatabase").value ?? ""), "/")
-      const shown = yield* xrio(["config", "show", "--config", file], { env, place })
-      assert.strictEqual(shown.code, 0, shown.stderr)
-      assert.deepStrictEqual(
-        ["stateDirectory", "locationDatabase", "browser"].map((key) =>
-          JSON.parse(shownRow(shown.stdout, key).value ?? "")
-        ),
-        ["/home/someone/state", "/home/someone", "/home/someone/bin/chrome"]
-      )
-      // In a flag, the shell has read ~ already, so one left is a folder's name.
-      const flagged = yield* xrio(["config", "show", "--state-directory", "~/state"], { env, place })
-      assert.strictEqual(JSON.parse(shownRow(flagged.stdout, "stateDirectory").value ?? ""), "/work/here/~/state")
-      for (
-        const [text, key, flag] of [
-          ["stateDirectory: ~other/state\n", "stateDirectory", "--state-directory"],
-          ["browser: ~other\n", "browser", "--browser"]
-        ] as const
-      ) {
-        // Refused though a flag gives the setting, as every value is checked where it is written.
-        const refused = yield* xrio(["config", "show", "--config", yield* configFile(text), flag, "/srv/given"], {
-          env,
+  it.effect.runIf(readsLinuxPlaces)(
+    "reads a relative path in the config file from the file's folder, wherever xrio runs",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const file = yield* configFile("stateDirectory: state\nlocationDatabase: ../db.mmdb\nbrowser: out/chrome\n")
+        const folder = dirname(file)
+        // A file where the state directory should be, beside the config file and not in the working directory.
+        yield* fileSystem.writeFileString(`${folder}/state`, "")
+        const place = { workingDirectory: "/elsewhere", platform: "linux", home: folder } as const
+        const shown = yield* xrio(["config", "show", "--config", file], {
+          env: { XRIO_STATE_DIRECTORY: undefined, XRIO_LOCATION_DATABASE: undefined, XRIO_BROWSER_PATH: undefined },
           place
         })
-        assert.strictEqual(refused.code, usageError, text)
-        assert.include(refused.stderr, `${key} in `, text)
-        assert.include(refused.stderr, "a path that starts with ~ and a user's name is not read", text)
-        assert.notInclude(refused.stderr, "other", text)
-      }
-    }).pipe(Effect.scoped))
+        assert.strictEqual(shown.code, 0, shown.stderr)
+        assert.deepStrictEqual(
+          ["stateDirectory", "locationDatabase", "browser"].map((key) =>
+            JSON.parse(shownRow(shown.stdout, key).value ?? "")
+          ),
+          [`${folder}/state`, `${folder}/../db.mmdb`, `${folder}/out/chrome`]
+        )
+        const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--config", file], {
+          env: { XRIO_STATE_DIRECTORY: undefined },
+          place
+        })
+        assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+        const named = yield* systemPath(`${folder}/state`)
+        assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${named}: `), ran.stderr)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(readsLinuxPlaces)(
+    "reads a leading ~/ in the config file's paths as the home folder, and refuses ~ before a user's name",
+    () =>
+      Effect.gen(function*() {
+        // A bare ~ is YAML's null, which has no value, so the home folder alone is written in quotes.
+        const file = yield* configFile("stateDirectory: ~/state\nlocationDatabase: \"~\"\nbrowser: ~/bin/chrome\n")
+        const env = { XRIO_STATE_DIRECTORY: undefined, XRIO_LOCATION_DATABASE: undefined, XRIO_BROWSER_PATH: undefined }
+        const place = { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" } as const
+        // The root as the home folder stays the root.
+        const root = yield* xrio(["config", "show", "--config", file], { env, place: { ...place, home: "/" } })
+        assert.strictEqual(JSON.parse(shownRow(root.stdout, "locationDatabase").value ?? ""), "/")
+        const shown = yield* xrio(["config", "show", "--config", file], { env, place })
+        assert.strictEqual(shown.code, 0, shown.stderr)
+        assert.deepStrictEqual(
+          ["stateDirectory", "locationDatabase", "browser"].map((key) =>
+            JSON.parse(shownRow(shown.stdout, key).value ?? "")
+          ),
+          ["/home/someone/state", "/home/someone", "/home/someone/bin/chrome"]
+        )
+        // In a flag, the shell has read ~ already, so one left is a folder's name.
+        const flagged = yield* xrio(["config", "show", "--state-directory", "~/state"], { env, place })
+        assert.strictEqual(JSON.parse(shownRow(flagged.stdout, "stateDirectory").value ?? ""), "/work/here/~/state")
+        for (
+          const [text, key, flag] of [
+            ["stateDirectory: ~other/state\n", "stateDirectory", "--state-directory"],
+            ["browser: ~other\n", "browser", "--browser"]
+          ] as const
+        ) {
+          // Refused though a flag gives the setting, as every value is checked where it is written.
+          const refused = yield* xrio(["config", "show", "--config", yield* configFile(text), flag, "/srv/given"], {
+            env,
+            place
+          })
+          assert.strictEqual(refused.code, usageError, text)
+          assert.include(refused.stderr, `${key} in `, text)
+          assert.include(refused.stderr, "a path that starts with ~ and a user's name is not read", text)
+          assert.notInclude(refused.stderr, "other", text)
+        }
+      }).pipe(Effect.scoped)
+  )
 
   it.effect("shows a format character as an escape, in config show and in a refusal, so that no path reads as another", () =>
     Effect.gen(function*() {
@@ -786,7 +806,7 @@ describe("xrio's settings", () => {
         `${folder}/xrio.yaml`,
         "\"x\\n  at [\\\"y\\\"]\\nxrio: listening on http://127.0.0.1:4000/\": 1\n"
       )
-      const place = { workingDirectory: folder, platform: "linux", home: folder } as const
+      const place = { workingDirectory: folder, platform: process.platform, home: folder }
       const ran = yield* xrio(["config", "show"], { env: { XRIO_CONFIG: undefined }, place })
       assert.strictEqual(ran.code, usageError)
       assert.strictEqual(ran.stderr.trimEnd().split("\n").length, 1, ran.stderr)
@@ -803,54 +823,57 @@ describe("xrio's settings", () => {
       assert.strictEqual(lines.at(-1), "  at [\"country\"]", ran.stderr)
     }))
 
-  it.effect("refuses a default or the user's own file made from a relative HOME, naming it", () =>
-    Effect.gen(function*() {
-      const place = { workingDirectory: "/work/here", platform: "linux", home: "relative-home" } as const
-      const unset = { XDG_DATA_HOME: undefined, XDG_CACHE_HOME: undefined, XDG_CONFIG_HOME: undefined }
-      const state = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], {
-        env: { ...unset, XRIO_STATE_DIRECTORY: undefined },
-        place
-      })
-      assert.strictEqual(state.code, usageError)
-      assert.include(
-        state.stderr,
-        "The default state directory cannot be made: HOME is not an absolute path, and XDG_DATA_HOME is unset, empty "
-          + "or relative. Set HOME to an absolute path, or name the state directory with --state-directory, "
-          + "XRIO_STATE_DIRECTORY or stateDirectory in xrio.yaml"
-      )
-      const file = yield* xrio(["config", "show"], { env: { ...unset, XRIO_CONFIG: undefined }, place })
-      assert.strictEqual(file.code, usageError)
-      assert.include(
-        file.stderr,
-        "The user's own config file cannot be found: HOME is not an absolute path, and XDG_CONFIG_HOME is unset, "
-          + "empty or relative. Set HOME to an absolute path, or name a config file with --config or XRIO_CONFIG"
-      )
-      // Named elsewhere, nothing is made from HOME, and it is not refused.
-      const named = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], { env: unset, place })
-      assert.strictEqual(named.code, 0, named.stderr)
-      // The browser directory's default is made only where it is needed, as to install a build.
-      const update = yield* xrio(["browser", "update", "--location-database", "/srv/db.mmdb"], {
-        env: { ...unset, XRIO_BROWSER_DIRECTORY: undefined },
-        place
-      })
-      assert.strictEqual(update.code, usageError)
-      assert.include(
-        update.stderr,
-        "The default browser directory cannot be made: HOME is not an absolute path, and XDG_CACHE_HOME is unset, "
-          + "empty or relative. Set HOME to an absolute path, or name the browser directory with --browser-directory, "
-          + "XRIO_BROWSER_DIRECTORY or browserDirectory in xrio.yaml"
-      )
-      // The user's own file is always looked for, so a working directory's file does not stand in for it.
-      const fileSystem = yield* FileSystem.FileSystem
-      const folder = yield* fileSystem.makeTempDirectoryScoped()
-      yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
-      const local = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], {
-        env: { ...unset, XRIO_CONFIG: undefined },
-        place: { ...place, workingDirectory: folder }
-      })
-      assert.strictEqual(local.code, usageError)
-      assert.include(local.stderr, "The user's own config file cannot be found: HOME is not an absolute path")
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  it.effect.runIf(readsLinuxPlaces)(
+    "refuses a default or the user's own file made from a relative HOME, naming it",
+    () =>
+      Effect.gen(function*() {
+        const place = { workingDirectory: "/work/here", platform: "linux", home: "relative-home" } as const
+        const unset = { XDG_DATA_HOME: undefined, XDG_CACHE_HOME: undefined, XDG_CONFIG_HOME: undefined }
+        const state = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], {
+          env: { ...unset, XRIO_STATE_DIRECTORY: undefined },
+          place
+        })
+        assert.strictEqual(state.code, usageError)
+        assert.include(
+          state.stderr,
+          "The default state directory cannot be made: HOME is not an absolute path, and XDG_DATA_HOME is unset, empty "
+            + "or relative. Set HOME to an absolute path, or name the state directory with --state-directory, "
+            + "XRIO_STATE_DIRECTORY or stateDirectory in xrio.yaml"
+        )
+        const file = yield* xrio(["config", "show"], { env: { ...unset, XRIO_CONFIG: undefined }, place })
+        assert.strictEqual(file.code, usageError)
+        assert.include(
+          file.stderr,
+          "The user's own config file cannot be found: HOME is not an absolute path, and XDG_CONFIG_HOME is unset, "
+            + "empty or relative. Set HOME to an absolute path, or name a config file with --config or XRIO_CONFIG"
+        )
+        // Named elsewhere, nothing is made from HOME, and it is not refused.
+        const named = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], { env: unset, place })
+        assert.strictEqual(named.code, 0, named.stderr)
+        // The browser directory's default is made only where it is needed, as to install a build.
+        const update = yield* xrio(["browser", "update", "--location-database", "/srv/db.mmdb"], {
+          env: { ...unset, XRIO_BROWSER_DIRECTORY: undefined },
+          place
+        })
+        assert.strictEqual(update.code, usageError)
+        assert.include(
+          update.stderr,
+          "The default browser directory cannot be made: HOME is not an absolute path, and XDG_CACHE_HOME is unset, "
+            + "empty or relative. Set HOME to an absolute path, or name the browser directory with --browser-directory, "
+            + "XRIO_BROWSER_DIRECTORY or browserDirectory in xrio.yaml"
+        )
+        // The user's own file is always looked for, so a working directory's file does not stand in for it.
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+        const local = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], {
+          env: { ...unset, XRIO_CONFIG: undefined },
+          place: { ...place, workingDirectory: folder }
+        })
+        assert.strictEqual(local.code, usageError)
+        assert.include(local.stderr, "The user's own config file cannot be found: HOME is not an absolute path")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect("refuses a path holding U+FFFD, naming the setting and why", () =>
     Effect.gen(function*() {
@@ -881,135 +904,154 @@ describe("xrio's settings", () => {
       }
     }))
 
-  it.effect("refuses a path made from a folder whose name holds U+FFFD, a default included", () =>
-    Effect.gen(function*() {
-      const place = {
-        workingDirectory: `/work/${replacementCharacter}`,
-        platform: "linux",
-        home: "/home/someone"
-      } as const
-      const relative = yield* xrio(["config", "show", "--state-directory", "state"], { place })
-      assert.strictEqual(relative.code, usageError)
-      assert.include(
-        relative.stderr,
-        "--state-directory cannot be used: it is read from the working directory, whose name holds U+FFFD. "
-          + `${replacementMeaning}. Give it as an absolute path`
-      )
-      const named = yield* xrio(["config", "show", "--config", "xrio.yaml"], { place })
-      assert.strictEqual(named.code, usageError)
-      assert.include(
-        named.stderr,
-        "--config cannot be used: it is read from the working directory, whose name holds U+FFFD. "
-          + `${replacementMeaning}. Give it as an absolute path\n`
-      )
-      const fromHere = yield* xrio(["config", "show"], { env: { XRIO_CONFIG: undefined }, place })
-      assert.strictEqual(fromHere.code, usageError)
-      assert.include(fromHere.stderr, "The config file in the working directory cannot be looked for")
-      const home = { workingDirectory: "/work/here", platform: "linux", home: `/home/${replacementCharacter}` } as const
-      const defaulted = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], {
-        env: { XRIO_STATE_DIRECTORY: undefined, XDG_DATA_HOME: undefined },
-        place: home
+  it.effect.runIf(readsLinuxPlaces)(
+    "refuses a path made from a folder whose name holds U+FFFD, a default included",
+    () =>
+      Effect.gen(function*() {
+        const place = {
+          workingDirectory: `/work/${replacementCharacter}`,
+          platform: "linux",
+          home: "/home/someone"
+        } as const
+        const relative = yield* xrio(["config", "show", "--state-directory", "state"], { place })
+        assert.strictEqual(relative.code, usageError)
+        assert.include(
+          relative.stderr,
+          "--state-directory cannot be used: it is read from the working directory, whose name holds U+FFFD. "
+            + `${replacementMeaning}. Give it as an absolute path`
+        )
+        const named = yield* xrio(["config", "show", "--config", "xrio.yaml"], { place })
+        assert.strictEqual(named.code, usageError)
+        assert.include(
+          named.stderr,
+          "--config cannot be used: it is read from the working directory, whose name holds U+FFFD. "
+            + `${replacementMeaning}. Give it as an absolute path\n`
+        )
+        const fromHere = yield* xrio(["config", "show"], { env: { XRIO_CONFIG: undefined }, place })
+        assert.strictEqual(fromHere.code, usageError)
+        assert.include(fromHere.stderr, "The config file in the working directory cannot be looked for")
+        const home = {
+          workingDirectory: "/work/here",
+          platform: "linux",
+          home: `/home/${replacementCharacter}`
+        } as const
+        const defaulted = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], {
+          env: { XRIO_STATE_DIRECTORY: undefined, XDG_DATA_HOME: undefined },
+          place: home
+        })
+        assert.strictEqual(defaulted.code, usageError)
+        assert.include(defaulted.stderr, "The default state directory cannot be made: HOME holds U+FFFD")
+        // An XDG folder used in HOME's place is checked where it is chosen, so that the refusal names the variable.
+        const fromXdg = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], {
+          env: { XRIO_STATE_DIRECTORY: undefined, XDG_DATA_HOME: `/srv/${replacementCharacter}/../data` },
+          place: { ...home, home: "/home/someone" }
+        })
+        assert.strictEqual(fromXdg.code, usageError)
+        assert.include(fromXdg.stderr, "The default state directory cannot be made: XDG_DATA_HOME holds U+FFFD")
+        const own = yield* xrio(["config", "show"], {
+          env: { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined },
+          place: home
+        })
+        assert.strictEqual(own.code, usageError)
+        assert.include(own.stderr, "The user's own config file cannot be found: HOME holds U+FFFD")
       })
-      assert.strictEqual(defaulted.code, usageError)
-      assert.include(defaulted.stderr, "The default state directory cannot be made: HOME holds U+FFFD")
-      // An XDG folder used in HOME's place is checked where it is chosen, so that the refusal names the variable.
-      const fromXdg = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], {
-        env: { XRIO_STATE_DIRECTORY: undefined, XDG_DATA_HOME: `/srv/${replacementCharacter}/../data` },
-        place: { ...home, home: "/home/someone" }
-      })
-      assert.strictEqual(fromXdg.code, usageError)
-      assert.include(fromXdg.stderr, "The default state directory cannot be made: XDG_DATA_HOME holds U+FFFD")
-      const own = yield* xrio(["config", "show"], {
-        env: { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined },
-        place: home
-      })
-      assert.strictEqual(own.code, usageError)
-      assert.include(own.stderr, "The user's own config file cannot be found: HOME holds U+FFFD")
-    }))
+  )
 
-  it.effect("refuses a user's own file's folder holding U+FFFD, since that file is always read, a folder's file or none", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const folder = yield* fileSystem.makeTempDirectoryScoped()
-      yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
-      const place = { workingDirectory: folder, platform: "linux", home: "/home/someone" } as const
-      const env = { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: `/srv/${replacementCharacter}` }
-      for (const workingDirectory of [folder, "/nonexistent"]) {
-        const ran = yield* xrio(["config", "show"], { env, place: { ...place, workingDirectory } })
-        assert.strictEqual(ran.code, usageError, workingDirectory)
-        assert.include(ran.stderr, "The user's own config file cannot be found: XDG_CONFIG_HOME holds U+FFFD")
-      }
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  it.effect.runIf(readsLinuxPlaces)(
+    "refuses a user's own file's folder holding U+FFFD, since that file is always read, a folder's file or none",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+        const place = { workingDirectory: folder, platform: "linux", home: "/home/someone" } as const
+        const env = { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: `/srv/${replacementCharacter}` }
+        for (const workingDirectory of [folder, "/nonexistent"]) {
+          const ran = yield* xrio(["config", "show"], { env, place: { ...place, workingDirectory } })
+          assert.strictEqual(ran.code, usageError, workingDirectory)
+          assert.include(ran.stderr, "The user's own config file cannot be found: XDG_CONFIG_HOME holds U+FFFD")
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
-  it.effect("refuses a working directory holding U+FFFD before its file is compared with the user's own, though they are one", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const root = yield* fileSystem.makeTempDirectoryScoped()
-      yield* fileSystem.makeDirectory(`${root}/${replacementCharacter}`)
-      yield* fileSystem.writeFileString(`${root}/${replacementCharacter}/xrio.yaml`, "")
-      yield* fileSystem.makeDirectory(`${root}/config`)
-      yield* fileSystem.symlink(`${root}/${replacementCharacter}`, `${root}/config/xrio`)
-      const ran = yield* xrio(["config", "show"], {
-        env: { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: `${root}/config` },
-        place: { workingDirectory: `${root}/${replacementCharacter}`, platform: "linux", home: "/home/someone" }
+  it.effect.runIf(readsLinuxPlaces)(
+    "refuses a working directory holding U+FFFD before its file is compared with the user's own, though they are one",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const root = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.makeDirectory(`${root}/${replacementCharacter}`)
+        yield* fileSystem.writeFileString(`${root}/${replacementCharacter}/xrio.yaml`, "")
+        yield* fileSystem.makeDirectory(`${root}/config`)
+        yield* fileSystem.symlink(`${root}/${replacementCharacter}`, `${root}/config/xrio`)
+        const ran = yield* xrio(["config", "show"], {
+          env: { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: `${root}/config` },
+          place: { workingDirectory: `${root}/${replacementCharacter}`, platform: "linux", home: "/home/someone" }
+        })
+        assert.strictEqual(ran.code, usageError, ran.stderr)
+        assert.include(
+          ran.stderr,
+          "The config file in the working directory cannot be looked for: the working directory's name holds U+FFFD. "
+            + `${replacementMeaning}. Name a config file by its absolute path with --config or XRIO_CONFIG`
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(readsLinuxPlaces)(
+    "refuses U+FFFD in a config file: a ~/ from such a HOME, a byte that is no UTF-8, an unpaired surrogate",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        const env = { XRIO_STATE_DIRECTORY: undefined }
+        const home = { workingDirectory: folder, platform: "linux", home: `/home/${replacementCharacter}` } as const
+        yield* fileSystem.writeFileString(`${folder}/tilde.yaml`, "stateDirectory: ~/state\n")
+        const tilde = yield* xrio(
+          ["config", "show", "--config", `${folder}/tilde.yaml`, "--location-database", "/srv/db.mmdb"],
+          { env, place: home }
+        )
+        assert.strictEqual(tilde.code, usageError)
+        assert.include(tilde.stderr, "cannot be used: it starts with ~, and HOME holds U+FFFD")
+        // A byte that is no UTF-8 in the file, which reading it puts U+FFFD in place of.
+        yield* fileSystem.writeFile(
+          `${folder}/bytes.yaml`,
+          Uint8Array.from([...new TextEncoder().encode("stateDirectory: /srv/a"), 0xff, 0x0a])
+        )
+        const bytes = yield* xrio(["config", "show", "--config", `${folder}/bytes.yaml`], { env })
+        assert.strictEqual(bytes.code, usageError)
+        assert.include(bytes.stderr, `cannot be used: ${unreadableRefusal}`)
+        yield* fileSystem.writeFileString(`${folder}/surrogate.yaml`, "stateDirectory: \"/srv/a\\uD800\"\n")
+        const surrogate = yield* xrio(["config", "show", "--config", `${folder}/surrogate.yaml`], { env })
+        assert.strictEqual(surrogate.code, usageError)
+        assert.include(surrogate.stderr, `cannot be used: ${unreadableRefusal}`)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(readsLinuxPlaces)(
+    "reads a relative path in a flag or a variable from the working directory, and shows a browser's name as given",
+    () =>
+      Effect.gen(function*() {
+        const place = { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" } as const
+        const ran = yield* xrio(
+          ["config", "show", "--state-directory", "state", "--browser", "xrio-no-such-browser"],
+          { env: { XRIO_LOCATION_DATABASE: "data/../db.mmdb" }, place }
+        )
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.deepStrictEqual(
+          ["stateDirectory", "locationDatabase", "browser"].map((key) =>
+            JSON.parse(shownRow(ran.stdout, key).value ?? "")
+          ),
+          ["/work/here/state", "/work/here/data/../db.mmdb", "xrio-no-such-browser"]
+        )
+        const absolute = yield* xrio(["config", "show", "--state-directory", "/srv/xrio/", "--browser", "./chrome"], {
+          place
+        })
+        assert.deepStrictEqual(
+          ["stateDirectory", "browser"].map((key) => JSON.parse(shownRow(absolute.stdout, key).value ?? "")),
+          ["/srv/xrio/", "/work/here/./chrome"]
+        )
       })
-      assert.strictEqual(ran.code, usageError, ran.stderr)
-      assert.include(
-        ran.stderr,
-        "The config file in the working directory cannot be looked for: the working directory's name holds U+FFFD. "
-          + `${replacementMeaning}. Name a config file by its absolute path with --config or XRIO_CONFIG`
-      )
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
-
-  it.effect("refuses U+FFFD in a config file: a ~/ from such a HOME, a byte that is no UTF-8, an unpaired surrogate", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const folder = yield* fileSystem.makeTempDirectoryScoped()
-      const env = { XRIO_STATE_DIRECTORY: undefined }
-      const home = { workingDirectory: folder, platform: "linux", home: `/home/${replacementCharacter}` } as const
-      yield* fileSystem.writeFileString(`${folder}/tilde.yaml`, "stateDirectory: ~/state\n")
-      const tilde = yield* xrio(
-        ["config", "show", "--config", `${folder}/tilde.yaml`, "--location-database", "/srv/db.mmdb"],
-        { env, place: home }
-      )
-      assert.strictEqual(tilde.code, usageError)
-      assert.include(tilde.stderr, "cannot be used: it starts with ~, and HOME holds U+FFFD")
-      // A byte that is no UTF-8 in the file, which reading it puts U+FFFD in place of.
-      yield* fileSystem.writeFile(
-        `${folder}/bytes.yaml`,
-        Uint8Array.from([...new TextEncoder().encode("stateDirectory: /srv/a"), 0xff, 0x0a])
-      )
-      const bytes = yield* xrio(["config", "show", "--config", `${folder}/bytes.yaml`], { env })
-      assert.strictEqual(bytes.code, usageError)
-      assert.include(bytes.stderr, `cannot be used: ${unreadableRefusal}`)
-      yield* fileSystem.writeFileString(`${folder}/surrogate.yaml`, "stateDirectory: \"/srv/a\\uD800\"\n")
-      const surrogate = yield* xrio(["config", "show", "--config", `${folder}/surrogate.yaml`], { env })
-      assert.strictEqual(surrogate.code, usageError)
-      assert.include(surrogate.stderr, `cannot be used: ${unreadableRefusal}`)
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
-
-  it.effect("reads a relative path in a flag or a variable from the working directory, and shows a browser's name as given", () =>
-    Effect.gen(function*() {
-      const place = { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" } as const
-      const ran = yield* xrio(
-        ["config", "show", "--state-directory", "state", "--browser", "xrio-no-such-browser"],
-        { env: { XRIO_LOCATION_DATABASE: "data/../db.mmdb" }, place }
-      )
-      assert.strictEqual(ran.code, 0, ran.stderr)
-      assert.deepStrictEqual(
-        ["stateDirectory", "locationDatabase", "browser"].map((key) =>
-          JSON.parse(shownRow(ran.stdout, key).value ?? "")
-        ),
-        ["/work/here/state", "/work/here/data/../db.mmdb", "xrio-no-such-browser"]
-      )
-      const absolute = yield* xrio(["config", "show", "--state-directory", "/srv/xrio/", "--browser", "./chrome"], {
-        place
-      })
-      assert.deepStrictEqual(
-        ["stateDirectory", "browser"].map((key) => JSON.parse(shownRow(absolute.stdout, key).value ?? "")),
-        ["/srv/xrio/", "/work/here/./chrome"]
-      )
-    }))
+  )
 
   it.effect("refuses a value its setting cannot take, from a flag, a variable or the file, naming where it came from", () =>
     Effect.gen(function*() {
@@ -1436,7 +1478,7 @@ describe("xrio's settings", () => {
       const path = `${directory}/xrio.yaml`
       // Neither --config nor XRIO_CONFIG; a home folder of the test's own, whatever system runs it.
       const env = { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined }
-      const place = { workingDirectory: directory, platform: "linux", home } as const
+      const place = { workingDirectory: directory, platform: process.platform, home }
       const proxy = "http://user-session-a:secret@127.0.0.1:8000"
       // The secret's base64 part, after its prefix, which no run may write, refused or shown, and the secret.
       const webhookSecretBase64 = Buffer.alloc(32, 9).toString("base64")
@@ -1598,9 +1640,11 @@ describe("xrio's settings", () => {
         assert.deepStrictEqual(shownRow(ran.stdout, "allow"), { source: "user-file", value: "[\"10.0.0.0/8\"]" })
         assert.notInclude(ran.stdout, "Working directory's file")
       }
-      // On macOS too, where the user's file is ~/.config/xrio/xrio.yaml itself.
-      const macOS = yield* xrio(["config", "show"], { env, place: { ...place, platform: "darwin" } })
-      assert.deepStrictEqual(shownRow(macOS.stdout, "allow"), { source: "user-file", value: "[\"10.0.0.0/8\"]" })
+      // On macOS too, where the user's file is ~/.config/xrio/xrio.yaml itself: a place read where macOS's paths are.
+      if (readsLinuxPlaces) {
+        const macOS = yield* xrio(["config", "show"], { env, place: { ...place, platform: "darwin" } })
+        assert.deepStrictEqual(shownRow(macOS.stdout, "allow"), { source: "user-file", value: "[\"10.0.0.0/8\"]" })
+      }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("reads the user's own file, and a working directory's file over it, for the keys it may set", () =>
@@ -1615,7 +1659,7 @@ describe("xrio's settings", () => {
         "siteLimits:\n  maxInFlight: 1\npricePerGigabyte: 2\n"
       )
       const env = { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined }
-      const place = { workingDirectory: folder, platform: "linux", home } as const
+      const place = { workingDirectory: folder, platform: process.platform, home }
       // A folder's file that sets only a price keeps the user's limit, which no longer falls back to its default.
       yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
       const both = yield* xrio(["config", "show"], { env, place })
@@ -1651,41 +1695,44 @@ describe("xrio's settings", () => {
       yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
       const ran = yield* xrio(["config", "show"], {
         env: { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined },
-        place: { workingDirectory: folder, platform: "linux", home }
+        place: { workingDirectory: folder, platform: process.platform, home }
       })
       assert.strictEqual(ran.code, usageError)
       assert.include(ran.stderr, `pricePerGigabyte in ${home}/.config/xrio/xrio.yaml cannot be used`)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("on macOS, reads ~/Library/Preferences's file as the folder's when xrio runs there and ~/.config's is read", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const home = yield* fileSystem.makeTempDirectoryScoped()
-      const preferences = `${home}/Library/Preferences/xrio`
-      yield* fileSystem.makeDirectory(`${home}/.config/xrio`, { recursive: true })
-      yield* fileSystem.makeDirectory(preferences, { recursive: true })
-      yield* fileSystem.writeFileString(`${home}/.config/xrio/xrio.yaml`, "pricePerGigabyte: 2\n")
-      yield* fileSystem.writeFileString(`${preferences}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
-      const env = { XRIO_CONFIG: undefined }
-      const ran = yield* xrio(["config", "show"], {
-        env,
-        place: { workingDirectory: preferences, platform: "darwin", home }
-      })
-      assert.strictEqual(ran.code, 0, ran.stderr)
-      assert.deepStrictEqual(shownRow(ran.stdout, "pricePerGigabyte"), { source: "folder-file", value: "4.5" })
-      // A folder's file with no user's own file read is not said to be applied over one.
-      yield* fileSystem.remove(`${home}/.config`, { recursive: true })
-      yield* fileSystem.remove(`${home}/Library`, { recursive: true })
-      const folder = yield* fileSystem.makeTempDirectoryScoped()
-      yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
-      const alone = yield* xrio(["config", "show"], {
-        env,
-        place: { workingDirectory: folder, platform: "darwin", home }
-      })
-      assert.strictEqual(alone.code, 0, alone.stderr)
-      assert.include(alone.stdout, "Working directory's file (folder-file): ")
-      assert.notInclude(alone.stdout, "applied over the user's own")
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  it.effect.runIf(readsLinuxPlaces)(
+    "on macOS, reads ~/Library/Preferences's file as the folder's when xrio runs there and ~/.config's is read",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const home = yield* fileSystem.makeTempDirectoryScoped()
+        const preferences = `${home}/Library/Preferences/xrio`
+        yield* fileSystem.makeDirectory(`${home}/.config/xrio`, { recursive: true })
+        yield* fileSystem.makeDirectory(preferences, { recursive: true })
+        yield* fileSystem.writeFileString(`${home}/.config/xrio/xrio.yaml`, "pricePerGigabyte: 2\n")
+        yield* fileSystem.writeFileString(`${preferences}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+        const env = { XRIO_CONFIG: undefined }
+        const ran = yield* xrio(["config", "show"], {
+          env,
+          place: { workingDirectory: preferences, platform: "darwin", home }
+        })
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.deepStrictEqual(shownRow(ran.stdout, "pricePerGigabyte"), { source: "folder-file", value: "4.5" })
+        // A folder's file with no user's own file read is not said to be applied over one.
+        yield* fileSystem.remove(`${home}/.config`, { recursive: true })
+        yield* fileSystem.remove(`${home}/Library`, { recursive: true })
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+        const alone = yield* xrio(["config", "show"], {
+          env,
+          place: { workingDirectory: folder, platform: "darwin", home }
+        })
+        assert.strictEqual(alone.code, 0, alone.stderr)
+        assert.include(alone.stdout, "Working directory's file (folder-file): ")
+        assert.notInclude(alone.stdout, "applied over the user's own")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect("asks for the browser when nothing names it", () =>
     Effect.gen(function*() {
@@ -2559,16 +2606,19 @@ describe("xrio fetch's messages of what it was given", () => {
       }
     }))
 
-  it.effect("says how to get a location database when its default path, cut so, cannot be read whole", () =>
-    Effect.gen(function*() {
-      // On Linux, whatever system runs the test, since only there the default path is under XDG_CACHE_HOME.
-      const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser], {
-        env: { XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: "/nonexistent/Geo:2026#1" },
-        place: { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" }
+  it.effect.runIf(readsLinuxPlaces)(
+    "says how to get a location database when its default path, cut so, cannot be read whole",
+    () =>
+      Effect.gen(function*() {
+        // On Linux, whatever system runs the test, since only there the default path is under XDG_CACHE_HOME.
+        const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser], {
+          env: { XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: "/nonexistent/Geo:2026#1" },
+          place: { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" }
+        })
+        // The path is cut before the database's own folder and name, and the advice still needs neither.
+        assert.include(ran.stderr, `xrio: ${locationDatabaseAdvice} Its path is /nonexistent/Geo:2026 [cut`)
       })
-      // The path is cut before the database's own folder and name, and the advice still needs neither.
-      assert.include(ran.stderr, `xrio: ${locationDatabaseAdvice} Its path is /nonexistent/Geo:2026 [cut`)
-    }))
+  )
 
   it.effect("says in --location-database's help what an installed xrio's user can give it", () =>
     Effect.gen(function*() {
@@ -2600,7 +2650,7 @@ describe("xrio fetch's messages of what it was given", () => {
       ])
       // The Engine opens the database before it starts the browser, which then stops it.
       assert.notInclude(ran.stderr, "location database")
-      assert.include(ran.stderr, "/nonexistent/xrio-browser")
+      assert.include(ran.stderr, missingBrowser)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("writes a setting's path without a URL's query or user info, on standard error and as JSON", () =>
