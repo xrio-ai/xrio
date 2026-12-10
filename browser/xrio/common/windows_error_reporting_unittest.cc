@@ -46,7 +46,10 @@ NtQueryInformationProcessFunction QueryInformationProcess() {
       ::GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess"));
 }
 
-// Sets this process's error mode to what it was when the case started.
+// Installs the hook, which stays installed for the rest of the test binary,
+// and after each case writes back the error mode the case started with. The
+// hook keeps SEM_NOGPFAULTERRORBOX in that write too, so a mode the binary
+// started without the flag comes back with it.
 class ErrorModeHookTest : public testing::Test {
  protected:
   void SetUp() override {
@@ -111,13 +114,35 @@ TEST_F(ErrorModeHookTest, KeepsTheFlagWhileWindowsSetsAndRestoresTheMode) {
 // Another class of information goes through as it came: a process's
 // priority boost, which SetProcessPriorityBoost writes with the same service.
 TEST_F(ErrorModeHookTest, PassesOtherInformationThrough) {
+  const HANDLE self = ::GetCurrentProcess();
   BOOL boost_disabled = FALSE;
-  ASSERT_TRUE(::GetProcessPriorityBoost(::GetCurrentProcess(), &boost_disabled));
+  ASSERT_TRUE(::GetProcessPriorityBoost(self, &boost_disabled));
   const BOOL before = boost_disabled;
-  ASSERT_TRUE(::SetProcessPriorityBoost(::GetCurrentProcess(), !before));
-  ASSERT_TRUE(::GetProcessPriorityBoost(::GetCurrentProcess(), &boost_disabled));
+  ASSERT_TRUE(::SetProcessPriorityBoost(self, !before));
+  ASSERT_TRUE(::GetProcessPriorityBoost(self, &boost_disabled));
   EXPECT_EQ(!!boost_disabled, !before);
   ASSERT_TRUE(::SetProcessPriorityBoost(::GetCurrentProcess(), before));
+}
+
+// A real handle to this process, with the right to set information and
+// none to query it, writes the mode as the pseudo-handle does: the hook knows
+// it for this process's all the same, and keeps the flag.
+TEST_F(ErrorModeHookTest, AddsTheFlagThroughAHandleThatOnlySets) {
+  HANDLE duplicated = nullptr;
+  ASSERT_TRUE(::DuplicateHandle(::GetCurrentProcess(), ::GetCurrentProcess(),
+                                ::GetCurrentProcess(), &duplicated,
+                                PROCESS_SET_INFORMATION, FALSE, 0));
+  base::win::ScopedHandle self(duplicated);
+  ASSERT_EQ(::GetProcessId(self.get()), 0u)
+      << "the handle can query the process, so the case reads nothing";
+
+  // The kernel's form of kGetLongPathNameMode: SEM_FAILCRITICALERRORS
+  // inverted.
+  ULONG written = kGetLongPathNameMode ^ SEM_FAILCRITICALERRORS;
+  EXPECT_EQ(SetInformationProcess()(self.get(), kProcessDefaultHardErrorMode,
+                                    &written, sizeof(written)),
+            STATUS_SUCCESS);
+  EXPECT_EQ(::GetErrorMode(), kGetLongPathNameMode | SEM_NOGPFAULTERRORBOX);
 }
 
 // Another process's error mode is that process's own: a write of it goes

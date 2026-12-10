@@ -488,9 +488,6 @@ type ThreadFunctions = Pick<
 const exported = (kernel: ThreadFunctions, module: string, name: string) =>
   kernel.GetProcAddress(kernel.GetModuleHandleW(wide(module)), Buffer.from(`${name}\0`, "latin1"))
 
-/** How long, in milliseconds, a process that refused a thread is given to show that it has ended. */
-const ENDING_BOUND = 1000
-
 /**
  * Starts a thread at `start` in process `id`, open as `handle`, with
  * `parameter`, and gives the thread's handle, which the caller closes. A
@@ -506,7 +503,7 @@ const startThread = Effect.fn("WindowsCrashes.startThread")(function*(
 ) {
   const thread = kernel.CreateRemoteThread(handle, 0n, 0n, start, parameter, 0, 0n)
   if (thread !== 0n) return thread
-  return yield* kernel.WaitForSingleObject(handle, ENDING_BOUND) === WAIT_OBJECT_0
+  return yield* endingOn(kernel, handle)
     ? new ProcessEnded({ message: `process ${id} has ended` })
     : new WindowsCrashError({ message: `Windows started no thread in process ${id}, which still runs` })
 })
@@ -540,7 +537,20 @@ interface Handler {
   readonly fault: (fault: Fault) => Effect.Effect<void, WindowsCrashError | ProcessEnded>
   /** Whether it has ended. */
   readonly ended: () => boolean
+  /** The code it ended with; undefined while it runs. */
+  readonly exitCode: Effect.Effect<number | undefined, WindowsCrashError>
 }
+
+/** How long, in milliseconds, a process that refused a read or a thread is given to show that it has ended. */
+const ENDING_BOUND = 1000
+
+/**
+ * Whether the process open as `handle`, which refused a query with `status`
+ * or a thread, is one Windows is ending: the query's status says so, or its
+ * handle is signalled within `ENDING_BOUND`.
+ */
+const endingOn = (kernel: Pick<Functions["kernel"], "WaitForSingleObject">, handle: bigint, status?: number) =>
+  status === STATUS_PROCESS_IS_TERMINATING || kernel.WaitForSingleObject(handle, ENDING_BOUND) === WAIT_OBJECT_0
 
 /** What opening a process, checking it and following it calls. */
 type OpenFunctions = {
@@ -575,9 +585,9 @@ const openChecked = Effect.fn("WindowsCrashes.openChecked")(function*(
   const { handle } = opened
   const line = commandLineOn(functions, handle)
   if (line._tag === "Unread") {
-    return yield* new WindowsCrashError({
-      message: `Windows did not read process ${id}'s command line: ${hex(line.status)}`
-    })
+    return yield* endingOn(functions.kernel, handle, line.status)
+      ? new ProcessEnded({ message: `process ${id} has ended` })
+      : new WindowsCrashError({ message: `Windows did not read process ${id}'s command line: ${hex(line.status)}` })
   }
   const args = commandLineArguments(line.commandLine)
   if (!accepts(args)) {
@@ -594,7 +604,12 @@ const openChecked = Effect.fn("WindowsCrashes.openChecked")(function*(
 export type HandlerFunctions = {
   readonly kernel: Pick<
     Functions["kernel"],
-    "CloseHandle" | "WaitForSingleObject" | "CreateRemoteThread" | "GetModuleHandleW" | "GetProcAddress"
+    | "CloseHandle"
+    | "WaitForSingleObject"
+    | "CreateRemoteThread"
+    | "GetModuleHandleW"
+    | "GetProcAddress"
+    | "GetExitCodeProcess"
   >
   readonly nt: Pick<Functions["nt"], "NtOpenProcess" | "NtQueryInformationProcess">
   readonly getRawPointer: Functions["getRawPointer"]
@@ -624,7 +639,13 @@ export const openHandlerWith = Effect.fn("WindowsCrashes.openHandlerWith")(funct
     }
   )
   const fault = (where: Fault) => faultIn(kernel, handle, id, where)
-  return { id, monitored: hasSwitch(args, "--monitor-self"), fault, ended } satisfies Handler
+  return {
+    id,
+    monitored: hasSwitch(args, "--monitor-self"),
+    fault,
+    ended,
+    exitCode: exitCodeOn(kernel, handle, id, ended)
+  } satisfies Handler
 })
 
 /** `openHandlerWith` with Windows' own functions. */
@@ -640,6 +661,13 @@ export const openHandler = Effect.fn("WindowsCrashes.openHandler")(function*(id:
  * that exits, or that the browser ends, gives a small result code instead.
  */
 export const endedByCrash = (exitCode: number) => (exitCode & 0x8000_0000) !== 0
+
+/**
+ * The code a process a fast fail ended exits with, `STATUS_STACK_BUFFER_OVERRUN`,
+ * whatever its fast fail's reason: one Windows Error Reporting takes, which no
+ * exception filter of the process sees.
+ */
+export const FAST_FAIL_EXIT_CODE = 0xc000_0409
 
 /**
  * A process of a launch's, open as one handle until the scope closes, so
@@ -720,7 +748,7 @@ export interface Faultable extends Followed {
    */
   readonly setErrorMode: (mode: number) => Effect.Effect<void, WindowsCrashError | ProcessEnded>
   /** Its error mode, as `GetErrorMode` would give it there. */
-  readonly errorMode: Effect.Effect<number, WindowsCrashError>
+  readonly errorMode: Effect.Effect<number, WindowsCrashError | ProcessEnded>
   /** Starts a thread in it that crashes it as `fault` says. */
   readonly fault: (fault: Fault) => Effect.Effect<void, WindowsCrashError | ProcessEnded>
 }
@@ -774,11 +802,12 @@ export const openToFaultWith = Effect.fn("WindowsCrashes.openToFaultWith")(funct
   })
   const errorMode = Effect.suspend(() => {
     const mode = errorModeOn(nt, handle)
-    return mode._tag === "Read"
-      ? Effect.succeed(mode.errorMode)
-      : Effect.fail(
-        new WindowsCrashError({ message: `Windows did not read process ${id}'s error mode: ${hex(mode.status)}` })
-      )
+    if (mode._tag === "Read") return Effect.succeed(mode.errorMode)
+    return Effect.fail(
+      endingOn(kernel, handle, mode.status)
+        ? new ProcessEnded({ message: `process ${id} has ended` })
+        : new WindowsCrashError({ message: `Windows did not read process ${id}'s error mode: ${hex(mode.status)}` })
+    )
   })
   return {
     id,

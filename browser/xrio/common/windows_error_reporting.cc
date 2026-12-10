@@ -35,40 +35,51 @@ __declspec(allocate(".xrthunk")) BYTE g_original[128];
 
 std::atomic<NTSTATUS> g_status{STATUS_UNSUCCESSFUL};
 
+// kernelbase's CompareObjectHandles, of Windows 10 1607 and later, found as
+// the hook is installed, so that the hook itself never asks the loader for a
+// function while its caller may hold the loader's lock.
+using CompareObjectHandlesFunction = BOOL(WINAPI*)(HANDLE first,
+                                                   HANDLE second);
+CompareObjectHandlesFunction g_compare_object_handles = nullptr;
+
 // Whether `process` is this process: the pseudo-handle SetErrorMode passes,
-// or a real handle to it. A handle to another process, whose error mode is
-// that process's own, is passed through.
-// GetProcessId sets the thread's last error for a handle it cannot query,
-// which the caller of the service never asked for, so it is put back.
+// or a real handle to it, whatever rights that handle has, since a handle
+// with the right to set information alone can write the mode.
+// CompareObjectHandles compares the objects two handles name and needs no
+// right on either. A handle to another process, whose error mode is that
+// process's own, is passed through. The thread's last error, which the
+// comparison sets for a handle that names nothing, is put back, since the
+// caller of the service never asked for it.
 bool IsThisProcess(HANDLE process) {
   if (process == ::GetCurrentProcess()) {
     return true;
   }
   const DWORD last_error = ::GetLastError();
-  const bool same = ::GetProcessId(process) == ::GetCurrentProcessId();
+  const bool same = g_compare_object_handles(process, ::GetCurrentProcess());
   ::SetLastError(last_error);
   return same;
 }
 
-// The error mode `information` holds with SEM_NOGPFAULTERRORBOX added, or
-// false when it cannot be read, as when a caller passed memory it does not
-// have, which the original call then refuses as it would without the hook.
-// It is read with ReadProcessMemory, which checks the address and fails,
-// rather than by a load under __try, which clang does not guarantee to
-// catch when the load faults in the same function. The thread's last error,
-// which a failed read sets, is put back.
-bool WithNoFaultErrorBox(PVOID information, ULONG* mode) {
+// Reads the error mode a caller passed at `information` into `mode`, or
+// gives false when it cannot be read, as when the caller passed memory it
+// does not have. It is read with ReadProcessMemory, which checks the
+// address and fails, rather than by a load under __try, which clang does not
+// guarantee to catch when the load faults in the same function. The
+// thread's last error, which a failed read sets, is put back.
+bool ReadMode(PVOID information, ULONG* mode) {
   const DWORD last_error = ::GetLastError();
   const bool read = ::ReadProcessMemory(::GetCurrentProcess(), information,
                                         mode, sizeof(*mode), nullptr);
   ::SetLastError(last_error);
-  if (!read) {
-    return false;
-  }
-  *mode |= SEM_NOGPFAULTERRORBOX;
-  return true;
+  return read;
 }
 
+// A write of this process's own error mode reaches the service with
+// SEM_NOGPFAULTERRORBOX added, and never with the caller's buffer, which
+// another thread could change between the hook's read and the service's: a
+// mode that cannot be read is refused here, as the service refuses memory a
+// caller does not have. A write of another length the service refuses by
+// itself, as it does every other call it is passed.
 NTSTATUS WINAPI SetInformationKeepingNoFaultErrorBox(
     NtSetInformationProcessFunction original,
     HANDLE process,
@@ -76,12 +87,15 @@ NTSTATUS WINAPI SetInformationKeepingNoFaultErrorBox(
     PVOID information,
     ULONG length) {
   ULONG mode = 0;
-  if (information_class == kProcessDefaultHardErrorMode &&
-      length == sizeof(mode) && information != nullptr &&
-      IsThisProcess(process) && WithNoFaultErrorBox(information, &mode)) {
-    return original(process, information_class, &mode, length);
+  if (information_class != kProcessDefaultHardErrorMode ||
+      length != sizeof(mode) || !IsThisProcess(process)) {
+    return original(process, information_class, information, length);
   }
-  return original(process, information_class, information, length);
+  if (!ReadMode(information, &mode)) {
+    return STATUS_ACCESS_VIOLATION;
+  }
+  mode |= SEM_NOGPFAULTERRORBOX;
+  return original(process, information_class, &mode, length);
 }
 
 #if defined(_WIN64)
@@ -105,6 +119,12 @@ NTSTATUS FromLastError() {
 }
 
 NTSTATUS Install() {
+  g_compare_object_handles = reinterpret_cast<CompareObjectHandlesFunction>(
+      ::GetProcAddress(::GetModuleHandleW(L"kernelbase.dll"),
+                       "CompareObjectHandles"));
+  if (g_compare_object_handles == nullptr) {
+    return STATUS_PROCEDURE_NOT_FOUND;
+  }
   sandbox::ServiceResolverThunk thunk(::GetCurrentProcess(),
                                       /*relaxed=*/false);
   if (sizeof(g_original) < thunk.GetThunkSize()) {
@@ -129,9 +149,14 @@ NTSTATUS Install() {
   const NTSTATUS status =
       thunk.Setup(::GetModuleHandleW(L"ntdll.dll"), "NtSetInformationProcess",
                   entry_point, g_original, sizeof(g_original), nullptr);
-  // The original is only run from here on, never written.
-  ::VirtualProtect(g_original, sizeof(g_original), PAGE_EXECUTE_READ,
-                   &protection);
+  // The original is only run from here on, never written. A page that
+  // cannot be made read-only again stays writable and executable, which the
+  // process's log is to say, so its failure is the install's result, even
+  // where the hook itself is in place.
+  if (!::VirtualProtect(g_original, sizeof(g_original), PAGE_EXECUTE_READ,
+                        &protection)) {
+    return FromLastError();
+  }
   return status;
 }
 

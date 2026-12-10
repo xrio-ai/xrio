@@ -56,14 +56,15 @@ License: AGPL-3.0-only
 Verified-By: none in CI, which builds no Windows browser; tests/parity/CrashDumps.test.ts on Windows
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/BUILD.gn                    |  1 +
+ chrome/BUILD.gn                    |  2 ++
+ chrome/app/BUILD.gn                |  1 +
  chrome/app/chrome_exe_main_win.cc  | 20 ++++++++++++++++++++
- chrome/app/chrome_main_delegate.cc | 18 ++++++++++++++++++
+ chrome/app/chrome_main_delegate.cc |  4 ++++
  content/test/BUILD.gn              |  7 +++++++
- 4 files changed, 46 insertions(+)
+ 5 files changed, 34 insertions(+)
 
 diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
-index dd55730db9e4d90af42ff323ce5ace5f3c932208..b38adcae7fb708465b3e07fdd43f637073a7705a 100644
+index dd55730db9e4d90af42ff323ce5ace5f3c932208..636d8a1d126ca84eb0e11d29b2fa2fa80ee23ac2 100644
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
 @@ -236,6 +236,7 @@ if (!is_android && !is_mac) {
@@ -74,6 +75,26 @@ index dd55730db9e4d90af42ff323ce5ace5f3c932208..b38adcae7fb708465b3e07fdd43f6370
        ]
  
        data_deps += [
+@@ -468,6 +469,7 @@ if (is_win) {
+       "//third_party/cld_3/src/src:cld_3",
+       "//third_party/wtl",
+       "//ui/views",
++      "//xrio/common:windows_error_reporting_log",
+     ]
+ 
+     configs += [ "//build/config/win:delayloads" ]
+diff --git a/chrome/app/BUILD.gn b/chrome/app/BUILD.gn
+index eddd25c932ddba98c1a6985fc2810555c2463e45..974aa43290f364bd954c2c29fc2603a61ad07839 100644
+--- a/chrome/app/BUILD.gn
++++ b/chrome/app/BUILD.gn
+@@ -217,6 +217,7 @@ static_library("test_support") {
+       "//chrome/chrome_elf:test_stubs",
+       "//chrome/install_static:install_static_util",
+       "//sandbox/win:sandbox",
++      "//xrio/common:windows_error_reporting_log",
+     ]
+   }
+ 
 diff --git a/chrome/app/chrome_exe_main_win.cc b/chrome/app/chrome_exe_main_win.cc
 index 5f9fa297f680b83b4c8757a56a928fc3380be1fb..4d221d86bc8179793920b26a9786bdd27b9abda1 100644
 --- a/chrome/app/chrome_exe_main_win.cc
@@ -113,38 +134,24 @@ index 5f9fa297f680b83b4c8757a56a928fc3380be1fb..4d221d86bc8179793920b26a9786bdd2
    enum class FiberStatus { kConvertFailed, kCreateFiberFailed, kSuccess };
    FiberStatus fiber_status = FiberStatus::kSuccess;
 diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
-index c6dfce70e64ea638269ef42597c219b920984f3d..ef437616a9e45dcbfaa80f694f87d50683c65bd2 100644
+index c6dfce70e64ea638269ef42597c219b920984f3d..52301665d39f6cf5d9a7628bd4de3db0a43bfe62 100644
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
-@@ -358,6 +358,23 @@ void SuppressWindowsErrorDialogs() {
-   SetErrorMode(existing_flags | new_flags);
- }
+@@ -117,6 +117,7 @@
+ #include "sandbox/win/src/sandbox.h"
+ #include "sandbox/win/src/sandbox_factory.h"
+ #include "ui/base/resource/resource_bundle_win.h"
++#include "xrio/common/windows_error_reporting_log.h"
+ #endif  // BUILDFLAG(IS_WIN)
  
-+// Xrio Browser: says once, in the process's log, that chrome.exe could not
-+// hook the writes of this process's error mode, so that Windows Error
-+// Reporting may save a dump of it after the flag it keeps out is lost
-+// (xrio/common/windows_error_reporting.h). Silent when the process was not
-+// started from chrome.exe, as a test binary is not.
-+void LogErrorReportingHookFailure() {
-+  using StatusFunction = LONG (*)();
-+  const auto status = reinterpret_cast<StatusFunction>(
-+      GetProcAddress(GetModuleHandle(nullptr), "XrioErrorReportingHookStatus"));
-+  if (status && status() != 0) {
-+    LOG(ERROR) << "Windows Error Reporting may save a dump of this process: "
-+                  "the hook that keeps its error mode's SEM_NOGPFAULTERRORBOX "
-+                  "was not set, status 0x"
-+               << std::hex << static_cast<uint32_t>(status());
-+  }
-+}
-+
- bool IsSandboxedProcess() {
-   typedef bool (*IsSandboxedProcessFunc)();
-   IsSandboxedProcessFunc is_sandboxed_process_func =
-@@ -1740,6 +1757,7 @@ void ChromeMainDelegate::SandboxInitialized(const std::string& process_type) {
+ #if BUILDFLAG(IS_MAC)
+@@ -1740,6 +1741,9 @@ void ChromeMainDelegate::SandboxInitialized(const std::string& process_type) {
  #if BUILDFLAG(IS_WIN)
    InitLogging(process_type);
    SuppressWindowsErrorDialogs();
-+  LogErrorReportingHookFailure();
++  // Xrio Browser: says once that chrome.exe could not keep Windows Error
++  // Reporting off in this process, now that its log is set up.
++  xrio::LogErrorReportingHookFailure();
  #endif
  
    // If this is a browser process, initialize the persistent histograms system

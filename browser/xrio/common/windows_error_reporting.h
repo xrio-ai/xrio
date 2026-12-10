@@ -20,8 +20,10 @@ namespace xrio {
 // error mode keeps SEM_NOGPFAULTERRORBOX. Every other call, and every other
 // bit of the mode, passes through unchanged. It installs the hook once,
 // however often it is called, and gives what the install gave:
-// STATUS_SUCCESS, or the status it failed with, the process then running as
-// it would without the hook. It does not set the flag itself.
+// STATUS_SUCCESS; the status the patch failed with, the process then running
+// as it would without the hook; or, when the hook is in place but the page
+// that holds the original service could not be made read-only again, the
+// status of that. It does not set the flag itself.
 NTSTATUS KeepErrorReportingOff();
 
 }  // namespace xrio

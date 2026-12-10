@@ -88,7 +88,8 @@ const standIns = (commandLine: string | undefined, openStatus = 0) => {
         return 0x88n
       },
       GetModuleHandleW: () => 0x1000n,
-      GetProcAddress: () => 0x1010n
+      GetProcAddress: () => 0x1010n,
+      GetExitCodeProcess: () => 1
     },
     nt: {
       NtOpenProcess: (handle) => {
@@ -208,12 +209,15 @@ const following = (commandLine: string, exitCode: number) => {
  * `kernelMode`; each thread started in it is handle 0x88, and has ended when
  * waited for unless `threadsEnd` is false. With `refuses`, Windows starts no
  * thread in it, and the process reads as `refuses` says when waited for.
+ * With `unread`, Windows gives that status in place of the command line or of
+ * the error mode.
  */
 const faulting = (
   commandLine: string,
   kernelMode: number,
   threadsEnd = true,
-  refuses?: "having ended" | "still running"
+  refuses?: "having ended" | "still running",
+  unread?: { readonly query: "command line" | "error mode"; readonly status: number }
 ) => {
   const threads: Array<{ readonly process: bigint; readonly start: bigint; readonly parameter: bigint }> = []
   const closed: Array<bigint> = []
@@ -242,9 +246,11 @@ const faulting = (
       },
       NtQueryInformationProcess: (_process, informationClass, information) => {
         if (informationClass === 12) {
+          if (unread?.query === "error mode") return unread.status
           information.writeUInt32LE(kernelMode, 0)
           return 0
         }
+        if (unread?.query === "command line") return unread.status
         information.writeUInt16LE(commandLine.length * 2, 0)
         information.writeBigUInt64LE(base + 16n, 8)
         information.write(commandLine, 16, "utf16le")
@@ -564,6 +570,29 @@ describe("WindowsCrashes", () => {
           assert.strictEqual(error._tag, "WindowsCrashError")
           assert.include(error.message, "which still runs")
         }
+      }
+    }))
+
+  it.effect("tells a process Windows is ending as it is read from one that refuses the read while it runs", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      const line = `D:\\b\\chrome.exe --type=renderer --user-data-dir=${userDataDir}`
+      const read = (query: "command line" | "error mode", status: number) =>
+        Effect.flip(Effect.scoped(Effect.gen(function*() {
+          const renderer = yield* openToFaultWith(
+            faulting(line, 0x8002, true, undefined, { query, status }).functions,
+            4200,
+            userDataDir,
+            "renderer"
+          )
+          return yield* renderer.errorMode
+        })))
+      for (const query of ["command line", "error mode"] as const) {
+        const ending = yield* read(query, 0xc000010a)
+        assert.strictEqual(ending._tag, "ProcessEnded", `${query}: STATUS_PROCESS_IS_TERMINATING`)
+        const denied = yield* read(query, 0xc0000022)
+        assert.strictEqual(denied._tag, "WindowsCrashError", `${query}: access denied while it runs`)
+        assert.include(denied.message, query)
       }
     }))
 
