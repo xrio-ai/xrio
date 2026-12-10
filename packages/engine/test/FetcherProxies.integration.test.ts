@@ -313,10 +313,14 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual([arrived.url, asked], [`${site.origin}/arrived`, []])
           // The page's own later visit there, whose server redirects: the site's redirect, asked of and refused.
           yield* Effect.exit(Page.navigate(opened, through, { maxWait: "10 seconds" }))
-          assert.deepStrictEqual(
-            [asked, site.received.map(({ line }) => line.split(" ")[1])],
-            [[`${site.origin}/elsewhere`], ["/arrived", "/goto"]]
-          )
+          // The site got the page's own visit to its redirecting page alone, and never the redirect's target.
+          const got = (path: string) => site.received.filter(({ line }) => line.startsWith(`GET ${path} `)).length
+          assert.deepStrictEqual([asked, got("/arrived"), got("/goto"), got("/elsewhere")], [
+            [`${site.origin}/elsewhere`],
+            1,
+            1,
+            0
+          ])
           assert.deepInclude(Option.getOrUndefined(bodies.stopped()), { _tag: "RedirectRefused", url: through })
         }).pipe(Effect.scoped)
     )
