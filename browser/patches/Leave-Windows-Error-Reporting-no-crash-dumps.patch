@@ -149,11 +149,11 @@ index c6dfce70e64ea638269ef42597c219b920984f3d..ef437616a9e45dcbfaa80f694f87d506
  
    // If this is a browser process, initialize the persistent histograms system
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index cd9afa77e4b29f3619d239c7177b61fb17079a34..c9cb7eccd6cb0799262fe52f4410dc9e71459fa0 100644
+index cd9afa77e4b29f3619d239c7177b61fb17079a34..a9f390b434288974937f8ff51d864295db84e943 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3267,6 +3267,13 @@ test("content_unittests") {
-     ]
+@@ -3636,6 +3636,13 @@ test("content_unittests") {
+     }
    }
  
 +  # Our test of the hook that keeps Windows Error Reporting off, which is
@@ -163,6 +163,6 @@ index cd9afa77e4b29f3619d239c7177b61fb17079a34..c9cb7eccd6cb0799262fe52f4410dc9e
 +    deps += [ "//xrio/common:windows_error_reporting" ]
 +  }
 +
-   if (is_linux && enable_vr) {
-     sources += [ "../services/isolated_xr_device/xr_sandbox_hook_linux_unittest.cc" ]
-   }
+   # Platforms with FontDataManager enabled
+   if (is_win || is_linux || is_chromeos) {
+     sources += [ "../child/font_data/font_data_manager_unittest.cc" ]

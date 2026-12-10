@@ -5,6 +5,7 @@ import {
   commandLineArguments,
   dumpFolders,
   endedByCrash,
+  type FaultFunctions,
   type FollowFunctions,
   followProcessWith,
   type HandlerFunctions,
@@ -12,6 +13,7 @@ import {
   isOfLaunch,
   launchIds,
   openHandlerWith,
+  openToFaultWith,
   PROCESS_ENTRY_SIZE,
   processEntry,
   processType,
@@ -198,6 +200,52 @@ const following = (commandLine: string, exitCode: number) => {
       ended = true
     }
   }
+}
+
+/**
+ * Windows' functions for crashing a process, as stand-ins: one process,
+ * `commandLine`, open as handle 0x44, whose error mode the kernel keeps as
+ * `kernelMode`; each thread started in it is handle 0x88, and has ended when
+ * waited for unless `threadsEnd` is false.
+ */
+const faulting = (commandLine: string, kernelMode: number, threadsEnd = true) => {
+  const threads: Array<{ readonly process: bigint; readonly start: bigint; readonly parameter: bigint }> = []
+  const closed: Array<bigint> = []
+  const base = 0x7ff0_0000n
+  const functions: FaultFunctions = {
+    kernel: {
+      CloseHandle: (handle) => {
+        closed.push(handle)
+        return 1
+      },
+      WaitForSingleObject: (handle) => handle === 0x88n && threadsEnd ? 0 : 0x102,
+      CreateRemoteThread: (process, _security, _stackSize, start, parameter) => {
+        threads.push({ process, start, parameter })
+        return 0x88n
+      },
+      GetExitCodeProcess: () => 1,
+      GetModuleHandleW: (name) => name.toString("utf16le").startsWith("kernel32") ? 0x2000n : 0x1000n,
+      GetProcAddress: (module, name) => module + (name.toString("latin1").startsWith("SetErrorMode") ? 0x20n : 0x10n)
+    },
+    nt: {
+      NtOpenProcess: (handle) => {
+        handle.writeBigUInt64LE(0x44n, 0)
+        return 0
+      },
+      NtQueryInformationProcess: (_process, informationClass, information) => {
+        if (informationClass === 12) {
+          information.writeUInt32LE(kernelMode, 0)
+          return 0
+        }
+        information.writeUInt16LE(commandLine.length * 2, 0)
+        information.writeBigUInt64LE(base + 16n, 8)
+        information.write(commandLine, 16, "utf16le")
+        return 0
+      }
+    },
+    getRawPointer: () => base
+  }
+  return { functions, threads, closed }
 }
 
 const database = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\xrio-parity-a1\\Crashpad"
@@ -412,7 +460,7 @@ describe("WindowsCrashes", () => {
         assert.isFalse(handler.monitored)
         assert.isFalse(handler.ended())
         yield* handler.fault("through its filters")
-        yield* handler.fault("around its filters")
+        yield* handler.fault("fast fail")
       }))
       assert.deepStrictEqual(threads, [0x44n, 0x44n])
       // Each thread's handle, then the process's, as the scope closes.
@@ -446,6 +494,61 @@ describe("WindowsCrashes", () => {
       const unreadError = yield* Effect.flip(Effect.scoped(openHandlerWith(unread.functions, 4004, database)))
       assert.include(unreadError.message, "command line")
       assert.deepStrictEqual([...ended.threads, ...unread.threads], [])
+    }))
+
+  it.effect("sets, reads and crashes a launch's process through the handle it was checked on", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      // The kernel keeps SEM_FAILCRITICALERRORS inverted: 0x8002 is 0x8003.
+      const { functions, threads, closed } = faulting(
+        `D:\\b\\chrome.exe --type=utility --utility-sub-type=network.mojom.NetworkService --user-data-dir=${userDataDir}`,
+        0x8002
+      )
+      yield* Effect.scoped(Effect.gen(function*() {
+        const network = yield* openToFaultWith(functions, 4120, userDataDir, "utility", "network.mojom.NetworkService")
+        yield* network.setErrorMode(0x8001)
+        assert.strictEqual(yield* network.errorMode, 0x8003)
+        yield* network.fault("fast fail")
+        assert.isFalse(network.ended())
+      }))
+      assert.deepStrictEqual(threads, [
+        { process: 0x44n, start: 0x2020n, parameter: 0x8001n },
+        { process: 0x44n, start: 1n, parameter: 0n }
+      ])
+      // Each thread's handle, then the process's, as the scope closes.
+      assert.deepStrictEqual(closed, [0x88n, 0x88n, 0x44n])
+    }))
+
+  it.effect("refuses a process of another type, sub-type or launch, without starting a thread in it", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      for (
+        const line of [
+          `D:\\b\\chrome.exe --type=utility --utility-sub-type=storage.mojom.StorageService --user-data-dir=${userDataDir}`,
+          `D:\\b\\chrome.exe --type=renderer --user-data-dir=${userDataDir}`,
+          "D:\\b\\chrome.exe --type=utility --utility-sub-type=network.mojom.NetworkService --user-data-dir=C:\\t\\b2"
+        ]
+      ) {
+        const { functions, threads, closed } = faulting(line, 0x8002)
+        const error = yield* Effect.flip(
+          Effect.scoped(openToFaultWith(functions, 4120, userDataDir, "utility", "network.mojom.NetworkService"))
+        )
+        assert.include(error.message, "is not a --type=utility --utility-sub-type=network.mojom.NetworkService process")
+        assert.deepStrictEqual(threads, [])
+        assert.deepStrictEqual(closed, [0x44n], "the process's handle is closed")
+      }
+    }))
+
+  it.effect("fails when the thread that sets the error mode does not end", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      const { functions, closed } = faulting(`D:\\b\\chrome.exe --user-data-dir=${userDataDir}`, 0x8002, false)
+      const error = yield* Effect.flip(Effect.scoped(Effect.gen(function*() {
+        const browser = yield* openToFaultWith(functions, 4000, userDataDir, "browser")
+        yield* browser.setErrorMode(0x8001)
+      })))
+      assert.include(error.message, "did not end")
+      assert.deepStrictEqual(closed, [0x88n, 0x44n])
     }))
 
   it("tells a crash's exit code from an exit's", () => {

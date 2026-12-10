@@ -10,12 +10,15 @@ import * as WindowsCrashes from "./WindowsCrashes.ts"
 /**
  * On Windows, three writers could leave a dump of Crashpad's handler on disk:
  * a second handler that monitors it, a fallback handler, and Windows Error
- * Reporting. The handler is the one process of the browser's that tells no
- * handler to write nothing, so most cases crash it; the last crashes a
- * Session's processes, which Crashpad's handler sees and writes nothing of.
- * Each case starts the browser with an error mode of 0, as a program started
- * with that mode would, rather than with Node's, which already holds the flag
- * that keeps Windows Error Reporting away.
+ * Reporting, which could also leave one of any other process of the
+ * browser's that a crash took past its exception filters, as a fast fail
+ * does. The handler is the one process of the browser's that tells no
+ * handler to write nothing, so most cases crash it; one crashes a Session's
+ * processes, which Crashpad's handler sees and writes nothing of; one ends
+ * each process type by a fast fail after setting its error mode as Windows'
+ * own functions do. Each case starts the browser with an error mode of 0, as
+ * a program started with that mode would, rather than with Node's, which
+ * already holds the flag that keeps Windows Error Reporting away.
  */
 const windows = process.platform === "win32"
 
@@ -41,6 +44,22 @@ const afterTheEnd = Duration.seconds(3)
  * saves in `%LOCALAPPDATA%\CrashDumps`.
  */
 const werFolders = windows ? Effect.runSync(WindowsCrashes.localDumpFolders()) : []
+
+/**
+ * The error mode Windows' GetLongPathNameW sets while it works, and sets the
+ * saved one back after: `SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX`,
+ * without the flag. Chromium calls it each time it opens a file.
+ */
+const getLongPathNameMode = 0x8001
+
+/** The process types a case ends by a fast fail, by their `--type` and, for a utility, `--utility-sub-type`. */
+const processTypes = [
+  { name: "the browser", type: "browser" },
+  { name: "Crashpad's handler", type: "crashpad-handler" },
+  { name: "the network service", type: "utility", subType: "network.mojom.NetworkService" },
+  { name: "the GPU process", type: "gpu-process" },
+  { name: "a renderer", type: "renderer" }
+] as const
 
 /** The executable of the build under test, whose processes alone the cases read. */
 const executable = () => basename(process.env["XRIO_BROWSER_PATH"] ?? "chrome.exe")
@@ -113,31 +132,73 @@ const crashHandler = Effect.fn("CrashDumps.crashHandler")(function*(fault: Windo
   return { monitored: handler.monitored, appeared: yield* appearedSince(launched, ids, before) }
 })
 
+/**
+ * In a browser started at error mode 0, with a page open: sets the error mode
+ * of the launch's process of `target`'s type as Windows' GetLongPathNameW
+ * does, reads it back, then ends the process by a fast fail, and gives the
+ * mode read, whether the process ended by a crash, and what appeared where a
+ * dump could be. The process is checked as the launch's, set, read, faulted
+ * and followed through one handle (`openToFault`).
+ */
+const setAndFastFail = Effect.fn("CrashDumps.setAndFastFail")(function*(target: (typeof processTypes)[number]) {
+  const { launched, browser } = yield* launchAtErrorModeZero(true)
+  yield* Page.open(yield* BrowserContext.make(launched))
+  const subType = "subType" in target ? target.subType : undefined
+  const tree = yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir)
+  const listed = tree.find((read) =>
+    WindowsCrashes.processType(read.arguments) === target.type &&
+    (subType === undefined || WindowsCrashes.switchValue(read.arguments, "--utility-sub-type") === subType)
+  )
+  assert.isDefined(listed, `the launch runs ${target.name}`)
+  const process = yield* WindowsCrashes.openToFault(listed.id, launched.userDataDir, target.type, subType)
+  yield* process.setErrorMode(getLongPathNameMode)
+  const errorMode = yield* process.errorMode
+  const ids = WindowsCrashes.launchIds(tree, [process.id])
+  const before = yield* dumpPlaces(launched, ids)
+  yield* process.fault("fast fail")
+  const ended = yield* Effect.sync(process.ended).pipe(
+    Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("100 millis") }),
+    Effect.timeoutOption(browserEventBound)
+  )
+  assert.isTrue(Option.isSome(ended), `${target.name} ended after its fast fail`)
+  const exitCode = yield* process.exitCode
+  yield* Effect.sleep(afterTheEnd)
+  return {
+    process: target.name,
+    errorMode,
+    crashed: exitCode !== undefined && WindowsCrashes.endedByCrash(exitCode),
+    appeared: yield* appearedSince(launched, ids, before)
+  }
+})
+
 layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows", (it) => {
   // Patch "Leave Windows Error Reporting no crash dumps": without it, a
-  // browser started at error mode 0 gave Crashpad's handler mode 0. The
-  // handler is the process whose crash no handler of its own takes; the
-  // browser's other processes can lose the flag after their start, which
-  // this case does not read.
+  // browser started at error mode 0 gave Crashpad's handler mode 0, and
+  // without its hook, the browser and some of its renderers were read
+  // without the flag in some launches, after Windows' own functions had
+  // taken it away.
   for (const headless of [true, false]) {
     it.effect.skipIf(!windows)(
-      `starts Crashpad's handler with Windows Error Reporting's crash handling off, ${
+      `starts every process of the browser's with Windows Error Reporting's crash handling off, ${
         headless ? "headless" : "headed"
       }`,
       () =>
         Effect.gen(function*() {
           const { launched, browser } = yield* launchAtErrorModeZero(headless)
           yield* Page.open(yield* BrowserContext.make(launched))
-          const handlers = (yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir)).filter((
-            process
-          ) => WindowsCrashes.processType(process.arguments) === "crashpad-handler")
-          assert.isNotEmpty(handlers, "the browser runs Crashpad's handler")
+          const processes = yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir)
+          assert.isTrue(
+            processes.some((process) => WindowsCrashes.processType(process.arguments) === "crashpad-handler"),
+            "the browser runs Crashpad's handler"
+          )
           assert.deepStrictEqual(
-            handlers
-              .filter((handler) => (handler.errorMode & WindowsCrashes.SEM_NOGPFAULTERRORBOX) === 0)
-              .map((handler) => `${handler.id}: 0x${handler.errorMode.toString(16)}`),
+            processes
+              .filter((process) => (process.errorMode & WindowsCrashes.SEM_NOGPFAULTERRORBOX) === 0)
+              .map((process) =>
+                `${process.id} ${WindowsCrashes.processType(process.arguments)}: 0x${process.errorMode.toString(16)}`
+              ),
             [],
-            "every Crashpad handler of the launch has SEM_NOGPFAULTERRORBOX"
+            "every process of the launch has SEM_NOGPFAULTERRORBOX"
           )
         })
     )
@@ -169,17 +230,48 @@ layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows
     360_000
   )
 
-  // Patch "Leave Windows Error Reporting no crash dumps": without it, a fault
-  // of the handler that its filters did not see left Windows Error
+  // Patch "Leave Windows Error Reporting no crash dumps": without it, a fast
+  // fail of the handler, which its filters do not see, left Windows Error
   // Reporting's dump of it, chrome.exe.<pid>.dmp, in its LocalDumps folder.
   // Only where its LocalDumps settings save one, as on a hosted runner.
   it.effect.skipIf(!crashesProcesses || werFolders.length === 0)(
-    "leaves Windows Error Reporting no dump of Crashpad's handler that crashes around its filters",
+    "leaves Windows Error Reporting no dump of Crashpad's handler that ends by a fast fail",
     () =>
       Effect.gen(function*() {
-        const { appeared } = yield* crashHandler("around its filters")
+        const { appeared } = yield* crashHandler("fast fail")
         assert.deepStrictEqual(appeared, [], "nothing of the handler's crash where a dump could be")
       })
+  )
+
+  // Patch "Leave Windows Error Reporting no crash dumps", its hook: Windows'
+  // own GetLongPathNameW, PathFileExistsW and DirectWrite's file opening each
+  // set a process's error mode without the flag and set the saved one back,
+  // so two at once leave it without the flag. In each process type, the case
+  // sets the mode as GetLongPathNameW does, by a SetErrorMode call run in the
+  // process, reads it back, then ends the process by a fast fail, which no
+  // exception filter of it sees and no job of it stops. Without the hook, the
+  // mode read was the one set in every process type, and each fast fail left
+  // chrome.exe.<pid>.dmp in Windows Error Reporting's LocalDumps folder,
+  // which is read only where that folder is set, as on a hosted runner.
+  it.effect.skipIf(!crashesProcesses)(
+    "keeps Windows Error Reporting's crash handling off in every process type, whatever Windows sets its error mode to",
+    () =>
+      Effect.gen(function*() {
+        const results = yield* Effect.forEach(processTypes, (target) => Effect.scoped(setAndFastFail(target)))
+        assert.deepStrictEqual(
+          results.filter(({ appeared, crashed, errorMode }) =>
+            (errorMode & WindowsCrashes.SEM_NOGPFAULTERRORBOX) === 0 || !crashed || appeared.length > 0
+          ).map(({ appeared, crashed, errorMode, process }) => ({
+            process,
+            errorMode: `0x${errorMode.toString(16)}`,
+            crashed,
+            appeared
+          })),
+          [],
+          "each process kept the flag, ended by its fast fail, and left nothing where a dump could be"
+        )
+      }),
+    300_000
   )
 
   // On Windows, as the driver's integration case on Linux and macOS: a
