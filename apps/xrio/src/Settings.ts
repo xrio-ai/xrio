@@ -750,9 +750,10 @@ const noControlCharacter = Schema.makeFilter((text: string) =>
 /**
  * A path to a file or a directory: an empty one names none, and one with a
  * NUL can name none, since no system takes one in a path. One with U+FFFD,
- * which Node puts in place of bytes it could not read as UTF-8, or an
- * unpaired surrogate, which UTF-8 cannot hold and Node writes as U+FFFD's
- * bytes, would name another file than the one meant, so it is refused too.
+ * which Node puts in place of bytes it could not read as UTF-8 and so may
+ * name another file than the one meant, is refused as `replacementMeaning`
+ * says, and so is one with an unpaired surrogate, which UTF-8 cannot hold and
+ * Node writes as U+FFFD's bytes.
  * A surrogate pair, a character past U+FFFF, is taken. The pattern is the
  * JSON Schema's too, and reads the same with or without a validator's
  * Unicode mode, a pair matched as one character or as its two halves.

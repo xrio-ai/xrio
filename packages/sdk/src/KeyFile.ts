@@ -53,9 +53,9 @@ export interface Place {
 
 /**
  * A path the Engine takes as a state directory: one with no NUL character,
- * no U+FFFD and no unpaired surrogate, which Node writes as U+FFFD's bytes,
- * so that it names the folder meant, by the pattern the Engine's settings
- * hold a path to.
+ * no U+FFFD, which may stand for bytes that were not UTF-8, and no unpaired
+ * surrogate, which Node writes as U+FFFD's bytes, by the pattern the
+ * Engine's settings hold a path to.
  */
 // oxlint-disable-next-line no-control-regex -- the NUL is what it finds.
 const usablePath = /^(?:[^\u0000\uFFFD\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])+$/u
@@ -77,7 +77,8 @@ const pathProblem = (path: string): string | undefined =>
     ? "is empty"
     : usablePath.test(path)
     ? undefined
-    : "holds a NUL character, U+FFFD or an unpaired surrogate, which would name another folder than the one meant"
+    : `holds a NUL character, U+FFFD or an unpaired surrogate: no system takes a NUL in a path, an unpaired `
+      + `surrogate is written as U+FFFD's bytes, and ${replacementMeaning}`
 
 /** `directory`, which `source` names in finding the default, or its refusal when the Engine would not take it. */
 const checkedPath = (directory: string, source: string): Result.Result<string, InvalidOptions> => {
@@ -92,7 +93,7 @@ const checkedGiven = (directory: string): Result.Result<string, InvalidOptions> 
     ? Result.succeed(directory)
     : Result.fail(
       new InvalidOptions({
-        reason: `the state directory given cannot be used: it ${problem}, so xrio serve would not take it either`
+        reason: `the state directory given cannot be used, as xrio serve would not take it either: it ${problem}`
       })
     )
 }

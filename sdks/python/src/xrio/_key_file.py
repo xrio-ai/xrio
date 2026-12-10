@@ -633,8 +633,9 @@ def _why_unusable(state_directory: str, platform: str) -> str | None:
 
     As the Engine's settings refuse one, by the TypeScript client's rule:
     empty, or holding a NUL character, U+FFFD or bytes that are not UTF-8,
-    read as Node reads the name (``_as_node_reads``), each of which would name
-    another folder than the one meant.
+    read as Node reads the name (``_as_node_reads``): no system takes a NUL
+    in a path, bytes that are not UTF-8 would name another folder than the one
+    meant, and U+FFFD may stand for them (``_REPLACEMENT_MEANING``).
     """
     if state_directory == "" or "\x00" in state_directory:
         return _NOT_TAKEN_BY_THE_ENGINE

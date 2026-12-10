@@ -612,8 +612,8 @@ export const readAsAnotherName = (name: string) => /[. ]$/u.test(name)
  * is read, or `undefined` when it may be: a name that holds U+FFFD, which
  * `readdir` gives in place of what it could not read whole, as an unpaired
  * surrogate of UTF-16, so that the name may not be the entry's own, and the
- * entry would be asked for by a name it does not have and found missing, and
- * which reads the same as a name that holds U+FFFD itself; a
+ * entry would be asked for by a name it does not have, which finds another
+ * entry that holds U+FFFD itself or none; a
  * name that ends in a period or a space, which Windows reads by an ordinary
  * path as the name without it, so that a read by that path would find
  * another entry; or a link or a junction, which may lead outside the folder.

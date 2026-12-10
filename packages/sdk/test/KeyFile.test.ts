@@ -153,7 +153,8 @@ const notFound = (reason: string) =>
 /** The reason given for a state directory that `variable` names and the Engine would not take as a path. */
 const unusable = (variable: string) =>
   notFound(
-    `${variable} holds a NUL character, U+FFFD or an unpaired surrogate, which would name another folder than the one meant`
+    `${variable} holds a NUL character, U+FFFD or an unpaired surrogate: no system takes a NUL in a path, an unpaired `
+      + `surrogate is written as U+FFFD's bytes, and ${replacementMeaning}`
   )
 
 /** The default state directory found in `place`, or why there is none. */
@@ -387,7 +388,11 @@ describe("KeyFile.read", () => {
       for (
         const [given, reason] of [
           ["", "it is empty"],
-          ["/srv/\uFFFD", "it holds a NUL character, U+FFFD or an unpaired surrogate"]
+          [
+            "/srv/\uFFFD",
+            "as xrio serve would not take it either: it holds a NUL character, U+FFFD or an unpaired surrogate: no "
+            + `system takes a NUL in a path, an unpaired surrogate is written as U+FFFD's bytes, and ${replacementMeaning}`
+          ]
         ] as const
       ) {
         const refused = yield* Effect.flip(KeyFile.read(given))

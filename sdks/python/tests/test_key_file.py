@@ -45,8 +45,6 @@ from xrio import _key_file as key_file_module
 from xrio._key_file import (
     _KEY,
     _MAX_BYTES,
-    _NOT_TAKEN_BY_THE_ENGINE,
-    _REPLACEMENT_MEANING,
     DATA_HOME_VARIABLE,
     FILE_NAME,
     KEY_FORM,
@@ -441,7 +439,21 @@ UNUSABLE = {"a NUL character": "\x00", "U+FFFD": "\ufffd", "a lone surrogate": "
 """What the Engine refuses in a state directory beside an empty one: ``\\udcff`` is how Python reads the byte
 ``0xff``, which is not UTF-8 and which Node reads as U+FFFD."""
 
-REFUSED = "is empty or holds a NUL character, U\\+FFFD or bytes that are not UTF-8"
+
+def _contract_clause(name: str) -> str:
+    """The text of the contract's constant ``name``, read from its source, where it is string literals joined by +."""
+    source = (REPOSITORY / "packages" / "contract" / "src" / "StateDirectory.ts").read_text(encoding="utf-8")
+    written = re.search(rf'^export const {name} =((?:\s*\+?\s*"[^"\n]*")+)$', source, re.MULTILINE)
+    assert written is not None, name
+    return "".join(json.loads(part) for part in re.findall(r'"[^"\n]*"', written.group(1)))
+
+
+MEANING = _contract_clause("replacementMeaning")
+"""Why a path holding U+FFFD is refused, in the contract's words, which every such refusal says."""
+
+REFUSED = re.escape(
+    f"is empty or holds a NUL character, U+FFFD or bytes that are not UTF-8, as xrio would not take one: {MEANING}"
+)
 """The refusal of a state directory the Engine would not take, as a pattern."""
 
 
@@ -857,7 +869,7 @@ def test_refuses_a_relative_state_directory_read_from_a_working_directory_the_en
     working = path_named(tmp_path, b"w" + held)
     Path(working).mkdir()
     monkeypatch.chdir(working)
-    refusal = "is read from the working directory, .*, whose name holds U\\+FFFD"
+    refusal = f"is read from the working directory, .*, whose name holds U\\+FFFD .*: {re.escape(MEANING)}\\. Give it"
     with pytest.raises(KeyFileError, match=refusal):
         read_key("..")
     monkeypatch.setenv(STATE_DIRECTORY_VARIABLE, "..")
@@ -982,16 +994,10 @@ def test_the_key_files_name_and_its_variables_are_the_contracts() -> None:
     assert json.loads(constants["localAppDataVariable"]) == key_file_module.LOCAL_APP_DATA_VARIABLE
 
 
-def test_a_refusal_of_u_fffd_says_the_contracts_words() -> None:
-    # The contract writes its clause as string literals joined by +, read here in its own source; and a refusal
-    # says it, as the Engine's does, for a folder that holds U+FFFD or bytes that are not UTF-8.
-    source = (CONTRACT / "src" / "StateDirectory.ts").read_text(encoding="utf-8")
-    written = re.search(r'^export const replacementMeaning = ((?:\s*\+?\s*"[^"\n]*")+)$', source, re.MULTILINE)
-    assert written is not None
-    meaning = "".join(json.loads(part) for part in re.findall(r'"[^"\n]*"', written.group(1)))
-    assert meaning.startswith("U+FFFD may stand for bytes that could not be read as UTF-8")
-    assert meaning == _REPLACEMENT_MEANING
-    assert _NOT_TAKEN_BY_THE_ENGINE.endswith(f": {meaning}")
+def test_the_refusals_of_u_fffd_say_the_contracts_clause() -> None:
+    # The refusals above are held to MEANING, read from the contract's source: so that a source the reading
+    # misses fails here rather than holding them to nothing.
+    assert MEANING.startswith("U+FFFD may stand for bytes that could not be read as UTF-8")
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS keeps an application's data in its own folder")
@@ -1006,7 +1012,8 @@ def test_refuses_a_default_state_directory_made_from_a_folder_node_reads_with_u_
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv(DATA_HOME_VARIABLE, raising=False)
     monkeypatch.setenv(variable, os.fsdecode(os.fsencode(tmp_path) + b"/" + held))
-    with pytest.raises(KeyFileError, match=f"would be made from {variable}, which holds U\\+FFFD"):
+    refusal = f"would be made from {variable}, which holds U\\+FFFD .*: {re.escape(MEANING)}\\. Set {variable} so"
+    with pytest.raises(KeyFileError, match=refusal):
         default_state_directory()
 
 
