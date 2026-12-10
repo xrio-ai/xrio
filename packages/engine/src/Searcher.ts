@@ -55,16 +55,16 @@ const sentPageRetryRules = new RetryRules({ challenge: [], blocked: [], captcha:
  * Why a results page asked for as the server sends it is asked for again as
  * a browser builds it: it is degraded, by what it shows of itself or by its
  * results; it says the search found nothing, which only a page a browser
- * built may say (`unconfirmedNoResults`); it shows no next page while the
- * Search wants more results, which only a page a browser built may end it
- * short of (`unconfirmedEnd`); the site refused it (`blocked`); it cannot be
+ * built may say (`unconfirmedNoResults`); it holds fewer results than the
+ * Search wants, which a page a browser built answers on the ranking its later
+ * pages continue (`unfilled`); the site refused it (`blocked`); it cannot be
  * read (`unreadable`); or its Fetch could not load it (`navigationFailed`).
  */
 type Escalation =
   | PageDegradation
   | Topic.ResultsDegradation
   | "unconfirmedNoResults"
-  | "unconfirmedEnd"
+  | "unfilled"
   | "blocked"
   | "unreadable"
   | "navigationFailed"
@@ -154,16 +154,15 @@ export class Searcher extends Context.Service<Searcher, {
    * no referer does, from Google's results in Xrio Browser and from no page
    * in any other browser; and so is a page asked for as the server sends it
    * once more, in a new Session, when the site refused it, its Fetch could
-   * not load it, it is no results page, it shows no next page while the
-   * Search wants more results, or it is degraded, as one that did not answer
-   * the query asked, or answered it with results for another. A
-   * page a browser built that is degraded is fetched once more so, in a new
-   * Session, unless it was itself the page asked for once more; and a second
-   * degraded page ends the Search with `Blocked`. Whether the results are
-   * about the query is never judged for a query that uses search syntax, nor
-   * whether the query a page shows is the one asked: what such a query asks
-   * for is the engine's to read, so its pages are judged by every other sign
-   * alone.
+   * not load it, it is no results page, it holds fewer results than the
+   * Search wants, or it is degraded, as one that did not answer the query
+   * asked, or answered it with results for another. A page a browser built
+   * that is degraded is fetched once more so, in a new Session, unless it
+   * was itself the page asked for once more; and a second degraded page ends
+   * the Search with `Blocked`. Whether the results are about the query is
+   * never judged for a query that uses search syntax, nor whether the query
+   * a page shows is the one asked: what such a query asks for is the
+   * engine's to read, so its pages are judged by every other sign alone.
    *
    * A page the site refused as a browser built it ends the Search on its
    * backend with `Blocked`, as its Fetch does, whatever earlier pages found:
@@ -174,11 +173,11 @@ export class Searcher extends Context.Service<Searcher, {
    * built it either, is searched once more, from its first page, on the
    * Engine's next backend, within the time it has left, and ends as that
    * does, with its results or with its error, `Blocked` among them: no third
-   * backend is tried. Its
-   * `meta.backend` names the backend that answered, its `meta.pages` are
-   * that backend's pages, and its `meta.cost` counts every Fetch it took, on
-   * either backend. A backend named is the only one tried. Any error of a
-   * page's Fetch but a refusal ends the Search where it is, on either
+   * backend is tried. Its `meta.backend` names the backend that answered,
+   * its `meta.pages` are that backend's pages, and its `meta.cost` counts
+   * every Fetch it took, on either backend. A backend named is the only one
+   * tried. Any other error of a page's Fetch, one that could not load a page
+   * a browser builds among them, ends the Search where it is, on either
    * backend, its message naming no URL.
    *
    * A Search that ends at its time or past it ends with `Timeout`, whatever
@@ -397,10 +396,11 @@ const escalationOf = (error: Blocked | UnreadableResultsPage | NavigationFailed)
  * How many attempts the Fetch of a results page made, as its `error` counts
  * them. A page the Fetch refused to read was served, so an attempt began and
  * the error's `meta` counts them, which the types cannot see; one it could
- * not load counts one when it ended before an attempt began.
+ * not load has no `meta` only when it ended before an attempt began, and so
+ * counts none.
  */
 const attemptsOf = (error: Blocked | UnreadableResultsPage | NavigationFailed) =>
-  error._tag === "Blocked" ? error.attempts : error.meta?.attempts ?? 1
+  error._tag === "Blocked" ? error.attempts : error.meta?.attempts ?? (error._tag === "NavigationFailed" ? 0 : 1)
 
 /**
  * Whether a Search's try on a backend ended so that the next backend may
@@ -454,8 +454,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * Verdict, so that it is asked for once more; any other page whose Verdict
    * is not `ok` is no results page. A page read as the server sent it is
    * also degraded when it says the search found nothing, which only a page a
-   * browser built may say, or when the results it adds are
-   * (`Topic.degradationOf`): judged on those the Search would return only,
+   * browser built may say, when it holds fewer results than the Search
+   * wants, or when the results it adds are (`Topic.degradationOf`): judged on those the Search would return only,
    * so that a result the Search leaves out, or one past what it wants, never
    * stands for one it returns, and never on whether they are about a query
    * that uses search syntax (`Topic.usesSyntax`). A page asked for as the
@@ -595,11 +595,13 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       ? Topic.degradationOf(query, added.returned, soFar.wanted)
       : undefined
     if (degradation !== undefined) return yield* escalated(degradation, attempts, status)
-    // Only a page a browser built may end a Search short of the results it
-    // wants: a page read as the server sent it may lack the link to the
-    // next page that the browser's page for the same query shows.
-    if (ask === "sent" && !reading.hasNextPage && added.returned.length < soFar.wanted) {
-      return yield* escalated("unconfirmedEnd", attempts, status)
+    // A page read as the server sent it answers only a Search it fills. It
+    // can hold other results than the page a browser builds for the same
+    // query, as fewer, some of the next page's, or no link to a next page,
+    // and every later page is one a browser builds: read after it, those
+    // would skip the results between the two, or end the Search short.
+    if (ask === "sent" && added.returned.length < soFar.wanted) {
+      return yield* escalated("unfilled", attempts, status)
     }
     return { _tag: "Read" as const, reading, page, added }
   })

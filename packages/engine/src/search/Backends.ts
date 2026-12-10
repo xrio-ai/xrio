@@ -16,8 +16,9 @@ export const backends: { readonly [Name in SearchBackendName]: SearchBackend & {
 /**
  * The backends a Search takes when neither its request nor the Engine's
  * setting names one, in the order it takes them: the first, and the second
- * once, when the first's site refuses the Search. Two, so that a Search the
- * second's site refuses as well ends there rather than trying each backend
- * in turn.
+ * once, when the first's site refuses the Search, its results page twice
+ * does not answer the query, or it cannot read that page as a browser
+ * builds it. Two, so that a Search the second ends so as well ends there
+ * rather than trying each backend in turn.
  */
 export const backendsByDefault: readonly [SearchBackendName, SearchBackendName] = ["bing", "duckduckgo"]

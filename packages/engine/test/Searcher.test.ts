@@ -270,36 +270,45 @@ describe("Searcher", () => {
       }))
       const { meta } = yield* searcher.search(search({ limit: 20 }), { requestId: "search-1" })
       assert.strictEqual(meta.requestId, "search-1")
+      // The first page as the server sent it, which does not fill the Search, then each page as a browser built it.
+      assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+        [0, "http"],
+        [0, "headless"],
+        [1, "headless"]
+      ])
       // Each page's Fetch carries the Search's id, so that their log lines and spans name it, is told that its URL
       // holds the caller's text, so that they name its origin alone, and is given the Search's own error for a page
       // Xrio does not parse.
       const given = { requestId: "search-1", urlHoldsCallerText: true, pageRefused: "function" } as const
       assert.deepStrictEqual(
         options.map((fetchOptions) => ({ ...fetchOptions, pageRefused: typeof fetchOptions?.pageRefused })),
-        [given, given]
+        [given, given, given]
       )
       assert.deepStrictEqual(
         [...meta.pages],
-        requests.map((request): SearchPageMeta => ({
+        requests.slice(1).map((request): SearchPageMeta => ({
           status: 200,
           verdict: "ok",
-          mode: pageOf(request) === 0 ? "http" : "headless",
+          mode: "headless",
           session: { id: `session of ${request.url}`, os: "windows" },
           attempts: 2
         }))
       )
-      assert.deepStrictEqual(meta.cost, { bytes: 2_000, browserMs: 20, price: 0.2 })
+      // Every Fetch's cost, the page as the server sent it among them.
+      assert.deepStrictEqual(meta.cost, { bytes: 3_000, browserMs: 30, price: 0.3 })
       assert.isAtLeast(meta.timingsMs.total, 0)
-      // A new id when none is given.
+      // A new id when none is given; a Search the first page as the server sent it fills reads that page alone.
       const other = yield* searcher.search(search())
       assert.notStrictEqual(other.meta.requestId, "search-1")
+      assert.deepStrictEqual(other.meta.pages.map((page) => page.mode), ["http"])
     }))
 
   it.effect("reads as many pages as the limit needs, and stops at the limit", () =>
     Effect.gen(function*() {
       const { requests, searcher } = searcherAnswering((page) => ({ results: results(10, page * 10 + 1), next: true }))
       const { data, meta } = yield* searcher.search(search({ limit: 25 }))
-      assert.deepStrictEqual(requests.map(pageOf), [0, 1, 2])
+      // The first page as the server sent it and as a browser built it, since the first did not fill the Search.
+      assert.deepStrictEqual(requests.map(pageOf), [0, 0, 1, 2])
       assert.strictEqual(data.results.length, 25)
       assert.deepInclude(data.results[24], { position: 25, title: "Result 25" })
       assert.strictEqual(meta.pages.length, 3)
@@ -312,14 +321,14 @@ describe("Searcher", () => {
         next: page < 1
       }))
       assert.strictEqual((yield* searcher.search(search({ limit: 50 }))).data.results.length, 20)
-      assert.deepStrictEqual(requests.map(pageOf), [0, 1])
+      assert.deepStrictEqual(requests.map(pageOf), [0, 0, 1])
     }))
 
   it.effect("reads as many pages as the limit needs however few results each holds", () =>
     Effect.gen(function*() {
       const { requests, searcher } = searcherAnswering((page) => ({ results: results(5, page * 5 + 1), next: true }))
       const { data } = yield* searcher.search(search({ limit: 12 }))
-      assert.deepStrictEqual(requests.map(pageOf), [0, 1, 2])
+      assert.deepStrictEqual(requests.map(pageOf), [0, 0, 1, 2])
       assert.deepStrictEqual(data.results.map((result) => result.title).slice(10), ["Result 11", "Result 12"])
     }))
 
@@ -331,7 +340,7 @@ describe("Searcher", () => {
         next: true
       }))
       const { data } = yield* searcher.search(search({ limit: 10 }))
-      assert.deepStrictEqual(requests.map(pageOf), [0, 1, 2, 3])
+      assert.deepStrictEqual(requests.map(pageOf), [0, 0, 1, 2, 3])
       assert.deepStrictEqual(data.results.map((result) => result.position), Array.from({ length: 10 }, (_, i) => i + 1))
       assert.strictEqual(data.results[9]?.title, "Result 10")
     }))
@@ -451,7 +460,7 @@ describe("Searcher", () => {
       // A backend that asks for none gets none.
       const bing = searcherAnswering((page) => ({ results: results(10, page * 10 + 1), next: true }))
       yield* bing.searcher.search(search({ limit: 20 }))
-      assert.deepStrictEqual(bing.requests.map((request) => request.actions), [undefined, undefined])
+      assert.deepStrictEqual(bing.requests.map((request) => request.actions), [undefined, undefined, undefined])
     }))
 
   it.effect("fails with UnreadableResultsPage, saying why, on a page that stopped showing results its actions pressed for", () =>
@@ -1097,10 +1106,11 @@ describe("Searcher", () => {
   it.effect("answers at its time while a page's Fetch it stopped is still closing what it opened", () =>
     Effect.gen(function*() {
       let closed = false
-      // The second page's Fetch hangs, and takes 2 seconds to close once stopped.
+      // Each Fetch of the first page, as the server sent it and as a browser built it, takes 2 seconds; the second
+      // page's Fetch hangs, and takes 2 seconds to close once stopped.
       const searcher = searcherOver((request) =>
         pageOf(request) === 0
-          ? Effect.as(Effect.sleep("4500 millis"), answered(request, bingPage({ results: results(10), next: true })))
+          ? Effect.as(Effect.sleep("2 seconds"), answered(request, bingPage({ results: results(10), next: true })))
           : Effect.never.pipe(Effect.onInterrupt(() =>
             Effect.sleep("2 seconds").pipe(Effect.andThen(Effect.sync(() => {
               closed = true
@@ -1121,9 +1131,10 @@ describe("Searcher", () => {
 
   it.effect("ends with Timeout at its time, whatever a page's Fetch would answer after, at the first page or a later one", () =>
     Effect.gen(function*() {
-      // The Search has 5 seconds. Each page before the slow one answers in 4.5; the slow one answers 5.25 seconds
-      // into the Search, past its time: as the first page, given 5 seconds, or as the second, given the least a
-      // Fetch takes, 1 second, though 0.5 is left, and so within its Fetch's own time.
+      // The Search has 5 seconds. Each Fetch before the slow page answers in 2.25, the first page's twice, as the
+      // server sent it and as a browser built it; the slow page answers 5.25 seconds into the Search, past its time:
+      // as the first page, given 5 seconds, or as the second, given the least a Fetch takes, 1 second, though 0.5 is
+      // left, and so within its Fetch's own time.
       for (const slowPage of [0, 1]) {
         for (const lateAnswer of [blocked, { results: results(10, 11), next: true }]) {
           const answeredLate: Array<number> = []
@@ -1131,7 +1142,7 @@ describe("Searcher", () => {
             Effect.gen(function*() {
               const page = pageOf(request)
               if (page < slowPage) {
-                yield* Effect.sleep("4500 millis")
+                yield* Effect.sleep("2250 millis")
                 return answered(request, bingPage({ results: results(10), next: true }))
               }
               yield* Effect.sleep(slowPage === 0 ? "5250 millis" : "750 millis")
@@ -1231,14 +1242,19 @@ describe("Searcher", () => {
         Effect.provideService(References.MinimumLogLevel, "Debug"),
         Effect.provideService(Tracer.Tracer, tracer)
       )
-      // The Search's own lines and spans were seen: a page read logs one, and each page's read, Fetch and the
-      // time limit it is held to have a span, after the span of the Searcher's making.
-      assert.strictEqual(lines.length, 2)
+      // The Search's own lines and spans were seen: each page read logs one, and the first page as the server sent
+      // it, which does not fill the Search, one more as it is asked for again; each page's read, Fetch and the time
+      // limit it is held to have a span, as does the first page's being asked for again, after the span of the
+      // Searcher's making.
+      assert.strictEqual(lines.length, 4)
       assert.deepStrictEqual(spans.map((span) => span.name), [
         "Searcher.make",
         "Searcher.search",
         "Searcher.readPages",
         "Searcher.readPage",
+        "Searcher.fetchPage",
+        "TimeLimit.until",
+        "Searcher.degraded",
         "Searcher.fetchPage",
         "TimeLimit.until",
         "Searcher.readPage",
@@ -1268,7 +1284,7 @@ describe("Searcher", () => {
       const pages = spans.filter((span) => span.name === "Searcher.fetchPage").map((span) => span.attributes)
       assert.deepStrictEqual(
         pages.map((attributes) => [attributes.get("search.page.origin"), attributes.get("search.page.ended")]),
-        [[origin, "ok"], [origin, "Blocked"]]
+        [[origin, "ok"], [origin, "ok"], [origin, "Blocked"]]
       )
       for (const attributes of pages) assert.isAtLeast(Number(attributes.get("search.page.tookMs")), 0)
     }))
@@ -1491,6 +1507,7 @@ describe("Searcher's page read as the server sent it", () => {
       const { data } = yield* searcher.search(search({ limit: 25 }))
       assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
         [0, "http"],
+        [0, "headless"],
         [1, "headless"],
         [2, "headless"]
       ])
