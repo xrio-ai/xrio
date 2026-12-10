@@ -228,10 +228,11 @@ export interface RefusedPageOptions<P> {
 
 /**
  * How a Fetch of one page ends when its Site's limits give its first attempt
- * no turn before the time for its page runs out (`NoTurnInTime`), as when a
- * refusal's `Retry-After` holds the Site past it, for a caller that tells
- * that apart from the other ways a first attempt does not begin in its time,
- * as a Session not prepared in it: `H` is the error it ends with then.
+ * no turn before the time for its page runs out (`NoTurnInTime.bySiteLimits`),
+ * as when a refusal's `Retry-After` holds the Site past it, for a caller that
+ * tells that apart from the other ways a first attempt does not begin in its
+ * time, as a Session not prepared in it, or a page whose opening took that
+ * time: `H` is the error it ends with then.
  */
 export interface HeldPageOptions<H> {
   /**
@@ -5525,7 +5526,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
       (mayFollow) =>
         runWithId(request, options, (error): Effect.Effect<never, Timeout | H> => {
           const timeout = noTurn(request)(error)
-          return Effect.fail(options.pageHeld === undefined ? timeout : options.pageHeld(timeout))
+          return Effect.fail(
+            options.pageHeld !== undefined && error.bySiteLimits ? options.pageHeld(timeout) : timeout
+          )
         }, mayFollow)
     )
 

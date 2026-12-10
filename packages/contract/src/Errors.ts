@@ -141,10 +141,10 @@ export const blockedDescription =
   "browser builds it, as is a page a browser built that did not answer its query. The Search then ends with " +
   "blocked when the site refused the page a browser built, as a Fetch does, or when the page fetched once more " +
   "did not answer its query either: its status is then that page's, and its attempts those of every page fetched " +
-  "for it. When the page a browser builds gets no attempt in the Search's time, as when the site's Retry-After " +
-  "holds it, the Search ends with the refusal of the page as the server sent it. A Search that ends so on the " +
-  "Engine's own backend, neither its request nor the Engine's settings naming one, is tried once more on the next " +
-  "backend, and ends as it does there"
+  "for it. When the site's limits, as its Retry-After, hold the page a browser builds past the Search's time, so " +
+  "that it gets no attempt, the Search ends with the refusal of the page as the server sent it. A Search that " +
+  "ends so on the Engine's own backend, neither its request nor the Engine's settings naming one, is tried once " +
+  "more on the next backend, and ends as it does there"
 
 /**
  * The site refused the page: the last attempt the site sent a response to
