@@ -1601,6 +1601,15 @@ describe("Searcher's page read as the server sent it", () => {
       assert.strictEqual(ended - started, 2_300)
       // Its cost counts what the page as sent's Fetch spent before its time ran out.
       assert.deepStrictEqual(meta.cost, { bytes: 5_096, browserMs: 10, price: 0.2 })
+      // A fifth of 10,001 ms is rounded down, so that the Fetch is given no more than a fifth.
+      requests.length = 0
+      const longer = yield* Effect.forkChild(searcher(false).search(search({ timeoutMs: 10_001 })))
+      yield* TestClock.adjust("5 seconds")
+      yield* Fiber.join(longer)
+      assert.deepStrictEqual(requests.map((request) => [request.mode, request.timeoutMs]), [
+        ["http", 2_000],
+        ["headless", 8_001]
+      ])
       // A browser page degraded after it ends the Search with Blocked, counting the page as sent's attempt and the
       // browser page's 2.
       requests.length = 0
@@ -2019,10 +2028,11 @@ describe("Searcher's second try", () => {
 
   it.effect("keeps the refusal the page as the server sent it saw before its Fetch's own time ran out, and tries the next backend", () =>
     Effect.gen(function*() {
-      // The Search has 10 seconds. The site answers the page as sent with 429 and a Retry-After of two minutes at
-      // 1.5 seconds and sends its body at 3: a Fetch whose own time runs out between the two ends, as the Fetcher
-      // does, with the refusal it saw. The refusal holds the Site, so the browser's page gets no attempt; the next
-      // backend answers.
+      // The Search has 10 seconds. The site refuses the page as sent with 429 and a Retry-After of two minutes, and
+      // the Fetch has judged that refusal by the time its own 2 seconds run out, so it ends with it, Blocked; with
+      // the Search's whole time, the page would have answered at 3 seconds. The Fetcher judges a refusal on its body,
+      // so it ends so only once the body has come; one whose body has not ends with Timeout, the next case. The
+      // refusal holds the Site, so the browser's page gets no attempt; the next backend answers.
       const refused = new Blocked({
         message: "The site refused the page",
         verdict: "blocked",
@@ -2055,5 +2065,59 @@ describe("Searcher's second try", () => {
         [next, "headless"]
       ])
       assert.strictEqual(meta.backend, next)
+    }))
+
+  it.effect("tries the next backend when the site's limits hold a page a browser builds past the Search's time left", () =>
+    Effect.gen(function*() {
+      // The Search has 10 seconds. The site answers the page as sent with 429 and a Retry-After of two minutes at
+      // 1.5 seconds, which holds its Site, and sends the body at 3. The Fetcher judges a refusal on its body, so the
+      // Fetch, its own time 2 seconds, ends with Timeout and the meta of the attempt that began. The browser's page,
+      // its Site held past the time left, ends with Timeout before any attempt began, so without meta.
+      const held = new Timeout({ message: "The page had no turn among its Site's requests", timeoutMs: 8_000 })
+      const fetched: Array<FetchRequest> = []
+      const searcher = (settings?: Searcher.SearcherSettings) =>
+        searcherOver((request) =>
+          Effect.gen(function*() {
+            fetched.push(request)
+            const backend = backendOf(request)
+            if (backend !== first) return answered(request, pageWriters[backend](resultsOn(backend, 10)))
+            if (request.mode !== "http") return yield* Effect.fail(held)
+            yield* Effect.sleep(Math.min(request.timeoutMs, 3_000))
+            return yield* outOfTime(request, overdueMeta)
+          }), settings)
+      const searching = yield* Effect.forkChild(searcher().search(searchNamingNone({ timeoutMs: 10_000 })))
+      yield* TestClock.adjust("5 seconds")
+      const { data, meta } = yield* Fiber.join(searching)
+      assert.deepStrictEqual(fetched.map((request) => [backendOf(request), request.mode]), [
+        [first, "http"],
+        [first, "headless"],
+        [next, "headless"]
+      ])
+      assert.strictEqual(meta.backend, next)
+      assert.deepStrictEqual(data.results.map((result) => result.url), resultsOn(next, 10).map((result) => result.url))
+      // A Search too short for a page as sent, whose first page a browser builds and the site's limits hold, too.
+      fetched.length = 0
+      const short = yield* searcher().search(searchNamingNone({ timeoutMs: 5_000 }))
+      assert.deepStrictEqual(fetched.map((request) => [backendOf(request), request.mode]), [
+        [first, "headless"],
+        [next, "headless"]
+      ])
+      assert.strictEqual(short.meta.backend, next)
+      // Named, by the request or the Engine's settings, its backend has no next one, and ends with that Timeout.
+      for (
+        const [named, request] of [
+          [searcher(), searchNamingNone({ timeoutMs: 10_000, backend: first })],
+          [searcher({ backend: first }), searchNamingNone({ timeoutMs: 10_000 })]
+        ] as const
+      ) {
+        fetched.length = 0
+        const ending = yield* Effect.forkChild(named.search(request).pipe(Effect.flip))
+        yield* TestClock.adjust("5 seconds")
+        assert.deepStrictEqual(yield* Fiber.join(ending), held)
+        assert.deepStrictEqual(fetched.map((each) => [backendOf(each), each.mode]), [[first, "http"], [
+          first,
+          "headless"
+        ]])
+      }
     }))
 })
