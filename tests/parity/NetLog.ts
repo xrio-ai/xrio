@@ -55,6 +55,27 @@ const wallTime = (log: typeof NetLog.Type, time: string): number => Number(log.c
 const PoolGroup = Schema.Struct({ group_id: Schema.String })
 const Dependency = Schema.Struct({ source_dependency: Schema.optional(Schema.Struct({ id: Schema.Number })) })
 
+/**
+ * The socket pool groups to `host` that a preconnect asked for sockets in:
+ * only a preconnect's stream job asks the pool with `RequestSockets`, which
+ * logs `TCP_CLIENT_SOCKET_POOL_REQUESTED_SOCKETS` with the group, whose
+ * destination, `https://<host>`, follows any prefix and precedes the
+ * anonymization key.
+ */
+export const preconnectGroups = Effect.fn("NetLog.preconnectGroups")(function*(log: typeof NetLog.Type, host: string) {
+  const requested = log.constants.logEventTypes.TCP_CLIENT_SOCKET_POOL_REQUESTED_SOCKETS
+  assert.isNumber(requested, "the NetLog names no event type TCP_CLIENT_SOCKET_POOL_REQUESTED_SOCKETS")
+  const groups: Array<string> = []
+  for (const event of log.events) {
+    if (event.type !== requested) continue
+    const { group_id } = yield* Schema.decodeUnknownEffect(PoolGroup)(event.params)
+    if (new RegExp(`//${host.replaceAll(".", "\\.")}(:\\d+)?$`).test(group_id.replace(/ <.*$/, ""))) {
+      groups.push(group_id)
+    }
+  }
+  return groups
+})
+
 /** A socket a preconnect's own connect job opened, as `preconnectsPendingAt` follows it. */
 export interface PreconnectSocket {
   /** The preconnect's stream job. */

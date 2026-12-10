@@ -19,6 +19,20 @@ source_set("account_list") {
   ]
 }
 
+# The redirect a navigation sent through a page asks the network service to
+# answer its first request with, in the request's trusted parameters, set by
+# the navigation's loader in //content/browser.
+source_set("answered_redirect") {
+  sources = [
+    "answered_redirect.cc",
+    "answered_redirect.h",
+  ]
+  deps = [
+    "//services/network/public/cpp",
+    "//url",
+  ]
+}
+
 source_set("code_integrity_libraries") {
   sources = [
     "code_integrity_libraries.cc",

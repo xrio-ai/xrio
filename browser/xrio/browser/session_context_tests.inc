@@ -26,8 +26,10 @@
 #include "content/browser/storage_partition_impl.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_manager_delegate.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/test/test_browser_context.h"
 #include "content/public/test/test_devtools_protocol_client.h"
+#include "content/test/test_web_contents.h"
 #include "media/capabilities/in_memory_video_decode_stats_db_impl.h"
 #include "media/mojo/mojom/media_types.mojom.h"
 #include "media/mojo/services/video_decode_perf_history.h"
@@ -101,6 +103,7 @@ SeededBrowserContext::CreateVideoDecodePerfHistory() {
 class SessionContextProtocolClient final : public TestDevToolsProtocolClient {
  public:
   using TestDevToolsProtocolClient::error;
+  using TestDevToolsProtocolClient::received_responses_count;
 };
 
 // The embedder supplies real test BrowserContexts; the protocol handlers and
@@ -530,50 +533,126 @@ TEST_F(SessionContextTest, SetEarlyHintsIgnoredNeedsAContext) {
   }
 }
 
-// The client's mark of a page's next navigation names the page by its
-// target: a page target id marks that page, a later mark replacing the
-// earlier; an id that names no page is refused, with nothing marked, and a
-// URL other than a valid http or https one is refused, with the mark kept.
-TEST_F(SessionContextTest, MarkAnsweredNavigationNeedsAPage) {
+// A navigation sent through a page names the page by its target, a Session's
+// page, and starts only from a DevTools session attached to it, to a valid
+// http or https URL through another, valid https page without a fragment,
+// from an http or https referrer: anything else is refused before anything
+// starts.
+TEST_F(SessionContextTest, NavigateThroughNeedsASessionsPageAndWebURLs) {
   SessionContextProtocolClient client;
   client.AttachToBrowserTarget();
   base::ScopedClosureRunner detach_client(
       base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
                      base::Unretained(&client)));
+  // A regular profile's page, and a Session's, which no DevTools session is
+  // attached to.
+  const std::string regular_page =
+      DevToolsAgentHost::GetOrCreateFor(web_contents())->GetId();
+  base::ScopedTempDir user_data_directory;
+  ASSERT_TRUE(user_data_directory.CreateUniqueTempDir());
+  TestBrowserContext session;
+  session.set_is_off_the_record(true);
+  xrio::MarkSessionContext(session, user_data_directory.GetPath());
+  std::unique_ptr<WebContents> session_page =
+      TestWebContents::Create(&session, SiteInstance::Create(&session));
+  const std::string session_target =
+      DevToolsAgentHost::GetOrCreateFor(session_page.get())->GetId();
+  const std::string not_a_page_url = "The URL is not a valid http or https URL";
+  const std::string not_an_https_page =
+      "The page to send the navigation through is not a valid https URL "
+      "without a fragment";
+  const std::string google = "https://www.google.com/";
+  struct Refusal {
+    std::string target_id;
+    std::string url;
+    std::string through;
+    std::optional<std::string> referrer;
+    std::string message;
+  };
+  const Refusal refusals[] = {
+      {"no-such-target", "https://a.test/", "https://b.test/goto", google,
+       "No page with the given target id found"},
+      {session_target, "https://", "https://b.test/goto", google,
+       not_a_page_url},
+      {session_target, "data:text/plain,x", "https://b.test/goto", google,
+       not_a_page_url},
+      {session_target, "https://a.test/", "data:text/plain,x", google,
+       not_an_https_page},
+      {session_target, "https://a.test/", "http://b.test/goto", google,
+       not_an_https_page},
+      {session_target, "https://a.test/", "https://b.test/goto#", google,
+       not_an_https_page},
+      {session_target, "https://b.test/goto#top", "https://b.test/goto",
+       google, "The URL is the page to send the navigation through"},
+      {session_target, "https://a.test/", "https://b.test/goto", std::nullopt,
+       "Invalid parameters"},
+      {session_target, "https://a.test/", "https://b.test/goto",
+       "data:text/plain,x", "The referrer is not a valid http or https URL"},
+      {regular_page, "https://a.test/", "https://b.test/goto", google,
+       "The page is not in a Session's context"},
+      {session_target, "https://a.test/", "https://b.test/goto", google,
+       "No DevTools session is attached to the page"},
+  };
+  for (const Refusal& refusal : refusals) {
+    SCOPED_TRACE(refusal.message);
+    base::DictValue params = base::DictValue()
+                                 .Set("targetId", refusal.target_id)
+                                 .Set("url", refusal.url)
+                                 .Set("through", refusal.through);
+    if (refusal.referrer) {
+      params.Set("referrer", *refusal.referrer);
+    }
+    EXPECT_FALSE(
+        client.SendCommandSync("Xrio.navigateThrough", std::move(params)));
+    const auto* message =
+        client.error() ? client.error()->FindString("message") : nullptr;
+    ASSERT_TRUE(message);
+    EXPECT_EQ(*message, refusal.message);
+  }
+  session_page.reset();
+}
 
-  EXPECT_FALSE(client.SendCommandSync(
-      "Xrio.markAnsweredNavigation",
+// A navigation sent through a page answers once: when the page's DevTools
+// session goes before the navigation it started is answered, which drops that
+// answer, the command is refused, once.
+TEST_F(SessionContextTest, NavigateThroughAnswersOnceWhenThePagesSessionGoes) {
+  SessionContextProtocolClient client;
+  client.AttachToBrowserTarget();
+  base::ScopedClosureRunner detach_client(
+      base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
+                     base::Unretained(&client)));
+  base::ScopedTempDir user_data_directory;
+  ASSERT_TRUE(user_data_directory.CreateUniqueTempDir());
+  TestBrowserContext session;
+  session.set_is_off_the_record(true);
+  xrio::MarkSessionContext(session, user_data_directory.GetPath());
+  std::unique_ptr<WebContents> session_page =
+      TestWebContents::Create(&session, SiteInstance::Create(&session));
+  // The page's own session, whose Page.navigate starts the navigation.
+  TestDevToolsProtocolClient page_client;
+  page_client.AttachToWebContents(session_page.get());
+  const int answered = client.received_responses_count();
+  client.SendCommandAsync(
+      "Xrio.navigateThrough",
       base::DictValue()
-          .Set("targetId", "no-such-target")
-          .Set("url", "https://b.test/goto")));
+          .Set("targetId",
+               DevToolsAgentHost::GetOrCreateFor(session_page.get())->GetId())
+          .Set("url", "https://a.test/")
+          .Set("through", "https://b.test/goto")
+          .Set("referrer", "https://www.google.com/"));
+  // Started, and in this harness never committed: not answered yet.
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(client.received_responses_count(), answered);
+  page_client.DetachProtocolClient();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(client.received_responses_count(), answered + 1);
   const auto* message =
       client.error() ? client.error()->FindString("message") : nullptr;
   ASSERT_TRUE(message);
-  EXPECT_EQ(*message, "No page with the given target id found");
-  EXPECT_FALSE(xrio::AnsweredNavigationMark(*web_contents()));
-
-  const std::string target_id =
-      DevToolsAgentHost::GetOrCreateFor(web_contents())->GetId();
-  for (const char* url :
-       {"https://b.test/goto?url=first", "https://b.test/goto?url=second"}) {
-    EXPECT_TRUE(client.SendCommandSync(
-        "Xrio.markAnsweredNavigation",
-        base::DictValue().Set("targetId", target_id).Set("url", url)))
-        << (client.error() ? client.error()->DebugString() : "");
-    EXPECT_EQ(xrio::AnsweredNavigationMark(*web_contents()), GURL(url));
-  }
-  for (const char* url : {"https://", "", "data:text/plain,x"}) {
-    SCOPED_TRACE(url);
-    EXPECT_FALSE(client.SendCommandSync(
-        "Xrio.markAnsweredNavigation",
-        base::DictValue().Set("targetId", target_id).Set("url", url)));
-    const auto* refusal =
-        client.error() ? client.error()->FindString("message") : nullptr;
-    ASSERT_TRUE(refusal);
-    EXPECT_EQ(*refusal, "The URL is not a valid http or https URL");
-    EXPECT_EQ(xrio::AnsweredNavigationMark(*web_contents()),
-              GURL("https://b.test/goto?url=second"));
-  }
+  EXPECT_EQ(*message,
+            "The page's DevTools session ended before the navigation was "
+            "answered");
+  session_page.reset();
 }
 
 // Whether a Session's proxy carries UDP reaches its renderers' preferences,

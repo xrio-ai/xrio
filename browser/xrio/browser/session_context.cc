@@ -11,8 +11,15 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/task/thread_pool.h"
+#include "content/browser/renderer_host/frame_tree_node.h"
+#include "content/browser/renderer_host/navigation_request.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/reload_type.h"
 #include "content/public/browser/web_contents.h"
+#include "net/url_request/redirect_info.h"
+#include "ui/base/page_transition_types.h"
+#include "url/gurl.h"
 
 namespace xrio {
 
@@ -24,22 +31,24 @@ constexpr char kSessionContextKey[] = "xrio::SessionContext";
 // The key of the mark that a BrowserContext's navigations ignore Early Hints.
 constexpr char kIgnoresEarlyHintsKey[] = "xrio::IgnoresEarlyHints";
 
-// The key of the client's mark of a page's next navigation from DevTools.
-constexpr char kAnsweredNavigationKey[] = "xrio::AnsweredNavigation";
-
-// The URL of the navigation it marks.
-class PendingNavigationMark final : public base::SupportsUserData::Data {
- public:
-  explicit PendingNavigationMark(GURL url) : url_(std::move(url)) {}
-
-  const GURL& url() const { return url_; }
-
- private:
-  const GURL url_;
-};
-
 // Its presence is the setting; it holds nothing.
 class IgnoresEarlyHintsMark final : public base::SupportsUserData::Data {};
+
+// The key of the redirect a navigation sent through a page is answered with:
+// on the WebContents while it starts, then on the navigation.
+constexpr char kAnsweredRedirectKey[] = "xrio::AnsweredRedirect";
+
+// The redirect, as user data.
+class AnsweredRedirectData final : public base::SupportsUserData::Data {
+ public:
+  explicit AnsweredRedirectData(AnsweredRedirect redirect)
+      : redirect_(std::move(redirect)) {}
+
+  const AnsweredRedirect& redirect() const { return redirect_; }
+
+ private:
+  const AnsweredRedirect redirect_;
+};
 
 // Beside the profiles in the user data directory: one directory in it per
 // Session, named by its BrowserContext's id.
@@ -122,6 +131,62 @@ bool IsSessionContext(const content::BrowserContext& context) {
   return GetMark(context) != nullptr;
 }
 
+ScopedAnsweredRedirect::ScopedAnsweredRedirect(
+    content::WebContents& web_contents,
+    AnsweredRedirect redirect)
+    : web_contents_(web_contents.GetWeakPtr()) {
+  web_contents.SetUserData(
+      kAnsweredRedirectKey,
+      std::make_unique<AnsweredRedirectData>(std::move(redirect)));
+}
+
+ScopedAnsweredRedirect::~ScopedAnsweredRedirect() {
+  if (web_contents_) {
+    web_contents_->RemoveUserData(kAnsweredRedirectKey);
+  }
+}
+
+const AnsweredRedirect* AnsweredRedirectOf(
+    content::NavigationHandle& navigation) {
+  if (const auto* kept = static_cast<const AnsweredRedirectData*>(
+          navigation.GetUserData(kAnsweredRedirectKey))) {
+    return &kept->redirect();
+  }
+  content::WebContents* web_contents = navigation.GetWebContents();
+  const auto* given =
+      web_contents ? static_cast<const AnsweredRedirectData*>(
+                         web_contents->GetUserData(kAnsweredRedirectKey))
+                   : nullptr;
+  if (!given || !navigation.IsInPrimaryMainFrame() ||
+      navigation.IsRendererInitiated() ||
+      !(navigation.GetPageTransition() & ui::PAGE_TRANSITION_FROM_API) ||
+      navigation.GetReloadType() != content::ReloadType::NONE ||
+      navigation.IsHistory() || navigation.GetURL() != given->redirect().from) {
+    return nullptr;
+  }
+  navigation.SetUserData(kAnsweredRedirectKey,
+                         std::make_unique<AnsweredRedirectData>(
+                             given->redirect()));
+  return &static_cast<const AnsweredRedirectData*>(
+              navigation.GetUserData(kAnsweredRedirectKey))
+              ->redirect();
+}
+
+bool SkipsInterceptors(content::FrameTreeNodeId frame_tree_node_id,
+                       const GURL& url,
+                       size_t chain_length,
+                       const net::RedirectInfo& last_redirect) {
+  content::FrameTreeNode* frame =
+      content::FrameTreeNode::GloballyFindByID(frame_tree_node_id);
+  if (!frame || !frame->navigation_request()) {
+    return false;
+  }
+  const AnsweredRedirect* redirect =
+      AnsweredRedirectOf(*frame->navigation_request());
+  return redirect && url == redirect->from &&
+         (chain_length <= 1 || !last_redirect.critical_ch_restart_time.is_null());
+}
+
 bool KeepsStorageInMemory(content::BrowserContext& context) {
   return context.IsOffTheRecord() && !IsSessionContext(context);
 }
@@ -142,19 +207,6 @@ void SetIgnoresEarlyHints(content::BrowserContext& context, bool ignored) {
 
 bool IgnoresEarlyHints(const content::BrowserContext& context) {
   return context.GetUserData(kIgnoresEarlyHintsKey) != nullptr;
-}
-
-void MarkAnsweredNavigation(content::WebContents& web_contents,
-                            const GURL& url) {
-  web_contents.SetUserData(kAnsweredNavigationKey,
-                           std::make_unique<PendingNavigationMark>(url));
-}
-
-std::optional<GURL> AnsweredNavigationMark(
-    const content::WebContents& web_contents) {
-  const auto* mark = static_cast<const PendingNavigationMark*>(
-      web_contents.GetUserData(kAnsweredNavigationKey));
-  return mark ? std::optional<GURL>(mark->url()) : std::nullopt;
 }
 
 }  // namespace xrio
