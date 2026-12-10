@@ -17,7 +17,7 @@ import * as KeyFile from "../src/KeyFile.ts"
 import { printableLine } from "../src/Output.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
-import { aroundEntryRead, onEntryReads, onFileSystem } from "./FileSystemChange.ts"
+import { aroundEntryRead, type EntryReadChange, onEntryReads, onFileSystem } from "./FileSystemChange.ts"
 import { xrio } from "./Xrio.ts"
 
 /**
@@ -58,19 +58,21 @@ const silentListener = Effect.gen(function*() {
 })
 
 /**
- * An `lstat` of `keyFile` that finds it missing the first time, and writes
- * it then, as a new Engine making its own key, and finds it there after,
- * with `reads` counting each.
+ * The key file at `keyFile` read so that the first read finds it missing,
+ * and it is written then, as a new Engine making its own key, and found
+ * there after, with `reads` counting each: by its `lstat`, or on Windows its
+ * read through one handle (`aroundEntryRead`).
  */
-const keyMissingFirst = (fs: FileSystem.FileSystem, keyFile: string, reads: { count: number }) => {
-  const first = reads.count++ === 0
-  return first
-    ? Effect.tapError(
-      fs.lstat(keyFile),
-      () => Effect.sync(() => writeFileSync(keyFile, `${Redacted.value(makeEngineKey())}\n`, { mode: 0o600 }))
-    )
-    : fs.lstat(keyFile)
-}
+const keyMissingFirst = (keyFile: string, reads: { count: number }) =>
+  aroundEntryRead(keyFile, (read) =>
+    Effect.suspend(() =>
+      reads.count++ === 0
+        ? Effect.ensuring(
+          read,
+          Effect.sync(() => writeFileSync(keyFile, `${Redacted.value(makeEngineKey())}\n`, { mode: 0o600 }))
+        )
+        : read
+    ))
 
 /**
  * `findOrStart`'s reason on `directory`, held in this process with a record
@@ -81,14 +83,14 @@ const keyBackThenNoAnswer = (directory: string, url: string, wait: Duration.Dura
   Effect.gen(function*() {
     yield* EngineRecord.hold(directory)
     yield* EngineRecord.publish(directory, { pid: process.pid, url })
-    const keyFile = join(directory, KeyFile.fileName)
     const reads = { count: 0 }
     const refused = yield* Effect.flip(
-      onFileSystem(
-        (fs) => ({ lstat: (path) => path === keyFile ? keyMissingFirst(fs, path, reads) : fs.lstat(path) }),
+      onEntryReads(
+        keyMissingFirst(join(directory, KeyFile.fileName), reads),
         Finder.findOrStart(directory, { xrio: ["/nonexistent/xrio"], wait })
       )
     )
+    assert.isAtLeast(reads.count, 2, "no look read the key file again")
     assert.strictEqual(refused._tag, "EngineNotFound")
     return refused._tag === "EngineNotFound" ? refused.reason : ""
   })
@@ -101,20 +103,24 @@ const keyBackThenNoAnswer = (directory: string, url: string, wait: Duration.Dura
  * lock's check. What each lock check came after is pushed to `lockChecks`,
  * as the key file's reads so far.
  */
-const keyBackThenSlowLock = (directory: string, lockChecks: Array<number>) => {
-  const keyFile = join(directory, KeyFile.fileName)
+const keyBackThenSlowLock = (directory: string, lockChecks: Array<number>): EntryReadChange => {
   const lock = join(directory, EngineRecord.lockFileName)
   const reads = { count: 0 }
-  return (fs: FileSystem.FileSystem) => ({
-    lstat: (path: string) => {
-      if (path === keyFile) return keyMissingFirst(fs, path, reads)
-      if (path === lock) {
-        lockChecks.push(reads.count)
-        return reads.count >= 2 ? Effect.delay(fs.lstat(path), Duration.seconds(5)) : fs.lstat(path)
+  const key = keyMissingFirst(join(directory, KeyFile.fileName), reads)
+  return {
+    entryCalls: key.entryCalls,
+    // The lock is checked by its `lstat` on every system.
+    fileSystem: (fs) => {
+      const lstat = key.fileSystem(fs).lstat ?? fs.lstat
+      return {
+        lstat: (path: string) => {
+          if (path !== lock) return lstat(path)
+          lockChecks.push(reads.count)
+          return reads.count >= 2 ? Effect.delay(lstat(path), Duration.seconds(5)) : lstat(path)
+        }
       }
-      return fs.lstat(path)
     }
-  })
+  }
 }
 
 /**
@@ -193,13 +199,13 @@ describe("the finder, on a file system whose entries change or answer slowly", (
 
   // Found by timing under load, as a test suite's start gives it; shown here by a lock's check made slower than the wait
   // once a look has read the key file and found nothing answering.
-  it.live.runIf(entriesLooked)(
+  it.live(
     "keeps what an earlier look learned when its last look is cut short before the lock's check",
     () =>
       Effect.gen(function*() {
         const found = yield* cutAfterKeyBack
         const refused = yield* Effect.flip(
-          onFileSystem(
+          onEntryReads(
             found.change,
             Finder.findOrStart(found.directory, { xrio: ["/nonexistent/xrio"], wait: Duration.millis(1500) })
           )
@@ -212,7 +218,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
         // xrio status's and xrio stop's wait keeps it the same way, on a state directory of its own: an Engine still
         // starting, with no key file's problem, since a later look read the key file.
         const status = yield* cutAfterKeyBack
-        const settled = yield* onFileSystem(
+        const settled = yield* onEntryReads(
           status.change,
           EngineCommands.settled(status.directory, Duration.millis(1500))
         )
@@ -355,7 +361,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
     30_000
   )
 
-  it.effect.runIf(entriesLooked)(
+  it.effect(
     "takes a key file gone with its Engine, after the record was read, for no Engine",
     () =>
       Effect.gen(function*() {
@@ -363,15 +369,18 @@ describe("the finder, on a file system whose entries change or answer slowly", (
         const scope = yield* Scope.make()
         yield* EngineRecord.hold(directory).pipe(Scope.provide(scope))
         yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
-        // When the look comes to the key file, which is not there, the Engine has just stopped: its lock is free.
-        const keyFile = join(directory, KeyFile.fileName)
-        const found = yield* onFileSystem(
-          (fs) => ({
-            lstat: (path) =>
-              path === keyFile ? Effect.andThen(Scope.close(scope, Exit.void), fs.lstat(path)) : fs.lstat(path)
-          }),
+        // When the look comes to the key file, which is not there, the Engine has just stopped: its lock is free. The
+        // key file is read by its lstat, or on Windows through one handle.
+        let stopped = false
+        const found = yield* onEntryReads(
+          aroundEntryRead(
+            join(directory, KeyFile.fileName),
+            (read) =>
+              Effect.andThen(Effect.andThen(Scope.close(scope, Exit.void), Effect.sync(() => stopped = true)), read)
+          ),
           Finder.look(directory)
         )
+        assert.isTrue(stopped, "the key file was not read")
         assert.deepStrictEqual(found, { _tag: "None" })
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
@@ -631,7 +640,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
     30_000
   )
 
-  it.live.runIf(entriesLooked)(
+  it.live(
     "has findOrStart drop a key file problem once a later look reads the key file",
     () =>
       Effect.gen(function*() {
@@ -644,7 +653,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
     30_000
   )
 
-  it.live.runIf(entriesLooked)(
+  it.live(
     "has findOrStart drop a key file problem once a later look reads the key file, though its bound ends it after",
     () =>
       Effect.gen(function*() {
