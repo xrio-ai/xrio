@@ -217,6 +217,13 @@ describe("RestApi", () => {
     )
   })
 
+  it("says that a Search whose results page the site's limits hold past its time left is tried once more on another backend", () => {
+    const held = "whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is "
+      + "tried once more on another backend"
+    assert.include(describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "backend"), held)
+    assert.include(spec.paths["/v1/search"]?.post?.description ?? "", held)
+  })
+
   it("asks every operation but the Engine's proof, its challenge and its stop for the Engine's key as a bearer token, and those for none", () => {
     assert.deepStrictEqual(spec.components.securitySchemes, {
       bearer: {

@@ -196,10 +196,13 @@ export class Searcher extends Context.Service<Searcher, {
    * backend with `Blocked`, as its Fetch does, whatever earlier pages found:
    * a block is never a result. When neither the request nor the settings
    * named the backend, a Search that ends with `Blocked` on the Engine's
-   * own, for a page the site refused or one that was twice degraded, or with
+   * own, for a page the site refused or one that was twice degraded, with
    * {@link UnreadableResultsPage}, for a page it could not read as a browser
-   * built it either, is searched once more, from its first page, on the
-   * Engine's next backend, within the time it has left, and ends as that
+   * built it either, or with `Timeout` before its time ran out, for a page a
+   * browser builds that had no attempt because its Site's limits, as a
+   * refusal's `Retry-After`, held it past the time left, is searched once
+   * more, from its first page, on the Engine's next backend, within the time
+   * it has left, and ends as that
    * does, with its results or with its error, `Blocked` among them: no third
    * backend is tried. Its `meta.backend` names the backend that answered,
    * its `meta.pages` are that backend's pages, and its `meta.cost` counts
@@ -457,15 +460,26 @@ const afterEarlierPages = (refusal: Blocked, earlier: number) =>
   })
 
 /**
- * Whether a Search's try on a backend ended so that the next backend may
- * answer: with `Blocked`, the site having refused it or its page having
- * twice not answered the query, or with `UnreadableResultsPage`, its page
- * being one the backend could not read in either of its forms.
+ * Whether a Search's try on a backend, ended at `now`, ended so that the
+ * next backend may answer: with `Blocked`, the site having refused it or its
+ * page having twice not answered the query; with `UnreadableResultsPage`,
+ * its page being one the backend could not read in either of its forms; or
+ * with `Timeout` without `meta` before the Search's deadline, its page having
+ * had no attempt because its Site's limits, as a refusal's `Retry-After`,
+ * held it past the time left. The Search's own time gives `Timeout` only at
+ * its deadline, and a page's Fetch that began an attempt gives it with
+ * `meta`.
  */
-const nextBackendMayAnswer = (exit: Exit.Exit<SearchResponse, SearchError | InvalidRequest>) =>
+const nextBackendMayAnswer = (
+  exit: Exit.Exit<SearchResponse, SearchError | InvalidRequest>,
+  now: number,
+  time: SearchTime
+) =>
   Exit.isFailure(exit) && Option.exists(
     Cause.findErrorOption(exit.cause),
-    (error) => error._tag === "Blocked" || error._tag === "UnreadableResultsPage"
+    (error) =>
+      error._tag === "Blocked" || error._tag === "UnreadableResultsPage" ||
+      (error._tag === "Timeout" && error.meta === undefined && now < time.deadline)
   )
 
 /** The error of a Search whose time ran out. */
@@ -533,7 +547,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     const asked = yield* Monotonic.nowExact
     const left = time.deadline - asked
     if (left <= 0) return yield* timedOut(time)
-    const pageTimeMs = ask === "sent" ? Math.min(left, time.timeoutMs * sentPageShare) : left
+    // The share rounded down, so that the Fetch is given no more than it.
+    const pageTimeMs = ask === "sent" ? Math.min(left, Math.floor(time.timeoutMs * sentPageShare)) : left
     const unreadablePage = (reason: string, meta?: FailureMeta) => unreadable(backend.name, query.page, reason, meta)
     const escalated = (reason: Escalation, attempts: number, status: number) =>
       Effect.as(degraded(backend, query, ask, reason), { _tag: "Degraded" as const, reason, attempts, status })
@@ -849,8 +864,10 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     const run: SearchRun = { started, time, requestId, spent: [] }
     const searchOn = (backend: SearchBackendName) => Effect.exit(readPages(backend, backends[backend], request, run))
     let ended = yield* searchOn(name)
-    if (next !== undefined && nextBackendMayAnswer(ended)) {
-      yield* Effect.logInfo("A Search refused or unreadable is tried once more on the Engine's next backend").pipe(
+    if (next !== undefined && nextBackendMayAnswer(ended, yield* Monotonic.nowExact, time)) {
+      yield* Effect.logInfo(
+        "A Search refused, unreadable, or held past its time by its site's limits is tried once more on the Engine's next backend"
+      ).pipe(
         Effect.annotateLogs({ backend: name, next })
       )
       yield* Effect.annotateCurrentSpan({ "search.backend.next": next })

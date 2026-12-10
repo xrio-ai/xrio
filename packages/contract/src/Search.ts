@@ -131,14 +131,15 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
   /**
    * The Search Backend to search with, and no other. Without one, the
    * backend the Engine's settings name, and no other, and without that, the
-   * Engine's own, in which case a Search its site refuses, or whose results
-   * page cannot be read, is tried once more on another backend; the result's
-   * `meta.backend` says which answered.
+   * Engine's own, in which case a Search its site refuses, whose results
+   * page cannot be read, or whose results page the site's limits, as a
+   * refusal's `Retry-After`, hold past the time it has left, is tried once
+   * more on another backend; the result's `meta.backend` says which answered.
    */
   backend: Schema.optionalKey(
     described(
       SearchBackendName,
-      "The Search Backend to search with, and no other. Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its site refuses, or whose results page cannot be read, is tried once more on another backend; the answer's meta.backend names the one that answered"
+      "The Search Backend to search with, and no other. Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried once more on another backend; the answer's meta.backend names the one that answered"
     )
   ),
   /**
