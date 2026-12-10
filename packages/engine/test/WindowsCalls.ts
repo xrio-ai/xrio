@@ -208,19 +208,25 @@ export const makeUnmarkedFolder = Effect.fn("WindowsCalls.makeUnmarkedFolder")(
  * as Windows holds it may, and removed after by that same name, however
  * `use` ends: one with an unpaired surrogate among them, which Node's file
  * functions, which take a path as UTF-8, write as U+FFFD instead, and so
- * can neither make nor remove.
+ * can neither make nor remove. `made` runs once the file is there and
+ * before `use`, as a part of the making, which nothing interrupts: a test's
+ * place to act between the two.
  */
 export const withFileNamed = <A, E, R>(
   folder: string,
   name: ReadonlyArray<number>,
-  use: Effect.Effect<A, E, R>
+  use: Effect.Effect<A, E, R>,
+  made: Effect.Effect<void> = Effect.void
 ) =>
   Effect.acquireUseRelease(
-    withHandle(
-      folder,
-      nameOf(`${folder}\\`, name),
-      { access: GENERIC_WRITE, disposition: CREATE_NEW, flags: FILE_ATTRIBUTE_NORMAL },
-      () => done
+    Effect.andThen(
+      withHandle(
+        folder,
+        nameOf(`${folder}\\`, name),
+        { access: GENERIC_WRITE, disposition: CREATE_NEW, flags: FILE_ATTRIBUTE_NORMAL },
+        () => done
+      ),
+      made
     ),
     () => use,
     () =>

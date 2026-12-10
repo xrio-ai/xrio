@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Deferred, Effect, Fiber } from "effect"
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -116,6 +116,32 @@ describe.runIf(process.platform === "win32")("WindowsCalls on Windows", () => {
         assert.strictEqual(failed, "ended")
         assert.strictEqual(held.length, 1)
         assert.include(held[0], "\uFFFD")
+        assert.deepStrictEqual(readdirSync(parent), [])
+      })
+    ))
+
+  it.effect("removes the file of a raw name when interrupted once it is made, before what it is made for starts", () =>
+    withFolder((parent) =>
+      Effect.gen(function*() {
+        // The making waits, once the file is there, until the interruption has been sent: one that reached the
+        // fiber between the making and the removal's being set would leave the file, which no later removal of
+        // Node's reaches by its name.
+        const made = yield* Deferred.make<void>()
+        const sent = yield* Deferred.make<void>()
+        const using = yield* Effect.forkChild(
+          WindowsCalls.withFileNamed(
+            parent,
+            surrogate,
+            Effect.never,
+            Effect.andThen(Deferred.succeed(made, undefined), Deferred.await(sent))
+          )
+        )
+        yield* Deferred.await(made)
+        assert.strictEqual(readdirSync(parent).length, 1)
+        const interrupting = yield* Effect.forkChild(Fiber.interrupt(using))
+        yield* Effect.yieldNow
+        yield* Deferred.succeed(sent, undefined)
+        yield* Fiber.join(interrupting)
         assert.deepStrictEqual(readdirSync(parent), [])
       })
     ))
