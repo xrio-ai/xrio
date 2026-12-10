@@ -5,6 +5,7 @@ import {
   BrowserContext,
   BrowserMemory,
   CallerText,
+  type CdpBrowserError,
   CdpConnectionClosed,
   type CdpError,
   type Connection,
@@ -188,6 +189,19 @@ export interface Session extends SessionUsage {
   readonly personaId: PersonaId | undefined
   /** Where the Session's pages live. */
   readonly browserContext: BrowserContext.BrowserContext
+  /**
+   * Whether its browser is Xrio Browser, asked of each browser the pool
+   * starts: only Xrio Browser's Sessions arrive from a referrer as a link on
+   * the referring page does.
+   */
+  readonly xrioBrowser: boolean
+  /**
+   * Whether its browser is an Xrio Browser that knows `Xrio.navigateThrough`,
+   * which an earlier build does not (`knowsNavigateThrough`), asked of each
+   * browser the pool starts, so that the Engine arrives through a page the
+   * browser answers itself only in a Session whose own browser can.
+   */
+  readonly navigatesThrough: boolean
   /** The Exit IP, unless the check could not learn it. */
   readonly exitIp: ExitIp.ExitIp | undefined
   /** Where the Exit IP is, as far as the location database knows. */
@@ -833,28 +847,57 @@ export const isXrioBrowser = Effect.fn("SessionPool.isXrioBrowser")(
       Effect.flatMap(({ browserContextId }) =>
         Effect.as(Effect.ignore(connection.send("Target.disposeBrowserContext", { browserContextId })), true)
       ),
-      Effect.catchTag("CdpProtocolError", (error) => Effect.succeed(error.code !== methodNotFound)),
-      Effect.catchTags({
-        CdpConnectionClosed: (error) =>
-          Effect.fail(new Browser.BrowserLaunchError({ message: error.reason, stderr: "", cause: error })),
-        CdpTimeout: (error) =>
-          Effect.fail(
-            new Browser.BrowserLaunchError({
-              message: `The browser did not answer ${error.method}`,
-              stderr: "",
-              cause: error
-            })
-          ),
-        CdpMessageTooLarge: (error) =>
-          Effect.fail(
-            new Browser.BrowserLaunchError({
-              message: `The browser's answer to ${error.method} was too long to read`,
-              stderr: "",
-              cause: error
-            })
-          )
-      })
+      knowsCommand
     )
+  }
+)
+
+/**
+ * Whether a probe's command is known: any answer but that the method was not
+ * found, a refusal of its parameters included, says the browser knows it.
+ * The connection's failures fail the browser's start.
+ */
+const knowsCommand = (probe: Effect.Effect<boolean, CdpBrowserError>) =>
+  probe.pipe(
+    Effect.catchTag("CdpProtocolError", (error) => Effect.succeed(error.code !== methodNotFound)),
+    Effect.catchTags({
+      CdpConnectionClosed: (error) =>
+        Effect.fail(new Browser.BrowserLaunchError({ message: error.reason, stderr: "", cause: error })),
+      CdpTimeout: (error) =>
+        Effect.fail(
+          new Browser.BrowserLaunchError({
+            message: `The browser did not answer ${error.method}`,
+            stderr: "",
+            cause: error
+          })
+        ),
+      CdpMessageTooLarge: (error) =>
+        Effect.fail(
+          new Browser.BrowserLaunchError({
+            message: `The browser's answer to ${error.method} was too long to read`,
+            stderr: "",
+            cause: error
+          })
+        )
+    })
+  )
+
+/**
+ * Whether Xrio Browser knows `Xrio.navigateThrough`, with which the Engine's
+ * arrival from Google's results is sent through Google's redirecting page,
+ * the browser answering that page's request itself. Asked of a target id
+ * that names no page, which a build that knows the command refuses before
+ * anything starts, and a build before it as a command it lacks, which then
+ * arrives from Google's results directly.
+ */
+export const knowsNavigateThrough = Effect.fn("SessionPool.knowsNavigateThrough")(
+  function*(connection: Connection.Connection) {
+    return yield* connection.send("Xrio.navigateThrough", {
+      targetId: "",
+      url: "https://example.com/",
+      through: "https://example.com/through",
+      referrer: "https://example.com/"
+    }).pipe(Effect.as(true), knowsCommand)
   }
 )
 
@@ -1029,6 +1072,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       webRtcPolicy: "disable_non_proxied_udp"
     })
     const xrioBrowser = yield* isXrioBrowser(connection)
+    const navigatesThrough = xrioBrowser && (yield* knowsNavigateThrough(connection))
     // Its product, such as `HeadlessChrome/156.0.8078.80`, without the name before the slash.
     const browserVersion = Browser.versionOfProduct(version.product)
     // Xrio Browser applies Personas on Linux, from the library its build
@@ -1062,6 +1106,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     return {
       connection,
       xrioBrowser,
+      navigatesThrough,
       browserVersion,
       browserProduct: version.product,
       browserBuild,
@@ -1561,6 +1606,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         os: presented.os,
         personaId: settings?.persona?.id,
         browserContext,
+        xrioBrowser: entered.xrioBrowser,
+        navigatesThrough: entered.navigatesThrough,
         exitIp,
         location,
         exitCountry,

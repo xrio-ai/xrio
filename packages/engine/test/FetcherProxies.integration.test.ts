@@ -4,14 +4,15 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { Browser, BrowserContext, Page } from "@xrio-dev/driver"
-import { Clock, Context, Duration, Effect, Exit, Fiber, Layer, Logger, Schema, Scope } from "effect"
+import { Clock, Context, Duration, Effect, Exit, Fiber, Layer, Logger, Option, Schema, Scope } from "effect"
+import { createServer } from "node:http"
 import { toErrorBody } from "xrio-contract"
 import * as Cost from "../src/Cost.ts"
 import { DiagnosticOptions } from "../src/Diagnostic.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import { page } from "./BlockSite.ts"
-import { browserWith, isXrioBrowserAt } from "./Browsers.ts"
+import { alternatingBrowsers, browserWith, isXrioBrowserAt } from "./Browsers.ts"
 import {
   arrival,
   assertSameHops,
@@ -32,6 +33,7 @@ import { pageRendersOf } from "./Renders.ts"
 import {
   eventually,
   type FailingExit,
+  listen,
   makeCriticalHintSite,
   makeEarlyHintsSite,
   makeFakeProxy,
@@ -93,6 +95,35 @@ const throughProxy = (
     return { fetcher: Context.get(engine, Fetcher.Fetcher), proxy, httpsSite, refusingSite, nowhere }
   })
 
+/** Whether the client hints come after `Sec-Fetch-Dest`, where Chrome sends them on the request after a redirect. */
+const afterRedirect = (headers: ReadonlyArray<string>) => {
+  const hints = headers.findIndex((header) => header.startsWith("sec-ch-ua:"))
+  const destination = headers.findIndex((header) => header.startsWith("sec-fetch-dest:"))
+  assert.isTrue(hints >= 0 && destination >= 0, `sec-ch-ua and sec-fetch-dest both sent: ${headers.join("\n")}`)
+  return hints > destination
+}
+
+/**
+ * A site that serves its page only to a visit from Google's results, and
+ * refuses any other with 429, with the referer each request for the page
+ * carried, in order.
+ */
+const servingResultsOnly = Effect.fn("test.servingResultsOnly")(function*() {
+  const referers: Array<string | undefined> = []
+  const server = createServer((incoming, response) => {
+    // The browser's own requests, such as for a favicon, are not the page's.
+    if (incoming.url !== "/") {
+      response.writeHead(404).end()
+      return
+    }
+    referers.push(incoming.headers.referer)
+    const served = incoming.headers.referer === "https://www.google.com/"
+    response.writeHead(served ? 200 : 429, { "content-type": "text/html; charset=utf-8" })
+    response.end(served ? page("<h1>Rivers</h1>") : page("<h1>Too many requests</h1>"))
+  })
+  return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, referers }
+})
+
 /** The header with which the Relay passes `user` and the password on to the Proxy Source. */
 const credentials = (user: string) => `Proxy-Authorization: Basic ${Buffer.from(`${user}:secret`).toString("base64")}`
 
@@ -151,6 +182,318 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.include(headers, xrioBrowser ? "sec-fetch-site: cross-site" : "sec-fetch-site: none", path)
           }
         })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "arrives from Google's results through its redirecting page, which the browser answers itself, in Xrio Browser alone",
+      () =>
+        Effect.gen(function*() {
+          // The page arrived at, which also writes how many redirects its navigation timing counts.
+          const arrived = html(
+            200,
+            page(
+              "<p id='arrival'></p><script>document.getElementById('arrival').textContent = 'Arrived from (' + document.referrer + ') as page ' + history.length + ' of its tab after ' + performance.getEntriesByType('navigation')[0].redirectCount + ' redirects'</script>"
+            )
+          )
+          const paths = ["http", "headless", "diagnosed", "named", "none", "hop-2", "spelled"]
+          const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
+          const site = yield* makeTlsTextSite({
+            ...Object.fromEntries(paths.map((path) => [`/through-${path}`, arrived])),
+            "/through-hop-1": { status: 302, body: "", headers: { location: "/through-hop-2" } }
+          })
+          const proxy = yield* makeFakeProxy({
+            tunnels: { [`127.0.0.1:${echo.port}`]: echo.port, [`127.0.0.1:${site.port}`]: site.port }
+          })
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(executablePath ?? "", [
+              `--ignore-certificate-errors-spki-list=${echo.pin},${site.pin}`
+            ]),
+            echoEndpoint: `${echo.origin}/trace`,
+            proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` }
+          }))
+          const fetcher = Context.get(engine, Fetcher.Fetcher)
+          const fetched = Effect.fn("test.fetched")(function*(fields: Readonly<Record<string, unknown>>) {
+            const { data } = yield* fetcher.fetch(yield* request({ formats: ["text"], fullPage: true, ...fields }))
+            return { url: data.url, text: data.text ?? "" }
+          })
+          const urlOf = (path: string) => `${site.origin}/through-${path}`
+          const http = yield* fetched({ url: urlOf("http"), mode: "http" })
+          const headless = yield* fetched({ url: urlOf("headless"), mode: "headless" })
+          const { html: diagnosed } = yield* fetcher.diagnose(
+            yield* request({ url: urlOf("diagnosed") }),
+            yield* Schema.decodeUnknownEffect(DiagnosticOptions)({
+              loadTimeoutMs: 5_000,
+              networkIdleTimeoutMs: 0,
+              assertionTimeoutMs: 0
+            })
+          )
+          const xrioBrowser = yield* isXrioBrowserAt(executablePath ?? "")
+          // Another site's results page; only Xrio Browser takes a referer.
+          const namedReferer = `${echo.origin.replace("127.0.0.1", "localhost")}/results?q=rivers`
+          const named = xrioBrowser ? yield* fetched({ url: urlOf("named"), referer: namedReferer }) : undefined
+          const none = yield* fetched({ url: urlOf("none"), referer: null })
+          const hops = yield* fetched({ url: urlOf("hop-1") })
+          // A URL the WHATWG parser reads as the site's, though spelled without its slashes: the redirect must lead
+          // to the site, not to a path of the redirecting page's own origin.
+          const spelled = yield* fetched({ url: urlOf("spelled").replace("https://", "https:") })
+
+          // Nothing went to Google: no tunnel was asked for to any of its hosts.
+          assert.deepStrictEqual(proxy.received.filter(({ line }) => /google/i.test(line)), [])
+          // Each Fetch's result names the page it asked for, or where that page's own redirect led.
+          assert.deepStrictEqual(
+            [http.url, headless.url, none.url, hops.url],
+            [urlOf("http"), urlOf("headless"), urlOf("none"), urlOf("hop-2")]
+          )
+          const fromGoogle = "Arrived from (https://www.google.com/) as page 1 of its tab after 0 redirects"
+          // http Mode runs no script, so its page writes nothing: its request alone is read.
+          const reads: ReadonlyArray<readonly [string, string | undefined]> = [
+            ["http", undefined],
+            ["headless", headless.text],
+            ["diagnosed", diagnosed]
+          ]
+          for (const [path, read] of reads) {
+            const headers = headersOf(site.received, `/through-${path}`)
+            if (xrioBrowser) {
+              // A click on a result: the request after Google's redirect, and a page that reads as one.
+              if (read !== undefined) assert.include(read, fromGoogle, path)
+              assert.include(headers, "referer: https://www.google.com/", path)
+              assert.include(headers, "sec-fetch-site: cross-site", path)
+              assert.include(headers, "sec-fetch-user: ?1", path)
+              assert.isTrue(afterRedirect(headers), `${path}: ${headers.join("\n")}`)
+            } else {
+              // Any other Chrome arrives from no page, as before.
+              if (read !== undefined) assert.include(read, "Arrived from () as page 2 of its tab", path)
+              assert.include(headers, "sec-fetch-site: none", path)
+            }
+          }
+          // A page whose own redirect the Session follows after Google's: both requests come after a redirect.
+          for (const path of ["hop-1", "hop-2"]) {
+            const headers = headersOf(site.received, `/through-${path}`)
+            assert.strictEqual(
+              headers.find((header) => header.startsWith("referer:")),
+              xrioBrowser ? "referer: https://www.google.com/" : undefined,
+              path
+            )
+            if (xrioBrowser) assert.isTrue(afterRedirect(headers), `${path}: ${headers.join("\n")}`)
+          }
+          if (xrioBrowser) assert.include(hops.text, fromGoogle)
+          // The URL spelled without its slashes reached the site itself, as a click through Google's page.
+          const spelledHeaders = headersOf(site.received, "/through-spelled")
+          assert.include(spelledHeaders, xrioBrowser ? "referer: https://www.google.com/" : "sec-fetch-site: none")
+          if (xrioBrowser) assert.include(spelled.text, fromGoogle)
+          // A referer the caller names, and none, are sent as before: a first request, with no redirect.
+          if (named !== undefined) {
+            const namedHeaders = headersOf(site.received, "/through-named")
+            assert.strictEqual(named.url, urlOf("named"))
+            assert.include(named.text, `Arrived from (${new URL(namedReferer).origin}/) as page 1 of its tab`)
+            assert.include(namedHeaders, `referer: ${new URL(namedReferer).origin}/`)
+            assert.include(namedHeaders, "sec-fetch-site: cross-site")
+            assert.isFalse(afterRedirect(namedHeaders), namedHeaders.join("\n"))
+          }
+          const noneHeaders = headersOf(site.received, "/through-none")
+          assert.include(none.text, "Arrived from () as page 2 of its tab after 0 redirects")
+          assert.include(noneHeaders, "sec-fetch-site: none")
+          assert.isFalse(afterRedirect(noneHeaders), noneHeaders.join("\n"))
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "arrives by each Session's own browser, and refuses a referer in one that is not Xrio Browser, when the pool's browsers differ",
+      () =>
+        Effect.gen(function*() {
+          const xrio = executablePath ?? ""
+          const reference = process.env["XRIO_REFERENCE_PATH"]
+          if (reference === undefined || reference === xrio || !(yield* isXrioBrowserAt(xrio))) return
+          const paths = [
+            "xrio-1",
+            "chrome-2",
+            "xrio-3",
+            "chrome-4",
+            "xrio-5",
+            "chrome-6",
+            "xrio-7",
+            "chrome-8",
+            "xrio-9"
+          ]
+          const site = yield* makeTlsTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\n" },
+            ...Object.fromEntries([...paths, "chrome-a", "xrio-b"].map((path) => [`/${path}`, arrival]))
+          })
+          const trusting = (path: string) => browserWith(path, [`--ignore-certificate-errors-spki-list=${site.pin}`])
+          /** An Engine whose pool starts these browsers in turn, one Session each. */
+          const engineOf = Effect.fn("test.engineOf")(function*(browsers: ReadonlyArray<string>) {
+            const engine = yield* Layer.build(engineLayer({
+              browser: yield* alternatingBrowsers(xrio, browsers),
+              echoEndpoint: `${site.origin}/trace`,
+              browserLimits: { sessionsPerBrowser: 1 }
+            }))
+            return Context.get(engine, Fetcher.Fetcher)
+          })
+          const fetchOf = (fetcher: Fetcher.Fetcher["Service"]) =>
+            Effect.fn("test.fetchOf")(function*(path: string, fields: Readonly<Record<string, unknown>> = {}) {
+              return yield* fetcher.fetch(yield* request({ url: `${site.origin}/${path}`, ...fields }))
+            })
+          const refererOf = (path: string) =>
+            headersOf(site.received, `/${path}`).find((header) => header.startsWith("referer:"))
+
+          // Xrio Browser first, then Chrome for Testing, in turn.
+          const xrioFirstFetcher = yield* engineOf([yield* trusting(xrio), yield* trusting(reference)])
+          const xrioFirst = fetchOf(xrioFirstFetcher)
+          for (const path of ["xrio-1", "chrome-2", "xrio-3"]) yield* xrioFirst(path)
+          // A referer, which the pool's first browser takes, refused in a Session of Chrome's.
+          const refused = yield* Effect.flip(xrioFirst("chrome-4", { referer: `${site.origin}/results` }))
+          // In http Mode too, whose Session of Chrome's is told nothing of Early Hints, which only Xrio Browser takes.
+          yield* xrioFirst("xrio-5")
+          yield* xrioFirst("chrome-6", { mode: "http" })
+          yield* xrioFirst("xrio-7")
+          const refusedInHttp = yield* Effect.flip(
+            xrioFirst("chrome-8", { mode: "http", referer: `${site.origin}/results` })
+          )
+          yield* xrioFirst("xrio-9")
+          // A first attempt in Chrome's Session, which arrives from no page and is refused, then a second in Xrio
+          // Browser's, which arrives from Google's results: only an attempt that arrived from them is followed by
+          // one from no page.
+          const picky = yield* servingResultsOnly()
+          const retried = yield* Effect.exit(xrioFirstFetcher.fetch(
+            yield* request({ url: `${picky.origin}/`, retryRules: { maxAttempts: 2, blocked: ["new-session"] } })
+          ))
+          // Chrome for Testing first, then Xrio Browser.
+          const chromeFirst = fetchOf(yield* engineOf([yield* trusting(reference), yield* trusting(xrio)]))
+          for (const path of ["chrome-a", "xrio-b"]) yield* chromeFirst(path)
+
+          for (const path of ["xrio-1", "xrio-3", "xrio-5", "xrio-7", "xrio-9", "xrio-b"]) {
+            assert.strictEqual(refererOf(path), "referer: https://www.google.com/", path)
+            // Sent through Google's redirecting page, where the browser knows the command.
+            assert.isTrue(afterRedirect(headersOf(site.received, `/${path}`)), path)
+          }
+          for (const path of ["chrome-2", "chrome-6", "chrome-a"]) {
+            assert.isUndefined(refererOf(path), path)
+            assert.include(headersOf(site.received, `/${path}`), "sec-fetch-site: none", path)
+          }
+          for (const error of [refused, refusedInHttp]) {
+            assert.deepInclude(error, {
+              _tag: "InvalidRequest",
+              message: "A referer needs Xrio Browser: this browser would send it as no visit from a link does"
+            })
+          }
+          for (const path of ["chrome-4", "chrome-8"]) {
+            assert.isFalse(site.received.some(({ line }) => line.startsWith(`GET /${path} `)), path)
+          }
+          assert.deepStrictEqual([Exit.isSuccess(retried), picky.referers], [true, [
+            undefined,
+            "https://www.google.com/"
+          ]])
+        }).pipe(Effect.scoped),
+      { timeout: 120_000 }
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "leaves the redirect from the page a navigation is sent through to the browser for that navigation alone, and to its URL alone, in Xrio Browser alone",
+      () =>
+        Effect.gen(function*() {
+          if (!(yield* isXrioBrowserAt(executablePath ?? ""))) return
+          const site = yield* makeTlsTextSite({
+            "/arrived": html(200, page("<p>Arrived</p>")),
+            "/empty": { status: 204, body: "" },
+            // Its server copies the reason the browser gives its own redirect, on a redirect elsewhere.
+            "/goto": {
+              status: 302,
+              body: "",
+              headers: { location: "/elsewhere", "non-authoritative-reason": "Answered" }
+            },
+            "/elsewhere": html(200, page("<p>Elsewhere</p>"))
+          })
+          // `/middle` asks for a client hint critically, so the browser starts the navigation again from its first URL.
+          const hinting = yield* makeCriticalHintSite
+          const { connection } = yield* Browser.launch({
+            executablePath: yield* browserWith(executablePath ?? "", [
+              `--ignore-certificate-errors-spki-list=${site.pin},${hinting.pin}`
+            ]),
+            headless: true,
+            screen: { width: 1280, height: 720 },
+            webRtcPolicy: "default",
+            environment: Browser.environmentFrom(process.env)
+          })
+          const browserContext = yield* BrowserContext.make(connection)
+          const referred = { referrer: "https://www.google.com/", referrerPolicy: "origin" } as const
+          /**
+           * A new page whose document bodies are read, for a navigation to `to` sent through `through`, with a
+           * judge that refuses every redirect from `through`.
+           */
+          const readPage = Effect.fn("test.readPage")(function*(through: string, to: string) {
+            const opened = yield* Page.open(browserContext)
+            const asked: Array<string> = []
+            const bodies = yield* Page.readDocumentBodies(opened, {
+              decide: () => "unread",
+              maxBodyBytes: Page.BodyBytes.make(1024 * 1024),
+              through: { from: through, to },
+              mayFollow: ({ url }) => Effect.sync(() => asked.push(url) > 0 && url !== through)
+            })
+            return { opened, asked, bodies }
+          })
+          const got = (path: string) => site.received.filter(({ line }) => line.startsWith(`GET ${path} `)).length
+          const through = `${site.origin}/goto`
+
+          // Arrived, then the page's own later visit there, whose server redirects: the site's redirect, refused.
+          const committed = yield* readPage(through, `${site.origin}/arrived`)
+          const arrived = yield* Page.navigate(committed.opened, `${site.origin}/arrived`, {
+            maxWait: "10 seconds",
+            ...referred,
+            through: { url: through, browserContext }
+          })
+          assert.deepStrictEqual([arrived.url, committed.asked, got("/goto")], [`${site.origin}/arrived`, [], 0])
+          yield* Effect.exit(Page.navigate(committed.opened, through, { maxWait: "10 seconds" }))
+          assert.deepStrictEqual([committed.asked, got("/goto"), got("/elsewhere")], [[through], 1, 0])
+          assert.deepInclude(Option.getOrUndefined(committed.bodies.stopped()), {
+            _tag: "RedirectRefused",
+            url: through
+          })
+
+          // The same after a navigation that ends with no content, a 204, which commits no document.
+          const empty = yield* readPage(through, `${site.origin}/empty`)
+          yield* Effect.exit(Page.navigate(empty.opened, `${site.origin}/empty`, {
+            maxWait: "10 seconds",
+            ...referred,
+            through: { url: through, browserContext }
+          }))
+          assert.deepStrictEqual([empty.asked, got("/empty"), got("/goto")], [[], 1, 1])
+          yield* Effect.exit(Page.navigate(empty.opened, through, { maxWait: "10 seconds" }))
+          assert.deepStrictEqual([empty.asked, got("/goto"), got("/elsewhere")], [[through], 2, 0])
+
+          // The same after a navigation sent through the page that the browser refuses before it starts, as one to
+          // the page sent through itself: it makes no redirect of its own, and the later visit's is the server's,
+          // asked of though it carries the browser's reason, since it leads elsewhere.
+          const refusedFirst = yield* readPage(through, through)
+          yield* Effect.exit(Page.navigate(refusedFirst.opened, through, {
+            maxWait: "10 seconds",
+            ...referred,
+            through: { url: through, browserContext }
+          }))
+          assert.deepStrictEqual([refusedFirst.asked, got("/goto")], [[], 2])
+          yield* Effect.exit(Page.navigate(refusedFirst.opened, through, { maxWait: "10 seconds" }))
+          assert.deepStrictEqual([refusedFirst.asked, got("/goto"), got("/elsewhere")], [[through], 3, 0])
+
+          // A restart for a critical client hint goes back through the page, which the browser answers again, for
+          // the same navigation: it is never asked of, and the navigation arrives. The site's own redirects are.
+          const hintThrough = `${hinting.origin}/goto`
+          const restarted = yield* readPage(hintThrough, `${hinting.origin}/start`)
+          const final = yield* Page.navigate(restarted.opened, `${hinting.origin}/start`, {
+            maxWait: "10 seconds",
+            ...referred,
+            through: { url: hintThrough, browserContext }
+          }).pipe(Effect.exit)
+          assert.deepStrictEqual(
+            [
+              Exit.isSuccess(final) ? final.value.url : final,
+              restarted.asked.includes(hintThrough),
+              restarted.asked.includes(`${hinting.origin}/middle`),
+              hinting.received.some(({ path }) => path === "/goto"),
+              // The restart sent the first URL's request again, with the hint.
+              hinting.received.some(({ path, hinted }) => path === "/start" && hinted)
+            ],
+            [`${hinting.origin}/final`, false, true, false, true]
+          )
+        }).pipe(Effect.scoped)
     )
 
     it.effect.skipIf(process.platform === "win32")(

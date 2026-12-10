@@ -52,6 +52,39 @@ export const browserWith = (executablePath: string, switches: ReadonlyArray<stri
   })
 
 /**
+ * A script that starts the browsers at `executablePaths` in turn, one launch
+ * each, round and round, as a pool whose browser is replaced by another
+ * between its launches sees it, with the Persona library of the build of Xrio
+ * Browser at `xrioBrowserPath` beside it, in a directory removed with the
+ * scope. Not for Windows.
+ */
+export const alternatingBrowsers = Effect.fn("Browsers.alternatingBrowsers")(
+  function*(xrioBrowserPath: string, executablePaths: ReadonlyArray<string>) {
+    const fileSystem = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const folder = yield* folderForWrapper(xrioBrowserPath)
+    const wrapper = path.join(folder, "browser")
+    const launches = path.join(folder, "launches")
+    yield* fileSystem.writeFileString(launches, "0\n")
+    const starts = executablePaths.map((executable, index) => `  ${index}) exec ${shellQuoted(executable)} "$@" ;;`)
+    yield* fileSystem.writeFileString(
+      wrapper,
+      [
+        "#!/bin/sh",
+        `launch=$(cat ${shellQuoted(launches)})`,
+        `echo $((launch + 1)) > ${shellQuoted(launches)}`,
+        `case $((launch % ${executablePaths.length})) in`,
+        ...starts,
+        "esac",
+        ""
+      ].join("\n")
+    )
+    yield* fileSystem.chmod(wrapper, 0o755)
+    return wrapper
+  }
+)
+
+/**
  * The browser at `executablePath` behind a script that records each launch's
  * arguments before it starts the browser, in a directory removed with the
  * scope, and what it recorded, a launch's arguments in order. Not for

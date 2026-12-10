@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Duration, Effect, Fiber, Option, Schedule, Stream } from "effect"
 import { constants } from "node:buffer"
+import { createServer } from "node:net"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
@@ -14,9 +15,13 @@ import * as IsolatedWorld from "../src/IsolatedWorld.ts"
 import * as Page from "../src/Page.ts"
 import * as Png from "../src/Png.ts"
 import { makeTestServer, unusedPort } from "./TestServer.ts"
+import { isXrioBrowser } from "./XrioBrowser.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
+
+// Whether it is Xrio Browser, for the cases of what only it does.
+const xrioBrowser = await isXrioBrowser()
 
 /**
  * What this file's browser whose renderer a case crashes on purpose is
@@ -44,7 +49,8 @@ const openPageOn = ({ context = {}, environment = {}, page = {} }: {
       webRtcPolicy: "default",
       environment: { ...Browser.environmentFrom(process.env), ...environment }
     })
-    return { connection, page: yield* Page.open(yield* BrowserContext.make(connection, context), page) }
+    const browserContext = yield* BrowserContext.make(connection, context)
+    return { connection, browserContext, page: yield* Page.open(browserContext, page) }
   })
 
 /** Launches a browser and opens a page in a new BrowserContext. */
@@ -944,6 +950,143 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           ])
         }
       })
+  )
+})
+
+/** A loopback TCP listener that counts the connections made to it, and answers none of them. */
+const countingListener = Effect.fn("countingListener")(function*() {
+  let connections = 0
+  const server = createServer((socket) => {
+    connections += 1
+    socket.destroy()
+  })
+  const port = yield* Effect.acquireRelease(
+    Effect.callback<number>((resume) => {
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address()
+        resume(
+          address === null || typeof address === "string"
+            ? Effect.die("The listener has no port")
+            : Effect.succeed(address.port)
+        )
+      })
+    }),
+    () =>
+      Effect.callback<void>((resume) => {
+        server.close(() => resume(Effect.void))
+      })
+  )
+  return { port, connections: () => connections }
+})
+
+layer(NodeServices.layer, { excludeTestServices: true })("Page's navigations sent through a page", (it) => {
+  // Google's, as the Engine's arrival has it.
+  const referred = { referrer: "https://www.google.com/", referrerPolicy: "origin" } as const
+
+  it.effect.skipIf(!xrioBrowser)(
+    "sends nothing to the page a navigation is sent through, and arrives at its URL, navigated, held or read",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const listener = yield* countingListener()
+        const url = `${server.origin}/`
+        const through = `https://127.0.0.1:${listener.port}/goto?${new URLSearchParams({ url }).toString()}`
+        const { browserContext, page } = yield* openPageOn()
+        const options = { ...referred, through: { url: through, browserContext } }
+
+        const navigation = yield* Page.navigate(page, url, { maxWait, ...options })
+        assert.deepStrictEqual([navigation.url, navigation.response?.status, navigation.loaded], [url, 200, true])
+
+        // Held with no redirect to follow, and none to be followed: the browser's own is neither.
+        const held = yield* Page.navigateHeld(yield* Page.open(browserContext), url, {
+          maxWait,
+          maxBodyBytes,
+          maxRedirects: 0,
+          mayFollow: () => Effect.succeed(false),
+          ...options
+        })
+        assert.deepStrictEqual(
+          [Option.getOrUndefined(held)?.url, Option.getOrUndefined(held)?.status],
+          [url, 200]
+        )
+
+        // Read beside a judge that would refuse every redirect it is asked of.
+        const read = yield* Page.open(browserContext)
+        const bodies = yield* Page.readDocumentBodies(read, {
+          decide: () => "unread",
+          maxBodyBytes,
+          through: { from: through, to: url },
+          mayFollow: () => Effect.succeed(false)
+        })
+        const readNavigation = yield* Page.navigate(read, url, { maxWait, ...options })
+        assert.deepStrictEqual([readNavigation.url, readNavigation.loaded, bodies.stopped()], [
+          url,
+          true,
+          Option.none()
+        ])
+
+        // The same to a URL with a fragment, which the browser's redirect writes whole: it meets the URL as
+        // written, and is never asked of.
+        const withFragment = `${url}#section`
+        const fragmentThrough = `https://127.0.0.1:${listener.port}/goto?${
+          new URLSearchParams({ url: withFragment }).toString()
+        }`
+        const readFragment = yield* Page.open(browserContext)
+        const fragmentBodies = yield* Page.readDocumentBodies(readFragment, {
+          decide: () => "unread",
+          maxBodyBytes,
+          through: { from: fragmentThrough, to: withFragment },
+          mayFollow: () => Effect.succeed(false)
+        })
+        const fragmentNavigation = yield* Page.navigate(readFragment, withFragment, {
+          maxWait,
+          ...referred,
+          through: { url: fragmentThrough, browserContext }
+        })
+        assert.deepStrictEqual([fragmentNavigation.loaded, fragmentBodies.stopped()], [true, Option.none()])
+
+        assert.strictEqual(listener.connections(), 0)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.skipIf(!xrioBrowser)(
+    "tells no request sent for a navigation sent through a page whose URL refuses its connection",
+    () =>
+      Effect.gen(function*() {
+        const url = `http://127.0.0.1:${unusedPort}/`
+        const { browserContext, page } = yield* openPageOn()
+        const error = yield* Effect.flip(Page.navigate(page, url, {
+          maxWait,
+          ...referred,
+          through: { url: `https://www.google.com/goto?${new URLSearchParams({ url }).toString()}`, browserContext }
+        }))
+        assert.deepInclude(error, {
+          _tag: "NavigationError",
+          url,
+          reason: "net::ERR_CONNECTION_REFUSED",
+          requestSent: false
+        })
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.skipIf(!xrioBrowser)(
+    "fails a navigation sent through a page with CdpTargetGone when the page closes while it waits",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const { browserContext, connection, page } = yield* openPageOn()
+        const url = `${server.origin}/hang`
+        const requested = yield* page.listen("Network.requestWillBeSent")
+        const navigating = yield* Effect.forkChild(Effect.flip(Page.navigate(page, url, {
+          maxWait: "30 seconds",
+          ...referred,
+          through: { url: `https://www.google.com/goto?${new URLSearchParams({ url }).toString()}`, browserContext }
+        })))
+        // Closed once its request, which never gets an answer, is on its way.
+        yield* requested.pipe(Stream.filter(({ request }) => request.url === url), Stream.runHead)
+        yield* connection.send("Target.closeTarget", { targetId: page.targetId })
+        assert.deepStrictEqual(yield* Fiber.join(navigating), new CdpTargetGone({ method: "Page.navigate" }))
+      }).pipe(Effect.scoped)
   )
 })
 
