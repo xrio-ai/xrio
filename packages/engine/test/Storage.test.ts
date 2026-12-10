@@ -1439,6 +1439,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, beside anothe
       const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
       yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
       other.exec("BEGIN IMMEDIATE")
+      // How long a sleep of 5 ms takes here, the middle of a few: about 5 ms on Linux and macOS, and on Windows a
+      // clock tick, about 16 ms on a hosted runner.
+      const sleeps: Array<number> = []
+      for (let sleep = 0; sleep < 11; sleep++) {
+        const before = performance.now()
+        yield* Effect.sleep("5 millis")
+        sleeps.push(performance.now() - before)
+      }
+      const turnMs = sleeps.toSorted((a, b) => a - b)[5]!
       const heldMs = 300
       const letGo = setTimeout(() => other.exec("ROLLBACK"), heldMs)
       yield* Effect.addFinalizer(() => Effect.sync(() => clearTimeout(letGo)))
@@ -1457,8 +1466,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, beside anothe
       const tookMs = performance.now() - started
       yield* Fiber.interrupt(counting)
       assert.isAtLeast(tookMs, heldMs - 5)
-      // 60 turns at most in 300 ms; a third of them, under a loaded machine.
-      assert.isAtLeast(turns, 20)
+      // As many turns at most as such sleeps fill 300 ms; a third of them, under a loaded machine.
+      assert.isAtLeast(turns, Math.floor(heldMs / turnMs / 3), JSON.stringify({ turnMs }))
       assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [{ value: "kept" }])
     }).pipe(Effect.scoped))
 
