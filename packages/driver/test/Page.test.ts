@@ -702,6 +702,66 @@ describe("Page.navigate", () => {
       })
     }))
 
+  it.effect("ends the wait once the page is ready after its load, before its network goes quiet", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage()
+      const fiber = yield* Effect.forkChild(
+        Page.navigate(page, "https://a.test/", { maxWait, readyAfterLoad: { selector: "#ready", heldMs: 1_000 } })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      yield* drain
+      yield* TestClock.adjust("999 millis")
+      yield* drain
+      assert.isUndefined(fiber.pollUnsafe(), "within the hold")
+      yield* TestClock.adjust("101 millis")
+      yield* drain
+      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+        url: "https://a.test/",
+        status: 200,
+        loaded: true,
+        networkQuiet: false
+      })
+    }))
+
+  it.effect("holds the wait for a document the page asks for within the hold after its load, though it has not begun", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage()
+      const fiber = yield* Effect.forkChild(
+        Page.navigate(page, "https://a.test/", { maxWait, readyAfterLoad: { selector: "#ready", heldMs: 1_000 } })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      yield* drain
+      yield* TestClock.adjust("300 millis")
+      // A script of the page asks for the next document, which answers only after the hold has ended.
+      const { method, params } = documentRequest("L2", "https://a.test/next")
+      yield* browser.emit(method, params, "S1")
+      yield* drain
+      yield* TestClock.adjust("2 seconds")
+      yield* drain
+      assert.isUndefined(fiber.pollUnsafe(), "while the next document has not begun")
+      yield* responded("https://a.test/next", 200, "L2")
+      yield* committed("https://a.test/next", "L2")
+      yield* lifecycle("init", "L2")
+      yield* lifecycle("load", "L2")
+      yield* drain
+      yield* TestClock.adjust("1100 millis")
+      yield* drain
+      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+        url: "https://a.test/next",
+        status: 200,
+        loaded: true,
+        networkQuiet: false
+      })
+    }))
+
   it.effect("fails with the connection's own closing when it closes on a defect while the page loads", () =>
     Effect.gen(function*() {
       const { browser, committed, page } = yield* openPage()
