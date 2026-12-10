@@ -145,6 +145,11 @@ export interface Navigation {
    * not. The URL is still the site's.
    */
   readonly errorPage: boolean
+  /**
+   * Set when the wait ended because the page was ready as the navigation's
+   * `readyAfterLoad` says, before its network went quiet.
+   */
+  readonly ready?: true
 }
 
 /** How to navigate to a page, and how long to wait for it. */
@@ -1027,7 +1032,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       // read races the crash still, should a browser leave it unanswered once
       // the renderer has gone.
       yield* Effect.raceFirst(untilActive(page), crash.crashed)
-      return toNavigation(reached)
+      return readyFirst ? { ...toNavigation(reached), ready: true as const } : toNavigation(reached)
     }).pipe(timeoutUnlessEnded(page, "Page.navigate", left))
     return Option.isSome(settled) ? settled.value : toNavigation(yield* Ref.get(progress))
   }))

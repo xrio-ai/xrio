@@ -505,6 +505,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           [navigation.url, navigation.loaded, navigation.networkQuiet],
           [`${server.origin}/kept-busy`, true, false]
         )
+        assert.isTrue(navigation.ready)
       })
   )
 

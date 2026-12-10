@@ -147,7 +147,21 @@ export interface FetchOptions {
    * navigation in `headless` or `headed` then ends at whichever comes first.
    * A page in `http` Mode waits for no network, and takes none.
    */
-  readonly readyAfterLoad?: Page.ReadyAfterLoad
+  readonly readyAfterLoad?: ReadyAfterLoad
+}
+
+/**
+ * When a page a browser loads is ready before its network goes quiet
+ * (`FetchOptions.readyAfterLoad`), and how the caller learns that it was.
+ */
+export interface ReadyAfterLoad extends Page.ReadyAfterLoad {
+  /**
+   * Told, as each attempt's navigation ends, whether it ended because the
+   * page was ready, before its network went quiet. Attempts follow one
+   * another, so the last told is that of the attempt whose page the Fetch
+   * answers with.
+   */
+  readonly navigated?: (ready: boolean) => void
 }
 
 /**
@@ -2238,6 +2252,17 @@ const stoppedWith = (response: Page.Stop): StoppedFirst => ({
   _tag: "StoppedFirst",
   response
 })
+/**
+ * Whether an attempt's navigation ended because its page was ready, before
+ * its network went quiet (`ReadyAfterLoad`): never one that failed, that the
+ * page's crash or no answer ended, or that a response stopped first.
+ */
+const endedReady = (
+  navigation: Page.Navigation | Page.NavigationError | Page.PageCrashed | NoAnswer | StoppedFirst
+): boolean =>
+  !(navigation instanceof Page.NavigationError || navigation instanceof Page.PageCrashed ||
+    navigation instanceof NoAnswer || isStoppedFirst(navigation)) && navigation.ready === true
+
 const isStoppedFirst = (navigation: unknown): navigation is StoppedFirst =>
   typeof navigation === "object" && navigation !== null && "_tag" in navigation && navigation._tag === "StoppedFirst"
 
@@ -4460,7 +4485,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       deadline: Monotonic.Moment,
       plan: AttemptPlan,
       refused: (refusal: Refused) => void,
-      readyAfterLoad: Page.ReadyAfterLoad | undefined
+      readyAfterLoad: ReadyAfterLoad | undefined
     ) {
       yield* checkTimeLeft(request, turn)
       const page = yield* session.openPage
@@ -4531,7 +4556,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
               maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
               ...arrival,
               onNavigating: plan.pageAskedFor,
-              ...(readyAfterLoad === undefined ? {} : { readyAfterLoad })
+              ...(readyAfterLoad === undefined
+                ? {}
+                : { readyAfterLoad: { selector: readyAfterLoad.selector, heldMs: readyAfterLoad.heldMs } })
             },
             answers,
             () => redirectRefused,
@@ -5053,13 +5080,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
     keep: KeepRead,
     mode: "headless" | "headed",
     refused: (refusal: Refused) => void,
-    readyAfterLoad: Page.ReadyAfterLoad | undefined
+    readyAfterLoad: ReadyAfterLoad | undefined
   ) =>
     Effect.fn("Fetcher.loadedPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const loaded = yield* whileSetUp(
         session,
         navigateIn(request, session, turn, deadline, plan, refused, readyAfterLoad)
       )
+      readyAfterLoad?.navigated?.(endedReady(loaded.navigation))
       const { actions, bodies, ready } = loaded
       let beforeInput: Learned | undefined
       let learned = false
@@ -5320,7 +5348,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>,
     mayFollow: AttemptPlan["mayFollow"],
     pageRefused: RefusedPageOptions<P>["pageRefused"],
-    readyAfterLoad: Page.ReadyAfterLoad | undefined
+    readyAfterLoad: ReadyAfterLoad | undefined
   ) {
     const elapsed = yield* Stopwatch.start
     const { timeoutMs, url } = request

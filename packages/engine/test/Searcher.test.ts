@@ -240,6 +240,25 @@ const search = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> 
   new SearchRequest({ query: "night trains", backend: "bing", ...fields })
 
 /**
+ * A Search of 20 results, more than a page as the server sent it holds, so
+ * that every page is one a browser builds, each page's Fetch telling that its
+ * last attempt's navigation ended once the page was ready, or at network
+ * quiet, as `ready` says: the first answer is about garden chairs, and every
+ * later one about night trains. Gives the pages asked for and the results.
+ */
+const searchReadingReady = (ready: boolean) => {
+  const pages: Array<number> = []
+  const searcher = searcherOver((request, options) => {
+    options?.readyAfterLoad?.navigated?.(ready)
+    const page = pageOf(request)
+    const shown = pages.length === 0 ? aboutGardens(10) : aboutTrains(10, page * 10 + 1)
+    pages.push(page)
+    return Effect.succeed(answered(request, bingPage({ results: shown, next: true })))
+  })
+  return Effect.map(searcher.search(search({ limit: 20 })), ({ data }) => ({ pages, data }))
+}
+
+/**
  * A Searcher whose first Fetch of a results page answers, at a redirected
  * URL, with a page of results whose Verdict is `empty`, and so does every
  * later one when `always`.
@@ -365,13 +384,21 @@ describe("Searcher", () => {
       const given = {
         requestId: "search-1",
         urlHoldsCallerText: true,
-        readyAfterLoad: { selector: "#b_results", heldMs: 1_000 },
+        readyAfterLoad: { selector: "#b_results", heldMs: 1_000, navigated: "function" },
         pageRefused: "function",
         pageHeld: "function"
       } as const
       assert.deepStrictEqual(
         options.map((fetchOptions) => ({
           ...fetchOptions,
+          ...(fetchOptions?.readyAfterLoad === undefined
+            ? {}
+            : {
+              readyAfterLoad: {
+                ...fetchOptions.readyAfterLoad,
+                navigated: typeof fetchOptions.readyAfterLoad.navigated
+              }
+            }),
           pageRefused: typeof fetchOptions?.pageRefused,
           pageHeld: typeof fetchOptions?.pageHeld
         })),
@@ -552,7 +579,8 @@ describe("Searcher", () => {
     Effect.gen(function*() {
       const asked: Array<[string, unknown]> = []
       const bingPages = searcherOver((request, options) => {
-        asked.push([request.mode, options?.readyAfterLoad])
+        const ready = options?.readyAfterLoad
+        asked.push([request.mode, ready === undefined ? undefined : { selector: ready.selector, heldMs: ready.heldMs }])
         // The page as the server sent it was redirected, so that a browser builds it once more.
         const url = request.mode === "http" ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url
         return Effect.succeed(answered(request, bingPage({ results: results(10) }), url))
@@ -569,6 +597,18 @@ describe("Searcher", () => {
         return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
       }).search(search({ backend: "duckduckgo" }))
       assert.deepStrictEqual(duckDuckGo, [undefined])
+    }))
+
+  it.effect("asks once more for a page a browser built that was read once ready with results about something else", () =>
+    Effect.gen(function*() {
+      const early = yield* searchReadingReady(true)
+      // The first page, read once ready and about something else, is asked for once more, and its second answer read.
+      assert.deepStrictEqual(early.pages, [0, 0, 1])
+      assert.strictEqual(early.data.results[0]?.title, "Night trains, Result 1")
+      // A page read at network quiet is the one its scripts settled on, and is not judged on its topic, as before.
+      const atQuiet = yield* searchReadingReady(false)
+      assert.deepStrictEqual(atQuiet.pages, [0, 1])
+      assert.strictEqual(atQuiet.data.results[0]?.title, "Garden chairs, Result 1")
     }))
 
   it.effect("gives a page's Fetch the actions its backend asks for, for the results the Search still wants", () =>

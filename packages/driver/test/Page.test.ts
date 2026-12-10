@@ -694,12 +694,14 @@ describe("Page.navigate", () => {
       yield* lifecycle("init")
       yield* lifecycle("load")
       yield* lifecycle("networkAlmostIdle")
-      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+      const navigation = yield* Fiber.join(fiber)
+      assert.deepStrictEqual(summary(navigation), {
         url: "https://a.test/",
         status: 200,
         loaded: true,
         networkQuiet: true
       })
+      assert.notProperty(navigation, "ready")
     }))
 
   it.effect("ends the wait once the page is ready after its load, before its network goes quiet", () =>
@@ -719,12 +721,15 @@ describe("Page.navigate", () => {
       assert.isUndefined(fiber.pollUnsafe(), "within the hold")
       yield* TestClock.adjust("101 millis")
       yield* drain
-      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+      const navigation = yield* Fiber.join(fiber)
+      assert.deepStrictEqual(summary(navigation), {
         url: "https://a.test/",
         status: 200,
         loaded: true,
         networkQuiet: false
       })
+      // It says that readiness ended it, as a wait the network going quiet ends does not.
+      assert.isTrue(navigation.ready)
     }))
 
   it.effect("holds the wait for a document the page asks for within the hold after its load, though it has not begun", () =>
