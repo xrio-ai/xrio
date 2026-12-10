@@ -2,7 +2,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { SearchLanguage } from "xrio-contract"
-import { bing } from "../src/search/Bing.ts"
 import {
   degradationOf,
   inOtherScripts,
@@ -15,14 +14,11 @@ import {
   wordsHeld
 } from "../src/search/Topic.ts"
 
-/** The operators Bing reads. */
-const operators = bing.operators ?? new Set<string>()
-
-/** Whether `query` uses Bing's syntax. */
-const usesBingSyntax = (query: string) => usesSyntax(query, operators)
-
 /** A letter of no stop word, each of which holds a vowel: a consonant or a digit. */
 const PlainLetter = Schema.Literals("bcdfghjklmnpqrstvwxz0123456789".split(""))
+
+/** A letter, in either case. */
+const Letter = Schema.Literals("bcdfghjklmnpqrstvwxzBCDFGHJKLMNPQRSTVWXZ".split(""))
 
 /** One to six words of such letters, each of one to eight, as their letters. */
 const PlainWords = Schema.Array(Schema.Array(PlainLetter).check(Schema.isMinLength(1), Schema.isMaxLength(8))).check(
@@ -79,9 +75,8 @@ const holding = (count: number, part: Partial<JudgedResult>): Array<JudgedResult
 const language = Schema.decodeSync(SearchLanguage)
 
 /**
- * Why `results` of the first page of `query` on Bing, for a Search that
- * wants ten, are degraded, each one returned, or the first as many as it
- * wants.
+ * Why `results` of the first page of `query`, for a Search that wants ten,
+ * are degraded, each one returned, or the first as many as it wants.
  */
 const judged = (results: ReadonlyArray<JudgedResult>, query = "night trains", options: {
   readonly page?: number
@@ -96,8 +91,7 @@ const judged = (results: ReadonlyArray<JudgedResult>, query = "night trains", op
       ...(options.language === undefined ? {} : { language: language(options.language) })
     },
     results.slice(0, wanted),
-    wanted,
-    operators
+    wanted
   )
 }
 
@@ -179,33 +173,36 @@ describe("A query's topic", () => {
     assert.isUndefined(scriptsOf("ᐃᓄᒃᑎᑐᑦ"))
   })
 
-  it("reads a query that uses the search engine's syntax as such", () => {
+  it("reads a query that uses search syntax as such", () => {
     // A phrase, an excluded phrase, a group, alternatives and a filter.
-    assert.isTrue(usesBingSyntax("\"curl --resolve\""))
-    assert.isTrue(usesBingSyntax("schedules -\"garden chairs\""))
-    assert.isTrue(usesBingSyntax("jaguar (site:example.com OR site:example.org)"))
-    assert.isTrue(usesBingSyntax("rail schedules OR bus timetables"))
-    assert.isTrue(usesBingSyntax("site:amtrak.com schedules"))
-    // An operator in any case, or naming text, and a full-width or typographic form.
-    assert.isTrue(usesBingSyntax("Site:Amtrak.com rail map"))
-    assert.isTrue(usesBingSyntax("intitle:night trains"))
-    assert.isTrue(usesBingSyntax("night ＯＲ trains"))
-    assert.isTrue(usesBingSyntax("\u201cnight trains\u201d"))
-    assert.isTrue(usesBingSyntax("night trains +sleeper"))
-    // A word with no operator before its colon, a hyphen inside a word, and
-    // the connectors' words in lowercase, are plain.
-    assert.isFalse(usesBingSyntax("10:30 train"))
-    assert.isFalse(usesBingSyntax("re:zero anime"))
-    assert.isFalse(usesBingSyntax("mysite:example rail-map"))
-    assert.isFalse(usesBingSyntax("rock and roll or not"))
-    assert.isFalse(usesBingSyntax("night trains"))
-    // An operator is the backend's: one that reads none has only the shared forms.
-    assert.isFalse(usesSyntax("site:amtrak.com schedules"))
-    assert.isTrue(usesSyntax("\"night trains\""))
+    assert.isTrue(usesSyntax("\"curl --resolve\""))
+    assert.isTrue(usesSyntax("schedules -\"garden chairs\""))
+    assert.isTrue(usesSyntax("jaguar (site:example.com OR site:example.org)"))
+    assert.isTrue(usesSyntax("rail schedules OR bus timetables"))
+    assert.isTrue(usesSyntax("site:amtrak.com schedules"))
+    // An operator by its form, whichever engine reads it and in any case,
+    // and a word of that form that is no operator.
+    assert.isTrue(usesSyntax("Site:Amtrak.com rail map"))
+    assert.isTrue(usesSyntax("inurl:cats"))
+    assert.isTrue(usesSyntax("re:zero anime"))
+    // A full-width or typographic form, and a sign that leads a word.
+    assert.isTrue(usesSyntax("night \uff2f\uff32 trains"))
+    assert.isTrue(usesSyntax("\u201cnight trains\u201d"))
+    assert.isTrue(usesSyntax("night trains +sleeper"))
+    // Digits before a colon, a colon with nothing after it, a hyphen inside
+    // a word, a sign that leads no word, and the connectors in lowercase
+    // are plain.
+    assert.isFalse(usesSyntax("10:30 train"))
+    assert.isFalse(usesSyntax("note: trains"))
+    assert.isFalse(usesSyntax("rail-map"))
+    assert.isFalse(usesSyntax("covid - 19"))
+    assert.isFalse(usesSyntax("night trains -"))
+    assert.isFalse(usesSyntax("rock and roll or not"))
+    assert.isFalse(usesSyntax("night trains"))
   })
 
   it.prop("reads a query made only of words as plain", [PlainWords], ([letters]) => {
-    assert.isFalse(usesBingSyntax(spelled(letters).join(" ")))
+    assert.isFalse(usesSyntax(spelled(letters).join(" ")))
   })
 
   it.prop(
@@ -226,7 +223,7 @@ describe("A query's topic", () => {
     ([letters, mark, place]) => {
       const query = spelled(letters).join(" ")
       const at = place % (query.length + 1)
-      assert.isTrue(usesBingSyntax(`${query.slice(0, at)}${mark}${query.slice(at)}`))
+      assert.isTrue(usesSyntax(`${query.slice(0, at)}${mark}${query.slice(at)}`))
     }
   )
 
@@ -234,7 +231,7 @@ describe("A query's topic", () => {
     "reads OR, AND or NOT as a word anywhere in a query as syntax",
     [PlainWords, Schema.Literals(["OR", "AND", "NOT"]), Place],
     ([letters, connector, place]) => {
-      assert.isTrue(usesBingSyntax(withWord(spelled(letters), connector, place)))
+      assert.isTrue(usesSyntax(withWord(spelled(letters), connector, place)))
     }
   )
 
@@ -244,17 +241,24 @@ describe("A query's topic", () => {
     ([letters, sign, place]) => {
       const words = spelled(letters)
       const at = place % words.length
-      assert.isTrue(usesBingSyntax(words.map((word, index) => index === at ? `${sign}${word}` : word).join(" ")))
+      assert.isTrue(usesSyntax(words.map((word, index) => index === at ? `${sign}${word}` : word).join(" ")))
     }
   )
 
   it.prop(
-    "reads a word that uses a known operator, in any case, anywhere in a query as syntax",
-    [PlainWords, Schema.Literals([...operators]), Schema.Boolean, Place],
-    ([letters, operator, capitals, place]) => {
+    "reads a sign that leads no word, anywhere between a query's words, as plain",
+    [PlainWords, Schema.Literals(["+", "-"]), Place],
+    ([letters, sign, place]) => {
+      assert.isFalse(usesSyntax(withWord(spelled(letters), sign, place)))
+    }
+  )
+
+  it.prop(
+    "reads a word of letters, a colon and anything after it, anywhere in a query, as syntax",
+    [PlainWords, Schema.Array(Letter).check(Schema.isMinLength(1), Schema.isMaxLength(10)), Place],
+    ([letters, name, place]) => {
       const words = spelled(letters)
-      const name = capitals ? operator.toUpperCase() : operator
-      assert.isTrue(usesBingSyntax(withWord(words, `${name}:${words[0] ?? ""}`, place)))
+      assert.isTrue(usesSyntax(withWord(words, `${name.join("")}:${words[0] ?? ""}`, place)))
     }
   )
 

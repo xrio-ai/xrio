@@ -567,6 +567,31 @@ describe("Searcher", () => {
         }))
     }
 
+    it.effect("reads the results of a query that uses an operator on either backend without judging them", () =>
+      Effect.gen(function*() {
+        const shown = results(5).map((result, index) => ({
+          ...result,
+          title: `Amtrak timetables, ${result.title}`,
+          url: `https://www.amtrak.com/${index + 1}`
+        }))
+        for (
+          const [backend, page] of [
+            ["bing", bingPage({ results: shown })],
+            ["duckduckgo", duckDuckGoPage({ results: shown })]
+          ] as const
+        ) {
+          const requests: Array<FetchRequest> = []
+          const searcher = searcherOver((request) => {
+            requests.push(request)
+            const answer = answered(request, page)
+            return Effect.succeed({ ...answer, meta: { ...answer.meta, mode: "http" } })
+          })
+          const { data } = yield* searcher.search(search({ backend, query: "site:amtrak.com schedules" }))
+          assert.strictEqual(requests.length, 1, backend)
+          assert.strictEqual(data.results.length, 5, backend)
+        }
+      }))
+
     it.effect("fetches once more a thin first page of a query that uses the engine's syntax", () =>
       Effect.gen(function*() {
         const { requests, searcher } = searcherServing((asked) => ({

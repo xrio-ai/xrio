@@ -153,12 +153,4 @@ export interface SearchBackend {
    * read as a URL, or a redirect link whose destination cannot.
    */
   readonly unwrap: (href: string, pageUrl: URL) => URL | undefined
-  /**
-   * The operators the search engine reads in a query, each by its name,
-   * lowercased, without its colon, as `site` of `site:amtrak.com`: a query
-   * that uses one uses the engine's syntax, as a quoted phrase does, and its
-   * results are never judged on whether they are about it
-   * (`Topic.usesSyntax`). None if not given.
-   */
-  readonly operators?: ReadonlySet<string>
 }

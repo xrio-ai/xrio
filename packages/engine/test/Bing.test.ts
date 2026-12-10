@@ -21,11 +21,15 @@ const onTopic = (count: number) => ({
  * search for night trains, from the results page's URL `url`, once a
  * browser has built it, unless `served`, as the server sent it.
  */
-const readingOf = (page: Page, { served, url = pageUrl }: { readonly served: boolean; readonly url?: URL }) => {
-  const read = bing.read({ html: bingPage(page), url, scripting: !served, scripts: [] }, {
-    query: "night trains",
-    page: 0
-  })
+const readingOf = (
+  page: Page,
+  { query = "night trains", served, url = pageUrl }: {
+    readonly served: boolean
+    readonly url?: URL
+    readonly query?: string
+  }
+) => {
+  const read = bing.read({ html: bingPage(page), url, scripting: !served, scripts: [] }, { query, page: 0 })
   if (Result.isFailure(read)) throw new Error("A hand-written page always parses")
   return read.success
 }
@@ -216,6 +220,18 @@ describe("The Bing backend", () => {
       })
       const read = readingOf({ ...onTopic(10), echo: "  Night   TRAINS " }, { served: true })
       assert.strictEqual(read._tag, "Results")
+    })
+
+    it("never compares the query a page shows with one that uses search syntax", () => {
+      // The engine may write the query back in its own form, a connector in another case.
+      for (const [query, echo] of [["rail OR bus", "rail or bus"], ["\"night trains\"", "night trains"]] as const) {
+        assert.strictEqual(readingOf({ ...onTopic(10), echo }, { query, served: true })._tag, "Results", query)
+      }
+      // A plain query's page that shows another is still degraded.
+      assert.deepStrictEqual(readingOf({ ...onTopic(10), echo: "rail or bus" }, { query: "rail bus", served: true }), {
+        _tag: "Degraded",
+        reason: "otherQuery"
+      })
     })
 
     it("reads a page that says the search found nothing as such, and one it cannot read as unrecognized", () => {

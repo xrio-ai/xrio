@@ -116,10 +116,10 @@ export class Searcher extends Context.Service<Searcher, {
    * not answer the query asked, or answered it with results for another, is
    * fetched once more, in a new Session, and a second such page ends the
    * Search with `Blocked`. Whether the results are about the query is never
-   * judged for a query that uses the search engine's syntax, as a quoted
-   * phrase, `OR`, a word with a leading `-` or `site:` does: what such a
-   * query asks for is the engine's to read, so its pages are judged by
-   * every other sign alone.
+   * judged for a query that uses search syntax, as a quoted phrase, `OR`,
+   * a word led by `-` or `site:` does, nor whether the query a page shows
+   * is the one asked: what such a query asks for is the engine's to read,
+   * so its pages are judged by every other sign alone.
    *
    * A page the site refused ends the Search on its backend with `Blocked`,
    * as its Fetch does, whatever earlier pages found: a block is never a
@@ -374,8 +374,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * may say, or when the results it adds are (`Topic.degradationOf`): judged
    * on those the Search would return only, so that a result the Search
    * leaves out, or one past what it wants, never stands for one it returns,
-   * and never on whether they are about a query that uses the search
-   * engine's syntax (`Topic.usesSyntax`).
+   * and never on whether they are about a query that uses search syntax
+   * (`Topic.usesSyntax`).
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
@@ -499,7 +499,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // page, and one that repeats the pages before it adds nothing, as on a
     // page a browser built.
     const degradation = mode === "http" && added.returned.length > 0
-      ? Topic.degradationOf(query, added.returned, soFar.wanted, backend.operators)
+      ? Topic.degradationOf(query, added.returned, soFar.wanted)
       : undefined
     if (degradation !== undefined) return yield* degraded(degradation)
     return { _tag: "Read" as const, reading, page, response, added }

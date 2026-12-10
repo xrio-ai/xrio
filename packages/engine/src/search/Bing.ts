@@ -3,7 +3,7 @@ import { Result } from "effect"
 import { Base64Url } from "effect/encoding"
 import { linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
 import type { FetchedPage, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
-import { sameQuery } from "./Topic.ts"
+import { sameQuery, usesSyntax } from "./Topic.ts"
 
 /** How many results the engine's results page holds, which its paging counts in. */
 const resultsPerPage = 10
@@ -122,9 +122,12 @@ const answerBoxOf = (document: Document): string | undefined => {
  * Whether a results page read as the server sent it shows, in its search
  * box, that it answered another query than `query`: as measured, such a
  * page came back with results for another query under the very URL a clean
- * page had, while a page a browser built did not.
+ * page had, while a page a browser built did not. Never for a query that
+ * uses search syntax (`usesSyntax`), which the engine may write back in its
+ * own form, as a connector in another case.
  */
 const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
+  if (usesSyntax(query)) return false
   const echoed = document.querySelector("#sb_form_q")?.getAttribute("value")
   return echoed !== null && echoed !== undefined && !sameQuery(query, echoed)
 }
@@ -166,38 +169,11 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
   }
 }
 
-/**
- * The operators Bing reads in a query, as its advanced search help lists
- * them: those that say which pages answer, by site, file type, address,
- * place, language, feed, the links a page holds or the media it streams,
- * and those that name text a result holds, in its title, its body or the
- * links to it.
- */
-const operators: ReadonlySet<string> = new Set([
-  "site",
-  "filetype",
-  "ext",
-  "ip",
-  "loc",
-  "location",
-  "language",
-  "url",
-  "feed",
-  "hasfeed",
-  "prefer",
-  "contains",
-  "instreamset",
-  "intitle",
-  "inbody",
-  "inanchor"
-])
-
 /** The backend of the search engine at `www.bing.com`. */
 export const bing: SearchBackend & { readonly name: "bing" } = {
   name: "bing",
   mode: "headless",
   pageUrl: resultsPageUrl,
   read: readHtmlWith(readDocument),
-  unwrap,
-  operators
+  unwrap
 }

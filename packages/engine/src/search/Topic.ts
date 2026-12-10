@@ -112,31 +112,41 @@ const syntaxMark = /["\u201c\u201d\u201e()|&]/u
 /** `OR`, `AND` or `NOT`, in capitals, as a word of a query, as white space parts them. */
 const connector = /(?:^|\s)(?:OR|AND|NOT)(?=\s|$)/u
 
-/** A word of a query, as white space parts them, with a leading `+` or `-`. */
-const signedWord = /(?:^|\s)[+-]/u
-
-/** The name of an operator a word may use: the letters before a colon, with no letter or digit before them. */
-const operatorName = /(?<![\p{L}\p{N}])(\p{L}+):/gu
+/** A word of a query, as white space parts them, led by `+` or `-`: a sign alone, as in `covid - 19`, leads none. */
+const signedWord = /(?:^|\s)[+-](?=\S)/u
 
 /**
- * Whether `query` uses the syntax of a search engine that reads
- * `operators`: it holds a quote, a parenthesis, `|` or `&`; `OR`, `AND` or
- * `NOT` as a word; a word with a leading `+` or `-`; or one of `operators`,
- * in any case, before a colon, as `site:amtrak.com`. Read in NFKC, so that
- * a full-width form counts as its plain one.
- *
- * The results of such a query are never judged on whether they are about
- * it. What it asks for is the search engine's to read: a phrase, an
- * excluded word, a group, alternatives or a filter each change which words
- * a result holds, and a reading of them here would be a parser of the
- * engine's syntax that the judgment does not need, since a query rarely
- * uses it, and whose every mistake would end a clean Search `Blocked`. Such
- * a query keeps every other sign of a degraded page.
+ * A word that uses an operator, as search engines write one: letters, with
+ * no letter or digit before them, a colon, and something after it, as
+ * `site:amtrak.com` or `intitle:night`. Digits before a colon, as in
+ * `10:30`, are no operator's name.
  */
-export const usesSyntax = (query: string, operators: ReadonlySet<string> = new Set()) => {
+const operatorWord = /(?<![\p{L}\p{N}])\p{L}+:\S/u
+
+/**
+ * Whether `query` uses a search engine's syntax: it holds a quote, a
+ * parenthesis, `|` or `&`; `OR`, `AND` or `NOT` as a word; a word led by
+ * `+` or `-`; or a word that uses an operator, letters and a colon before
+ * something else, in any case. Read in NFKC, so that a full-width form
+ * counts as its plain one. The operators are read by their form, not from
+ * a list of a search engine's, so that every backend's, and any one a
+ * search engine adds later, counts; a word of that form that is no
+ * operator, as the title `re:zero`, is read as syntax too, which costs its
+ * Search only the speed a judged one may gain, never its results.
+ *
+ * Neither the results of such a query nor the query its page shows are
+ * judged against it. What it asks for is the search engine's to read: a
+ * phrase, an excluded word, a group, alternatives or a filter each change
+ * which words a result holds, and the engine may write the query back in
+ * its own form, as a connector in another case. A reading of them here
+ * would be a parser of the engine's syntax that the judgment does not
+ * need, since a query rarely uses it, and whose every mistake would end a
+ * clean Search `Blocked`. Such a query keeps every other sign of a
+ * degraded page.
+ */
+export const usesSyntax = (query: string) => {
   const text = query.normalize("NFKC")
-  return syntaxMark.test(text) || connector.test(text) || signedWord.test(text) ||
-    Array.from(text.matchAll(operatorName)).some(([, name]) => name !== undefined && operators.has(name.toLowerCase()))
+  return syntaxMark.test(text) || connector.test(text) || signedWord.test(text) || operatorWord.test(text)
 }
 
 /**
@@ -324,7 +334,8 @@ export const inOtherScripts = (allowed: ReadonlySet<string>, text: string) => {
  * Whether `echoed`, the query a results page shows it answered, is `query`:
  * normalized, with their runs of white space made one and their ends
  * trimmed, so that a page that writes the query's case or spacing otherwise
- * still answers it.
+ * still answers it. Never asked of a query that uses search syntax
+ * (`usesSyntax`), which the engine may write back in its own form.
  */
 export const sameQuery = (query: string, echoed: string) => plainQuery(query) === plainQuery(echoed)
 
@@ -332,14 +343,14 @@ const plainQuery = (text: string) => normalized(text).replace(/\s+/gu, " ").trim
 
 /**
  * Why `returned`, the results a results page of `query` adds that a Search
- * would return, at most the `wanted` it wants, are degraded, if they are,
- * on a search engine that reads `operators`. The query has no word to judge
+ * would return, at most the `wanted` it wants, are degraded, if they are.
+ * The query has no word to judge
  * them by; a first page adds fewer than five, or than the Search wants when
  * that is fewer; more than half of their titles are mostly in another
  * script than the query and its language (`scriptsOf`); under half of them
  * hold a word of the query in their title, snippet, displayed URL or
  * destination; or together they hold half of the query's words or fewer.
- * A query that uses the engine's syntax (`usesSyntax`) is judged on how
+ * A query that uses search syntax (`usesSyntax`) is judged on how
  * many results the page adds and their scripts alone, never on its words.
  * A result the Search does not return never counts, so that one past what
  * it wants never stands for one it returns.
@@ -366,10 +377,9 @@ const plainQuery = (text: string) => normalized(text).replace(/\s+/gu, " ").trim
 export const degradationOf = (
   { language, page, query }: PageQuery,
   returned: ReadonlyArray<JudgedResult>,
-  wanted: number,
-  operators?: ReadonlySet<string>
+  wanted: number
 ): ResultsDegradation | undefined => {
-  const judgesWords = !usesSyntax(query, operators)
+  const judgesWords = !usesSyntax(query)
   const words = queryWords(query)
   if (judgesWords && words.size === 0) return "nothingToJudge"
   if (page === 0 && returned.length < Math.min(leastFirstPageResults, wanted)) return "thin"
