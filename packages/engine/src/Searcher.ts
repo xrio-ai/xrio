@@ -62,12 +62,17 @@ const sentPageShare = 1 / 5
 type Ask = "sent" | "built"
 
 /**
- * The Retry Rules of a results page asked for as the server sends it: no
- * action for a block of any kind, so that the page the site refused is
- * asked for again at once as a browser builds it, in a new Session, rather
- * than again in `http` Mode, which runs no check a site's page holds.
+ * The Retry Rules of every results page: no action for a block of any kind,
+ * so that a page the site refused goes on at once to the Search's next step
+ * (`readPage`), in a new Fetch and so a new Session, or to the next backend.
+ * A page asked for as the server sends it is then asked for as a browser
+ * builds it, rather than again in `http` Mode, which runs no check a site's
+ * page holds; one a browser built is not asked for again in the same Mode
+ * after the default rules' waits, which the Search's time could not spare:
+ * a refusal there waited out three 15-second waits and then the page's
+ * whole time before the Search could go on.
  */
-const sentPageRetryRules = new RetryRules({ challenge: [], blocked: [], captcha: [] })
+const resultsPageRetryRules = new RetryRules({ challenge: [], blocked: [], captcha: [] })
 
 /**
  * Why a results page asked for as the server sends it is asked for again as
@@ -155,9 +160,11 @@ export class Searcher extends Context.Service<Searcher, {
    * results pages, each through a Fetch, one after another, until it has
    * `request.limit` results, a page says no other follows or that the
    * search found nothing, or it has read as many pages as a response's
-   * `meta` may name. Each page's Fetch has the Retry Rules, the politeness
-   * limits of the backend's Site and the Verdict of any Fetch, in a Fresh
-   * Session from `request.country`, read live, never from the cache, with
+   * `meta` may name. Each page's Fetch has the politeness limits of the
+   * backend's Site and the Verdict of any Fetch, and the Retry Rules with no
+   * action for a block of any kind, so that a page the site refused goes on
+   * at once to the Search's next step below, rather than waiting in its own
+   * Fetch, in a Fresh Session from `request.country`, read live, never from the cache, with
    * the actions its backend asks for, given how many results the Search
    * still wants, as a page that shows more results as a button is pressed
    * needs, and within the Search's time left, on the monotonic clock: it is
@@ -167,7 +174,7 @@ export class Searcher extends Context.Service<Searcher, {
    *
    * The first page, on a backend whose results page holds its results as
    * the server sends it, is asked for so first, in `http` Mode, arriving
-   * from no page, with no Retry Rule for a block, its Fetch given at most a
+   * from no page, its Fetch given at most a
    * fifth of the Search's time as its own, when the Search wants no more
    * results than that page holds and has at least 10 seconds, unless the
    * query uses search syntax, as a quoted phrase, `OR`, a word led by `-` or
@@ -536,10 +543,10 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * and spent. The Fetch's
    * cost goes into the run's `spent`, whether it answers or fails, when its
    * error gives one, with the results it adds to the Search as it stands at
-   * `soFar`. A page asked for as the server sends it is fetched in `http`
-   * Mode, arriving from no page, with no Retry Rule for a block, and one a
-   * browser builds in the backend's Mode, arriving as a Fetch that names no
-   * referer does.
+   * `soFar`. Either way, the Fetch has no Retry Rule for a block
+   * (`resultsPageRetryRules`). A page asked for as the server sends it is
+   * fetched in `http` Mode, arriving from no page, and one a browser builds
+   * in the backend's Mode, arriving as a Fetch that names no referer does.
    *
    * A page the backend reads as degraded is given as such whatever its
    * Verdict, so that it is asked for once more; any other page whose Verdict
@@ -596,7 +603,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
             // asked from no page, or from the engine's start page in a
             // Session that never loaded it, came back redirected, its URL
             // marked `rdr=1`, far more often than one that arrived so.
-            ...(ask === "sent" ? { referer: null, retryRules: sentPageRetryRules } : {}),
+            ...(ask === "sent" ? { referer: null } : {}),
+            retryRules: resultsPageRetryRules,
             ...(actions.length === 0 ? {} : { actions }),
             ...(query.country === undefined ? {} : { country: query.country })
           }),
