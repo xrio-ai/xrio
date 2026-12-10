@@ -529,16 +529,11 @@ const faultIn = Effect.fn("WindowsCrashes.faultIn")(function*(
  * crash database, faults it through that handle, and reads its end from it,
  * so that no process that takes its ID once it ends is acted on.
  */
-interface Handler {
-  readonly id: number
+interface Handler extends Followed {
   /** Whether it was started to start a second handler that monitors it (`--monitor-self`). */
   readonly monitored: boolean
   /** Starts a thread in it at the address `fault` names. */
   readonly fault: (fault: Fault) => Effect.Effect<void, WindowsCrashError | ProcessEnded>
-  /** Whether it has ended. */
-  readonly ended: () => boolean
-  /** The code it ended with; undefined while it runs. */
-  readonly exitCode: Effect.Effect<number | undefined, WindowsCrashError>
 }
 
 /** How long, in milliseconds, a process that refused a read or a thread is given to show that it has ended. */
@@ -663,9 +658,13 @@ export const openHandler = Effect.fn("WindowsCrashes.openHandler")(function*(id:
 export const endedByCrash = (exitCode: number) => (exitCode & 0x8000_0000) !== 0
 
 /**
- * The code a process a fast fail ended exits with, `STATUS_STACK_BUFFER_OVERRUN`,
- * whatever its fast fail's reason: one Windows Error Reporting takes, which no
- * exception filter of the process sees.
+ * The code a process ended by the fast fail of the `int 0x29` instruction
+ * exits with, `STATUS_STACK_BUFFER_OVERRUN`, whatever reason the instruction
+ * gives: the control-flow guard's, as the `"fast fail"` fault's thread at
+ * address 1 meets, and those of Chromium's own checks that end a process by
+ * it. Windows Error Reporting takes such a crash, and no exception filter of
+ * the process sees it. `RaiseFailFastException` ends a process with another
+ * code, `0xC0000602`.
  */
 export const FAST_FAIL_EXIT_CODE = 0xc000_0409
 

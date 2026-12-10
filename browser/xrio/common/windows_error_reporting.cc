@@ -42,24 +42,6 @@ using CompareObjectHandlesFunction = BOOL(WINAPI*)(HANDLE first,
                                                    HANDLE second);
 CompareObjectHandlesFunction g_compare_object_handles = nullptr;
 
-// Whether `process` is this process: the pseudo-handle SetErrorMode passes,
-// or a real handle to it, whatever rights that handle has, since a handle
-// with the right to set information alone can write the mode.
-// CompareObjectHandles compares the objects two handles name and needs no
-// right on either. A handle to another process, whose error mode is that
-// process's own, is passed through. The thread's last error, which the
-// comparison sets for a handle that names nothing, is put back, since the
-// caller of the service never asked for it.
-bool IsThisProcess(HANDLE process) {
-  if (process == ::GetCurrentProcess()) {
-    return true;
-  }
-  const DWORD last_error = ::GetLastError();
-  const bool same = g_compare_object_handles(process, ::GetCurrentProcess());
-  ::SetLastError(last_error);
-  return same;
-}
-
 // Reads the error mode a caller passed at `information` into `mode`, or
 // gives false when it cannot be read, as when the caller passed memory it
 // does not have. It is read with ReadProcessMemory, which checks the
@@ -74,28 +56,68 @@ bool ReadMode(PVOID information, ULONG* mode) {
   return read;
 }
 
-// A write of this process's own error mode reaches the service with
-// SEM_NOGPFAULTERRORBOX added, and never with the caller's buffer, which
-// another thread could change between the hook's read and the service's: a
-// mode that cannot be read is refused here, as the service refuses memory a
-// caller does not have. A write of another length the service refuses by
-// itself, as it does every other call it is passed.
+// Writes the error mode a caller passed at `information` for this process,
+// open as `process`, with SEM_NOGPFAULTERRORBOX added. The service is given
+// the hook's own copy, never the caller's buffer, which another thread could
+// change between the hook's read and the service's: a mode that cannot be
+// read is refused here, as the service refuses memory a caller does not
+// have.
+NTSTATUS WriteKeepingNoFaultErrorBox(NtSetInformationProcessFunction original,
+                                     HANDLE process,
+                                     PVOID information) {
+  ULONG mode = 0;
+  if (!ReadMode(information, &mode)) {
+    return STATUS_ACCESS_VIOLATION;
+  }
+  mode |= SEM_NOGPFAULTERRORBOX;
+  return original(process, kProcessDefaultHardErrorMode, &mode, sizeof(mode));
+}
+
+// A write of this process's own error mode, through the pseudo-handle
+// SetErrorMode passes or a real handle to it, whatever rights that handle
+// has, keeps SEM_NOGPFAULTERRORBOX. Every other call goes to the service as
+// it came: another class of information, a write of another length, which
+// the service refuses by itself, and a write of another process's mode,
+// which is that process's own.
+//
+// A real handle's object is held by a duplicate of it, with the handle's own
+// rights, for the check and the write, so that another thread closing the
+// handle, and Windows giving its value to another object in between, changes
+// neither. The duplicate is compared with this process by
+// CompareObjectHandles, which needs no right on either, since a handle with
+// the right to set information alone can write the mode. The thread's last
+// error, which these calls set, is put back, since the caller of the service
+// never asked for it.
 NTSTATUS WINAPI SetInformationKeepingNoFaultErrorBox(
     NtSetInformationProcessFunction original,
     HANDLE process,
     PROCESSINFOCLASS information_class,
     PVOID information,
     ULONG length) {
-  ULONG mode = 0;
   if (information_class != kProcessDefaultHardErrorMode ||
-      length != sizeof(mode) || !IsThisProcess(process)) {
+      length != sizeof(ULONG)) {
     return original(process, information_class, information, length);
   }
-  if (!ReadMode(information, &mode)) {
-    return STATUS_ACCESS_VIOLATION;
+  if (process == ::GetCurrentProcess()) {
+    return WriteKeepingNoFaultErrorBox(original, process, information);
   }
-  mode |= SEM_NOGPFAULTERRORBOX;
-  return original(process, information_class, &mode, length);
+  const DWORD last_error = ::GetLastError();
+  HANDLE held = nullptr;
+  if (!::DuplicateHandle(::GetCurrentProcess(), process, ::GetCurrentProcess(),
+                         &held, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+    ::SetLastError(last_error);
+    return STATUS_INVALID_HANDLE;
+  }
+  const bool this_process =
+      g_compare_object_handles(held, ::GetCurrentProcess());
+  ::SetLastError(last_error);
+  const NTSTATUS status =
+      this_process
+          ? WriteKeepingNoFaultErrorBox(original, held, information)
+          : original(held, information_class, information, length);
+  ::CloseHandle(held);
+  ::SetLastError(last_error);
+  return status;
 }
 
 #if defined(_WIN64)

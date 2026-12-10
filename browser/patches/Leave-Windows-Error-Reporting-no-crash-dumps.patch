@@ -45,12 +45,15 @@ thing it does, with the sandbox's ServiceResolverThunk, as chrome_elf
 hooks NtMapViewOfSection. A write of the process's own error mode then
 keeps SEM_NOGPFAULTERRORBOX; every other call, and every other bit of
 the mode, passes through unchanged. Then the process adds the flag, so
-that the browser has it when it starts Crashpad's handler. A process
-whose hook cannot be set, as when other software has hooked the service
-first, runs on with the flag added once, and says so once in its log
-when logging is on. Windows then shows no crash dialog for any process
-of the browser's and saves no dump of it. Crashes still end processes
-as before.
+that the browser has it when it starts Crashpad's handler. With the
+hook, Windows shows no crash dialog for the process and saves no dump of
+it. Crashes still end processes as before.
+
+A process whose hook cannot be set, as when other software has hooked
+the service first, runs on as before the hook: with the flag added once,
+which Windows' own functions can still take away, as measured above. A
+process that loads chrome.dll says so once in its log when logging is
+on; Crashpad's handler, which loads none, says nothing.
 
 License: AGPL-3.0-only
 Verified-By: none in CI, which builds no Windows browser; tests/parity/CrashDumps.test.ts on Windows

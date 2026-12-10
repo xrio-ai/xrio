@@ -192,6 +192,37 @@ TEST_F(ErrorModeHookTest, RefusesWhatTheServiceRefuses) {
   EXPECT_EQ(::GetErrorMode(), before);
 }
 
+// A mode the hook cannot read is refused by the hook itself, not passed on
+// to the service with the caller's buffer, which another thread could make
+// readable in between. A guard page tells the two apart: the hook's read
+// fails on it and takes the guard away, so the service, given the buffer
+// after, would read the mode there and set it without the flag.
+TEST_F(ErrorModeHookTest, RefusesAModeItCannotReadRatherThanPassingItOn) {
+  SYSTEM_INFO system = {};
+  ::GetSystemInfo(&system);
+  void* page = ::VirtualAlloc(nullptr, system.dwPageSize,
+                              MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  ASSERT_NE(page, nullptr);
+  ULONG* written = static_cast<ULONG*>(page);
+  *written = kGetLongPathNameMode ^ SEM_FAILCRITICALERRORS;
+  DWORD protection = 0;
+  ASSERT_TRUE(::VirtualProtect(page, system.dwPageSize,
+                               PAGE_READWRITE | PAGE_GUARD, &protection));
+  const UINT before = ::GetErrorMode();
+
+  EXPECT_FALSE(NT_SUCCESS(SetInformationProcess()(
+      ::GetCurrentProcess(), kProcessDefaultHardErrorMode, page, 4)));
+  EXPECT_EQ(::GetErrorMode(), before);
+
+  // The hook's read took the guard, and the mode is there to be read: the
+  // service would have set it, had the hook passed the buffer on.
+  MEMORY_BASIC_INFORMATION region = {};
+  ASSERT_EQ(::VirtualQuery(page, &region, sizeof(region)), sizeof(region));
+  EXPECT_EQ(region.Protect & PAGE_GUARD, 0u);
+  EXPECT_EQ(*written, kGetLongPathNameMode ^ SEM_FAILCRITICALERRORS);
+  ::VirtualFree(page, 0, MEM_RELEASE);
+}
+
 TEST_F(ErrorModeHookTest, InstallsOnce) {
   EXPECT_EQ(KeepErrorReportingOff(), STATUS_SUCCESS);
   EXPECT_EQ(XrioErrorReportingHookStatus(), STATUS_SUCCESS);
