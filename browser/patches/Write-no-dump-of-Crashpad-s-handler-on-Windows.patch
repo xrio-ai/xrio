@@ -33,7 +33,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 13 insertions(+), 27 deletions(-)
 
 diff --git a/chrome/app/chrome_crash_reporter_client_win.cc b/chrome/app/chrome_crash_reporter_client_win.cc
-index 8a7a65bb2abf76a097deb247c73f5052f5b775fc..9f6b1413148f9794fe2f0239849509fdd88b85bd 100644
+index 8a7a65bb2abf76a097deb247c73f5052f5b775fc..e35a08235a828cd96b8b412e8ca2caf679e6176f 100644
 --- a/chrome/app/chrome_crash_reporter_client_win.cc
 +++ b/chrome/app/chrome_crash_reporter_client_win.cc
 @@ -19,7 +19,6 @@
@@ -73,18 +73,18 @@ index 8a7a65bb2abf76a097deb247c73f5052f5b775fc..9f6b1413148f9794fe2f0239849509fd
 -  }
 -
 -  return base::RandDouble() < probability;
-+  // Xrio Browser writes no crash dumps. With monitoring, Crashpad's handler
-+  // starts a second handler and becomes its client, outside the processes
-+  // that tell their handler to write nothing, so a crash of the first would
-+  // leave a dump of its memory in the crash database while the browser runs.
-+  // Unmonitored, a crashing handler ends, and Windows Error Reporting saves
-+  // nothing of it under the error mode the browser gives it.
++  // Xrio Browser writes no dump of Crashpad's handler. With monitoring, the
++  // handler starts a second handler and becomes its client, outside the
++  // processes that tell their handler to write nothing, so a crash of the
++  // first would leave a dump of its memory in the crash database while the
++  // browser runs. Unmonitored, a crashing handler ends, and Windows Error
++  // Reporting saves nothing of it under the error mode the browser gives it.
 +  return false;
  }
  
  bool ChromeCrashReporterClient::EnableBreakpadForProcess(
 diff --git a/chrome/app/chrome_exe_main_win.cc b/chrome/app/chrome_exe_main_win.cc
-index fbb7fe2b00a1e4d0e20a56cc444761d7cffe2e01..74c786f8d5f471c47857e7238b23847b407ff4cb 100644
+index fbb7fe2b00a1e4d0e20a56cc444761d7cffe2e01..ac82501804662677f5061399a1f07a45d8c6b763 100644
 --- a/chrome/app/chrome_exe_main_win.cc
 +++ b/chrome/app/chrome_exe_main_win.cc
 @@ -325,7 +325,12 @@ int main() {
@@ -92,12 +92,12 @@ index fbb7fe2b00a1e4d0e20a56cc444761d7cffe2e01..74c786f8d5f471c47857e7238b23847b
      std::unique_ptr<ExitCodeWatcher> exit_code_watcher;
  
 -    crash_reporter::SetupFallbackCrashHandling(*command_line);
-+    // Xrio Browser writes no crash dumps. Chromium has every handler set up
-+    // a fallback handler, which takes a crash of the handler that no monitor
-+    // takes: it starts, and writes a dump of the handler's memory into the
-+    // crash database while the browser runs. So none is set up. A crashing
-+    // handler ends, and Windows Error Reporting saves nothing of it under the
-+    // error mode the browser gives it.
++    // Xrio Browser writes no dump of Crashpad's handler. Chromium has every
++    // handler set up a fallback handler, which takes a crash of the handler
++    // that no monitor takes: it starts, and writes a dump of the handler's
++    // memory into the crash database while the browser runs. So none is set
++    // up. A crashing handler ends, and Windows Error Reporting saves nothing
++    // of it under the error mode the browser gives it.
      // no-periodic-tasks is specified for self monitoring crashpad instances.
      // This is to ensure we are a crashpad process monitoring the browser
      // process and not another crashpad process.
