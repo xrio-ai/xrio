@@ -24,6 +24,7 @@ import {
   keyFileName,
   localAppDataVariable,
   maxKeyFileBytes,
+  replacementMeaning,
   stateDirectoryVariable
 } from "xrio-contract"
 import type { SecurityCallFailed } from "xrio-contract/windows"
@@ -49,9 +50,6 @@ export interface Place {
   /** The environment's variables. */
   readonly env: Readonly<Record<string, string | undefined>>
 }
-
-/** Why a folder holding U+FFFD cannot be used, as a clause after it. */
-const notUtf8 = "which stands for bytes that could not be read as UTF-8"
 
 /**
  * A path the Engine takes as a state directory: one with no NUL character,
@@ -128,10 +126,12 @@ export const defaultStateDirectory = (place: Place): Result.Result<string, Inval
   })
   if (Result.isSuccess(made)) return checkedPath(made.success.path, made.success.madeFrom)
   const refusal = made.failure
-  // A relative home is said in the contract's words; a folder holding U+FFFD in the SDK's own, as before this
-  // module's rule moved to the contract, so that a client's refusal reads as it did.
+  // Both in the contract's words, but that a folder holding U+FFFD names the variable alone, as before this
+  // module's rule moved to the contract, without the variable the home folder stands in for.
   return Result.fail(
-    notFound(refusal._tag === "RelativeHome" ? refusal.reason : `${refusal.variable} holds U+FFFD, ${notUtf8}`)
+    notFound(
+      refusal._tag === "RelativeHome" ? refusal.reason : `${refusal.variable} holds U+FFFD: ${replacementMeaning}`
+    )
   )
 }
 

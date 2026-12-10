@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import { inspect } from "node:util"
-import { dataVariableOf, engineKeyForm, makeEngineKey } from "xrio-contract"
+import { dataVariableOf, engineKeyForm, makeEngineKey, replacementMeaning } from "xrio-contract"
 import { addressBook, sidBytes, user } from "xrio-contract/test/StandIns"
 import { firstFfiRelease } from "xrio-contract/windows"
 import { InvalidOptions, KeyUnavailable } from "../src/ClientError.ts"
@@ -211,10 +211,10 @@ describe("KeyFile.defaultStateDirectory", () => {
     // A relative home is not used when XDG_DATA_HOME names a folder.
     assert.strictEqual(found({ platform: "linux", home: "user", env: { XDG_DATA_HOME: "/data" } }), "/data/xrio")
     assert.deepStrictEqual(found({ platform: "linux", home, env: { XDG_DATA_HOME: "/d\uFFFDta" } }), {
-      refused: notFound("XDG_DATA_HOME holds U+FFFD, which stands for bytes that could not be read as UTF-8")
+      refused: notFound(`XDG_DATA_HOME holds U+FFFD: ${replacementMeaning}`)
     })
     assert.deepStrictEqual(found({ platform: "linux", home: "/home/\uFFFD", env: {} }), {
-      refused: notFound("HOME holds U+FFFD, which stands for bytes that could not be read as UTF-8")
+      refused: notFound(`HOME holds U+FFFD: ${replacementMeaning}`)
     })
   })
 })
@@ -261,7 +261,7 @@ describe("KeyFile.defaultStateDirectory, by the contract's table", () => {
       )
     })
     assert.deepStrictEqual(found({ platform: "win32", home, env: { LOCALAPPDATA: "D:\\\uFFFD" } }), {
-      refused: notFound("LOCALAPPDATA holds U+FFFD, which stands for bytes that could not be read as UTF-8")
+      refused: notFound(`LOCALAPPDATA holds U+FFFD: ${replacementMeaning}`)
     })
   })
 })
@@ -425,7 +425,7 @@ describe("KeyFile.read", () => {
         assert.instanceOf(unreadable, InvalidOptions)
         assert.strictEqual(
           unreadable instanceof InvalidOptions ? unreadable.reason : "",
-          notFound("XDG_DATA_HOME holds U+FFFD, which stands for bytes that could not be read as UTF-8")
+          notFound(`XDG_DATA_HOME holds U+FFFD: ${replacementMeaning}`)
         )
       })
   )

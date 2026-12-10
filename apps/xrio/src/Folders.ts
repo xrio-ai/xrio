@@ -27,14 +27,12 @@ export const joinedAsWritten = (base: string, ...parts: ReadonlyArray<string>): 
 
 /**
  * U+FFFD, the character Node puts in place of bytes it cannot read as UTF-8,
- * as the contract defines it with the two refusals of a folder that holds it
- * or is made from a relative home (`RelativeHome`, `UnreadableFolder`). A
- * file whose real name holds U+FFFD cannot be named: a limit.
+ * and why a path holding it is refused, as the contract defines them with the
+ * two refusals of a folder that holds it or is made from a relative home
+ * (`RelativeHome`, `UnreadableFolder`). A file whose real name holds U+FFFD
+ * cannot be named: a limit.
  */
-export { replacementCharacter }
-
-/** Why a path holding U+FFFD is refused, as a clause after it: `which stands for ...`. */
-export const notUtf8 = `which stands for ${replacementMeaning}`
+export { replacementCharacter, replacementMeaning }
 
 /**
  * On `platform`, why `path`, as a setting or `--config` writes it, is read

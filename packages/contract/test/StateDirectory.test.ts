@@ -9,7 +9,9 @@ import {
   isAbsoluteOn,
   isFullyQualifiedOn,
   joinedAsWrittenOn,
+  replacementMeaning,
   separatorOf,
+  UnreadableFolder,
   type UnusableFolder
 } from "../src/index.ts"
 
@@ -232,6 +234,22 @@ const readIn = (platform: string, name: string, env: Record<string, string>) =>
       Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))
     )
   )
+
+describe("A folder that holds U+FFFD", () => {
+  it("is refused in words true both of bytes that were not UTF-8 and of U+FFFD named itself, which read the same", () => {
+    const meaning = "U+FFFD may stand for bytes that could not be read as UTF-8, so that the path would name another "
+      + "file or folder than the one meant, and xrio cannot tell such a path from one that names U+FFFD itself, so it "
+      + "refuses both"
+    assert.strictEqual(replacementMeaning, meaning)
+    const refused = new UnreadableFolder({ variable: "HOME", insteadOf: Option.some("XDG_DATA_HOME") })
+    assert.strictEqual(refused.reason, `HOME holds U+FFFD, and XDG_DATA_HOME is unset, empty or relative: ${meaning}`)
+    assert.strictEqual(
+      refused.advice("name the state directory"),
+      `HOME holds U+FFFD, and XDG_DATA_HOME is unset, empty or relative: ${meaning}. Set HOME so that it holds no `
+        + "U+FFFD and its bytes are UTF-8, or name the state directory"
+    )
+  })
+})
 
 describe("environmentVariable", () => {
   it("reads a name on Windows whatever its case, its own case first, and elsewhere in its own case alone", () => {

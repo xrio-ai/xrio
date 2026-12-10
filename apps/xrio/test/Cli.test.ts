@@ -24,7 +24,7 @@ import { spawnSync } from "node:child_process"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
-import { ErrorBody, isFullyQualifiedOn, makeEngineKey, webhookSecretForm } from "xrio-contract"
+import { ErrorBody, isFullyQualifiedOn, makeEngineKey, replacementMeaning, webhookSecretForm } from "xrio-contract"
 import { givesWizardValue } from "../src/Cli.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
 import {
@@ -873,8 +873,7 @@ describe("xrio's settings", () => {
         assert.strictEqual(ran.code, usageError, named)
         assert.include(
           ran.stderr,
-          `${named} cannot be used: it holds U+FFFD, which stands for bytes that could not be read as UTF-8, so it `
-            + "would name another file or folder than the one meant. Name it without U+FFFD\n",
+          `${named} cannot be used: it holds U+FFFD. ${replacementMeaning}. Name it without U+FFFD\n`,
           named
         )
       }
@@ -897,9 +896,8 @@ describe("xrio's settings", () => {
       assert.strictEqual(named.code, usageError)
       assert.include(
         named.stderr,
-        "--config cannot be used: it is read from the working directory, whose name holds U+FFFD, which stands for "
-          + "bytes that could not be read as UTF-8, so it would name another file or folder than the one meant. Give "
-          + "it as an absolute path\n"
+        "--config cannot be used: it is read from the working directory, whose name holds U+FFFD. "
+          + `${replacementMeaning}. Give it as an absolute path\n`
       )
       const fromHere = yield* xrio(["config", "show"], { env: { XRIO_CONFIG: undefined }, place })
       assert.strictEqual(fromHere.code, usageError)

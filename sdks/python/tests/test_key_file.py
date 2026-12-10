@@ -45,6 +45,8 @@ from xrio import _key_file as key_file_module
 from xrio._key_file import (
     _KEY,
     _MAX_BYTES,
+    _NOT_TAKEN_BY_THE_ENGINE,
+    _REPLACEMENT_MEANING,
     DATA_HOME_VARIABLE,
     FILE_NAME,
     KEY_FORM,
@@ -978,6 +980,18 @@ def test_the_key_files_name_and_its_variables_are_the_contracts() -> None:
     assert json.loads(constants["stateDirectoryVariable"]) == STATE_DIRECTORY_VARIABLE
     assert json.loads(constants["dataHomeVariable"]) == DATA_HOME_VARIABLE
     assert json.loads(constants["localAppDataVariable"]) == key_file_module.LOCAL_APP_DATA_VARIABLE
+
+
+def test_a_refusal_of_u_fffd_says_the_contracts_words() -> None:
+    # The contract writes its clause as string literals joined by +, read here in its own source; and a refusal
+    # says it, as the Engine's does, for a folder that holds U+FFFD or bytes that are not UTF-8.
+    source = (CONTRACT / "src" / "StateDirectory.ts").read_text(encoding="utf-8")
+    written = re.search(r'^export const replacementMeaning = ((?:\s*\+?\s*"[^"\n]*")+)$', source, re.MULTILINE)
+    assert written is not None
+    meaning = "".join(json.loads(part) for part in re.findall(r'"[^"\n]*"', written.group(1)))
+    assert meaning.startswith("U+FFFD may stand for bytes that could not be read as UTF-8")
+    assert meaning == _REPLACEMENT_MEANING
+    assert _NOT_TAKEN_BY_THE_ENGINE.endswith(f": {meaning}")
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS keeps an application's data in its own folder")
