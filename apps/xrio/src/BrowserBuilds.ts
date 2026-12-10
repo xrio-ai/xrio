@@ -1086,8 +1086,9 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
         Effect.mapError((error) =>
           new BuildLibraryRefused({
             version,
+            // What the decoder said of the file too, for the person installing the build, whose files they are.
             reason: `its Persona library is not one this release of xrio can use: ${basename(error.entry)}: `
-              + error.reason
+              + error.reason + (error.content === undefined ? "" : `: ${error.content}`)
           })
         )
       )
