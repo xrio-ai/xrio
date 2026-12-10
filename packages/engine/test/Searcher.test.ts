@@ -1480,6 +1480,44 @@ describe("Searcher's page read as the server sent it", () => {
       }
     }))
 
+  it.effect("gives the page a browser builds in place of one as the server sent it that does not fill the Search the retry it has when asked for first", () =>
+    Effect.gen(function*() {
+      // As the server sends it, the first page holds 8 results about the query; as a browser builds it, it is
+      // redirected the first time, then holds ten.
+      const requests: Array<FetchRequest> = []
+      const searcher = searcherOver((request) => {
+        const built = requests.filter((earlier) => earlier.mode !== "http").length
+        requests.push(request)
+        if (request.mode === "http") return Effect.succeed(answered(request, bingPage({ results: aboutTrains(8), next: true })))
+        const page = answered(request, bingPage({ results: aboutTrains(10), next: true }))
+        return Effect.succeed(built === 0 ? { ...page, data: { ...page.data, url: `${request.url}&rdr=1&rdrig=5D2F0A` } } : page)
+      })
+      const { data } = yield* searcher.search(search({ limit: 10 }))
+      assert.deepStrictEqual(modesOf(requests), ["http", "headless", "headless"])
+      assert.strictEqual(data.results.length, 10)
+    }))
+
+  it.effect("asks for no page as the server sent it of a Search that wants more results than that page holds", () =>
+    Effect.gen(function*() {
+      // The Search has a second; a page as the server sent it takes 600 ms, and one a browser builds 300 ms.
+      const requests: Array<FetchRequest> = []
+      const searcher = searcherOver((request) =>
+        Effect.gen(function*() {
+          requests.push(request)
+          yield* Effect.sleep(request.mode === "http" ? "600 millis" : "300 millis")
+          return answered(request, bingPage({ results: aboutTrains(10, pageOf(request) * 10 + 1), next: true }))
+        })
+      )
+      const searching = yield* Effect.forkChild(searcher.search(search({ limit: 20, timeoutMs: 1_000 })))
+      yield* TestClock.adjust("2 seconds")
+      const { data } = yield* Fiber.join(searching)
+      assert.strictEqual(data.results.length, 20)
+      assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+        [0, "headless"],
+        [1, "headless"]
+      ])
+    }))
+
   it.effect("counts no attempt for a page as the server sent it whose Fetch failed before one began", () =>
     Effect.gen(function*() {
       // Its Fetch failed before navigating, so its error has no meta; the page a browser builds is degraded too.
