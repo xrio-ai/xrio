@@ -71,7 +71,7 @@ const withHandle = Effect.fn("WindowsCalls.withHandle")(function*(
     },
     catch: (cause) => new SecurityCallFailed({ path, reason: String(cause) })
   })
-  if (reason !== undefined) return yield* new SecurityCallFailed({ path, reason })
+  return reason === undefined ? undefined : yield* new SecurityCallFailed({ path, reason })
 })
 
 /**
