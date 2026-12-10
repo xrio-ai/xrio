@@ -38,7 +38,7 @@ import {
   notUpdated,
   usageError
 } from "../src/ExitCode.ts"
-import { valueCut } from "../src/Output.ts"
+import { jsonLine, printableLine, valueCut } from "../src/Output.ts"
 import { namings } from "./BackendNames.ts"
 import { nameRefused } from "./HeaderReasons.ts"
 import { pressed, quietTerminal, scriptedTerminal, typed, xrio } from "./Xrio.ts"
@@ -564,44 +564,48 @@ afterAll(() => {
 })
 
 /**
- * `text` with `ownRoot` written `<root>` wherever it stands, as given, as the
- * system resolves it, and each as JSON escapes it, so that a name a
- * temporary folder's path holds is not counted as `config show`'s own; the
+ * `text` with `root` written `<root>` wherever it stands: as given and as the
+ * system resolves it, each as it is, as a value's JSON in a line writes it
+ * (`jsonLine`), and as other text in a line writes it (`printableLine`), so
+ * that a name the folder's path holds is not counted as `xrio`'s own. The
  * root, `/`, is left as it is.
  */
-const withoutOwnRoot = (text: string) =>
-  ownRoot === "/"
+const withoutRoot = (root: string, text: string) =>
+  root === "/"
     ? text
-    : [ownRoot, realpathSync.native(ownRoot)]
-      .flatMap((root) => [root, JSON.stringify(root).slice(1, -1)])
-      .reduce((rest, root) => rest.replaceAll(root, "<root>"), text)
+    : [root, realpathSync.native(root)]
+      .flatMap((path) => [path, jsonLine(path).slice(1, -1), printableLine(path)])
+      .reduce((rest, path) => rest.replaceAll(path, "<root>"), text)
 
 /**
  * The variables and the place of a `config show` given no path of the machine
  * running it or of the run: no browser, location database or XDG folder of the
  * machine's, and no config file; its state and browser folders, its working
- * folder and its home are fixed paths that name no backend, so that every path
- * it prints is one of these or made from them.
+ * folder and its home are fixed paths in `root`, so that every path it prints
+ * is one of these or made from them.
  */
-const ownSettings = {
+const settingsIn = (root: string) => ({
   env: {
     XRIO_BROWSER_PATH: undefined,
     XRIO_LOCATION_DATABASE: undefined,
     XRIO_CONFIG: undefined,
-    XRIO_STATE_DIRECTORY: join(ownRoot, "work", "here", "state"),
-    XRIO_BROWSER_DIRECTORY: join(ownRoot, "work", "here", "browsers"),
+    XRIO_STATE_DIRECTORY: join(root, "work", "here", "state"),
+    XRIO_BROWSER_DIRECTORY: join(root, "work", "here", "browsers"),
     XDG_CONFIG_HOME: undefined,
     XDG_CACHE_HOME: undefined,
     XDG_DATA_HOME: undefined,
     // Where Windows' defaults are made from, which no other system reads.
-    LOCALAPPDATA: process.platform === "win32" ? join(ownRoot, "home", "someone", "AppData", "Local") : undefined
+    LOCALAPPDATA: process.platform === "win32" ? join(root, "home", "someone", "AppData", "Local") : undefined
   },
   place: {
-    workingDirectory: join(ownRoot, "work", "here"),
+    workingDirectory: join(root, "work", "here"),
     platform: process.platform,
-    home: join(ownRoot, "home", "someone")
+    home: join(root, "home", "someone")
   }
-} as const
+})
+
+/** `settingsIn` the folder whose name names no backend, `ownRoot`. */
+const ownSettings = settingsIn(ownRoot)
 
 /**
  * What `config show` writes to standard error when `name` is given as the
@@ -637,18 +641,24 @@ describe("the Search Backend's setting", () => {
         })
       )
       process.env["TMPDIR"] = temporary
-      const shown = yield* xrio(["config", "show"], ownSettings)
+      // Its own folders in one whose name holds every name too, with a format character between two, which a line
+      // writes escaped: none of it is shown either.
+      const root = join(yield* tempFolder, "bing\u200Educkduckgo-google")
+      yield* fileSystem.makeDirectory(root)
+      assert.notInclude(namings(root), 0)
+      const settings = settingsIn(root)
+      const shown = yield* xrio(["config", "show"], settings)
       assert.strictEqual(shown.code, 0, shown.stderr)
       assert.deepStrictEqual(shownRow(shown.stdout, "search.backend"), { source: "default", value: "(unset)" })
       // Unset, no line of what config show writes names a backend.
-      assert.deepStrictEqual(namings(withoutOwnRoot(`${shown.stdout}${shown.stderr}`)), [0, 0, 0])
-      const named = yield* xrio(["config", "show", "--search-backend", "duckduckgo"], ownSettings)
+      assert.deepStrictEqual(namings(withoutRoot(root, `${shown.stdout}${shown.stderr}`)), [0, 0, 0])
+      const named = yield* xrio(["config", "show", "--search-backend", "duckduckgo"], settings)
       assert.deepStrictEqual(shownRow(named.stdout, "search.backend"), {
         source: "--search-backend",
         value: JSON.stringify("duckduckgo")
       })
       // Named, the one it names and no other.
-      assert.deepStrictEqual(namings(withoutOwnRoot(`${named.stdout}${named.stderr}`)), [0, 1, 0])
+      assert.deepStrictEqual(namings(withoutRoot(root, `${named.stdout}${named.stderr}`)), [0, 1, 0])
       const schema = JSON.parse((yield* xrio(["config", "schema"])).stdout)
       assert.deepStrictEqual(schema.properties.search.properties.backend, {
         type: "string",

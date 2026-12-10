@@ -298,9 +298,10 @@ const readLock = (file: string): "free" | "held" | { readonly cause: unknown } =
  * `untrusted` says, so that a pipe or a link is neither opened nor followed;
  * then it is opened read-only, which neither creates it nor changes it, and
  * read, which takes the lock a reader takes and which another connection's
- * exclusive lock refuses at once. One SQLite cannot open is free when it is
- * no longer there, as when a stop removed it in that moment, and otherwise a
- * lock that cannot be looked at, as one this user may not read. SQLite
+ * exclusive lock refuses at once. One SQLite cannot open, or whose access
+ * list cannot be read on Windows, is free when it is no longer there, as when
+ * a user cleared the state directory in that moment, and otherwise a lock
+ * that cannot be looked at, as one this user may not read. SQLite
  * has no open that does not wait, so a pipe put in the file's place between
  * its check and SQLite's open would still be waited on. SQLite opens and
  * reads the file synchronously, so no timer, a look's bound among them,
