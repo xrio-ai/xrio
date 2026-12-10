@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
+import { Connection } from "@xrio-dev/driver"
 import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer } from "effect"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
@@ -310,15 +311,17 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             response.writeHead(200, { "content-type": "text/plain" }).end("ip=93.184.216.34\nloc=de\n")
           })
           const trace = `http://127.0.0.1:${yield* listen(tracing, new Set())}/trace`
+          // 20 s, scaled for a slower build up to the time the browser is given to answer one command, which the
+          // page's opening is held for: held past it, the opening would end the Fetch as the Engine's own failure.
           const fetchRequest = yield* request({
             url: `${origin}/article`,
             mode: "headless",
-            timeoutMs: 20_000 * timeScale,
+            timeoutMs: Math.min(20_000 * timeScale, Duration.toMillis(Connection.defaultTimeout)),
             screenshot: { area: "page" }
           })
           // The page's deadline, as the Fetcher sets it: the Fetch's time less the tenth that reading and rendering
           // keep, and less what a Screenshot of the whole page keeps, half the time up to a whole page's own time,
-          // which no time scale changes: 8 s in at 20 s, and 42 s in at 60 s.
+          // which no time scale changes: 8 s in at 20 s, and 15 s in at 30 s.
           const deadlineMs = fetchRequest.timeoutMs * 0.9 - Screenshot.timeKept(fetchRequest)
           // The Fetch's page is opened only past that deadline, as a browser slow to answer would open it, and
           // within the Fetch's time, so that its turn among its Site's requests finds no time left, which no limit
