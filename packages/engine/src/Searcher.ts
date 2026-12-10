@@ -86,12 +86,14 @@ const builtPageHeldMs = 1_000
  * The longest HTML of a results page a browser builds that is checked before
  * its network goes quiet (`readsAsItStands`), in the bytes of the browser's
  * escaped answer: a longer page waits for its network to go quiet, unread
- * until then. A Bing results page was about 130 kB as measured, so this is
- * about 16 times one, and keeps each check, made every 100 ms until one
- * takes the page, from reading and parsing a page as long as the Fetcher
- * reads.
+ * until then. The results pages measured were 126 to 470 kB, so this is
+ * about twice the largest. A check parses the page on the driver's
+ * connection, so a page whose HTML keeps changing, checked at each look, can
+ * end the wait up to one check after its network goes quiet: a stated limit.
+ * One check's parse took a median 10 ms on a page of 130 KiB, about a
+ * measured page's size, and 65 ms on one of 1 MiB, this bound, as measured.
  */
-const readyPageBytes = Page.BodyBytes.make(2 * 1024 * 1024)
+const readyPageBytes = Page.BodyBytes.make(1024 * 1024)
 
 /**
  * How a results page is asked for: as the server sends it, read in `http`

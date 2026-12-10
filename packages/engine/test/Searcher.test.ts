@@ -369,7 +369,7 @@ describe("Searcher", () => {
         readyAfterLoad: {
           selector: "#b_results",
           heldMs: 1_000,
-          maxHtmlBytes: DriverPage.BodyBytes.make(2 * 1024 * 1024),
+          maxHtmlBytes: DriverPage.BodyBytes.make(1024 * 1024),
           accepts: "function"
         },
         pageRefused: "function",
