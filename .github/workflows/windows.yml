@@ -93,31 +93,11 @@ jobs:
       - name: Test the Engine
         run: |
           left_out=(
-            # a folder made under the temporary folder named as the state
-            # directory, which the Engine refuses on Windows as one that was
-            # there before and is not private; modes, which Node gives
-            # as 0666 for a file it may write on Windows, held to 0700 and
-            # 0600; a path given in its short form compared with the long one
-            # the Engine resolves; and symbolic links, which the door refuses
-            # on Windows.
-            packages/engine/test/Storage.test.ts
-            # A stand-in browser that is a script started by its #! line, which
-            # Windows does not start; a Persona library looked for as on
-            # Linux; and a case of a Session asked for macOS on a Windows
-            # machine, whose headed browser cannot start, which reads the
-            # error's message, empty, where the error gives its reason.
-            packages/engine/test/SessionPool.test.ts
             # Tests of two test helpers, which find a process's parent with ps
             # and kill a parent with a perl program, for the integration tests
             # that drive a Linux build.
             packages/engine/test/BrowserFilters.test.ts
             packages/engine/test/Signals.test.ts
-            # a folder made under the temporary folder named as the state
-            # directory, which the Engine refuses on Windows as one that was
-            # there before and is not private; and a process's
-            # processor time, which Windows counts in ticks longer than what
-            # the test times, so that a plain read takes none.
-            packages/engine/test/Cache.ratio.test.ts
             # a folder made under the temporary folder named as the state
             # directory, which the Engine refuses on Windows as one that was
             # there before and is not private; and the hosted

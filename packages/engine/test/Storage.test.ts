@@ -32,6 +32,7 @@ import { realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { FetchRequest, HttpUrl } from "xrio-contract"
+import * as AccessList from "../src/AccessList.ts"
 import { kind } from "../src/Batcher.ts"
 import * as Engine from "../src/Engine.ts"
 import * as JobQueue from "../src/JobQueue.ts"
@@ -39,7 +40,7 @@ import * as Monotonic from "../src/Monotonic.ts"
 import { maxSiteBytes } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 import { errorsLogged, migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
-import { systemPath } from "./Paths.ts"
+import { newStateDirectory, openedStateDirectory, systemPath } from "./Paths.ts"
 import { hour, steppingBy } from "./WallClock.ts"
 
 // Steps that record, in a table the first creates, the order they ran in.
@@ -188,6 +189,26 @@ const modeOf = (path: string) =>
     return (yield* fileSystem.stat(path)).mode & 0o777
   })
 
+/**
+ * That `directory` and `files` in it are this user's alone: by their modes,
+ * 0700 and 0600; or on Windows, where Node gives modes that keep no one out,
+ * by their access lists, read as the Engine reads them.
+ */
+const assertPrivate = (directory: string, files: ReadonlyArray<string>) =>
+  Effect.gen(function*() {
+    if (process.platform === "win32") {
+      yield* AccessList.requirePrivate(directory)
+      return
+    }
+    assert.strictEqual(yield* modeOf(directory), 0o700)
+    for (const file of files) assert.strictEqual(yield* modeOf(join(directory, file)), 0o600, file)
+  })
+
+// On Windows, which reads a `..` by the path's text before any folder is
+// looked for, as "opens a state directory written with .. after a symbolic
+// link" holds there.
+const readsUpByText = process.platform === "win32"
+
 layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it) => {
   it.effect("creates the state directory and its database, readable and writable by this user only", () =>
     Effect.gen(function*() {
@@ -197,30 +218,33 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       const storage = yield* open(directory)
       // A write makes SQLite create its write-ahead log and shared memory files.
       yield* storage.sql`CREATE TABLE kept (value TEXT NOT NULL)`
-      assert.strictEqual(yield* modeOf(directory), 0o700)
       const files = yield* fileSystem.readDirectory(directory)
       assert.includeMembers(files, [Storage.databaseFile, `${Storage.databaseFile}-wal`, `${Storage.databaseFile}-shm`])
-      for (const file of files) assert.strictEqual(yield* modeOf(path.join(directory, file)), 0o600, file)
+      yield* assertPrivate(directory, files)
     }).pipe(Effect.scoped))
 
-  it.effect("makes a state directory and database that others could read private to this user", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
-      const file = path.join(directory, Storage.databaseFile)
-      yield* fileSystem.chmod(directory, 0o755)
-      yield* fileSystem.writeFile(file, new Uint8Array())
-      yield* fileSystem.chmod(file, 0o666)
-      yield* open(directory)
-      assert.strictEqual(yield* modeOf(directory), 0o700)
-      assert.strictEqual(yield* modeOf(file), 0o600)
-    }).pipe(Effect.scoped))
+  // On Windows a folder that was there is refused unless it is private already, and changed in nothing, as
+  // AccessList.test.ts holds there.
+  it.effect.skipIf(process.platform === "win32")(
+    "makes a state directory and database that others could read private to this user",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const file = path.join(directory, Storage.databaseFile)
+        yield* fileSystem.chmod(directory, 0o755)
+        yield* fileSystem.writeFile(file, new Uint8Array())
+        yield* fileSystem.chmod(file, 0o666)
+        yield* open(directory)
+        assert.strictEqual(yield* modeOf(directory), 0o700)
+        assert.strictEqual(yield* modeOf(file), 0o600)
+      }).pipe(Effect.scoped)
+  )
 
   it.effect("keeps what the database holds from one opening to the next", () =>
     Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       yield* Effect.scoped(Effect.gen(function*() {
         const storage = yield* open(directory)
         yield* storage.sql`CREATE TABLE kept (value TEXT NOT NULL)`
@@ -234,8 +258,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const path = yield* Path.Path
-      // As the system resolves it, as Storage does, since a temporary folder may be under a link, as on macOS.
-      const directory = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      // As Storage resolves it, since a temporary folder may be under a link, as on macOS.
+      const directory = yield* openedStateDirectory
       const file = path.join(directory, Storage.databaseFile)
       yield* fileSystem.writeFileString(file, "These are not the pages of a SQLite database. ".repeat(100))
       const error = yield* Effect.flip(open(directory))
@@ -248,7 +272,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const path = yield* Path.Path
-      const file = path.join(yield* fileSystem.makeTempDirectoryScoped(), "a file")
+      // As the system resolves it, as Storage names it: on Windows in its long form, not as the 8.3 name of a
+      // temporary folder.
+      const file = path.join(yield* systemPath(yield* fileSystem.makeTempDirectoryScoped()), "a file")
       yield* fileSystem.writeFileString(file, "")
       const directory = path.join(file, "xrio")
       const error = yield* Effect.flip(open(directory))
@@ -261,71 +287,84 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       const fileSystem = yield* FileSystem.FileSystem
       const path = yield* Path.Path
       const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-      // `link/..` is `inner/..`, the folder `outer`, for the system, but `folder` for the path's text.
+      // `link/..` is `inner/..`, the folder `outer`, for Linux and macOS, but `folder` for the path's text, which is
+      // how Windows reads it.
       yield* fileSystem.makeDirectory(path.join(folder, "outer", "inner"), { recursive: true })
       yield* fileSystem.symlink(path.join(folder, "outer", "inner"), path.join(folder, "link"))
       const given = path.join(folder, "link") + path.sep + ".." + path.sep + "state"
-      const resolved = path.join(folder, "outer", "state")
+      const [outer, plain] = [path.join(folder, "outer", "state"), path.join(folder, "state")]
+      const [resolved, notMade] = readsUpByText ? [plain, outer] : [outer, plain]
       assert.strictEqual(yield* Storage.openStateDirectory(given), resolved)
       const storage = yield* open(given)
       yield* storage.sql`CREATE TABLE kept (value TEXT NOT NULL)`
-      assert.includeMembers(yield* fileSystem.readDirectory(resolved), [Storage.databaseFile])
-      assert.strictEqual(yield* modeOf(resolved), 0o700)
-      assert.isFalse(yield* fileSystem.exists(path.join(folder, "state")))
+      const files = yield* fileSystem.readDirectory(resolved)
+      assert.includeMembers(files, [Storage.databaseFile])
+      yield* assertPrivate(resolved, files)
+      assert.isFalse(yield* fileSystem.exists(notMade))
     }).pipe(Effect.scoped))
 
-  it.effect("finds a state directory where the system reads it without creating it or changing its mode", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-      yield* fileSystem.makeDirectory(path.join(folder, "outer", "inner"), { recursive: true })
-      yield* fileSystem.symlink(path.join(folder, "outer", "inner"), path.join(folder, "link"))
-      const given = path.join(folder, "link") + path.sep + ".." + path.sep + "state"
-      assert.isUndefined(yield* Storage.findStateDirectory(given))
-      assert.isFalse(yield* fileSystem.exists(path.join(folder, "outer", "state")))
-      const resolved = path.join(folder, "outer", "state")
-      yield* fileSystem.makeDirectory(resolved)
-      yield* fileSystem.chmod(resolved, 0o755)
-      assert.strictEqual(yield* Storage.findStateDirectory(given), resolved)
-      assert.strictEqual(yield* modeOf(resolved), 0o755)
-      assert.deepStrictEqual(yield* fileSystem.readDirectory(resolved), [])
-      const owner = process.geteuid?.() ?? 0
-      const another = yield* Effect.flip(Storage.findStateDirectory(given, { owner: owner + 1 }))
-      assert.include(another.reason, "it belongs to another user")
-      const file = path.join(folder, "file")
-      yield* fileSystem.writeFileString(file, "")
-      assert.strictEqual((yield* Effect.flip(Storage.findStateDirectory(file))).reason, "it is not a folder")
-    }).pipe(Effect.scoped))
+  // On Windows a folder that was there is found only where its access list is private, whatever its mode, and no user
+  // id says whose it is: AccessList.test.ts holds that there, and the case above how Windows reads the `..`.
+  it.effect.skipIf(process.platform === "win32")(
+    "finds a state directory where the system reads it without creating it or changing its mode",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        yield* fileSystem.makeDirectory(path.join(folder, "outer", "inner"), { recursive: true })
+        yield* fileSystem.symlink(path.join(folder, "outer", "inner"), path.join(folder, "link"))
+        const given = path.join(folder, "link") + path.sep + ".." + path.sep + "state"
+        assert.isUndefined(yield* Storage.findStateDirectory(given))
+        assert.isFalse(yield* fileSystem.exists(path.join(folder, "outer", "state")))
+        const resolved = path.join(folder, "outer", "state")
+        yield* fileSystem.makeDirectory(resolved)
+        yield* fileSystem.chmod(resolved, 0o755)
+        assert.strictEqual(yield* Storage.findStateDirectory(given), resolved)
+        assert.strictEqual(yield* modeOf(resolved), 0o755)
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(resolved), [])
+        const owner = process.geteuid?.() ?? 0
+        const another = yield* Effect.flip(Storage.findStateDirectory(given, { owner: owner + 1 }))
+        assert.include(another.reason, "it belongs to another user")
+        const file = path.join(folder, "file")
+        yield* fileSystem.writeFileString(file, "")
+        assert.strictEqual((yield* Effect.flip(Storage.findStateDirectory(file))).reason, "it is not a folder")
+      }).pipe(Effect.scoped)
+  )
 
-  it.effect("takes a state directory gone between its resolving and its check for none, and refuses to open it", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-      // The folder's `stat` finds nothing, as after a removal once `realpath` resolved it.
-      const gone: FileSystem.FileSystem = {
-        ...fileSystem,
-        stat: (path) =>
-          path === folder
-            ? Effect.fail(
-              PlatformError.systemError({
-                _tag: "NotFound",
-                module: "FileSystem",
-                method: "stat",
-                pathOrDescriptor: path
-              })
-            )
-            : fileSystem.stat(path)
-      }
-      const found = yield* Storage.findStateDirectory(folder).pipe(Effect.provideService(FileSystem.FileSystem, gone))
-      assert.isUndefined(found)
-      const refused = yield* Effect.flip(
-        Storage.openStateDirectory(folder).pipe(Effect.provideService(FileSystem.FileSystem, gone))
-      )
-      assert.strictEqual(refused.reason, "it was gone once resolved")
-      const own = yield* Storage.findOwnFolder(folder).pipe(Effect.provideService(FileSystem.FileSystem, gone))
-      assert.isTrue(Option.isNone(own))
-    }).pipe(Effect.scoped))
+  // On Windows one handle on the folder gives its kind and its access list, and no `stat`, which this stand-in takes
+  // the folder away from.
+  it.effect.skipIf(process.platform === "win32")(
+    "takes a state directory gone between its resolving and its check for none, and refuses to open it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        // The folder's `stat` finds nothing, as after a removal once `realpath` resolved it.
+        const gone: FileSystem.FileSystem = {
+          ...fileSystem,
+          stat: (path) =>
+            path === folder
+              ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "NotFound",
+                  module: "FileSystem",
+                  method: "stat",
+                  pathOrDescriptor: path
+                })
+              )
+              : fileSystem.stat(path)
+        }
+        const found = yield* Storage.findStateDirectory(folder).pipe(Effect.provideService(FileSystem.FileSystem, gone))
+        assert.isUndefined(found)
+        const refused = yield* Effect.flip(
+          Storage.openStateDirectory(folder).pipe(Effect.provideService(FileSystem.FileSystem, gone))
+        )
+        assert.strictEqual(refused.reason, "it was gone once resolved")
+        const own = yield* Storage.findOwnFolder(folder).pipe(Effect.provideService(FileSystem.FileSystem, gone))
+        assert.isTrue(Option.isNone(own))
+      }).pipe(Effect.scoped)
+  )
 
   // On Windows the door refuses a link or a junction at the nearest part of the path that is there, and the resolve
   // refuses one that appears after it rather than follow it: StorageWindowsPaths.test.ts holds both there.
@@ -360,44 +399,54 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       }).pipe(Effect.scoped)
   )
 
-  it.effect("reads a .. in a link's own target where the system reads it", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-      yield* fileSystem.makeDirectory(path.join(folder, "outer", "inner"), { recursive: true })
-      yield* fileSystem.symlink(path.join(folder, "outer", "inner"), path.join(folder, "entry"))
-      // `alias` leads to `entry/..`: the system follows `entry` first, to `outer/inner`, and goes up from there.
-      yield* fileSystem.symlink(`entry${path.sep}..`, path.join(folder, "alias"))
-      const outerState = path.join(folder, "outer", "state")
-      assert.strictEqual(yield* Storage.openStateDirectory(path.join(folder, "alias", "state")), outerState)
-      assert.isFalse(yield* fileSystem.exists(path.join(folder, "state")))
-    }).pipe(Effect.scoped))
+  // On Windows the door refuses a link at the folder that holds the path rather than follow it, as
+  // StorageWindowsPaths.test.ts holds there.
+  it.effect.skipIf(process.platform === "win32")(
+    "reads a .. in a link's own target where the system reads it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        yield* fileSystem.makeDirectory(path.join(folder, "outer", "inner"), { recursive: true })
+        yield* fileSystem.symlink(path.join(folder, "outer", "inner"), path.join(folder, "entry"))
+        // `alias` leads to `entry/..`: the system follows `entry` first, to `outer/inner`, and goes up from there.
+        yield* fileSystem.symlink(`entry${path.sep}..`, path.join(folder, "alias"))
+        const outerState = path.join(folder, "outer", "state")
+        assert.strictEqual(yield* Storage.openStateDirectory(path.join(folder, "alias", "state")), outerState)
+        assert.isFalse(yield* fileSystem.exists(path.join(folder, "state")))
+      }).pipe(Effect.scoped)
+  )
 
-  it.effect("finds a folder of this user's own without creating it, refusing one others may write in or another user's", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-      const missing = path.join(folder, "missing")
-      assert.deepStrictEqual(yield* Storage.findOwnFolder(missing), Option.none())
-      assert.isFalse(yield* fileSystem.exists(missing))
-      const own = path.join(folder, "own")
-      yield* fileSystem.makeDirectory(own)
-      yield* fileSystem.chmod(own, 0o700)
-      assert.deepStrictEqual(yield* Storage.findOwnFolder(own), Option.some(own))
-      const owner = process.geteuid?.() ?? 0
-      assert.include((yield* Effect.flip(Storage.findOwnFolder(own, { owner: owner + 1 }))).reason, "another user")
-      yield* fileSystem.chmod(own, 0o770)
-      assert.include((yield* Effect.flip(Storage.findOwnFolder(own))).reason, "other users may write in it")
-      const file = path.join(folder, "file")
-      yield* fileSystem.writeFileString(file, "")
-      assert.include((yield* Effect.flip(Storage.findOwnFolder(file))).reason, "it is not a folder")
-      // Opened as the state directory, with others refused, it is refused before it is made private.
-      const refused = yield* Effect.flip(Storage.openStateDirectory(own, { refuseShared: true }))
-      assert.include(refused.reason, "other users may write in it")
-      assert.strictEqual((yield* fileSystem.stat(own)).mode & 0o777, 0o770)
-    }).pipe(Effect.scoped))
+  // On Windows a folder's access list says whose it is and who may write in it, not its mode or a user id, as
+  // AccessList.test.ts holds there.
+  it.effect.skipIf(process.platform === "win32")(
+    "finds a folder of this user's own without creating it, refusing one others may write in or another user's",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const missing = path.join(folder, "missing")
+        assert.deepStrictEqual(yield* Storage.findOwnFolder(missing), Option.none())
+        assert.isFalse(yield* fileSystem.exists(missing))
+        const own = path.join(folder, "own")
+        yield* fileSystem.makeDirectory(own)
+        yield* fileSystem.chmod(own, 0o700)
+        assert.deepStrictEqual(yield* Storage.findOwnFolder(own), Option.some(own))
+        const owner = process.geteuid?.() ?? 0
+        assert.include((yield* Effect.flip(Storage.findOwnFolder(own, { owner: owner + 1 }))).reason, "another user")
+        yield* fileSystem.chmod(own, 0o770)
+        assert.include((yield* Effect.flip(Storage.findOwnFolder(own))).reason, "other users may write in it")
+        const file = path.join(folder, "file")
+        yield* fileSystem.writeFileString(file, "")
+        assert.include((yield* Effect.flip(Storage.findOwnFolder(file))).reason, "it is not a folder")
+        // Opened as the state directory, with others refused, it is refused before it is made private.
+        const refused = yield* Effect.flip(Storage.openStateDirectory(own, { refuseShared: true }))
+        assert.include(refused.reason, "other users may write in it")
+        assert.strictEqual((yield* fileSystem.stat(own)).mode & 0o777, 0o770)
+      }).pipe(Effect.scoped)
+  )
 
   it.effect.skipIf(process.platform === "win32")(
     "refuses a folder another process makes open to others between the look and its making, leaving it as it is",
@@ -469,42 +518,46 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       }).pipe(Effect.scoped)
   )
 
-  it.effect("refuses a path that goes up from a folder still missing, creating nothing, as one that would lead into another user's folder", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-      const owner = process.geteuid?.() ?? 0
-      // `folder/scratch/..` is `folder` once `scratch` exists: made first, it would be written in a folder that,
-      // given as another user's, is refused only after.
-      const given = path.join(folder, "scratch") + path.sep + ".."
-      const error = yield* Effect.flip(Storage.openStateDirectory(given, { owner: owner + 1 }))
-      assert.instanceOf(error, Storage.StorageUnavailable)
-      assert.include(error.reason, "does not exist")
-      assert.deepStrictEqual(yield* fileSystem.readDirectory(folder), [])
-      const further = ["missing", "..", "state"].join(path.sep)
-      yield* Effect.flip(Storage.openStateDirectory(`${folder}${path.sep}${further}`))
-      assert.deepStrictEqual(yield* fileSystem.readDirectory(folder), [])
-      // The refusal names the path as written, up to the `..`, not as its text would read a `..` before it.
-      yield* fileSystem.makeDirectory(path.join(folder, "outer", "inner"), { recursive: true })
-      yield* fileSystem.symlink(path.join(folder, "outer", "inner"), path.join(folder, "link"))
-      const afterLink = ["link", "..", "new", "..", "state"].join(path.sep)
-      const named = yield* Effect.flip(Storage.openStateDirectory(`${folder}${path.sep}${afterLink}`))
-      assert.include(
-        named.reason,
-        `it goes up from ${[folder, "link", "..", "new"].join(path.sep)}, which does not exist`
-      )
-      assert.isFalse(yield* fileSystem.exists(path.join(folder, "outer", "new")))
-      // At the root, with one separator before the missing part, not two. A file system that makes no folder and
-      // changes no mode, should a folder of that name exist after all, keeps the case from changing the root.
-      const name = `xrio-missing-${randomUUID()}`
-      const atRoot = yield* Effect.flip(
-        Storage.openStateDirectory(`${path.sep}${name}${path.sep}..${path.sep}state`).pipe(
-          Effect.provide(makingNoFolder)
+  // Windows reads a `..` by the path's text, before any part of it is looked for (`readsUpByText`).
+  it.effect.skipIf(readsUpByText)(
+    "refuses a path that goes up from a folder still missing, creating nothing, as one that would lead into another user's folder",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const owner = process.geteuid?.() ?? 0
+        // `folder/scratch/..` is `folder` once `scratch` exists: made first, it would be written in a folder that,
+        // given as another user's, is refused only after.
+        const given = path.join(folder, "scratch") + path.sep + ".."
+        const error = yield* Effect.flip(Storage.openStateDirectory(given, { owner: owner + 1 }))
+        assert.instanceOf(error, Storage.StorageUnavailable)
+        assert.include(error.reason, "does not exist")
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(folder), [])
+        const further = ["missing", "..", "state"].join(path.sep)
+        yield* Effect.flip(Storage.openStateDirectory(`${folder}${path.sep}${further}`))
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(folder), [])
+        // The refusal names the path as written, up to the `..`, not as its text would read a `..` before it.
+        yield* fileSystem.makeDirectory(path.join(folder, "outer", "inner"), { recursive: true })
+        yield* fileSystem.symlink(path.join(folder, "outer", "inner"), path.join(folder, "link"))
+        const afterLink = ["link", "..", "new", "..", "state"].join(path.sep)
+        const named = yield* Effect.flip(Storage.openStateDirectory(`${folder}${path.sep}${afterLink}`))
+        assert.include(
+          named.reason,
+          `it goes up from ${[folder, "link", "..", "new"].join(path.sep)}, which does not exist`
         )
-      )
-      assert.include(atRoot.reason, `it goes up from ${path.sep}${name}, which does not exist`)
-    }).pipe(Effect.scoped))
+        assert.isFalse(yield* fileSystem.exists(path.join(folder, "outer", "new")))
+        // At the root, with one separator before the missing part, not two. A file system that makes no folder and
+        // changes no mode, should a folder of that name exist after all, keeps the case from changing the root.
+        const name = `xrio-missing-${randomUUID()}`
+        const atRoot = yield* Effect.flip(
+          Storage.openStateDirectory(`${path.sep}${name}${path.sep}..${path.sep}state`).pipe(
+            Effect.provide(makingNoFolder)
+          )
+        )
+        assert.include(atRoot.reason, `it goes up from ${path.sep}${name}, which does not exist`)
+      }).pipe(Effect.scoped)
+  )
 
   it.effect("creates a missing state directory whose missing parts hold a .", () =>
     Effect.gen(function*() {
@@ -559,18 +612,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       )
     }).pipe(Effect.scoped))
 
-  it.effect("refuses a path that goes up from a file, changing nothing in the folder the file is in", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-      yield* fileSystem.chmod(folder, 0o755)
-      yield* fileSystem.writeFileString(path.join(folder, "a file"), "")
-      const error = yield* Effect.flip(Storage.openStateDirectory(path.join(folder, "a file") + path.sep + ".."))
-      assert.instanceOf(error, Storage.StorageUnavailable)
-      assert.include(error.reason, "ENOTDIR")
-      assert.strictEqual(yield* modeOf(folder), 0o755)
-    }).pipe(Effect.scoped))
+  // Windows reads a `..` by the path's text, before any part of it is looked for (`readsUpByText`).
+  it.effect.skipIf(readsUpByText)(
+    "refuses a path that goes up from a file, changing nothing in the folder the file is in",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        yield* fileSystem.chmod(folder, 0o755)
+        yield* fileSystem.writeFileString(path.join(folder, "a file"), "")
+        const error = yield* Effect.flip(Storage.openStateDirectory(path.join(folder, "a file") + path.sep + ".."))
+        assert.instanceOf(error, Storage.StorageUnavailable)
+        assert.include(error.reason, "ENOTDIR")
+        assert.strictEqual(yield* modeOf(folder), 0o755)
+      }).pipe(Effect.scoped)
+  )
 
   it.effect.skipIf(process.geteuid === undefined)(
     "refuses a state directory another user owns before it changes anything there, naming it and its owner",
@@ -1123,8 +1180,7 @@ describe("Storage's room", () => {
 
   it.effect("reads its file system's free space, its database's free pages, which a removal leaves, and the job items running", () =>
     Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const read = yield* Storage.roomLayer().pipe(
         Layer.provideMerge(Storage.layer(directory)),
         Layer.build,
@@ -1161,8 +1217,7 @@ describe("Storage's figure for a row of the cache's index", () => {
     "allows each row the most log its write takes, a split's pages included, as rows are added one at a time",
     () =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
-        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
         const log = join(directory, `${Storage.databaseFile}-wal`)
         // A key as the cache makes one, a SHA-256 in hex, and its row's two times.
@@ -1193,8 +1248,7 @@ describe("Storage's figure for results whose times the cache lowers", () => {
     "allows a batch the most log its change takes, as its rows lie apart in their table and in indexes built over them all",
     () =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
-        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
         const log = join(directory, `${Storage.databaseFile}-wal`)
         const day = 24 * 60 * 60 * 1_000
@@ -1280,7 +1334,7 @@ const DataVersionRows = Schema.Tuple([Schema.Struct({ data_version: Schema.Int }
 describe("Storage, removing", () => {
   it.effect("leaves a removed row's text in none of the database's files, its write-ahead log included", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       const text = "a-site-the-user-fetched.example"
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
@@ -1302,7 +1356,7 @@ describe("Storage, removing", () => {
 
   it.effect("changes nothing another Engine reads while no one writes", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       yield* open(directory)
       const other = yield* open(directory)
       // Another Engine's job queue reads this as a commit of someone else's.
@@ -1321,7 +1375,7 @@ describe("Storage, removing", () => {
       const warnings = warningsOf("Storage could not checkpoint its write-ahead log while another connection used it")
       const failures = warningsOf("Storage could not checkpoint its write-ahead log")
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory).pipe(Effect.provide(Logger.layer([warnings.logger, failures.logger])))
       const text = "a-site-the-user-fetched.example"
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
@@ -1359,7 +1413,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, beside anothe
   it.effect("goes on turning the Engine's thread while another connection holds the write lock, and writes once it is let go", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
       // Another connection, as another Engine's transaction, holds the write
@@ -1395,7 +1449,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, beside anothe
   it.effect("leaves no transaction open, nor the write lock held, wherever a transaction's start is interrupted", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
       // Another connection that waits for no lock, to find whether this
@@ -1426,7 +1480,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, beside anothe
   it.effect("opens a database another connection is creating once it lets go, turning the Engine's thread meanwhile", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* openedStateDirectory
       // Another Engine creating the database holds it whole, before its
       // switch to the write-ahead log, which needs that lock too; only a
       // timer on this thread lets it go.
@@ -1446,7 +1500,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, beside anothe
 
   it.effect("lets another Engine in the same process go on with a transaction that yields between its statements", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const first = yield* open(directory)
       const second = yield* open(directory)
       yield* first.sql`CREATE TABLE notes (value TEXT NOT NULL)`
@@ -1480,7 +1534,7 @@ describe("Storage, beside a lock held past its wait", () => {
   it.effect("runs no try that got its own Engine's connection only after the wait for the lock ended", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
       const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
@@ -1507,7 +1561,7 @@ describe("Storage, beside a lock held past its wait", () => {
   it.effect("reads while its write waits for another connection's lock, on its own and as a transaction's start", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
       yield* storage.sql`INSERT INTO notes (value) VALUES ('kept')`
@@ -1541,7 +1595,7 @@ describe("Storage, beside a lock held past its wait", () => {
   it.effect("starts no try after a cutoff it is given, and runs no first try once it has passed", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
       const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
@@ -1567,7 +1621,7 @@ describe("Storage, beside a lock held past its wait", () => {
 
   it.effect("runs no first try that gets its own Engine's connection only after a cutoff it is given, on its own or as a transaction's start", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
       const writes = [
@@ -1593,7 +1647,7 @@ describe("Storage, beside a lock held past its wait", () => {
   it.effect("starts no try once the wait has passed, though the lock is let go just before it ends", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
       const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
@@ -1615,7 +1669,7 @@ describe("Storage, beside a lock held past its wait", () => {
   it.effect("fails a statement with SQLite's busy code at the end of the wait, counted on the monotonic clock", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
       const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
@@ -1653,7 +1707,7 @@ const versionsRefused = (error: SqlError) => {
 describe("Storage, beside a newer Engine", () => {
   it.effect("reads and writes nothing once a newer Engine has migrated the database, and logs why once", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const logged = errorsLogged()
       const storage = yield* open(directory)
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
@@ -1691,7 +1745,7 @@ describe("Storage, beside a newer Engine", () => {
 
   it.effect("gives the Engine the newer version at its first refusal, and stops work in the background on it, after saying what it leaves", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       const stopped = yield* Deferred.make<void>()
       const said: Array<string> = []
@@ -1715,7 +1769,7 @@ describe("Storage, beside a newer Engine", () => {
 
   it.effect("gives the Engine the newer version even when the statement that found it is interrupted as it says why", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       yield* storage.sql`SELECT 1`
       yield* migrateAsNewer(directory)
@@ -1734,7 +1788,6 @@ describe("Storage, beside a newer Engine", () => {
     "gives the Engine the newer version once, whichever step of the first refused statement its interruption comes after",
     () =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
         const outdated = Engine.outdatedOf(refusal)
         // Each step of the statement's path is one operation of its fiber, which yields after each
         // (`MaxOpsBeforeYield`), so that the walk interrupts it after the first `step` of them, in turn, until it
@@ -1747,7 +1800,7 @@ describe("Storage, beside a newer Engine", () => {
         for (let step = 0; !ended && step < 5_000; step++) {
           // Each step on a database of its own, closed before the next.
           ended = yield* Effect.scoped(Effect.gen(function*() {
-            const directory = yield* fileSystem.makeTempDirectoryScoped()
+            const directory = yield* newStateDirectory
             const storage = yield* open(directory)
             yield* storage.sql`SELECT 1`
             yield* migrateAsNewer(directory)
@@ -1781,7 +1834,7 @@ describe("Storage, beside a newer Engine", () => {
 
   it.effect("finds nothing of a database newer as it opens, which migrate reports, nor of one in memory", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* openedStateDirectory
       yield* migrateAsNewer(directory)
       assert.strictEqual((yield* Effect.flip(open(directory)))._tag, "MigrationFailed")
       const memory = yield* Layer.build(Storage.layerMemory).pipe(Effect.map(Context.get(Storage.Storage)))
@@ -1791,7 +1844,7 @@ describe("Storage, beside a newer Engine", () => {
 
   it.effect("refuses a write of a transaction whose snapshot a newer Engine's migration passed, and writes nothing", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
       // A deferred transaction, as each statement outside one runs: its
@@ -1811,7 +1864,7 @@ describe("Storage, beside a newer Engine", () => {
 
   it.effect("refuses a statement of a transaction that SQLite ended, once a newer Engine has migrated the database, and writes nothing", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
       const error = yield* storage.sql.withTransaction(Effect.gen(function*() {
@@ -1828,7 +1881,7 @@ describe("Storage, beside a newer Engine", () => {
 
   it.effect("refuses a nested transaction's statement once SQLite ended the transaction around it and a newer Engine has migrated the database, and writes nothing", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* open(directory)
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
       const error = yield* storage.sql.withTransaction(Effect.gen(function*() {
@@ -1843,7 +1896,7 @@ describe("Storage, beside a newer Engine", () => {
 
   it.effect("refuses to open a database a newer Engine migrated, saying which versions", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* openedStateDirectory
       yield* migrateAsNewer(directory)
       const error = yield* Effect.flip(open(directory))
       assert.instanceOf(error, Storage.MigrationFailed)

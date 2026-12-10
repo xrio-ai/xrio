@@ -301,8 +301,10 @@ describe("buildLibrary", () => {
       // build's folder to the system, where reading the path as text would give this folder.
       const work = path.dirname(yield* executableOfBuildCarrying())
       yield* fileSystem.symlink(path.join(build, "child"), path.join(work, "link"))
-      const entries = yield* SessionPool.buildLibrary(`${work}/link/../chrome`, newer)
-      assert.isTrue(entries.every((entry) => entry.device.browserVersion === newer))
+      // Windows reads a `..` by the path's text, as it starts a program from it: there `link/..` is this folder.
+      const started = process.platform === "win32" ? library : newer
+      const entries = yield* SessionPool.buildLibrary(`${work}/link/../chrome`, started)
+      assert.isTrue(entries.every((entry) => entry.device.browserVersion === started))
       assert.notStrictEqual(newer, library)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -664,26 +666,27 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
 
   it.effect("launches its browser with WebRTC confined to proxied connections, whatever options it is given", () =>
     Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      // A browser that prints the switches it was given and exits.
-      const executablePath = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
-      yield* fileSystem.writeFileString(executablePath, "#!/bin/sh\nprintf '%s\\n' \"$@\" >&2\nexit 1\n")
-      yield* fileSystem.chmod(executablePath, 0o755)
       // A value of the driver's wider type carries the WebRTC policy past the Engine's own.
       const browser: Browser.LaunchOptions = {
-        executablePath,
+        executablePath: "/nonexistent/browser",
         headless: true,
         screen: { width: 1, height: 1 },
         webRtcPolicy: "default",
         environment: {}
       }
+      // A launch that keeps the options it was given, as Browser.launch would take them, and fails.
+      const given: Array<Browser.LaunchOptions> = []
+      const launch = (options: Browser.LaunchOptions) =>
+        Effect.suspend(() => {
+          given.push(options)
+          return Effect.fail(new Browser.BrowserLaunchError({ message: "kept", stderr: "", cause: undefined }))
+        })
       const error = yield* Effect.flip(
-        Effect.flatMap(services, (provided) => SessionPool.make({ browser }).pipe(Effect.provide(provided)))
+        Effect.flatMap(services, (provided) => SessionPool.make({ browser, launch }).pipe(Effect.provide(provided)))
       )
       assert.strictEqual(error._tag, "BrowserLaunchError")
-      const stderr = error._tag === "BrowserLaunchError" ? error.stderr : ""
-      assert.include(stderr, "--webrtc-ip-handling-policy=disable_non_proxied_udp")
+      assert.deepStrictEqual(given.map((options) => options.webRtcPolicy), ["disable_non_proxied_udp"])
+      assert.include(Browser.switches(given[0]!, "data"), "--webrtc-ip-handling-policy=disable_non_proxied_udp")
     }).pipe(Effect.scoped))
 
   it.effect(
@@ -1643,10 +1646,10 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           })
           const other = process.platform === "darwin" ? "windows" : "macos"
           const error = yield* Effect.flip(pool.fresh({ os: other, headed: true, checkMaxWait }).pipe(Effect.scoped))
-          assert.deepStrictEqual([error._tag, error.message], [
-            "CdpConnectionClosed",
+          assert.strictEqual(
+            error._tag === "CdpConnectionClosed" ? error.reason : error._tag,
             "Could not start a browser for the Session: the headed browser did not start"
-          ])
+          )
         }).pipe(Effect.scoped)
     )
   }
