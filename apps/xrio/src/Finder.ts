@@ -296,7 +296,7 @@ export interface StopOption {
  * signal there, and can only end it at once, without the shutdown Ctrl+C
  * runs.
  */
-export const howToStop = (platform: NodeJS.Platform) =>
+const howToStop = (platform: NodeJS.Platform) =>
   platform === "win32" ? "Ctrl+C in the console it runs in stops it" : "SIGTERM to its process stops it"
 
 /**
