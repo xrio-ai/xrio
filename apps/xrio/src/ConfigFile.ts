@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Storage } from "@xrio-dev/engine"
 import { Config, Context, Effect, FileSystem, Option, Predicate, Schema } from "effect"
 import { Flag } from "effect/cli"
 import { homedir } from "node:os"
@@ -115,9 +116,17 @@ const isMapping = (value: unknown): value is Readonly<Record<string, unknown>> =
 /**
  * The file's text, or none when nothing is at `path`; any other failure to
  * read it, such as a folder there or a file it may not read, is a problem.
+ * On Windows, a path Windows would not open as written, as a pipe's or a
+ * device's name, is a problem before anything opens it
+ * (`Storage.windowsProblemOf`): opening a pipe's name connects to whatever
+ * process serves it.
  */
 const readIfThere = Effect.fn("ConfigFile.readIfThere")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
+  const problem = yield* Storage.windowsProblemOf(path)
+  if (problem !== undefined) {
+    return yield* new SettingProblem({ message: `The config file ${path} cannot be read: ${problem}` })
+  }
   return yield* fileSystem.readFileString(path).pipe(
     Effect.map(Option.some),
     Effect.catchTag("PlatformError", (error) =>

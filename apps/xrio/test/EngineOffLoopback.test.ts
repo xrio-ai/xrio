@@ -17,7 +17,7 @@ import * as ProcessState from "../src/ProcessState.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { xrio } from "./Xrio.ts"
 
-/** How this system's user stops an Engine no request reaches: on Windows no other process can signal it. */
+/** How this system's user stops an Engine no request reaches: on Windows a signal Node sends it ends it at once. */
 const stopsIt = process.platform === "win32"
   ? "Ctrl+C in the console it runs in stops it"
   : "SIGTERM to its process stops it"
@@ -212,7 +212,7 @@ describe("the record of an Engine in server mode", () => {
   )
 
   it.live(
-    "keeps the signal that stops an Engine at no loopback URL in every line, whatever the state directory's path",
+    "keeps how this system stops an Engine at no loopback URL in every line, whatever the state directory's path",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem

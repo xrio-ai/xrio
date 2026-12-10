@@ -43,8 +43,8 @@ export const notUtf8 = `which stands for ${replacementMeaning}`
  * which Windows reads from what this process happens to keep for that drive,
  * so that no folder it is made absolute from would be the one meant;
  * `undefined` for any other path, and on every other system. It is asked of
- * the path as written, before it is made absolute or looked up as a name
- * alone, either of which would hide its form.
+ * the path as written, never of what it is made absolute as or found as by
+ * its name alone, either of which would hide its form.
  */
 export const readFromCurrentDrive = (path: string, platform: NodeJS.Platform): string | undefined =>
   platform === "win32" && (/^[A-Za-z]:(?![\\/])/u.test(path) || /^[\\/](?![\\/])/u.test(path))

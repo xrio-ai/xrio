@@ -64,8 +64,9 @@ const reads = {
 } as const
 
 /**
- * How this system's user stops an Engine no request reaches: on Windows,
- * another process cannot signal it, only end it at once, without its shutdown.
+ * How this system's user stops an Engine no request reaches: on Windows, a
+ * signal Node sends it from another process ends it at once, without its
+ * shutdown.
  */
 const stopsIt = process.platform === "win32"
   ? "Ctrl+C in the console it runs in stops it"
@@ -353,7 +354,7 @@ describe("the lines of xrio status, xrio stop, a refused xrio serve, xrio mcp an
 })
 
 describe("an Engine at no loopback URL", () => {
-  it("is stopped by SIGTERM to its process, and on Windows by Ctrl+C in its console, which no signal stands in for", () => {
+  it("names SIGTERM to its process as its stop, and on Windows Ctrl+C in its console, never SIGTERM", () => {
     for (const platform of ["linux", "darwin"] as const) {
       assert.match(
         Finder.noLoopbackUrl(4242, { stop: true }, platform),

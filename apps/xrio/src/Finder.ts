@@ -292,9 +292,9 @@ export interface StopOption {
 /**
  * How the user stops an Engine that no request can reach, on `platform`: by
  * SIGTERM to its process, which it takes as it takes Ctrl+C; on Windows, by
- * Ctrl+C in the console it runs in, since another process cannot send it a
- * signal there, and can only end it at once, without the shutdown Ctrl+C
- * runs.
+ * Ctrl+C in the console it runs in, since there a signal Node's
+ * `process.kill` sends from another process ends it at once, as
+ * `taskkill /F` does, without the shutdown Ctrl+C runs.
  */
 const howToStop = (platform: NodeJS.Platform) =>
   platform === "win32" ? "Ctrl+C in the console it runs in stops it" : "SIGTERM to its process stops it"
