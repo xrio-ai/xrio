@@ -2,7 +2,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Option, Result } from "effect"
-import { execFileSync } from "node:child_process"
 import {
   existsSync,
   linkSync,
@@ -27,6 +26,7 @@ import * as FfiProcess from "./FfiProcess.ts"
 import { icacls } from "./Icacls.ts"
 import * as OwnerProcess from "./OwnerProcess.ts"
 import { servedPipe } from "./ServedPipe.ts"
+import * as WindowsCalls from "./WindowsCalls.ts"
 
 /** Where a stand-in says Windows made a security descriptor. */
 const descriptor = 0x7000n
@@ -95,14 +95,6 @@ describe.runIf(FfiProcess.hasFfi)("WindowsSecurity on a Node whose node:ffi is t
   )
 })
 
-/** Runs `script` in Windows PowerShell, given as its own text. */
-const powershell = (script: string) =>
-  execFileSync(
-    win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-    ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-    { windowsHide: true, encoding: "utf8" }
-  )
-
 describe.runIf(process.platform === "win32")("WindowsSecurity on Windows", () => {
   it.effect("reads each name as Windows holds it, a conditional entry by its type alone, and a hard link's names", () =>
     Effect.gen(function*() {
@@ -136,18 +128,12 @@ describe.runIf(process.platform === "win32")("WindowsSecurity on Windows", () =>
       }
       mkdirSync(join(folder, "sub"))
       assert.strictEqual((yield* WindowsSecurity.entryOf(join(folder, "sub")))?.kind, "Folder")
-      // A conditional grant, set from a descriptor's text through .NET, read as an entry of its own type, with no
-      // account read.
+      // A conditional grant, set from a descriptor's text, read as an entry of its own type, with no account read.
       const conditional = join(folder, "conditional")
       writeFileSync(conditional, "x")
-      powershell(
-        [
-          "$ErrorActionPreference = 'Stop'",
-          `$path = '${conditional}'`,
-          "$security = [System.IO.File]::GetAccessControl($path)",
-          `$security.SetSecurityDescriptorSddlForm('D:AI(A;ID;FA;;;${identifier})(A;ID;RC;;;OW)(XA;;FR;;;SY;(@User.Project == "\u00fcn\u00ef"))')`,
-          "[System.IO.File]::SetAccessControl($path, $security)"
-        ].join("\n")
+      yield* WindowsCalls.setList(
+        conditional,
+        `D:AI(A;ID;FA;;;${identifier})(A;ID;RC;;;OW)(XA;;FR;;;SY;(@User.Project == "\u00fcn\u00ef"))`
       )
       // The conditional entry, of its own type with no account read; the others, plain grants, as Windows gives them
       // from the folder again when a list is set.
