@@ -241,21 +241,23 @@ const search = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> 
 
 /**
  * A Search of 20 results, more than a page as the server sent it holds, so
- * that every page is one a browser builds, each page's Fetch telling that its
- * last attempt's navigation ended once the page was ready, or at network
- * quiet, as `ready` says: the first answer is about garden chairs, and every
- * later one about night trains. Gives the pages asked for and the results.
+ * that every page is one a browser builds, for `query`. Each page's Fetch
+ * tells, when the Search asks it to, that its last attempt's navigation ended
+ * once the page was ready, or at network quiet, as `ready` says. The first
+ * answer is `first`; every later one shows results about night trains. Gives
+ * each Fetch's page and whether it was asked to be read once ready, with the
+ * Search's results.
  */
-const searchReadingReady = (ready: boolean) => {
-  const pages: Array<number> = []
+const searchReadingReady = (ready: boolean, first: Page, query = "night trains") => {
+  const asked: Array<readonly [number, boolean]> = []
   const searcher = searcherOver((request, options) => {
     options?.readyAfterLoad?.navigated?.(ready)
     const page = pageOf(request)
-    const shown = pages.length === 0 ? aboutGardens(10) : aboutTrains(10, page * 10 + 1)
-    pages.push(page)
-    return Effect.succeed(answered(request, bingPage({ results: shown, next: true })))
+    const shown = asked.length === 0 ? first : { results: aboutTrains(10, page * 10 + 1), next: true }
+    asked.push([page, options?.readyAfterLoad !== undefined])
+    return Effect.succeed(answered(request, bingPage(shown)))
   })
-  return Effect.map(searcher.search(search({ limit: 20 })), ({ data }) => ({ pages, data }))
+  return Effect.map(searcher.search(search({ query, limit: 20 })), ({ data }) => ({ asked, data }))
 }
 
 /**
@@ -599,15 +601,24 @@ describe("Searcher", () => {
       assert.deepStrictEqual(duckDuckGo, [undefined])
     }))
 
-  it.effect("asks once more for a page a browser built that was read once ready with results about something else", () =>
+  it.effect("reads at network quiet a page a browser built that was read once ready and could not be trusted so", () =>
     Effect.gen(function*() {
-      const early = yield* searchReadingReady(true)
-      // The first page, read once ready and about something else, is asked for once more, and its second answer read.
-      assert.deepStrictEqual(early.pages, [0, 0, 1])
+      const gardens = { results: aboutGardens(10), next: true }
+      const early = yield* searchReadingReady(true, gardens)
+      // The first page, read once ready and about something else, is asked for once more, read at network quiet.
+      assert.deepStrictEqual(early.asked, [[0, true], [0, false], [1, true]])
       assert.strictEqual(early.data.results[0]?.title, "Night trains, Result 1")
+      // So is one that says the search found nothing, and one for a query too short for the guard to judge, whose
+      // page at network quiet gives its results, not judged on its topic, as a page a browser built never was.
+      const nothing = yield* searchReadingReady(true, { nothingFound: true })
+      assert.deepStrictEqual(nothing.asked, [[0, true], [0, false], [1, true]])
+      assert.strictEqual(nothing.data.results.length, 20)
+      const short = yield* searchReadingReady(true, { results: aboutTrains(10), next: true }, "tv")
+      assert.deepStrictEqual(short.asked.slice(0, 2), [[0, true], [0, false]])
+      assert.strictEqual(short.data.results[0]?.title, "Night trains, Result 1")
       // A page read at network quiet is the one its scripts settled on, and is not judged on its topic, as before.
-      const atQuiet = yield* searchReadingReady(false)
-      assert.deepStrictEqual(atQuiet.pages, [0, 1])
+      const atQuiet = yield* searchReadingReady(false, gardens)
+      assert.deepStrictEqual(atQuiet.asked, [[0, true], [1, true]])
       assert.strictEqual(atQuiet.data.results[0]?.title, "Garden chairs, Result 1")
     }))
 
