@@ -310,8 +310,8 @@ const lockState = Effect.fnUntraced(function*(file: string, options: RecordOptio
   const unavailable = (reason: string) => new EngineRecordUnavailable({ path: file, reason })
   const entry = yield* entryAt(file).pipe(Effect.mapError((error) => unavailable(error.message)))
   if (Option.isNone(entry)) return "free" as const
-  // On Windows the access list is read by the path after the check: a lock file removed in between, as by a stop in
-  // that moment, is one no Engine holds, as one removed before SQLite's open is below.
+  // On Windows the access list is read by the path after the check: a lock file removed in between, as by a user
+  // clearing the state directory in that moment, is one no Engine holds, as one removed before SQLite's open is below.
   const trust = yield* trustProblem(file, entry.value, options).pipe(
     Effect.map((problem) => ({ problem })),
     Effect.catch((error) =>
@@ -325,8 +325,8 @@ const lockState = Effect.fnUntraced(function*(file: string, options: RecordOptio
   if (trust.problem !== undefined) return yield* unavailable(trust.problem)
   const read = readLock(file)
   if (read === "free" || read === "held") return read
-  // A lock file removed between its check and SQLite's open, as by a stop in that moment, is one no Engine
-  // holds, not one that cannot be read; only a file SQLite cannot open is looked at again.
+  // A lock file removed between its check and SQLite's open, as by a user clearing the state directory in that
+  // moment, is one no Engine holds, not one that cannot be read; only a file SQLite cannot open is looked at again.
   const cannotOpen = isSqlite(read.cause, sqliteCannotOpen)
   if (cannotOpen && Option.isNone(yield* entryAt(file).pipe(Effect.orElseSucceed(() => entry)))) {
     return "free" as const

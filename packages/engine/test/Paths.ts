@@ -19,8 +19,9 @@ export const systemPath = (path: string) => Effect.promise(() => realpath(path))
  * Windows too, which a path a case compares with `join`'s then does not
  * match. And on Windows a random name's first character follows a
  * backslash, which a terminal line doubles before a `u`, so that `\u` does
- * not read as an escape: a fixed first letter keeps a folder's path as
- * written in every line.
+ * not read as an escape: a fixed first letter keeps the made folder's own
+ * name from starting so. The folders above it are the system's, and a case
+ * that writes their path in a line compares it as the line writes it.
  */
 export const tempFolder = Effect.flatMap(
   FileSystem.FileSystem,
