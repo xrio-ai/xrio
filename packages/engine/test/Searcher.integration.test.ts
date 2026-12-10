@@ -1142,18 +1142,32 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
         Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
           const [firstBackend, nextBackend] = backendsByDefault
-          // A browser that starts nothing and never ends, until the Engine stops it, so that no Session is prepared
-          // in a page's time: this machine's state, which the next backend's Session would meet the same way.
+          // A browser that launches once: its wrapper replaces itself, as it starts the browser, with one that
+          // starts nothing and never ends, until the Engine stops it. With one Session per browser, the page as
+          // sent has the first browser, and every later Session waits for a launch that never ends, so it is not
+          // prepared in its page's time: this machine's state, which the next backend's Session would meet too.
           const wrapper = `${yield* folderForWrapper(executablePath ?? "")}/browser`
-          yield* fileSystem.writeFileString(wrapper, "#!/bin/sh\nexec sleep 600\n")
+          yield* fileSystem.writeFileString(
+            wrapper,
+            [
+              "#!/bin/sh",
+              `printf '#!/bin/sh\\nexec sleep 600\\n' > "$0.next" && chmod 755 "$0.next" && mv "$0.next" "$0"`,
+              `exec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@"`
+            ].join("\n") + "\n"
+          )
           yield* fileSystem.chmod(wrapper, 0o755)
-          // Each backend's site, the next one's reached as localhost, a Site of its own, would show results.
+          // The first backend's page as sent is no results page, so that it is asked for again as a browser builds
+          // it; the next backend's site, reached as localhost, a Site of its own, would show results.
           const site = yield* makeTextSite({
             "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
-            [backendPathOf(firstBackend, query)]: html(pageOn[firstBackend](25)),
+            [backendPathOf(firstBackend, query)]: html("<html><body><p>Something else</p></body></html>"),
             [backendPathOf(nextBackend, query)]: html(pageOn[nextBackend](25))
           })
-          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${site.origin}/trace` }))
+          const engine = yield* Layer.build(engineLayer({
+            browser: wrapper,
+            echoEndpoint: `${site.origin}/trace`,
+            browserLimits: { sessionsPerBrowser: 1 }
+          }))
           const fetcher = Context.get(engine, Fetcher)
           const firstHost = backends[firstBackend].pageUrl({ query, page: 0 }).host
           const origins = { first: site.origin, next: site.origin.replace("127.0.0.1", "localhost") }
@@ -1175,8 +1189,9 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           const timeoutMs = 20_000 * timeScale
           const started = yield* Clock.currentTimeMillis
           const error = yield* Effect.flip(searcher.search(new SearchRequest({ query, timeoutMs })))
-          // The first backend's page as the server sends it and as a browser builds it, neither prepared in time;
-          // the Search ends with the second's own Timeout, before its deadline, and asks the next backend for nothing.
+          // The first backend's page as the server sends it, then as a browser builds it, whose Session was not
+          // prepared in time: the Search ends with that page's own Timeout, before its deadline, and asks the next
+          // backend for nothing.
           assert.deepStrictEqual(asked, [firstBackend, firstBackend])
           assert.deepStrictEqual(
             [error._tag, error.message],
