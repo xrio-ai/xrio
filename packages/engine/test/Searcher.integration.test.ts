@@ -1090,11 +1090,10 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             .pipe(Effect.provide(Logger.layer([logger])))
           assert.strictEqual(meta.backend, nextBackend)
           assert.strictEqual(data.results.length, 10)
-          // The first backend's first attempt failed, and the attempts after it met the CAPTCHA that ended its
-          // Fetch with Blocked.
-          assert.deepStrictEqual(retried[0], [1, "error"])
-          assert.isAbove(retried.length, 1)
-          for (const [, verdict] of retried.slice(1)) assert.strictEqual(verdict, "captcha")
+          // The first backend's first attempt failed, which the Retry Rules tried again; the attempts after it met
+          // the CAPTCHA, which a results page takes no Retry Rule for, so that each ended its Fetch with Blocked at
+          // once.
+          assert.deepStrictEqual(retried, [[1, "error"]])
         }),
       { timeout: 300_000 }
     )
