@@ -89,7 +89,11 @@ const standIns = (commandLine: string | undefined, openStatus = 0) => {
       },
       GetModuleHandleW: () => 0x1000n,
       GetProcAddress: () => 0x1010n,
-      GetExitCodeProcess: () => 1,
+      // STILL_ACTIVE: the process runs.
+      GetExitCodeProcess: (_process, code) => {
+        code.writeUInt32LE(259, 0)
+        return 1
+      },
       GetLastError: () => 5
     },
     nt: {
@@ -211,13 +215,14 @@ const following = (commandLine: string, exitCode: number) => {
  * waited for unless `threadsEnd` is false. With `refuses`, Windows starts no
  * thread in it, and the process reads as `refuses` says when waited for.
  * With `unread`, Windows gives that status in place of the command line or of
- * the error mode.
+ * the error mode. `"ending"` is a process Windows has given an exit code to
+ * and not yet signalled.
  */
 const faulting = (
   commandLine: string,
   kernelMode: number,
   threadsEnd = true,
-  refuses?: "having ended" | "still running",
+  refuses?: "having ended" | "ending" | "still running",
   unread?: { readonly query: "command line" | "error mode"; readonly status: number }
 ) => {
   const threads: Array<{ readonly process: bigint; readonly start: bigint; readonly parameter: bigint }> = []
@@ -236,7 +241,10 @@ const faulting = (
         threads.push({ process, start, parameter })
         return 0x88n
       },
-      GetExitCodeProcess: () => 1,
+      GetExitCodeProcess: (_process, code) => {
+        code.writeUInt32LE(refuses === "having ended" || refuses === "ending" ? 1 : 259, 0)
+        return 1
+      },
       GetModuleHandleW: (name) => name.toString("utf16le").startsWith("kernel32") ? 0x2000n : 0x1000n,
       GetProcAddress: (module, name) => module + (name.toString("latin1").startsWith("SetErrorMode") ? 0x20n : 0x10n),
       GetLastError: () => 5
@@ -559,14 +567,14 @@ describe("WindowsCrashes", () => {
     Effect.gen(function*() {
       const userDataDir = "C:\\t\\xrio-parity-a1"
       const line = `D:\\b\\chrome.exe --type=renderer --user-data-dir=${userDataDir}`
-      for (const refuses of ["having ended", "still running"] as const) {
+      for (const refuses of ["having ended", "ending", "still running"] as const) {
         const { functions } = faulting(line, 0x8002, true, refuses)
         const error = yield* Effect.flip(Effect.scoped(Effect.gen(function*() {
           const renderer = yield* openToFaultWith(functions, 4200, userDataDir, "renderer")
           yield* renderer.setErrorMode(0x8001)
         })))
-        if (refuses === "having ended") {
-          assert.strictEqual(error._tag, "ProcessEnded")
+        if (refuses !== "still running") {
+          assert.strictEqual(error._tag, "ProcessEnded", refuses)
           assert.include(error.message, "has ended")
         } else {
           assert.strictEqual(error._tag, "WindowsCrashError")

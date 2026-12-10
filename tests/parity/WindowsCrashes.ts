@@ -484,7 +484,13 @@ export type Fault = "through its filters" | "fast fail"
 /** What starting a thread in a process calls. */
 type ThreadFunctions = Pick<
   Functions["kernel"],
-  "CloseHandle" | "WaitForSingleObject" | "CreateRemoteThread" | "GetModuleHandleW" | "GetProcAddress" | "GetLastError"
+  | "CloseHandle"
+  | "WaitForSingleObject"
+  | "CreateRemoteThread"
+  | "GetModuleHandleW"
+  | "GetProcAddress"
+  | "GetLastError"
+  | "GetExitCodeProcess"
 >
 
 /** The address of `name` in `module`, which is at the same address in every process of a boot. */
@@ -545,17 +551,32 @@ interface Handler extends Followed {
 /** How long, in milliseconds, a process that refused a read or a thread is given to show that it has ended. */
 const ENDING_BOUND = 1000
 
+/** The exit code Windows gives for a process that has not begun to end. */
+const STILL_ACTIVE = 259
+
 /**
  * Whether the process open as `handle`, which refused a query with `status`
- * or a thread, is one Windows is ending: the query's status says so, or its
- * handle is signalled within `ENDING_BOUND`.
+ * or a thread, is one Windows is ending: the query's status says so; Windows
+ * has given it an exit code, which it does as the process begins to end,
+ * while its handle is signalled only once it has ended, which can take
+ * seconds under load, and a thread Windows refuses meanwhile with access
+ * denied, as it did a renderer's on a hosted runner; or its handle is
+ * signalled within `ENDING_BOUND`.
  */
-const endingOn = (kernel: Pick<Functions["kernel"], "WaitForSingleObject">, handle: bigint, status?: number) =>
-  status === STATUS_PROCESS_IS_TERMINATING || kernel.WaitForSingleObject(handle, ENDING_BOUND) === WAIT_OBJECT_0
+const endingOn = (
+  kernel: Pick<Functions["kernel"], "WaitForSingleObject" | "GetExitCodeProcess">,
+  handle: bigint,
+  status?: number
+) => {
+  if (status === STATUS_PROCESS_IS_TERMINATING) return true
+  const code = Buffer.alloc(4)
+  if (kernel.GetExitCodeProcess(handle, code) !== 0 && code.readUInt32LE(0) !== STILL_ACTIVE) return true
+  return kernel.WaitForSingleObject(handle, ENDING_BOUND) === WAIT_OBJECT_0
+}
 
 /** What opening a process, checking it and following it calls. */
 type OpenFunctions = {
-  readonly kernel: Pick<Functions["kernel"], "CloseHandle" | "WaitForSingleObject">
+  readonly kernel: Pick<Functions["kernel"], "CloseHandle" | "WaitForSingleObject" | "GetExitCodeProcess">
   readonly nt: Pick<Functions["nt"], "NtOpenProcess" | "NtQueryInformationProcess">
   readonly getRawPointer: Functions["getRawPointer"]
 }
