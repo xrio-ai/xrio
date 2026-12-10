@@ -146,8 +146,9 @@ const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
  * other parts, while their markup showed the query asked, so that the page
  * shows nothing that tells the few that answer from the rest; and no page
  * whose URL lacked the mark held results for another query in a browser.
- * A page read as the server sent it is also degraded when its search box
- * shows another query (`answersAnotherQuery`).
+ * A page read as the server sent it is also degraded when, for a query
+ * that uses no search syntax, its search box shows another query
+ * (`answersAnotherQuery`).
  */
 const readDocument = (document: Document, { scripting, url }: FetchedPage, query: PageQuery): PageReading => {
   if (url.searchParams.get("rdr") === "1") return { _tag: "Degraded", reason: "redirected" }

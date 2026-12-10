@@ -112,7 +112,11 @@ const syntaxMark = /["\u201c\u201d\u201e()|&]/u
 /** `OR`, `AND` or `NOT`, in capitals, as a word of a query, as white space parts them. */
 const connector = /(?:^|\s)(?:OR|AND|NOT)(?=\s|$)/u
 
-/** A word of a query, as white space parts them, led by `+` or `-`: a sign alone, as in `covid - 19`, leads none. */
+/**
+ * A word of a query, as white space parts them, led by `+` or `-`: a sign
+ * alone, as in `covid - 19`, leads none, while one before another sign, as
+ * in `--`, does.
+ */
 const signedWord = /(?:^|\s)[+-](?=\S)/u
 
 /**
@@ -130,9 +134,13 @@ const operatorWord = /(?<![\p{L}\p{N}])\p{L}+:\S/u
  * something else, in any case. Read in NFKC, so that a full-width form
  * counts as its plain one. The operators are read by their form, not from
  * a list of a search engine's, so that every backend's, and any one a
- * search engine adds later, counts; a word of that form that is no
- * operator, as the title `re:zero`, is read as syntax too, which costs its
- * Search only the speed a judged one may gain, never its results.
+ * search engine adds later, counts.
+ *
+ * It reads too much as syntax on purpose: a plain query read as syntax is
+ * only left unjudged on its words and its echo, while syntax read as a
+ * plain query could have a clean Search end `Blocked`. So a word of an
+ * operator's form that is no operator, as the title `re:zero`, and signs
+ * with no word after them, as `--`, are read as syntax.
  *
  * Neither the results of such a query nor the query its page shows are
  * judged against it. What it asks for is the search engine's to read: a
