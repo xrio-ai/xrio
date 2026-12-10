@@ -98,7 +98,8 @@ export const configFlag = Flag.String("config").pipe(
     "The config file to read settings from, which must exist, and is then the only file read (or XRIO_CONFIG); by "
       + "default the user's own, xrio/xrio.yaml in XDG_CONFIG_HOME or ~/.config, and on macOS in ~/.config and then "
       + "~/Library/Preferences, with ./xrio.yaml over it for the keys such a file may set, when there is one. A flag "
-      + "wins over its variable, and a variable over the files"
+      + "wins over its variable, and a variable over the files. On Windows a path from a drive's current folder, as "
+      + "C:xrio.yaml, or from the current drive's root, as \\xrio.yaml, is refused"
   )
 )
 
