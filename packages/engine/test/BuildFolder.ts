@@ -35,6 +35,23 @@ export const executableOfBuildCarrying = (change: (entry: EntryJson) => EntryJso
     return join(folder, "chrome")
   })
 
+/** The key every entry of `unreadableOwnLibrary` has that this release does not know. */
+export const unknownKey = "laterField"
+
+/**
+ * A copy of the Engine's own Persona library, in a folder of the calling
+ * scope's, that this release cannot read: each entry has a key it does not
+ * know (`unknownKey`), as the library of a later release may have. Given as
+ * `SessionPool.OwnLibraryFolder`, with the name of the entry its read
+ * refuses, the first.
+ */
+export const unreadableOwnLibrary = Effect.gen(function*() {
+  const folder = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+  libraryInto(folder, (entry) => ({ ...entry, [unknownKey]: true }))
+  const [refused = ""] = readdirSync(personaLibraryFolder).filter((name) => name.endsWith(".json")).toSorted()
+  return { folder: join(folder, "personas"), refused }
+})
+
 /**
  * The one Persona schema the Engine's own library is in, which a test's
  * archive gives unless the test says otherwise; it fails where its devices

@@ -695,13 +695,22 @@ const onlyOf = <A>(values: ReadonlyArray<A>): Option.Option<A> => {
 }
 
 /**
+ * The folder of the Persona library this release carries
+ * (`Files.personaLibraryFolder`), which tells what builds it runs and probes
+ * a browser with, unless a test gives another, as one that cannot be read.
+ */
+export const OwnLibraryFolder = Context.Reference<string>("xrio/engine/SessionPool/OwnLibraryFolder", {
+  defaultValue: () => personaLibraryFolder
+})
+
+/**
  * The one browser version the Engine's own Persona library is for, if its
  * devices share one: the version of Xrio Browser this release is made for,
  * whose major version it runs (`runnableBuilds`). None when its devices
  * differ, as no version can then be told.
  */
 export const personaLibraryVersion = Effect.fn("SessionPool.personaLibraryVersion")(function*() {
-  return onlyOf((yield* PersonaLibrary.read(personaLibraryFolder)).map(([, entry]) => entry.device.browserVersion))
+  return onlyOf((yield* PersonaLibrary.read(yield* OwnLibraryFolder)).map(([, entry]) => entry.device.browserVersion))
 })
 
 /**
@@ -719,7 +728,7 @@ export const personaLibraryVersion = Effect.fn("SessionPool.personaLibraryVersio
  * so that they agree on what this release runs.
  */
 export const runnableBuilds = Effect.fn("SessionPool.runnableBuilds")(function*() {
-  const devices = (yield* PersonaLibrary.read(personaLibraryFolder)).map(([, entry]) => entry.device)
+  const devices = (yield* PersonaLibrary.read(yield* OwnLibraryFolder)).map(([, entry]) => entry.device)
   const runnable: Runnable = {
     madeFor: Option.getOrUndefined(onlyOf(devices.map((device) => device.browserVersion))),
     personaSchema: Option.getOrUndefined(onlyOf(devices.map((device) => device.schemaVersion)))
@@ -881,7 +890,7 @@ const methodNotFound = -32601
  */
 export const isXrioBrowser = Effect.fn("SessionPool.isXrioBrowser")(
   function*(connection: Connection.Connection, timeout?: Duration.Input) {
-    const probe = PersonaLibrary.complete(yield* PersonaLibrary.anyDevice(personaLibraryFolder), "en-US", "light", {
+    const probe = PersonaLibrary.complete(yield* PersonaLibrary.anyDevice(yield* OwnLibraryFolder), "en-US", "light", {
       unloadBucket: 0,
       unloadRolloutPercent: 80
     })

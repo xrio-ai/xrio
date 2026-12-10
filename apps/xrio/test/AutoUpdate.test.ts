@@ -3,7 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, beforeEach, describe, it } from "@effect/vitest"
-import { Engine, ReleaseCheck, ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-dev/engine"
+import { Engine, ReleaseCheck, ReleaseList, SessionPool, Storage, Telemetry, VerifiedLists } from "@xrio-dev/engine"
+import { unknownKey, unreadableOwnLibrary } from "@xrio-dev/engine/test/BuildFolder"
+import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { buildEpoch, maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import { makeTestKey, signedList, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { echoing, makeStandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
@@ -32,6 +34,33 @@ import { connection } from "../src/RunningEngine.ts"
 import type { Read, Reads, SettingNames, Source } from "../src/Settings.ts"
 import { archiveOf, browserScript, listedBuild, platform, releases } from "./ServedBuilds.ts"
 import { defaultDatabaseIn, xrio } from "./Xrio.ts"
+
+/** A span as OTLP/HTTP exports it, with what these tests read of it. */
+const ExportedSpan = Schema.Struct({
+  name: Schema.String,
+  status: Schema.optional(
+    Schema.Struct({ code: Schema.optional(Schema.Number), message: Schema.optional(Schema.String) })
+  ),
+  events: Schema.optional(Schema.Array(Schema.Struct({
+    name: Schema.String,
+    attributes: Schema.optional(Schema.Array(Schema.Struct({
+      key: Schema.String,
+      value: Schema.Struct({ stringValue: Schema.optional(Schema.String) })
+    })))
+  })))
+})
+
+const decodeTraces = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+  resourceSpans: Schema.Array(Schema.Struct({
+    scopeSpans: Schema.Array(Schema.Struct({ spans: Schema.Array(ExportedSpan) }))
+  }))
+})))
+
+/** Every span a collector received, from each export of traces. */
+const exportedSpans = (received: ReadonlyArray<{ readonly path: string; readonly body: string }>) =>
+  received.filter((sent) => sent.path === "/v1/traces").flatMap((sent) =>
+    decodeTraces(sent.body).resourceSpans.flatMap((resource) => resource.scopeSpans.flatMap((scope) => scope.spans))
+  )
 
 /**
  * The version of Xrio Browser the Persona library is for, which this release
@@ -872,6 +901,75 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         assert.match(reason, /this release cannot read it$/)
         assert.notInclude(reason, "laterField")
         assert.notInclude(reason, "laterValue")
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
+
+  // Where Sessions present Personas, as the Engine needs the build's library only there.
+  it.live.skipIf(!SessionPool.presentsPersonasOn(process.platform))(
+    "exports the install's span without what the decoder quoted of a refused build's Persona library",
+    () =>
+      Effect.gen(function*() {
+        const collector = yield* makeCollector()
+        const { directory } = yield* withDefault(older)
+        const archive = yield* archiveOf(library, { library: (entry) => ({ ...entry, [unknownKey]: "laterValue" }) })
+        const { list } = yield* releases([{ version: library, archive }])
+        const autoUpdate = autoUpdateIn(
+          yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)),
+          yield* stateFolder
+        )
+        const update = yield* updateOf(list, library)
+        // Inside the Engine's telemetry, closed before the export is read, which sends what is left.
+        yield* Effect.scoped(Effect.gen(function*() {
+          const telemetry = yield* Layer.build(
+            Telemetry.layer({ collector: Schema.decodeUnknownSync(Telemetry.CollectorUrl)(collector.endpoint) })
+          )
+          assert.isUndefined(yield* autoUpdate(update).pipe(Effect.provide(telemetry)))
+        }))
+        const [install, ...others] = exportedSpans(collector.received).filter((span) =>
+          span.name === "BrowserBuilds.install"
+        )
+        assert.isEmpty(others)
+        // The build not installed, and why, to the entry and the Engine's reason, and no further.
+        const cut = new RegExp(
+          `^Xrio Browser ${library.replaceAll(".", "\\.")} was not installed, and the build xrio ran is kept: its `
+            + "Persona library is not one this release of xrio can use: [^ ]+\\.json: this release cannot read it$"
+        )
+        assert.strictEqual(install?.status?.code, 2)
+        assert.match(install?.status?.message ?? "", cut)
+        const exception = install?.events?.find((event) => event.name === "exception")
+        assert.match(
+          exception?.attributes?.find((attribute) => attribute.key === "exception.message")?.value.stringValue ?? "",
+          cut
+        )
+        const everything = collector.received.map((sent) => sent.body).join("\n")
+        assert.notInclude(everything, unknownKey)
+        assert.notInclude(everything, "laterValue")
+      }).pipe(Effect.scoped, isolated, Effect.provide(NodeServices.layer)),
+    { timeout: 60_000 }
+  )
+
+  it.effect(
+    "logs which entry of this release's own Persona library it cannot read, and why, without the decoder's words",
+    () => {
+      const { annotations, layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+        const autoUpdate = autoUpdateIn(
+          yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)),
+          yield* stateFolder
+        )
+        const update = yield* updateOf(list, library)
+        const { folder, refused: entry } = yield* unreadableOwnLibrary
+        assert.isUndefined(yield* autoUpdate(update).pipe(Effect.provideService(SessionPool.OwnLibraryFolder, folder)))
+        assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
+        assert.strictEqual(
+          annotations[0]?.["reason"],
+          `The Persona library this release of xrio carries cannot be read: ${entry}: this release cannot read it`
+        )
+        assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, older)
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
     { timeout: 60_000 }
