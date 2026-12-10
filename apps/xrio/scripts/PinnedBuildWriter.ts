@@ -167,7 +167,11 @@ export const pinOfListFile = Effect.fn("PinnedBuildWriter.pinOfListFile")(functi
     }
   }
   const runnable = yield* SessionPool.runnableBuilds().pipe(
-    Effect.mapError((error) => notWritten(`What this release of xrio runs cannot be told: ${error.message}`))
+    Effect.mapError((error) =>
+      notWritten(
+        `What this release of xrio runs cannot be told: ${error.entry}: ${SessionPool.libraryReasonForInstaller(error)}`
+      )
+    )
   )
   if (!ReleaseList.runs(runnable, version)) {
     return yield* notWritten(`The release list's first build, ${version}, is not one this release of xrio runs`)

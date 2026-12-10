@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ReleaseList, SessionPool } from "@xrio-dev/engine"
+import { unknownKey, unreadableOwnLibrary } from "@xrio-dev/engine/test/BuildFolder"
 import { Effect, Exit, FileSystem, Option, Result, Schema } from "effect"
 import { pinOfListFile, writePin } from "../scripts/PinnedBuildWriter.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
@@ -235,6 +236,25 @@ describe("PinnedBuildWriter", () => {
         assert.isFalse(yield* fileSystem.exists(pinFile))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
   }
+
+  it.effect("says which entry of this release's own Persona library it cannot read, and why, and writes no pin", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { folder, refused } = yield* unreadableOwnLibrary
+      const { exit, pinFile } = yield* pinFrom(written).pipe(
+        Effect.provideService(SessionPool.OwnLibraryFolder, folder)
+      )
+      assert.isTrue(Exit.isFailure(exit))
+      if (Exit.isFailure(exit)) {
+        assert.include(
+          String(exit.cause),
+          `What this release of xrio runs cannot be told: ${refused}: this release cannot read it: `
+        )
+        // For the maintainer building the package from their own checkout: what the decoder said stays in.
+        assert.include(String(exit.cause), unknownKey)
+      }
+      assert.isFalse(yield* fileSystem.exists(pinFile))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("reads a list of the length the Engine reads once it is served, signed, to its last byte", () =>
     Effect.gen(function*() {

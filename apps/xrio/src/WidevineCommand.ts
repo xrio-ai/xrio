@@ -89,7 +89,7 @@ export const versionToAskFor = Effect.fn("xrio.browser.widevine.versionToAskFor"
     )
   }
   const madeFor = yield* SessionPool.personaLibraryVersion().pipe(
-    Effect.mapError((error) => notSupplied(`The Persona library cannot be read: ${error.message}`))
+    Effect.mapError((error) => notSupplied(BrowserBuilds.ownLibraryUnreadable(error)))
   )
   return yield* Option.match(madeFor, {
     onNone: () =>

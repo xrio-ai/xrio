@@ -26,9 +26,10 @@ import { personaLibraryFolder } from "../src/Files.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as ReleaseCheck from "../src/ReleaseCheck.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
+import { OwnLibraryFolder } from "../src/SessionPool.ts"
 import * as Storage from "../src/Storage.ts"
 import * as VerifiedLists from "../src/VerifiedLists.ts"
-import { executableOfBuildCarrying } from "./BuildFolder.ts"
+import { executableOfBuildCarrying, unknownKey, unreadableOwnLibrary } from "./BuildFolder.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
 import { newStateDirectory } from "./Paths.ts"
@@ -317,6 +318,20 @@ const yesterdays = "A newer security build of Xrio Browser, 156.0.8078.90, is av
 const newer = "A newer security build of Xrio Browser, 156.0.8078.95, is available: this Engine runs 156.0.8078.80"
 
 describe("ReleaseCheck", () => {
+  it.effect("logs which entry of this release's own Persona library it cannot read, and why, without the decoder's words", () => {
+    const { layer, logged, reasons } = warnings()
+    return Effect.gen(function*() {
+      const { folder, refused } = yield* unreadableOwnLibrary
+      const runnable = yield* ReleaseCheck.runnableOrNone().pipe(Effect.provideService(OwnLibraryFolder, folder))
+      assert.deepStrictEqual(runnable, { madeFor: undefined, personaSchema: undefined })
+      assert.deepStrictEqual(logged, [
+        "The release check could not read the Persona library, and names no build runnable"
+      ])
+      assert.deepStrictEqual(reasons, [`${refused}: this release cannot read it`])
+      assert.notInclude(String(reasons[0]), unknownKey)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  })
+
   it.effect("reports stable security builds, passing over a newer next build", () =>
     Effect.gen(function*() {
       for (

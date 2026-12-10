@@ -201,7 +201,9 @@ const install = Effect.fn("AutoUpdate.install")(
     reads: Pick<Reads, "browser" | "locationDatabase">
   ) {
     const { list, listUrl, platform, replaces, version } = update
-    const runnable = yield* SessionPool.runnableBuilds()
+    const runnable = yield* SessionPool.runnableBuilds().pipe(
+      Effect.mapError((error) => new NotInstallable({ message: BrowserBuilds.ownLibraryUnreadableForLog(error) }))
+    )
     const installed = yield* BrowserBuilds.current(directory, runnable)
     // The identifiers of its version's builds, in the list's order, which tell a rebuild from the build it replaces.
     const order = ReleaseList.foundIn(list, listUrl, platform, runnable.personaSchema).builds.get(version)?.inOrder ??
@@ -281,7 +283,7 @@ const install = Effect.fn("AutoUpdate.install")(
           Effect.logWarning("autoUpdate installed nothing, and the build xrio ran is kept").pipe(
             Effect.annotateLogs({
               version: update.version,
-              reason: error._tag === "BuildLibraryRefused" ? error.messageForLog : error.message
+              reason: error.message
             })
           ),
           undefined

@@ -63,18 +63,41 @@ class BuildLibraryRefused extends Schema.TaggedError<BuildLibraryRefused>()("Bui
     return this.content === undefined ? this.reason : `${this.reason}: ${this.content}`
   }
 
-  override get message() {
-    return notInstalled(this.version, this.reasonForInstaller)
-  }
-
   /**
-   * The message without what the decoder said, for a log, which whoever runs
-   * the Engine can keep or export: the file's keys and values stay out of it.
+   * The message without what the decoder said, since a log, and a span that
+   * fails with this error, can be kept or exported by whoever runs the
+   * Engine: the file's keys and values stay out of them.
    */
-  get messageForLog() {
+  override get message() {
     return notInstalled(this.version, this.reason)
   }
+
+  /** The message with what the decoder said (`reasonForInstaller`), for `xrio`'s own output to the installer. */
+  get messageForInstaller() {
+    return notInstalled(this.version, this.reasonForInstaller)
+  }
 }
+
+/**
+ * The error the Persona library this release carries gives where it cannot be
+ * read (`SessionPool.runnableBuilds`, `SessionPool.personaLibraryVersion`).
+ */
+type OwnLibraryError = Parameters<typeof SessionPool.libraryReasonForInstaller>[0]
+
+/** That the Persona library this release carries cannot be read, at the entry `error` names, and `reason`. */
+const ownLibraryUnreadableWith = (error: OwnLibraryError, reason: string) =>
+  `The Persona library this release of xrio carries cannot be read: ${error.entry}: ${reason}`
+
+/**
+ * That the Persona library this release carries cannot be read, and why,
+ * then what the decoder said (`SessionPool.libraryReasonForInstaller`): for
+ * `xrio`'s own output to the person who installed it, whose files they are.
+ */
+export const ownLibraryUnreadable = (error: OwnLibraryError) =>
+  ownLibraryUnreadableWith(error, SessionPool.libraryReasonForInstaller(error))
+
+/** `ownLibraryUnreadable` without what the decoder said, for a log, as `BuildLibraryRefused`'s message leaves it out. */
+export const ownLibraryUnreadableForLog = (error: OwnLibraryError) => ownLibraryUnreadableWith(error, error.reason)
 
 /**
  * Whether `name` may be a build's folder in the browser directory: one part

@@ -201,7 +201,9 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   // The update always reads the list, so it asks for it first.
   const address = yield* requireListAddress
   const listUrl = new URL(address)
-  const runnable = yield* SessionPool.runnableBuilds().pipe(Effect.catch(failed))
+  const runnable = yield* SessionPool.runnableBuilds().pipe(
+    Effect.catch((error) => stop(BrowserBuilds.ownLibraryUnreadable(error), notUpdated))
+  )
   const { source } = reads.browser
   // The browser a setting names, which wins over the build installed; the default is the build installed itself.
   const named = source._tag === "Default" ? Option.none<string>() : reads.browser.value
@@ -459,7 +461,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     return yield* notDone(`This release of xrio pins Xrio Browser ${version} with no build for ${platform}`)
   }
   const runnable = yield* SessionPool.runnableBuilds().pipe(
-    Effect.catch((error) => notDone(error.message))
+    Effect.catch((error) => notDone(BrowserBuilds.ownLibraryUnreadable(error)))
   )
   if (!ReleaseList.runs(runnable, version)) {
     return yield* notDone(`This release of xrio pins Xrio Browser ${version}, which it is not made to run`)
@@ -538,7 +540,10 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   }
   const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
     keeps: isPinned
-  }).pipe(Effect.catch((error) => notDone(error.message)))
+  }).pipe(
+    // What the decoder said of a refused library stays in, as this is the installer's own output about its files.
+    Effect.catch((error) => notDone(error._tag === "BuildLibraryRefused" ? error.messageForInstaller : error.message))
+  )
   return yield* thenDatabase(
     done.madeCurrentByAnother
       ? meanwhile(version, done.executablePath, wins)

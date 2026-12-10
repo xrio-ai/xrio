@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { exportedSpans } from "@xrio-dev/driver/test/ExportedSpans"
 import { SessionPool } from "@xrio-dev/engine"
+import { unknownKey, unreadableOwnLibrary } from "@xrio-dev/engine/test/BuildFolder"
 import {
   Cause,
   ConfigProvider,
@@ -221,6 +222,19 @@ describe.skipIf(process.platform !== "linux" || process.arch !== "x64")("xrio br
     it.effect("asks for the version this release is made for where no browser is named or installed", () =>
       Effect.gen(function*() {
         assert.strictEqual(yield* versionToAskFor(Option.none()), madeFor)
+      }))
+
+    it.effect("says which entry of this release's own Persona library it cannot read, and why", () =>
+      Effect.gen(function*() {
+        const { folder, refused } = yield* unreadableOwnLibrary
+        const failed = yield* Effect.flip(
+          versionToAskFor(Option.none()).pipe(Effect.provideService(SessionPool.OwnLibraryFolder, folder))
+        )
+        assert.include(
+          failed.message,
+          `The Persona library this release of xrio carries cannot be read: ${refused}: this release cannot read it: `
+        )
+        assert.include(failed.message, unknownKey)
       }))
 
     it.effect("refuses a browser that does not say its version", () =>

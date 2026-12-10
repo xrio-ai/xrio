@@ -904,7 +904,9 @@ export const runnableOrNone = Effect.fn("ReleaseCheck.runnableOrNone")(function*
     Effect.catch((error) =>
       Effect.as(
         Effect.logWarning("The release check could not read the Persona library, and names no build runnable").pipe(
-          Effect.annotateLogs({ reason: error.message })
+          // Without what the decoder said of the file, which a log, kept or exported by whoever runs the Engine,
+          // leaves out.
+          Effect.annotateLogs({ reason: `${error.entry}: ${error.reason}` })
         ),
         { madeFor: undefined, personaSchema: undefined }
       )
