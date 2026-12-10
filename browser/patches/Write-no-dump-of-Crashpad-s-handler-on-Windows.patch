@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 19:45:06 +0000
+Subject: Write no dump of Crashpad's handler on Windows
+
+The patch "Write no dump of Crashpad's handler" keeps Crashpad's handler
+unmonitored on Linux alone. On Windows, Chromium's client monitors it
+with a probability of one half in a build that is not Google Chrome's:
+the handler starts a second handler and becomes its client, outside the
+processes that tell their handler to write nothing. Every handler also
+sets up a fallback handler, which takes a crash of the handler that no
+monitor takes: it starts, and writes a dump of the handler. Measured on
+a hosted Windows runner (Windows 10.0.26100): a fault in the handler
+that went through its exception filters left Crashpad\reports\<id>.dmp,
+282 to 294 KB, in the launch's crash database while the browser ran, in
+each of nine launches, by the second handler in the four monitored, and
+in the other five, where no second handler ran, by the fallback handler,
+as the source has it; it lived too briefly for a read every half second
+to list it.
+
+ShouldMonitorCrashHandlerExpensively now returns false on Windows too,
+and the handler sets up no fallback handler, so nothing writes a dump of
+it. A crashing handler ends, and under the error mode the patch "Leave
+Windows Error Reporting no crash dumps" gives it, Windows saves no dump
+of it either.
+
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no Windows browser; tests/parity/CrashDumps.test.ts on Windows
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../app/chrome_crash_reporter_client_win.cc   | 33 ++++---------------
+ chrome/app/chrome_exe_main_win.cc             |  7 +++-
+ 2 files changed, 13 insertions(+), 27 deletions(-)
+
+diff --git a/chrome/app/chrome_crash_reporter_client_win.cc b/chrome/app/chrome_crash_reporter_client_win.cc
+index 8a7a65bb2abf76a097deb247c73f5052f5b775fc..e35a08235a828cd96b8b412e8ca2caf679e6176f 100644
+--- a/chrome/app/chrome_crash_reporter_client_win.cc
++++ b/chrome/app/chrome_crash_reporter_client_win.cc
+@@ -19,7 +19,6 @@
+ #include "base/debug/leak_annotations.h"
+ #include "base/files/file_path.h"
+ #include "base/notreached.h"
+-#include "base/rand_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/win/current_module.h"
+ #include "chrome/chrome_elf/chrome_elf_constants.h"
+@@ -159,31 +158,13 @@ bool ChromeCrashReporterClient::GetCollectStatsInSample() {
+ }
+ 
+ bool ChromeCrashReporterClient::ShouldMonitorCrashHandlerExpensively() {
+-  // The expensive mechanism dedicates a process to be crashpad_handler's own
+-  // crashpad_handler. In Google Chrome, scale back on this in the more stable
+-  // channels. There's a fallback crash handler that can catch crashes when this
+-  // expensive mechanism isn't used, although the fallback crash handler has
+-  // different characteristics so it's desirable to use the expensive mechanism
+-  // at least some of the time.
+-  double probability;
+-  switch (install_static::GetChromeChannel()) {
+-    case version_info::Channel::STABLE:
+-      return false;
+-
+-    case version_info::Channel::BETA:
+-      probability = 0.1;
+-      break;
+-
+-    case version_info::Channel::DEV:
+-      probability = 0.25;
+-      break;
+-
+-    default:
+-      probability = 0.5;
+-      break;
+-  }
+-
+-  return base::RandDouble() < probability;
++  // Xrio Browser writes no dump of Crashpad's handler. With monitoring, the
++  // handler starts a second handler and becomes its client, outside the
++  // processes that tell their handler to write nothing, so a crash of the
++  // first would leave a dump of its memory in the crash database while the
++  // browser runs. Unmonitored, a crashing handler ends, and Windows Error
++  // Reporting saves nothing of it under the error mode the browser gives it.
++  return false;
+ }
+ 
+ bool ChromeCrashReporterClient::EnableBreakpadForProcess(
+diff --git a/chrome/app/chrome_exe_main_win.cc b/chrome/app/chrome_exe_main_win.cc
+index fbb7fe2b00a1e4d0e20a56cc444761d7cffe2e01..ac82501804662677f5061399a1f07a45d8c6b763 100644
+--- a/chrome/app/chrome_exe_main_win.cc
++++ b/chrome/app/chrome_exe_main_win.cc
+@@ -325,7 +325,12 @@ int main() {
+     // Check if we should monitor the exit code of this process
+     std::unique_ptr<ExitCodeWatcher> exit_code_watcher;
+ 
+-    crash_reporter::SetupFallbackCrashHandling(*command_line);
++    // Xrio Browser writes no dump of Crashpad's handler. Chromium has every
++    // handler set up a fallback handler, which takes a crash of the handler
++    // that no monitor takes: it starts, and writes a dump of the handler's
++    // memory into the crash database while the browser runs. So none is set
++    // up. A crashing handler ends, and Windows Error Reporting saves nothing
++    // of it under the error mode the browser gives it.
+     // no-periodic-tasks is specified for self monitoring crashpad instances.
+     // This is to ensure we are a crashpad process monitoring the browser
+     // process and not another crashpad process.
