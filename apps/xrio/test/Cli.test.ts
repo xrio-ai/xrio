@@ -23,7 +23,7 @@ import { Effect, FileSystem, Option, Redacted, Schema, Terminal } from "effect"
 import { spawnSync } from "node:child_process"
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join, resolve, sep } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 import { afterAll } from "vitest"
@@ -730,16 +730,21 @@ describe("xrio's settings", () => {
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect.runIf(readsLinuxPlaces)(
+  it.effect(
     "reads a relative path in the config file from the file's folder, wherever xrio runs",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const file = yield* configFile("stateDirectory: state\nlocationDatabase: ../db.mmdb\nbrowser: out/chrome\n")
         const folder = dirname(file)
-        // A file where the state directory should be, beside the config file and not in the working directory.
-        yield* fileSystem.writeFileString(`${folder}/state`, "")
-        const place = { workingDirectory: "/elsewhere", platform: "linux", home: folder } as const
+        // A file where the state directory should be, beside the config file and not in the working directory, which
+        // is a folder of its own, so that the case fails if either is read for the other.
+        yield* fileSystem.writeFileString(join(folder, "state"), "")
+        const place = {
+          workingDirectory: yield* tempFolder,
+          platform: process.platform === "win32" ? "win32" : "linux",
+          home: folder
+        } as const
         const shown = yield* xrio(["config", "show", "--config", file], {
           env: { XRIO_STATE_DIRECTORY: undefined, XRIO_LOCATION_DATABASE: undefined, XRIO_BROWSER_PATH: undefined },
           place
@@ -749,14 +754,15 @@ describe("xrio's settings", () => {
           ["stateDirectory", "locationDatabase", "browser"].map((key) =>
             JSON.parse(shownRow(shown.stdout, key).value ?? "")
           ),
-          [`${folder}/state`, `${folder}/../db.mmdb`, `${folder}/out/chrome`]
+          // Joined to the file's folder by this system's separator, as written.
+          [`${folder}${sep}state`, `${folder}${sep}../db.mmdb`, `${folder}${sep}out/chrome`]
         )
         const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--config", file], {
           env: { XRIO_STATE_DIRECTORY: undefined },
           place
         })
         assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-        const named = yield* systemPath(`${folder}/state`)
+        const named = yield* systemPath(join(folder, "state"))
         assert.isTrue(
           ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${printableLine(named)}: `),
           ran.stderr
