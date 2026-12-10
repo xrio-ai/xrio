@@ -351,14 +351,20 @@ const unreadable = (backend: SearchBackendName, page: number, reason: string, me
   })
 
 /**
- * `error`, of a results page's Fetch, without the page's URL: a refused page
- * is named by its URL in the Fetch's own message, without its query but
- * with its path, which a redirect can make hold the Search's query, the
- * caller's text. Every field but the message, and the URL a refusal of the
- * Guard names, which keeps its origin alone, is kept.
+ * `message`, of a results page's Fetch, without the page's URL: a page is
+ * named by its URL in the Fetch's own message, without its query but with
+ * its path, which a redirect can make hold the Search's query, the caller's
+ * text.
+ */
+const withoutPageUrlIn = (message: string) => message.replace(/\bhttps?:\/\/\S+/giu, "the results page")
+
+/**
+ * `error`, of a results page's Fetch, without the page's URL
+ * (`withoutPageUrlIn`). Every field but the message, and the URL a refusal
+ * of the Guard names, which keeps its origin alone, is kept.
  */
 const withoutPageUrl = (error: FetchError): FetchError => {
-  const message = error.message.replace(/\bhttps?:\/\/\S+/giu, "the results page")
+  const message = withoutPageUrlIn(error.message)
   if (error._tag === "ForbiddenTarget") {
     const url = URL.parse(error.url)
     return new ForbiddenTarget({ message, url: url === null ? "" : url.origin })
@@ -416,8 +422,19 @@ const endingOf = (exit: Exit.Exit<FetchResponse, { readonly _tag: string }>): st
  * caller only through the error's own `meta`, since the run's total is
  * reported with a Search's results alone.
  */
-const costOf = (error: FetchError | UnreadableResultsPage): ReadonlyArray<FetchCost> =>
-  error._tag === "ForbiddenTarget" || error.meta === undefined ? [] : [error.meta.cost]
+const costOf = (error: FetchError | UnreadableResultsPage | PageHeld): ReadonlyArray<FetchCost> =>
+  error._tag === "ForbiddenTarget" || error._tag === "PageHeld" || error.meta === undefined ? [] : [error.meta.cost]
+
+/**
+ * A results page's Fetch that ended with `timeout`, before any attempt
+ * began, because its Site's limits, as a refusal's `Retry-After`, gave it no
+ * turn in its time, as the Fetcher tells it (`HeldPageOptions`): of the ways
+ * a page's Fetch ends with `Timeout` before it began, the one that is the
+ * site's answer, not this machine's state, as a Session not prepared in
+ * time is, so the one that ends a backend's try with time left for the
+ * next. The Search's caller gets `timeout`.
+ */
+class PageHeld extends Schema.TaggedError<PageHeld>()("PageHeld", { timeout: Timeout }) {}
 
 /** The errors of a page asked for as the server sends it that have it asked for again as a browser builds it. */
 type SentPageError = Blocked | UnreadableResultsPage | NavigationFailed | Timeout
@@ -464,14 +481,15 @@ const afterEarlierPages = (refusal: Blocked, earlier: number) =>
  * next backend may answer: with `Blocked`, the site having refused it or its
  * page having twice not answered the query; with `UnreadableResultsPage`,
  * its page being one the backend could not read in either of its forms; or
- * with `Timeout` without `meta` before the Search's deadline, its page having
- * had no attempt because its Site's limits, as a refusal's `Retry-After`,
- * held it past the time left. The Search's own time gives `Timeout` only at
- * its deadline, and a page's Fetch that began an attempt gives it with
- * `meta`.
+ * with `PageHeld` before the Search's deadline, its page having had no
+ * attempt because its Site's limits, as a refusal's `Retry-After`, held it
+ * past the time left. A page whose Fetch ended with `Timeout` before it
+ * began for another reason, as a Session not prepared in time, ends the
+ * Search with that `Timeout`: the next backend's Session is prepared the
+ * same way.
  */
 const nextBackendMayAnswer = (
-  exit: Exit.Exit<SearchResponse, SearchError | InvalidRequest>,
+  exit: Exit.Exit<SearchResponse, SearchError | InvalidRequest | PageHeld>,
   now: number,
   time: SearchTime
 ) =>
@@ -479,7 +497,7 @@ const nextBackendMayAnswer = (
     Cause.findErrorOption(exit.cause),
     (error) =>
       error._tag === "Blocked" || error._tag === "UnreadableResultsPage" ||
-      (error._tag === "Timeout" && error.meta === undefined && now < time.deadline)
+      (error._tag === "PageHeld" && now < time.deadline)
   )
 
 /** The error of a Search whose time ran out. */
@@ -588,12 +606,19 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
             // to can hold it in its path or its host.
             urlHoldsCallerText: true,
             // The search engine's page, which the caller's request did not make.
-            pageRefused: ({ error, reason }) => unreadablePage(reason, error.meta)
+            pageRefused: ({ error, reason }) => unreadablePage(reason, error.meta),
+            // Told apart from the page's other ways of ending before it began.
+            pageHeld: (timeout) =>
+              new PageHeld({
+                timeout: new Timeout({ message: withoutPageUrlIn(timeout.message), timeoutMs: timeout.timeoutMs })
+              })
           }
         ).pipe(
           Effect.tap((answer) => Effect.sync(() => spent.push(answer.meta.cost))),
           Effect.tapError((error) => Effect.sync(() => spent.push(...costOf(error)))),
-          Effect.mapError((error) => error._tag === "UnreadableResultsPage" ? error : withoutPageUrl(error))
+          Effect.mapError((error) =>
+            error._tag === "UnreadableResultsPage" || error._tag === "PageHeld" ? error : withoutPageUrl(error)
+          )
         ),
       () => Effect.fail(timedOut(time))
     ).pipe(
@@ -708,9 +733,9 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * the page a browser builds in place of either is asked for as a first
    * page a browser builds is, degraded once and asked for once more before
    * it ends the Search. When the site refused the page as the server sent it
-   * and the page a browser builds gets no attempt in the Search's time, as
-   * when the site's `Retry-After` holds it, the Search ends with that
-   * refusal.
+   * and its Site's limits, as the site's `Retry-After`, hold the page a
+   * browser builds past the Search's time (`PageHeld`), the Search ends with
+   * that refusal.
    */
   const readPage = Effect.fn("Searcher.readPage")(function*(
     backend: SearchBackend,
@@ -739,6 +764,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // so that the Search ends with `Timeout` all the same. Any other error
     // ends the Search.
     const asSent = fetchPage(backend, query, url, actions, soFar, run, "sent").pipe(
+      // Held by its Site's limits, it ran out of its own time as any other.
+      Effect.catchTag("PageHeld", (held) => Effect.fail(held.timeout)),
       Effect.catchIf(
         (error): error is SentPageError =>
           error._tag === "Blocked" || error._tag === "UnreadableResultsPage" || error._tag === "NavigationFailed" ||
@@ -770,11 +797,11 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     const earlier = (setAside?.attempts ?? 0) + first.attempts
     const second = yield* built(earlier).pipe(
       // A Fetch whose Site the site's refusal holds past the page's time ends
-      // with `Timeout` before any attempt begins, and so without `meta`: the
-      // site's refusal, not the Search's time, ended the page, so the Search
-      // ends with it, and may be tried on the next backend in the time left.
+      // before any attempt begins (`PageHeld`): the site's refusal, not the
+      // Search's time, ended the page, so the Search ends with it, and may be
+      // tried on the next backend in the time left.
       Effect.catchIf(
-        (error) => refusal !== undefined && error._tag === "Timeout" && error.meta === undefined,
+        (error) => refusal !== undefined && error._tag === "PageHeld",
         (error) =>
           Effect.flatMap(
             Monotonic.nowExact,
@@ -887,7 +914,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // cut short nor drawn out by rounding. Only the closing of its span comes
     // after.
     if ((yield* Monotonic.nowExact) >= time.deadline) return yield* timedOut(time)
-    return yield* ended
+    return yield* Effect.mapError(ended, (error) => error._tag === "PageHeld" ? error.timeout : error)
   })
 
   return Searcher.of({ search })
