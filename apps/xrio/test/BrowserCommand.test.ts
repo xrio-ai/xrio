@@ -11,7 +11,22 @@ import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { macExecutable } from "@xrio-dev/engine/test/ReleaseFiles"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
-import { Duration, Effect, Exit, Fiber, FileSystem, Option, Result, Schedule, Schema, Sink, Stdio } from "effect"
+import {
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Option,
+  PlatformError,
+  Result,
+  Schedule,
+  Schema,
+  Sink,
+  Stdio
+} from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -41,6 +56,8 @@ import * as LocationDatabaseStep from "../src/LocationDatabaseStep.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
 import type * as PinnedBuild from "../src/PinnedBuild.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
+import { handClock } from "./LateClock.ts"
+import { logged } from "./Logged.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import {
   archiveOf,
@@ -3912,6 +3929,21 @@ const holdIn = (parent: string, afterClose: Duration.Duration) => {
   return { hold, ended }
 }
 
+/**
+ * The real file system, but that `refused` runs at each rename of an
+ * install's unpacked folder (`.installing-<token>`) that fails, before the
+ * failure is given.
+ */
+const onRefusedRename = (refused: Effect.Effect<void>) =>
+  Effect.updateService(FileSystem.FileSystem, (real) =>
+    FileSystem.FileSystem.of({
+      ...real,
+      rename: (from, to) =>
+        real.rename(from, to).pipe(
+          Effect.tapError(() => win32.basename(from).startsWith(".installing-") ? refused : Effect.void)
+        )
+    }))
+
 describe.runIf(process.platform === "win32")("the browser's install on Windows", () => {
   // On the live clock, as the build's start is waited for on it; long, as the stand-in and the decoys are copies of
   // Node.
@@ -3952,20 +3984,26 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
 
   // On the live clock, as the build's start and the hold are waited for on it.
   it.live(
-    "waits out another program's brief hold on a file in the build's folder, as a scanner's, and installs it",
+    "waits out another program's hold on a file in the build's folder, as a scanner's, and installs it",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
         const directory = win32.join(parent, "browsers")
-        // Held from the start until 3 s past the close, which the rename comes right after.
-        const { hold, ended } = holdIn(parent, Duration.seconds(3))
+        // Held until the folder's rename is seen refused, then let go, so that the install must try it again.
+        const { hold, ended } = holdIn(parent, Duration.minutes(2))
         const archive = yield* windowsArchiveOf(library, "answers", hold)
         const { list } = yield* releases([{ version: library, archive, executable: "chrome.exe" }])
         const { listUrl, runnable, usable } = yield* usableOf(list, library)
+        let refusals = 0
         const done = yield* BrowserBuilds.install(directory, library, usable, listUrl, runnable).pipe(
+          onRefusedRename(Effect.sync(() => {
+            refusals += 1
+            writeFileSync(hold.release, "")
+          })),
           Effect.ensuring(ended)
         )
+        assert.isAbove(refusals, 0, "the rename was never refused")
         assert.strictEqual(done.current, library)
         const installed = Option.getOrThrow(yield* BrowserBuilds.current(directory, runnable))
         assert.strictEqual(installed.executablePath, win32.join(realpathSync.native(directory), library, "chrome.exe"))
@@ -3976,7 +4014,7 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
 
   // On the live clock, as the build's start and the rename's tries are waited for on it.
   it.live(
-    "refuses a build whose folder another program holds past the wait, naming the folder, and keeps the build xrio ran",
+    "fails, naming the folder, where Windows refuses its rename past the wait, makes no default, and names what is left",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -3987,18 +4025,88 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         const archive = yield* windowsArchiveOf(library, "answers", hold)
         const { list } = yield* releases([{ version: library, archive, executable: "chrome.exe" }])
         const { listUrl, runnable, usable } = yield* usableOf(list, library)
-        const refused = yield* Effect.flip(BrowserBuilds.install(directory, library, usable, listUrl, runnable)).pipe(
-          Effect.ensuring(ended)
-        )
-        assert.match(
-          refused.message,
-          /\\\.installing-[0-9a-f]{12} could not be renamed within 10s: another program, such as a scanner, held a file in it/u
-        )
+        const { result, lines } = yield* logged(
+          BrowserBuilds.install(directory, library, usable, listUrl, runnable).pipe(Effect.provide(NodeServices.layer))
+        ).pipe(Effect.ensuring(ended))
+        assert.isTrue(Result.isFailure(result), "the build was installed")
+        if (Result.isFailure(result)) {
+          assert.match(
+            result.failure.message,
+            /Windows refused to rename \S+\\\.installing-[0-9a-f]{12} for 10s, as it does while another program, such as a scanner, holds a file in it: PermissionDenied/u
+          )
+        }
         assert.isTrue(Option.isNone(yield* BrowserBuilds.current(directory, runnable)), "a default was written")
         assert.notInclude(readdirSync(directory), library)
+        // The unpacked folder, which the hold kept from being deleted, named for the user to delete.
+        assert.isTrue(
+          lines.some(({ message }) => /\\\.installing-[0-9a-f]{12} could not be deleted/u.test(message)),
+          "nothing named the folder left"
+        )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 180_000 }
   )
+
+  // On the live clock, as the build's start and the rename's pause are waited for on it.
+  it.live(
+    "stops at once while it waits out a hold, letting go of the lock and making no default",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const directory = win32.join(parent, "browsers")
+        const { hold, ended } = holdIn(parent, Duration.minutes(2))
+        const archive = yield* windowsArchiveOf(library, "answers", hold)
+        const { list } = yield* releases([{ version: library, archive, executable: "chrome.exe" }])
+        const { listUrl, runnable, usable } = yield* usableOf(list, library)
+        const refused = yield* Deferred.make<void>()
+        const installing = yield* BrowserBuilds.install(directory, library, usable, listUrl, runnable).pipe(
+          onRefusedRename(Deferred.succeed(refused, undefined).pipe(Effect.asVoid)),
+          Effect.forkChild
+        )
+        yield* Deferred.await(refused)
+        const stopped = Date.now()
+        yield* Fiber.interrupt(installing).pipe(Effect.ensuring(ended))
+        // Within a pause, at most a second, and the cleanup: far short of the 10 s the tries would take.
+        assert.isBelow(Date.now() - stopped, 5_000, "the stop waited for the tries")
+        assert.isTrue(Option.isNone(yield* BrowserBuilds.current(directory, runnable)), "a default was written")
+        assert.notInclude(readdirSync(directory), library)
+        // The lock is free: another install takes it at once.
+        yield* OwnFiles.whileLocked(realpathSync.native(directory), ".lock", Duration.millis(500), "busy", Effect.void)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 180_000 }
+  )
+
+  it.effect("tries no rename past the wait, though Windows would let it go just after", () =>
+    Effect.gen(function*() {
+      // A clock moved by each pause alone, so that a rename takes no time.
+      const { clock, time } = handClock((moved) => (duration) =>
+        Effect.sync(() => {
+          moved.millis += Duration.toMillis(duration)
+        })
+      )
+      const tries: Array<number> = []
+      const fileSystem = FileSystem.makeNoop({
+        rename: (from) =>
+          Effect.suspend(() => {
+            tries.push(time.millis)
+            return time.millis < 10_200
+              ? Effect.fail(PlatformError.systemError({
+                _tag: "PermissionDenied",
+                module: "FileSystem",
+                method: "rename",
+                pathOrDescriptor: from
+              }))
+              : Effect.void
+          })
+      })
+      const refused = yield* Effect.flip(
+        BrowserBuilds.renameWhenFree("C:\\b\\.installing-0", "C:\\b\\1.0.0.0", (pause) => pause)
+      ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem), Effect.provideService(Clock.Clock, clock))
+      assert.include(refused.message, "Windows refused to rename C:\\b\\.installing-0 for 10s")
+      // Pauses of 50 ms doubling to 1 s, the last cut to the time left, and one try at the deadline itself.
+      assert.deepStrictEqual(tries.slice(0, 6), [0, 50, 150, 350, 750, 1_550])
+      assert.strictEqual(tries.at(-1), 10_000)
+    }))
 
   // On the live clock, as the browser's start is waited for on it.
   it.live(

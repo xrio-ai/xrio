@@ -14,7 +14,7 @@
  */
 import { Browser } from "@xrio-dev/driver"
 import { AccessList, ReleaseList, SessionPool, Storage, WindowsEntryCalls } from "@xrio-dev/engine"
-import { Clock, DateTime, Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect"
+import { DateTime, Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { open, realpath } from "node:fs/promises"
@@ -22,6 +22,7 @@ import { basename, sep, win32 } from "node:path"
 import type { AutoUpdateInstall } from "xrio-contract"
 import { joinedAsWritten } from "./Folders.ts"
 import * as OwnFiles from "./OwnFiles.ts"
+import * as SteadyClock from "./SteadyClock.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
 import * as WindowsSystem from "./WindowsSystem.ts"
 
@@ -701,7 +702,7 @@ const makeRemovable: (path: string) => Effect.Effect<void, never, FileSystem.Fil
   yield* Effect.forEach(names, (name) => makeRemovable(joinedAsWritten(path, name)), { discard: true })
 })
 
-/** How long an install's rename of its folder is tried again while another program holds a file in it, on Windows. */
+/** How long an install's rename of its folder is tried again while Windows refuses it as held, on Windows. */
 const heldLimit = Duration.seconds(10)
 
 /** The first pause between those tries, which doubles after each, up to `longestPause`. */
@@ -712,24 +713,26 @@ const longestPause = Duration.seconds(1)
 
 /**
  * Renames `from`, a folder of the install's own, to `to`. On Windows, a
- * rename fails `EPERM`, `EACCES` or `EBUSY` while another program holds a
- * file in the folder without letting it be deleted, as a scanner can for a
- * moment after the build it just unpacked has run. There, a rename that
- * fails so is tried again after a pause that doubles from `firstPause` to
- * `longestPause`, until `heldLimit` has passed since the first try, and then
- * fails, saying that another program held a file in the folder. Any other
- * failure, and any failure elsewhere, fails at once. Each pause runs through
- * `pause`, so that a caller in a step a stop does not cut can let a stop end
- * the wait, between tries, when nothing has been renamed.
+ * rename fails `EPERM`, `EACCES` or `EBUSY` while another program has a file
+ * in the folder open, as a scanner can for a moment after the build it just
+ * unpacked has run. There, a rename that fails so is tried again after a
+ * pause that doubles from `firstPause` to `longestPause`, each cut to the
+ * time left, until `heldLimit` has passed since the first try on a clock
+ * that only goes forward (`SteadyClock`), so that no try comes past it; then
+ * it fails with the last error, saying that Windows refused the rename for
+ * that long, as it does while another program holds a file in the folder.
+ * Any other failure, and any failure elsewhere, fails at once. Each pause
+ * runs through `pause`, so that a caller in a step a stop does not cut can
+ * let a stop end the wait, between tries, when nothing has been renamed.
  */
-const renameWhenFree = Effect.fn("BrowserBuilds.renameWhenFree")(function*(
+export const renameWhenFree = Effect.fn("BrowserBuilds.renameWhenFree")(function*(
   from: string,
   to: string,
   pause: (wait: Effect.Effect<void>) => Effect.Effect<void>
 ) {
   const fileSystem = yield* FileSystem.FileSystem
-  const started = yield* Clock.currentTimeMillis
-  let next = firstPause
+  const deadline = (yield* SteadyClock.now) + Duration.toMillis(heldLimit)
+  let next = Duration.toMillis(firstPause)
   for (;;) {
     const renamed = yield* Effect.result(fileSystem.rename(from, to))
     if (Result.isSuccess(renamed)) return renamed.success
@@ -737,14 +740,15 @@ const renameWhenFree = Effect.fn("BrowserBuilds.renameWhenFree")(function*(
     const held = process.platform === "win32"
       && (failure.reason._tag === "PermissionDenied" || failure.reason._tag === "Busy")
     if (!held) return yield* failure
-    if ((yield* Clock.currentTimeMillis) - started >= Duration.toMillis(heldLimit)) {
+    const left = deadline - (yield* SteadyClock.now)
+    if (left <= 0) {
       return yield* problem(
-        `${from} could not be renamed within ${Duration.format(heldLimit)}: another program, such as a scanner, held `
-          + `a file in it (${failure.message})`
+        `Windows refused to rename ${from} for ${Duration.format(heldLimit)}, as it does while another program, such `
+          + `as a scanner, holds a file in it: ${failure.message}`
       )
     }
-    yield* pause(Effect.sleep(next))
-    next = Duration.min(Duration.times(next, 2), longestPause)
+    yield* pause(Effect.sleep(Duration.millis(Math.min(next, left))))
+    next = Math.min(next * 2, Duration.toMillis(longestPause))
   }
 })
 
@@ -989,8 +993,9 @@ const startTimeout = Duration.seconds(30)
  *   (`currentName`) names it, its build's identifier and its archive's
  *   SHA-256 (`pointTo`), each by a rename, all as one step a stop does not
  *   cut. On Windows, the folder's rename waits out another program, such as
- *   a scanner, that holds a file in it, for up to 10 seconds, and is then
- *   refused, saying so (`renameWhenFree`); a stop ends that wait. The default of a release that runs other builds, or of one on
+ *   a scanner, that holds a file in it, for up to 10 seconds, and then
+ *   fails, saying that Windows refused it (`renameWhenFree`); a stop ends
+ *   that wait. The default of a release that runs other builds, or of one on
  *   another platform, is left as it is. So an install that fails or is
  *   stopped leaves `xrio` running the old build or the new one whole, never
  *   part of one. A loss of power soon after can still leave the build's own
@@ -1000,7 +1005,11 @@ const startTimeout = Duration.seconds(30)
  * `BuildLibraryRefused`, anything else with a problem that says why. Whatever
  * fails, or stops it, the archive and the unpacked folder are deleted, and so
  * is the folder this install placed if it never became current, while the
- * lock is still held; the build `xrio` ran is kept. What opening the browser
+ * lock is still held; the build `xrio` ran is kept. Of the archive and the
+ * unpacked folder, what the system does not let it delete, as a folder
+ * another program still holds a file in on Windows, a warning names, for
+ * the user to delete once no program holds it: no later install can tell it
+ * from one that an install still running uses. What opening the browser
  * directory made or changed stays (`openForBuilds`). Every build already
  * installed stays, a build a default file names that cannot be run among
  * them, since an Engine still running may be running one. Gives the
@@ -1133,6 +1142,18 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     Effect.mapError((error) =>
       error._tag === "BuildLibraryRefused" ? error : problem(notInstalled(version, error.message))
     ),
-    Effect.ensuring(Effect.all([removed(archive), removed(unpacked)], { discard: true }))
+    Effect.ensuring(Effect.gen(function*() {
+      yield* Effect.all([removed(archive), removed(unpacked)], { discard: true })
+      const left = yield* Effect.filter(
+        [archive, unpacked],
+        (path) => fileSystem.exists(path).pipe(Effect.orElseSucceed(() => false))
+      )
+      if (left.length > 0) {
+        yield* Effect.logWarning(
+          `${left.join(" and ")} could not be deleted, as while another program, such as a scanner, holds a file in `
+            + `it: delete it once no program does`
+        )
+      }
+    }))
   )
 })
