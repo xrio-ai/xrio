@@ -145,14 +145,29 @@ const setAndFastFail = Effect.fn("CrashDumps.setAndFastFail")(function*(target: 
   yield* Page.open(yield* BrowserContext.make(launched))
   const subType = "subType" in target ? target.subType : undefined
   const tree = yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir)
-  const listed = tree.find((read) =>
+  const candidates = tree.filter((read) =>
     WindowsCrashes.processType(read.arguments) === target.type &&
     (subType === undefined || WindowsCrashes.switchValue(read.arguments, "--utility-sub-type") === subType)
   )
-  assert.isDefined(listed, `the launch runs ${target.name}`)
-  const process = yield* WindowsCrashes.openToFault(listed.id, launched.userDataDir, target.type, subType)
-  yield* process.setErrorMode(getLongPathNameMode)
-  const errorMode = yield* process.errorMode
+  assert.isNotEmpty(candidates, `the launch runs ${target.name}`)
+  // The first of them that still runs when its error mode is set: a process
+  // the browser ends meanwhile, as a spare renderer, is passed over.
+  let chosen: { readonly process: WindowsCrashes.Faultable; readonly errorMode: number } | undefined
+  for (const candidate of candidates) {
+    const attempt = yield* WindowsCrashes.openToFault(candidate.id, launched.userDataDir, target.type, subType).pipe(
+      Effect.tap((opened) => opened.setErrorMode(getLongPathNameMode)),
+      Effect.flatMap((opened) =>
+        Effect.map(opened.errorMode, (errorMode) => Option.some({ process: opened, errorMode }))
+      ),
+      Effect.catchTag("ProcessEnded", () => Effect.succeed(Option.none()))
+    )
+    if (Option.isSome(attempt)) {
+      chosen = attempt.value
+      break
+    }
+  }
+  assert.isDefined(chosen, `${target.name} ran until the case set its error mode`)
+  const { process, errorMode } = chosen
   const ids = WindowsCrashes.launchIds(tree, [process.id])
   const before = yield* dumpPlaces(launched, ids)
   yield* process.fault("fast fail")

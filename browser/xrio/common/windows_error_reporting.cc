@@ -53,12 +53,19 @@ bool IsThisProcess(HANDLE process) {
 // The error mode `information` holds with SEM_NOGPFAULTERRORBOX added, or
 // false when it cannot be read, as when a caller passed memory it does not
 // have, which the original call then refuses as it would without the hook.
+// It is read with ReadProcessMemory, which checks the address and fails,
+// rather than by a load under __try, which clang does not guarantee to
+// catch when the load faults in the same function. The thread's last error,
+// which a failed read sets, is put back.
 bool WithNoFaultErrorBox(PVOID information, ULONG* mode) {
-  __try {
-    *mode = *static_cast<const ULONG*>(information) | SEM_NOGPFAULTERRORBOX;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  const DWORD last_error = ::GetLastError();
+  const bool read = ::ReadProcessMemory(::GetCurrentProcess(), information,
+                                        mode, sizeof(*mode), nullptr);
+  ::SetLastError(last_error);
+  if (!read) {
     return false;
   }
+  *mode |= SEM_NOGPFAULTERRORBOX;
   return true;
 }
 

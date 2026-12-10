@@ -20,6 +20,15 @@ class WindowsCrashError extends Schema.TaggedError<WindowsCrashError>()("Windows
   message: Schema.String
 }) {}
 
+/**
+ * The process a case asked for had ended, before Windows opened it or before
+ * a thread could be started in it, as a spare renderer the browser ends may
+ * have; a case may pass over it to another of its type.
+ */
+export class ProcessEnded extends Schema.TaggedError<ProcessEnded>()("ProcessEnded", {
+  message: Schema.String
+}) {}
+
 // What `node:ffi` takes for the functions below, in their C order, by the
 // library that holds them, beside the launcher's own, which open, wait for
 // and close a process's handle. A handle or an address is a pointer, which
@@ -479,9 +488,14 @@ type ThreadFunctions = Pick<
 const exported = (kernel: ThreadFunctions, module: string, name: string) =>
   kernel.GetProcAddress(kernel.GetModuleHandleW(wide(module)), Buffer.from(`${name}\0`, "latin1"))
 
+/** How long, in milliseconds, a process that refused a thread is given to show that it has ended. */
+const ENDING_BOUND = 1000
+
 /**
  * Starts a thread at `start` in process `id`, open as `handle`, with
- * `parameter`, and gives the thread's handle, which the caller closes.
+ * `parameter`, and gives the thread's handle, which the caller closes. A
+ * process that refuses the thread because Windows is ending it is signalled
+ * within `ENDING_BOUND`, and is then told apart as one that has ended.
  */
 const startThread = Effect.fn("WindowsCrashes.startThread")(function*(
   kernel: ThreadFunctions,
@@ -491,8 +505,10 @@ const startThread = Effect.fn("WindowsCrashes.startThread")(function*(
   parameter: bigint
 ) {
   const thread = kernel.CreateRemoteThread(handle, 0n, 0n, start, parameter, 0, 0n)
-  if (thread === 0n) return yield* new WindowsCrashError({ message: `Windows started no thread in process ${id}` })
-  return thread
+  if (thread !== 0n) return thread
+  return yield* kernel.WaitForSingleObject(handle, ENDING_BOUND) === WAIT_OBJECT_0
+    ? new ProcessEnded({ message: `process ${id} has ended` })
+    : new WindowsCrashError({ message: `Windows started no thread in process ${id}, which still runs` })
 })
 
 /** Starts a thread in process `id`, open as `handle`, that crashes it as `fault` says. */
@@ -521,7 +537,7 @@ interface Handler {
   /** Whether it was started to start a second handler that monitors it (`--monitor-self`). */
   readonly monitored: boolean
   /** Starts a thread in it at the address `fault` names. */
-  readonly fault: (fault: Fault) => Effect.Effect<void, WindowsCrashError>
+  readonly fault: (fault: Fault) => Effect.Effect<void, WindowsCrashError | ProcessEnded>
   /** Whether it has ended. */
   readonly ended: () => boolean
 }
@@ -552,11 +568,9 @@ const openChecked = Effect.fn("WindowsCrashes.openChecked")(function*(
     (result) => result._tag === "Opened" ? Effect.sync(() => functions.kernel.CloseHandle(result.handle)) : Effect.void
   )
   if (opened._tag === "Unopened") {
-    return yield* new WindowsCrashError({
-      message: opened.status === STATUS_INVALID_CID
-        ? `process ${id} has ended`
-        : `Windows did not open process ${id}: ${hex(opened.status)}`
-    })
+    return yield* opened.status === STATUS_INVALID_CID
+      ? new ProcessEnded({ message: `process ${id} has ended` })
+      : new WindowsCrashError({ message: `Windows did not open process ${id}: ${hex(opened.status)}` })
   }
   const { handle } = opened
   const line = commandLineOn(functions, handle)
@@ -699,16 +713,16 @@ export const followProcess = Effect.fn("WindowsCrashes.followProcess")(function*
  * code would, reads it back, crashes it, and follows it to its end, all on
  * that handle, so that no process that takes its ID is acted on.
  */
-interface Faultable extends Followed {
+export interface Faultable extends Followed {
   /**
    * Runs `SetErrorMode(mode)` on a thread of its own in the process, as a
    * call of the process's would, and waits for that thread to end.
    */
-  readonly setErrorMode: (mode: number) => Effect.Effect<void, WindowsCrashError>
+  readonly setErrorMode: (mode: number) => Effect.Effect<void, WindowsCrashError | ProcessEnded>
   /** Its error mode, as `GetErrorMode` would give it there. */
   readonly errorMode: Effect.Effect<number, WindowsCrashError>
   /** Starts a thread in it that crashes it as `fault` says. */
-  readonly fault: (fault: Fault) => Effect.Effect<void, WindowsCrashError>
+  readonly fault: (fault: Fault) => Effect.Effect<void, WindowsCrashError | ProcessEnded>
 }
 
 /** What opening, checking, faulting and following a process of a launch's calls. */

@@ -206,9 +206,15 @@ const following = (commandLine: string, exitCode: number) => {
  * Windows' functions for crashing a process, as stand-ins: one process,
  * `commandLine`, open as handle 0x44, whose error mode the kernel keeps as
  * `kernelMode`; each thread started in it is handle 0x88, and has ended when
- * waited for unless `threadsEnd` is false.
+ * waited for unless `threadsEnd` is false. With `refuses`, Windows starts no
+ * thread in it, and the process reads as `refuses` says when waited for.
  */
-const faulting = (commandLine: string, kernelMode: number, threadsEnd = true) => {
+const faulting = (
+  commandLine: string,
+  kernelMode: number,
+  threadsEnd = true,
+  refuses?: "having ended" | "still running"
+) => {
   const threads: Array<{ readonly process: bigint; readonly start: bigint; readonly parameter: bigint }> = []
   const closed: Array<bigint> = []
   const base = 0x7ff0_0000n
@@ -218,8 +224,10 @@ const faulting = (commandLine: string, kernelMode: number, threadsEnd = true) =>
         closed.push(handle)
         return 1
       },
-      WaitForSingleObject: (handle) => handle === 0x88n && threadsEnd ? 0 : 0x102,
+      WaitForSingleObject: (handle) =>
+        handle === 0x88n ? (threadsEnd ? 0 : 0x102) : refuses === "having ended" ? 0 : 0x102,
       CreateRemoteThread: (process, _security, _stackSize, start, parameter) => {
+        if (refuses !== undefined) return 0n
         threads.push({ process, start, parameter })
         return 0x88n
       },
@@ -536,6 +544,26 @@ describe("WindowsCrashes", () => {
         assert.include(error.message, "is not a --type=utility --utility-sub-type=network.mojom.NetworkService process")
         assert.deepStrictEqual(threads, [])
         assert.deepStrictEqual(closed, [0x44n], "the process's handle is closed")
+      }
+    }))
+
+  it.effect("tells a process that refused a thread because it has ended from one that still runs", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      const line = `D:\\b\\chrome.exe --type=renderer --user-data-dir=${userDataDir}`
+      for (const refuses of ["having ended", "still running"] as const) {
+        const { functions } = faulting(line, 0x8002, true, refuses)
+        const error = yield* Effect.flip(Effect.scoped(Effect.gen(function*() {
+          const renderer = yield* openToFaultWith(functions, 4200, userDataDir, "renderer")
+          yield* renderer.setErrorMode(0x8001)
+        })))
+        if (refuses === "having ended") {
+          assert.strictEqual(error._tag, "ProcessEnded")
+          assert.include(error.message, "has ended")
+        } else {
+          assert.strictEqual(error._tag, "WindowsCrashError")
+          assert.include(error.message, "which still runs")
+        }
       }
     }))
 
