@@ -3,6 +3,14 @@ import { Effect } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { gzipSync } from "node:zlib"
 
+/**
+ * A script that keeps three requests open once the page has loaded, one more
+ * than the network going quiet allows, so that it never does.
+ */
+const keptBusy = `<script>
+addEventListener("load", () => { for (let i = 0; i < 3; i++) fetch("/hang", { cache: "no-store" }).catch(() => {}) })
+</script>`
+
 const html = (body: string) => `<!DOCTYPE html><html><head><title>Test</title></head><body>${body}</body></html>`
 
 const send = (response: ServerResponse, status: number, body: string, headers: Record<string, string> = {}) => {
@@ -1217,6 +1225,19 @@ root.innerHTML = '<div style="width: 200px; height: 40px; background: silver"></
       return response.end()
     case "/script-redirect":
       return send(response, 200, "<script>location.replace(\"/final\")</script>")
+    case "/kept-busy":
+      return send(response, 200, `<p id="ready">Busy</p>${keptBusy}`)
+    case "/kept-busy-replaced":
+      return send(
+        response,
+        200,
+        `<p id="ready">Replaced</p>${keptBusy}<script>
+addEventListener("load", () => setTimeout(() => location.replace("/kept-busy-final"), 300))
+</script>`
+      )
+    case "/kept-busy-final":
+      // Answered after the hold a test gives `readyAfterLoad`, so that the page it replaces is still current then.
+      return void setTimeout(() => send(response, 200, `<p id="ready">Final</p>${keptBusy}`), 1_500)
     case "/final":
       return send(response, 200, "<p id=\"marker\">Final</p>")
     case "/empty-403":

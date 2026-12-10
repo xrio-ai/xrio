@@ -211,6 +211,35 @@ export interface NavigateOptions {
    * does not know.
    */
   readonly through?: Through
+  /**
+   * Ends the wait before the network goes quiet, for a page whose own markup
+   * says it is ready (`ReadyAfterLoad`). The network going quiet still ends
+   * it, whichever comes first, so the wait is never longer than without it.
+   */
+  readonly readyAfterLoad?: ReadyAfterLoad
+}
+
+/**
+ * When a page is ready before its network goes quiet: its current
+ * document's `load` event has fired; the page's main frame has neither
+ * asked to go to another document nor asked for one in the `heldMs` since,
+ * as it would for one a script of the page goes on to; the document holds an
+ * element `selector` names; and `accepts`, given the document's HTML then,
+ * as `contentWithin` reads it up to `maxHtmlBytes`, and its URL, takes it as
+ * it stands. A document that begins in its place starts the hold again from
+ * its own load. A check that fails, as on a document going away, or HTML
+ * past its bound, counts as not ready, so that the wait ends otherwise.
+ */
+export interface ReadyAfterLoad {
+  readonly selector: string
+  readonly heldMs: number
+  readonly maxHtmlBytes: BodyBytes
+  /**
+   * Whether the document, as `html` at `url`, can be read as it stands: a
+   * quick check with no effects, which runs on the connection's caller. One
+   * that throws counts as not taking it.
+   */
+  readonly accepts: (html: string, url: string) => boolean
 }
 
 /** A page a navigation is sent through (`NavigateOptions.through`). */
@@ -849,10 +878,105 @@ const timeoutUnlessEnded = (page: Page, during: string, duration: Duration.Input
     )
   )
 
+/** How often `readyAfterLoad` looks at the page once its load has been held long enough. */
+const readyCheckMs = 100
+
+/**
+ * Whether a frame of the page is on its way to another document, as
+ * `pendingDocuments` hears it: asked to go to one, or asked for one, by the
+ * frame's id, until a document commits there or the frame stops loading.
+ */
+type PendingDocuments = (frameId: string, current: Network.LoaderId) => boolean
+
+/**
+ * Hears, until the calling scope closes, each frame of `page` that asks to
+ * go to another document (`Page.frameRequestedNavigation`, as a script's
+ * `location.replace` makes) or asks for one (a document's request), from
+ * then until a document commits there or the frame stops loading. Each event
+ * is taken as the connection reads it, so that one the browser sent before
+ * it answered a command is heard before that answer. Started before a
+ * navigation, so that a request the browser reports before it answers the
+ * navigation is heard too. Gives whether a frame is on its way to a document
+ * other than `current`.
+ */
+const pendingDocuments = Effect.fn("Page.pendingDocuments")(function*(page: Page) {
+  const requested = new Set<string>()
+  const asked = new Map<string, Network.LoaderId>()
+  yield* page.observe(
+    ["Page.frameRequestedNavigation", "Network.requestWillBeSent", "Page.frameNavigated", "Page.frameStoppedLoading"],
+    (item) => {
+      if (item.method === "Page.frameRequestedNavigation") {
+        if (item.params.disposition === "currentTab") requested.add(item.params.frameId)
+      } else if (item.method === "Network.requestWillBeSent") {
+        const { frameId, loaderId, type } = item.params
+        if (type === "Document" && frameId !== undefined) asked.set(frameId, loaderId)
+      } else if (item.method === "Page.frameNavigated") {
+        requested.delete(item.params.frame.id)
+      } else {
+        requested.delete(item.params.frameId)
+        asked.delete(item.params.frameId)
+      }
+    }
+  )
+  const pending: PendingDocuments = (frameId, current) => {
+    const other = asked.get(frameId)
+    return requested.has(frameId) || (other !== undefined && other !== current)
+  }
+  return pending
+})
+
+/**
+ * Waits until the page navigated in `frameId` is ready as `ready` says
+ * (`ReadyAfterLoad`), as `navigate`'s events record it in `progress` and
+ * `loaded`, and `pending` the documents its frames are on their way to: one
+ * the main frame is on its way to in place of the current document holds
+ * the wait, though it has not yet begun. The page is looked at again after
+ * its document is checked, so that a document asked for or begun during the
+ * check is not taken for the one checked. Never fails: it ends only once the
+ * page is ready.
+ */
+const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
+  page: Page,
+  frameId: PageDomain.FrameId,
+  progress: Ref.Ref<Progress>,
+  loaded: Ref.Ref<{ readonly loaderId: Network.LoaderId; readonly atMs: number } | undefined>,
+  pending: PendingDocuments,
+  ready: ReadyAfterLoad
+) {
+  // The current document's load, when it has loaded and the frame is on its way to no other document since.
+  const heldSince = Effect.gen(function*() {
+    const current = yield* Ref.get(progress)
+    const load = yield* Ref.get(loaded)
+    return load !== undefined && load.loaderId === current.loaderId && !pending(frameId, current.loaderId)
+      ? load
+      : undefined
+  })
+  // Whether the document holds the selector's element, and its HTML at its URL is taken as it stands.
+  const accepted = Effect.gen(function*() {
+    if (!(yield* hasSelector(page, ready.selector))) return false
+    const html = yield* contentWithin(page, ready.maxHtmlBytes)
+    const { url } = yield* Ref.get(progress)
+    return yield* Effect.try(() => ready.accepts(html, url))
+  }).pipe(Effect.orElseSucceed(() => false))
+  while (true) {
+    const load = yield* heldSince
+    if (load !== undefined) {
+      const left = load.atMs + ready.heldMs - (yield* nowMs)
+      if (left > 0) {
+        yield* Effect.sleep(Duration.millis(Math.min(left, readyCheckMs)))
+        continue
+      }
+      if ((yield* accepted) && (yield* heldSince)?.loaderId === load.loaderId) return
+    }
+    yield* Effect.sleep(Duration.millis(readyCheckMs))
+  }
+})
+
 /**
  * Navigates the page and waits for it to load and the network to go quiet,
- * following redirects, scripted ones included, to the final document, for at
- * most `maxWait`, or for a failed navigation as `maxWait` describes. A page
+ * or until it is ready as `readyAfterLoad` says, if sooner, following
+ * redirects, scripted ones included, to the final document, for at most
+ * `maxWait`, or for a failed navigation as `maxWait` describes. A page
  * that answers with an HTTP error is a navigation with that response. Once
  * the page has loaded, it also waits, for at most two seconds and within
  * `maxWait`, until the browser answers the commands it handles itself for the
@@ -868,6 +992,8 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     // One subscription, so that events arrive in the browser's order, made
     // before navigating, so that none is missed.
     const events = yield* page.listenAll(navigationEvents)
+    // The documents the page's frames are on their way to, heard from before the navigation, for `readyAfterLoad`.
+    const pending = options.readyAfterLoad === undefined ? undefined : yield* pendingDocuments(page)
     const sentRequests = yield* watchSentRequests(page)
     // A crashed renderer leaves the navigation's command unanswered, which
     // would otherwise wait out `maxWait`: the crash ends it at once.
@@ -914,23 +1040,46 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       errorPage: false,
       crashed: false
     })
+    // When the current document's load event fired, on the monotonic clock, for `readyAfterLoad`.
+    const loaded = yield* Ref.make<{ readonly loaderId: Network.LoaderId; readonly atMs: number } | undefined>(
+      undefined
+    )
+    const ready = options.readyAfterLoad === undefined || pending === undefined
+      ? Effect.never
+      : readyAfterLoad(page, started.frameId, progress, loaded, pending, options.readyAfterLoad)
     const settled = yield* Effect.gen(function*() {
-      yield* Effect.raceFirst(
+      const readyFirst = yield* Effect.raceFirst(
         events.pipe(
-          Stream.mapEffect((item) => Ref.updateAndGet(progress, (current) => advance(current, item))),
+          Stream.mapEffect((item) =>
+            Effect.tap(
+              Ref.updateAndGet(progress, (current) => advance(current, item)),
+              (current) =>
+                current.lifecycle.has("load")
+                  ? Effect.flatMap(nowMs, (atMs) =>
+                    Ref.update(
+                      loaded,
+                      (before) => before?.loaderId === current.loaderId ? before : { loaderId: current.loaderId, atMs }
+                    ))
+                  : Effect.void
+            )
+          ),
           Stream.takeUntil((current) => current.crashed || isSettled(current, until)),
-          Stream.runDrain
+          Stream.runDrain,
+          Effect.as(false)
         ),
-        // The page's end as soon as the connection reads it, though the events that came before it are still
-        // being read: a page that has gone gives nothing more to wait for.
-        page.ended("Page.navigate")
+        Effect.raceFirst(
+          // The page's end as soon as the connection reads it, though the events that came before it are still
+          // being read: a page that has gone gives nothing more to wait for.
+          Effect.as(page.ended("Page.navigate"), false),
+          Effect.as(ready, true)
+        )
       )
       const reached = yield* Ref.get(progress)
       if (reached.crashed) return yield* new PageCrashed({ url })
       // The events end before the page settles only when the connection
       // closes or the page has gone, as when it closed, which the channel
       // tells without a command the browser might leave unanswered.
-      if (!isSettled(reached, until)) return yield* page.ended("Page.navigate")
+      if (!readyFirst && !isSettled(reached, until)) return yield* page.ended("Page.navigate")
       // The browser answers the page's history itself, not the renderer; the
       // read races the crash still, should a browser leave it unanswered once
       // the renderer has gone.

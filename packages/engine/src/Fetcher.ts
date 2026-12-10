@@ -141,7 +141,18 @@ export interface FetchOptions {
    * not told so names a URL without its query, fragment and credentials.
    */
   readonly urlHoldsCallerText?: boolean
+  /**
+   * When a page a browser loads is ready before its network goes quiet, as
+   * one whose own markup says so (`Page.ReadyAfterLoad`), its HTML checked up
+   * to the most the Fetcher reads of a page: each attempt's navigation in
+   * `headless` or `headed` then ends at whichever comes first. A page in
+   * `http` Mode waits for no network, and takes none.
+   */
+  readonly readyAfterLoad?: ReadyAfterLoad
 }
+
+/** When a page a browser loads is ready before its network goes quiet (`FetchOptions.readyAfterLoad`). */
+export type ReadyAfterLoad = Omit<Page.ReadyAfterLoad, "maxHtmlBytes">
 
 /**
  * What a redirect's judge fails with to refuse it in a Fetch of a page
@@ -4439,7 +4450,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * response the site's answer as its headers arrive. A navigation the
    * browser could not load at all is returned, for the attempt to fail with,
    * and so are a renderer that crashed while loading it and a page that gave
-   * no answer by the time `plan` gives it. The request's wait condition and
+   * no answer by the time `plan` gives it. The navigation ends at network
+   * quiet, or sooner once the page is ready as `readyAfterLoad` says, when
+   * given. The request's wait condition and
    * actions, if any, are prepared from before the navigation, so that a
    * selector the browser cannot read fails before the page is asked for.
    */
@@ -4450,7 +4463,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
       turn: Turn,
       deadline: Monotonic.Moment,
       plan: AttemptPlan,
-      refused: (refusal: Refused) => void
+      refused: (refusal: Refused) => void,
+      readyAfterLoad: ReadyAfterLoad | undefined
     ) {
       yield* checkTimeLeft(request, turn)
       const page = yield* session.openPage
@@ -4520,7 +4534,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
             {
               maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
               ...arrival,
-              onNavigating: plan.pageAskedFor
+              onNavigating: plan.pageAskedFor,
+              ...(readyAfterLoad === undefined
+                ? {}
+                : { readyAfterLoad: { ...readyAfterLoad, maxHtmlBytes: maxHtmlAnswerBytes } })
             },
             answers,
             () => redirectRefused,
@@ -5041,10 +5058,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
     deadline: Monotonic.Moment,
     keep: KeepRead,
     mode: "headless" | "headed",
-    refused: (refusal: Refused) => void
+    refused: (refusal: Refused) => void,
+    readyAfterLoad: ReadyAfterLoad | undefined
   ) =>
     Effect.fn("Fetcher.loadedPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
-      const loaded = yield* whileSetUp(session, navigateIn(request, session, turn, deadline, plan, refused))
+      const loaded = yield* whileSetUp(
+        session,
+        navigateIn(request, session, turn, deadline, plan, refused, readyAfterLoad)
+      )
       const { actions, bodies, ready } = loaded
       let beforeInput: Learned | undefined
       let learned = false
@@ -5304,7 +5325,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     requestId: string,
     whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>,
     mayFollow: AttemptPlan["mayFollow"],
-    pageRefused: RefusedPageOptions<P>["pageRefused"]
+    pageRefused: RefusedPageOptions<P>["pageRefused"],
+    readyAfterLoad: ReadyAfterLoad | undefined
   ) {
     const elapsed = yield* Stopwatch.start
     const { timeoutMs, url } = request
@@ -5353,7 +5375,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             plan: AttemptPlan
           ) => Effect.Effect<Fetched, AttemptError, Scope.Scope> = mode === "http"
             ? heldPage(request, deadline, keep, refuse)
-            : loadedPage(request, deadline, keep, mode, refuse)
+            : loadedPage(request, deadline, keep, mode, refuse, readyAfterLoad)
           const refused = (refusal: Refusal | undefined) =>
             settle(
               refusal === undefined
@@ -5558,7 +5580,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
   ) =>
     Effect.suspend(() => {
       const requestId = options.requestId ?? randomUUID()
-      const fetched = run(request, requestId, whenNoTurn, mayFollow, options.pageRefused).pipe(
+      const fetched = run(request, requestId, whenNoTurn, mayFollow, options.pageRefused, options.readyAfterLoad).pipe(
         Telemetry.timeFetch(request.url),
         Effect.annotateLogs({ requestId })
       )
