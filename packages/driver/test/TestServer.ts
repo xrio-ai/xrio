@@ -8,7 +8,7 @@ import { gzipSync } from "node:zlib"
  * than the network going quiet allows, so that it never does.
  */
 const keptBusy = `<script>
-addEventListener("load", () => { for (let i = 0; i < 3; i++) fetch("/never", { cache: "no-store" }).catch(() => {}) })
+addEventListener("load", () => { for (let i = 0; i < 3; i++) fetch("/hang", { cache: "no-store" }).catch(() => {}) })
 </script>`
 
 const html = (body: string) => `<!DOCTYPE html><html><head><title>Test</title></head><body>${body}</body></html>`
@@ -1225,22 +1225,19 @@ root.innerHTML = '<div style="width: 200px; height: 40px; background: silver"></
       return response.end()
     case "/script-redirect":
       return send(response, 200, "<script>location.replace(\"/final\")</script>")
-    case "/busy":
+    case "/kept-busy":
       return send(response, 200, `<p id="ready">Busy</p>${keptBusy}`)
-    case "/busy-replaced":
+    case "/kept-busy-replaced":
       return send(
         response,
         200,
         `<p id="ready">Replaced</p>${keptBusy}<script>
-addEventListener("load", () => setTimeout(() => location.replace("/busy-final"), 300))
+addEventListener("load", () => setTimeout(() => location.replace("/kept-busy-final"), 300))
 </script>`
       )
-    case "/busy-final":
+    case "/kept-busy-final":
       // Answered after the hold a test gives `readyAfterLoad`, so that the page it replaces is still current then.
       return void setTimeout(() => send(response, 200, `<p id="ready">Final</p>${keptBusy}`), 1_500)
-    case "/never":
-      // Never answered, so that the requests a page keeps open keep its network from going quiet.
-      return
     case "/final":
       return send(response, 200, "<p id=\"marker\">Final</p>")
     case "/empty-403":

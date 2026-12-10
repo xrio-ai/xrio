@@ -919,8 +919,9 @@ const readyAfterLoad = (
 
 /**
  * Navigates the page and waits for it to load and the network to go quiet,
- * following redirects, scripted ones included, to the final document, for at
- * most `maxWait`, or for a failed navigation as `maxWait` describes. A page
+ * or until it is ready as `readyAfterLoad` says, if sooner, following
+ * redirects, scripted ones included, to the final document, for at most
+ * `maxWait`, or for a failed navigation as `maxWait` describes. A page
  * that answers with an HTTP error is a navigation with that response. Once
  * the page has loaded, it also waits, for at most two seconds and within
  * `maxWait`, until the browser answers the commands it handles itself for the
@@ -993,12 +994,17 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       const readyFirst = yield* Effect.raceFirst(
         events.pipe(
           Stream.mapEffect((item) =>
-            Effect.tap(Ref.updateAndGet(progress, (current) => advance(current, item)), (current) =>
-              current.lifecycle.has("load")
-                ? Effect.flatMap(nowMs, (atMs) =>
-                  Ref.update(loaded, (before) =>
-                    before?.loaderId === current.loaderId ? before : { loaderId: current.loaderId, atMs }))
-                : Effect.void)
+            Effect.tap(
+              Ref.updateAndGet(progress, (current) => advance(current, item)),
+              (current) =>
+                current.lifecycle.has("load")
+                  ? Effect.flatMap(nowMs, (atMs) =>
+                    Ref.update(
+                      loaded,
+                      (before) => before?.loaderId === current.loaderId ? before : { loaderId: current.loaderId, atMs }
+                    ))
+                  : Effect.void
+            )
           ),
           Stream.takeUntil((current) => current.crashed || isSettled(current, until)),
           Stream.runDrain,

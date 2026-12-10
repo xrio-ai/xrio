@@ -495,7 +495,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         const server = yield* makeTestServer
         const page = yield* openPage()
         const startedMs = performance.now()
-        const navigation = yield* Page.navigate(page, `${server.origin}/busy`, {
+        const navigation = yield* Page.navigate(page, `${server.origin}/kept-busy`, {
           maxWait,
           readyAfterLoad: { selector: "#ready", heldMs: 200 }
         })
@@ -503,7 +503,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         assert.isBelow(performance.now() - startedMs, 5_000)
         assert.deepStrictEqual(
           [navigation.url, navigation.loaded, navigation.networkQuiet],
-          [`${server.origin}/busy`, true, false]
+          [`${server.origin}/kept-busy`, true, false]
         )
       })
   )
@@ -517,12 +517,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         const startedMs = performance.now()
         // The page asks for the next document 300 ms after its load, which answers 1.5 seconds later, so that the
         // hold ends while the page it replaces is still the current one.
-        const navigation = yield* Page.navigate(page, `${server.origin}/busy-replaced`, {
+        const navigation = yield* Page.navigate(page, `${server.origin}/kept-busy-replaced`, {
           maxWait,
           readyAfterLoad: { selector: "#ready", heldMs: 1_000 }
         })
         assert.isBelow(performance.now() - startedMs, 7_000)
-        assert.strictEqual(navigation.url, `${server.origin}/busy-final`)
+        assert.strictEqual(navigation.url, `${server.origin}/kept-busy-final`)
         assert.include(yield* Page.content(page), "Final")
       })
   )
