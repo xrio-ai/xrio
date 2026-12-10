@@ -219,37 +219,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Test the CLI
         run: |
-          left_out=(
-            # a folder made under the temporary folder named as the state
-            # directory, which the Engine refuses on Windows as one that was
-            # there before and is not private; modes, which Node
-            # gives as 0666 for a file it may write on Windows, held to 0600
-            # and 0644; an owner by user id; a folder named with a colon,
-            # which Windows does not allow; a folder removed, or renamed,
-            # while an entry in it is open, and a lock, a key file or a record
-            # replaced while it is read, which Windows does not let another
-            # open do as Linux does; and a socket's buffering, which on
-            # Windows orders the frames read otherwise.
-            apps/xrio/test/CdpEndpoint.test.ts
-            apps/xrio/test/EngineCommands.test.ts
-            apps/xrio/test/EngineOffLoopback.test.ts
-            apps/xrio/test/EngineRecord.test.ts
-            apps/xrio/test/FinderFileSystem.test.ts
-            apps/xrio/test/KeyFile.test.ts
-            apps/xrio/test/Sdk.test.ts
-            apps/xrio/test/ServeCommand.test.ts
-            # Paths written as Linux writes them, as settings, which Windows
-            # refuses as not fully qualified; PATH joined with :; a home such
-            # as /home/user; the hosted runner's size, whose warning that the
-            # Content workers could take more than half its memory comes
-            # before the line read.
-            apps/xrio/test/Cli.test.ts
-            apps/xrio/test/ConfigFile.test.ts
-            apps/xrio/test/Settings.test.ts
-            apps/xrio/test/SettingsComparable.test.ts
-          )
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 apps/xrio/ --except "${left_out[@]}"
+          node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 apps/xrio/
       - name: Test the contract
         if: ${{ !cancelled() }}
         run: |
@@ -265,14 +236,10 @@ jobs:
       - name: Test the Python SDK on Python 3.10 and 3.15, without an Engine
         if: ${{ !cancelled() }}
         run: |
-          left_out=(
-            # A child Python's output, which Windows writes with \r\n.
-            tests/test_stand_in.py::test_refuses_a_long_field_that_is_not_server_sent_events_in_time_of_its_length
-          )
           status=0
           for python in 3.10 3.15; do
             pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-            CI='' node infra/ci-runner/pytest-except.mjs "$python" --except "${left_out[@]}" || status=1
+            CI='' node infra/ci-runner/pytest-except.mjs "$python" || status=1
           done
           exit "$status"
       - name: Stop the listener watch
