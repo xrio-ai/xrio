@@ -129,12 +129,14 @@ export type SentPage =
   | {
     /**
      * Its results page holds its results as the server sends it, so that a
-     * Search that wants no more than `sentPageHolds` asks for its first page
-     * in `http` Mode first, which reads it far sooner than a browser builds
-     * it, and in the backend's Mode only when that page is refused, cannot
-     * be loaded or read, is degraded, or holds fewer results than the
-     * Search wants. A later page, and every page of a query that uses
-     * search syntax, a browser builds from the first.
+     * Search that wants no more than `sentPageHolds`, and has at least 10
+     * seconds, asks for its first page in `http` Mode first, which reads it
+     * far sooner than a browser builds it, its Fetch given at most a fifth of
+     * the Search's time, and in the backend's Mode only when that page is
+     * refused, cannot be loaded or read, its Fetch runs out of that time, is
+     * degraded, or holds fewer results than the Search wants. A later page,
+     * every page of a Search with less time, and every page of a query that
+     * uses search syntax, a browser builds from the first.
      */
     readonly readsSentPage: true
     /**

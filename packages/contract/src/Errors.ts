@@ -169,14 +169,16 @@ export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
   verdict: BlockVerdict,
   /**
    * Of a Fetch, the HTTP status of that attempt's response; of a Search's
-   * own, the second results page's.
+   * own, the last results page's.
    */
   status: Schema.Int,
   /**
    * Of a Fetch, every attempt it made, the first included, whatever each
    * ended with, to the last that began: an attempt the site sent no response
-   * to before the request's time ran out among them. Of a Search's own, the
-   * attempts of both its results pages' Fetches.
+   * to before the request's time ran out among them. Of a Search, the
+   * attempts of every Fetch of the results page it ended on, the page read
+   * first as the server sent it included, whether the site refused the last
+   * of them or none of them answered the query.
    */
   attempts: Schema.Int,
   /**

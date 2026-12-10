@@ -145,17 +145,20 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
    * How long the Search may take, in milliseconds, from 1,000 to 290,000,
    * 60,000 by default, every results page and attempt included. A Search
    * still running then ends with `Timeout`. With less than 10 seconds, every
-   * results page is read as a browser builds it; with more, a first page
-   * read first as the server sends it takes at most a fifth of the time, so
-   * that a Search whose browser pages would end in that last fifth can end
-   * with `Timeout` where one with no page as sent would have answered.
+   * results page is read as a browser builds it. With 10 seconds or more,
+   * the Fetch of a first page read first as the server sends it is given at
+   * most a fifth of the time, and the page is read after it, so that a
+   * Search whose browser pages would have ended within the time the page as
+   * sent took, its Fetch and its reading, can end with `Timeout` where one
+   * with no page as sent would have answered.
    */
   timeoutMs: timeoutMsField(
     "How long the Search may take, in milliseconds, every results page and attempt included. A Search with less "
-      + "than 10 seconds reads every results page as a browser builds it. With more, a first page read first as the "
-      + "server sends it, in http mode, takes at most a fifth of the Search's time, so a Search whose pages a "
-      + "browser builds would end within the last fifth of its time can end with timeout where one that read no "
-      + "page as sent would have answered"
+      + "than 10 seconds reads every results page as a browser builds it. With 10 seconds or more, the Fetch of a "
+      + "first page read first as the server sends it, in http mode, is given at most a fifth of the Search's time, "
+      + "and the page is read after it. A Search whose pages a browser builds would have ended within the time the "
+      + "page as sent took, its Fetch and its reading, can then end with timeout where one that read no page as sent "
+      + "would have answered"
   )
 }) {}
 
