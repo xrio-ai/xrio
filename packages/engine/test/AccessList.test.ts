@@ -19,8 +19,6 @@ import { recordedRelease } from "xrio-contract/test/Spellings"
 import { user } from "xrio-contract/test/StandIns"
 import { fromWindows, keepsOwnerOut, problemOf } from "xrio-contract/windows"
 import * as AccessList from "../src/AccessList.ts"
-import * as NodeFfi from "../src/NodeFfi.ts"
-import * as WindowsSecurity from "../src/WindowsSecurity.ts"
 import { icacls } from "./Icacls.ts"
 import * as WindowsCalls from "./WindowsCalls.ts"
 
@@ -939,17 +937,12 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
     withFolder((parent) =>
       Effect.gen(function*() {
         const identifier = yield* AccessList.user
-        // Made by Windows' own call with the private form's descriptor and nothing set after, the marking that
-        // follows it left out, so that its list lacks the mark Windows gives a list passed on automatically, as a
-        // failed marking leaves it: what is made in it still takes the folder's entries as inherited, which is what
-        // the walk judges.
+        // Made with the private form's descriptor and nothing set after, so that its list lacks the mark Windows
+        // gives a list passed on automatically, as a failed marking leaves it: what is made in it still takes the
+        // folder's entries as inherited, which is what the walk judges.
         const folder = join(parent, "described")
-        const functions = (yield* WindowsSecurity.functionsOf(folder, NodeFfi.load(), process.versions.node)).folder
-        const unmarked: WindowsSecurity.FolderFunctions = {
-          ...functions,
-          security: { ...functions.security, SetSecurityInfo: () => 0 }
-        }
-        assert.isTrue(yield* WindowsSecurity.makeFolderWith(unmarked, folder, AccessList.privateList(identifier)))
+        assert.isTrue(yield* WindowsCalls.makeUnmarkedFolder(folder, AccessList.privateList(identifier)))
+        assert.deepStrictEqual(yield* WindowsCalls.marksOf(folder), { protected: true, autoInherited: false })
         yield* AccessList.requirePrivate(folder)
         writeFileSync(join(folder, "file"), "x")
         mkdirSync(join(folder, "folder"))
@@ -1043,22 +1036,25 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         // A name of an unpaired surrogate of UTF-16, which Windows keeps and readdir gives with U+FFFD in its place,
         // made as Windows holds it.
         const surrogate = [0xd800, ...Array.from("key", (character) => character.charCodeAt(0))]
-        yield* WindowsCalls.makeFileNamed(parent, surrogate)
-        yield* Effect.gen(function*() {
-          const listed = readdirSync(parent).find((name) => name !== "a") ?? ""
-          assert.include(listed, "\uFFFD")
-          const why =
-            `${join(parent, listed)} within it has a name that holds U+FFFD, which stands for what could not be `
-            + "read whole, so its own name is not known: rename it"
-          assert.include((yield* Effect.flip(AccessList.requirePrivate(parent))).reason, why)
-          // A sibling of the very name readdir gave, U+FFFD written as itself, which Users may read: refused by the
-          // name alike, before either list is read.
-          writeFileSync(join(parent, listed), "x")
-          icacls(join(parent, listed), "/grant", "*S-1-5-32-545:(R)")
-          assert.deepStrictEqual(readdirSync(parent).filter((name) => name === listed).length, 2)
-          assert.include((yield* Effect.flip(AccessList.requirePrivate(parent))).reason, why)
-          rmSync(join(parent, listed))
-        }).pipe(Effect.ensuring(Effect.orDie(WindowsCalls.removeFileNamed(parent, surrogate))))
+        yield* WindowsCalls.withFileNamed(
+          parent,
+          surrogate,
+          Effect.gen(function*() {
+            const listed = readdirSync(parent).find((name) => name !== "a") ?? ""
+            assert.include(listed, "\uFFFD")
+            const why =
+              `${join(parent, listed)} within it has a name that holds U+FFFD, which stands for what could not be `
+              + "read whole, so its own name is not known: rename it"
+            assert.include((yield* Effect.flip(AccessList.requirePrivate(parent))).reason, why)
+            // A sibling of the very name readdir gave, U+FFFD written as itself, which Users may read: refused by the
+            // name alike, before either list is read.
+            writeFileSync(join(parent, listed), "x")
+            icacls(join(parent, listed), "/grant", "*S-1-5-32-545:(R)")
+            assert.deepStrictEqual(readdirSync(parent).filter((name) => name === listed).length, 2)
+            assert.include((yield* Effect.flip(AccessList.requirePrivate(parent))).reason, why)
+            rmSync(join(parent, listed))
+          })
+        )
         // A name that holds U+FFFD itself is refused alike, since readdir gives the two the same.
         const named = join(parent, "caf\uFFFD")
         writeFileSync(named, "x")
