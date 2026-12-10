@@ -281,7 +281,10 @@ describe("path settings", () => {
           Effect.callback<void>((resume) => {
             server.listen(pipe, () => resume(Effect.void))
           }),
-          () => Effect.callback<void>((resume) => server.close(() => resume(Effect.void)))
+          () =>
+            Effect.callback<void>((resume) => {
+              server.close(() => resume(Effect.void))
+            })
         )
         const place = { workingDirectory: root, platform: "win32" as const, home: root }
         for (

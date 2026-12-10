@@ -19,7 +19,7 @@ import { xrio } from "./Xrio.ts"
 
 /** How this system's user stops an Engine no request reaches: on Windows a signal Node sends it ends it at once. */
 const stopsIt = process.platform === "win32"
-  ? "Ctrl+C in the console it runs in stops it"
+  ? `ending its process, as taskkill /F does, stops it at once, without its shutdown, and the next xrio serve here removes the record it leaves`
   : "SIGTERM to its process stops it"
 
 /** A state directory of the test's own, resolved as Storage resolves one. */

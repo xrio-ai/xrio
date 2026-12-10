@@ -66,10 +66,10 @@ const reads = {
 /**
  * How this system's user stops an Engine no request reaches: on Windows, a
  * signal Node sends it from another process ends it at once, without its
- * shutdown.
+ * shutdown, so no stop is named there.
  */
 const stopsIt = process.platform === "win32"
-  ? "Ctrl+C in the console it runs in stops it"
+  ? `ending its process, as taskkill /F does, stops it at once, without its shutdown, and the next xrio serve here removes the record it leaves`
   : "SIGTERM to its process stops it"
 
 const wait = Duration.seconds(10)
@@ -354,7 +354,7 @@ describe("the lines of xrio status, xrio stop, a refused xrio serve, xrio mcp an
 })
 
 describe("an Engine at no loopback URL", () => {
-  it("names SIGTERM to its process as its stop, and on Windows Ctrl+C in its console, never SIGTERM", () => {
+  it("names SIGTERM to its process as its stop, and on Windows that ending its process skips its shutdown", () => {
     for (const platform of ["linux", "darwin"] as const) {
       assert.match(
         Finder.noLoopbackUrl(4242, { stop: true }, platform),
@@ -363,7 +363,8 @@ describe("an Engine at no loopback URL", () => {
       )
     }
     const onWindows = Finder.noLoopbackUrl(4242, { stop: true }, "win32")
-    assert.match(onWindows, /: Ctrl\+C in the console it runs in stops it$/u)
+    assert.match(onWindows, /: ending its process, as taskkill \/F does, stops it at once, without its shutdown, /u)
+    assert.match(onWindows, /and the next xrio serve here removes the record it leaves$/u)
     assert.notInclude(onWindows, "SIGTERM")
   })
 })

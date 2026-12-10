@@ -291,13 +291,17 @@ export interface StopOption {
 
 /**
  * How the user stops an Engine that no request can reach, on `platform`: by
- * SIGTERM to its process, which it takes as it takes Ctrl+C; on Windows, by
- * Ctrl+C in the console it runs in, since there a signal Node's
- * `process.kill` sends from another process ends it at once, as
- * `taskkill /F` does, without the shutdown Ctrl+C runs.
+ * SIGTERM to its process, which it takes as it takes Ctrl+C, and shuts down.
+ * On Windows no stop is named: there a signal Node's `process.kill` sends
+ * from another process ends it at once, as `taskkill /F` does, so its
+ * shutdown does not run, and the record it leaves is removed by the next
+ * Engine to start on its state directory (`EngineRecord.hold`).
  */
 const howToStop = (platform: NodeJS.Platform) =>
-  platform === "win32" ? "Ctrl+C in the console it runs in stops it" : "SIGTERM to its process stops it"
+  platform === "win32"
+    ? "ending its process, as taskkill /F does, stops it at once, without its shutdown, and the next xrio serve "
+      + "here removes the record it leaves"
+    : "SIGTERM to its process stops it"
 
 /**
  * What every line says of an Engine in server mode on one address off
