@@ -396,6 +396,49 @@ describe("xrio mcp with an Engine running", () => {
   )
 })
 
+/**
+ * `xrio status` and `xrio stop` on a holder of `directory` that answers as an
+ * Engine does: named, then stopped, and only once it proved itself.
+ */
+const nameAndStop = (directory: string) =>
+  Effect.gen(function*() {
+    const { holder, received } = yield* standIn(directory, engineAnswer)
+    const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
+    assert.strictEqual(status.code, 0, status.stderr)
+    assert.include(status.stdout, `An Engine runs on ${printableLine(directory)}: process ${holder.child.pid}`)
+    // Then what it says of itself, asked after its proof, on a line of its own.
+    assert.include(
+      status.stdout,
+      "\nIt runs Xrio Browser 156.0.8078.80; the release check warns: A newer security build of Xrio Browser, "
+        + "156.0.8078.95, is available: this Engine runs 156.0.8078.80\n"
+    )
+    // Its proof first, with no key; then what it says of itself, which carries the key on a new connection, a
+    // stated limit.
+    assert.deepStrictEqual(askedFor(received), ["POST /v1/engine/proof", "GET /v1/engine"])
+    assert.isUndefined(received[0]?.headers.authorization)
+    const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
+    assert.strictEqual(stop.code, 0, stop.stderr)
+    assert.include(
+      stop.stdout,
+      `Asked the Engine on ${
+        printableLine(directory)
+      } to stop at its URL, and its process ${holder.child.pid} has ended`
+    )
+    // Asked to stop by request, once proven, with no key, and signaled by no one but the stand-in that took it.
+    assert.deepStrictEqual(askedFor(received).slice(2), [
+      "POST /v1/engine/proof",
+      "POST /v1/engine/challenge",
+      "POST /v1/engine/stop"
+    ])
+    assert.isTrue(received.slice(2).every((request) => request.headers.authorization === undefined), "a key was sent")
+    // The holder has ended: its exit reaches this process as an event, which may come a moment after `xrio stop`
+    // saw the process gone.
+    yield* EngineRecordProcess.exited(holder.child).pipe(
+      Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("the holder did not end") })
+    )
+    assert.deepStrictEqual(yield* EngineRecord.look(directory), { _tag: "None" })
+  })
+
 describe("xrio status and xrio stop", () => {
   it.effect("say no Engine runs on a state directory that does not exist, and create none", () =>
     Effect.gen(function*() {
@@ -541,43 +584,24 @@ describe("xrio status and xrio stop", () => {
     60_000
   )
 
-  it.live("name and stop a holder that answers as an Engine does, and only once it has", () =>
-    Effect.gen(function*() {
-      const directory = yield* stateDirectory
-      const { holder, received } = yield* standIn(directory, engineAnswer)
-      const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
-      assert.strictEqual(status.code, 0, status.stderr)
-      assert.include(status.stdout, `An Engine runs on ${directory}: process ${holder.child.pid}`)
-      // Then what it says of itself, asked after its proof, on a line of its own.
-      assert.include(
-        status.stdout,
-        "\nIt runs Xrio Browser 156.0.8078.80; the release check warns: A newer security build of Xrio Browser, "
-          + "156.0.8078.95, is available: this Engine runs 156.0.8078.80\n"
-      )
-      // Its proof first, with no key; then what it says of itself, which carries the key on a new connection, a
-      // stated limit.
-      assert.deepStrictEqual(askedFor(received), ["POST /v1/engine/proof", "GET /v1/engine"])
-      assert.isUndefined(received[0]?.headers.authorization)
-      const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
-      assert.strictEqual(stop.code, 0, stop.stderr)
-      assert.include(
-        stop.stdout,
-        `Asked the Engine on ${directory} to stop at its URL, and its process ${holder.child.pid} has ended`
-      )
-      // Asked to stop by request, once proven, with no key, and signaled by no one but the stand-in that took it.
-      assert.deepStrictEqual(askedFor(received).slice(2), [
-        "POST /v1/engine/proof",
-        "POST /v1/engine/challenge",
-        "POST /v1/engine/stop"
-      ])
-      assert.isTrue(received.slice(2).every((request) => request.headers.authorization === undefined), "a key was sent")
-      // The holder has ended: its exit reaches this process as an event, which may come a moment after `xrio stop`
-      // saw the process gone.
-      yield* EngineRecordProcess.exited(holder.child).pipe(
-        Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("the holder did not end") })
-      )
-      assert.deepStrictEqual(yield* EngineRecord.look(directory), { _tag: "None" })
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
+  it.live(
+    "name and stop a holder that answers as an Engine does, and only once it has",
+    () => Effect.flatMap(stateDirectory, nameAndStop).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "name and stop a holder of a state directory whose path a line writes with a backslash doubled",
+    () =>
+      Effect.gen(function*() {
+        // On Windows the backslash before user-temp is the separator; elsewhere it is a character of the folder's name.
+        const parent = join(yield* stateDirectory, process.platform === "win32" ? "user-temp" : "a\\user-temp")
+        const directory = yield* Storage.openStateDirectory(join(parent, "state"))
+        assert.notStrictEqual(printableLine(directory), directory)
+        yield* nameAndStop(directory)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
 
   it.live("say an Engine that does not say what it runs runs, with exit code 0", () =>
     Effect.gen(function*() {
@@ -590,7 +614,10 @@ describe("xrio status and xrio stop", () => {
       const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
       assert.strictEqual(status.code, 0, status.stderr)
       const [running, said, ...rest] = status.stdout.split("\n")
-      assert.include(running, `An Engine runs on ${directory}: process ${holder.child.pid}, at http://127.0.0.1:`)
+      assert.include(
+        running,
+        `An Engine runs on ${printableLine(directory)}: process ${holder.child.pid}, at http://127.0.0.1:`
+      )
       assert.strictEqual(said, "It did not say which browser it runs or what its release check has found")
       assert.deepStrictEqual(rest, [""])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
@@ -615,7 +642,7 @@ describe("xrio status and xrio stop", () => {
         assert.strictEqual(status.code, exitCodes.engine_outdated, status.stderr)
         assert.include(
           status.stdout,
-          `An Engine runs on ${directory}: process ${holder.child.pid}, at http://127.0.0.1:`
+          `An Engine runs on ${printableLine(directory)}: process ${holder.child.pid}, at http://127.0.0.1:`
         )
         assert.include(status.stderr, message)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -860,7 +887,7 @@ describe("xrio status and xrio stop", () => {
         const env = { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_DIRECTORY: browsers, XRIO_BROWSER_PATH: undefined }
         const status = yield* xrio(["status"], { env })
         assert.strictEqual(status.code, 0, status.stderr)
-        assert.include(status.stdout, `An Engine runs on ${directory}: process ${holder.child.pid}`)
+        assert.include(status.stdout, `An Engine runs on ${printableLine(directory)}: process ${holder.child.pid}`)
         const stop = yield* xrio(["stop"], { env })
         assert.strictEqual(stop.code, 0, stop.stderr)
         assert.include(stop.stdout, `its process ${holder.child.pid} has ended`)

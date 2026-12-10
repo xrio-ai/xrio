@@ -405,7 +405,10 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
       assert.strictEqual(ran.code, engineUnavailable)
       // Named as the system resolves it, as the Engine checked it, where a temporary folder may be under a link.
       const named = yield* systemPath(file)
-      assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${named}: `), ran.stderr)
+      assert.isTrue(
+        ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${printableLine(named)}: `),
+        ran.stderr
+      )
       assert.include(ran.stderr, "--state-directory names where to keep it")
     }).pipe(Effect.provide(NodeServices.layer)))
 
@@ -622,7 +625,7 @@ const backendRefusals = (name: string) =>
       yield* xrio(["config", "show"], { ...ownSettings, env: { ...ownSettings.env, XRIO_CONFIG: file } })
     ]
     for (const { code, stdout } of ran) assert.deepStrictEqual([code, stdout], [usageError, ""], name)
-    return ran.map(({ stderr }) => stderr.replace(file, "<file>"))
+    return ran.map(({ stderr }) => stderr.replace(printableLine(file), "<file>"))
   })
 
 describe("the Search Backend's setting", () => {
@@ -721,7 +724,10 @@ describe("xrio's settings", () => {
       })
       assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
       const named = yield* systemPath(state)
-      assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${named}: `), ran.stderr)
+      assert.isTrue(
+        ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${printableLine(named)}: `),
+        ran.stderr
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect.runIf(readsLinuxPlaces)(
@@ -751,7 +757,10 @@ describe("xrio's settings", () => {
         })
         assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
         const named = yield* systemPath(`${folder}/state`)
-        assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${named}: `), ran.stderr)
+        assert.isTrue(
+          ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${printableLine(named)}: `),
+          ran.stderr
+        )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
@@ -942,7 +951,7 @@ describe("xrio's settings", () => {
       ) {
         const ran = yield* xrio(["config", "show", ...args], { env })
         assert.strictEqual(ran.code, usageError, named)
-        assert.include(ran.stderr, `${named} cannot be used: ${unreadableRefusal}`, named)
+        assert.include(ran.stderr, `${printableLine(named)} cannot be used: ${unreadableRefusal}`, named)
       }
       for (
         const [args, env, named] of [
@@ -955,7 +964,7 @@ describe("xrio's settings", () => {
         assert.strictEqual(ran.code, usageError, named)
         assert.include(
           ran.stderr,
-          `${named} cannot be used: it holds U+FFFD. ${replacementMeaning}. Name it without U+FFFD\n`,
+          `${printableLine(named)} cannot be used: it holds U+FFFD. ${replacementMeaning}. Name it without U+FFFD\n`,
           named
         )
       }
@@ -1134,7 +1143,10 @@ describe("xrio's settings", () => {
         const file = yield* configFile(name === undefined ? `${group}: ${value}\n` : `${group}:\n  ${name}: ${value}\n`)
         const fromFile = yield* xrio(["fetch", "https://example.com/", "--config", file, ...noBrowser])
         assert.strictEqual(fromFile.code, usageError, `${key}: ${value}`)
-        assert.include(fromFile.stderr, `xrio: invalid_request: ${key} in ${file} cannot be used: Expected `)
+        assert.include(
+          fromFile.stderr,
+          `xrio: invalid_request: ${key} in ${printableLine(file)} cannot be used: Expected `
+        )
         assert.strictEqual(fromVariable.stdout + fromFile.stdout, "")
       }
       // Each is taken at its bound.
@@ -1156,7 +1168,7 @@ describe("xrio's settings", () => {
       ) {
         const ran = yield* xrio(["fetch", "https://example.com/", "--config", file, ...args, ...noBrowser], { env })
         assert.strictEqual(ran.code, usageError)
-        assert.include(ran.stderr, `siteLimits.maxInFlight in ${file} cannot be used: Expected `)
+        assert.include(ran.stderr, `siteLimits.maxInFlight in ${printableLine(file)} cannot be used: Expected `)
       }
       const variable = yield* xrio(["fetch", "https://example.com/", "--site-max-in-flight", "3", ...noBrowser], {
         env: { XRIO_SITE_MAX_IN_FLIGHT: "0" }
@@ -1172,7 +1184,7 @@ describe("xrio's settings", () => {
       assert.strictEqual(ran.code, usageError)
       assert.include(
         ran.stderr,
-        `playbooks.pinnedModes in ${file} cannot be used: its entry 2 is not written as its Site is`
+        `playbooks.pinnedModes in ${printableLine(file)} cannot be used: its entry 2 is not written as its Site is`
       )
       // A key is never written: a mistaken one, as a URL, can hold a password.
       const listed = yield* configFile("playbooks:\n  pinnedModes: [example.com]\n")
@@ -1263,7 +1275,9 @@ describe("xrio's settings", () => {
         assert.strictEqual(ran.code, usageError, args.join(" "))
         assert.include(
           ran.stderr,
-          `allow in ${file} cannot be used: its entry 1 is not a host name, an IP address or a CIDR range`
+          `allow in ${
+            printableLine(file)
+          } cannot be used: its entry 1 is not a host name, an IP address or a CIDR range`
         )
       }
       const flagged = yield* xrio(["config", "show", "--allow", "10.0.0.0/8", "--allow", "bad/site"])
@@ -1414,7 +1428,9 @@ describe("xrio's settings", () => {
       assert.strictEqual(ran.code, usageError)
       assert.strictEqual(
         ran.stderr,
-        `xrio: invalid_request: The config file ${file} cannot be used: siteLimits.maxInflight is no setting of xrio's\n`
+        `xrio: invalid_request: The config file ${
+          printableLine(file)
+        } cannot be used: siteLimits.maxInflight is no setting of xrio's\n`
       )
       const json = yield* xrio(["fetch", "https://example.com/", "--json", "--config", `${file}.missing`, ...noBrowser])
       const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
@@ -1518,7 +1534,7 @@ describe("xrio's settings", () => {
         const file = yield* configFile(text)
         const ran = yield* xrio(["config", "show", "--config", file])
         assert.strictEqual(ran.code, usageError, key)
-        assert.include(ran.stderr, `${key} in ${file} cannot be used: it has no value`)
+        assert.include(ran.stderr, `${key} in ${printableLine(file)} cannot be used: it has no value`)
       }
     }).pipe(Effect.scoped))
 
@@ -1528,7 +1544,10 @@ describe("xrio's settings", () => {
       for (const args of [["config", "show", "--config", file], ["fetch", "https://example.com/", "--config", file]]) {
         const ran = yield* xrio(args, { env: { XRIO_BROWSER_PATH: undefined } })
         assert.strictEqual(ran.code, usageError)
-        assert.include(ran.stderr, `browser in ${file} cannot be used: Expected a value with a length of at least 1`)
+        assert.include(
+          ran.stderr,
+          `browser in ${printableLine(file)} cannot be used: Expected a value with a length of at least 1`
+        )
       }
       const nul = yield* configFile("stateDirectory: \"/srv/xrio\\0\"\n")
       const withNul = yield* xrio(["config", "show", "--config", nul])
@@ -1659,7 +1678,9 @@ describe("xrio's settings", () => {
           assert.notInclude(ran.stdout + ran.stderr, webhookSecretBase64, key)
           assert.include(
             ran.stderr,
-            `${key} in ${path} cannot be set there: a file found in the working directory, which someone else may `
+            `${key} in ${
+              printableLine(path)
+            } cannot be set there: a file found in the working directory, which someone else may `
               + `have written, may not set a key that ${words}. Remove it from this file and set it with `
               + `${instead === "" ? "" : `${instead} or `}the user's own file, or name this file with --config or `
               + `XRIO_CONFIG${endings[key] ?? ""}\n`
@@ -1696,7 +1717,7 @@ describe("xrio's settings", () => {
       assert.strictEqual(empty.code, usageError)
       assert.include(
         empty.stderr,
-        `pricePerGigabyte in ${path} cannot be used: it has no value`
+        `pricePerGigabyte in ${printableLine(path)} cannot be used: it has no value`
       )
       // The user's own file takes every key, and is still theirs when xrio runs in its folder.
       yield* fileSystem.remove(path)
@@ -1744,7 +1765,10 @@ describe("xrio's settings", () => {
       yield* fileSystem.writeFileString(join(folder, "xrio.yaml"), "siteLimits:\n  maxInFlight: 8\n")
       const relaxed = yield* xrio(["config", "show"], { env, place })
       assert.strictEqual(relaxed.code, usageError)
-      assert.include(relaxed.stderr, `siteLimits.maxInFlight in ${join(folder, "xrio.yaml")} cannot be set there`)
+      assert.include(
+        relaxed.stderr,
+        `siteLimits.maxInFlight in ${printableLine(join(folder, "xrio.yaml"))} cannot be set there`
+      )
       // A file named with --config or XRIO_CONFIG is the only file read: the user's limit is not.
       const named = join(folder, "named.yaml")
       yield* fileSystem.writeFileString(named, "pricePerGigabyte: 9\n")
@@ -1770,7 +1794,10 @@ describe("xrio's settings", () => {
         place: { workingDirectory: folder, platform: process.platform, home }
       })
       assert.strictEqual(ran.code, usageError)
-      assert.include(ran.stderr, `pricePerGigabyte in ${join(home, ".config", "xrio", "xrio.yaml")} cannot be used`)
+      assert.include(
+        ran.stderr,
+        `pricePerGigabyte in ${printableLine(join(home, ".config", "xrio", "xrio.yaml"))} cannot be used`
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect.runIf(readsLinuxPlaces)(
@@ -1842,7 +1869,7 @@ describe("xrio's settings", () => {
         env: { TEST_PROXY: "http://user-country-us:secret-password@127.0.0.1:8000" }
       })
       assert.strictEqual(noSession.code, usageError)
-      assert.include(noSession.stderr, `proxy in ${file} cannot be used: its user name has no -session-`)
+      assert.include(noSession.stderr, `proxy in ${printableLine(file)} cannot be used: its user name has no -session-`)
       // xrio config show refuses it as fetch does, and one the file names even where XRIO_PROXY wins.
       const shownNoSession = yield* xrio(["config", "show"], {
         env: { XRIO_PROXY: "http://user-country-us:secret-password@127.0.0.1:8000" }
@@ -1853,13 +1880,19 @@ describe("xrio's settings", () => {
         env: { XRIO_PROXY: proxy, TEST_PROXY: "http://user-country-us:secret-password@127.0.0.1:8000" }
       })
       assert.strictEqual(overridden.code, usageError)
-      assert.include(overridden.stderr, `proxy in ${file} cannot be used: its user name has no -session-`)
+      assert.include(
+        overridden.stderr,
+        `proxy in ${printableLine(file)} cannot be used: its user name has no -session-`
+      )
       // Written without its scheme, its user name reads as one, which the refusal does not name.
       const schemeless = yield* xrio(["config", "show", "--config", file], {
         env: { TEST_PROXY: "user-session-abc:secret-password@127.0.0.1:8000" }
       })
       assert.strictEqual(schemeless.code, usageError)
-      assert.include(schemeless.stderr, `proxy in ${file} cannot be used: it does not start with http: or socks5:`)
+      assert.include(
+        schemeless.stderr,
+        `proxy in ${printableLine(file)} cannot be used: it does not start with http: or socks5:`
+      )
       assert.notInclude(schemeless.stderr, "user-session-abc")
       for (const ran of [fromVariable, fromFile, both, noSession, shownNoSession, overridden, schemeless]) {
         assert.notInclude(ran.stdout + ran.stderr, "secret-password")
@@ -1890,20 +1923,22 @@ describe("xrio's settings", () => {
         env: { XRIO_OTLP_HEADERS: headers, TEST_HEADERS: "Authorization COLLECTORSECRET7319" }
       })
       assert.strictEqual(overridden.code, usageError)
-      assert.include(overridden.stderr, `otlpHeaders in ${file} cannot be used: header 1 has no "="`)
+      assert.include(overridden.stderr, `otlpHeaders in ${printableLine(file)} cannot be used: header 1 has no "="`)
       // The file holds no secret: headers written in it are refused, and so is a variable it names that is unset.
       const written = yield* configFile(`otlpHeaders: ${headers}\n`)
       const literal = yield* xrio(["config", "show", "--config", written])
       assert.strictEqual(literal.code, usageError)
       assert.include(
         literal.stderr,
-        `otlpHeaders in ${written} must name the environment variable that holds the collector's headers, `
+        `otlpHeaders in ${
+          printableLine(written)
+        } must name the environment variable that holds the collector's headers, `
           + "as ${MY_HEADERS}"
       )
       // Left out explicitly, so that a variable of the same name where the tests run does not count.
       const unset = yield* xrio(["config", "show", "--config", file], { env: { TEST_HEADERS: undefined } })
       assert.strictEqual(unset.code, usageError)
-      assert.include(unset.stderr, `otlpHeaders in ${file} names TEST_HEADERS, which is unset or empty`)
+      assert.include(unset.stderr, `otlpHeaders in ${printableLine(file)} names TEST_HEADERS, which is unset or empty`)
       for (const ran of [fromVariable, fromFile, both, overridden, literal, unset]) {
         assert.notInclude(ran.stdout + ran.stderr, "COLLECTORSECRET7319")
       }
@@ -1939,19 +1974,24 @@ describe("xrio's settings", () => {
         env: { XRIO_WEBHOOK_SECRET: secret, TEST_WEBHOOK_SECRET: short }
       })
       assert.strictEqual(overridden.code, usageError)
-      assert.include(overridden.stderr, `webhookSecret in ${file} cannot be used: it is not a webhook's secret`)
+      assert.include(
+        overridden.stderr,
+        `webhookSecret in ${printableLine(file)} cannot be used: it is not a webhook's secret`
+      )
       // The file holds no secret: one written in it is refused, and so is a variable it names that is unset.
       const written = yield* configFile(`webhookSecret: ${secret}\n`)
       const literal = yield* xrio(["config", "show", "--config", written])
       assert.strictEqual(literal.code, usageError)
       assert.include(
         literal.stderr,
-        `webhookSecret in ${written} must name the environment variable that holds the webhooks' secret, `
+        `webhookSecret in ${
+          printableLine(written)
+        } must name the environment variable that holds the webhooks' secret, `
           + "as ${MY_WEBHOOK_SECRET}"
       )
       const unset = yield* xrio(["config", "show", "--config", file], { env: { TEST_WEBHOOK_SECRET: undefined } })
       assert.strictEqual(unset.code, usageError)
-      assert.include(unset.stderr, `webhookSecret in ${file} names a variable that is unset or empty`)
+      assert.include(unset.stderr, `webhookSecret in ${printableLine(file)} names a variable that is unset or empty`)
       // A secret pasted without its prefix, of letters and digits alone, reads as the name of an unset variable: the
       // refusal names the key and the file, and quotes nothing the key holds.
       const bare = Buffer.alloc(32, 65).toString("base64").replace(/=+$/u, "")
@@ -2085,7 +2125,7 @@ describe("xrio's settings", () => {
               : variable.startsWith("XRIO_")
               ? "one of xrio's own variables"
               : "a variable the browser is given"
-            assert.include(ran.stderr, `${key} in ${file} names ${variable}, ${why}`)
+            assert.include(ran.stderr, `${key} in ${printableLine(file)} names ${variable}, ${why}`)
             assert.notInclude(ran.stdout + ran.stderr, "COLLECTORSECRET7319")
           }
         }
@@ -2098,7 +2138,10 @@ describe("xrio's settings", () => {
           env: { NODE_OPTIONS: "--max-old-space-size=4096" }
         })
         assert.strictEqual(ran.code, usageError, key)
-        assert.include(ran.stderr, `${key} in ${file} names NODE_OPTIONS, which an Engine a client starts is not given`)
+        assert.include(
+          ran.stderr,
+          `${key} in ${printableLine(file)} names NODE_OPTIONS, which an Engine a client starts is not given`
+        )
       }
       // xrio serve refuses the reference before it reads its host, so it never prints it.
       const file = yield* configFile("otlpHeaders: ${XRIO_HOST}\n")
@@ -2106,7 +2149,10 @@ describe("xrio's settings", () => {
         env: { XRIO_HOST: "Authorization=Bearer%20COLLECTORSECRET7319" }
       })
       assert.strictEqual(served.code, usageError)
-      assert.include(served.stderr, `otlpHeaders in ${file} names XRIO_HOST, one of xrio's own variables`)
+      assert.include(
+        served.stderr,
+        `otlpHeaders in ${printableLine(file)} names XRIO_HOST, one of xrio's own variables`
+      )
       assert.notInclude(served.stdout + served.stderr, "COLLECTORSECRET7319")
     }).pipe(Effect.scoped))
 
@@ -2134,7 +2180,10 @@ describe("xrio's settings", () => {
         ) {
           const ran = yield* xrio(args, { env: { [variable]: proxy }, place })
           assert.strictEqual(ran.code, usageError, `${variable}: ${args.join(" ")}`)
-          assert.include(ran.stderr, `proxy in ${file} names ${variable}, a variable xrio reads for another setting`)
+          assert.include(
+            ran.stderr,
+            `proxy in ${printableLine(file)} names ${variable}, a variable xrio reads for another setting`
+          )
           assert.notInclude(ran.stdout + ran.stderr, "secret-password")
         }
       }
@@ -2207,7 +2256,7 @@ describe("xrio's settings", () => {
             place: { ...place, workingDirectory: dirname(named) }
           })
           assert.strictEqual(refused.code, usageError, on)
-          assert.include(refused.stderr, `proxy in ${named} names ${variable}, ${why[reads]}`, on)
+          assert.include(refused.stderr, `proxy in ${printableLine(named)} names ${variable}, ${why[reads]}`, on)
           assert.notInclude(refused.stdout + refused.stderr, "secret-password", on)
           if (folders.has(variable)) {
             const root = place.platform === "win32" ? "C:\\" : "/"
@@ -2235,7 +2284,9 @@ describe("xrio's settings", () => {
           assert.strictEqual(literal.code, usageError)
           assert.include(
             literal.stderr,
-            `proxy in ${written} must name the environment variable that holds the proxy, as \${MY_PROXY}`
+            `proxy in ${
+              printableLine(written)
+            } must name the environment variable that holds the proxy, as \${MY_PROXY}`
           )
           assert.notInclude(literal.stdout + literal.stderr, "secret-password")
         }
