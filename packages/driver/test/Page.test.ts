@@ -1010,6 +1010,39 @@ describe("Page.navigate", () => {
       assert.deepStrictEqual(navigation.readyDocument, { html: "<p>After</p>", url: "https://a.test/?moved=1" })
     }))
 
+  it.effect("takes no HTML read while the URL changed within the document and back, though the URL reads the same", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openReadyPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        unanswered: ["DOM.getOuterHTML"]
+      })
+      const fiber = yield* Effect.forkChild(
+        Page.navigate(page, "https://a.test/", { maxWait, readyAfterLoad: ready() })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      yield* drain
+      yield* TestClock.adjust("1 second")
+      // While the first look reads the HTML, a script moves the page to another URL within the document and back, so
+      // that the frame tree gives the same URL on both sides of the HTML read, which is of the other URL's page.
+      const first = yield* browser.waitFor("DOM.getOuterHTML")
+      for (const url of ["https://a.test/?draft=1", "https://a.test/"]) {
+        yield* browser.emit("Page.navigatedWithinDocument", { frameId: "F1", url, navigationType: "historyApi" }, "S1")
+      }
+      yield* browser.reply({ id: first.id, result: { outerHTML: "<p>Draft</p>" }, sessionId: "S1" })
+      yield* drain
+      assert.isUndefined(fiber.pollUnsafe(), "with the HTML read across a change within the document")
+      yield* TestClock.adjust("100 millis")
+      const second = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* browser.reply({ id: second.id, result: { outerHTML: "<p>After</p>" }, sessionId: "S1" })
+      yield* drain
+      const navigation = yield* Fiber.join(fiber)
+      assert.deepStrictEqual(navigation.readyDocument, { html: "<p>After</p>", url: "https://a.test/" })
+    }))
+
   // Live, as a snapshot gives the browser's report of the document's response a moment to arrive.
   it.live("reads a document as its readiness check took it while the page is on it, with no read of its HTML", () =>
     Effect.gen(function*() {

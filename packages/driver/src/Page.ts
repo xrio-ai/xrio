@@ -900,28 +900,45 @@ const timeoutUnlessEnded = (page: Page, during: string, duration: Duration.Input
 const readyCheckMs = 100
 
 /**
- * Whether a frame of the page is on its way to another document, as
- * `pendingDocuments` hears it: asked to go to one, or asked for one, by the
- * frame's id, until a document commits there or the frame stops loading.
+ * What `frameDocuments` hears of the page's frames, by a frame's id.
  */
-type PendingDocuments = (frameId: string, current: Network.LoaderId) => boolean
+interface FrameDocuments {
+  /**
+   * Whether the frame is on its way to a document other than `current`: asked
+   * to go to one, or asked for one, until a document commits there or the
+   * frame stops loading.
+   */
+  readonly pending: (frameId: string, current: Network.LoaderId) => boolean
+  /**
+   * How many navigations within its document the frame has made so far, as
+   * `history.replaceState` makes one, so that two reads of the frame with the
+   * same count are of one URL between them, though it changed and changed back.
+   */
+  readonly movesWithin: (frameId: string) => number
+}
 
 /**
  * Hears, until the calling scope closes, each frame of `page` that asks to
  * go to another document (`Page.frameRequestedNavigation`, as a script's
  * `location.replace` makes) or asks for one (a document's request), from
- * then until a document commits there or the frame stops loading. Each event
- * is taken as the connection reads it, so that one the browser sent before
- * it answered a command is heard before that answer. Started before a
- * navigation, so that a request the browser reports before it answers the
- * navigation is heard too. Gives whether a frame is on its way to a document
- * other than `current`.
+ * then until a document commits there or the frame stops loading, and each
+ * navigation of a frame within its document. Each event is taken as the
+ * connection reads it, so that one the browser sent before it answered a
+ * command is heard before that answer. Started before a navigation, so that
+ * a request the browser reports before it answers the navigation is heard too.
  */
-const pendingDocuments = Effect.fn("Page.pendingDocuments")(function*(page: Page) {
+const frameDocuments = Effect.fn("Page.frameDocuments")(function*(page: Page) {
   const requested = new Set<string>()
   const asked = new Map<string, Network.LoaderId>()
+  const moves = new Map<string, number>()
   yield* page.observe(
-    ["Page.frameRequestedNavigation", "Network.requestWillBeSent", "Page.frameNavigated", "Page.frameStoppedLoading"],
+    [
+      "Page.frameRequestedNavigation",
+      "Network.requestWillBeSent",
+      "Page.frameNavigated",
+      "Page.frameStoppedLoading",
+      "Page.navigatedWithinDocument"
+    ],
     (item) => {
       if (item.method === "Page.frameRequestedNavigation") {
         if (item.params.disposition === "currentTab") requested.add(item.params.frameId)
@@ -930,25 +947,30 @@ const pendingDocuments = Effect.fn("Page.pendingDocuments")(function*(page: Page
         if (type === "Document" && frameId !== undefined) asked.set(frameId, loaderId)
       } else if (item.method === "Page.frameNavigated") {
         requested.delete(item.params.frame.id)
+      } else if (item.method === "Page.navigatedWithinDocument") {
+        moves.set(item.params.frameId, (moves.get(item.params.frameId) ?? 0) + 1)
       } else {
         requested.delete(item.params.frameId)
         asked.delete(item.params.frameId)
       }
     }
   )
-  const pending: PendingDocuments = (frameId, current) => {
-    const other = asked.get(frameId)
-    return requested.has(frameId) || (other !== undefined && other !== current)
+  const documents: FrameDocuments = {
+    pending: (frameId, current) => {
+      const other = asked.get(frameId)
+      return requested.has(frameId) || (other !== undefined && other !== current)
+    },
+    movesWithin: (frameId) => moves.get(frameId) ?? 0
   }
-  return pending
+  return documents
 })
 
 /**
  * Waits until the page navigated in `frameId` is ready as `ready` says
  * (`ReadyAfterLoad`), as `navigate`'s events record it in `progress` and
- * `loaded`, and `pending` the documents its frames are on their way to: one
- * the main frame is on its way to in place of the current document holds
- * the wait, though it has not yet begun. The page is looked at again after
+ * `loaded`, and `documents` what its frames' documents do: one the main
+ * frame is on its way to in place of the current document holds the wait,
+ * though it has not yet begun. The page is looked at again after
  * its document is checked, so that a document asked for or begun during the
  * check is not taken for the one checked. A check runs on the connection's
  * caller, so it holds back the events that would end the wait otherwise, for
@@ -960,14 +982,14 @@ const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
   frameId: PageDomain.FrameId,
   progress: Ref.Ref<Progress>,
   loaded: Ref.Ref<{ readonly loaderId: Network.LoaderId; readonly atMs: number } | undefined>,
-  pending: PendingDocuments,
+  documents: FrameDocuments,
   ready: ReadyAfterLoad
 ) {
   // The current document's load, when it has loaded and the frame is on its way to no other document since.
   const heldSince = Effect.gen(function*() {
     const current = yield* Ref.get(progress)
     const load = yield* Ref.get(loaded)
-    return load !== undefined && load.loaderId === current.loaderId && !pending(frameId, current.loaderId)
+    return load !== undefined && load.loaderId === current.loaderId && !documents.pending(frameId, current.loaderId)
       ? load
       : undefined
   })
@@ -977,14 +999,16 @@ const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
   const accepted = (loaderId: Network.LoaderId) =>
     Effect.gen(function*() {
       if (!(yield* hasSelector(page, ready.selector))) return undefined
-      // The document's URL before its HTML is read and after: the two of one moment only when the same, as a
-      // change within the document, as `history.replaceState` makes, can come between two reads.
+      // The document's URL before its HTML is read and after: the two of one moment only when the same, and with no
+      // navigation within the document heard between them, as `history.replaceState` makes, since the page can
+      // change its URL and change it back while its HTML is read.
       const urlNow = Effect.map(page.send("Page.getFrameTree"), ({ frameTree: { frame } }) =>
         frame.loaderId === loaderId ? frame.url : undefined)
       const before = yield* urlNow
+      const movesBefore = documents.movesWithin(frameId)
       const html = yield* contentWithin(page, ready.maxHtmlBytes)
       const after = yield* urlNow
-      if (before === undefined || after !== before) {
+      if (before === undefined || after !== before || documents.movesWithin(frameId) !== movesBefore) {
         return undefined
       }
       const document = { html, url: after }
@@ -1039,7 +1063,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     // before navigating, so that none is missed.
     const events = yield* page.listenAll(navigationEvents)
     // The documents the page's frames are on their way to, heard from before the navigation, for `readyAfterLoad`.
-    const pending = options.readyAfterLoad === undefined ? undefined : yield* pendingDocuments(page)
+    const documents = options.readyAfterLoad === undefined ? undefined : yield* frameDocuments(page)
     const sentRequests = yield* watchSentRequests(page)
     // A crashed renderer leaves the navigation's command unanswered, which
     // would otherwise wait out `maxWait`: the crash ends it at once.
@@ -1090,9 +1114,9 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     const loaded = yield* Ref.make<{ readonly loaderId: Network.LoaderId; readonly atMs: number } | undefined>(
       undefined
     )
-    const ready = options.readyAfterLoad === undefined || pending === undefined
+    const ready = options.readyAfterLoad === undefined || documents === undefined
       ? Effect.never
-      : readyAfterLoad(page, started.frameId, progress, loaded, pending, options.readyAfterLoad)
+      : readyAfterLoad(page, started.frameId, progress, loaded, documents, options.readyAfterLoad)
     const settled = yield* Effect.gen(function*() {
       // The document as the check took it, when the page was ready before it settled.
       const readyFirst = yield* Effect.raceFirst(
