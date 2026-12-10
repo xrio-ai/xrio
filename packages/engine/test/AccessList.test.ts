@@ -19,6 +19,8 @@ import { recordedRelease } from "xrio-contract/test/Spellings"
 import { user } from "xrio-contract/test/StandIns"
 import { fromWindows, keepsOwnerOut, problemOf } from "xrio-contract/windows"
 import * as AccessList from "../src/AccessList.ts"
+import * as NodeFfi from "../src/NodeFfi.ts"
+import * as WindowsSecurity from "../src/WindowsSecurity.ts"
 import { icacls } from "./Icacls.ts"
 
 /**
@@ -956,18 +958,18 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
     withFolder((parent) =>
       Effect.gen(function*() {
         const identifier = yield* AccessList.user
-        // Made by .NET's CreateDirectory with the private form's descriptor and nothing set after, so that its list
-        // lacks the mark Windows gives a list passed on automatically: what is made in it still takes the folder's
-        // entries as inherited, which is what the walk judges.
+        // Made by Windows' own call with the private form's descriptor and nothing set after, the marking that
+        // follows it left out, so that its list lacks the mark Windows gives a list passed on automatically, as a
+        // failed marking leaves it: what is made in it still takes the folder's entries as inherited, which is what
+        // the walk judges. Made in this process, since a first start of Windows PowerShell on a hosted runner took
+        // longer than the whole case may.
         const folder = join(parent, "described")
-        powershell(
-          [
-            "$ErrorActionPreference = 'Stop'",
-            "$security = New-Object System.Security.AccessControl.DirectorySecurity",
-            `$security.SetSecurityDescriptorSddlForm('${AccessList.privateList(identifier)}')`,
-            `[void][System.IO.Directory]::CreateDirectory('${folder}', $security)`
-          ].join("\n")
-        )
+        const functions = (yield* WindowsSecurity.functionsOf(folder, NodeFfi.load(), process.versions.node)).folder
+        const unmarked: WindowsSecurity.FolderFunctions = {
+          ...functions,
+          security: { ...functions.security, SetSecurityInfo: () => 0 }
+        }
+        assert.isTrue(yield* WindowsSecurity.makeFolderWith(unmarked, folder, AccessList.privateList(identifier)))
         yield* AccessList.requirePrivate(folder)
         writeFileSync(join(folder, "file"), "x")
         mkdirSync(join(folder, "folder"))
