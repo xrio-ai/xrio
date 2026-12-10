@@ -28,14 +28,6 @@ import { xrio } from "./Xrio.ts"
 const stateDirectory = openedStateDirectory
 
 /**
- * Whether the state directory's open reads the folder by the file system's
- * `stat`, which a case here slows: on Windows it reads the folder's owner and
- * list through Windows' own calls instead, which StalledReads.test.ts holds
- * past a wait there.
- */
-const openStats = process.platform !== "win32"
-
-/**
  * Whether a look reads the key file and the record by an `lstat` of their
  * entries first, which a case here stands in for: on Windows it reads each
  * through one handle, its kind, its access list and its bytes, with no look
@@ -122,6 +114,18 @@ const keyBackThenSlowLock = (directory: string, lockChecks: Array<number>): Entr
     }
   }
 }
+
+/**
+ * Each read of the state directory at `directory` as it is opened slowed by
+ * 500 ms, with `counted` called as each begins: its `stat`, or on Windows its
+ * read through one handle (`aroundEntryRead`).
+ */
+const slowOpen = (directory: string, counted: () => void) =>
+  aroundEntryRead(
+    directory,
+    (read) => Effect.andThen(Effect.sync(counted), Effect.delay(read, Duration.millis(500))),
+    "stat"
+  )
 
 /**
  * A listener on 127.0.0.1 that answers every request at once with `503`,
@@ -276,19 +280,20 @@ describe("the finder, on a file system whose entries change or answer slowly", (
     30_000
   )
 
-  it.live.runIf(openStats)("counts the state directory's open within its wait", () =>
+  it.live("counts the state directory's open within its wait", () =>
     Effect.gen(function*() {
       const directory = yield* stateDirectory
       const begun = Date.now()
+      // The open is slowed by the folder's stat, or on Windows its read through one handle.
+      let slowed = 0
       const refused = yield* Effect.flip(
-        onFileSystem(
-          (fs) => ({
-            stat: (path) => path === directory ? Effect.delay(fs.stat(path), Duration.millis(500)) : fs.stat(path)
-          }),
+        onEntryReads(
+          slowOpen(directory, () => slowed += 1),
           Finder.findOrStart(directory, { xrio: ["/nonexistent/xrio"], wait: Duration.millis(50) })
         )
       )
       const took = Date.now() - begun
+      assert.isAbove(slowed, 0, "the state directory's open was not slowed")
       assert.strictEqual(refused._tag, "EngineNotFound")
       assert.include(
         refused._tag === "EngineNotFound" ? refused.reason : "",
@@ -298,19 +303,19 @@ describe("the finder, on a file system whose entries change or answer slowly", (
       assert.isBelow(took, 250)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
 
-  it.live.runIf(openStats)(
+  it.live(
     "bounds xrio status's resolving of the state directory by the same wait as its looks",
     () =>
       Effect.gen(function*() {
         const directory = yield* stateDirectory
         const begun = Date.now()
-        const looked = yield* onFileSystem(
-          (fs) => ({
-            stat: (path) => path === directory ? Effect.delay(fs.stat(path), Duration.millis(500)) : fs.stat(path)
-          }),
+        let slowed = 0
+        const looked = yield* onEntryReads(
+          slowOpen(directory, () => slowed += 1),
           EngineCommands.lookWithin(directory, Duration.millis(50))
         )
         const took = Date.now() - begun
+        assert.isAbove(slowed, 0, "the state directory's resolving was not slowed")
         assert.deepStrictEqual(looked, { opened: directory, found: { _tag: "Unknown" } })
         // Resolved outside the wait, it would have ended after the 500 ms of the folder's `stat`.
         assert.isBelow(took, 250)
