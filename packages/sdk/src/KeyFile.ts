@@ -24,6 +24,7 @@ import {
   keyFileName,
   localAppDataVariable,
   maxKeyFileBytes,
+  replacementMeaning,
   stateDirectoryVariable
 } from "xrio-contract"
 import type { SecurityCallFailed } from "xrio-contract/windows"
@@ -50,14 +51,11 @@ export interface Place {
   readonly env: Readonly<Record<string, string | undefined>>
 }
 
-/** Why a folder holding U+FFFD cannot be used, as a clause after it. */
-const notUtf8 = "which stands for bytes that could not be read as UTF-8"
-
 /**
  * A path the Engine takes as a state directory: one with no NUL character,
- * no U+FFFD and no unpaired surrogate, which Node writes as U+FFFD's bytes,
- * so that it names the folder meant, by the pattern the Engine's settings
- * hold a path to.
+ * no U+FFFD, which may stand for bytes that were not UTF-8, and no unpaired
+ * surrogate, which Node writes as U+FFFD's bytes, by the pattern the
+ * Engine's settings hold a path to.
  */
 // oxlint-disable-next-line no-control-regex -- the NUL is what it finds.
 const usablePath = /^(?:[^\u0000\uFFFD\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])+$/u
@@ -79,7 +77,8 @@ const pathProblem = (path: string): string | undefined =>
     ? "is empty"
     : usablePath.test(path)
     ? undefined
-    : "holds a NUL character, U+FFFD or an unpaired surrogate, which would name another folder than the one meant"
+    : `holds a NUL character, U+FFFD or an unpaired surrogate: no system takes a NUL in a path, an unpaired `
+      + `surrogate is written as U+FFFD's bytes, and ${replacementMeaning}`
 
 /** `directory`, which `source` names in finding the default, or its refusal when the Engine would not take it. */
 const checkedPath = (directory: string, source: string): Result.Result<string, InvalidOptions> => {
@@ -94,7 +93,7 @@ const checkedGiven = (directory: string): Result.Result<string, InvalidOptions> 
     ? Result.succeed(directory)
     : Result.fail(
       new InvalidOptions({
-        reason: `the state directory given cannot be used: it ${problem}, so xrio serve would not take it either`
+        reason: `the state directory given cannot be used, as xrio serve would not take it either: it ${problem}`
       })
     )
 }
@@ -128,10 +127,12 @@ export const defaultStateDirectory = (place: Place): Result.Result<string, Inval
   })
   if (Result.isSuccess(made)) return checkedPath(made.success.path, made.success.madeFrom)
   const refusal = made.failure
-  // A relative home is said in the contract's words; a folder holding U+FFFD in the SDK's own, as before this
-  // module's rule moved to the contract, so that a client's refusal reads as it did.
+  // Both in the contract's words, but that a folder holding U+FFFD names the variable alone, as before this
+  // module's rule moved to the contract, without the variable the home folder stands in for.
   return Result.fail(
-    notFound(refusal._tag === "RelativeHome" ? refusal.reason : `${refusal.variable} holds U+FFFD, ${notUtf8}`)
+    notFound(
+      refusal._tag === "RelativeHome" ? refusal.reason : `${refusal.variable} holds U+FFFD: ${replacementMeaning}`
+    )
   )
 }
 

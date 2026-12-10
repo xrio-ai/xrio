@@ -1046,8 +1046,9 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
             const listed = readdirSync(parent).find((name) => name !== "a") ?? ""
             assert.include(listed, "\uFFFD")
             const why =
-              `${join(parent, listed)} within it has a name that holds U+FFFD, which stands for what could not be `
-              + "read whole, so its own name is not known: rename it"
+              `${join(parent, listed)} within it has a name that holds U+FFFD, which may stand for what could not `
+              + "be read whole, so its own name may not be the one given, and a name that holds U+FFFD itself reads "
+              + "the same: rename it"
             assert.include((yield* Effect.flip(AccessList.requirePrivate(parent))).reason, why)
             // A sibling of the very name readdir gave, U+FFFD written as itself, which Users may read: refused by the
             // name alike, before either list is read.

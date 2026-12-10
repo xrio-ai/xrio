@@ -23,7 +23,7 @@ import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join, sep, win32 } from "node:path"
 import { fileURLToPath } from "node:url"
-import { homeVariableOf, RelativeHome } from "xrio-contract"
+import { homeVariableOf, RelativeHome, replacementMeaning } from "xrio-contract"
 import { exitCodes } from "../src/ExitCode.ts"
 import { rootOf, SkillPlacing, skillSource, stamped, writtenBy, writtenUnchanged } from "../src/SkillCommand.ts"
 import { deniedMark } from "./Denials.ts"
@@ -429,7 +429,7 @@ describe("xrio skill install", () => {
       assert.include(unreadable.stderr, `${homeVariable} holds U+FFFD`)
       const claudeFolder = yield* install(home, ["--tool", "claude"], home, `${home}/\uFFFD`)
       assert.strictEqual(claudeFolder.code, exitCodes.invalid_request)
-      assert.include(claudeFolder.stderr, "CLAUDE_CONFIG_DIR holds U+FFFD")
+      assert.include(claudeFolder.stderr, `CLAUDE_CONFIG_DIR holds U+FFFD. ${replacementMeaning}`)
       const missing = yield* install(join(home, "gone"))
       assert.strictEqual(missing.code, exitCodes.invalid_request)
       assert.include(missing.stderr, "a folder on its path does not exist")
@@ -441,7 +441,7 @@ describe("xrio skill install", () => {
       const home = yield* folder
       const ran = yield* install(home, ["--project"], `${home}/\uFFFD`)
       assert.strictEqual(ran.code, exitCodes.invalid_request)
-      assert.include(ran.stderr, "the working directory's path holds U+FFFD")
+      assert.include(ran.stderr, `the working directory's path holds U+FFFD. ${replacementMeaning}`)
       assert.deepStrictEqual(entries(home), [])
     }).pipe(Effect.scoped))
 

@@ -24,7 +24,7 @@ import { spawnSync } from "node:child_process"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
-import { ErrorBody, isFullyQualifiedOn, makeEngineKey, webhookSecretForm } from "xrio-contract"
+import { ErrorBody, isFullyQualifiedOn, makeEngineKey, replacementMeaning, webhookSecretForm } from "xrio-contract"
 import { givesWizardValue } from "../src/Cli.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
 import {
@@ -508,7 +508,9 @@ const show = (args: ReadonlyArray<string>, env: Record<string, string | undefine
 
 // U+FFFD, which Node puts in place of bytes it cannot read as UTF-8.
 const replacementCharacter = "\uFFFD"
-const unreadableRefusal = "Expected a path without a NUL character, U+FFFD or an unpaired surrogate"
+const unreadableRefusal =
+  `Expected a path without a NUL character, U+FFFD or an unpaired surrogate: ${replacementMeaning}. `
+  + "An unpaired surrogate is written as U+FFFD's bytes, so it would name another file too"
 
 /**
  * What the setting's help and schema say of it, written out, so that a test
@@ -850,7 +852,7 @@ describe("xrio's settings", () => {
       assert.include(local.stderr, "The user's own config file cannot be found: HOME is not an absolute path")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("refuses a path holding U+FFFD, whose bytes could not be read as UTF-8, naming the setting", () =>
+  it.effect("refuses a path holding U+FFFD, naming the setting and why", () =>
     Effect.gen(function*() {
       for (
         const [args, env, named] of [
@@ -873,8 +875,7 @@ describe("xrio's settings", () => {
         assert.strictEqual(ran.code, usageError, named)
         assert.include(
           ran.stderr,
-          `${named} cannot be used: it holds U+FFFD, which stands for bytes that could not be read as UTF-8, so it `
-            + "would name another file or folder than the one meant. Name it without U+FFFD\n",
+          `${named} cannot be used: it holds U+FFFD. ${replacementMeaning}. Name it without U+FFFD\n`,
           named
         )
       }
@@ -891,15 +892,15 @@ describe("xrio's settings", () => {
       assert.strictEqual(relative.code, usageError)
       assert.include(
         relative.stderr,
-        "--state-directory cannot be used: it is read from the working directory, whose name holds U+FFFD"
+        "--state-directory cannot be used: it is read from the working directory, whose name holds U+FFFD. "
+          + `${replacementMeaning}. Give it as an absolute path`
       )
       const named = yield* xrio(["config", "show", "--config", "xrio.yaml"], { place })
       assert.strictEqual(named.code, usageError)
       assert.include(
         named.stderr,
-        "--config cannot be used: it is read from the working directory, whose name holds U+FFFD, which stands for "
-          + "bytes that could not be read as UTF-8, so it would name another file or folder than the one meant. Give "
-          + "it as an absolute path\n"
+        "--config cannot be used: it is read from the working directory, whose name holds U+FFFD. "
+          + `${replacementMeaning}. Give it as an absolute path\n`
       )
       const fromHere = yield* xrio(["config", "show"], { env: { XRIO_CONFIG: undefined }, place })
       assert.strictEqual(fromHere.code, usageError)
@@ -953,7 +954,11 @@ describe("xrio's settings", () => {
         place: { workingDirectory: `${root}/${replacementCharacter}`, platform: "linux", home: "/home/someone" }
       })
       assert.strictEqual(ran.code, usageError, ran.stderr)
-      assert.include(ran.stderr, "The config file in the working directory cannot be looked for")
+      assert.include(
+        ran.stderr,
+        "The config file in the working directory cannot be looked for: the working directory's name holds U+FFFD. "
+          + `${replacementMeaning}. Name a config file by its absolute path with --config or XRIO_CONFIG`
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses U+FFFD in a config file: a ~/ from such a HOME, a byte that is no UTF-8, an unpaired surrogate", () =>

@@ -53,9 +53,9 @@ import {
   defaultStateDirectory,
   inHome,
   joinedAsWritten,
-  notUtf8,
   readFromCurrentDrive,
   replacementCharacter,
+  replacementMeaning,
   type UnusableFolder
 } from "./Folders.ts"
 import { valueCut } from "./Output.ts"
@@ -461,7 +461,7 @@ type Anchor<A> = (value: A, from: ReadFrom) => Effect.Effect<A, CheckFailed, Fil
  * `path` made absolute where it is read from (`madeAbsolute`), refused, on
  * Windows, when it is read from a drive's current folder or root
  * (`readFromCurrentDrive`), and when
- * what it is made from, the working directory, holds U+FFFD, which stands
+ * what it is made from, the working directory, holds U+FFFD, which may stand
  * for bytes that could not be read as UTF-8, so that it would name another
  * file. A config file's folder holds none, since `ConfigFile.load` refuses
  * such a file before it is read, and a `~/` made from such a `HOME` is
@@ -473,7 +473,8 @@ const anchoredPath = Effect.fn("Settings.anchoredPath")(function*(path: string, 
   const absolute = yield* madeAbsolute(path, from)
   return absolute.includes(replacementCharacter)
     ? yield* new CheckFailed({
-      reason: `it is read from the working directory, whose name holds U+FFFD, ${notUtf8}. Give it as an absolute path`
+      reason:
+        `it is read from the working directory, whose name holds U+FFFD. ${replacementMeaning}. Give it as an absolute path`
     })
     : absolute
 })
@@ -749,9 +750,10 @@ const noControlCharacter = Schema.makeFilter((text: string) =>
 /**
  * A path to a file or a directory: an empty one names none, and one with a
  * NUL can name none, since no system takes one in a path. One with U+FFFD,
- * which Node puts in place of bytes it could not read as UTF-8, or an
- * unpaired surrogate, which UTF-8 cannot hold and Node writes as U+FFFD's
- * bytes, would name another file than the one meant, so it is refused too.
+ * which Node puts in place of bytes it could not read as UTF-8 and so may
+ * name another file than the one meant, is refused as `replacementMeaning`
+ * says, and so is one with an unpaired surrogate, which UTF-8 cannot hold and
+ * Node writes as U+FFFD's bytes.
  * A surrogate pair, a character past U+FFFF, is taken. The pattern is the
  * JSON Schema's too, and reads the same with or without a validator's
  * Unicode mode, a pair matched as one character or as its two halves.
@@ -760,9 +762,8 @@ const Path = Schema.String.check(
   Schema.isMinLength(1),
   // oxlint-disable-next-line no-control-regex -- the NUL is what it finds.
   Schema.isPattern(/^(?:[^\u0000\uFFFD\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])+$/u, {
-    message: "Expected a path without a NUL character, U+FFFD or an unpaired surrogate: U+FFFD stands for bytes "
-      + "that could not be read as UTF-8, and an unpaired surrogate is written as U+FFFD's bytes, so either would "
-      + "name another file"
+    message: `Expected a path without a NUL character, U+FFFD or an unpaired surrogate: ${replacementMeaning}. An `
+      + "unpaired surrogate is written as U+FFFD's bytes, so it would name another file too"
   })
 )
 

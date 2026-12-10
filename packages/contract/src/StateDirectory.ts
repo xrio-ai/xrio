@@ -48,14 +48,20 @@ export const homeVariableOf = (platform: string): "HOME" | "USERPROFILE" =>
 /**
  * U+FFFD, the character Node puts in place of bytes it cannot read as UTF-8
  * as it reads a command line, the environment or a file. A path holding it
- * may name another file than the one meant, since the bytes are gone, so it
- * is refused.
+ * may name another file than the one meant, since the bytes are gone, and
+ * cannot be told from a path that names the character itself, so either is
+ * refused.
  */
 export const replacementCharacter = "\uFFFD"
 
-/** What U+FFFD in a path means, in words. */
-export const replacementMeaning =
-  "bytes that could not be read as UTF-8, so it would name another file or folder than the one meant"
+/**
+ * Why a path holding U+FFFD is refused, in words, as a sentence or a clause
+ * after a colon: true of a path whose bytes were not UTF-8 and of one that names U+FFFD
+ * itself, which read the same.
+ */
+export const replacementMeaning = "U+FFFD may stand for bytes that could not be read as UTF-8, so that the path "
+  + "would name another file or folder than the one meant, and xrio cannot tell such a path from one that names "
+  + "U+FFFD itself, so it refuses both"
 
 /**
  * `, and <insteadOf> is unset, empty or relative`, for a folder made from
@@ -107,11 +113,11 @@ export class RelativeHome extends Schema.TaggedError<RelativeHome>()("RelativeHo
 
 /**
  * A folder would be made from `variable`, the home's (`homeVariableOf`), an
- * XDG variable or `LOCALAPPDATA`, whose value holds U+FFFD, which stands
+ * XDG variable or `LOCALAPPDATA`, whose value holds U+FFFD, which may stand
  * for bytes that could not be read as UTF-8, so that it would name another
- * folder than the one meant. `insteadOf` names the variable that the home
- * folder stands in for, unset, empty or not a usable path, if any, as
- * `RelativeHome`'s does.
+ * folder than the one meant, and is refused as `replacementMeaning` says.
+ * `insteadOf` names the variable that the home folder stands in for, unset,
+ * empty or not a usable path, if any, as `RelativeHome`'s does.
  */
 export class UnreadableFolder extends Schema.TaggedError<UnreadableFolder>()("UnreadableFolder", {
   variable: Schema.String,
@@ -119,12 +125,12 @@ export class UnreadableFolder extends Schema.TaggedError<UnreadableFolder>()("Un
 }) {
   /** Why, in words, for a message that says what could not be made from it. */
   get reason(): string {
-    return `${this.variable} holds U+FFFD${unsetInstead(this.insteadOf)}: U+FFFD stands for ${replacementMeaning}`
+    return `${this.variable} holds U+FFFD${unsetInstead(this.insteadOf)}: ${replacementMeaning}`
   }
 
   /** Why, and what to do instead, `otherwise`, such as naming the setting. */
   advice(otherwise: string): string {
-    return `${this.reason}. Set ${this.variable} so that its bytes are UTF-8, or ${otherwise}`
+    return `${this.reason}. Set ${this.variable} so that it holds no U+FFFD and its bytes are UTF-8, or ${otherwise}`
   }
 }
 

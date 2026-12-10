@@ -8,6 +8,7 @@ import {
   defaultLocationDatabase,
   defaultStateDirectory,
   joinedAsWritten,
+  replacementMeaning,
   type UnusableFolder,
   userConfigFiles
 } from "../src/Folders.ts"
@@ -172,8 +173,7 @@ describe("on Windows", () => {
       }
       assert.strictEqual(
         yield* reasonOf(defaultBrowserDirectory("win32", home), { LOCALAPPDATA: "D:\\\uFFFD" }),
-        "LOCALAPPDATA holds U+FFFD: U+FFFD stands for bytes that could not be read as UTF-8, so it would name "
-          + "another file or folder than the one meant"
+        `LOCALAPPDATA holds U+FFFD: ${replacementMeaning}`
       )
     }))
 
@@ -238,8 +238,7 @@ describe("the defaults made from a relative home folder", () => {
 
 describe("the defaults and the user's own file made from a folder that holds U+FFFD", () => {
   const replacement = "\uFFFD"
-  const meaning =
-    "U+FFFD stands for bytes that could not be read as UTF-8, so it would name another file or folder than the one meant"
+  const meaning = replacementMeaning
 
   it.effect("are refused, naming the variable, and the XDG variable that would be used instead on Linux", () =>
     Effect.gen(function*() {

@@ -23,7 +23,7 @@ import { parse } from "yaml"
 import { Place } from "./ConfigFile.ts"
 import { Exit, exitCodes } from "./ExitCode.ts"
 import { lookUp, type LookupFailed, type Lookups, type PathRefused, reaches, sharedReason } from "./FolderLookup.ts"
-import { inHome, replacementCharacter } from "./Folders.ts"
+import { inHome, replacementCharacter, replacementMeaning } from "./Folders.ts"
 import { warn, writeOwnOutput } from "./Output.ts"
 import { readBounded, sameEntry } from "./PrivateFile.ts"
 
@@ -949,14 +949,14 @@ interface Where {
  * `CLAUDE_CONFIG_DIR` names when it is set and not empty, which Claude Code
  * reads in place of `~/.claude`, its personal skills among what it holds.
  * Refused (`SkillRefused`) where that folder's path is not absolute or holds
- * U+FFFD, since it would name another folder than the one meant.
+ * U+FFFD, which may stand for bytes that were not UTF-8 (`replacementMeaning`).
  */
 const whereFor = Effect.fn("SkillCommand.whereFor")(function*(tool: SkillTool, project: boolean) {
   const { workingDirectory, home, platform } = yield* Place
   const parts = skillFolders[tool]
   if (project) {
     return workingDirectory.includes(replacementCharacter)
-      ? yield* new SkillRefused({ reason: "the working directory's path holds U+FFFD, so it cannot be named" })
+      ? yield* new SkillRefused({ reason: `the working directory's path holds U+FFFD. ${replacementMeaning}` })
       : { base: workingDirectory, parts } satisfies Where
   }
   if (tool === "claude") {
@@ -975,7 +975,7 @@ const whereFor = Effect.fn("SkillCommand.whereFor")(function*(tool: SkillTool, p
         })
       }
       if (folder.value.includes(replacementCharacter)) {
-        return yield* new SkillRefused({ reason: `${claudeConfigVariable} holds U+FFFD, so it cannot be named` })
+        return yield* new SkillRefused({ reason: `${claudeConfigVariable} holds U+FFFD. ${replacementMeaning}` })
       }
       return { base: folder.value, parts: parts.slice(1) } satisfies Where
     }

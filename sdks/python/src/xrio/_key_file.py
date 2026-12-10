@@ -92,6 +92,13 @@ _MAX_BYTES = 1024
 _REPLACEMENT_CHARACTER = "\ufffd"
 """U+FFFD, the contract's ``replacementCharacter``: what Node puts in place of bytes it cannot read as UTF-8."""
 
+_REPLACEMENT_MEANING = (
+    "U+FFFD may stand for bytes that could not be read as UTF-8, so that the path would name another file or "
+    "folder than the one meant, and xrio cannot tell such a path from one that names U+FFFD itself, so it refuses "
+    "both"
+)
+"""Why a path holding U+FFFD is refused, the contract's ``replacementMeaning``, as a clause after a colon."""
+
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 """Half of a surrogate pair, which no UTF-8 holds: a whole pair a caller writes is made one character first."""
 
@@ -551,8 +558,8 @@ def default_state_directory() -> str:
     if isinstance(made, UnreadableFolder):
         message = (
             f"No key was given, and the Engine's default state directory would be made from {made.variable}, "
-            "which holds U+FFFD or bytes that are not UTF-8, as xrio refuses it: U+FFFD stands for bytes that "
-            f"could not be read as UTF-8. Set {made.variable} so that its bytes are UTF-8, or give state_directory"
+            f"which holds U+FFFD or bytes that are not UTF-8, as xrio refuses it: {_REPLACEMENT_MEANING}. Set "
+            f"{made.variable} so that it holds no U+FFFD and its bytes are UTF-8, or give state_directory"
         )
         raise KeyFileError(message)
     if home is None:
@@ -589,8 +596,8 @@ def _is_utf_8(text: str, platform: str) -> bool:
 
 
 _NOT_TAKEN_BY_THE_ENGINE = (
-    "is empty or holds a NUL character, U+FFFD or bytes that are not UTF-8, as xrio would not take one: U+FFFD "
-    "stands for bytes that could not be read as UTF-8"
+    "is empty or holds a NUL character, U+FFFD or bytes that are not UTF-8, as xrio would not take one: "
+    + _REPLACEMENT_MEANING
 )
 """Why a state directory the Engine would not take is refused, as a clause after its name."""
 
@@ -626,8 +633,9 @@ def _why_unusable(state_directory: str, platform: str) -> str | None:
 
     As the Engine's settings refuse one, by the TypeScript client's rule:
     empty, or holding a NUL character, U+FFFD or bytes that are not UTF-8,
-    read as Node reads the name (``_as_node_reads``), each of which would name
-    another folder than the one meant.
+    read as Node reads the name (``_as_node_reads``): no system takes a NUL
+    in a path, bytes that are not UTF-8 would name another folder than the one
+    meant, and U+FFFD may stand for them (``_REPLACEMENT_MEANING``).
     """
     if state_directory == "" or "\x00" in state_directory:
         return _NOT_TAKEN_BY_THE_ENGINE
@@ -777,8 +785,7 @@ def _checked_name(written: str, platform: str) -> str:
         message = (
             f"No key was given, and the Engine's state directory {written!r} is read from the working directory, "
             f"{working!r}, whose name holds U+FFFD or bytes that are not UTF-8, which xrio refuses in a path read from "
-            "there: U+FFFD stands for bytes that could not be read as UTF-8. Give it as an absolute path, or give the "
-            "client its key"
+            f"there: {_REPLACEMENT_MEANING}. Give it as an absolute path, or give the client its key"
         )
         raise KeyFileError(message)
     return anchored

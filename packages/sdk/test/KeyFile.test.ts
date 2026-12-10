@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import { inspect } from "node:util"
-import { dataVariableOf, engineKeyForm, makeEngineKey } from "xrio-contract"
+import { dataVariableOf, engineKeyForm, makeEngineKey, replacementMeaning } from "xrio-contract"
 import { addressBook, sidBytes, user } from "xrio-contract/test/StandIns"
 import { firstFfiRelease } from "xrio-contract/windows"
 import { InvalidOptions, KeyUnavailable } from "../src/ClientError.ts"
@@ -153,7 +153,8 @@ const notFound = (reason: string) =>
 /** The reason given for a state directory that `variable` names and the Engine would not take as a path. */
 const unusable = (variable: string) =>
   notFound(
-    `${variable} holds a NUL character, U+FFFD or an unpaired surrogate, which would name another folder than the one meant`
+    `${variable} holds a NUL character, U+FFFD or an unpaired surrogate: no system takes a NUL in a path, an unpaired `
+      + `surrogate is written as U+FFFD's bytes, and ${replacementMeaning}`
   )
 
 /** The default state directory found in `place`, or why there is none. */
@@ -211,10 +212,10 @@ describe("KeyFile.defaultStateDirectory", () => {
     // A relative home is not used when XDG_DATA_HOME names a folder.
     assert.strictEqual(found({ platform: "linux", home: "user", env: { XDG_DATA_HOME: "/data" } }), "/data/xrio")
     assert.deepStrictEqual(found({ platform: "linux", home, env: { XDG_DATA_HOME: "/d\uFFFDta" } }), {
-      refused: notFound("XDG_DATA_HOME holds U+FFFD, which stands for bytes that could not be read as UTF-8")
+      refused: notFound(`XDG_DATA_HOME holds U+FFFD: ${replacementMeaning}`)
     })
     assert.deepStrictEqual(found({ platform: "linux", home: "/home/\uFFFD", env: {} }), {
-      refused: notFound("HOME holds U+FFFD, which stands for bytes that could not be read as UTF-8")
+      refused: notFound(`HOME holds U+FFFD: ${replacementMeaning}`)
     })
   })
 })
@@ -261,7 +262,7 @@ describe("KeyFile.defaultStateDirectory, by the contract's table", () => {
       )
     })
     assert.deepStrictEqual(found({ platform: "win32", home, env: { LOCALAPPDATA: "D:\\\uFFFD" } }), {
-      refused: notFound("LOCALAPPDATA holds U+FFFD, which stands for bytes that could not be read as UTF-8")
+      refused: notFound(`LOCALAPPDATA holds U+FFFD: ${replacementMeaning}`)
     })
   })
 })
@@ -387,14 +388,18 @@ describe("KeyFile.read", () => {
       for (
         const [given, reason] of [
           ["", "it is empty"],
-          ["/srv/\uFFFD", "it holds a NUL character, U+FFFD or an unpaired surrogate"]
+          [
+            "/srv/\uFFFD",
+            "it holds a NUL character, U+FFFD or an unpaired surrogate: no "
+            + `system takes a NUL in a path, an unpaired surrogate is written as U+FFFD's bytes, and ${replacementMeaning}`
+          ]
         ] as const
       ) {
         const refused = yield* Effect.flip(KeyFile.read(given))
         assert.instanceOf(refused, InvalidOptions, JSON.stringify(given))
         assert.include(
           refused instanceof InvalidOptions ? refused.reason : "",
-          `the state directory given cannot be used: ${reason}`,
+          `the state directory given cannot be used, as xrio serve would not take it either: ${reason}`,
           JSON.stringify(given)
         )
       }
@@ -425,7 +430,7 @@ describe("KeyFile.read", () => {
         assert.instanceOf(unreadable, InvalidOptions)
         assert.strictEqual(
           unreadable instanceof InvalidOptions ? unreadable.reason : "",
-          notFound("XDG_DATA_HOME holds U+FFFD, which stands for bytes that could not be read as UTF-8")
+          notFound(`XDG_DATA_HOME holds U+FFFD: ${replacementMeaning}`)
         )
       })
   )

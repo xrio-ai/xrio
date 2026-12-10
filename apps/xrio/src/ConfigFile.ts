@@ -8,9 +8,9 @@ import { nameOf } from "xrio-contract/windows"
 import { isNode, isScalar, parseDocument, Parser, visit } from "yaml"
 import {
   joinedAsWritten,
-  notUtf8,
   readFromCurrentDrive,
   replacementCharacter,
+  replacementMeaning,
   type UnusableFolder,
   userConfigFiles
 } from "./Folders.ts"
@@ -337,8 +337,9 @@ const ownFileUnfound = (error: UnusableFolder) =>
  * meant, if it would: on Windows, one named from a drive's current folder or
  * root, which Windows reads from a folder no setting names
  * (`readFromCurrentDrive`); and one whose path, or the working directory it is
- * read from, holds U+FFFD, in place of bytes Node could not read as UTF-8 and
- * has dropped.
+ * read from, holds U+FFFD, which may stand for bytes Node could not read as
+ * UTF-8 and has dropped, and cannot be told from U+FFFD named itself
+ * (`replacementMeaning`).
  */
 const namedProblem = (
   { by, path, read }: { readonly by: string; readonly path: string; readonly read: string },
@@ -347,11 +348,11 @@ const namedProblem = (
   const fromCurrentDrive = readFromCurrentDrive(path, platform)
   if (fromCurrentDrive !== undefined) return `${by} cannot be used: ${fromCurrentDrive}`
   if (path.includes(replacementCharacter)) {
-    return `${by} cannot be used: it holds U+FFFD, ${notUtf8}. Name it without U+FFFD`
+    return `${by} cannot be used: it holds U+FFFD. ${replacementMeaning}. Name it without U+FFFD`
   }
   if (read.includes(replacementCharacter)) {
-    return `${by} cannot be used: it is read from the working directory, whose name holds U+FFFD, ${notUtf8}. Give `
-      + "it as an absolute path"
+    return `${by} cannot be used: it is read from the working directory, whose name holds U+FFFD. `
+      + `${replacementMeaning}. Give it as an absolute path`
   }
   return undefined
 }
@@ -366,7 +367,7 @@ const namedProblem = (
  * `Settings.ts`). They are given the one whose value wins first. Without
  * either, settings are read from elsewhere. Every key in each must be one of
  * `keys`. A file named, or the working directory's, whose path holds U+FFFD,
- * which stands for bytes that could not be read as UTF-8, and on Windows a
+ * which may stand for bytes that could not be read as UTF-8, and on Windows a
  * file named from a drive's current folder or root, are refused before they
  * are read or compared with the user's own (`namedProblem`). A `HOME` that is not an
  * absolute path or holds U+FFFD, or an `XDG_CONFIG_HOME` that holds it, from
@@ -393,8 +394,8 @@ export const load = Effect.fn("ConfigFile.load")(
       ? Option.fromNullishOr(namedProblem(named.value, place.platform))
       : inWorkingDirectory.includes(replacementCharacter)
       ? Option.some(
-        `The config file in the working directory cannot be looked for: the working directory's name holds U+FFFD, `
-          + `${notUtf8}. Name a config file by its absolute path with --config or XRIO_CONFIG`
+        `The config file in the working directory cannot be looked for: the working directory's name holds U+FFFD. `
+          + `${replacementMeaning}. Name a config file by its absolute path with --config or XRIO_CONFIG`
       )
       : Option.none()
     if (Option.isSome(unreadable)) return yield* new SettingProblem({ message: unreadable.value })
