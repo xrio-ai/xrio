@@ -269,9 +269,9 @@ ${hold === undefined ? "serve()" : holding(hold)}`
  * Persona library, as Sessions present none on Windows. Compressed at xz's
  * lowest preset: the stand-in is a copy of Node, about 100 MB, which xz's
  * default preset took 25 to 35 s to compress on a hosted runner with nothing
- * beside it, and past `windowsStep` beside other tests, where the lowest took
- * under 5 s. The cases test what the install does with the archive, not its
- * size.
+ * beside it, against under 5 s at the lowest, and once ran past `windowsStep`
+ * beside other tests. The cases test what the install does with the archive,
+ * not its size.
  */
 export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
   function*(version: string, probe: Probe = "answers", hold?: Hold) {
