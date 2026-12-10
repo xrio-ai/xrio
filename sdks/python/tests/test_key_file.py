@@ -995,8 +995,8 @@ def test_the_key_files_name_and_its_variables_are_the_contracts() -> None:
 
 
 def test_the_refusals_of_u_fffd_say_the_contracts_clause() -> None:
-    # The refusals above are held to MEANING, read from the contract's source: so that a source the reading
-    # misses fails here rather than holding them to nothing.
+    # The refusals above are held to MEANING, read from the contract's source as this module is collected, which
+    # fails when the reading finds no declaration; one it misreads, as a clause cut short, fails here.
     assert MEANING.startswith("U+FFFD may stand for bytes that could not be read as UTF-8")
 
 
@@ -1012,7 +1012,10 @@ def test_refuses_a_default_state_directory_made_from_a_folder_node_reads_with_u_
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv(DATA_HOME_VARIABLE, raising=False)
     monkeypatch.setenv(variable, os.fsdecode(os.fsencode(tmp_path) + b"/" + held))
-    refusal = f"would be made from {variable}, which holds U\\+FFFD .*: {re.escape(MEANING)}\\. Set {variable} so"
+    refusal = (
+        f"would be made from {variable}, which holds U\\+FFFD .*: {re.escape(MEANING)}\\. Set {variable} so that it "
+        "holds no U\\+FFFD and its bytes are UTF-8, or give state_directory$"
+    )
     with pytest.raises(KeyFileError, match=refusal):
         default_state_directory()
 
