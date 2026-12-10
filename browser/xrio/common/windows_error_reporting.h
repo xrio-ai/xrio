@@ -29,6 +29,6 @@ NTSTATUS KeepErrorReportingOff();
 // What KeepErrorReportingOff gave in this process, or STATUS_UNSUCCESSFUL
 // before it ran. Exported by chrome.exe, so that chrome.dll can log a failed
 // install once its logging is set up.
-extern "C" NTSTATUS XrioErrorReportingHookStatus();
+extern "C" __declspec(dllexport) NTSTATUS XrioErrorReportingHookStatus();
 
 #endif  // XRIO_COMMON_WINDOWS_ERROR_REPORTING_H_
