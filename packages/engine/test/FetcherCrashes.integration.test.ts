@@ -12,7 +12,6 @@ import { DatabaseSync } from "node:sqlite"
 import { DiagnosticOptions } from "../src/Diagnostic.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import { Playbooks } from "../src/Playbook.ts"
-import * as Screenshot from "../src/Screenshot.ts"
 import * as Site from "../src/Site.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
@@ -319,10 +318,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             timeoutMs: Math.min(20_000 * timeScale, Duration.toMillis(Connection.defaultTimeout)),
             screenshot: { area: "page" }
           })
-          // The page's deadline, as the Fetcher sets it: the Fetch's time less the tenth that reading and rendering
-          // keep, and less what a Screenshot of the whole page keeps, half the time up to a whole page's own time,
-          // which no time scale changes: 8 s in at 20 s, and 15 s in at 30 s.
-          const deadlineMs = fetchRequest.timeoutMs * 0.9 - Screenshot.timeKept(fetchRequest)
+          // The page's deadline, as the Fetcher sets it: the Fetch's time less what reading and rendering keep,
+          // and less what a Screenshot of the whole page keeps, half the time up to a whole page's own time, which
+          // no time scale changes: 8 s in at 20 s, and 15 s in at 30 s.
+          const deadlineMs = Fetcher.pageTimeMs(fetchRequest)
           // The Fetch's page is opened only past that deadline, as a browser slow to answer would open it, and
           // within the Fetch's time, so that its turn among its Site's requests finds no time left, which no limit
           // of the Site's made.
