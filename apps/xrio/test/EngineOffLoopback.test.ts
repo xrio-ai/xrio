@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect, FileSystem, Redacted, Schedule, Schema } from "effect"
 import { spawn, spawnSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
@@ -22,11 +22,19 @@ const stopsIt = process.platform === "win32"
   ? `ending its process, as taskkill /F does, stops it at once, without its shutdown, and the next xrio serve here removes the record it leaves`
   : "SIGTERM to its process stops it"
 
-/** A state directory of the test's own, resolved as Storage resolves one. */
-const stateDirectory = Effect.flatMap(
-  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  systemPath
-)
+/**
+ * A state directory of the test's own, opened as an Engine opens one, so
+ * that it is private, and on Windows passes its access list on to what is
+ * made in it, and resolved as Storage resolves one.
+ */
+const stateDirectory = openedStateDirectory
+
+/**
+ * A folder name that the cleaning of URL secrets reads, with the path before
+ * it, as a URL whose fragment, from a later `#`, runs to the end of the line:
+ * by its colon; or on Windows, which allows none in a name, by the drive's.
+ */
+const readsAsScheme = process.platform === "win32" ? "archive-2026" : "archive:2026"
 
 describe("the record of an Engine in server mode", () => {
   it("gives the loopback URL that reaches an Engine, and none for one address off loopback", () => {
@@ -217,7 +225,7 @@ describe("the record of an Engine in server mode", () => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         // A path the cleaning of URL secrets reads as a URL whose fragment runs to the end of the line.
-        const directory = join(yield* stateDirectory, "states", "archive:2026", "#2")
+        const directory = join(yield* stateDirectory, "states", readsAsScheme, "#2")
         yield* fileSystem.makeDirectory(directory, { recursive: true, mode: 0o700 })
         const holder = yield* EngineRecordProcess.start(directory, "none")
         assert.strictEqual(holder.line, "held")
@@ -241,7 +249,7 @@ describe("the record of an Engine in server mode", () => {
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const directory = join(yield* stateDirectory, "states", "archive:2026", "#2")
+        const directory = join(yield* stateDirectory, "states", readsAsScheme, "#2")
         yield* fileSystem.makeDirectory(directory, { recursive: true, mode: 0o700 })
         // A holder with a record and no key file: each line names the key file and why it cannot be used.
         const holder = yield* EngineRecordProcess.start(directory, "http://127.0.0.1:2")

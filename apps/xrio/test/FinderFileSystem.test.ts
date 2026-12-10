@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { listen } from "@xrio-dev/engine/test/Servers"
 import { Duration, Effect, Exit, Fiber, FileSystem, Option, type Path, Redacted, Schedule, Scope } from "effect"
 import { rmSync, writeFileSync } from "node:fs"
@@ -19,11 +19,20 @@ import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { onFileSystem } from "./FileSystemChange.ts"
 import { xrio } from "./Xrio.ts"
 
-/** A state directory of the test's own, resolved as Storage resolves one. */
-const stateDirectory = Effect.flatMap(
-  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  systemPath
-)
+/**
+ * A state directory of the test's own, opened as an Engine opens one, so
+ * that it is private, and on Windows passes its access list on to what is
+ * made in it, and resolved as Storage resolves one.
+ */
+const stateDirectory = openedStateDirectory
+
+/**
+ * Whether the state directory's open reads the folder by the file system's
+ * `stat`, which a case here slows: on Windows it reads the folder's owner and
+ * list through Windows' own calls instead, which StalledReads.test.ts holds
+ * past a wait there.
+ */
+const openStats = process.platform !== "win32"
 
 /**
  * A listener on 127.0.0.1 that takes each request and never answers, with the
@@ -207,7 +216,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
     30_000
   )
 
-  it.live(
+  it.live.runIf(openStats)(
     "launches the variables it checked, whatever the caller does with its own object meanwhile",
     () =>
       Effect.gen(function*() {
@@ -247,7 +256,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
     30_000
   )
 
-  it.live("counts the state directory's open within its wait", () =>
+  it.live.runIf(openStats)("counts the state directory's open within its wait", () =>
     Effect.gen(function*() {
       const directory = yield* stateDirectory
       const begun = Date.now()
@@ -269,7 +278,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
       assert.isBelow(took, 250)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
 
-  it.live(
+  it.live.runIf(openStats)(
     "bounds xrio status's resolving of the state directory by the same wait as its looks",
     () =>
       Effect.gen(function*() {

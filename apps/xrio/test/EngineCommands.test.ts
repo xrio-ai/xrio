@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { SessionPool, Storage } from "@xrio-dev/engine"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { listen } from "@xrio-dev/engine/test/Servers"
 import { Effect, FileSystem, Option, Redacted, Schema } from "effect"
 import { execFile, spawn } from "node:child_process"
@@ -31,11 +31,22 @@ import { xrio } from "./Xrio.ts"
 
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))
 
-/** A state directory of the test's own, resolved as Storage resolves one. */
-const stateDirectory = Effect.flatMap(
-  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  systemPath
-)
+/**
+ * A state directory of the test's own, opened as an Engine opens one, so
+ * that it is private, and on Windows passes its access list on to what is
+ * made in it, and resolved as Storage resolves one.
+ */
+const stateDirectory = openedStateDirectory
+
+/**
+ * A folder name that the cleaning of URL secrets reads, with the path before
+ * it, as a URL whose fragment, from a later `#`, runs to the end of the line:
+ * by its colon; or on Windows, which allows none in a name, by the drive's.
+ */
+const readsAsScheme = process.platform === "win32" ? "archive-2026" : "archive:2026"
+
+/** Whether this system allows a folder's name to hold a colon, a line feed or a `?`: Windows allows none. */
+const namesTakeAnyCharacter = process.platform !== "win32"
 
 /** A key as an Engine writes its key file: 32 random bytes, in base64url, and a line break. */
 const newKey = () => `${randomBytes(32).toString("base64url")}\n`
@@ -587,7 +598,7 @@ describe("xrio status and xrio stop", () => {
     60_000
   )
 
-  it.live(
+  it.live.runIf(namesTakeAnyCharacter)(
     "write the state directory's path without a URL's secrets a folder of it holds, naming and stopping it",
     () =>
       Effect.gen(function*() {
@@ -618,7 +629,7 @@ describe("xrio status and xrio stop", () => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         // A folder name the cleaning of URL secrets reads as a URL whose fragment runs to the end of the line.
-        const directory = join(yield* stateDirectory, "states", "archive:2026", "#2")
+        const directory = join(yield* stateDirectory, "states", readsAsScheme, "#2")
         yield* fileSystem.makeDirectory(directory, { recursive: true, mode: 0o700 })
         const { holder } = yield* standIn(directory, engineAnswer)
         const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
@@ -637,7 +648,7 @@ describe("xrio status and xrio stop", () => {
     60_000
   )
 
-  it.live(
+  it.live.runIf(namesTakeAnyCharacter)(
     "cut a URL's query a line break in the state directory's path would hide, keeping the process",
     () =>
       Effect.gen(function*() {
