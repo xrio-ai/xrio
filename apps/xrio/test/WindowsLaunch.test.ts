@@ -42,7 +42,7 @@ describe.runIf(process.platform === "win32")("a browser's start on Windows", () 
           `${decoys};${process.env["PATH"] ?? ""}`,
           Effect.flip(Effect.scoped(Browser.launch(launchOptions(browser, "5 seconds"))))
         )
-        assert.include(error.message, "did not answer after starting")
+        assert.include(error.message, "did not answer within 5s of starting")
         assert.isFalse(decoyStarted(), "the taskkill.exe PATH finds first was started")
         // Both started and wrote their ids, and both ended: the child too, which only a kill of the browser's process
         // tree ends.

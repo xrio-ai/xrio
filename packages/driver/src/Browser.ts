@@ -21,6 +21,7 @@ import { connect as connectSocket, type Socket } from "node:net"
 import { basename } from "node:path"
 import * as CallerText from "./CallerText.ts"
 import * as Connection from "./Connection.ts"
+import { CdpTimeout } from "./Errors.ts"
 import type { Browser as BrowserDomain } from "./generated/protocol.ts"
 import * as PipeTransport from "./PipeTransport.ts"
 import { oneAtATime, releaseOnFailure, type StepsLeftBehind } from "./Scopes.ts"
@@ -1447,11 +1448,16 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
         const restricted = process.platform === "linux"
           && (yield* sandboxUnusable)
           && (yield* UserNamespaces.restrictedByAppArmor())
+        // The limit it ran out of, where it ran out of time rather than closed its pipes, so that a browser too slow
+        // to start reads otherwise than one that stopped.
+        const when = cause instanceof CdpTimeout
+          ? `within ${Duration.format(Duration.fromInputUnsafe(startTimeout))} of starting`
+          : "after starting"
         return yield* new BrowserLaunchError(
           restricted ? { message: userNamespacesRestricted, stderr: "", cause } : {
             message: `The browser at ${
               CallerText.withoutPlainTextSecrets(options.executablePath)
-            } did not answer after starting${ended}`,
+            } did not answer ${when}${ended}`,
             stderr,
             cause
           }

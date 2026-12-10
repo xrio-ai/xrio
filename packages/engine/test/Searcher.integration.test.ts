@@ -1249,5 +1249,32 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
         }),
       { timeout: 300_000 }
     )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "ends a Search with Internal naming the launch's limit, trying no other backend, when the browser does not answer within it while the page has time",
+      () =>
+        Effect.gen(function*() {
+          const [firstBackend] = backendsByDefault
+          const timeoutMs = 60_000 * timeScale
+          // Long enough for the first launch, of the browser itself, and well before the page's deadline.
+          const startTimeout = Duration.seconds(15 * timeScale)
+          const { error, asked, tookMs, wrapper } = yield* searchLaunchingOnce(timeoutMs, startTimeout)
+          // The page as a browser builds it waits for a launch that does not answer within its limit, with the
+          // page's time left: the Engine's failure, not the request's time, so the Search ends with it and asks the
+          // next backend for nothing, whose Session would wait for the same launch.
+          assert.deepStrictEqual(asked, [firstBackend, firstBackend])
+          assert.deepStrictEqual(
+            [error._tag, error.message],
+            [
+              "Internal",
+              `The browser: Could not start a browser for the Session: The browser at ${wrapper} did not answer within ${
+                Duration.format(startTimeout)
+              } of starting`
+            ]
+          )
+          assert.isBelow(tookMs, timeoutMs)
+        }),
+      { timeout: 300_000 }
+    )
   })
 })

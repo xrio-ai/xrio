@@ -1119,8 +1119,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
           "exec sleep 60"
         ].join("\n"))
         const error = yield* Effect.flip(launch({ ...options, executablePath, startTimeout: "200 millis" }))
-        // One still running gives no exit code.
-        assert.strictEqual(error.message, `The browser at ${executablePath} did not answer after starting`)
+        // One still running gives no exit code, and the limit it did not answer within.
+        assert.strictEqual(error.message, `The browser at ${executablePath} did not answer within 200ms of starting`)
         assert.strictEqual(error.stderr, "Starting")
 
         // Checked while this test's own scope is still open.
