@@ -234,11 +234,24 @@ describe("The Bing backend", () => {
       })
     })
 
+    it("reads a page that shows nothing beside its results as degraded, as the engine's reduced page", () => {
+      assert.deepStrictEqual(readingOf({ ...onTopic(10), reduced: true }, { served: true }), {
+        _tag: "Degraded",
+        reason: "reduced"
+      })
+      // A page that says the search found nothing is the Searcher's to judge, whatever it shows beside it.
+      assert.strictEqual(readingOf({ nothingFound: true, reduced: true }, { served: true })._tag, "NoResults")
+    })
+
     it("reads a page that says the search found nothing as such, and one it cannot read as unrecognized", () => {
       // Whether such a page may answer is the Searcher's to judge.
       assert.strictEqual(readingOf({ nothingFound: true }, { served: true })._tag, "NoResults")
       assert.deepStrictEqual(readingOf({}, { served: true }), { _tag: "Unrecognized" })
     })
+  })
+
+  it("reads a page a browser built as results though it shows nothing beside them", () => {
+    assert.strictEqual(readingOf({ ...onTopic(10), reduced: true }, { served: false })._tag, "Results")
   })
 
   it("reads a page a browser built as results whatever query its search box shows", () => {

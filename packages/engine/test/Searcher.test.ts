@@ -1307,6 +1307,7 @@ describe("Searcher's page read as the server sent it", () => {
     const [degradation, query, sent] of [
       ["reached by a redirect", "night trains", { results: aboutTrains(10), redirected: true }],
       ["answering another query", "night trains", { results: aboutTrains(10), echo: "night creams" }],
+      ["reduced to its results, with nothing beside them", "night trains", { results: aboutTrains(10), reduced: true }],
       ["about something else", "night trains", { results: aboutGardens(10) }],
       ["too thin", "night trains", { results: aboutTrains(3) }],
       [
@@ -1330,6 +1331,19 @@ describe("Searcher's page read as the server sent it", () => {
         assert.deepStrictEqual(meta.cost, { bytes: 2_000, browserMs: 20, price: 0.2 })
       }))
   }
+
+  it.effect("answers with the extras of the page a browser builds in place of a reduced one", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherSendingAndBuilding({ results: aboutTrains(10), reduced: true }, {
+        ...builtPage,
+        relatedSearchesBeside: ["sleeper trains europe"],
+        peopleAlsoAsk: ["Are night trains cheaper?"]
+      })
+      const { data } = yield* searcher.search(search())
+      assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+      assert.deepStrictEqual(data.relatedSearches, ["sleeper trains europe"])
+      assert.deepStrictEqual(data.peopleAlsoAsk, ["Are night trains cheaper?"])
+    }))
 
   it.effect("asks for a page a browser builds in place of one the site refused, of any kind, and reads that one", () =>
     Effect.gen(function*() {

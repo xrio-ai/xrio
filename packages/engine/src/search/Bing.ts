@@ -133,6 +133,19 @@ const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
 }
 
 /**
+ * Whether a results page read as the server sent it is the engine's reduced
+ * page: one that shows nothing in the column beside its results
+ * (`#b_context`). As measured through a residential proxy, the engine sent
+ * about half its pages so when they arrived from no page, and none when they
+ * arrived from another engine's results, and directly, for some hours, all
+ * of them: such a page held its organic results alone, with no related
+ * searches, questions or sitelinks in its markup or its scripts, and once
+ * fewer results than a browser's page for the same query. Every full page
+ * showed an item there, whether the server sent it or a browser built it.
+ */
+const isReduced = (document: Document) => document.querySelector("#b_context > li") === null
+
+/**
  * A results page of `query`: its organic results are the list's `li.b_algo`,
  * which an advertisement (`li.b_ad`) or a block of videos, images or news
  * (`li.b_ans`) never is, so those are left out; its questions people also
@@ -148,7 +161,8 @@ const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
  * whose URL lacked the mark held results for another query in a browser.
  * A page read as the server sent it is also degraded when, for a query
  * that uses no search syntax, its search box shows another query
- * (`answersAnotherQuery`).
+ * (`answersAnotherQuery`), or when it is the engine's reduced page
+ * (`isReduced`), whose results come without the page's other parts.
  */
 const readDocument = (document: Document, { scripting, url }: FetchedPage, query: PageQuery): PageReading => {
   if (url.searchParams.get("rdr") === "1") return { _tag: "Degraded", reason: "redirected" }
@@ -162,6 +176,7 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
   if (first === undefined && document.querySelector("#b_results > li.b_no") === null) return { _tag: "Unrecognized" }
   if (!scripting && answersAnotherQuery(document, query)) return { _tag: "Degraded", reason: "otherQuery" }
   if (first === undefined) return { _tag: "NoResults", extras }
+  if (!scripting && isReduced(document)) return { _tag: "Degraded", reason: "reduced" }
   return {
     _tag: "Results",
     results: [first, ...rest],

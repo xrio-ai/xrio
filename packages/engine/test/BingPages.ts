@@ -92,6 +92,12 @@ export interface Page {
   readonly videos?: ReadonlyArray<ShownResult>
   /** The query the page's search box shows it answered. */
   readonly echo?: string
+  /**
+   * Whether the page shows nothing beside its results, as the reduced page
+   * the engine sometimes sends as the server sends it. Without it, the column
+   * beside the results shows an item, as every full page did.
+   */
+  readonly reduced?: boolean
 }
 
 const escaped = (text: string) =>
@@ -172,9 +178,11 @@ export const bingPage = (page: Page): string => {
   const related = page.relatedSearches === undefined
     ? ""
     : `<li class="b_ans">${relatedHtml(page.relatedSearches)}</li>`
-  const beside = page.relatedSearchesBeside === undefined
+  const beside = page.relatedSearchesBeside !== undefined
+    ? `<li class="b_ans">${relatedHtml(page.relatedSearchesBeside)}</li>`
+    : page.reduced === true
     ? ""
-    : `<li class="b_ans">${relatedHtml(page.relatedSearchesBeside)}</li>`
+    : "<li class=\"b_ans\"></li>"
   const answer = page.answer === undefined ? { above: "", first: "" } : answerHtml(page.answer)
   const nothingFound = page.nothingFound === true
     ? "<li class=\"b_no\"><h1>There are no results for <strong>the query</strong></h1></li>"

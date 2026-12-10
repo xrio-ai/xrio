@@ -72,11 +72,12 @@ export interface FetchedPage {
 /**
  * Why a backend read a results page as degraded by what the page shows of
  * itself: the search engine reached it by redirecting its first load
- * (`redirected`), or it shows it answered another query than the one asked
- * (`otherQuery`). Its results are judged apart, by the Searcher
- * (`Topic.ResultsDegradation`).
+ * (`redirected`), it shows it answered another query than the one asked
+ * (`otherQuery`), or it is the engine's reduced page, its results without
+ * what the full page shows with them (`reduced`). Its results are judged
+ * apart, by the Searcher (`Topic.ResultsDegradation`).
  */
-export type PageDegradation = "redirected" | "otherQuery"
+export type PageDegradation = "redirected" | "otherQuery" | "reduced"
 
 /**
  * What a backend read on a results page: its organic results, at least
