@@ -15,7 +15,20 @@ import {
   Targets,
   Timezones
 } from "@xrio-dev/driver"
-import { Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Schema, Scope, Semaphore } from "effect"
+import {
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Match,
+  Option,
+  Schema,
+  Scope,
+  Semaphore
+} from "effect"
 import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
 import { open, realpath } from "node:fs/promises"
@@ -641,6 +654,20 @@ const nowhere: Location = { country: undefined, city: undefined, timezone: undef
  * Persona library its build carries (`buildLibrary`): on Linux.
  */
 export const presentsPersonasOn = (platform: NodeJS.Platform): boolean => platform === "linux"
+
+/**
+ * Why a browser the pool launched for a Session could not start, in its
+ * error's own words: a launch's message, or the library entry a build's
+ * Persona library was refused for and why, which that error gives in place
+ * of a message. An error a launch gains fails to compile here until it has
+ * its words.
+ */
+const launchProblem = (error: Browser.BrowserLaunchError | PersonaLibrary.PersonaLibraryError): string =>
+  Match.valueTags(error, {
+    BrowserLaunchError: (launch) => launch.message,
+    PersonaLibraryError: (library) =>
+      `the Persona library's ${library.entry} does not fit this browser: ${library.reason}`
+  })
 
 /** The one value `values` hold, if they hold one alone. */
 const onlyOf = <A>(values: ReadonlyArray<A>): Option.Option<A> => {
@@ -1357,7 +1384,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // may start another browser than the pool's first.
       const entered = yield* enter(freshOptions.headed ? slots.headed : slots.headless).pipe(
         Effect.mapError((error) =>
-          new CdpConnectionClosed({ reason: `Could not start a browser for the Session: ${error.message}` })
+          new CdpConnectionClosed({ reason: `Could not start a browser for the Session: ${launchProblem(error)}` })
         )
       )
       const { connection, library, targets } = entered

@@ -1567,6 +1567,42 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 )
 
 layer(NodeServices.layer, { excludeTestServices: true })(
+  "SessionPool.fresh, where the library of a browser it launches is refused",
+  (it) => {
+    // On Linux, where a started Xrio Browser's library is read.
+    it.effect.runIf(SessionPool.presentsPersonasOn(process.platform))(
+      "fails with the entry refused and why, which the library's error gives in place of a message",
+      () =>
+        Effect.gen(function*() {
+          let reads = 0
+          const { pool } = yield* poolOn(echoing("ip=1.1.1.1"), undefined, {
+            xrioBrowser: { executablePath: "/nonexistent/xrio-browser", version: "156.0.8078.80" },
+            browserLimits: { sessionsPerBrowser: 1 },
+            buildReads: {
+              identifierOf: () => Effect.succeed(undefined),
+              // The pool's first browser's library is read; the next browser's is refused.
+              library: () =>
+                Effect.suspend(() =>
+                  reads++ === 0
+                    ? Effect.succeed([])
+                    : Effect.fail(new PersonaLibrary.PersonaLibraryError({ entry: "a.json", reason: "it is torn" }))
+                )
+            }
+          })
+          // Its one Session retires the browser the pool started, so that the next Session launches another.
+          yield* freshClosed(pool)
+          const error = yield* Effect.flip(pool.fresh({ checkMaxWait }).pipe(Effect.scoped))
+          assert.deepStrictEqual([error._tag, error._tag === "CdpConnectionClosed" ? error.reason : ""], [
+            "CdpConnectionClosed",
+            "Could not start a browser for the Session: the Persona library's a.json does not fit this browser: "
+            + "it is torn"
+          ])
+        }).pipe(Effect.scoped)
+    )
+  }
+)
+
+layer(NodeServices.layer, { excludeTestServices: true })(
   "SessionPool.fresh, on macOS or Windows, for another system whose headed browser cannot start",
   (it) => {
     // On Linux, the case is macOS's, which is refused before any launch.
