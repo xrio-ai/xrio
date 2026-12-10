@@ -298,9 +298,10 @@ const readLock = (file: string): "free" | "held" | { readonly cause: unknown } =
  * `untrusted` says, so that a pipe or a link is neither opened nor followed;
  * then it is opened read-only, which neither creates it nor changes it, and
  * read, which takes the lock a reader takes and which another connection's
- * exclusive lock refuses at once. One SQLite cannot open is free when it is
- * no longer there, as when a stop removed it in that moment, and otherwise a
- * lock that cannot be looked at, as one this user may not read. SQLite
+ * exclusive lock refuses at once. One SQLite cannot open, or whose access
+ * list cannot be read on Windows, is free when it is no longer there, as when
+ * a user cleared the state directory in that moment, and otherwise a lock
+ * that cannot be looked at, as one this user may not read. SQLite
  * has no open that does not wait, so a pipe put in the file's place between
  * its check and SQLite's open would still be waited on. SQLite opens and
  * reads the file synchronously, so no timer, a look's bound among them,
@@ -310,14 +311,23 @@ const lockState = Effect.fnUntraced(function*(file: string, options: RecordOptio
   const unavailable = (reason: string) => new EngineRecordUnavailable({ path: file, reason })
   const entry = yield* entryAt(file).pipe(Effect.mapError((error) => unavailable(error.message)))
   if (Option.isNone(entry)) return "free" as const
-  const problem = yield* trustProblem(file, entry.value, options).pipe(
-    Effect.mapError((error) => unavailable(error.message))
+  // On Windows the access list is read by the path after the check: a lock file removed in between, as by a user
+  // clearing the state directory in that moment, is one no Engine holds, as one removed before SQLite's open is below.
+  const trust = yield* trustProblem(file, entry.value, options).pipe(
+    Effect.map((problem) => ({ problem })),
+    Effect.catch((error) =>
+      Effect.flatMap(
+        entryAt(file).pipe(Effect.orElseSucceed(() => entry)),
+        (now) => (Option.isNone(now) ? Effect.succeed(undefined) : Effect.fail(unavailable(error.message)))
+      )
+    )
   )
-  if (problem !== undefined) return yield* unavailable(problem)
+  if (trust === undefined) return "free" as const
+  if (trust.problem !== undefined) return yield* unavailable(trust.problem)
   const read = readLock(file)
   if (read === "free" || read === "held") return read
-  // A lock file removed between its check and SQLite's open, as by a stop in that moment, is one no Engine
-  // holds, not one that cannot be read; only a file SQLite cannot open is looked at again.
+  // A lock file removed between its check and SQLite's open, as by a user clearing the state directory in that
+  // moment, is one no Engine holds, not one that cannot be read; only a file SQLite cannot open is looked at again.
   const cannotOpen = isSqlite(read.cause, sqliteCannotOpen)
   if (cannotOpen && Option.isNone(yield* entryAt(file).pipe(Effect.orElseSucceed(() => entry)))) {
     return "free" as const

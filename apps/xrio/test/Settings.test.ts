@@ -6,8 +6,10 @@ import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Ajv2020 } from "ajv/dist/2020.js"
 import { ConfigProvider, Effect, FileSystem, Metric, Option, Redacted, Result, Schema } from "effect"
 import { Command } from "effect/cli"
-import { readFileSync } from "node:fs"
-import { basename, dirname } from "node:path"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, dirname, join, resolve } from "node:path"
+import { afterAll } from "vitest"
 import { HttpUrl } from "xrio-contract"
 import { parse } from "yaml"
 import { Place } from "../src/ConfigFile.ts"
@@ -82,10 +84,19 @@ const withPath = <A, E, R>(path: string | undefined, effect: Effect.Effect<A, E,
   withVariable("PATH", path, effect)
 
 /**
+ * A home folder of the file's own, removed after its cases: one that exists,
+ * since on Windows the default browser directory made from the home is
+ * refused where the folder it would be made in lets other accounts add to
+ * it, as a drive's root does.
+ */
+const home = mkdtempSync(join(tmpdir(), "xrio-home-"))
+afterAll(() => rmSync(home, { recursive: true, force: true }))
+
+/**
  * The cache's partition for the Engine `xrio` would run with the command
- * line `args`, in `workingDirectory`, with `path` as the launch's `PATH`, no
- * other variable and no config file, its options built as every command
- * builds them (`engineOptionsFor`).
+ * line `args`, in `workingDirectory`, on this system, with `path` as the
+ * launch's `PATH`, no other variable and no config file, its options built
+ * as every command builds them (`engineOptionsFor`).
  */
 const partitionFor = (args: ReadonlyArray<string>, workingDirectory: string, path?: string) =>
   Effect.gen(function*() {
@@ -95,14 +106,14 @@ const partitionFor = (args: ReadonlyArray<string>, workingDirectory: string, pat
         const read = valuesOf((yield* readSettings(Option.none(), flags)).reads)
         partitions.push(
           Engine.cachePartition(
-            yield* engineOptionsFor(read, Option.getOrElse(read.browser, () => "/opt/xrio/unnamed"))
+            yield* engineOptionsFor(read, Option.getOrElse(read.browser, () => resolve("/opt/xrio/unnamed")))
           )
         )
       }))
     yield* withPath(path, Command.runWith(probe, { version: "test" })(args))
     return partitions[0]
   }).pipe(
-    Effect.provideService(Place, { workingDirectory, platform: "linux", home: "/nonexistent-home" }),
+    Effect.provideService(Place, { workingDirectory, platform: process.platform, home }),
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
     Effect.provide(NodeServices.layer)
   )
@@ -128,22 +139,28 @@ const folderWithProgram = (name: string) =>
 describe("the cache's partition", () => {
   it.effect("tells apart the files a relative path names from two working directories", () =>
     Effect.gen(function*() {
+      // Absolute on this system: on Windows, on the current drive.
+      const [checkoutA, checkoutB] = [resolve("/checkout-a"), resolve("/checkout-b")]
       for (const args of [["--browser", "out/chrome"], ["--location-database", "db.mmdb"]]) {
-        const fromA = yield* partitionFor(args, "/checkout-a")
-        const fromB = yield* partitionFor(args, "/checkout-b")
+        const fromA = yield* partitionFor(args, checkoutA)
+        const fromB = yield* partitionFor(args, checkoutB)
         assert.isString(fromA, args.join(" "))
         assert.notStrictEqual(fromA, fromB, args.join(" "))
       }
       // An absolute path is the same wherever xrio runs.
-      for (const args of [["--browser", "/opt/xrio/chrome"], ["--location-database", "/srv/db.mmdb"]]) {
-        const fromA = yield* partitionFor(args, "/checkout-a")
+      for (
+        const args of [["--browser", resolve("/opt/xrio/chrome")], ["--location-database", resolve("/srv/db.mmdb")]]
+      ) {
+        const fromA = yield* partitionFor(args, checkoutA)
         assert.isString(fromA, args.join(" "))
-        assert.strictEqual(fromA, yield* partitionFor(args, "/checkout-b"), args.join(" "))
+        assert.strictEqual(fromA, yield* partitionFor(args, checkoutB), args.join(" "))
       }
     }))
 })
 
-describe("a browser named without a /", () => {
+// POSIX's lookup of a program named alone: PATH's folders joined by :, /usr/bin and /bin without it, and a program by
+// its name with no extension. Windows' lookup is SettingsWindowsPaths.test.ts's.
+describe.skipIf(process.platform === "win32")("a browser named without a /", () => {
   it.effect("is keyed by the file PATH holds of that name, so that two PATHs finding two programs do not share results", () =>
     Effect.gen(function*() {
       const first = yield* folderWithProgram("xrio-test-browser")

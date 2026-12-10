@@ -68,7 +68,8 @@ export const path = fileURLToPath(import.meta.url)
  * Starts this process on `stateDirectory`, with `url` and `exits` as its
  * second and third arguments when given, and gives it once it has printed
  * its first line, with that line. It is killed by SIGKILL when the scope
- * closes, if it still runs, whether or not that line has come.
+ * closes, if it still runs, whether or not that line has come, and waited
+ * for until it has ended.
  */
 export const start = (stateDirectory: string, url?: string, exits?: string) =>
   Effect.flatMap(
@@ -79,7 +80,7 @@ export const start = (stateDirectory: string, url?: string, exits?: string) =>
 /**
  * Starts Node with `args`, and gives the process with its first line to come,
  * or its death if it exits before printing one. Its SIGKILL on the scope's
- * close is registered as it starts, and the wait for that line is the
+ * close, and the wait for its end, is registered as it starts, and the wait for that line is the
  * caller's, so that a limit on the wait can cut it off and a process that
  * never prints is still ended.
  */
@@ -96,10 +97,9 @@ export const spawned = (args: ReadonlyArray<string>) =>
       })
       return { child, firstLine }
     }),
-    ({ child }) =>
-      Effect.sync(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
-      })
+    // Waited for, so that the folders the scope removes after it are no longer held open by it: Windows removes no
+    // folder a running process holds a file open in.
+    ({ child }) => kill(child)
   )
 
 /** Waits until `child` has ended, however it ended. */

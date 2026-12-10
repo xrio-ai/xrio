@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { SessionPool, Storage } from "@xrio-dev/engine"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { listen } from "@xrio-dev/engine/test/Servers"
 import { Effect, FileSystem, Option, Redacted, Schema } from "effect"
 import { execFile, spawn } from "node:child_process"
@@ -23,19 +23,33 @@ import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineNotRunning, engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
+import { printableLine } from "../src/Output.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import { settingValue } from "../src/SettingsDigest.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
+import { readFailedReason, readsFailing } from "./FileSystemChange.ts"
+import { letOthers } from "./PrivateEntries.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import { xrio } from "./Xrio.ts"
 
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))
 
-/** A state directory of the test's own, resolved as Storage resolves one. */
-const stateDirectory = Effect.flatMap(
-  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  systemPath
-)
+/**
+ * A state directory of the test's own, opened as an Engine opens one, so
+ * that it is private, and on Windows passes its access list on to what is
+ * made in it, and resolved as Storage resolves one.
+ */
+const stateDirectory = openedStateDirectory
+
+/**
+ * A folder name that the cleaning of URL secrets reads, with the path before
+ * it, as a URL whose fragment, from a later `#`, runs to the end of the line:
+ * by its colon; or on Windows, which allows none in a name, by the drive's.
+ */
+const readsAsScheme = process.platform === "win32" ? "archive-2026" : "archive:2026"
+
+/** Whether this system allows a folder's name to hold a colon, a line feed or a `?`: Windows allows none. */
+const namesTakeAnyCharacter = process.platform !== "win32"
 
 /** A key as an Engine writes its key file: 32 random bytes, in base64url, and a line break. */
 const newKey = () => `${randomBytes(32).toString("base64url")}\n`
@@ -272,10 +286,8 @@ const mcp = (directory: string, variables: Readonly<Record<string, string>>) =>
           stdio: ["ignore", "pipe", "pipe"]
         })
       ),
-      (started) =>
-        Effect.sync(() => {
-          if (started.exitCode === null && started.signalCode === null) started.kill("SIGKILL")
-        })
+      // Waited for, so that the folders the scope removes after it are no longer held open by it.
+      (started) => EngineRecordProcess.kill(started)
     )
     return yield* Effect.callback<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }>(
       (resume) => {
@@ -385,6 +397,49 @@ describe("xrio mcp with an Engine running", () => {
   )
 })
 
+/**
+ * `xrio status` and `xrio stop` on a holder of `directory` that answers as an
+ * Engine does: named, then stopped, and only once it proved itself.
+ */
+const nameAndStop = (directory: string) =>
+  Effect.gen(function*() {
+    const { holder, received } = yield* standIn(directory, engineAnswer)
+    const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
+    assert.strictEqual(status.code, 0, status.stderr)
+    assert.include(status.stdout, `An Engine runs on ${printableLine(directory)}: process ${holder.child.pid}`)
+    // Then what it says of itself, asked after its proof, on a line of its own.
+    assert.include(
+      status.stdout,
+      "\nIt runs Xrio Browser 156.0.8078.80; the release check warns: A newer security build of Xrio Browser, "
+        + "156.0.8078.95, is available: this Engine runs 156.0.8078.80\n"
+    )
+    // Its proof first, with no key; then what it says of itself, which carries the key on a new connection, a
+    // stated limit.
+    assert.deepStrictEqual(askedFor(received), ["POST /v1/engine/proof", "GET /v1/engine"])
+    assert.isUndefined(received[0]?.headers.authorization)
+    const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
+    assert.strictEqual(stop.code, 0, stop.stderr)
+    assert.include(
+      stop.stdout,
+      `Asked the Engine on ${
+        printableLine(directory)
+      } to stop at its URL, and its process ${holder.child.pid} has ended`
+    )
+    // Asked to stop by request, once proven, with no key, and signaled by no one but the stand-in that took it.
+    assert.deepStrictEqual(askedFor(received).slice(2), [
+      "POST /v1/engine/proof",
+      "POST /v1/engine/challenge",
+      "POST /v1/engine/stop"
+    ])
+    assert.isTrue(received.slice(2).every((request) => request.headers.authorization === undefined), "a key was sent")
+    // The holder has ended: its exit reaches this process as an event, which may come a moment after `xrio stop`
+    // saw the process gone.
+    yield* EngineRecordProcess.exited(holder.child).pipe(
+      Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("the holder did not end") })
+    )
+    assert.deepStrictEqual(yield* EngineRecord.look(directory), { _tag: "None" })
+  })
+
 describe("xrio status and xrio stop", () => {
   it.effect("say no Engine runs on a state directory that does not exist, and create none", () =>
     Effect.gen(function*() {
@@ -393,10 +448,25 @@ describe("xrio status and xrio stop", () => {
       for (const command of ["status", "stop"]) {
         const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: missing } })
         assert.strictEqual(ran.code, engineNotRunning, command)
-        assert.include(ran.stderr, `No Engine runs on ${missing}, which does not exist`, command)
+        assert.include(ran.stderr, printableLine(`No Engine runs on ${missing}, which does not exist`), command)
         assert.strictEqual(ran.stdout, "", command)
       }
       assert.isFalse(yield* fileSystem.exists(missing))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("name a state directory as a line writes it, a backslash before a u doubled", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      // On Windows the backslash before user-temp is the separator; elsewhere it is a character of the folder's name.
+      const parent = join(yield* stateDirectory, process.platform === "win32" ? "user-temp" : "a\\user-temp")
+      yield* fileSystem.makeDirectory(parent)
+      const missing = join(parent, "missing")
+      for (const command of ["status", "stop"]) {
+        const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: missing } })
+        assert.strictEqual(ran.code, engineNotRunning, command)
+        assert.include(ran.stderr, printableLine(`No Engine runs on ${missing}, which does not exist`), command)
+        assert.include(ran.stderr, "\\\\user-temp", command)
+      }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("say a state directory that is a file cannot be used, in the words shared for finding an Engine", () =>
@@ -408,7 +478,7 @@ describe("xrio status and xrio stop", () => {
       for (const command of ["status", "stop"]) {
         const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: file } })
         assert.strictEqual(ran.code, engineUnavailable, command)
-        assert.strictEqual(ran.stderr, `xrio: ${line}\n`, command)
+        assert.strictEqual(ran.stderr, `xrio: ${printableLine(line)}\n`, command)
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -416,15 +486,17 @@ describe("xrio status and xrio stop", () => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const directory = yield* stateDirectory
-      // A folder as one only xrio fetch has run on: its mode as the user left it, and no lock file.
+      // A folder as one only xrio fetch has run on: its mode as the user left it, and no lock file. On Windows, where a
+      // folder's mode is its read-only attribute alone, the one Node gives.
       yield* fileSystem.chmod(directory, 0o755)
+      const mode = (yield* fileSystem.stat(directory)).mode & 0o777
       for (const command of ["status", "stop"]) {
         const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(ran.code, engineNotRunning, command)
-        assert.include(ran.stderr, `No Engine runs on ${directory}`, command)
+        assert.include(ran.stderr, printableLine(`No Engine runs on ${directory}`), command)
       }
       assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
-      assert.strictEqual((yield* fileSystem.stat(directory)).mode & 0o777, 0o755)
+      assert.strictEqual((yield* fileSystem.stat(directory)).mode & 0o777, mode)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live(
@@ -443,7 +515,10 @@ describe("xrio status and xrio stop", () => {
         const before = (yield* fileSystem.readDirectory(directory)).toSorted()
         const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(status.code, engineUnavailable)
-        assert.include(status.stderr, `An Engine holds ${directory} but was not found running within 10s`)
+        assert.include(
+          status.stderr,
+          printableLine(`An Engine holds ${directory} but was not found running within 10s`)
+        )
         const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(stop.code, engineUnavailable)
         assert.include(stop.stderr, "so it was not asked to stop")
@@ -465,12 +540,16 @@ describe("xrio status and xrio stop", () => {
       assert.strictEqual(holder.line, "held")
       const keyFile = join(directory, KeyFile.fileName)
       yield* fileSystem.writeFileString(keyFile, newKey())
-      yield* fileSystem.chmod(keyFile, 0o644)
+      yield* letOthers(keyFile, "read")
       const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
       assert.strictEqual(status.code, engineUnavailable)
       assert.include(
         status.stderr,
-        `The key file ${keyFile} cannot be used: the group or other users have rights to it`
+        printableLine(
+          `The key file ${keyFile} cannot be used: ${
+            process.platform === "win32" ? "other users may read it" : "the group or other users have rights to it"
+          }`
+        )
       )
       assert.notInclude(status.stderr, "record")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
@@ -506,43 +585,24 @@ describe("xrio status and xrio stop", () => {
     60_000
   )
 
-  it.live("name and stop a holder that answers as an Engine does, and only once it has", () =>
-    Effect.gen(function*() {
-      const directory = yield* stateDirectory
-      const { holder, received } = yield* standIn(directory, engineAnswer)
-      const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
-      assert.strictEqual(status.code, 0, status.stderr)
-      assert.include(status.stdout, `An Engine runs on ${directory}: process ${holder.child.pid}`)
-      // Then what it says of itself, asked after its proof, on a line of its own.
-      assert.include(
-        status.stdout,
-        "\nIt runs Xrio Browser 156.0.8078.80; the release check warns: A newer security build of Xrio Browser, "
-          + "156.0.8078.95, is available: this Engine runs 156.0.8078.80\n"
-      )
-      // Its proof first, with no key; then what it says of itself, which carries the key on a new connection, a
-      // stated limit.
-      assert.deepStrictEqual(askedFor(received), ["POST /v1/engine/proof", "GET /v1/engine"])
-      assert.isUndefined(received[0]?.headers.authorization)
-      const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
-      assert.strictEqual(stop.code, 0, stop.stderr)
-      assert.include(
-        stop.stdout,
-        `Asked the Engine on ${directory} to stop at its URL, and its process ${holder.child.pid} has ended`
-      )
-      // Asked to stop by request, once proven, with no key, and signaled by no one but the stand-in that took it.
-      assert.deepStrictEqual(askedFor(received).slice(2), [
-        "POST /v1/engine/proof",
-        "POST /v1/engine/challenge",
-        "POST /v1/engine/stop"
-      ])
-      assert.isTrue(received.slice(2).every((request) => request.headers.authorization === undefined), "a key was sent")
-      // The holder has ended: its exit reaches this process as an event, which may come a moment after `xrio stop`
-      // saw the process gone.
-      yield* EngineRecordProcess.exited(holder.child).pipe(
-        Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("the holder did not end") })
-      )
-      assert.deepStrictEqual(yield* EngineRecord.look(directory), { _tag: "None" })
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
+  it.live(
+    "name and stop a holder that answers as an Engine does, and only once it has",
+    () => Effect.flatMap(stateDirectory, nameAndStop).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "name and stop a holder of a state directory whose path a line writes with a backslash doubled",
+    () =>
+      Effect.gen(function*() {
+        // On Windows the backslash before user-temp is the separator; elsewhere it is a character of the folder's name.
+        const parent = join(yield* stateDirectory, process.platform === "win32" ? "user-temp" : "a\\user-temp")
+        const directory = yield* Storage.openStateDirectory(join(parent, "state"))
+        assert.notStrictEqual(printableLine(directory), directory)
+        yield* nameAndStop(directory)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
 
   it.live("say an Engine that does not say what it runs runs, with exit code 0", () =>
     Effect.gen(function*() {
@@ -555,7 +615,10 @@ describe("xrio status and xrio stop", () => {
       const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
       assert.strictEqual(status.code, 0, status.stderr)
       const [running, said, ...rest] = status.stdout.split("\n")
-      assert.include(running, `An Engine runs on ${directory}: process ${holder.child.pid}, at http://127.0.0.1:`)
+      assert.include(
+        running,
+        `An Engine runs on ${printableLine(directory)}: process ${holder.child.pid}, at http://127.0.0.1:`
+      )
       assert.strictEqual(said, "It did not say which browser it runs or what its release check has found")
       assert.deepStrictEqual(rest, [""])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
@@ -580,14 +643,14 @@ describe("xrio status and xrio stop", () => {
         assert.strictEqual(status.code, exitCodes.engine_outdated, status.stderr)
         assert.include(
           status.stdout,
-          `An Engine runs on ${directory}: process ${holder.child.pid}, at http://127.0.0.1:`
+          `An Engine runs on ${printableLine(directory)}: process ${holder.child.pid}, at http://127.0.0.1:`
         )
         assert.include(status.stderr, message)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
   )
 
-  it.live(
+  it.live.runIf(namesTakeAnyCharacter)(
     "write the state directory's path without a URL's secrets a folder of it holds, naming and stopping it",
     () =>
       Effect.gen(function*() {
@@ -616,10 +679,10 @@ describe("xrio status and xrio stop", () => {
     "keep the process and URL whole in their lines when the state directory's path reads as a URL with a fragment",
     () =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
         // A folder name the cleaning of URL secrets reads as a URL whose fragment runs to the end of the line.
-        const directory = join(yield* stateDirectory, "states", "archive:2026", "#2")
-        yield* fileSystem.makeDirectory(directory, { recursive: true, mode: 0o700 })
+        // Made as an Engine makes a state directory, so that on Windows it is private, taking nothing from the
+        // folder above it.
+        const directory = yield* Storage.openStateDirectory(join(yield* stateDirectory, "states", readsAsScheme, "#2"))
         const { holder } = yield* standIn(directory, engineAnswer)
         const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(status.code, 0, status.stderr)
@@ -637,7 +700,7 @@ describe("xrio status and xrio stop", () => {
     60_000
   )
 
-  it.live(
+  it.live.runIf(namesTakeAnyCharacter)(
     "cut a URL's query a line break in the state directory's path would hide, keeping the process",
     () =>
       Effect.gen(function*() {
@@ -763,13 +826,24 @@ describe("xrio status and xrio stop", () => {
         const holder = yield* EngineRecordProcess.start(directory, "http://127.0.0.1:2")
         assert.strictEqual(holder.line, "held")
         const lockFile = join(directory, EngineRecord.lockFileName)
-        yield* fileSystem.chmod(lockFile, 0o000)
+        // Its mode taken away; on Windows, where a mode is a file's read-only attribute alone, the read of its
+        // access list fails instead.
+        if (process.platform !== "win32") yield* fileSystem.chmod(lockFile, 0o000)
+        const why = process.platform === "win32" ? readFailedReason : "it cannot be read"
         for (const command of ["status", "stop"]) {
-          const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: directory } })
+          const failed = { count: 0 }
+          const ran = yield* xrio([command], {
+            env: { XRIO_STATE_DIRECTORY: directory },
+            entryCalls: readsFailing(lockFile, failed)
+          })
           assert.strictEqual(ran.code, engineUnavailable, command)
-          assert.include(ran.stderr, `The Engine's file ${lockFile} cannot be used: it cannot be read`, command)
+          assert.include(ran.stderr, printableLine(`The Engine's file ${lockFile} cannot be used: `), command)
+          assert.include(ran.stderr, why, command)
+          assert.strictEqual(failed.count > 0, process.platform === "win32", command)
         }
-        yield* fileSystem.chmod(lockFile, 0o600)
+        // The lock file is still there, and its holder still holds it.
+        assert.isTrue(yield* fileSystem.exists(lockFile))
+        if (process.platform !== "win32") yield* fileSystem.chmod(lockFile, 0o600)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
   )
@@ -820,7 +894,7 @@ describe("xrio status and xrio stop", () => {
         const env = { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_DIRECTORY: browsers, XRIO_BROWSER_PATH: undefined }
         const status = yield* xrio(["status"], { env })
         assert.strictEqual(status.code, 0, status.stderr)
-        assert.include(status.stdout, `An Engine runs on ${directory}: process ${holder.child.pid}`)
+        assert.include(status.stdout, `An Engine runs on ${printableLine(directory)}: process ${holder.child.pid}`)
         const stop = yield* xrio(["stop"], { env })
         assert.strictEqual(stop.code, 0, stop.stderr)
         assert.include(stop.stdout, `its process ${holder.child.pid} has ended`)

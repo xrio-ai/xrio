@@ -3,10 +3,11 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { Storage } from "@xrio-dev/engine"
+import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Effect, FileSystem, Redacted } from "effect"
 import { randomBytes } from "node:crypto"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { engineKeyForm, makeEngineKey } from "xrio-contract"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineRunning, engineUnavailable, usageError } from "../src/ExitCode.ts"
@@ -15,8 +16,23 @@ import { fileProblem, printableLine, sentence } from "../src/Output.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { xrio } from "./Xrio.ts"
 
-// A browser that does not exist, which these commands reach only in the Engine's start, which it makes fail.
-const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
+// A browser that does not exist, by a path absolute on this system, on Windows on the current drive, which these
+// commands reach only in the Engine's start, which it makes fail.
+const noBrowser = ["--browser", resolve("/nonexistent/xrio-browser")]
+
+/**
+ * A folder name that the cleaning of URL secrets reads, with the path before
+ * it, as a URL whose fragment, from a later `#`, runs to the end of the line:
+ * by its colon; or on Windows, which allows none in a name, by the drive's.
+ */
+const readsAsScheme = process.platform === "win32" ? "archive-2026" : "archive:2026"
+
+/**
+ * Whether this system reads a `..` in an ordinary path by the path's text,
+ * before any folder is looked for: Windows' reading, for a path not in the
+ * extended form `\\?\`.
+ */
+const readsUpByText = process.platform === "win32"
 
 describe("xrio serve, refusing what it can before anything starts", () => {
   it.effect("refuses an address off loopback with no server's key, naming where to give one, and creates no state", () =>
@@ -80,8 +96,8 @@ describe("xrio serve, refusing what it can before anything starts", () => {
   it.effect("refuses a server's key that is the key file's own before anything starts, and takes another", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
-      yield* fileSystem.makeDirectory(stateDirectory, { mode: 0o700 })
+      // Made as an Engine makes it, so that it is private, and on Windows passes its access list on to the key file.
+      const stateDirectory = yield* openedStateDirectory
       const key = Redacted.value(yield* KeyFile.ensure(stateDirectory))
       const lock = join(stateDirectory, EngineRecord.lockFileName)
       const same = yield* xrio(["serve", ...noBrowser], {
@@ -105,11 +121,15 @@ describe("xrio serve, refusing what it can before anything starts", () => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const folder = yield* fileSystem.makeTempDirectoryScoped()
-      // `link/../state` names `x/state`, as the system resolves it, and `state` beside `link` as its text reads.
+      // `link/../state` names `x/state`, as Linux and macOS resolve it, and `state` beside `link` as its text reads,
+      // which is how Windows reads it.
       yield* fileSystem.makeDirectory(join(folder, "x", "y"), { recursive: true })
       yield* fileSystem.symlink(join(folder, "x", "y"), join(folder, "link"))
-      const resolved = join(folder, "x", "state")
-      yield* fileSystem.makeDirectory(resolved, { mode: 0o700 })
+      const [resolved, textual] = readsUpByText
+        ? [join(folder, "state"), join(folder, "x", "state")]
+        : [join(folder, "x", "state"), join(folder, "state")]
+      // Each made as an Engine makes it, so that it is private, and on Windows passes its access list on to its key file.
+      yield* Storage.openStateDirectory(resolved)
       const key = Redacted.value(yield* KeyFile.ensure(resolved))
       const ran = yield* xrio(["serve", ...noBrowser], {
         env: { XRIO_STATE_DIRECTORY: `${folder}/link/../state`, XRIO_API_KEY: key }
@@ -117,9 +137,8 @@ describe("xrio serve, refusing what it can before anything starts", () => {
       assert.strictEqual(ran.code, usageError, ran.stderr)
       assert.include(ran.stderr, "XRIO_API_KEY cannot be used: it is the key in the state directory's key file")
       assert.isFalse(yield* fileSystem.exists(join(resolved, EngineRecord.lockFileName)))
-      // A key file in the folder the text names, which is no state directory of this start, refuses nothing.
-      const textual = join(folder, "state")
-      yield* fileSystem.makeDirectory(textual, { mode: 0o700 })
+      // A key file in the other folder, which is no state directory of this start, refuses nothing.
+      yield* Storage.openStateDirectory(textual)
       const other = Redacted.value(yield* KeyFile.ensure(textual))
       const past = yield* xrio(["serve", ...noBrowser], {
         env: { XRIO_STATE_DIRECTORY: `${folder}/link/../state`, XRIO_API_KEY: other }
@@ -180,7 +199,7 @@ describe("xrio serve, refusing what it can before anything starts", () => {
   it.effect("keeps the reason and the hint of a refusal whose path reads as a URL with a fragment", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const folder = join(yield* fileSystem.makeTempDirectoryScoped(), "states", "archive:2026", "#2")
+      const folder = join(yield* fileSystem.makeTempDirectoryScoped(), "states", readsAsScheme, "#2")
       yield* fileSystem.makeDirectory(folder, { recursive: true })
       // A state directory that is a file, which Storage refuses: its reason and the flag to use come after the path.
       const notAFolder = join(folder, "state")
@@ -196,18 +215,22 @@ describe("xrio serve, refusing what it can before anything starts", () => {
       assert.include(refused.stderr, "--cdp-port or XRIO_CDP_PORT alone, never from a file")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("keeps the state directory's hint when Storage's reason quotes a path that reads as a URL", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      // Written as a string, not joined, so that the `..` reaches Storage, which refuses to go up from a folder that
-      // does not exist and names it again in its reason.
-      const missing = `${yield* fileSystem.makeTempDirectoryScoped()}/missing/archive:2026/#2/../state`
-      const ran = yield* xrio(["serve", ...noBrowser], { env: { XRIO_STATE_DIRECTORY: missing } })
-      assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-      // The reason's own words after the quoted `#` go to `valueCut`'s cut of it, a limit of that function's; the hint
-      // after the reason stays.
-      assert.include(ran.stderr, "; --state-directory names where to keep it")
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  // Windows reads the `..` by the path's text, so Storage has no folder to refuse going up from.
+  it.effect.skipIf(readsUpByText)(
+    "keeps the state directory's hint when Storage's reason quotes a path that reads as a URL",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        // Written as a string, not joined, so that the `..` reaches Storage, which refuses to go up from a folder that
+        // does not exist and names it again in its reason.
+        const missing = `${yield* fileSystem.makeTempDirectoryScoped()}/missing/archive:2026/#2/../state`
+        const ran = yield* xrio(["serve", ...noBrowser], { env: { XRIO_STATE_DIRECTORY: missing } })
+        assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+        // The reason's own words after the quoted `#` go to `valueCut`'s cut of it, a limit of that function's; the hint
+        // after the reason stays.
+        assert.include(ran.stderr, "; --state-directory names where to keep it")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect("keeps a config file's refusal of a key written as a URL whole, leaving out the URL's query", () =>
     Effect.gen(function*() {
@@ -336,7 +359,7 @@ describe("xrio serve, refusing what it can before anything starts", () => {
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const stateDirectory = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const stateDirectory = yield* openedStateDirectory
         const holder = yield* EngineRecordProcess.start(stateDirectory, "http://127.0.0.1:43517")
         assert.strictEqual(holder.line, "held")
         // With no key file, the first cannot be asked, and the line says why rather than that it does not answer.
@@ -346,7 +369,7 @@ describe("xrio serve, refusing what it can before anything starts", () => {
         assert.strictEqual(noKey.code, engineRunning, noKey.stderr)
         assert.include(
           noKey.stderr,
-          `, and the key file ${join(stateDirectory, KeyFile.fileName)} cannot be used: there is none`
+          printableLine(`, and the key file ${join(stateDirectory, KeyFile.fileName)} cannot be used: there is none`)
         )
         // Its key file, as an Engine writes one before it listens.
         yield* fileSystem.writeFileString(
@@ -368,7 +391,7 @@ describe("xrio serve, refusing what it can before anything starts", () => {
         assert.strictEqual(damaged.code, engineRunning, damaged.stderr)
         assert.include(
           damaged.stderr,
-          `the Engine's file ${recordFile} cannot be used: it does not read as the record of an Engine`
+          printableLine(`the Engine's file ${recordFile} cannot be used: it does not read as the record of an Engine`)
         )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     30_000
@@ -377,14 +400,16 @@ describe("xrio serve, refusing what it can before anything starts", () => {
   it.effect("names the stale record it cannot remove as the record, not the lock", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const stateDirectory = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const stateDirectory = yield* openedStateDirectory
       const recordFile = join(stateDirectory, EngineRecord.recordFileName)
       yield* fileSystem.makeDirectory(join(recordFile, "kept"), { recursive: true })
       const ran = yield* xrio(["serve", ...noBrowser], { env: { XRIO_STATE_DIRECTORY: stateDirectory } })
       assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
       assert.include(
         ran.stderr,
-        `The Engine's file ${recordFile} cannot be used: it is a record a stopped Engine left, and cannot be removed`
+        printableLine(
+          `The Engine's file ${recordFile} cannot be used: it is a record a stopped Engine left, and cannot be removed`
+        )
       )
       assert.notInclude(ran.stderr, "lock")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

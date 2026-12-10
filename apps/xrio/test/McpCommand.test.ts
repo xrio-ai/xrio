@@ -12,6 +12,7 @@ import { EngineNotReached, SettingsDiffer } from "../src/EngineConnection.ts"
 import { Exit as CliExit, exitCodes, usageError } from "../src/ExitCode.ts"
 import { endCodeOf, endedWith, foundEngineProblem, makeLineWriter, readInput, settleOutput } from "../src/McpCommand.ts"
 import type { ReadLine } from "../src/McpRelay.ts"
+import { printableLine } from "../src/Output.ts"
 import * as StandardErrorProcess from "./StandardErrorProcess.ts"
 import * as StuckOutputProcess from "./StuckOutputProcess.ts"
 
@@ -140,7 +141,7 @@ describe("xrio mcp's end", () => {
         writeFileSync(config, "noSuchSetting: 1\n")
         const refused = yield* ran([main, "mcp", "--config", config])
         assert.strictEqual(refused.code, usageError, refused.stderr)
-        assert.include(refused.stderr, `The config file ${config} cannot be used`)
+        assert.include(refused.stderr, `The config file ${printableLine(config)} cannot be used`)
       }).pipe(Effect.scoped),
     { timeout: 20_000 }
   )
