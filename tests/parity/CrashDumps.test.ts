@@ -161,7 +161,7 @@ const setAndFastFail = Effect.fn("CrashDumps.setAndFastFail")(function*(target: 
   assert.isNotEmpty(candidates, `the launch runs ${target.name}`)
   const ids = WindowsCrashes.launchIds(tree, [])
   const before = yield* dumpPlaces(launched, ids)
-  for (const candidate of candidates) {
+  for (const [index, candidate] of candidates.entries()) {
     const faulted = yield* WindowsCrashes.openToFault(candidate.id, launched.userDataDir, target.type, subType).pipe(
       Effect.flatMap((opened) =>
         Effect.gen(function*() {
@@ -171,7 +171,15 @@ const setAndFastFail = Effect.fn("CrashDumps.setAndFastFail")(function*(target: 
           return Option.some({ process: opened, errorMode })
         })
       ),
-      Effect.catchTag("ProcessEnded", () => Effect.succeed(Option.none()))
+      Effect.catchTag("ProcessEnded", () => Effect.succeed(Option.none())),
+      Effect.catchTag("WindowsCrashError", (error) =>
+        Effect.sync(() =>
+          assert.fail(
+            `${target.name}, process ${candidate.id}, ${
+              index + 1
+            } of ${candidates.length} of its type: ${error.message}`
+          )
+        ))
     )
     if (Option.isNone(faulted)) continue
     const { process, errorMode } = faulted.value

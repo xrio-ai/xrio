@@ -89,7 +89,8 @@ const standIns = (commandLine: string | undefined, openStatus = 0) => {
       },
       GetModuleHandleW: () => 0x1000n,
       GetProcAddress: () => 0x1010n,
-      GetExitCodeProcess: () => 1
+      GetExitCodeProcess: () => 1,
+      GetLastError: () => 5
     },
     nt: {
       NtOpenProcess: (handle) => {
@@ -237,7 +238,8 @@ const faulting = (
       },
       GetExitCodeProcess: () => 1,
       GetModuleHandleW: (name) => name.toString("utf16le").startsWith("kernel32") ? 0x2000n : 0x1000n,
-      GetProcAddress: (module, name) => module + (name.toString("latin1").startsWith("SetErrorMode") ? 0x20n : 0x10n)
+      GetProcAddress: (module, name) => module + (name.toString("latin1").startsWith("SetErrorMode") ? 0x20n : 0x10n),
+      GetLastError: () => 5
     },
     nt: {
       NtOpenProcess: (handle) => {
@@ -568,7 +570,7 @@ describe("WindowsCrashes", () => {
           assert.include(error.message, "has ended")
         } else {
           assert.strictEqual(error._tag, "WindowsCrashError")
-          assert.include(error.message, "which still runs")
+          assert.include(error.message, "which still runs: error 5")
         }
       }
     }))

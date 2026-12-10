@@ -40,6 +40,7 @@ const kernelSignatures = {
   Process32NextW: { arguments: ["pointer", "buffer"], return: "int32" },
   GetExitCodeProcess: { arguments: ["pointer", "buffer"], return: "int32" },
   GetErrorMode: { arguments: [], return: "uint32" },
+  GetLastError: { arguments: [], return: "uint32" },
   SetErrorMode: { arguments: ["uint32"], return: "uint32" },
   GetModuleHandleW: { arguments: ["buffer"], return: "pointer" },
   GetProcAddress: { arguments: ["pointer", "buffer"], return: "pointer" },
@@ -72,6 +73,8 @@ export interface Functions {
     readonly CloseHandle: (handle: bigint) => number
     readonly GetExitCodeProcess: (process: bigint, exitCode: Buffer) => number
     readonly GetErrorMode: () => number
+    /** Read right after the call it explains: Node runs nothing of Windows' in between. */
+    readonly GetLastError: () => number
     readonly SetErrorMode: (mode: number) => number
     readonly GetModuleHandleW: (name: Buffer) => bigint
     readonly GetProcAddress: (module: bigint, name: Buffer) => bigint
@@ -481,7 +484,7 @@ export type Fault = "through its filters" | "fast fail"
 /** What starting a thread in a process calls. */
 type ThreadFunctions = Pick<
   Functions["kernel"],
-  "CloseHandle" | "WaitForSingleObject" | "CreateRemoteThread" | "GetModuleHandleW" | "GetProcAddress"
+  "CloseHandle" | "WaitForSingleObject" | "CreateRemoteThread" | "GetModuleHandleW" | "GetProcAddress" | "GetLastError"
 >
 
 /** The address of `name` in `module`, which is at the same address in every process of a boot. */
@@ -503,9 +506,12 @@ const startThread = Effect.fn("WindowsCrashes.startThread")(function*(
 ) {
   const thread = kernel.CreateRemoteThread(handle, 0n, 0n, start, parameter, 0, 0n)
   if (thread !== 0n) return thread
+  const error = kernel.GetLastError()
   return yield* endingOn(kernel, handle)
     ? new ProcessEnded({ message: `process ${id} has ended` })
-    : new WindowsCrashError({ message: `Windows started no thread in process ${id}, which still runs` })
+    : new WindowsCrashError({
+      message: `Windows started no thread in process ${id}, which still runs: error ${error}`
+    })
 })
 
 /** Starts a thread in process `id`, open as `handle`, that crashes it as `fault` says. */
@@ -605,6 +611,7 @@ export type HandlerFunctions = {
     | "GetModuleHandleW"
     | "GetProcAddress"
     | "GetExitCodeProcess"
+    | "GetLastError"
   >
   readonly nt: Pick<Functions["nt"], "NtOpenProcess" | "NtQueryInformationProcess">
   readonly getRawPointer: Functions["getRawPointer"]
