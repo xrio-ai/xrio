@@ -361,10 +361,11 @@ describe("Searcher", () => {
       ])
       // Each page's Fetch carries the Search's id, so that their log lines and spans name it, is told that its URL
       // holds the caller's text, so that they name its origin alone, and is given the Search's own errors for a page
-      // Xrio does not parse and for one its Site's limits hold.
+      // Xrio does not parse and for one its Site's limits hold, and, each built by a browser, when it is ready.
       const given = {
         requestId: "search-1",
         urlHoldsCallerText: true,
+        readyAfterLoad: { selector: "#b_results", heldMs: 1_000 },
         pageRefused: "function",
         pageHeld: "function"
       } as const
@@ -545,6 +546,29 @@ describe("Searcher", () => {
       for (const request of built) {
         assert.deepInclude(request.retryRules, { challenge: [], blocked: [], captcha: [] })
       }
+    }))
+
+  it.effect("reads a page a browser builds once it is ready, where its backend names how its page says so", () =>
+    Effect.gen(function*() {
+      const asked: Array<[string, unknown]> = []
+      const bingPages = searcherOver((request, options) => {
+        asked.push([request.mode, options?.readyAfterLoad])
+        // The page as the server sent it was redirected, so that a browser builds it once more.
+        const url = request.mode === "http" ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url
+        return Effect.succeed(answered(request, bingPage({ results: results(10) }), url))
+      })
+      yield* bingPages.search(search())
+      assert.deepStrictEqual(asked, [
+        ["http", undefined],
+        ["headless", { selector: "#b_results", heldMs: 1_000 }]
+      ])
+      // A page whose results its scripts build after its load names none, and is read once its network goes quiet.
+      const duckDuckGo: Array<unknown> = []
+      yield* searcherOver((request, options) => {
+        duckDuckGo.push(options?.readyAfterLoad)
+        return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
+      }).search(search({ backend: "duckduckgo" }))
+      assert.deepStrictEqual(duckDuckGo, [undefined])
     }))
 
   it.effect("gives a page's Fetch the actions its backend asks for, for the results the Search still wants", () =>

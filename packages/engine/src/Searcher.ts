@@ -56,6 +56,20 @@ const leastSentPageSearchMs = 10_000
 const sentPageShare = 1 / 5
 
 /**
+ * How long a results page a browser builds, for a backend that names its
+ * readiness (`SearchBackend.readySelector`), must go after its load with no
+ * other document asked for before it is read, rather than once its network
+ * goes quiet. As measured on 30 pages of each exit, a page that reached no
+ * country it named was replaced by script on every load, the next document's
+ * response coming 326 to 519 ms after the first one's load: this holds for
+ * about twice that, so that the page read is the one its scripts settle on.
+ * A page that went on to no other document had its network go quiet 2.9
+ * seconds after its load at the median, and 6.7 at the 90th percentile,
+ * through a proxy, with the same results at its load as then.
+ */
+const builtPageHeldMs = 1_000
+
+/**
  * How a results page is asked for: as the server sends it, read in `http`
  * Mode (`sent`), or as a browser builds it, in the backend's Mode (`built`).
  */
@@ -613,6 +627,11 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
             // A results page's URL holds the query, and a page it redirects
             // to can hold it in its path or its host.
             urlHoldsCallerText: true,
+            // A page a browser builds is read once it is ready, where the
+            // backend names how its page says so.
+            ...(ask === "built" && backend.readySelector !== undefined
+              ? { readyAfterLoad: { selector: backend.readySelector, heldMs: builtPageHeldMs } }
+              : {}),
             // The search engine's page, which the caller's request did not make.
             pageRefused: ({ error, reason }) => unreadablePage(reason, error.meta),
             // Told apart from the page's other ways of ending before it began.
