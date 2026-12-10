@@ -69,7 +69,8 @@ const hostRedirected = "midnight ferries westward"
  * How soon a Search whose results page the site refuses, or redirects onto a
  * path it then refuses, ends: a page as sent and a page a browser builds,
  * each one attempt, with no Retry Rule's wait between them, well inside the
- * Search's 60 seconds, where a wait for each attempt took it to its deadline.
+ * Search's 60 seconds, where the waits took it to about 54 seconds: the
+ * page's own deadline, which keeps a tenth of the Search's time back.
  */
 const refusedWithinMs = 10_000 * timeScale
 
