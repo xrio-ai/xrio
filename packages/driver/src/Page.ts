@@ -227,7 +227,9 @@ export interface NavigateOptions {
   /**
    * Ends the wait before the network goes quiet, for a page whose own markup
    * says it is ready (`ReadyAfterLoad`). The network going quiet still ends
-   * it, whichever comes first, so the wait is never longer than without it.
+   * it, whichever comes first, but for a check under way then, which runs on
+   * the connection's caller: the wait can end up to one check later than
+   * without it.
    */
   readonly readyAfterLoad?: ReadyAfterLoad
 }
@@ -239,10 +241,12 @@ export interface NavigateOptions {
  * as it would for one a script of the page goes on to; the document holds an
  * element `selector` names; and `accepts`, given the document's HTML then,
  * as `contentWithin` reads it up to `maxHtmlBytes`, and its URL as the frame
- * tree gives it then, a change within the document included, takes it as it
- * stands. The same HTML at the same URL is not checked twice. A document that begins in its place starts the hold again from
- * its own load. A check that fails, as on a document going away, or HTML
- * past its bound, counts as not ready, so that the wait ends otherwise.
+ * tree gives it then, a change within the document included, the same
+ * before the HTML is read and after, takes it as it stands. The HTML and URL
+ * last refused are not checked again at the next look. A document that
+ * begins in its place starts the hold again from its own load. A check that
+ * fails, as on a document going away, or HTML past its bound, counts as not
+ * ready, so that the wait ends otherwise.
  */
 export interface ReadyAfterLoad {
   readonly selector: string
@@ -973,12 +977,25 @@ const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
   const accepted = (loaderId: Network.LoaderId) =>
     Effect.gen(function*() {
       if (!(yield* hasSelector(page, ready.selector))) return undefined
+      // The document's URL before its HTML is read and after: the two of one moment only when the same, as a
+      // change within the document, as `history.replaceState` makes, can come between two reads.
+      const urlNow = Effect.map(page.send("Page.getFrameTree"), ({ frameTree: { frame } }) =>
+        frame.loaderId === loaderId ? frame.url : undefined)
+      const before = yield* urlNow
       const html = yield* contentWithin(page, ready.maxHtmlBytes)
-      const { frameTree: { frame } } = yield* page.send("Page.getFrameTree")
-      if (frame.loaderId !== loaderId) return undefined
-      const document = { html, url: frame.url }
-      if (refused !== undefined && refused.html === html && refused.url === frame.url) return undefined
-      if (yield* Effect.try(() => ready.accepts(html, frame.url)).pipe(Effect.orElseSucceed(() => false))) {
+      const after = yield* urlNow
+      if (before === undefined || after !== before) {
+        return undefined
+      }
+      const document = { html, url: after }
+      if (refused !== undefined && refused.html === html && refused.url === after) {
+        return undefined
+      }
+      if (
+        yield* Effect.try(() =>
+          ready.accepts(html, after)
+        ).pipe(Effect.orElseSucceed(() => false))
+      ) {
         return document
       }
       refused = document

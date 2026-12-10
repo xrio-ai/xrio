@@ -67,6 +67,13 @@ export interface FetchedPage {
   readonly scripting: boolean
   /** The values the scripts among its actions returned, in their order: none for a page without them. */
   readonly scripts: ReadonlyArray<unknown>
+  /**
+   * Whether the page is read before its network went quiet, as the readiness
+   * check reads one a browser builds (`readyPage`): it is then judged, as a
+   * page the server sent is, on whether it shows that it answered another
+   * query, since its scripts may yet replace it.
+   */
+  readonly early?: boolean
 }
 
 /**

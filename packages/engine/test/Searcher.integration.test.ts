@@ -1289,10 +1289,16 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
                   + JSON.stringify(gate.origin)
                   + ", { mode: \"no-cors\", cache: \"no-store\" }).then(() => location.replace(\"/next\")))</script>"
               ),
-              // A document that builds its content a second after its load, its network busy until then.
+              // A document that builds its content a second after its load, its network busy until then. While it
+              // builds, it holds markup nested past the depth a page may have, which a read of it fails on.
               "/next": html(
-                "<p id=\"ready\">Building</p>"
-                  + keptBusyFor(1_000, "document.getElementById(\"ready\").textContent = \"Built\";")
+                "<p id=\"ready\">Building</p><div id=nest hidden></div><script>let at = nest;"
+                  + ` for (let n = 0; n <= ${maxPageDepth}; n++) { const div = document.createElement("div");`
+                  + " at.append(div); at = div }</script>"
+                  + keptBusyFor(
+                    1_000,
+                    "document.getElementById(\"ready\").textContent = \"Built\"; document.getElementById(\"nest\").remove();"
+                  )
               )
             })
             const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
@@ -1317,7 +1323,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
               }
             )
             // The document the check took, as it took it, or the one it went on to once built: never that one
-            // while it is still being built.
+            // while it is still being built, nor a failure to read it then.
             assert.notInclude(data.rawHtml ?? "", "Building")
           }),
         { timeout: 300_000 }

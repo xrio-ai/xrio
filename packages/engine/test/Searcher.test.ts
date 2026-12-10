@@ -608,6 +608,10 @@ describe("Searcher", () => {
       // Nor one that holds part of a full page and links to the next, which starts after a full page: read so, the
       // Search would go on from result 11, and never read the results its scripts had yet to add.
       assert.isFalse(first?.(bingPage({ results: aboutTrains(5), next: true }), url))
+      // Nor one whose search box shows that it answered another query, its words shared or not, as a page the
+      // server sent is judged: its scripts may yet replace it. One that shows the query asked is taken.
+      assert.isFalse(first?.(bingPage({ results: aboutTrains(10), next: true, echo: "night trains japan" }), url))
+      assert.isTrue(first?.(bingPage({ results: aboutTrains(10), next: true, echo: "night trains" }), url))
       // The second page's check, after the first gave results 1 to 10: one that repeats them adds nothing.
       assert.isFalse(second?.(bingPage({ results: aboutTrains(10), next: true }), url))
       assert.isTrue(second?.(bingPage({ results: aboutTrains(10, 11) }), url))

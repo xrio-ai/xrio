@@ -394,7 +394,9 @@ export const resultsAdded = (
  * Whether a results page a browser builds, as `html` at `at` before its
  * network has gone quiet, can be read as it stands, rather than once its
  * network goes quiet, for a Search that stands at `soFar`: it reads as
- * results, as a page a browser built is read; it adds at least one the
+ * results, as a page a browser built is read, and, as a page the server
+ * sent is, shows no sign that it answered another query
+ * (`FetchedPage.early`); it adds at least one the
  * Search would return; those are about the query, as a page read as the
  * server sent it is judged (`Topic.degradationOf`); and either they are as
  * many as the Search wants, or the page holds a full page's results
@@ -417,7 +419,7 @@ const readsAsItStands = (
 ) => {
   const url = URL.parse(at)
   if (url === null) return false
-  const read = backend.read({ html, url, scripting: true, scripts: [] }, query)
+  const read = backend.read({ html, url, scripting: true, scripts: [], early: true }, query)
   if (Result.isFailure(read) || read.success._tag !== "Results") return false
   const { hasNextPage, results } = read.success
   const { returned } = resultsAdded(backend, results, url, soFar)

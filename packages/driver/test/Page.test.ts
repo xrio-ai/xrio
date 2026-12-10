@@ -981,6 +981,35 @@ describe("Page.navigate", () => {
       assert.strictEqual(navigation.readyDocument?.url, "https://a.test/?moved=1")
     }))
 
+  it.effect("takes no HTML and URL read on either side of a change within the document, but those of one moment", () =>
+    Effect.gen(function*() {
+      const { browser, committed, document, lifecycle, page, responded } = yield* openReadyPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        unanswered: ["DOM.getOuterHTML"]
+      })
+      const fiber = yield* Effect.forkChild(
+        Page.navigate(page, "https://a.test/", { maxWait, readyAfterLoad: ready() })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      yield* drain
+      yield* TestClock.adjust("1 second")
+      // While the first look reads the HTML, a script changes the page and its URL within the document.
+      const first = yield* browser.waitFor("DOM.getOuterHTML")
+      document.url = "https://a.test/?moved=1"
+      yield* browser.reply({ id: first.id, result: { outerHTML: "<p>Before</p>" }, sessionId: "S1" })
+      yield* drain
+      yield* TestClock.adjust("100 millis")
+      const second = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* browser.reply({ id: second.id, result: { outerHTML: "<p>After</p>" }, sessionId: "S1" })
+      yield* drain
+      const navigation = yield* Fiber.join(fiber)
+      assert.deepStrictEqual(navigation.readyDocument, { html: "<p>After</p>", url: "https://a.test/?moved=1" })
+    }))
+
   // Live, as a snapshot gives the browser's report of the document's response a moment to arrive.
   it.live("reads a document as its readiness check took it while the page is on it, with no read of its HTML", () =>
     Effect.gen(function*() {
@@ -1002,7 +1031,7 @@ describe("Page.navigate", () => {
 
   it.effect("waits for the network to go quiet, its HTML unchecked, when the page's HTML is past the check's bound", () =>
     Effect.gen(function*() {
-      const { browser, committed, lifecycle, page, responded } = yield* openPage({
+      const { browser, committed, lifecycle, page, responded } = yield* openReadyPage({
         navigate: { frameId: "F1", loaderId: "L1" },
         html: `<!DOCTYPE html><html><body><p id="ready">${"a".repeat(70 * 1024)}</p></body></html>`
       })

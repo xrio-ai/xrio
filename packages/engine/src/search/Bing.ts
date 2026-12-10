@@ -146,11 +146,11 @@ const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
  * other parts, while their markup showed the query asked, so that the page
  * shows nothing that tells the few that answer from the rest; and no page
  * whose URL lacked the mark held results for another query in a browser.
- * A page read as the server sent it is also degraded when, for a query
- * that uses no search syntax, its search box shows another query
- * (`answersAnotherQuery`).
+ * A page read as the server sent it, or before its network went quiet
+ * (`FetchedPage.early`), is also degraded when, for a query that uses no
+ * search syntax, its search box shows another query (`answersAnotherQuery`).
  */
-const readDocument = (document: Document, { scripting, url }: FetchedPage, query: PageQuery): PageReading => {
+const readDocument = (document: Document, { early, scripting, url }: FetchedPage, query: PageQuery): PageReading => {
   if (url.searchParams.get("rdr") === "1") return { _tag: "Degraded", reason: "redirected" }
   const results = [...document.querySelectorAll("#b_results > li.b_algo")].flatMap((item) => resultOf(item) ?? [])
   const extras = {
@@ -160,7 +160,9 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
   }
   const [first, ...rest] = results
   if (first === undefined && document.querySelector("#b_results > li.b_no") === null) return { _tag: "Unrecognized" }
-  if (!scripting && answersAnotherQuery(document, query)) return { _tag: "Degraded", reason: "otherQuery" }
+  if ((!scripting || early === true) && answersAnotherQuery(document, query)) {
+    return { _tag: "Degraded", reason: "otherQuery" }
+  }
   if (first === undefined) return { _tag: "NoResults", extras }
   return {
     _tag: "Results",
@@ -176,10 +178,11 @@ export const bing: SearchBackend & { readonly name: "bing" } = {
   mode: "headless",
   readsSentPage: true,
   sentPageHolds: resultsPerPage,
-  // The page's results region, in its HTML as the server sends it. As measured through a proxy, each of 25 pages the
-  // Searcher's check took before its network went quiet held the same results then as once it had, and the same
-  // questions, related searches and sitelinks beside them. What a page adds only after it is taken is not read: a
-  // stated limit, which none of those pages met.
+  // The page's results region, in its HTML as the server sends it. As measured through a proxy, each of 24 pages the
+  // Searcher's check took before its network went quiet, and that went on to no other document, held the same
+  // results then as once it had, and the same questions, related searches and sitelinks beside them; a 25th was
+  // replaced after it was taken, and what the check took of it was not compared. What a page adds only after it is
+  // taken is not read: a stated limit, which none of those 24 pages met.
   readyPage: { selector: "#b_results", resultsPerPage },
   pageUrl: resultsPageUrl,
   read: readHtmlWith(readDocument),

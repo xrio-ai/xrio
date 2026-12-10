@@ -4694,14 +4694,28 @@ export const make = Effect.fn("Fetcher.make")(function*(
           (yield* pauseBeforeJudging(opened.snapshot, pauseFirst, navigation.loaderId, deadline))
         // The first read takes the document as the readiness check took it, should it read that document: what
         // the check took is what the Fetch returns, though the page's scripts change it after.
-        let read = yield* judged(request, opened, keep, navigation)
+        const takenEarly = navigation.readyDocument !== undefined
+        let read = yield* judged(request, opened, keep, navigation).pipe(
+          // One that fails on another document than the one the check took, as on one its markup still being
+          // built makes unreadable, is read again as one that went on to another document is, below.
+          Effect.catch((error) =>
+            takenEarly
+              ? Effect.flatMap(
+                Effect.orElseSucceed(Effect.map(opened.snapshot(), ({ loaderId }) => loaderId), () =>
+                  navigation.loaderId),
+                (now) =>
+                  now === navigation.loaderId ? Effect.fail(error) : Effect.succeed(undefined)
+              )
+              : Effect.fail(error)
+          )
+        )
         // A page the check took before its network went quiet that has gone on to another document by this read,
         // or that reads as a block, as one a CAPTCHA briefly covers does, is read again once the page has loaded
         // and its network has gone quiet, as it would have been read without the check, rather than read while
         // its next document is still being built, or refused for what quiet would have cleared.
         if (
-          navigation.readyDocument !== undefined &&
-          (read.navigation.loaderId !== navigation.loaderId || isBlock(read.verdict))
+          read === undefined ||
+          (takenEarly && (read.navigation.loaderId !== navigation.loaderId || isBlock(read.verdict)))
         ) {
           yield* pauseBeforeJudging(opened.snapshot, Effect.void, undefined, deadline)
           read = yield* judged(request, opened, keep)
