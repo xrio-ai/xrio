@@ -1878,6 +1878,40 @@ const heldPage = new Timeout({
   timeoutMs: 60_000
 })
 
+/**
+ * A Search of 10 seconds that names no backend, whose first backend's page
+ * as the server sends it runs out of its own 2 seconds once an attempt
+ * began, and whose page a browser builds then ends at 1 second, before any
+ * attempt began, for `cause`, one of the three the Fetcher has: its Site's
+ * limits hold it, as a refusal's `Retry-After` does, which the Fetcher tells
+ * its caller (`heldBy`); its Session was not prepared in the page's time; or
+ * no time was left once it was (`notBegun`). Every other backend's page
+ * holds 10 results. Gives how it ended, the requests, and whether each
+ * page's Fetch was asked to tell a page its Site's limits hold.
+ */
+const searchEndingBuiltPage = (cause: "held" | keyof typeof notBegun) =>
+  Effect.gen(function*() {
+    const fetched: Array<FetchRequest> = []
+    const told: Array<boolean> = []
+    const searcher = searcherOver((request, options) =>
+      Effect.gen(function*() {
+        fetched.push(request)
+        told.push(options?.pageHeld !== undefined)
+        const backend = backendOf(request)
+        if (backend !== backendsByDefault[0]) return answered(request, pageWriters[backend](resultsOn(backend, 10)))
+        if (request.mode === "http") {
+          yield* Effect.sleep(request.timeoutMs)
+          return yield* outOfTime(request, overdueMeta)
+        }
+        yield* Effect.sleep("1 second")
+        return yield* cause === "held" ? heldBy(options, heldPage) : Effect.fail(notBegun[cause])
+      })
+    )
+    const searching = yield* Effect.forkChild(Effect.result(searcher.search(searchNamingNone({ timeoutMs: 10_000 }))))
+    yield* TestClock.adjust("5 seconds")
+    return { ended: yield* Fiber.join(searching), fetched, told }
+  })
+
 /** `count` results on `backend`'s pages, numbered apart from every other backend's. */
 const resultsOn = (backend: SearchBackendName, count: number) =>
   results(count, SearchBackendName.literals.indexOf(backend) * 100 + 1)
@@ -2173,54 +2207,36 @@ describe("Searcher's second try", () => {
       }
     }))
 
-  it.effect("tries the next backend only for a page a browser builds that its Site's limits hold, and ends with the Timeout of one whose Session was not prepared in time or left it no time", () =>
+  it.effect("tries the next backend for a page a browser builds that its Site's limits hold, as the Fetcher tells it", () =>
     Effect.gen(function*() {
-      // The Search has 10 seconds. The page as sent's Fetch runs out of its own 2 seconds once an attempt began; the
-      // browser's page then ends before any attempt began, at 1 second, for each of the three reasons the Fetcher
-      // has: its Site's limits hold it, as a refusal's Retry-After does, which the Fetcher tells its caller; its
-      // Session was not prepared in the page's time; or no time was left once it was.
-      const causes = [["held", heldPage], ...Object.entries(notBegun)] as const
-      for (const [cause, timeout] of causes) {
-        const fetched: Array<FetchRequest> = []
-        const told: Array<boolean> = []
-        const searcher = searcherOver((request, options) =>
-          Effect.gen(function*() {
-            fetched.push(request)
-            told.push(options?.pageHeld !== undefined)
-            const backend = backendOf(request)
-            if (backend !== first) return answered(request, pageWriters[backend](resultsOn(backend, 10)))
-            if (request.mode === "http") {
-              yield* Effect.sleep(request.timeoutMs)
-              return yield* outOfTime(request, overdueMeta)
-            }
-            yield* Effect.sleep("1 second")
-            return yield* cause === "held" ? heldBy(options, timeout) : Effect.fail(timeout)
-          })
-        )
-        const searching = yield* Effect.forkChild(
-          Effect.result(searcher.search(searchNamingNone({ timeoutMs: 10_000 })))
-        )
-        yield* TestClock.adjust("5 seconds")
-        const ended = yield* Fiber.join(searching)
-        // Every page's Fetch is asked to tell a page its Site's limits hold.
-        assert.deepStrictEqual(told, fetched.map(() => true), cause)
-        if (cause === "held") {
-          assert.deepStrictEqual(fetched.map((request) => [backendOf(request), request.mode]), [
-            [first, "http"],
-            [first, "headless"],
-            [next, "headless"]
-          ], cause)
-          assert.isTrue(Result.isSuccess(ended), cause)
-          if (Result.isSuccess(ended)) assert.strictEqual(ended.success.meta.backend, next, cause)
-        } else {
-          // This machine's state, not the site's answer: the next backend's Session is prepared the same way, so
-          // the Search ends at once with the Timeout that says why, not at its deadline.
-          assert.deepStrictEqual(fetched.map((request) => [backendOf(request), request.mode]), [
-            [first, "http"],
-            [first, "headless"]
-          ], cause)
-          assert.deepStrictEqual(ended, Result.fail(timeout), cause)
-        }
-      }
+      const { ended, fetched, told } = yield* searchEndingBuiltPage("held")
+      assert.deepStrictEqual(fetched.map((request) => [backendOf(request), request.mode]), [
+        [first, "http"],
+        [first, "headless"],
+        [next, "headless"]
+      ])
+      assert.isTrue(Result.isSuccess(ended))
+      if (Result.isSuccess(ended)) assert.strictEqual(ended.success.meta.backend, next)
+      // Every page's Fetch is asked to tell a page its Site's limits hold.
+      assert.deepStrictEqual(told, [true, true, true])
     }))
+
+  for (
+    const [cause, name] of [
+      ["notPrepared", "whose Session was not prepared in the page's time"],
+      ["noTimeLeft", "with no time left once its Session was prepared"]
+    ] as const
+  ) {
+    it.effect(`ends with the Timeout of a page a browser builds ${name}, and tries no other backend`, () =>
+      Effect.gen(function*() {
+        const { ended, fetched } = yield* searchEndingBuiltPage(cause)
+        // This machine's state, not the site's answer: the next backend's Session is prepared the same way, so the
+        // Search ends at once with the Timeout that says why, not at its deadline.
+        assert.deepStrictEqual(fetched.map((request) => [backendOf(request), request.mode]), [
+          [first, "http"],
+          [first, "headless"]
+        ])
+        assert.deepStrictEqual(ended, Result.fail(notBegun[cause]))
+      }))
+  }
 })
