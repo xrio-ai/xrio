@@ -3,7 +3,20 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Cause, Clock, Context, Effect, Exit, FileSystem, Layer, Logger, References, Schema, Tracer } from "effect"
+import {
+  Cause,
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Logger,
+  References,
+  Schema,
+  Tracer
+} from "effect"
 import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
@@ -499,6 +512,65 @@ const exportedSpans = (received: ReadonlyArray<{ readonly path: string; readonly
       resource.scopeSpans.flatMap((scope) => scope.spans)
     )
   )
+
+/**
+ * A Search of `timeoutMs` that ends in failure, on a browser that launches once, each launch waiting
+ * `startTimeout` for the browser to answer: its error, the backend of each results page it asked for, how long
+ * it took, and the browser's wrapper, which a launch's error names.
+ */
+const searchLaunchingOnce = (timeoutMs: number, startTimeout: Duration.Duration) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const [firstBackend, nextBackend] = backendsByDefault
+    // A browser that launches once: its wrapper replaces itself, as it starts the browser, with one that
+    // starts nothing and never ends, until the Engine stops it. With one Session per browser, the page as
+    // sent has the first browser, and every later Session waits for a launch that never ends: this machine's
+    // state, which the next backend's Session would meet too.
+    const wrapper = `${yield* folderForWrapper(executablePath ?? "")}/browser`
+    yield* fileSystem.writeFileString(
+      wrapper,
+      [
+        "#!/bin/sh",
+        `printf '#!/bin/sh\\nexec sleep 600\\n' > "$0.next" && chmod 755 "$0.next" && mv "$0.next" "$0"`,
+        `exec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@"`
+      ].join("\n") + "\n"
+    )
+    yield* fileSystem.chmod(wrapper, 0o755)
+    // The first backend's page as sent is no results page, so that it is asked for again as a browser builds
+    // it; the next backend's site, reached as localhost, a Site of its own, would show results.
+    const site = yield* makeTextSite({
+      "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+      [backendPathOf(firstBackend, query)]: html("<html><body><p>Something else</p></body></html>"),
+      [backendPathOf(nextBackend, query)]: html(pageOn[nextBackend](25))
+    })
+    const engine = yield* Layer.build(engineLayer({
+      browser: wrapper,
+      echoEndpoint: `${site.origin}/trace`,
+      browserLimits: { sessionsPerBrowser: 1 },
+      startTimeout
+    }))
+    const fetcher = Context.get(engine, Fetcher)
+    const firstHost = backends[firstBackend].pageUrl({ query, page: 0 }).host
+    const origins = { first: site.origin, next: site.origin.replace("127.0.0.1", "localhost") }
+    // The backend of each results page the Search asked for.
+    const asked: Array<SearchBackendName> = []
+    const searcher = yield* Searcher.make((request, options) => {
+      const url = new URL(request.url)
+      const backend = url.host === firstHost ? firstBackend : nextBackend
+      asked.push(backend)
+      const fields = Schema.encodeSync(FetchRequest)(request)
+      return fetcher.fetch(
+        Schema.decodeSync(FetchRequest)({
+          ...fields,
+          url: `${backend === firstBackend ? origins.first : origins.next}${url.pathname}${url.search}`
+        }),
+        options
+      )
+    })
+    const started = yield* Clock.currentTimeMillis
+    const error = yield* Effect.flip(searcher.search(new SearchRequest({ query, timeoutMs })))
+    return { error, asked, tookMs: (yield* Clock.currentTimeMillis) - started, wrapper }
+  })
 
 describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
   layer(searchLayer, { excludeTestServices: true })((it) => {
@@ -1160,55 +1232,11 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "ends a Search with the Timeout of its Session not prepared in time, trying no other backend, when the browser never finishes launching",
       () =>
         Effect.gen(function*() {
-          const fileSystem = yield* FileSystem.FileSystem
-          const [firstBackend, nextBackend] = backendsByDefault
-          // A browser that launches once: its wrapper replaces itself, as it starts the browser, with one that
-          // starts nothing and never ends, until the Engine stops it. With one Session per browser, the page as
-          // sent has the first browser, and every later Session waits for a launch that never ends, so it is not
-          // prepared in its page's time: this machine's state, which the next backend's Session would meet too.
-          const wrapper = `${yield* folderForWrapper(executablePath ?? "")}/browser`
-          yield* fileSystem.writeFileString(
-            wrapper,
-            [
-              "#!/bin/sh",
-              `printf '#!/bin/sh\\nexec sleep 600\\n' > "$0.next" && chmod 755 "$0.next" && mv "$0.next" "$0"`,
-              `exec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@"`
-            ].join("\n") + "\n"
-          )
-          yield* fileSystem.chmod(wrapper, 0o755)
-          // The first backend's page as sent is no results page, so that it is asked for again as a browser builds
-          // it; the next backend's site, reached as localhost, a Site of its own, would show results.
-          const site = yield* makeTextSite({
-            "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
-            [backendPathOf(firstBackend, query)]: html("<html><body><p>Something else</p></body></html>"),
-            [backendPathOf(nextBackend, query)]: html(pageOn[nextBackend](25))
-          })
-          const engine = yield* Layer.build(engineLayer({
-            browser: wrapper,
-            echoEndpoint: `${site.origin}/trace`,
-            browserLimits: { sessionsPerBrowser: 1 }
-          }))
-          const fetcher = Context.get(engine, Fetcher)
-          const firstHost = backends[firstBackend].pageUrl({ query, page: 0 }).host
-          const origins = { first: site.origin, next: site.origin.replace("127.0.0.1", "localhost") }
-          // The backend of each results page the Search asked for.
-          const asked: Array<SearchBackendName> = []
-          const searcher = yield* Searcher.make((request, options) => {
-            const url = new URL(request.url)
-            const backend = url.host === firstHost ? firstBackend : nextBackend
-            asked.push(backend)
-            const fields = Schema.encodeSync(FetchRequest)(request)
-            return fetcher.fetch(
-              Schema.decodeSync(FetchRequest)({
-                ...fields,
-                url: `${backend === firstBackend ? origins.first : origins.next}${url.pathname}${url.search}`
-              }),
-              options
-            )
-          })
+          const [firstBackend] = backendsByDefault
           const timeoutMs = 20_000 * timeScale
-          const started = yield* Clock.currentTimeMillis
-          const error = yield* Effect.flip(searcher.search(new SearchRequest({ query, timeoutMs })))
+          // A launch waits past the Search's time, so that the page's deadline ends the wait for its Session before
+          // the launch's own limit does, at any time scale.
+          const { error, asked, tookMs } = yield* searchLaunchingOnce(timeoutMs, Duration.millis(2 * timeoutMs))
           // The first backend's page as the server sends it, then as a browser builds it, whose Session was not
           // prepared in time: the Search ends with that page's own Timeout, before its deadline, and asks the next
           // backend for nothing.
@@ -1217,7 +1245,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             [error._tag, error.message],
             ["Timeout", "The Session to load the results page was not prepared in the page's time"]
           )
-          assert.isBelow((yield* Clock.currentTimeMillis) - started, timeoutMs)
+          assert.isBelow(tookMs, timeoutMs)
         }),
       { timeout: 300_000 }
     )
