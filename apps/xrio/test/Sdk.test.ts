@@ -1988,7 +1988,9 @@ describe("The SDK's clients", () => {
         assert.isTrue(exit._tag === "Failure", proxy)
         const refused = exit._tag === "Failure" ? Cause.squash(exit.cause) : undefined
         assert.instanceOf(refused, KeyUnavailable, proxy)
-        assert.include(refused instanceof Error ? refused.message : "", `${proxy} names a proxy`)
+        // Windows reads a variable's name in either case, and the client looks for the upper-case one first.
+        const named = process.platform === "win32" ? proxy.toUpperCase() : proxy
+        assert.include(refused instanceof Error ? refused.message : "", `${named} names a proxy`)
       }
       for (
         const env of [

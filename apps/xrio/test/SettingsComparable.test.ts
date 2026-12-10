@@ -5,8 +5,10 @@ import { Playbook, SessionPool } from "@xrio-dev/engine"
 import { libraryInto } from "@xrio-dev/engine/test/BuildFolder"
 import { Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect"
 import { createHmac } from "node:crypto"
-import { mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join, resolve, sep } from "node:path"
+import { afterAll } from "vitest"
 import { EngineSettings, settingsDigestLabel } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { SettingsDiffer } from "../src/EngineConnection.ts"
@@ -34,8 +36,17 @@ const webhookSecret = `whsec_${Buffer.alloc(32, 8).toString("base64")}`
 /** A working directory that does not exist, absolute on this system: on Windows, on the current drive. */
 const workingDirectory = resolve("/nonexistent-work")
 
-/** Where the settings are read: a working directory and a home folder that do not exist, on this system. */
-const place = { workingDirectory, platform: process.platform, home: resolve("/nonexistent-home") }
+/**
+ * A home folder of the file's own, removed after its cases: one that exists,
+ * since on Windows the default browser directory made from the home is
+ * refused where the folder it would be made in lets other accounts add to
+ * it, as a drive's root does.
+ */
+const home = mkdtempSync(join(tmpdir(), "xrio-home-"))
+afterAll(() => rmSync(home, { recursive: true, force: true }))
+
+/** Where the settings are read: a working directory that does not exist, and the file's home folder, on this system. */
+const place = { workingDirectory, platform: process.platform, home }
 
 /**
  * The settings `xrio` reads with the command line `args` and the variables

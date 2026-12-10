@@ -35,6 +35,14 @@ const stateDirectory = openedStateDirectory
 const openStats = process.platform !== "win32"
 
 /**
+ * Whether a look reads the key file and the record by an `lstat` of their
+ * entries first, which a case here stands in for: on Windows it reads each
+ * through one handle, its kind, its access list and its bytes, with no look
+ * before it (`PrivateFile.read`), as KeyFileOneOpen.test.ts holds there.
+ */
+const entriesLooked = process.platform !== "win32"
+
+/**
  * A listener on 127.0.0.1 that takes each request and never answers, with the
  * request lines it received, so that a look that reads the key file waits for
  * the Engine's proof until something ends the look.
@@ -184,7 +192,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
 
   // Found by timing under load, as a test suite's start gives it; shown here by a lock's check made slower than the wait
   // once a look has read the key file and found nothing answering.
-  it.live(
+  it.live.runIf(entriesLooked)(
     "keeps what an earlier look learned when its last look is cut short before the lock's check",
     () =>
       Effect.gen(function*() {
@@ -341,43 +349,49 @@ describe("the finder, on a file system whose entries change or answer slowly", (
     30_000
   )
 
-  it.effect("takes a key file gone with its Engine, after the record was read, for no Engine", () =>
-    Effect.gen(function*() {
-      const directory = yield* stateDirectory
-      const scope = yield* Scope.make()
-      yield* EngineRecord.hold(directory).pipe(Scope.provide(scope))
-      yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
-      // When the look comes to the key file, which is not there, the Engine has just stopped: its lock is free.
-      const keyFile = join(directory, KeyFile.fileName)
-      const found = yield* onFileSystem(
-        (fs) => ({
-          lstat: (path) =>
-            path === keyFile ? Effect.andThen(Scope.close(scope, Exit.void), fs.lstat(path)) : fs.lstat(path)
-        }),
-        Finder.look(directory)
-      )
-      assert.deepStrictEqual(found, { _tag: "None" })
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  it.effect.runIf(entriesLooked)(
+    "takes a key file gone with its Engine, after the record was read, for no Engine",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const scope = yield* Scope.make()
+        yield* EngineRecord.hold(directory).pipe(Scope.provide(scope))
+        yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+        // When the look comes to the key file, which is not there, the Engine has just stopped: its lock is free.
+        const keyFile = join(directory, KeyFile.fileName)
+        const found = yield* onFileSystem(
+          (fs) => ({
+            lstat: (path) =>
+              path === keyFile ? Effect.andThen(Scope.close(scope, Exit.void), fs.lstat(path)) : fs.lstat(path)
+          }),
+          Finder.look(directory)
+        )
+        assert.deepStrictEqual(found, { _tag: "None" })
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
-  it.effect("takes a record replaced as it was read for none, so that a look finds an Engine still starting", () =>
-    Effect.gen(function*() {
-      const directory = yield* stateDirectory
-      yield* EngineRecord.hold(directory)
-      yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
-      // The record's first `lstat` gives another file's entry, as when a new Engine renamed its own record into
-      // place between that `lstat` and the open: the open's file is not the entry first read.
-      const record = join(directory, EngineRecord.recordFileName)
-      const other = join(directory, "other")
-      writeFileSync(other, "", { mode: 0o600 })
-      const live = yield* FileSystem.FileSystem
-      const otherEntry = yield* live.lstat(other)
-      let reads = 0
-      const found = yield* onFileSystem(
-        (fs) => ({ lstat: (path) => path === record && reads++ === 0 ? Effect.succeed(otherEntry) : fs.lstat(path) }),
-        Finder.look(directory)
-      )
-      assert.deepStrictEqual(found, { _tag: "Starting" })
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  it.effect.runIf(entriesLooked)(
+    "takes a record replaced as it was read for none, so that a look finds an Engine still starting",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        yield* EngineRecord.hold(directory)
+        yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+        // The record's first `lstat` gives another file's entry, as when a new Engine renamed its own record into
+        // place between that `lstat` and the open: the open's file is not the entry first read.
+        const record = join(directory, EngineRecord.recordFileName)
+        const other = join(directory, "other")
+        writeFileSync(other, "", { mode: 0o600 })
+        const live = yield* FileSystem.FileSystem
+        const otherEntry = yield* live.lstat(other)
+        let reads = 0
+        const found = yield* onFileSystem(
+          (fs) => ({ lstat: (path) => path === record && reads++ === 0 ? Effect.succeed(otherEntry) : fs.lstat(path) }),
+          Finder.look(directory)
+        )
+        assert.deepStrictEqual(found, { _tag: "Starting" })
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect("takes a key file gone while a new Engine takes over, with no record yet, for an Engine still starting", () =>
     Effect.gen(function*() {
@@ -404,25 +418,28 @@ describe("the finder, on a file system whose entries change or answer slowly", (
       assert.isTrue(found._tag === "Starting" && found.keyFile?.missing === true)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("takes a key file replaced as it is read while the lock is held for an Engine still starting, with its problem", () =>
-    Effect.gen(function*() {
-      const directory = yield* stateDirectory
-      yield* EngineRecord.hold(directory)
-      yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
-      const keyFile = join(directory, KeyFile.fileName)
-      writeFileSync(keyFile, "x\n", { mode: 0o600 })
-      const other = join(directory, "other")
-      writeFileSync(other, "", { mode: 0o600 })
-      const live = yield* FileSystem.FileSystem
-      const otherEntry = yield* live.lstat(other)
-      // The key file's `lstat` gives another file's entry, as when a new Engine made its own key in that moment.
-      const found = yield* onFileSystem(
-        (fs) => ({ lstat: (path) => (path === keyFile ? Effect.succeed(otherEntry) : fs.lstat(path)) }),
-        Finder.look(directory)
-      )
-      assert.strictEqual(found._tag, "Starting")
-      assert.isTrue(found._tag === "Starting" && found.keyFile?.replaced === true)
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  it.effect.runIf(entriesLooked)(
+    "takes a key file replaced as it is read while the lock is held for an Engine still starting, with its problem",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        yield* EngineRecord.hold(directory)
+        yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+        const keyFile = join(directory, KeyFile.fileName)
+        writeFileSync(keyFile, "x\n", { mode: 0o600 })
+        const other = join(directory, "other")
+        writeFileSync(other, "", { mode: 0o600 })
+        const live = yield* FileSystem.FileSystem
+        const otherEntry = yield* live.lstat(other)
+        // The key file's `lstat` gives another file's entry, as when a new Engine made its own key in that moment.
+        const found = yield* onFileSystem(
+          (fs) => ({ lstat: (path) => (path === keyFile ? Effect.succeed(otherEntry) : fs.lstat(path)) }),
+          Finder.look(directory)
+        )
+        assert.strictEqual(found._tag, "Starting")
+        assert.isTrue(found._tag === "Starting" && found.keyFile?.replaced === true)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect("takes a key file missing under a stale record, as a new Engine holds the lock, for one starting", () =>
     Effect.gen(function*() {
@@ -595,16 +612,20 @@ describe("the finder, on a file system whose entries change or answer slowly", (
     30_000
   )
 
-  it.live("has findOrStart drop a key file problem once a later look reads the key file", () =>
-    Effect.gen(function*() {
-      const directory = yield* stateDirectory
-      // Nothing listens at the record's URL, so every look that reads the key file is refused at once.
-      const reason = yield* keyBackThenNoAnswer(directory, "http://127.0.0.1:2", Duration.millis(600))
-      assert.include(reason, "was not found running in time")
-      assert.notInclude(reason, "key file")
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 30_000)
+  it.live.runIf(entriesLooked)(
+    "has findOrStart drop a key file problem once a later look reads the key file",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        // Nothing listens at the record's URL, so every look that reads the key file is refused at once.
+        const reason = yield* keyBackThenNoAnswer(directory, "http://127.0.0.1:2", Duration.millis(600))
+        assert.include(reason, "was not found running in time")
+        assert.notInclude(reason, "key file")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
 
-  it.live(
+  it.live.runIf(entriesLooked)(
     "has findOrStart drop a key file problem once a later look reads the key file, though its bound ends it after",
     () =>
       Effect.gen(function*() {

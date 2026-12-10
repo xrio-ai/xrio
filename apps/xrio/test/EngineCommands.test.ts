@@ -26,6 +26,7 @@ import * as KeyFile from "../src/KeyFile.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import { settingValue } from "../src/SettingsDigest.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
+import { letOthers } from "./PrivateEntries.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -283,10 +284,8 @@ const mcp = (directory: string, variables: Readonly<Record<string, string>>) =>
           stdio: ["ignore", "pipe", "pipe"]
         })
       ),
-      (started) =>
-        Effect.sync(() => {
-          if (started.exitCode === null && started.signalCode === null) started.kill("SIGKILL")
-        })
+      // Waited for, so that the folders the scope removes after it are no longer held open by it.
+      (started) => EngineRecordProcess.kill(started)
     )
     return yield* Effect.callback<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }>(
       (resume) => {
@@ -427,15 +426,17 @@ describe("xrio status and xrio stop", () => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const directory = yield* stateDirectory
-      // A folder as one only xrio fetch has run on: its mode as the user left it, and no lock file.
+      // A folder as one only xrio fetch has run on: its mode as the user left it, and no lock file. On Windows, where a
+      // folder's mode is its read-only attribute alone, the one Node gives.
       yield* fileSystem.chmod(directory, 0o755)
+      const mode = (yield* fileSystem.stat(directory)).mode & 0o777
       for (const command of ["status", "stop"]) {
         const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(ran.code, engineNotRunning, command)
         assert.include(ran.stderr, `No Engine runs on ${directory}`, command)
       }
       assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
-      assert.strictEqual((yield* fileSystem.stat(directory)).mode & 0o777, 0o755)
+      assert.strictEqual((yield* fileSystem.stat(directory)).mode & 0o777, mode)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live(
@@ -476,12 +477,14 @@ describe("xrio status and xrio stop", () => {
       assert.strictEqual(holder.line, "held")
       const keyFile = join(directory, KeyFile.fileName)
       yield* fileSystem.writeFileString(keyFile, newKey())
-      yield* fileSystem.chmod(keyFile, 0o644)
+      yield* letOthers(keyFile, "read")
       const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
       assert.strictEqual(status.code, engineUnavailable)
       assert.include(
         status.stderr,
-        `The key file ${keyFile} cannot be used: the group or other users have rights to it`
+        `The key file ${keyFile} cannot be used: ${
+          process.platform === "win32" ? "other users may read it" : "the group or other users have rights to it"
+        }`
       )
       assert.notInclude(status.stderr, "record")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
@@ -627,10 +630,10 @@ describe("xrio status and xrio stop", () => {
     "keep the process and URL whole in their lines when the state directory's path reads as a URL with a fragment",
     () =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
         // A folder name the cleaning of URL secrets reads as a URL whose fragment runs to the end of the line.
-        const directory = join(yield* stateDirectory, "states", readsAsScheme, "#2")
-        yield* fileSystem.makeDirectory(directory, { recursive: true, mode: 0o700 })
+        // Made as an Engine makes a state directory, so that on Windows it is private, taking nothing from the
+        // folder above it.
+        const directory = yield* Storage.openStateDirectory(join(yield* stateDirectory, "states", readsAsScheme, "#2"))
         const { holder } = yield* standIn(directory, engineAnswer)
         const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(status.code, 0, status.stderr)
@@ -765,7 +768,8 @@ describe("xrio status and xrio stop", () => {
     60_000
   )
 
-  it.live.skipIf(process.getuid?.() === 0)(
+  // A mode that takes the owner's read away is POSIX's: on Windows a mode is a file's read-only attribute alone.
+  it.live.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "name a lock file they cannot read, rather than saying no Engine runs",
     () =>
       Effect.gen(function*() {

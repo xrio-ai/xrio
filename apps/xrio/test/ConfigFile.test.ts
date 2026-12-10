@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, FileSystem, Option, Schema } from "effect"
-import { join } from "node:path"
+import { join, normalize } from "node:path"
 import { stringify } from "yaml"
 import { type Key, load, type LoadedFile, parse, type Whereabouts } from "../src/ConfigFile.ts"
 import { printableLine, valueCut } from "../src/Output.ts"
@@ -237,6 +237,17 @@ const loadIn = (
  */
 const readsUpByText = process.platform === "win32"
 
+/**
+ * A new folder, removed with the scope, its path normalized: Effect joins the
+ * system's temporary folder and the new name with `/` on Windows too, and
+ * `load` names a file by the path it was given, as the cases' `join` writes
+ * it.
+ */
+const tempFolder = Effect.map(
+  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
+  normalize
+)
+
 /** The paths of the files `load` read, the one whose value wins first. */
 const found = (files: ReadonlyArray<LoadedFile>) => files.map(({ path }) => path)
 
@@ -247,7 +258,7 @@ describe("load", () => {
   it.effect("reads --config or else XRIO_CONFIG alone, or else the user's own file, with ./xrio.yaml over it", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const directory = yield* tempFolder
       const user = join(directory, "user")
       yield* fileSystem.makeDirectory(join(user, "xrio"), { recursive: true })
       const write = (path: string, maxAge: number) => fileSystem.writeFileString(path, `maxAge: ${maxAge}\n`)
@@ -276,8 +287,8 @@ describe("load", () => {
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const home = yield* fileSystem.makeTempDirectoryScoped()
-        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const home = yield* tempFolder
+        const directory = yield* tempFolder
         const macOS = { platform: "darwin", home } as const
         const preferences = join(home, "Library", "Preferences", "xrio")
         yield* fileSystem.makeDirectory(preferences, { recursive: true })
@@ -296,7 +307,7 @@ describe("load", () => {
           join(home, ".config", "xrio", "xrio.yaml")
         ])
         // macOS has no XDG variables of its own: one that names a folder holding a file of its own moves nothing.
-        const elsewhere = yield* fileSystem.makeTempDirectoryScoped()
+        const elsewhere = yield* tempFolder
         yield* fileSystem.makeDirectory(join(elsewhere, "xrio"), { recursive: true })
         yield* fileSystem.writeFileString(join(elsewhere, "xrio", "xrio.yaml"), "maxAge: 3\n")
         assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), { XDG_CONFIG_HOME: elsewhere }, macOS)), [
@@ -313,7 +324,7 @@ describe("load", () => {
   it.effect("trusts the user's own file in its own folder, reached by any path, as when a link leads to it", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const home = yield* fileSystem.makeTempDirectoryScoped()
+      const home = yield* tempFolder
       // The user's folder kept elsewhere, and reached through a link, as a dotfiles manager does.
       yield* fileSystem.makeDirectory(join(home, "dotfiles", "xrio"), { recursive: true })
       yield* fileSystem.writeFileString(join(home, "dotfiles", "xrio", "xrio.yaml"), "maxAge: 1\n")
@@ -329,7 +340,7 @@ describe("load", () => {
         ], directory)
       }
       // Another file in the working directory is no one's but the folder's.
-      const elsewhere = yield* fileSystem.makeTempDirectoryScoped()
+      const elsewhere = yield* tempFolder
       yield* fileSystem.writeFileString(join(elsewhere, "xrio.yaml"), "maxAge: 2\n")
       assert.deepStrictEqual((yield* loadIn(elsewhere, Option.none(), {}, place)).map(({ role }) => role), [
         "folder",
@@ -340,7 +351,7 @@ describe("load", () => {
   it.effect("reads the file --config, XRIO_CONFIG or XDG_CONFIG_HOME names as the system reads it, .. after a link included", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const root = yield* fileSystem.makeTempDirectoryScoped()
+      const root = yield* tempFolder
       // work/link leads to settings/team, so work/link/../xrio.yaml is settings/xrio.yaml, not work/xrio.yaml.
       yield* fileSystem.makeDirectory(join(root, "settings", "team"), { recursive: true })
       yield* fileSystem.makeDirectory(join(root, "work"))
@@ -385,7 +396,7 @@ describe("load", () => {
 
   it.effect("reads no file when none is found, and refuses a file --config or XRIO_CONFIG names that is not there", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* tempFolder
       const env = { XDG_CONFIG_HOME: directory }
       assert.deepStrictEqual(yield* loadIn(directory, Option.none(), env), [])
       const flagged = yield* Effect.flip(loadIn(directory, Option.some("missing.yaml"), env))
@@ -396,7 +407,7 @@ describe("load", () => {
 
   it.effect("refuses a file it cannot read, such as a folder", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* tempFolder
       const problem = yield* Effect.flip(loadIn(directory, Option.some(directory), {}))
       assert.match(problem.message, /^The config file .* cannot be read: /)
     }).pipe(Effect.provide(NodeServices.layer)))

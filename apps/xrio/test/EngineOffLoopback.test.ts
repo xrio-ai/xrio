@@ -3,8 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { Storage } from "@xrio-dev/engine"
 import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
-import { Duration, Effect, FileSystem, Redacted, Schedule, Schema } from "effect"
+import { Duration, Effect, Redacted, Schedule, Schema } from "effect"
 import { spawn, spawnSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -223,10 +224,10 @@ describe("the record of an Engine in server mode", () => {
     "keeps how this system stops an Engine at no loopback URL in every line, whatever the state directory's path",
     () =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
         // A path the cleaning of URL secrets reads as a URL whose fragment runs to the end of the line.
-        const directory = join(yield* stateDirectory, "states", readsAsScheme, "#2")
-        yield* fileSystem.makeDirectory(directory, { recursive: true, mode: 0o700 })
+        // Made as an Engine makes a state directory, so that on Windows it is private, taking nothing from the
+        // folder above it.
+        const directory = yield* Storage.openStateDirectory(join(yield* stateDirectory, "states", readsAsScheme, "#2"))
         const holder = yield* EngineRecordProcess.start(directory, "none")
         assert.strictEqual(holder.line, "held")
         for (const command of ["status", "stop"]) {
@@ -248,9 +249,9 @@ describe("the record of an Engine in server mode", () => {
     "keeps what follows the state directory's path whole in the lines that name a file of the Engine's",
     () =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
-        const directory = join(yield* stateDirectory, "states", readsAsScheme, "#2")
-        yield* fileSystem.makeDirectory(directory, { recursive: true, mode: 0o700 })
+        // Made as an Engine makes a state directory, so that on Windows it is private, taking nothing from the
+        // folder above it.
+        const directory = yield* Storage.openStateDirectory(join(yield* stateDirectory, "states", readsAsScheme, "#2"))
         // A holder with a record and no key file: each line names the key file and why it cannot be used.
         const holder = yield* EngineRecordProcess.start(directory, "http://127.0.0.1:2")
         assert.strictEqual(holder.line, "held")

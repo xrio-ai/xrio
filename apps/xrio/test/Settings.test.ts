@@ -6,8 +6,10 @@ import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Ajv2020 } from "ajv/dist/2020.js"
 import { ConfigProvider, Effect, FileSystem, Metric, Option, Redacted, Result, Schema } from "effect"
 import { Command } from "effect/cli"
-import { readFileSync } from "node:fs"
-import { basename, dirname, resolve } from "node:path"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, dirname, join, resolve } from "node:path"
+import { afterAll } from "vitest"
 import { HttpUrl } from "xrio-contract"
 import { parse } from "yaml"
 import { Place } from "../src/ConfigFile.ts"
@@ -82,6 +84,15 @@ const withPath = <A, E, R>(path: string | undefined, effect: Effect.Effect<A, E,
   withVariable("PATH", path, effect)
 
 /**
+ * A home folder of the file's own, removed after its cases: one that exists,
+ * since on Windows the default browser directory made from the home is
+ * refused where the folder it would be made in lets other accounts add to
+ * it, as a drive's root does.
+ */
+const home = mkdtempSync(join(tmpdir(), "xrio-home-"))
+afterAll(() => rmSync(home, { recursive: true, force: true }))
+
+/**
  * The cache's partition for the Engine `xrio` would run with the command
  * line `args`, in `workingDirectory`, on this system, with `path` as the
  * launch's `PATH`, no other variable and no config file, its options built
@@ -102,7 +113,7 @@ const partitionFor = (args: ReadonlyArray<string>, workingDirectory: string, pat
     yield* withPath(path, Command.runWith(probe, { version: "test" })(args))
     return partitions[0]
   }).pipe(
-    Effect.provideService(Place, { workingDirectory, platform: process.platform, home: resolve("/nonexistent-home") }),
+    Effect.provideService(Place, { workingDirectory, platform: process.platform, home }),
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
     Effect.provide(NodeServices.layer)
   )

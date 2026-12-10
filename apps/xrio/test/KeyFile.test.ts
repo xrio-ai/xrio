@@ -142,7 +142,9 @@ describe("KeyFile.ensure", () => {
         const key = yield* KeyFileProcess.ensureOpened(stateDirectory)
         const file = join(stateDirectory, KeyFile.fileName)
         yield* letOthers(file, loosened)
-        const error = yield* Effect.flip(KeyFileProcess.ensureOpened(stateDirectory))
+        // Through the folder already opened: on Windows a reopening refuses the folder first, since an entry in it
+        // now has a list of its own.
+        const error = yield* Effect.flip(KeyFile.ensure(stateDirectory))
         assert.instanceOf(error, KeyFile.KeyFileUnavailable)
         assert.include(error.reason, loosenedWords(loosened))
         assert.include(error.reason, "remove it")
@@ -270,7 +272,9 @@ describe("KeyFile.ensure", () => {
       const fileSystem = yield* FileSystem.FileSystem
       const stateDirectory = yield* openedStateDirectory
       const file = join(stateDirectory, KeyFile.fileName)
-      const refused = Effect.flip(KeyFileProcess.ensureOpened(stateDirectory)).pipe(
+      // Through the folder already opened: on Windows a reopening refuses a link in the folder before the key file's
+      // own check, which this case holds.
+      const refused = Effect.flip(KeyFile.ensure(stateDirectory)).pipe(
         Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.die("the start waited on the key file") })
       )
       yield* fileSystem.makeDirectory(file, { recursive: true })
