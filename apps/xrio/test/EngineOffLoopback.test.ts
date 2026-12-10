@@ -14,6 +14,7 @@ import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineRunning, engineUnavailable } from "../src/ExitCode.ts"
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
+import { printableLine } from "../src/Output.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { xrio } from "./Xrio.ts"
@@ -85,10 +86,10 @@ describe("the record of an Engine in server mode", () => {
         const status = yield* xrio(["status"], { env })
         assert.strictEqual(status.code, engineUnavailable, status.stderr)
         assert.strictEqual(status.stdout, "")
-        assert.include(status.stderr, `An Engine holds ${directory} ${named}, ${hint}`)
+        assert.include(status.stderr, printableLine(`An Engine holds ${directory} ${named}, ${hint}`))
         const stop = yield* xrio(["stop"], { env })
         assert.strictEqual(stop.code, engineUnavailable, stop.stderr)
-        assert.include(stop.stderr, `An Engine holds ${directory} ${named} or to stop, ${hint}`)
+        assert.include(stop.stderr, printableLine(`An Engine holds ${directory} ${named} or to stop, ${hint}`))
         const refused = yield* Effect.flip(Finder.findOrStart(directory, { xrio: ["/nonexistent/xrio"] }))
         assert.strictEqual(refused._tag, "EngineNotFound")
         assert.include(
@@ -99,7 +100,7 @@ describe("the record of an Engine in server mode", () => {
         assert.strictEqual(serve.code, engineRunning, serve.stderr)
         assert.include(
           serve.stderr,
-          `An Engine already runs on the state directory ${directory}, ${named}, ${hint}`
+          printableLine(`An Engine already runs on the state directory ${directory}, ${named}, ${hint}`)
         )
         assert.isNull(holder.child.exitCode)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

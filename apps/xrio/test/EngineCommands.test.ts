@@ -23,6 +23,7 @@ import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineNotRunning, engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
+import { printableLine } from "../src/Output.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import { settingValue } from "../src/SettingsDigest.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
@@ -403,10 +404,25 @@ describe("xrio status and xrio stop", () => {
       for (const command of ["status", "stop"]) {
         const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: missing } })
         assert.strictEqual(ran.code, engineNotRunning, command)
-        assert.include(ran.stderr, `No Engine runs on ${missing}, which does not exist`, command)
+        assert.include(ran.stderr, printableLine(`No Engine runs on ${missing}, which does not exist`), command)
         assert.strictEqual(ran.stdout, "", command)
       }
       assert.isFalse(yield* fileSystem.exists(missing))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("name a state directory as a line writes it, a backslash before a u doubled", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      // On Windows the backslash before user-temp is the separator; elsewhere it is a character of the folder's name.
+      const parent = join(yield* stateDirectory, process.platform === "win32" ? "user-temp" : "a\\user-temp")
+      yield* fileSystem.makeDirectory(parent)
+      const missing = join(parent, "missing")
+      for (const command of ["status", "stop"]) {
+        const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: missing } })
+        assert.strictEqual(ran.code, engineNotRunning, command)
+        assert.include(ran.stderr, printableLine(`No Engine runs on ${missing}, which does not exist`), command)
+        assert.include(ran.stderr, "\\\\user-temp", command)
+      }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("say a state directory that is a file cannot be used, in the words shared for finding an Engine", () =>
@@ -418,7 +434,7 @@ describe("xrio status and xrio stop", () => {
       for (const command of ["status", "stop"]) {
         const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: file } })
         assert.strictEqual(ran.code, engineUnavailable, command)
-        assert.strictEqual(ran.stderr, `xrio: ${line}\n`, command)
+        assert.strictEqual(ran.stderr, `xrio: ${printableLine(line)}\n`, command)
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -433,7 +449,7 @@ describe("xrio status and xrio stop", () => {
       for (const command of ["status", "stop"]) {
         const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(ran.code, engineNotRunning, command)
-        assert.include(ran.stderr, `No Engine runs on ${directory}`, command)
+        assert.include(ran.stderr, printableLine(`No Engine runs on ${directory}`), command)
       }
       assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
       assert.strictEqual((yield* fileSystem.stat(directory)).mode & 0o777, mode)
@@ -455,7 +471,10 @@ describe("xrio status and xrio stop", () => {
         const before = (yield* fileSystem.readDirectory(directory)).toSorted()
         const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(status.code, engineUnavailable)
-        assert.include(status.stderr, `An Engine holds ${directory} but was not found running within 10s`)
+        assert.include(
+          status.stderr,
+          printableLine(`An Engine holds ${directory} but was not found running within 10s`)
+        )
         const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(stop.code, engineUnavailable)
         assert.include(stop.stderr, "so it was not asked to stop")
@@ -482,9 +501,11 @@ describe("xrio status and xrio stop", () => {
       assert.strictEqual(status.code, engineUnavailable)
       assert.include(
         status.stderr,
-        `The key file ${keyFile} cannot be used: ${
-          process.platform === "win32" ? "other users may read it" : "the group or other users have rights to it"
-        }`
+        printableLine(
+          `The key file ${keyFile} cannot be used: ${
+            process.platform === "win32" ? "other users may read it" : "the group or other users have rights to it"
+          }`
+        )
       )
       assert.notInclude(status.stderr, "record")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
@@ -782,7 +803,11 @@ describe("xrio status and xrio stop", () => {
         for (const command of ["status", "stop"]) {
           const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: directory } })
           assert.strictEqual(ran.code, engineUnavailable, command)
-          assert.include(ran.stderr, `The Engine's file ${lockFile} cannot be used: it cannot be read`, command)
+          assert.include(
+            ran.stderr,
+            printableLine(`The Engine's file ${lockFile} cannot be used: it cannot be read`),
+            command
+          )
         }
         yield* fileSystem.chmod(lockFile, 0o600)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

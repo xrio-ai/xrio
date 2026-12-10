@@ -369,7 +369,7 @@ describe("xrio serve, refusing what it can before anything starts", () => {
         assert.strictEqual(noKey.code, engineRunning, noKey.stderr)
         assert.include(
           noKey.stderr,
-          `, and the key file ${join(stateDirectory, KeyFile.fileName)} cannot be used: there is none`
+          printableLine(`, and the key file ${join(stateDirectory, KeyFile.fileName)} cannot be used: there is none`)
         )
         // Its key file, as an Engine writes one before it listens.
         yield* fileSystem.writeFileString(
@@ -391,7 +391,7 @@ describe("xrio serve, refusing what it can before anything starts", () => {
         assert.strictEqual(damaged.code, engineRunning, damaged.stderr)
         assert.include(
           damaged.stderr,
-          `the Engine's file ${recordFile} cannot be used: it does not read as the record of an Engine`
+          printableLine(`the Engine's file ${recordFile} cannot be used: it does not read as the record of an Engine`)
         )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     30_000
@@ -407,7 +407,9 @@ describe("xrio serve, refusing what it can before anything starts", () => {
       assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
       assert.include(
         ran.stderr,
-        `The Engine's file ${recordFile} cannot be used: it is a record a stopped Engine left, and cannot be removed`
+        printableLine(
+          `The Engine's file ${recordFile} cannot be used: it is a record a stopped Engine left, and cannot be removed`
+        )
       )
       assert.notInclude(ran.stderr, "lock")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

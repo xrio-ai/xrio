@@ -14,6 +14,7 @@ import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineRunning, engineUnavailable } from "../src/ExitCode.ts"
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
+import { printableLine } from "../src/Output.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { onFileSystem } from "./FileSystemChange.ts"
@@ -321,7 +322,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
           })
         })
         assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-        assert.include(ran.stderr, `Whether an Engine holds ${directory} could not be told within 10s`)
+        assert.include(ran.stderr, printableLine(`Whether an Engine holds ${directory} could not be told within 10s`))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     30_000
   )
@@ -466,7 +467,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
           const begun = Date.now()
           const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: directory } })
           assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-          assert.include(ran.stderr, `The key file ${keyFile} cannot be used: there is none`)
+          assert.include(ran.stderr, printableLine(`The key file ${keyFile} cannot be used: there is none`))
           // It looked again through the wait before it named the key file.
           assert.isAtLeast(Date.now() - begun, 9_000)
         }
@@ -576,7 +577,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
             })
           })
           assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-          assert.include(ran.stderr, `The key file ${keyFile} cannot be used: there is none`)
+          assert.include(ran.stderr, printableLine(`The key file ${keyFile} cannot be used: there is none`))
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
