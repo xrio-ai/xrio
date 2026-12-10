@@ -100,6 +100,38 @@ const poolOfXrioBrowser = (
     }).pipe(Effect.provide(provided))
   })
 
+describe("knowsNavigateThrough", () => {
+  // Only an Xrio Browser that knows it arrives through a page it answers itself; an earlier build arrives
+  // directly from Google's results, as before it (Fetcher's `navigateOptions`).
+  it.effect("tells an Xrio Browser that knows Xrio.navigateThrough from an earlier build and from Chrome", () =>
+    Effect.gen(function*() {
+      const cases = [
+        { options: { xrioBrowser: true }, knows: true },
+        { options: { xrioBrowser: true, lacks: ["Xrio.navigateThrough"] }, knows: false },
+        { options: {}, knows: false }
+      ]
+      for (const { options, knows } of cases) {
+        const browser = yield* makeStandInBrowser(undefined, options)
+        const { connection } = yield* browser.launch({
+          executablePath: "/nonexistent/stand-in",
+          headless: true,
+          screen: { width: 1, height: 1 },
+          webRtcPolicy: "disable_non_proxied_udp",
+          environment: {}
+        })
+        assert.strictEqual(yield* SessionPool.knowsNavigateThrough(connection), knows, JSON.stringify(options))
+        // Asked of a target id that names no page, so that nothing navigates.
+        const asked = yield* browser.waitFor((command) => command.method === "Xrio.navigateThrough")
+        assert.strictEqual(
+          typeof asked.params === "object" && asked.params !== null && "targetId" in asked.params
+            ? asked.params.targetId
+            : undefined,
+          ""
+        )
+      }
+    }).pipe(Effect.scoped))
+})
+
 describe("buildLibrary", () => {
   /** The version the Engine's own library is for, and one of its major version that is newer. */
   const versions = Effect.gen(function*() {

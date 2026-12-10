@@ -16,7 +16,7 @@ import {
   Scope,
   Stream
 } from "effect"
-import type { BrowserContext } from "./BrowserContext.ts"
+import { type BrowserContext, navigateThrough } from "./BrowserContext.ts"
 import type { CdpSessionId, Channel, EventMessage, SendOptions } from "./Connection.ts"
 import { acquireMade, defaultTimeout, MessageBytes } from "./Connection.ts"
 import type { CdpConnectionClosed, CdpError, CdpMessageTooLarge, CdpTargetGone } from "./Errors.ts"
@@ -195,6 +195,30 @@ export interface NavigateOptions {
    * alone, to an http page too. Without one, Chrome's default.
    */
   readonly referrerPolicy?: PageDomain.ReferrerPolicy
+  /**
+   * A page to send the navigation through, as a link that leads through a
+   * redirecting page does: Xrio Browser answers that page's request itself
+   * with a redirect to the navigation's URL, before anything of it is sent,
+   * and starts none of the preconnects a navigation starts to its origin
+   * (`Xrio.navigateThrough`, which the page's BrowserContext's connection
+   * sends in place of `Page.navigate`). The request for the URL is then the
+   * one after a redirect, with that request's headers, in their order. The
+   * navigation is still the URL's: its result and its errors name the URL,
+   * and the redirect, which no site sent, is never told as a request sent,
+   * counted against `maxRedirects` or asked of `mayFollow`. A Session's page
+   * alone, with a `referrer`: the browser refuses any other, and a build
+   * before the command fails it with `CdpProtocolError`, as a command it
+   * does not know.
+   */
+  readonly through?: Through
+}
+
+/** A page a navigation is sent through (`NavigateOptions.through`). */
+export interface Through {
+  /** Its URL: an https one with no fragment, other than the navigation's own. */
+  readonly url: string
+  /** The page's BrowserContext, whose connection sends the navigation. */
+  readonly browserContext: BrowserContext
 }
 
 /**
@@ -653,21 +677,63 @@ const notWebUrl = (url: string) =>
   new NavigationError({ url, reason: "Only http and https URLs can be loaded", download: false, requestSent: false })
 
 /**
- * Sends the page to `url`, arriving from `options.referrer` if given. The
- * browser answers once the navigation commits or fails, so the command has
- * no time limit of its own: its caller bounds it.
+ * The error for a navigation sent through a page that names no page it
+ * arrives from, which the browser would refuse: a link that leads through a
+ * redirecting page is always on one.
+ */
+const throughWithoutReferrer = (url: string) =>
+  new NavigationError({
+    url,
+    reason: "A navigation sent through a page needs the page it arrives from",
+    download: false,
+    requestSent: false
+  })
+
+/**
+ * A URL as the browser writes it, as it reports a request's: the page sent
+ * through, as its paused request names it.
+ */
+const written = (url: string) => URL.parse(url)?.href ?? url
+
+/**
+ * Sends the page to `url`, through `options.through` if given, arriving
+ * from `options.referrer` if given. The browser answers once the navigation
+ * commits or fails, so the command has no time limit of its own: its caller
+ * bounds it. A navigation sent through a page goes on the BrowserContext's
+ * connection, not the page's, so the page's end, which would fail the
+ * page's own command with `CdpTargetGone`, ends it the same way, and so
+ * does the browser's refusal of it once the page has gone.
  */
 const startNavigation = Effect.fn("Page.startNavigation")(
-  function*(page: Page, url: string, options: Pick<NavigateOptions, "referrer" | "referrerPolicy" | "onNavigating">) {
-    const { referrer, referrerPolicy, onNavigating } = options
-    return yield* page.send(
-      "Page.navigate",
-      {
-        url,
-        ...(referrer === undefined ? {} : { referrer }),
-        ...(referrerPolicy === undefined ? {} : { referrerPolicy })
-      },
-      { timeout: Duration.infinity, ...(onNavigating === undefined ? {} : { onSent: onNavigating }) }
+  function*(
+    page: Page,
+    url: string,
+    options: Pick<NavigateOptions, "referrer" | "referrerPolicy" | "onNavigating" | "through">
+  ) {
+    const { referrer, referrerPolicy, onNavigating, through } = options
+    const sendOptions = { timeout: Duration.infinity, ...(onNavigating === undefined ? {} : { onSent: onNavigating }) }
+    const policy = referrerPolicy === undefined ? {} : { referrerPolicy }
+    if (through === undefined) {
+      return yield* page.send(
+        "Page.navigate",
+        { url, ...(referrer === undefined ? {} : { referrer }), ...policy },
+        sendOptions
+      )
+    }
+    if (referrer === undefined) return yield* throughWithoutReferrer(url)
+    return yield* Effect.raceFirst(
+      navigateThrough(
+        through.browserContext,
+        { targetId: page.targetId, url, through: written(through.url), referrer, ...policy },
+        sendOptions
+      ).pipe(
+        Effect.catchTag(
+          "CdpProtocolError",
+          (error): Effect.Effect<never, CdpError> =>
+            page.hasEnded() ? page.ended("Xrio.navigateThrough") : Effect.fail(error)
+        )
+      ),
+      page.ended("Xrio.navigateThrough")
     )
   }
 )
@@ -722,13 +788,18 @@ const watchSentRequests = Effect.fn("Page.watchSentRequests")(function*(page: Pa
  * answers itself waits behind every task queued before it at the ordinary
  * priority, so each answer means at least one more of a report's tasks has
  * run: after one per task, the browser has reported every request of the
- * navigation it wrote.
+ * navigation it wrote. The redirect from the page a navigation was sent
+ * through, `through`, is the browser's answer to a request it never sent,
+ * so the request after it tells of none. A response for that page that a
+ * server sent can only come after a site's own redirect, which tells of
+ * its request first.
  */
 const navigationFailure = Effect.fn("Page.navigationFailure")(function*(
   page: Page,
   url: string,
   answer: PageDomain.NavigateResult,
-  sentRequests: SentRequests
+  sentRequests: SentRequests,
+  through: Through | undefined
 ) {
   for (let task = 0; task < reportTasks; task++) yield* page.send("Browser.getVersion")
   yield* Scope.close(sentRequests.scope, Exit.void)
@@ -737,7 +808,8 @@ const navigationFailure = Effect.fn("Page.navigationFailure")(function*(
     Stream.filter((event) =>
       event.method === "Network.requestWillBeSentExtraInfo"
         ? event.params.requestId === answer.loaderId
-        : event.params.loaderId === answer.loaderId && event.params.redirectResponse !== undefined
+        : event.params.loaderId === answer.loaderId && event.params.redirectResponse !== undefined &&
+          (through === undefined || event.params.redirectResponse.url !== written(through.url))
     )
   )
   return yield* new NavigationError({
@@ -820,7 +892,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     const started = answer.value
     const failure = started.errorText ?? ""
     if (failure !== "" && failure !== emptyHttpError) {
-      return yield* navigationFailure(page, url, started, sentRequests)
+      return yield* navigationFailure(page, url, started, sentRequests, options.through)
     }
     yield* Scope.close(sentRequests.scope, Exit.void)
     // Without a loader, the navigation stayed within the document, such as to an anchor.
@@ -884,7 +956,7 @@ export interface HeldResponse {
 }
 
 /** How to navigate to a page held at its response, and how long to wait for it. */
-export type HoldOptions = Pick<NavigateOptions, "referrer" | "referrerPolicy" | "onNavigating"> & {
+export type HoldOptions = Pick<NavigateOptions, "referrer" | "referrerPolicy" | "onNavigating" | "through"> & {
   /**
    * How long the whole navigation may take, its redirects and the body
    * included. A navigation that fails within it fails as `navigate`'s
@@ -991,6 +1063,20 @@ export const redirectTarget = (url: string, headers: ReadonlyArray<Fetch.HeaderE
   return URL.parse(value, url)?.href ?? value
 }
 
+/**
+ * Whether a paused response is the browser's own redirect from the page a
+ * navigation was sent through, `through` (`NavigateOptions.through`): the
+ * response, in the page's own frame, to the first request of a chain for
+ * that page, which the browser answers before anything of it is sent, as it
+ * answers a critical client hint's return there. The browser marks a request
+ * a site's redirect led to (`redirectedRequestId`): one for that page is
+ * sent, and its response is the site's.
+ */
+const isAnsweredThrough = (page: Page, through: string | undefined, event: Fetch.RequestPausedEvent) =>
+  through !== undefined && event.frameId === page.targetId && event.redirectedRequestId === undefined &&
+  event.responseErrorReason === undefined && event.request.url === written(through) &&
+  followsAsRedirect(event.responseStatusCode, event.responseHeaders ?? [])
+
 /** `event`, a paused response of the page's own document that redirects, as `mayFollow` is asked of it. */
 const redirectOf = (event: Fetch.RequestPausedEvent, status: number, headers: ReadonlyArray<Fetch.HeaderEntry>) => {
   const redirect: Redirect = {
@@ -1074,6 +1160,8 @@ const releaseHold = Effect.fn("Page.releaseHold")(function*(page: Page) {
  */
 export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page, url: string, options: HoldOptions) {
   if (!isWebUrl(url)) return yield* notWebUrl(url)
+  // Before interception is asked for, as the navigation would refuse it.
+  if (options.through !== undefined && options.referrer === undefined) return yield* throughWithoutReferrer(url)
   // An earlier hold's release first, within this call's own time, which it
   // counts against, as it does the hold's setting up: every wait below is of
   // what is left of `maxWait` since this moment. On the monotonic clock, as
@@ -1142,13 +1230,15 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
     // any other is the one held.
     const held = paused.pipe(
       Stream.mapEffect((event) => {
+        const goOn = page.send("Fetch.continueRequest", { requestId: event.requestId }).pipe(Effect.as(undefined))
+        // The browser's own redirect from the page sent through, which no site sent: never counted or asked of.
+        if (isAnsweredThrough(page, options.through?.url, event)) return goOn
         const status = event.responseStatusCode
         const headers = event.responseHeaders ?? []
         const own = event.frameId === page.targetId && event.responseErrorReason === undefined
         const redirect = followsAsRedirect(status, headers)
         if (own && event.redirectedRequestId === undefined) redirects = 0
         const followed = redirect && redirects < (options.maxRedirects ?? Number.POSITIVE_INFINITY)
-        const goOn = page.send("Fetch.continueRequest", { requestId: event.requestId }).pipe(Effect.as(undefined))
         if (!own || status === undefined) return goOn
         if (followed) {
           redirects++
@@ -1265,7 +1355,7 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
       if (heldBefore !== undefined) return Option.some(heldBefore)
       const { answer } = reached.value
       if (answer.errorText === undefined) return yield* new NotHeld({ url })
-      return yield* navigationFailure(page, url, answer, sentRequests)
+      return yield* navigationFailure(page, url, answer, sentRequests, options.through)
     }
     // The failed response ends the navigation, which the browser answers at
     // once; within a command's usual time, and the hold's own, so that a
@@ -1541,6 +1631,16 @@ export interface DocumentBodiesOptions {
    * redirect is followed unless given.
    */
   readonly mayFollow?: (redirect: Redirect) => Effect.Effect<boolean>
+  /**
+   * The page a navigation of the page's is sent through
+   * (`NavigateOptions.through`), by its URL: the browser's own redirect from
+   * it, which no site sent, goes on unread and is never asked of
+   * `mayFollow`. That is a redirect from the first request for that page
+   * in a chain of the page's own frame: a page that goes there by itself
+   * later, with no redirect leading it, finds its redirect taken for the
+   * browser's too.
+   */
+  readonly through?: string
 }
 
 // The statuses of a response the page does not load in place of its
@@ -1725,6 +1825,7 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
         )
       })
       const { mayFollow } = options
+      if (isAnsweredThrough(page, options.through, event)) return Effect.ignore(goOn)
       if (own && redirect && status !== undefined && mayFollow !== undefined) {
         const asked = redirectOf(event, status, headers)
         return Effect.flatMap(

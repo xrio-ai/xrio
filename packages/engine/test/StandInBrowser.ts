@@ -62,6 +62,8 @@ export interface StandInOptions {
    * its parameters: Chrome, which knows no `Xrio.` command, by default.
    */
   readonly xrioBrowser?: boolean
+  /** The Xrio commands it does not know, as an earlier build of Xrio Browser: none by default. */
+  readonly lacks?: ReadonlyArray<string>
 }
 
 /**
@@ -101,7 +103,9 @@ export const makeStandInBrowser = (answer: Answer = () => Effect.succeed(undefin
         return { browserContextId }
       }
       // As Chrome, which knows none of Xrio Browser's own commands.
-      if (command.method.startsWith("Xrio.") && options.xrioBrowser !== true) {
+      if (
+        command.method.startsWith("Xrio.") && (options.xrioBrowser !== true || options.lacks?.includes(command.method))
+      ) {
         return new Refusal(`'${command.method}' wasn't found`, methodNotFound)
       }
       switch (command.method) {

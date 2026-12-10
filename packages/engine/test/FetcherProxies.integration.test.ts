@@ -93,6 +93,14 @@ const throughProxy = (
     return { fetcher: Context.get(engine, Fetcher.Fetcher), proxy, httpsSite, refusingSite, nowhere }
   })
 
+/** Whether the client hints come after `Sec-Fetch-Dest`, where Chrome sends them on the request after a redirect. */
+const afterRedirect = (headers: ReadonlyArray<string>) => {
+  const hints = headers.findIndex((header) => header.startsWith("sec-ch-ua:"))
+  const destination = headers.findIndex((header) => header.startsWith("sec-fetch-dest:"))
+  assert.isTrue(hints >= 0 && destination >= 0, `sec-ch-ua and sec-fetch-dest both sent: ${headers.join("\n")}`)
+  return hints > destination
+}
+
 /** The header with which the Relay passes `user` and the password on to the Proxy Source. */
 const credentials = (user: string) => `Proxy-Authorization: Basic ${Buffer.from(`${user}:secret`).toString("base64")}`
 
@@ -150,6 +158,119 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.strictEqual(referer, xrioBrowser ? "referer: https://www.google.com/" : undefined, path)
             assert.include(headers, xrioBrowser ? "sec-fetch-site: cross-site" : "sec-fetch-site: none", path)
           }
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "arrives from Google's results through its redirecting page, which the browser answers itself, in Xrio Browser alone",
+      () =>
+        Effect.gen(function*() {
+          // The page arrived at, which also writes how many redirects its navigation timing counts.
+          const arrived = html(
+            200,
+            page(
+              "<p id='arrival'></p><script>document.getElementById('arrival').textContent = 'Arrived from (' + document.referrer + ') as page ' + history.length + ' of its tab after ' + performance.getEntriesByType('navigation')[0].redirectCount + ' redirects'</script>"
+            )
+          )
+          const paths = ["http", "headless", "diagnosed", "named", "none", "hop-2", "spelled"]
+          const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
+          const site = yield* makeTlsTextSite({
+            ...Object.fromEntries(paths.map((path) => [`/through-${path}`, arrived])),
+            "/through-hop-1": { status: 302, body: "", headers: { location: "/through-hop-2" } }
+          })
+          const proxy = yield* makeFakeProxy({
+            tunnels: { [`127.0.0.1:${echo.port}`]: echo.port, [`127.0.0.1:${site.port}`]: site.port }
+          })
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(executablePath ?? "", [
+              `--ignore-certificate-errors-spki-list=${echo.pin},${site.pin}`
+            ]),
+            echoEndpoint: `${echo.origin}/trace`,
+            proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` }
+          }))
+          const fetcher = Context.get(engine, Fetcher.Fetcher)
+          const fetched = Effect.fn("test.fetched")(function*(fields: Readonly<Record<string, unknown>>) {
+            const { data } = yield* fetcher.fetch(yield* request({ formats: ["text"], fullPage: true, ...fields }))
+            return { url: data.url, text: data.text ?? "" }
+          })
+          const urlOf = (path: string) => `${site.origin}/through-${path}`
+          const http = yield* fetched({ url: urlOf("http"), mode: "http" })
+          const headless = yield* fetched({ url: urlOf("headless"), mode: "headless" })
+          const { html: diagnosed } = yield* fetcher.diagnose(
+            yield* request({ url: urlOf("diagnosed") }),
+            yield* Schema.decodeUnknownEffect(DiagnosticOptions)({
+              loadTimeoutMs: 5_000,
+              networkIdleTimeoutMs: 0,
+              assertionTimeoutMs: 0
+            })
+          )
+          const xrioBrowser = yield* isXrioBrowserAt(executablePath ?? "")
+          // Another site's results page; only Xrio Browser takes a referer.
+          const namedReferer = `${echo.origin.replace("127.0.0.1", "localhost")}/results?q=rivers`
+          const named = xrioBrowser ? yield* fetched({ url: urlOf("named"), referer: namedReferer }) : undefined
+          const none = yield* fetched({ url: urlOf("none"), referer: null })
+          const hops = yield* fetched({ url: urlOf("hop-1") })
+          // A URL the WHATWG parser reads as the site's, though spelled without its slashes: the redirect must lead
+          // to the site, not to a path of the redirecting page's own origin.
+          const spelled = yield* fetched({ url: urlOf("spelled").replace("https://", "https:") })
+
+          // Nothing went to Google: no tunnel was asked for to any of its hosts.
+          assert.deepStrictEqual(proxy.received.filter(({ line }) => /google/i.test(line)), [])
+          // Each Fetch's result names the page it asked for, or where that page's own redirect led.
+          assert.deepStrictEqual(
+            [http.url, headless.url, none.url, hops.url],
+            [urlOf("http"), urlOf("headless"), urlOf("none"), urlOf("hop-2")]
+          )
+          const fromGoogle = "Arrived from (https://www.google.com/) as page 1 of its tab after 0 redirects"
+          // http Mode runs no script, so its page writes nothing: its request alone is read.
+          const reads: ReadonlyArray<readonly [string, string | undefined]> = [
+            ["http", undefined],
+            ["headless", headless.text],
+            ["diagnosed", diagnosed]
+          ]
+          for (const [path, read] of reads) {
+            const headers = headersOf(site.received, `/through-${path}`)
+            if (xrioBrowser) {
+              // A click on a result: the request after Google's redirect, and a page that reads as one.
+              if (read !== undefined) assert.include(read, fromGoogle, path)
+              assert.include(headers, "referer: https://www.google.com/", path)
+              assert.include(headers, "sec-fetch-site: cross-site", path)
+              assert.include(headers, "sec-fetch-user: ?1", path)
+              assert.isTrue(afterRedirect(headers), `${path}: ${headers.join("\n")}`)
+            } else {
+              // Any other Chrome arrives from no page, as before.
+              if (read !== undefined) assert.include(read, "Arrived from () as page 2 of its tab", path)
+              assert.include(headers, "sec-fetch-site: none", path)
+            }
+          }
+          // A page whose own redirect the Session follows after Google's: both requests come after a redirect.
+          for (const path of ["hop-1", "hop-2"]) {
+            const headers = headersOf(site.received, `/through-${path}`)
+            assert.strictEqual(
+              headers.find((header) => header.startsWith("referer:")),
+              xrioBrowser ? "referer: https://www.google.com/" : undefined,
+              path
+            )
+            if (xrioBrowser) assert.isTrue(afterRedirect(headers), `${path}: ${headers.join("\n")}`)
+          }
+          if (xrioBrowser) assert.include(hops.text, fromGoogle)
+          // The URL spelled without its slashes reached the site itself, as a click through Google's page.
+          const spelledHeaders = headersOf(site.received, "/through-spelled")
+          assert.include(spelledHeaders, xrioBrowser ? "referer: https://www.google.com/" : "sec-fetch-site: none")
+          if (xrioBrowser) assert.include(spelled.text, fromGoogle)
+          // A referer the caller names, and none, are sent as before: a first request, with no redirect.
+          if (named !== undefined) {
+            const namedHeaders = headersOf(site.received, "/through-named")
+            assert.strictEqual(named.url, urlOf("named"))
+            assert.include(named.text, `Arrived from (${new URL(namedReferer).origin}/) as page 1 of its tab`)
+            assert.include(namedHeaders, `referer: ${new URL(namedReferer).origin}/`)
+            assert.include(namedHeaders, "sec-fetch-site: cross-site")
+            assert.isFalse(afterRedirect(namedHeaders), namedHeaders.join("\n"))
+          }
+          const noneHeaders = headersOf(site.received, "/through-none")
+          assert.include(none.text, "Arrived from () as page 2 of its tab after 0 redirects")
+          assert.include(noneHeaders, "sec-fetch-site: none")
+          assert.isFalse(afterRedirect(noneHeaders), noneHeaders.join("\n"))
         })
     )
 

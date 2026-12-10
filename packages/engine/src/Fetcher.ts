@@ -1491,13 +1491,40 @@ const startTurn = Effect.fn("Fetcher.startTurn")(function*<E>(turn: Turn, lost: 
 })
 
 /**
- * Where a Fetch arrives from when its caller names nothing: a link on
- * Google's results. That is a common way to reach a page for the first time,
- * where a first visit with no referer reads as an address typed in or opened
- * from outside the browser. The results page's policy, `origin`, sends its
- * origin alone, to an http page too.
+ * Where an attempt's page arrives from: its referrer, and the page it is sent
+ * through, if any (`Page.NavigateOptions.through`), by its URL.
  */
-const defaultArrival = { referrer: "https://www.google.com/", referrerPolicy: "origin" } as const
+interface Arrival extends Pick<Page.NavigateOptions, "referrer" | "referrerPolicy"> {
+  readonly through?: string
+}
+
+/**
+ * Where a Fetch of `url` arrives from when its caller names nothing: a link
+ * on Google's results. That is a common way to reach a page for the first
+ * time, where a first visit with no referer reads as an address typed in or
+ * opened from outside the browser. The results page's policy, `origin`,
+ * sends its origin alone, to an http page too. Such a link leads through
+ * Google's redirecting page, `/goto`, so the page's request is the one after
+ * a redirect: the navigation is sent through that page, whose request the
+ * browser answers itself with the redirect, before anything of it is sent,
+ * so nothing reaches Google.
+ */
+const defaultArrival = (url: string) => ({
+  referrer: "https://www.google.com/",
+  referrerPolicy: "origin" as const,
+  through: `https://www.google.com/goto?${new URLSearchParams({ url: new URL(url).href }).toString()}`
+})
+
+/** An attempt's arrival as its Session's navigation takes it. */
+const navigationOf = (
+  arrival: Arrival,
+  session: Session
+): Pick<Page.NavigateOptions, "referrer" | "referrerPolicy" | "through"> => {
+  const { through, ...referred } = arrival
+  return through === undefined
+    ? referred
+    : { ...referred, through: { url: through, browserContext: session.browserContext } }
+}
 
 /**
  * Refuses a referer the browser would send unlike any visit from a link:
@@ -1529,14 +1556,14 @@ const checkReferer = (request: Pick<FetchRequest, "referer">, pool: SessionPool[
 const navigateOptions = (
   request: FetchRequest,
   pool: SessionPool["Service"]
-): Pick<Page.NavigateOptions, "referrer" | "referrerPolicy"> => {
+): Arrival => {
   if (request.referer === null) return {}
   if (request.referer !== undefined) return { referrer: request.referer }
-  return pool.xrioBrowser ? defaultArrival : {}
+  if (!pool.xrioBrowser) return {}
+  // An Xrio Browser before Xrio.navigateThrough arrives from Google's results directly, as before it.
+  const { through, ...referred } = defaultArrival(request.url)
+  return pool.navigatesThrough ? { ...referred, through } : referred
 }
-
-/** Where an attempt's page arrives from, as the browser's navigation takes it. */
-type Arrival = Pick<Page.NavigateOptions, "referrer" | "referrerPolicy">
 
 /**
  * Where an attempt's page arrives from: as {@link navigateOptions} says, but
@@ -1554,11 +1581,10 @@ const arrivalOf = (
   attempt: number,
   firstEnded: Retried["ended"] | undefined
 ): Arrival => {
-  const arrival = navigateOptions(request, pool)
-  return attempt === 2 && firstEnded?._tag === "Verdict" && firstEnded.verdict === "blocked" &&
-      arrival === defaultArrival
+  const fromDefault = request.referer === undefined && pool.xrioBrowser
+  return attempt === 2 && firstEnded?._tag === "Verdict" && firstEnded.verdict === "blocked" && fromDefault
     ? {}
-    : arrival
+    : navigateOptions(request, pool)
 }
 
 /**
@@ -4388,6 +4414,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
             onRead: (response) => answers.fromBody(response.loaderId, response.sentBefore, respondedPaused(response)),
             keepHeld: ({ headers }, start) => Content.isPdf({ body: start, headers }),
             maxBodyBytes,
+            // The browser's own redirect from the page the navigation below is sent through, which no site sent.
+            ...(plan.arrival.through === undefined ? {} : { through: plan.arrival.through }),
             ...judgingInTurn(plan.mayFollow, judging, () => {
               redirectRefused = true
             })
@@ -4428,7 +4456,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             request.url,
             {
               maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
-              ...plan.arrival,
+              ...navigationOf(plan.arrival, session),
               onNavigating: plan.pageAskedFor
             },
             answers,
@@ -4802,7 +4830,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // started, so that the navigation ends by `deadline`.
           const navigation = Page.navigateHeld(page, request.url, {
             maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
-            ...plan.arrival,
+            ...navigationOf(plan.arrival, session),
             // As its headers arrive, so that a `Retry-After` holds the Site while its body still comes.
             onHeld: (response) => {
               answered = true
@@ -5731,7 +5759,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const watched = yield* watchInTurn(turn, opened, request.url, {
             maxWait: Duration.millis(loadBudget),
             until: "load",
-            ...plan.arrival,
+            ...navigationOf(plan.arrival, session),
             onNavigating: plan.pageAskedFor
           })
           // As a Fetch's attempt does, so that a page that gives no answer leaves time for a new exit.
