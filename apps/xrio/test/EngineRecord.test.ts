@@ -27,7 +27,7 @@ const record = { pid: 4242, url: "http://127.0.0.1:43517" }
  * Engine does while it runs, or any other connection for a while: the lock
  * file made `0600` first, as an Engine makes it, then taken exclusively; it
  * prints `locked`, is given once it has, and is killed when the scope closes
- * if it still runs. Another process, since SQLite waits for a lock without
+ * if it still runs, and waited for until it has ended. Another process, since SQLite waits for a lock without
  * letting this process's event loop run.
  */
 const lockFor = (directory: string, ms: number) =>
@@ -55,7 +55,9 @@ const lockFor = (directory: string, ms: number) =>
           resume(Effect.succeed(child)))
         child.once("exit", (code) => resume(Effect.die(`the locker exited with ${code} before it locked`)))
       }),
-      (child) => Effect.sync(() => child.kill("SIGKILL"))
+      // Waited for, so that the folder the scope removes after it is no longer held open by it: Windows removes no
+      // folder a running process holds a file open in.
+      (child) => EngineRecordProcess.kill(child)
     )
   )
 

@@ -1536,7 +1536,7 @@ describe("xrio's settings", () => {
       for (
         const [text, key, words, instead] of [
           [
-            "browser: /tmp/not-a-browser\n",
+            `browser: ${JSON.stringify(resolve("/tmp/not-a-browser"))}\n`,
             "browser",
             "names a program to run, or has one installed",
             "--browser, XRIO_BROWSER_PATH"
@@ -1577,7 +1577,7 @@ describe("xrio's settings", () => {
             "--release-list, XRIO_RELEASE_LIST"
           ],
           [
-            "stateDirectory: /tmp/elsewhere\n",
+            `stateDirectory: ${JSON.stringify(resolve("/tmp/elsewhere"))}\n`,
             "stateDirectory",
             "names where state lives or how long it is kept, or a file the Engine reads as its own",
             "--state-directory, XRIO_STATE_DIRECTORY"
@@ -1718,7 +1718,7 @@ describe("xrio's settings", () => {
       yield* fileSystem.writeFileString(join(folder, "xrio.yaml"), "siteLimits:\n  maxInFlight: 8\n")
       const relaxed = yield* xrio(["config", "show"], { env, place })
       assert.strictEqual(relaxed.code, usageError)
-      assert.include(relaxed.stderr, `siteLimits.maxInFlight in ${folder}/xrio.yaml cannot be set there`)
+      assert.include(relaxed.stderr, `siteLimits.maxInFlight in ${join(folder, "xrio.yaml")} cannot be set there`)
       // A file named with --config or XRIO_CONFIG is the only file read: the user's limit is not.
       const named = join(folder, "named.yaml")
       yield* fileSystem.writeFileString(named, "pricePerGigabyte: 9\n")
@@ -1744,7 +1744,7 @@ describe("xrio's settings", () => {
         place: { workingDirectory: folder, platform: process.platform, home }
       })
       assert.strictEqual(ran.code, usageError)
-      assert.include(ran.stderr, `pricePerGigabyte in ${home}/.config/xrio/xrio.yaml cannot be used`)
+      assert.include(ran.stderr, `pricePerGigabyte in ${join(home, ".config", "xrio", "xrio.yaml")} cannot be used`)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect.runIf(readsLinuxPlaces)(
