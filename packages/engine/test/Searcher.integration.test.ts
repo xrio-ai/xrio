@@ -488,7 +488,7 @@ const exportedSpans = (received: ReadonlyArray<{ readonly path: string; readonly
 describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
   layer(searchLayer, { excludeTestServices: true })((it) => {
     it.effect(
-      "reads the results pages as the server sent them through the Fetcher into results, page after page",
+      "reads the first results page as the server sent it, and the next as a browser built it, into results",
       () =>
         Effect.gen(function*() {
           const searcher = yield* localSearcher
@@ -507,7 +507,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           assert.deepStrictEqual(data.relatedSearches, ["night ferries"])
           assert.deepStrictEqual(meta.pages.map((read) => [read.status, read.verdict, read.mode]), [
             [200, "ok", "http"],
-            [200, "ok", "http"]
+            [200, "ok", "headless"]
           ])
           assert.isAbove(meta.cost.bytes, 0)
         }),
