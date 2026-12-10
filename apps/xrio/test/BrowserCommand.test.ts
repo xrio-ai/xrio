@@ -2481,6 +2481,31 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       assert.deepStrictEqual(yield* contents(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  // Where Sessions present Personas, as the install reads a build's library only there.
+  it.effect.skipIf(!presentsPersonas)(
+    "refuses the pinned build whose Persona library this release cannot use, in the decoder's words",
+    () =>
+      Effect.gen(function*() {
+        // A key this release does not know, as the library of a build made for a later release may have.
+        const archive = yield* archiveOf(library, { library: (entry) => ({ ...entry, [unknownKey]: true }) })
+        const { list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+        const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        const { contents, directory } = yield* setUp
+        const ran = yield* install(directory, list, pin)
+        assert.strictEqual(ran.code, notInstalled, ran.stderr)
+        assert.match(
+          ran.stderr,
+          new RegExp(
+            `^xrio: Xrio Browser ${library.replaceAll(".", "\\.")} was not installed, and the build xrio ran is kept: `
+              + "its Persona library is not one this release of xrio can use: [^ ]+\\.json: this release cannot read it: "
+          )
+        )
+        // The installer's own output about the build's files: what the decoder said stays in.
+        assert.include(ran.stderr, unknownKey)
+        assert.deepStrictEqual(yield* contents(), [])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
   it.effect("installs the pinned build, found by its identifier past a rebuild listed first, and downloads it once", () =>
     Effect.gen(function*() {
       const archive = yield* archiveOf(library)

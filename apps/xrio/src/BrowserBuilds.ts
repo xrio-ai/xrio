@@ -64,9 +64,9 @@ class BuildLibraryRefused extends Schema.TaggedError<BuildLibraryRefused>()("Bui
   }
 
   /**
-   * The message without what the decoder said, since a log, and a span that
-   * fails with this error, can be kept or exported by whoever runs the
-   * Engine: the file's keys and values stay out of them.
+   * The message without what the decoder said, which can quote the file's
+   * keys and values, since a log, and a span that fails with this error, can
+   * be kept or exported by whoever runs the Engine.
    */
   override get message() {
     return notInstalled(this.version, this.reason)

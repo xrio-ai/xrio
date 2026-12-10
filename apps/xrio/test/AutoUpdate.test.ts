@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, beforeEach, describe, it } from "@effect/vitest"
 import { Engine, ReleaseCheck, ReleaseList, SessionPool, Storage, Telemetry, VerifiedLists } from "@xrio-dev/engine"
 import { unknownKey, unreadableOwnLibrary } from "@xrio-dev/engine/test/BuildFolder"
-import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { buildEpoch, maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import { makeTestKey, signedList, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { echoing, makeStandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
@@ -34,6 +34,33 @@ import { connection } from "../src/RunningEngine.ts"
 import type { Read, Reads, SettingNames, Source } from "../src/Settings.ts"
 import { archiveOf, browserScript, listedBuild, platform, releases } from "./ServedBuilds.ts"
 import { defaultDatabaseIn, xrio } from "./Xrio.ts"
+
+/** A span as OTLP/HTTP exports it, with what these tests read of it. */
+const ExportedSpan = Schema.Struct({
+  name: Schema.String,
+  status: Schema.optional(
+    Schema.Struct({ code: Schema.optional(Schema.Number), message: Schema.optional(Schema.String) })
+  ),
+  events: Schema.optional(Schema.Array(Schema.Struct({
+    name: Schema.String,
+    attributes: Schema.optional(Schema.Array(Schema.Struct({
+      key: Schema.String,
+      value: Schema.Struct({ stringValue: Schema.optional(Schema.String) })
+    })))
+  })))
+})
+
+const decodeTraces = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+  resourceSpans: Schema.Array(Schema.Struct({
+    scopeSpans: Schema.Array(Schema.Struct({ spans: Schema.Array(ExportedSpan) }))
+  }))
+})))
+
+/** Every span a collector received, from each export of traces. */
+const exportedSpans = (received: ReadonlyArray<{ readonly path: string; readonly body: string }>) =>
+  received.filter((sent) => sent.path === "/v1/traces").flatMap((sent) =>
+    decodeTraces(sent.body).resourceSpans.flatMap((resource) => resource.scopeSpans.flatMap((scope) => scope.spans))
+  )
 
 /**
  * The version of Xrio Browser the Persona library is for, which this release
@@ -900,13 +927,22 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
           )
           assert.isUndefined(yield* autoUpdate(update).pipe(Effect.provide(telemetry)))
         }))
-        const traces = exportedAt(collector.received, "/v1/traces")
-        assert.include(traces, `"name":"BrowserBuilds.install"`)
-        const cut =
-          `Xrio Browser ${library} was not installed, and the build xrio ran is kept: its Persona library is not `
-          + "one this release of xrio can use: "
-        assert.include(traces, `"status":{"code":2,"message":"${cut}`)
-        assert.include(traces, `{"key":"exception.message","value":{"stringValue":"${cut}`)
+        const [install, ...others] = exportedSpans(collector.received).filter((span) =>
+          span.name === "BrowserBuilds.install"
+        )
+        assert.isEmpty(others)
+        // The build not installed, and why, to the entry and the Engine's reason, and no further.
+        const cut = new RegExp(
+          `^Xrio Browser ${library.replaceAll(".", "\\.")} was not installed, and the build xrio ran is kept: its `
+            + "Persona library is not one this release of xrio can use: [^ ]+\\.json: this release cannot read it$"
+        )
+        assert.strictEqual(install?.status?.code, 2)
+        assert.match(install?.status?.message ?? "", cut)
+        const exception = install?.events?.find((event) => event.name === "exception")
+        assert.match(
+          exception?.attributes?.find((attribute) => attribute.key === "exception.message")?.value.stringValue ?? "",
+          cut
+        )
         const everything = collector.received.map((sent) => sent.body).join("\n")
         assert.notInclude(everything, unknownKey)
         assert.notInclude(everything, "laterValue")
