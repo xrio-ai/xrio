@@ -1101,11 +1101,10 @@ describe("Searcher", () => {
   it.effect("answers at its time while a page's Fetch it stopped is still closing what it opened", () =>
     Effect.gen(function*() {
       let closed = false
-      // Each Fetch of the first page, as the server sent it and as a browser built it, takes 2 seconds; the second
-      // page's Fetch hangs, and takes 2 seconds to close once stopped.
+      // The second page's Fetch hangs, and takes 2 seconds to close once stopped.
       const searcher = searcherOver((request) =>
         pageOf(request) === 0
-          ? Effect.as(Effect.sleep("2 seconds"), answered(request, bingPage({ results: results(10), next: true })))
+          ? Effect.as(Effect.sleep("4500 millis"), answered(request, bingPage({ results: results(10), next: true })))
           : Effect.never.pipe(Effect.onInterrupt(() =>
             Effect.sleep("2 seconds").pipe(Effect.andThen(Effect.sync(() => {
               closed = true
@@ -1490,6 +1489,75 @@ describe("Searcher's page read as the server sent it", () => {
       assert.strictEqual(data.results.length, 10)
     }))
 
+  it.effect("asks for no page as the server sent it of a Search with less than ten seconds", () =>
+    Effect.gen(function*() {
+      // The Search has a second; a page as the server sent it takes 600 ms and holds 8 results, and one a browser
+      // builds takes 500 or 600 ms and holds ten.
+      for (const builtMs of [500, 600]) {
+        const requests: Array<FetchRequest> = []
+        const searcher = searcherOver((request) =>
+          Effect.gen(function*() {
+            requests.push(request)
+            yield* Effect.sleep(request.mode === "http" ? "600 millis" : `${builtMs} millis`)
+            const shown = request.mode === "http" ? aboutTrains(8) : aboutTrains(10)
+            return answered(request, bingPage({ results: shown, next: true }))
+          })
+        )
+        const searching = yield* Effect.forkChild(searcher.search(search({ limit: 10, timeoutMs: 1_000 })))
+        yield* TestClock.adjust("2 seconds")
+        const { data } = yield* Fiber.join(searching)
+        assert.strictEqual(data.results.length, 10, `${builtMs} ms`)
+        assert.deepStrictEqual(modesOf(requests), ["headless"], `${builtMs} ms`)
+      }
+    }))
+
+  it.effect("sets a page as the server sent it aside once it takes a fifth of the Search's time, and counts its attempt", () =>
+    Effect.gen(function*() {
+      // The Search has 10 seconds; a page as the server sent it would take 3, a fifth of them being 2; a page a
+      // browser builds takes 300 ms.
+      const requests: Array<FetchRequest> = []
+      const searcher = (redirected: boolean) =>
+        searcherOver((request) =>
+          Effect.gen(function*() {
+            requests.push(request)
+            yield* Effect.sleep(request.mode === "http" ? "3 seconds" : "300 millis")
+            const page = answered(request, bingPage({ results: aboutTrains(10, request.mode === "http" ? 1 : 101) }))
+            return redirected && request.mode !== "http"
+              ? { ...page, data: { ...page.data, url: `${request.url}&rdr=1&rdrig=5D2F0A` } }
+              : page
+          })
+        )
+      const started = yield* Monotonic.now
+      const searching = yield* Effect.forkChild(
+        searcher(false).search(search({ timeoutMs: 10_000 })).pipe(Effect.zip(Monotonic.now))
+      )
+      yield* TestClock.adjust("5 seconds")
+      const [{ data }, ended] = yield* Fiber.join(searching)
+      assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+      assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+      assert.strictEqual(ended - started, 2_300)
+      // A browser page degraded after it ends the Search with Blocked, counting the page as sent's attempt and the
+      // browser page's 2.
+      requests.length = 0
+      const blocking = yield* Effect.forkChild(searcher(true).search(search({ timeoutMs: 10_000 })).pipe(Effect.flip))
+      yield* TestClock.adjust("5 seconds")
+      assert.deepInclude(yield* Fiber.join(blocking), { _tag: "Blocked", attempts: 3 })
+      assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+    }))
+
+  it.effect("counts every page's attempts in Blocked, a page as the server sent it that does not fill the Search among them", () =>
+    Effect.gen(function*() {
+      // As the server sends it, the first page holds 8 results; as a browser builds it, it is redirected every time.
+      const { requests, searcher } = searcherSendingAndBuilding(
+        { results: aboutTrains(8), next: true },
+        { results: aboutTrains(10), redirected: true }
+      )
+      const error = yield* searcher.search(search()).pipe(Effect.flip)
+      assert.deepStrictEqual(modesOf(requests), ["http", "headless", "headless"])
+      // Each page's Fetch made 2 attempts.
+      assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked", status: 200, attempts: 6 })
+    }))
+
   it.effect("asks for no page as the server sent it of a Search that wants more results than that page holds", () =>
     Effect.gen(function*() {
       // The Search has a second; a page as the server sent it takes 600 ms, and one a browser builds 300 ms.
@@ -1546,19 +1614,19 @@ describe("Searcher's page read as the server sent it", () => {
       assert.deepStrictEqual(data.results.map((result) => result.position), Array.from({ length: 25 }, (_, i) => i + 1))
     }))
 
-  it.effect("never reads a page of a query that uses the engine's syntax as the server sent it, on any page", () =>
+  it.effect("never reads a page of a query that uses the engine's syntax as the server sent it, the page asked for once more included", () =>
     Effect.gen(function*() {
-      // The first page did not answer at first; then a second page.
+      // The first page did not answer at first. Ten results, which a page as the server sent it holds, so that only
+      // the query's syntax keeps the Search from asking for one.
       const { requests, searcher } = searcherAnswering((page, asked) => ({
         results: aboutTrains(10, page * 10 + 1),
         next: true,
         redirected: page === 0 && asked === 0
       }))
-      yield* searcher.search(search({ query: "\"night trains\" -sleeper", limit: 20 }))
+      yield* searcher.search(search({ query: "\"night trains\" -sleeper", limit: 10 }))
       assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
         [0, "headless"],
-        [0, "headless"],
-        [1, "headless"]
+        [0, "headless"]
       ])
       for (const request of requests) assert.notProperty(request, "referer")
     }))

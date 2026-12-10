@@ -200,6 +200,18 @@ describe("RestApi", () => {
     )
   })
 
+  it("says that a Search's blocked counts every page's attempts and may yet be answered on the next backend, and what its time does to the page as sent", () => {
+    assert.include(blockedDescription, "its attempts those of every page fetched for it")
+    assert.include(
+      blockedDescription,
+      "A Search that ends so on the Engine's own backend, neither its request nor the Engine's settings naming one, is tried once more on the next backend, and ends as it does there"
+    )
+    assert.include(
+      describedAs(asSchema(component("SearchRequest")["properties"]), "timeoutMs"),
+      "A Search with less than 10 seconds reads every results page as a browser builds it"
+    )
+  })
+
   it("asks every operation but the Engine's proof, its challenge and its stop for the Engine's key as a bearer token, and those for none", () => {
     assert.deepStrictEqual(spec.components.securitySchemes, {
       bearer: {
