@@ -173,17 +173,18 @@ export class Searcher extends Context.Service<Searcher, {
    * results pages, each through a Fetch, one after another, until it has
    * `request.limit` results, a page says no other follows or that the
    * search found nothing, or a page adds no result it has not returned, as
-   * a page that repeats the ones before it, since the pages after such a
-   * page repeat them too. A request with no `limit` reads the first page
-   * alone, and returns its results, at most `searchLimitByDefault`. Each
-   * page's Fetch has the politeness limits of the
+   * a page that repeats the ones before it, though the backend shows a next
+   * page: paging ends there even if a later page held fresh results. A request
+   * with no `limit` reads the first page alone, and returns its results, at
+   * most `searchLimitByDefault`. Each page's Fetch has the politeness limits of the
    * backend's Site and the Verdict of any Fetch, and the Retry Rules with no
    * action for a block of any kind, so that a page the site refused goes on
    * at once to the Search's next step below, rather than waiting in its own
    * Fetch. It runs in a Fresh Session from `request.country`, read live,
    * never from the cache, with the actions its backend asks for, given how
    * many results the Search still wants, as a page that shows more results
-   * as a button is pressed needs, and within the Search's time left, on the
+   * as a button is pressed needs, and none for a request with no `limit`,
+   * which takes its page as it loads, and within the Search's time left, on the
    * monotonic clock: it is
    * given the least a Fetch takes when less is left, and the Search's time
    * ends it all the same, the Search answering then while the stopped Fetch
