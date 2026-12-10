@@ -1376,6 +1376,52 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           }),
         { timeout: 300_000 }
       )
+
+      it.effect(
+        "reads a page taken before its network went quiet again at quiet, when it had no words yet as taken",
+        () =>
+          Effect.gen(function*() {
+            const stalled = yield* makeStalledSite("")
+            // A page whose element the check looks for is there at its load, and whose words its script adds a
+            // second later, three requests keeping the network busy until two and a half seconds after the load.
+            const site = yield* makeTextSite({
+              "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+              "/later": html(
+                [
+                  "<p id=\"ready\"></p>",
+                  "<script>addEventListener(\"load\", () => { const stop = new AbortController();",
+                  ` for (let n = 0; n < 3; n++) fetch(${JSON.stringify(stalled.origin)} + n,`,
+                  " { mode: \"no-cors\", cache: \"no-store\", signal: stop.signal }).catch(() => {});",
+                  " setTimeout(() => { document.getElementById(\"ready\").textContent =",
+                  " \"The rivers of Europe run from the mountains to the sea.\" }, 1000);",
+                  " setTimeout(() => stop.abort(), 2500) })</script>"
+                ].join("")
+              )
+            })
+            const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
+            const { data, meta } = yield* Context.get(engine, Fetcher).fetch(
+              new FetchRequest({
+                url: Schema.decodeSync(HttpUrl)(`${site.origin}/later`),
+                formats: ["rawHtml"],
+                mode: "headless",
+                maxAgeMs: 0,
+                timeoutMs: 60_000 * timeScale
+              }),
+              {
+                readyAfterLoad: {
+                  selector: "#ready",
+                  heldMs: 300,
+                  maxHtmlBytes: Page.BodyBytes.make(1024 * 1024),
+                  accepts: () => true
+                }
+              }
+            )
+            // Read as it would have been without the check, rather than ended for a page with no words.
+            assert.strictEqual(meta.verdict, "ok")
+            assert.include(data.rawHtml ?? "", "The rivers of Europe")
+          }),
+        { timeout: 300_000 }
+      )
     }
   )
 

@@ -4696,26 +4696,18 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // the check took is what the Fetch returns, though the page's scripts change it after.
         const takenEarly = navigation.readyDocument !== undefined
         let read = yield* judged(request, opened, keep, navigation).pipe(
-          // One that fails on another document than the one the check took, as on one its markup still being
-          // built makes unreadable, is read again as one that went on to another document is, below.
-          Effect.catch((error) =>
-            takenEarly
-              ? Effect.flatMap(
-                Effect.orElseSucceed(Effect.map(opened.snapshot(), ({ loaderId }) => loaderId), () =>
-                  navigation.loaderId),
-                (now) =>
-                  now === navigation.loaderId ? Effect.fail(error) : Effect.succeed(undefined)
-              )
-              : Effect.fail(error)
-          )
+          // One that fails, on the document the check took or on another, as on one its markup still being built
+          // makes unreadable, is read again below.
+          Effect.catch((error) => takenEarly ? Effect.succeed(undefined) : Effect.fail(error))
         )
         // A page the check took before its network went quiet that has gone on to another document by this read,
-        // or that reads as a block, as one a CAPTCHA briefly covers does, is read again once the page has loaded
-        // and its network has gone quiet, as it would have been read without the check, rather than read while
-        // its next document is still being built, or refused for what quiet would have cleared.
+        // that this read fails on, or that it judges other than `ok`, as one a CAPTCHA briefly covers, or one with
+        // no words yet, is read again once the page has loaded and its network has gone quiet, as it would have
+        // been read without the check, rather than read while its next document is still being built, or ended
+        // for what quiet would have cleared. A failure of that read stands, as it would have without the check.
         if (
           read === undefined ||
-          (takenEarly && (read.navigation.loaderId !== navigation.loaderId || isBlock(read.verdict)))
+          (takenEarly && (read.navigation.loaderId !== navigation.loaderId || read.verdict !== "ok"))
         ) {
           yield* pauseBeforeJudging(opened.snapshot, Effect.void, undefined, deadline)
           read = yield* judged(request, opened, keep)
