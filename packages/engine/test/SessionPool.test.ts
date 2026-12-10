@@ -301,10 +301,12 @@ describe("buildLibrary", () => {
       yield* fileSystem.writeFileString(path.join(build, "chrome"), "")
       yield* fileSystem.makeDirectory(path.join(build, "child"))
       // A folder with a library of another version, holding a link to the build's inner folder: `link/..` is the
-      // build's folder to the system, where reading the path as text would give this folder.
+      // build's folder to Linux and macOS, where reading the path as text, as Windows reads an ordinary path, would
+      // give this folder.
       const work = path.dirname(yield* executableOfBuildCarrying())
       yield* fileSystem.symlink(path.join(build, "child"), path.join(work, "link"))
-      // Windows reads a `..` by the path's text, as it starts a program from it: there `link/..` is this folder.
+      // Windows reads a `..` in an ordinary path by the path's text, as it starts a program from it: there `link/..` is
+      // this folder.
       const started = process.platform === "win32" ? library : newer
       const entries = yield* SessionPool.buildLibrary(`${work}/link/../chrome`, started)
       assert.isTrue(entries.every((entry) => entry.device.browserVersion === started))

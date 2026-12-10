@@ -14,14 +14,20 @@ export const spentSince = (before: NodeJS.CpuUsage): number => {
 }
 
 /**
+ * The processor time, in microseconds, runs read together take before one is
+ * read: a quarter of a second, many of Windows' clock ticks of about 16 ms,
+ * in which it counts a process's processor time.
+ */
+const span = 250_000
+
+/**
  * The processor time, in microseconds, this whole process spends on one run
  * of `effect`, in any fiber: what runs of it, one after another, spend
  * together, until they have spent at least `span`, divided by their number.
- * Windows counts a process's processor time in clock ticks of about 16 ms,
- * longer than one run of much of what the tests time, so that a run read
- * alone can read as none, or as a whole tick.
+ * A run of much of what the tests time is shorter than Windows' clock tick,
+ * so that a run read alone can read as none there, or as a whole tick.
  */
-export const processorTimePerRun = <A, E, R>(effect: Effect.Effect<A, E, R>, span = 250_000) =>
+export const processorTimePerRun = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
     const before = process.cpuUsage()
     let runs = 0

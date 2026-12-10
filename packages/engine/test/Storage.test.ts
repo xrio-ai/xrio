@@ -190,9 +190,11 @@ const modeOf = (path: string) =>
   })
 
 /**
- * That `directory` and `files` in it are this user's alone: by their modes,
- * 0700 and 0600; or on Windows, where Node gives modes that keep no one out,
- * by their access lists, read as the Engine reads them.
+ * That `directory` and `files` in it are private as the Engine makes them:
+ * by their modes, 0700 and 0600; or on Windows, where Node gives modes that
+ * keep no one out, by the folder's owner and its access list in the one
+ * private form, which leaves this user and the system alone, and by what it
+ * holds, as `AccessList.requirePrivate` reads them.
  */
 const assertPrivate = (directory: string, files: ReadonlyArray<string>) =>
   Effect.gen(function*() {
@@ -204,13 +206,14 @@ const assertPrivate = (directory: string, files: ReadonlyArray<string>) =>
     for (const file of files) assert.strictEqual(yield* modeOf(join(directory, file)), 0o600, file)
   })
 
-// On Windows, which reads a `..` by the path's text before any folder is
-// looked for, as "opens a state directory written with .. after a symbolic
-// link" holds there.
+// On Windows, which reads a `..` in an ordinary path, one not in the
+// extended form `\\?\`, by the path's text before any folder is looked for,
+// as "opens a state directory written with .. after a symbolic link" holds
+// there.
 const readsUpByText = process.platform === "win32"
 
 layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it) => {
-  it.effect("creates the state directory and its database, readable and writable by this user only", () =>
+  it.effect("creates the state directory and its database private to this user, as the system keeps a folder private", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -418,8 +421,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       }).pipe(Effect.scoped)
   )
 
-  // On Windows a folder's access list says whose it is and who may write in it, not its mode or a user id, as
-  // AccessList.test.ts holds there.
+  // On Windows a folder's owner and its access list, which Storage reads apart, say whose it is and who may write in
+  // it, not its mode or a user id, as AccessList.test.ts holds there.
   it.effect.skipIf(process.platform === "win32")(
     "finds a folder of this user's own without creating it, refusing one others may write in or another user's",
     () =>
@@ -518,7 +521,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       }).pipe(Effect.scoped)
   )
 
-  // Windows reads a `..` by the path's text, before any part of it is looked for (`readsUpByText`).
+  // Windows reads a `..` in an ordinary path by the path's text, before any part of it is looked for (`readsUpByText`).
   it.effect.skipIf(readsUpByText)(
     "refuses a path that goes up from a folder still missing, creating nothing, as one that would lead into another user's folder",
     () =>
@@ -612,7 +615,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       )
     }).pipe(Effect.scoped))
 
-  // Windows reads a `..` by the path's text, before any part of it is looked for (`readsUpByText`).
+  // Windows reads a `..` in an ordinary path by the path's text, before any part of it is looked for (`readsUpByText`).
   it.effect.skipIf(readsUpByText)(
     "refuses a path that goes up from a file, changing nothing in the folder the file is in",
     () =>
@@ -1217,9 +1220,10 @@ describe("Storage's room", () => {
 })
 
 describe("Storage's figure for a row of the cache's index", () => {
-  // Skipped on Windows, where its 10,000 truncating checkpoints, one before each row, take minutes on a hosted runner
-  // and pass its limit: what it checks is SQLite's page arithmetic, the same on every system, and the Engine itself
-  // truncates its log at most once a minute.
+  // Skipped on Windows, where its 10,000 truncating checkpoints, one before each row, took 261 s alone on a hosted
+  // runner and passed the case's limit beside the other files: what it checks is SQLite's page arithmetic, the same
+  // on every system, and the Engine checkpoints its log on a timer, each connection a minute apart, not before each
+  // row it writes.
   it.effect.skipIf(process.platform === "win32")(
     "allows each row the most log its write takes, a split's pages included, as rows are added one at a time",
     () =>
