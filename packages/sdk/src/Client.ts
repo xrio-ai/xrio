@@ -173,9 +173,12 @@ export interface Client {
    * Searches the web for a query, and answers with the results a Search
    * Backend's results pages list, its `meta.backend` naming the backend
    * that answered, or rejects with the error the Search ended with: a results
-   * page the site refused is never a result, but `Blocked`, unless the Search
-   * is tried once more on another backend, as `SearchRequest.backend` says,
-   * in which case it ends as the Search there does.
+   * page the site refused is never a result. One read first as the server
+   * sent it is fetched once more as a browser builds it, and one a browser
+   * built that the site refused ends the Search with `Blocked`, unless the
+   * Search is tried once more on another backend, as
+   * `SearchRequest.backend` says, in which case it ends as the Search there
+   * does.
    */
   search(request: SearchRequest, options?: CallOptions): Promise<SearchAnswer>
   /**

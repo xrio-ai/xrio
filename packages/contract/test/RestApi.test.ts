@@ -188,6 +188,18 @@ describe("RestApi", () => {
     assert.include(blockedDescription, "count to the last attempt that began")
   })
 
+  it("says that a Search's results page read as the server sent it and refused is fetched once more as a browser builds it", () => {
+    assert.include(
+      blockedDescription,
+      "Of a Search, a results page it read first as the server sent it, in http mode, that the site refused is fetched once more as a browser builds it"
+    )
+    const search = spec.paths["/v1/search"]?.post?.description ?? ""
+    assert.include(
+      search,
+      "One read first as the server sent it, in http mode, is fetched once more as a browser builds it"
+    )
+  })
+
   it("asks every operation but the Engine's proof, its challenge and its stop for the Engine's key as a bearer token, and those for none", () => {
     assert.deepStrictEqual(spec.components.securitySchemes, {
       bearer: {

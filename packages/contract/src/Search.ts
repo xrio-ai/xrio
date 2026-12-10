@@ -85,10 +85,12 @@ const SearchQuery = Schema.String.check(
  * return the results they list, as rich results, never the content of the
  * pages they link to, which is a Fetch's. Each results page is fetched as a
  * Fetch is, in a Fresh Session, under the Retry Rules and the politeness
- * limits of the backend's Site. A page the site refused is never a result:
- * when the Retry Rules have no attempt left for it, the Search ends with
- * `Blocked`, unless it is tried once more on another backend, as `backend`
- * says, in which case the Search ends as that backend's does.
+ * limits of the backend's Site. A page the site refused is never a result.
+ * One read first as the server sent it, in `http` Mode, is fetched once
+ * more as a browser builds it, in a new Session. When the Retry Rules have
+ * no attempt left for one a browser built, the Search ends with `Blocked`,
+ * unless it is tried once more on another backend, as `backend` says, in
+ * which case the Search ends as that backend's does.
  *
  * Decoding this schema leaves out any other field a request names, so an
  * interface decodes a request with `decodeSearchRequest`, which refuses it.
