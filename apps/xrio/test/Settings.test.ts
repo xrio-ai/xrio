@@ -106,7 +106,7 @@ const partitionFor = (args: ReadonlyArray<string>, workingDirectory: string, pat
         const read = valuesOf((yield* readSettings(Option.none(), flags)).reads)
         partitions.push(
           Engine.cachePartition(
-            yield* engineOptionsFor(read, Option.getOrElse(read.browser, () => "/opt/xrio/unnamed"))
+            yield* engineOptionsFor(read, Option.getOrElse(read.browser, () => resolve("/opt/xrio/unnamed")))
           )
         )
       }))

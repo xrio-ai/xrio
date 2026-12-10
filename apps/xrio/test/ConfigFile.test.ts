@@ -3,8 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { tempFolder } from "@xrio-dev/engine/test/Paths"
 import { ConfigProvider, Effect, FileSystem, Option, Schema } from "effect"
-import { join, normalize } from "node:path"
+import { join } from "node:path"
 import { stringify } from "yaml"
 import { type Key, load, type LoadedFile, parse, type Whereabouts } from "../src/ConfigFile.ts"
 import { printableLine, valueCut } from "../src/Output.ts"
@@ -236,17 +237,6 @@ const loadIn = (
  * not in the extended form `\\?\`.
  */
 const readsUpByText = process.platform === "win32"
-
-/**
- * A new folder, removed with the scope, its path normalized: Effect joins the
- * system's temporary folder and the new name with `/` on Windows too, and
- * `load` names a file by the path it was given, as the cases' `join` writes
- * it.
- */
-const tempFolder = Effect.map(
-  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  normalize
-)
 
 /** The paths of the files `load` read, the one whose value wins first. */
 const found = (files: ReadonlyArray<LoadedFile>) => files.map(({ path }) => path)
