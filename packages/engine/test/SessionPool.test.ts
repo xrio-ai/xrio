@@ -18,10 +18,13 @@ import {
   Logger,
   Option,
   Path,
+  PlatformError,
+  Redacted,
   References,
   Schema,
   Scope
 } from "effect"
+import { ChildProcessSpawner } from "effect/process"
 import { execFileSync } from "node:child_process"
 import { CountryCode, type PersonaOs, urlSecretsLeftOut } from "xrio-contract"
 import * as BrowserHealth from "../src/BrowserHealth.ts"
@@ -666,27 +669,43 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
 
   it.effect("launches its browser with WebRTC confined to proxied connections, whatever options it is given", () =>
     Effect.gen(function*() {
-      // A value of the driver's wider type carries the WebRTC policy past the Engine's own.
+      // A value of the driver's wider type carries the WebRTC policy past the Engine's own. The program is one there
+      // is on every system, this test's own Node, which the launch reads before it starts it.
       const browser: Browser.LaunchOptions = {
-        executablePath: "/nonexistent/browser",
+        executablePath: process.execPath,
         headless: true,
         screen: { width: 1, height: 1 },
         webRtcPolicy: "default",
         environment: {}
       }
-      // A launch that keeps the options it was given, as Browser.launch would take them, and fails.
-      const given: Array<Browser.LaunchOptions> = []
-      const launch = (options: Browser.LaunchOptions) =>
+      // Browser.launch's own start, with a spawner that keeps the arguments of each program it is asked to start,
+      // and starts none: what the browser would have received, read where it is handed to the system.
+      const started: Array<ReadonlyArray<string>> = []
+      const keeping = ChildProcessSpawner.make((command) =>
         Effect.suspend(() => {
-          given.push(options)
-          return Effect.fail(new Browser.BrowserLaunchError({ message: "kept", stderr: "", cause: undefined }))
+          if (command._tag === "StandardCommand" && command.command === process.execPath) {
+            started.push(command.args.map((word) => (typeof word === "string" ? word : Redacted.value(word))))
+          }
+          return Effect.fail(
+            PlatformError.systemError({
+              _tag: "Unknown",
+              module: "ChildProcess",
+              method: "spawn",
+              description: "kept, not started"
+            })
+          )
         })
+      )
       const error = yield* Effect.flip(
-        Effect.flatMap(services, (provided) => SessionPool.make({ browser, launch }).pipe(Effect.provide(provided)))
+        Effect.flatMap(services, (provided) =>
+          SessionPool.make({ browser }).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, keeping),
+            Effect.provide(provided)
+          ))
       )
       assert.strictEqual(error._tag, "BrowserLaunchError")
-      assert.deepStrictEqual(given.map((options) => options.webRtcPolicy), ["disable_non_proxied_udp"])
-      assert.include(Browser.switches(given[0]!, "data"), "--webrtc-ip-handling-policy=disable_non_proxied_udp")
+      assert.strictEqual(started.length, 1)
+      assert.include(started[0] ?? [], "--webrtc-ip-handling-policy=disable_non_proxied_udp")
     }).pipe(Effect.scoped))
 
   it.effect(
