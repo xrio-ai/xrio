@@ -717,10 +717,12 @@ const longestPause = Duration.seconds(1)
  * in the folder open, as a scanner can for a moment after the build it just
  * unpacked has run. There, a rename that fails so is tried again after a
  * pause that doubles from `firstPause` to `longestPause`, each cut to the
- * time left, until `heldLimit` has passed since the first try on a clock
- * that only goes forward (`SteadyClock`), so that no try comes past it; then
- * it fails with the last error, saying that Windows refused the rename for
- * that long, as it does while another program holds a file in the folder.
+ * time left, while less than `heldLimit` has passed since the first try, on
+ * a clock that only goes forward (`SteadyClock`), read again after each
+ * pause, so that no try starts at or past it, however late a pause ends;
+ * then it fails with the last error, saying that Windows refused the rename
+ * for that long, as it does while another program holds a file in the
+ * folder.
  * Any other failure, and any failure elsewhere, fails at once. Each pause
  * runs through `pause`, so that a caller in a step a stop does not cut can
  * let a stop end the wait, between tries, when nothing has been renamed.
@@ -740,14 +742,15 @@ export const renameWhenFree = Effect.fn("BrowserBuilds.renameWhenFree")(function
     const held = process.platform === "win32"
       && (failure.reason._tag === "PermissionDenied" || failure.reason._tag === "Busy")
     if (!held) return yield* failure
+    const timedOut = problem(
+      `Windows refused to rename ${from} for ${Duration.format(heldLimit)}, as it does while another program, such as `
+        + `a scanner, holds a file in it: ${failure.message}`
+    )
     const left = deadline - (yield* SteadyClock.now)
-    if (left <= 0) {
-      return yield* problem(
-        `Windows refused to rename ${from} for ${Duration.format(heldLimit)}, as it does while another program, such `
-          + `as a scanner, holds a file in it: ${failure.message}`
-      )
-    }
+    if (left <= 0) return yield* timedOut
     yield* pause(Effect.sleep(Duration.millis(Math.min(next, left))))
+    // Read again, as a pause can end late.
+    if ((yield* SteadyClock.now) >= deadline) return yield* timedOut
     next = Math.min(next * 2, Duration.toMillis(longestPause))
   }
 })
@@ -1006,10 +1009,10 @@ const startTimeout = Duration.seconds(30)
  * fails, or stops it, the archive and the unpacked folder are deleted, and so
  * is the folder this install placed if it never became current, while the
  * lock is still held; the build `xrio` ran is kept. Of the archive and the
- * unpacked folder, what the system does not let it delete, as a folder
- * another program still holds a file in on Windows, a warning names, for
- * the user to delete once no program holds it: no later install can tell it
- * from one that an install still running uses. What opening the browser
+ * unpacked folder, each it cannot show gone, as a folder another program
+ * still holds a file in on Windows, or one on a share that stopped answering,
+ * a warning names, for the user to delete once no program holds it: no
+ * later install can tell it from one that an install still running uses. What opening the browser
  * directory made or changed stays (`openForBuilds`). Every build already
  * installed stays, a build a default file names that cannot be run among
  * them, since an Engine still running may be running one. Gives the
@@ -1041,12 +1044,14 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     executable: listed.executable
   }
   const folderOf = (name: string) => joinedAsWritten(resolved, name)
-  // Each of this install's own, whole, a folder in it unpacked without its user's write permission among them.
+  // Each of this install's own, whole, a folder in it unpacked without its user's write permission among them; gives
+  // whether it is gone: removed, or, where the removal failed, read as not there.
   const removed = (path: string) => {
     const remove = fileSystem.remove(path, { recursive: true, force: true })
     return remove.pipe(
       Effect.catch(() => Effect.andThen(makeRemovable(path), remove)),
-      Effect.ignore
+      Effect.as(true),
+      Effect.catch(() => fileSystem.exists(path).pipe(Effect.map((there) => !there), Effect.orElseSucceed(() => false)))
     )
   }
   return yield* Effect.gen(function*() {
@@ -1133,7 +1138,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
         ).pipe(
           // Undone, while the lock is still held, only where this install placed its folder and the switch was not
           // made: the folder is this install's own, which nothing names.
-          Effect.onExit(() => placed && !published ? removed(folder) : Effect.void)
+          Effect.onExit(() => placed && !published ? Effect.asVoid(removed(folder)) : Effect.void)
         )
       })
     )
@@ -1143,15 +1148,13 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
       error._tag === "BuildLibraryRefused" ? error : problem(notInstalled(version, error.message))
     ),
     Effect.ensuring(Effect.gen(function*() {
-      yield* Effect.all([removed(archive), removed(unpacked)], { discard: true })
-      const left = yield* Effect.filter(
-        [archive, unpacked],
-        (path) => fileSystem.exists(path).pipe(Effect.orElseSucceed(() => false))
-      )
+      const scratch = [archive, unpacked]
+      const gone = yield* Effect.forEach(scratch, removed)
+      const left = scratch.filter((_, index) => !gone[index])
       if (left.length > 0) {
         yield* Effect.logWarning(
-          `${left.join(" and ")} could not be deleted, as while another program, such as a scanner, holds a file in `
-            + `it: delete it once no program does`
+          `${left.join(" and ")} could not be shown deleted, as while another program, such as a scanner, holds a `
+            + `file in it, or the browser directory cannot be read: delete it once it can be`
         )
       }
     }))

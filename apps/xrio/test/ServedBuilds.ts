@@ -163,11 +163,14 @@ const quotedForPowerShell = (text: string) => `'${text.replaceAll("'", "''")}'`
 /**
  * What Windows PowerShell runs for `hold` on the file its variable
  * `XRIO_TEST_HELD` names, through .NET alone, as its cmdlets can take
- * seconds to load on a hosted runner. Its standard input, the browser's pipe
- * to it, ends as the browser ends.
+ * seconds to load on a hosted runner. An open that fails ends it before it
+ * says the file is held, where PowerShell would otherwise go on to the next
+ * line. Its standard input, the browser's pipe to it, ends as the browser
+ * ends.
  */
 const holdScript = ({ afterClose, release, released }: Hold) =>
   [
+    "$ErrorActionPreference = 'Stop'",
     "$held = [IO.File]::Open($env:XRIO_TEST_HELD, 'Open', 'Read', 'Read')",
     "[Console]::Out.WriteLine('held')",
     "[Console]::Out.Flush()",
@@ -181,26 +184,36 @@ const holdScript = ({ afterClose, release, released }: Hold) =>
   ].join("\n")
 
 /**
- * Starts `hold` on the stand-in's `resources.pak`, through Windows
- * PowerShell, each program by its full path, as the browser is given no
- * `PATH` of the test's. Started by `cmd.exe`: Node on Windows puts each
+ * The program that takes `hold` on the file its variable `XRIO_TEST_HELD`
+ * names, and its arguments: Windows PowerShell, each program by its full
+ * path, as the browser is given no `PATH` of the test's, which says `held`
+ * once the file is held. Started by `cmd.exe`: Node on Windows puts each
  * child it starts in a job that Windows ends with its parent, but leaves
  * that child's own children out of it, so the hold outlasts the browser,
  * whose `cmd.exe` ends with it. Neither is detached, which would start
  * PowerShell with no console, where it does not run. Its script is given
- * encoded, so that `cmd.exe` reads none of it. The stand-in serves once the
- * file is held, and ends 1, saying why, if the holder says anything else or
- * ends first.
+ * encoded, so that `cmd.exe` reads none of it.
  */
-const holding = (hold: Hold) => {
+export const holderCommand = (hold: Hold) => {
   const system = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32")
   const powerShell = win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
   const encoded = Buffer.from(holdScript(hold), "utf16le").toString("base64")
+  return {
+    command: win32.join(system, "cmd.exe"),
+    args: ["/d", "/c", powerShell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+  }
+}
+
+/**
+ * Starts `hold` on the stand-in's `resources.pak` (`holderCommand`). The
+ * stand-in serves once the file is held, and ends 1, saying why, if the
+ * holder says anything else or ends first.
+ */
+const holding = (hold: Hold) => {
+  const { command, args } = holderCommand(hold)
   return `const { spawn } = require("node:child_process")
 const held = require("node:path").join(require("node:path").dirname(process.execPath), "resources.pak")
-const holder = spawn(${JSON.stringify(win32.join(system, "cmd.exe"))}, ["/d", "/c", ${
-    JSON.stringify(powerShell)
-  }, "-NoProfile", "-NonInteractive", "-EncodedCommand", ${JSON.stringify(encoded)}], {
+const holder = spawn(${JSON.stringify(command)}, ${JSON.stringify(args)}, {
   env: { ...process.env, XRIO_TEST_HELD: held },
   stdio: ["pipe", "pipe", "ignore"],
   windowsHide: true

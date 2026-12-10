@@ -44,7 +44,7 @@ import {
   writeFileSync
 } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join, win32 } from "node:path"
+import { basename, dirname, join, win32 } from "node:path"
 import { gzipSync } from "node:zlib"
 import { ErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
@@ -185,6 +185,13 @@ const setUp = Effect.gen(function*() {
   const currentFile = () => fileSystem.readFileString(`${directory}/${defaultFile}`)
   return { browser, directory, update, contents, currentFile }
 })
+
+/** Whether `path` names an install's archive or unpacked folder as it downloads and checks a build. */
+const isScratch = (path: string) => /^\.(?:download|installing)-[0-9a-f]{12}$/u.test(basename(path))
+
+/** The failure of a file system that does not answer for `path`, as a share that stopped answering. */
+const unreachable = (path: string) =>
+  PlatformError.systemError({ _tag: "Unknown", module: "FileSystem", method: "remove", pathOrDescriptor: path })
 
 describe.skipIf(process.platform === "win32")("xrio browser update", () => {
   it.effect("reads the version of the first file PATH holds of a browser named alone, as the Engine launches it", () =>
@@ -728,6 +735,38 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
         assert.notInclude((yield* contents()).join(","), defaultFile)
         close()
       }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("names the archive and unpacked folder it cannot show deleted, where their removal and a look both fail", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = join(yield* fileSystem.makeTempDirectoryScoped(), "browsers")
+      // A build that fails once unpacked, whose executable is not where the list says.
+      const archive = yield* archiveOf(library)
+      const { list } = yield* releases([{ version: library, archive, executable: "bin/chrome" }])
+      const { listUrl, runnable, usable } = yield* usableOf(list, library)
+      // As on a share that stops answering while the install cleans up: each of its scratch entries, removed or looked
+      // for, fails.
+      const { result, lines } = yield* logged(
+        BrowserBuilds.install(directory, library, usable, listUrl, runnable).pipe(
+          Effect.updateService(FileSystem.FileSystem, (real) =>
+            FileSystem.FileSystem.of({
+              ...real,
+              remove: (path, options) => isScratch(path) ? Effect.fail(unreachable(path)) : real.remove(path, options),
+              exists: (path) => isScratch(path) ? Effect.fail(unreachable(path)) : real.exists(path)
+            })),
+          Effect.provide(NodeServices.layer)
+        )
+      )
+      assert.isTrue(Result.isFailure(result), "the build was installed")
+      const warned = lines.map(({ message }) => message).filter((message) =>
+        message.includes("could not be shown deleted")
+      )
+      assert.lengthOf(warned, 1)
+      assert.match(
+        warned[0] ?? "",
+        /\.download-[0-9a-f]{12} and .+\.installing-[0-9a-f]{12} could not be shown deleted/u
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("installs a macOS build's archive, running the executable the list gives inside its app bundle", () =>
@@ -4033,14 +4072,14 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         if (Result.isFailure(result)) {
           assert.match(
             result.failure.message,
-            /Windows refused to rename \S+\\\.installing-[0-9a-f]{12} for 10s, as it does while another program, such as a scanner, holds a file in it: PermissionDenied/u
+            /Windows refused to rename .+\\\.installing-[0-9a-f]{12} for 10s, as it does while another program, such as a scanner, holds a file in it: PermissionDenied/u
           )
         }
         assert.isTrue(Option.isNone(yield* BrowserBuilds.current(directory, runnable)), "a default was written")
         assert.notInclude(readdirSync(directory), library)
         // The unpacked folder, which the hold kept from being deleted, named for the user to delete.
         assert.isTrue(
-          lines.some(({ message }) => /\\\.installing-[0-9a-f]{12} could not be deleted/u.test(message)),
+          lines.some(({ message }) => /\\\.installing-[0-9a-f]{12} could not be shown deleted/u.test(message)),
           "nothing named the folder left"
         )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -4064,15 +4103,24 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
           onRefusedRename(Deferred.succeed(refused, undefined).pipe(Effect.asVoid)),
           Effect.forkChild
         )
-        yield* Deferred.await(refused)
-        const stopped = Date.now()
-        const exit = yield* Effect.andThen(Fiber.interrupt(installing), Fiber.await(installing)).pipe(
-          Effect.ensuring(ended)
-        )
+        // The hold is ended however this goes, an install that ends before any rename among it.
+        const { interrupted, took } = yield* Effect.gen(function*() {
+          const first = yield* Effect.race(
+            Deferred.await(refused).pipe(Effect.as("refused" as const)),
+            Fiber.await(installing).pipe(Effect.as("ended" as const))
+          )
+          assert.strictEqual(first, "refused", "the install ended before its folder's rename was refused")
+          const stopped = Date.now()
+          const ending = yield* Effect.andThen(Fiber.interrupt(installing), Fiber.await(installing))
+          return { interrupted: ending, took: Date.now() - stopped }
+        }).pipe(Effect.ensuring(ended))
         // Within a pause, at most a second, and the cleanup: far short of the 10 s the tries would take.
-        assert.isBelow(Date.now() - stopped, 5_000, "the stop waited for the tries")
+        assert.isBelow(took, 5_000, "the stop waited for the tries")
         // Ended by the stop, not by its own failure: it was still trying when stopped.
-        assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause), "the install ended by itself")
+        assert.isTrue(
+          Exit.isFailure(interrupted) && Cause.hasInterruptsOnly(interrupted.cause),
+          "the install ended by itself"
+        )
         assert.isTrue(Option.isNone(yield* BrowserBuilds.current(directory, runnable)), "a default was written")
         assert.notInclude(readdirSync(directory), library)
         // The lock is free: another install takes it at once.
@@ -4081,36 +4129,41 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
     { timeout: 180_000 }
   )
 
-  it.effect("tries no rename past the wait, though Windows would let it go just after", () =>
+  it.effect("starts no rename at or past the wait, though Windows would let it go just after, however late a pause ends", () =>
     Effect.gen(function*() {
-      // A clock moved by each pause alone, so that a rename takes no time.
-      const { clock, time } = handClock((moved) => (duration) =>
-        Effect.sync(() => {
-          moved.millis += Duration.toMillis(duration)
-        })
-      )
-      const tries: Array<number> = []
-      const fileSystem = FileSystem.makeNoop({
-        rename: (from) =>
-          Effect.suspend(() => {
-            tries.push(time.millis)
-            return time.millis < 10_200
-              ? Effect.fail(PlatformError.systemError({
-                _tag: "PermissionDenied",
-                module: "FileSystem",
-                method: "rename",
-                pathOrDescriptor: from
-              }))
-              : Effect.void
+      for (const late of [0, 250]) {
+        // A clock moved by each pause alone, `late` past its end, so that a rename takes no time.
+        const { clock, time } = handClock((moved) => (duration) =>
+          Effect.sync(() => {
+            moved.millis += Duration.toMillis(duration) + late
           })
-      })
-      const refused = yield* Effect.flip(
-        BrowserBuilds.renameWhenFree("C:\\b\\.installing-0", "C:\\b\\1.0.0.0", (pause) => pause)
-      ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem), Effect.provideService(Clock.Clock, clock))
-      assert.include(refused.message, "Windows refused to rename C:\\b\\.installing-0 for 10s")
-      // Pauses of 50 ms doubling to 1 s, the last cut to the time left, and one try at the deadline itself.
-      assert.deepStrictEqual(tries.slice(0, 6), [0, 50, 150, 350, 750, 1_550])
-      assert.strictEqual(tries.at(-1), 10_000)
+        )
+        const tries: Array<number> = []
+        const fileSystem = FileSystem.makeNoop({
+          rename: (from) =>
+            Effect.suspend(() => {
+              tries.push(time.millis)
+              return time.millis < 10_200
+                ? Effect.fail(PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "rename",
+                  pathOrDescriptor: from
+                }))
+                : Effect.void
+            })
+        })
+        const refused = yield* Effect.flip(
+          BrowserBuilds.renameWhenFree("C:\\b\\.installing-0", "C:\\b\\1.0.0.0", (pause) => pause)
+        ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem), Effect.provideService(Clock.Clock, clock))
+        assert.include(refused.message, "Windows refused to rename C:\\b\\.installing-0 for 10s", `late by ${late}`)
+        assert.isBelow(Math.max(...tries), 10_000, `late by ${late}`)
+        if (late === 0) {
+          // Pauses of 50 ms doubling to 1 s, the last try at 9.55 s, the pause after it cut to the 0.45 s left.
+          assert.deepStrictEqual(tries.slice(0, 6), [0, 50, 150, 350, 750, 1_550])
+          assert.strictEqual(tries.at(-1), 9_550)
+        }
+      }
     }))
 
   // On the live clock, as the browser's start is waited for on it.
