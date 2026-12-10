@@ -390,7 +390,7 @@ describe("KeyFile.read", () => {
           ["", "it is empty"],
           [
             "/srv/\uFFFD",
-            "as xrio serve would not take it either: it holds a NUL character, U+FFFD or an unpaired surrogate: no "
+            "it holds a NUL character, U+FFFD or an unpaired surrogate: no "
             + `system takes a NUL in a path, an unpaired surrogate is written as U+FFFD's bytes, and ${replacementMeaning}`
           ]
         ] as const
@@ -399,7 +399,7 @@ describe("KeyFile.read", () => {
         assert.instanceOf(refused, InvalidOptions, JSON.stringify(given))
         assert.include(
           refused instanceof InvalidOptions ? refused.reason : "",
-          `the state directory given cannot be used: ${reason}`,
+          `the state directory given cannot be used, as xrio serve would not take it either: ${reason}`,
           JSON.stringify(given)
         )
       }
