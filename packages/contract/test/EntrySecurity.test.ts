@@ -52,6 +52,8 @@ const privateEntries = [
 /** What a stand-in for the security functions was asked to do. */
 interface Calls {
   opened: Array<{ readonly path: string; readonly access: number; readonly flags: number }>
+  /** Each open, by whether it asked for backup semantics, and each close, by its handle, in the order made. */
+  opensAndCloses: Array<"plain" | "backup" | bigint>
   read: Array<{ readonly objectType: number; readonly information: number }>
   closed: Array<bigint>
   freed: Array<bigint>
@@ -88,7 +90,8 @@ const systemError = (code: string) => Object.assign(new Error(`${code}: as the s
  * Stand-ins for Windows' security functions, which give an entry of
  * `attributes` and `links` names, owned by `owner`, whose list is the bytes
  * `acl`, with each step replaceable: whether a plain open and an open with
- * backup semantics give a handle, the status of the read, the descriptor's
+ * backup semantics give a handle, where each kind's opens may differ, one
+ * after another, the last given holding for any later, the status of the read, the descriptor's
  * flags, whether the owner is there, whether reading its length throws, how
  * `lstat` ends, whether a list is given at all, the type of object the handle
  * is on, a disk's file or folder unless given, and the file's bytes, which
@@ -104,8 +107,8 @@ const standIns = (
   steps: {
     readonly attributes?: number
     readonly links?: number
-    readonly plain?: boolean
-    readonly backup?: boolean
+    readonly plain?: boolean | ReadonlyArray<boolean>
+    readonly backup?: boolean | ReadonlyArray<boolean>
     readonly information?: boolean
     readonly status?: number
     readonly control?: number | false
@@ -122,6 +125,13 @@ const standIns = (
 ): EntrySecurity.EntryFunctions => {
   const owner = steps.owner === false ? undefined : (steps.owner ?? sidBytes(user))
   let at = 0
+  const made = { plain: 0, backup: 0 }
+  const opens = (kind: "plain" | "backup"): boolean => {
+    const given = steps[kind] ?? true
+    if (typeof given === "boolean") return given
+    made[kind] += 1
+    return given[Math.min(made[kind], given.length) - 1] ?? true
+  }
   return {
     kernel: {
       GetFullPathNameW: (given, size, buffer, filePart) => {
@@ -144,11 +154,13 @@ const standIns = (
       CreateFileW: (path, access, _share, _security, _disposition, flags) => {
         calls.opened.push({ path: path.toString("utf16le"), access, flags })
         const backup = (flags & backupSemantics) !== 0
-        if (backup) return (steps.backup ?? true) ? backupHandle : invalid
-        return (steps.plain ?? true) ? handle : invalid
+        calls.opensAndCloses.push(backup ? "backup" : "plain")
+        if (backup) return opens("backup") ? backupHandle : invalid
+        return opens("plain") ? handle : invalid
       },
       CloseHandle: (closed) => {
         calls.closed.push(closed)
+        calls.opensAndCloses.push(closed)
         return 1
       },
       LocalFree: (freed) => {
@@ -213,6 +225,7 @@ const standIns = (
 
 const newCalls = (): Calls => ({
   opened: [],
+  opensAndCloses: [],
   read: [],
   closed: [],
   freed: [],
@@ -286,7 +299,7 @@ describe("EntrySecurity.entryWith", () => {
       assert.deepStrictEqual(calls.securityFrom, [backupHandle])
     }))
 
-  it.effect("refuses a file that opens only with backup semantics, as one whose list this user may not read", () =>
+  it.effect("refuses a file that opens only with backup semantics, plainly twice, as one whose list this user may not read, reading nothing of it through that handle", () =>
     Effect.gen(function*() {
       const calls = newCalls()
       const failed = yield* Effect.flip(
@@ -294,13 +307,65 @@ describe("EntrySecurity.entryWith", () => {
       )
       assert.strictEqual(failed.path, "C:\\state\\b")
       assert.strictEqual(failed.reason, "this user may not read its access list")
+      // Opened plainly, with backup semantics, then plainly once more, which failed as the first did.
+      assert.deepStrictEqual(calls.opened.map((open) => open.flags), [asItself, asItself | backupSemantics, asItself])
       assert.deepStrictEqual(calls.read, [])
+      assert.deepStrictEqual(calls.securityFrom, [])
       assert.deepStrictEqual(calls.closed, [backupHandle])
-      // Where its bytes were asked for, the open asked to read them too, so the refusal names both.
-      const withBytes = yield* Effect.flip(
-        EntrySecurity.entryWith(standIns(newCalls(), undefined, { plain: false }), "C:\\state\\b", 64)
+      // Where its bytes were asked for, the open asked to read them too, so the refusal names both, and not one of
+      // them is read.
+      const withBytes = newCalls()
+      const refused = yield* Effect.flip(
+        EntrySecurity.entryWith(
+          standIns(withBytes, undefined, { plain: false, contents: Buffer.from("secret") }),
+          "C:\\state\\b",
+          64
+        )
       )
-      assert.strictEqual(withBytes.reason, "this user may not read it, or its access list")
+      assert.strictEqual(refused.reason, "this user may not read it, or its access list")
+      assert.deepStrictEqual(withBytes.readFrom, [])
+      assert.deepStrictEqual(withBytes.securityFrom, [])
+      assert.deepStrictEqual(withBytes.closed, [backupHandle])
+    }))
+
+  it.effect("reads, from a plain open tried once more, a file placed after its plain open failed, which the open with backup semantics then found", () =>
+    Effect.gen(function*() {
+      const calls = newCalls()
+      const contents = Buffer.from("key")
+      const found = yield* EntrySecurity.entryWith(
+        standIns(calls, undefined, { plain: [false, true], contents }),
+        "C:\\state\\engine.key",
+        64
+      )
+      assert.deepStrictEqual(found, {
+        kind: "File",
+        reparsePoint: false,
+        links: 1,
+        owner: user,
+        list: { entries: privateList, protected: true },
+        contents
+      })
+      assert.deepStrictEqual(calls.opened.map((open) => open.flags), [asItself, asItself | backupSemantics, asItself])
+      // The handle with backup semantics was closed before the second plain open, and nothing of the entry but its
+      // type and attributes was read through it: its list and bytes came from the plain handle.
+      assert.deepStrictEqual(calls.opensAndCloses, ["plain", "backup", backupHandle, "plain", handle])
+      assert.deepStrictEqual(calls.securityFrom, [handle])
+      assert.isTrue(calls.readFrom.length > 0 && calls.readFrom.every((read) => read.handle === handle))
+      assert.deepStrictEqual(calls.statted, [])
+    }))
+
+  it.effect("reads, from a plain open tried once more, a file placed after both opens missed it, which lstat then found", () =>
+    Effect.gen(function*() {
+      const calls = newCalls()
+      const found = yield* EntrySecurity.entryWith(
+        standIns(calls, undefined, { plain: [false, true], backup: false }),
+        "C:\\state\\engine.key"
+      )
+      assert.deepStrictEqual(found?.list.entries, privateList)
+      assert.deepStrictEqual(calls.opened.map((open) => open.flags), [asItself, asItself | backupSemantics, asItself])
+      assert.deepStrictEqual(calls.statted, ["\\\\?\\C:\\state\\engine.key"])
+      assert.deepStrictEqual(calls.securityFrom, [handle])
+      assert.deepStrictEqual(calls.closed, [handle])
     }))
 
   it.effect("reads a file's bytes from the one handle whose owner and list it reads, where they are asked for", () =>
@@ -362,6 +427,50 @@ describe("EntrySecurity.entryWith", () => {
       assert.deepStrictEqual(yield* listOf(aclBytes([]), 0x4 | 0x1000), { entries: [], protected: true })
     }))
 
+  it.effect("reads, from an open with backup semantics tried once more, a folder placed after both opens missed it, which lstat then found", () =>
+    Effect.gen(function*() {
+      const calls = newCalls()
+      const found = yield* EntrySecurity.entryWith(
+        standIns(calls, undefined, { plain: false, backup: [false, true], attributes: 0x10 }),
+        "C:\\state"
+      )
+      assert.strictEqual(found?.kind, "Folder")
+      assert.deepStrictEqual(found?.list.entries, privateList)
+      // Each open tried once more, in the same order, and no further.
+      assert.deepStrictEqual(calls.opened.map((open) => open.flags), [
+        asItself,
+        asItself | backupSemantics,
+        asItself,
+        asItself | backupSemantics
+      ])
+      assert.deepStrictEqual(calls.statted, ["\\\\?\\C:\\state"])
+      assert.deepStrictEqual(calls.securityFrom, [backupHandle])
+      assert.deepStrictEqual(calls.closed, [backupHandle])
+    }))
+
+  it.effect("refuses a file placed after both opens missed it that then opens only with backup semantics, reading nothing of it through that handle", () =>
+    Effect.gen(function*() {
+      const calls = newCalls()
+      const failed = yield* Effect.flip(
+        EntrySecurity.entryWith(
+          standIns(calls, undefined, { plain: false, backup: [false, true], contents: Buffer.from("secret") }),
+          "C:\\state\\engine.key",
+          64
+        )
+      )
+      assert.strictEqual(failed.reason, "this user may not read it, or its access list")
+      // Each open tried once more, and no third plain open.
+      assert.deepStrictEqual(calls.opened.map((open) => open.flags), [
+        asItself,
+        asItself | backupSemantics,
+        asItself,
+        asItself | backupSemantics
+      ])
+      assert.deepStrictEqual(calls.securityFrom, [])
+      assert.deepStrictEqual(calls.readFrom, [])
+      assert.deepStrictEqual(calls.closed, [backupHandle])
+    }))
+
   it.effect("gives nothing only where an entry that cannot be opened is not there, and refuses one still there", () =>
     Effect.gen(function*() {
       const shut = { plain: false, backup: false }
@@ -390,7 +499,13 @@ describe("EntrySecurity.entryWith", () => {
         there.reason,
         "it is there, but it could not be opened to read its owner and access list, plainly or with backup semantics"
       )
-      assert.deepStrictEqual(calls.opened.map((open) => open.flags), [asItself, asItself | backupSemantics])
+      // Both opens were tried once more, since an entry placed after the first two would open so.
+      assert.deepStrictEqual(calls.opened.map((open) => open.flags), [
+        asItself,
+        asItself | backupSemantics,
+        asItself,
+        asItself | backupSemantics
+      ])
       assert.deepStrictEqual(calls.closed, [])
       // Where its bytes were asked for, the refusal names them with its owner and list.
       const withBytes = yield* Effect.flip(EntrySecurity.entryWith(standIns(newCalls(), undefined, shut), "C:\\x", 64))

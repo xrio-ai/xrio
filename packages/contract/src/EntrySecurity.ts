@@ -662,6 +662,100 @@ export const folderNameOf = (path: string, windows: WindowsReading): NameToOpen 
   return { _tag: "Open", name, root: root[0], read }
 }
 
+/** What `readOpened` read of an entry: what was found, or why it is refused. */
+type Read = { readonly found: Found } | { readonly failure: string }
+
+/**
+ * Reads the entry `handle` was opened on, an open with backup semantics where
+ * `backup` holds, and closes it: what was found or why it is refused, or
+ * `PlainOnly` for a file opened with backup semantics, of which nothing but
+ * its type and attributes is read.
+ */
+function readOpened(functions: EntryFunctions, handle: bigint, backup: false, limit: number | undefined): Read
+function readOpened(
+  functions: EntryFunctions,
+  handle: bigint,
+  backup: true,
+  limit: number | undefined
+): Read | "PlainOnly"
+function readOpened(
+  functions: EntryFunctions,
+  handle: bigint,
+  backup: boolean,
+  limit: number | undefined
+): Read | "PlainOnly" {
+  const { kernel, security, toBuffer } = functions
+  try {
+    // A pipe or a device has no directory bit either, and would otherwise be read as a file.
+    if (kernel.GetFileType(handle) !== FILE_TYPE_DISK) {
+      return { failure: "it is no file or folder on a disk, as a pipe or another device is" }
+    }
+    const information = Buffer.alloc(FILE_INFORMATION_SIZE)
+    if (kernel.GetFileInformationByHandle(handle, information) === 0) {
+      return { failure: "its attributes could not be read" }
+    }
+    const attributes = information.readUInt32LE(FILE_ATTRIBUTES_AT)
+    const kind = (attributes & FILE_ATTRIBUTE_DIRECTORY) === 0 ? "File" : "Folder"
+    // A file is read only through a plain open, which is refused where this user may not read its list; through
+    // backup semantics, only its type and attributes are read.
+    if (kind === "File" && backup) return "PlainOnly"
+    const reparsePoint = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0
+    const contents = limit === undefined || kind !== "File" || reparsePoint
+      ? undefined
+      : contentsOf(kernel, handle, limit)
+    if (contents === "unread") return { failure: "its contents could not be read" }
+    const owner = Buffer.alloc(8)
+    const dacl = Buffer.alloc(8)
+    const descriptor = Buffer.alloc(8)
+    const status = security.GetSecurityInfo(
+      handle,
+      SE_FILE_OBJECT,
+      OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+      owner,
+      0n,
+      dacl,
+      0n,
+      descriptor
+    )
+    if (status !== 0) return { failure: `Windows gave error ${status} reading its owner and access list` }
+    // The owner and the list point into the descriptor, which Windows made for this call, so they are read
+    // before it is freed.
+    const descriptorPointer = descriptor.readBigUInt64LE(0)
+    try {
+      const control = Buffer.alloc(2)
+      if (security.GetSecurityDescriptorControl(descriptorPointer, control, Buffer.alloc(4)) === 0) {
+        return { failure: "its access list's flags could not be read" }
+      }
+      const ownerPointer = owner.readBigUInt64LE(0)
+      const ownerLength = ownerPointer === 0n ? 0 : security.GetLengthSid(ownerPointer)
+      if (ownerLength === 0 || ownerLength > SID_MAX_LENGTH) return { failure: "its owner could not be read" }
+      const ownerSid = sidText(toBuffer(ownerPointer, ownerLength))
+      if (ownerSid === undefined) return { failure: "its owner is no security identifier" }
+      const flags = control.readUInt16LE(0)
+      const aclPointer = dacl.readBigUInt64LE(0)
+      const present = (flags & SE_DACL_PRESENT) !== 0 && aclPointer !== 0n
+      const entries = present
+        ? entriesOf(toBuffer(aclPointer, toBuffer(aclPointer, ACL_HEADER_SIZE).readUInt16LE(2)))
+        : undefined
+      if (present && entries === undefined) return { failure: "its access list could not be read whole" }
+      return {
+        found: {
+          kind,
+          reparsePoint,
+          links: information.readUInt32LE(LINKS_AT),
+          owner: ownerSid,
+          list: { entries, protected: (flags & SE_DACL_PROTECTED) !== 0 },
+          ...(contents === undefined ? {} : { contents })
+        }
+      }
+    } finally {
+      kernel.LocalFree(descriptorPointer)
+    }
+  } finally {
+    kernel.CloseHandle(handle)
+  }
+}
+
 /**
  * The one name `entryWith` opens for `path`, or why it opens none, by how
  * Windows reads `path`, as `windows` gives it (`windowsReadingOf`): the read
@@ -732,12 +826,23 @@ const contentsOf = (kernel: EntryFunctions["kernel"], handle: bigint, limit: num
  * elevated process may have, reads its list whatever it says. A file that opens
  * only so is refused, as one whose list this user may not read, or, where its
  * contents were asked for, whose list or contents, as either may be what is
- * denied. Where `limit` is given, the handle also reads data, and a regular
+ * denied; nothing of it but its type and attributes is read through that
+ * handle. Where `limit` is given, the handle also reads data, and a regular
  * file's bytes come from it (`contentsOf`), so that what is judged of the entry
  * and what is read of it are one file's. `undefined` where nothing is there: an
  * entry that could not be opened and that the system says is not there
  * (`missing`); one that could not be opened and is still there, or of which
  * that cannot be read, is refused.
+ *
+ * Why an open failed is not read (`unopened`), so an entry placed after it
+ * failed, as another process makes one this one was about to read, is found
+ * by what comes after. A file placed after the plain open failed is found by
+ * the open with backup semantics, as one that opens only so: the plain open
+ * is tried once more, and the file read from the handle it gives. An entry
+ * placed after both opens missed it is found by `lstat`, as one still there:
+ * both opens are tried once more, as above, but a file that opens only with
+ * backup semantics is then refused. Each is tried once more and no further,
+ * and nothing is read that the first try, made a moment later, would not.
  */
 export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
   functions: EntryFunctions,
@@ -750,106 +855,45 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
       new SecurityCallFailed({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
   })
   if (named._tag === "Refused") return yield* new SecurityCallFailed({ path, reason: named.reason })
-  const read = yield* Effect.try({
-    try: (): { readonly found: Found } | { readonly failure: string } | undefined => {
-      const { kernel, security, toBuffer } = functions
-      const name = Buffer.from(`${named.name}\0`, "utf16le")
-      const open = (backup: boolean) =>
-        kernel.CreateFileW(
-          name,
-          READ_CONTROL | FILE_READ_ATTRIBUTES | (limit === undefined ? 0 : FILE_READ_DATA),
-          FILE_SHARE_ALL,
-          0n,
-          OPEN_EXISTING,
-          FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS
-            | (backup ? FILE_FLAG_BACKUP_SEMANTICS : 0),
-          0n
-        )
-      const plain = open(false)
-      const backup = valid(plain) ? undefined : open(true)
-      const handle = backup ?? plain
-      if (!valid(handle)) return undefined
-      try {
-        // A pipe or a device has no directory bit either, and would otherwise be read as a file.
-        if (kernel.GetFileType(handle) !== FILE_TYPE_DISK) {
-          return { failure: "it is no file or folder on a disk, as a pipe or another device is" }
-        }
-        const information = Buffer.alloc(FILE_INFORMATION_SIZE)
-        if (kernel.GetFileInformationByHandle(handle, information) === 0) {
-          return { failure: "its attributes could not be read" }
-        }
-        const attributes = information.readUInt32LE(FILE_ATTRIBUTES_AT)
-        const kind = (attributes & FILE_ATTRIBUTE_DIRECTORY) === 0 ? "File" : "Folder"
-        if (kind === "File" && backup !== undefined) {
-          // Where its bytes were asked for, the open asked to read them too, so either may be what is denied.
-          return {
-            failure: limit === undefined
-              ? "this user may not read its access list"
-              : "this user may not read it, or its access list"
-          }
-        }
-        const reparsePoint = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0
-        const contents = limit === undefined || kind !== "File" || reparsePoint
-          ? undefined
-          : contentsOf(kernel, handle, limit)
-        if (contents === "unread") return { failure: "its contents could not be read" }
-        const owner = Buffer.alloc(8)
-        const dacl = Buffer.alloc(8)
-        const descriptor = Buffer.alloc(8)
-        const status = security.GetSecurityInfo(
-          handle,
-          SE_FILE_OBJECT,
-          OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-          owner,
-          0n,
-          dacl,
-          0n,
-          descriptor
-        )
-        if (status !== 0) return { failure: `Windows gave error ${status} reading its owner and access list` }
-        // The owner and the list point into the descriptor, which Windows made for this call, so they are read
-        // before it is freed.
-        const descriptorPointer = descriptor.readBigUInt64LE(0)
-        try {
-          const control = Buffer.alloc(2)
-          if (security.GetSecurityDescriptorControl(descriptorPointer, control, Buffer.alloc(4)) === 0) {
-            return { failure: "its access list's flags could not be read" }
-          }
-          const ownerPointer = owner.readBigUInt64LE(0)
-          const ownerLength = ownerPointer === 0n ? 0 : security.GetLengthSid(ownerPointer)
-          if (ownerLength === 0 || ownerLength > SID_MAX_LENGTH) return { failure: "its owner could not be read" }
-          const ownerSid = sidText(toBuffer(ownerPointer, ownerLength))
-          if (ownerSid === undefined) return { failure: "its owner is no security identifier" }
-          const flags = control.readUInt16LE(0)
-          const aclPointer = dacl.readBigUInt64LE(0)
-          const present = (flags & SE_DACL_PRESENT) !== 0 && aclPointer !== 0n
-          const entries = present
-            ? entriesOf(toBuffer(aclPointer, toBuffer(aclPointer, ACL_HEADER_SIZE).readUInt16LE(2)))
-            : undefined
-          if (present && entries === undefined) return { failure: "its access list could not be read whole" }
-          return {
-            found: {
-              kind,
-              reparsePoint,
-              links: information.readUInt32LE(LINKS_AT),
-              owner: ownerSid,
-              list: { entries, protected: (flags & SE_DACL_PROTECTED) !== 0 },
-              ...(contents === undefined ? {} : { contents })
-            }
-          }
-        } finally {
-          kernel.LocalFree(descriptorPointer)
-        }
-      } finally {
-        kernel.CloseHandle(handle)
-      }
-    },
-    catch: (cause) => new SecurityCallFailed({ path, reason: `reading its security failed: ${String(cause)}` })
-  })
-  if (read === undefined) {
-    if (yield* missing(functions, path, named.name)) return undefined
-    return yield* new SecurityCallFailed({ path, reason: unopened(limit !== undefined) })
+  const name = Buffer.from(`${named.name}\0`, "utf16le")
+  const open = (backup: boolean) =>
+    functions.kernel.CreateFileW(
+      name,
+      READ_CONTROL | FILE_READ_ATTRIBUTES | (limit === undefined ? 0 : FILE_READ_DATA),
+      FILE_SHARE_ALL,
+      0n,
+      OPEN_EXISTING,
+      FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS
+        | (backup ? FILE_FLAG_BACKUP_SEMANTICS : 0),
+      0n
+    )
+  const failed = (cause: unknown) =>
+    new SecurityCallFailed({ path, reason: `reading its security failed: ${String(cause)}` })
+  // Where its bytes were asked for, the open asked to read them too, so either may be what is denied.
+  const unlisted = limit === undefined
+    ? "this user may not read its access list"
+    : "this user may not read it, or its access list"
+  // Opens it plainly, then with backup semantics where that fails, and reads it from the handle one gave, or
+  // `undefined` where neither opens. A file that opens only with backup semantics is refused, but where
+  // `plainAgain` holds: then it may have been placed between the two opens, so the plain open is tried once more,
+  // and the file read from it where it opens.
+  const attempt = (plainAgain: boolean): Read | undefined => {
+    const plain = open(false)
+    if (valid(plain)) return readOpened(functions, plain, false, limit)
+    const backup = open(true)
+    if (!valid(backup)) return undefined
+    const throughBackup = readOpened(functions, backup, true, limit)
+    if (throughBackup !== "PlainOnly") return throughBackup
+    const again = plainAgain ? open(false) : undefined
+    return again !== undefined && valid(again) ? readOpened(functions, again, false, limit) : { failure: unlisted }
   }
+  const first = yield* Effect.try({ try: () => attempt(true), catch: failed })
+  if (first === undefined && (yield* missing(functions, path, named.name))) return undefined
+  // Neither open gave a handle, yet the entry is there now. It may have been placed after both, and would then open
+  // as the first try would have opened it, so both are tried once more, with no further plain open after the backup
+  // one's file; an entry there all along fails them again, and is refused.
+  const read = first ?? (yield* Effect.try({ try: () => attempt(false), catch: failed }))
+  if (read === undefined) return yield* new SecurityCallFailed({ path, reason: unopened(limit !== undefined) })
   return "found" in read ? read.found : yield* new SecurityCallFailed({ path, reason: read.failure })
 })
 
