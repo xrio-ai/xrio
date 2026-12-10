@@ -1072,27 +1072,39 @@ export const redirectTarget = (url: string, headers: ReadonlyArray<Fetch.HeaderE
  */
 const answeredReason = { name: "non-authoritative-reason", value: "Answered" }
 
+/** `url` as the browser writes it, without its fragment, which names a place in the same document. */
+const withoutFragment = (url: string) => {
+  const parsed = URL.parse(url)
+  if (parsed === null) return url
+  parsed.hash = ""
+  return parsed.href
+}
+
 /**
  * Whether a paused response is the browser's own redirect from the page a
- * navigation was sent through, `through` (`NavigateOptions.through`): the
- * response, in the page's own frame, to the first request of a chain for
- * that page, which the browser answers before anything of it is sent, as it
- * answers a critical client hint's return there, carrying the reason it gives
- * that redirect (`answeredReason`). The browser marks a request a site's
- * redirect led to (`redirectedRequestId`): one for that page is sent, and its
- * response is the site's. So is a response from that page's server without
- * the reason, as when the browser refused the navigation sent through it, or
- * it failed before its redirect, and the page went there by itself after.
- * That server can send the reason on a redirect of its own, which then reads
- * as the browser's: a site's choice, on the one page the navigation was sent
- * through, to have its redirect not asked of `mayFollow`.
+ * navigation was sent through, `through.from`, to that navigation's URL,
+ * `through.to` (`DocumentBodiesOptions.through`): the response, in the page's
+ * own frame, to the first request of a chain for that page, which the browser
+ * answers before anything of it is sent, as it answers a critical client
+ * hint's return there, carrying the reason it gives that redirect
+ * (`answeredReason`), and leading to that URL, fragments aside. The browser
+ * marks a request a site's redirect led to (`redirectedRequestId`): one for
+ * that page is sent, and its response is the site's. So is a response from
+ * that page's server without the reason, or to any other URL, as when the
+ * browser refused the navigation sent through it, or it failed before its
+ * redirect, and the page went there by itself after. That server can send
+ * the reason on a redirect of its own to the navigation's very URL, which
+ * then reads as the browser's: it takes the page where the browser's own
+ * redirect would, so it gets nothing past `mayFollow` that the navigation
+ * did not ask for.
  */
-const isAnsweredThrough = (page: Page, through: string | undefined, event: Fetch.RequestPausedEvent) => {
+const isAnsweredThrough = (page: Page, through: AnsweredThrough | undefined, event: Fetch.RequestPausedEvent) => {
   const headers = event.responseHeaders ?? []
   return through !== undefined && event.frameId === page.targetId && event.redirectedRequestId === undefined &&
-    event.responseErrorReason === undefined && event.request.url === written(through) &&
+    event.responseErrorReason === undefined && event.request.url === written(through.from) &&
     followsAsRedirect(event.responseStatusCode, headers) &&
-    headers.some(({ name, value }) => name.toLowerCase() === answeredReason.name && value === answeredReason.value)
+    headers.some(({ name, value }) => name.toLowerCase() === answeredReason.name && value === answeredReason.value) &&
+    withoutFragment(redirectTarget(event.request.url, headers)) === withoutFragment(through.to)
 }
 
 /** `event`, a paused response of the page's own document that redirects, as `mayFollow` is asked of it. */
@@ -1234,6 +1246,8 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
       return yield* Effect.failCause(enabled.cause)
     }
     const navigating = yield* startNavigation(page, url, options).pipe(Effect.forkScoped)
+    // The page sent through, if any, and the URL the browser's own redirect from it leads to (`isAnsweredThrough`).
+    const through = options.through === undefined ? undefined : { from: options.through.url, to: url }
 
     // The redirects in a row followed so far, which `maxRedirects` bounds.
     // The browser marks a request a redirect led to (`redirectedRequestId`),
@@ -1256,7 +1270,7 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
         // does, starts the count again too.
         if (own && event.redirectedRequestId === undefined) redirects = 0
         // The browser's own redirect from the page sent through, which no site sent: never counted or asked of.
-        if (isAnsweredThrough(page, options.through?.url, event)) return goOn
+        if (isAnsweredThrough(page, through, event)) return goOn
         const redirect = followsAsRedirect(status, headers)
         const followed = redirect && redirects < (options.maxRedirects ?? Number.POSITIVE_INFINITY)
         if (!own || status === undefined) return goOn
@@ -1652,12 +1666,14 @@ export interface DocumentBodiesOptions {
    */
   readonly mayFollow?: (redirect: Redirect) => Effect.Effect<boolean>
   /**
-   * The page a navigation of the page's is sent through
-   * (`NavigateOptions.through`), by its URL: the browser's own redirect from
-   * it, which no site sent, goes on unread and is never asked of
-   * `mayFollow`. That is a redirect from the first request for that page
-   * in a chain of the page's own frame, of the navigation sent through it:
-   * the first such redirect after this is called names that navigation by
+   * A navigation of the page's sent through a page
+   * (`NavigateOptions.through`): the browser's own redirect from that page,
+   * `from`, to the navigation's URL, `to`, which no site sent, goes on unread
+   * and is never asked of `mayFollow`. That is a redirect from the first
+   * request for that page in a chain of the page's own frame, of the
+   * navigation sent through it, that leads to `to`; a redirect from that
+   * page to anywhere else is the site's, whatever its headers say. The first
+   * such redirect after this is called names that navigation by
    * its loader (its `networkId`), which a Critical-CH restart's return to
    * the page keeps, and only a redirect of that loader is the browser's
    * after it. Another navigation of the page's, as a later visit to that
@@ -1665,7 +1681,18 @@ export interface DocumentBodiesOptions {
    * as any other, however the navigation sent through ended: a commit, a
    * response with no content, as a 204, or a failure.
    */
-  readonly through?: string
+  readonly through?: AnsweredThrough
+}
+
+/**
+ * A navigation sent through a page (`NavigateOptions.through`), as
+ * `DocumentBodiesOptions.through` names it: the page it is sent through,
+ * `from`, by its URL, and the navigation's own URL, `to`, which the
+ * browser's redirect from that page leads to.
+ */
+export interface AnsweredThrough {
+  readonly from: string
+  readonly to: string
 }
 
 // The statuses of a response the page does not load in place of its

@@ -108,7 +108,7 @@ const afterRedirect = (headers: ReadonlyArray<string>) => {
  * refuses any other with 429, with the referer each request for the page
  * carried, in order.
  */
-const servingResultsOnly = Effect.gen(function*() {
+const servingResultsOnly = Effect.fn("test.servingResultsOnly")(function*() {
   const referers: Array<string | undefined> = []
   const server = createServer((incoming, response) => {
     // The browser's own requests, such as for a favicon, are not the page's.
@@ -353,7 +353,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           // A first attempt in Chrome's Session, which arrives from no page and is refused, then a second in Xrio
           // Browser's, which arrives from Google's results: only an attempt that arrived from them is followed by
           // one from no page.
-          const picky = yield* servingResultsOnly
+          const picky = yield* servingResultsOnly()
           const retried = yield* Effect.exit(xrioFirstFetcher.fetch(
             yield* request({ url: `${picky.origin}/`, retryRules: { maxAttempts: 2, blocked: ["new-session"] } })
           ))
@@ -388,14 +388,19 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     )
 
     it.effect.skipIf(process.platform === "win32")(
-      "leaves the redirect from the page a navigation is sent through to the browser for that navigation alone, in Xrio Browser alone",
+      "leaves the redirect from the page a navigation is sent through to the browser for that navigation alone, and to its URL alone, in Xrio Browser alone",
       () =>
         Effect.gen(function*() {
           if (!(yield* isXrioBrowserAt(executablePath ?? ""))) return
           const site = yield* makeTlsTextSite({
             "/arrived": html(200, page("<p>Arrived</p>")),
             "/empty": { status: 204, body: "" },
-            "/goto": { status: 302, body: "", headers: { location: "/elsewhere" } },
+            // Its server copies the reason the browser gives its own redirect, on a redirect elsewhere.
+            "/goto": {
+              status: 302,
+              body: "",
+              headers: { location: "/elsewhere", "non-authoritative-reason": "Answered" }
+            },
             "/elsewhere": html(200, page("<p>Elsewhere</p>"))
           })
           // `/middle` asks for a client hint critically, so the browser starts the navigation again from its first URL.
@@ -411,14 +416,17 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           })
           const browserContext = yield* BrowserContext.make(connection)
           const referred = { referrer: "https://www.google.com/", referrerPolicy: "origin" } as const
-          /** A new page whose document bodies are read with a judge that refuses every redirect from `through`. */
-          const readPage = Effect.fn("test.readPage")(function*(through: string) {
+          /**
+           * A new page whose document bodies are read, for a navigation to `to` sent through `through`, with a
+           * judge that refuses every redirect from `through`.
+           */
+          const readPage = Effect.fn("test.readPage")(function*(through: string, to: string) {
             const opened = yield* Page.open(browserContext)
             const asked: Array<string> = []
             const bodies = yield* Page.readDocumentBodies(opened, {
               decide: () => "unread",
               maxBodyBytes: Page.BodyBytes.make(1024 * 1024),
-              through,
+              through: { from: through, to },
               mayFollow: ({ url }) => Effect.sync(() => asked.push(url) > 0 && url !== through)
             })
             return { opened, asked, bodies }
@@ -427,7 +435,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const through = `${site.origin}/goto`
 
           // Arrived, then the page's own later visit there, whose server redirects: the site's redirect, refused.
-          const committed = yield* readPage(through)
+          const committed = yield* readPage(through, `${site.origin}/arrived`)
           const arrived = yield* Page.navigate(committed.opened, `${site.origin}/arrived`, {
             maxWait: "10 seconds",
             ...referred,
@@ -442,7 +450,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           })
 
           // The same after a navigation that ends with no content, a 204, which commits no document.
-          const empty = yield* readPage(through)
+          const empty = yield* readPage(through, `${site.origin}/empty`)
           yield* Effect.exit(Page.navigate(empty.opened, `${site.origin}/empty`, {
             maxWait: "10 seconds",
             ...referred,
@@ -453,8 +461,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual([empty.asked, got("/goto"), got("/elsewhere")], [[through], 2, 0])
 
           // The same after a navigation sent through the page that the browser refuses before it starts, as one to
-          // the page sent through itself: it makes no redirect of its own, and the later visit's is the server's.
-          const refusedFirst = yield* readPage(through)
+          // the page sent through itself: it makes no redirect of its own, and the later visit's is the server's,
+          // asked of though it carries the browser's reason, since it leads elsewhere.
+          const refusedFirst = yield* readPage(through, through)
           yield* Effect.exit(Page.navigate(refusedFirst.opened, through, {
             maxWait: "10 seconds",
             ...referred,
@@ -467,7 +476,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           // A restart for a critical client hint goes back through the page, which the browser answers again, for
           // the same navigation: it is never asked of, and the navigation arrives. The site's own redirects are.
           const hintThrough = `${hinting.origin}/goto`
-          const restarted = yield* readPage(hintThrough)
+          const restarted = yield* readPage(hintThrough, `${hinting.origin}/start`)
           const final = yield* Page.navigate(restarted.opened, `${hinting.origin}/start`, {
             maxWait: "10 seconds",
             ...referred,

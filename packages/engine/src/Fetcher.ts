@@ -4452,7 +4452,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             onRead: (response) => answers.fromBody(response.loaderId, response.sentBefore, respondedPaused(response)),
             keepHeld: ({ headers }, start) => Content.isPdf({ body: start, headers }),
             maxBodyBytes,
-            ...(navigatedThrough === undefined ? {} : { through: navigatedThrough.url }),
+            ...(navigatedThrough === undefined ? {} : { through: { from: navigatedThrough.url, to: request.url } }),
             ...judgingInTurn(plan.mayFollow, judging, () => {
               redirectRefused = true
             })

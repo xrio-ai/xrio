@@ -1015,7 +1015,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page's navigations sen
         const bodies = yield* Page.readDocumentBodies(read, {
           decide: () => "unread",
           maxBodyBytes,
-          through,
+          through: { from: through, to: url },
           mayFollow: () => Effect.succeed(false)
         })
         const readNavigation = yield* Page.navigate(read, url, { maxWait, ...options })

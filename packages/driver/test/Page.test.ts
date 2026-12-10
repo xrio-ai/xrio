@@ -3919,7 +3919,7 @@ describe("Page.readDocumentBodies", () => {
       yield* Page.readDocumentBodies(page, {
         decide: () => "unread",
         maxBodyBytes: Page.BodyBytes.make(1024),
-        through,
+        through: { from: through, to: "https://a.test/" },
         mayFollow: ({ target }) => Effect.sync(() => asked.push(target) > 0)
       })
       // The browser's answer to the first request for the page sent through.
@@ -3948,7 +3948,7 @@ describe("Page.readDocumentBodies", () => {
       const bodies = yield* Page.readDocumentBodies(page, {
         decide: () => "unread",
         maxBodyBytes: Page.BodyBytes.make(1024),
-        through,
+        through: { from: through, to: "https://a.test/" },
         mayFollow: ({ target }) => Effect.sync(() => asked.push(target) < 0)
       })
       // The navigation sent through the page, on its loader: the browser's redirect, and a Critical-CH restart's
@@ -3983,7 +3983,7 @@ describe("Page.readDocumentBodies", () => {
       const bodies = yield* Page.readDocumentBodies(page, {
         decide: () => "unread",
         maxBodyBytes: Page.BodyBytes.make(1024),
-        through,
+        through: { from: through, to: "https://a.test/" },
         mayFollow: ({ target }) => Effect.sync(() => asked.push(target) < 0)
       })
       // The navigation sent through the page made no redirect of its own, as when the browser refused it: the
@@ -3992,6 +3992,35 @@ describe("Page.readDocumentBodies", () => {
       const fail = yield* browser.waitFor("Fetch.failRequest")
       const stopped = yield* bodies.whenStopped
       assert.deepStrictEqual([fail.params, asked], [{ requestId: "R1", errorReason: "Aborted" }, ["https://c.test/"]])
+      assert.deepInclude(stopped, { _tag: "RedirectRefused", url: through, target: "https://c.test/" })
+    }).pipe(Effect.scoped))
+
+  it.effect("asks of a redirect from the page sent through that carries the browser's reason but leads elsewhere", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({}))
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const through = "https://b.test/goto?url=https%3A%2F%2Fa.test%2F"
+      const asked: Array<string> = []
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "unread",
+        maxBodyBytes: Page.BodyBytes.make(1024),
+        through: { from: through, to: "https://a.test/#top" },
+        mayFollow: ({ target }) => Effect.sync(() => asked.push(target) < 0)
+      })
+      // After a refused navigation, that page's server copies the browser's reason on a redirect of its own,
+      // to a page the navigation did not ask for: the site's, asked and refused.
+      yield* pausedRedirect(browser, "R1", through, "https://c.test/", { networkId: "L1", answered: true })
+      const fail = yield* browser.waitFor("Fetch.failRequest")
+      const stopped = yield* bodies.whenStopped
+      // The browser's own redirect, to the navigation's URL, its fragment aside, on another loader: sent on.
+      yield* pausedRedirect(browser, "R2", through, "https://a.test/", { networkId: "L2", answered: true })
+      const answered = yield* browser.waitFor("Fetch.continueRequest")
+      assert.deepStrictEqual([fail.params, answered.params, asked], [
+        { requestId: "R1", errorReason: "Aborted" },
+        { requestId: "R2" },
+        ["https://c.test/"]
+      ])
       assert.deepInclude(stopped, { _tag: "RedirectRefused", url: through, target: "https://c.test/" })
     }).pipe(Effect.scoped))
 })
