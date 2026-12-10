@@ -449,7 +449,10 @@ class SearchOptions(TypedDict, total=False):
     """The options of a Search: each left out is the Engine's default."""
 
     limit: int
-    """How many results to return, from 1 to 50: 10 by default; fewer when the search has fewer."""
+    """How many results to return, from 1 to 50; fewer when the search has fewer.
+
+    Without it, the first results page's results, at most 10.
+    """
     country: str
     """The country to search from, as a two-letter country code: where the Exit IP is, and whose results to ask for."""
     language: str

@@ -106,7 +106,7 @@ describe("xrio search", () => {
       assert.deepStrictEqual(JSON.parse(json.stdout), searched)
     }))
 
-  it.effect("sends the contract's JSON: the words as one query, the defaults filled in, and each flag as its field", () =>
+  it.effect("sends the contract's JSON: the words as one query, the time's default filled in and no limit, and each flag as its field", () =>
     Effect.gen(function*() {
       const engine = yield* standIn(answering(200, searched))
       const plain = yield* xrio(["search", "longest", "river"], { engine: { url: engine.url, key } })
@@ -131,7 +131,7 @@ describe("xrio search", () => {
         ["POST", "/v1/search"]
       ])
       assert.deepStrictEqual(engine.taken.map(({ body }) => body), [
-        { query: "longest river", limit: 10, timeoutMs: 60_000 },
+        { query: "longest river", timeoutMs: 60_000 },
         { query: "longest river", limit: 5, country: "US", language: "pt-BR", backend: "bing", timeoutMs: 30_000 }
       ])
     }))

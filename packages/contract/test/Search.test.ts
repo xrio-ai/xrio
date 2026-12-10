@@ -76,24 +76,26 @@ const unknownField = "[a field the contract does not know]"
 const globe = String.fromCodePoint(0x1f30d)
 
 describe("SearchRequest", () => {
-  it.effect("fills in the defaults, and none for the backend, the country or the language", () =>
+  it.effect("fills in the time's default, and none for the limit, the backend, the country or the language", () =>
     Effect.gen(function*() {
       const request = yield* decodeSearchRequest({ query: "coffee grinders" })
       assert.strictEqual(request.query, "coffee grinders")
-      assert.strictEqual(request.limit, 10)
       assert.strictEqual(request.timeoutMs, 60_000)
+      // No limit, so that the Search reads its first results page alone, rather than one of 10 that pages.
+      assert.isFalse("limit" in request)
       assert.isUndefined(request.backend)
       assert.isUndefined(request.country)
       assert.isUndefined(request.language)
-      // A decoded request always has them, so its type says so: this does
-      // not compile if they are typed as possibly missing.
-      const filled: { readonly limit: number; readonly timeoutMs: number } = request
-      assert.strictEqual(filled.limit, 10)
+      // A decoded request always has its time, so its type says so: this does
+      // not compile if it is typed as possibly missing.
+      const filled: { readonly timeoutMs: number } = request
+      assert.strictEqual(filled.timeoutMs, 60_000)
     }))
 
-  it("fills in the same defaults when constructed in code", () => {
+  it("fills in the same default when constructed in code, and no limit", () => {
     const request = new SearchRequest({ query: "coffee grinders" })
-    assert.deepStrictEqual([request.limit, request.timeoutMs], [10, 60_000])
+    assert.strictEqual(request.timeoutMs, 60_000)
+    assert.isFalse("limit" in request)
     assert.isFalse("backend" in request)
   })
 
@@ -266,7 +268,7 @@ describe("SearchRequest", () => {
       assert.notInclude(message, "white space")
     }))
 
-  it("gives the backend in the JSON Schema with no default, its names in alphabetical order", () => {
+  it("gives the backend and the limit in the JSON Schema with no default, the backend's names in alphabetical order", () => {
     const schema = argumentsJsonSchema(SearchRequest)
     const properties = Schema.decodeUnknownSync(
       Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown))
@@ -277,7 +279,13 @@ describe("SearchRequest", () => {
     const names = Schema.decodeUnknownSync(Schema.Array(Schema.String))(backend?.["enum"])
     assert.deepStrictEqual(names, names.toSorted())
     assert.deepStrictEqual(schema["required"], ["query"])
-    assert.strictEqual(properties["limit"]?.["default"], 10)
+    // Without a limit, a Search returns its first results page's results, which no default value can say.
+    assert.isDefined(properties["limit"])
+    assert.isFalse("default" in (properties["limit"] ?? {}))
+    assert.include(
+      String(properties["limit"]?.["description"]),
+      "Without it, the first results page's results, at most 10"
+    )
     assert.strictEqual(properties["timeoutMs"]?.["default"], 60_000)
   })
 

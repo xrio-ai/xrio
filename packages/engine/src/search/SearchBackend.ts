@@ -134,7 +134,8 @@ export type SentPage =
      * far sooner than a browser builds it, its Fetch given at most a fifth of
      * the Search's time, and in the backend's Mode only when that page is
      * refused, cannot be loaded or read, its Fetch runs out of that time, is
-     * degraded, or holds fewer results than the Search wants. A later page,
+     * degraded, or holds fewer results than a Search that may read later
+     * pages wants. A later page,
      * every page of a Search with less time, and every page of a query that
      * uses search syntax, a browser builds from the first.
      */

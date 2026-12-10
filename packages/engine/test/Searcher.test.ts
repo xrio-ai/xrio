@@ -422,32 +422,70 @@ describe("Searcher", () => {
       assert.deepStrictEqual(data.results.map((result) => result.title).slice(10), ["Result 11", "Result 12"])
     }))
 
-  it.effect("reads past pages that add no new result, to the limit", () =>
+  it.effect("ends its pages at one that adds no result it has not returned, since the pages after it repeat it too", () =>
     Effect.gen(function*() {
-      // Pages 1 and 2 repeat page 0's five results; page 3 has five new ones.
+      // Pages 1 and 2 repeat page 0's five results, as a backend that serves its first page again for a later one
+      // does; page 3 would have five new ones.
       const { requests, searcher } = searcherAnswering((page) => ({
         results: results(5, page === 3 ? 6 : 1),
         next: true
       }))
-      const { data } = yield* searcher.search(search({ limit: 10 }))
-      assert.deepStrictEqual(requests.map(pageOf), [0, 0, 1, 2, 3])
-      assert.deepStrictEqual(data.results.map((result) => result.position), Array.from({ length: 10 }, (_, i) => i + 1))
-      assert.strictEqual(data.results[9]?.title, "Result 10")
+      const { data, meta } = yield* searcher.search(search({ limit: 10 }))
+      // The first page as the server sent it, which does not fill the Search, then as a browser builds it; then page
+      // 1, which adds nothing, and no page after it.
+      assert.deepStrictEqual(requests.map(pageOf), [0, 0, 1])
+      assert.deepStrictEqual(data.results.map((result) => result.title), results(5).map((result) => result.title))
+      // The page that added nothing was read, so meta names it.
+      assert.strictEqual(meta.pages.length, 2)
     }))
 
-  it.effect("reads at most as many pages as a response may name, and answers in the contract's form", () =>
+  it.effect("reads on past a page that repeats some of its results and adds one", () =>
     Effect.gen(function*() {
-      // Every other page adds one new result; the others repeat it.
+      // Page n shows results 1 to n + 1: every page but the first repeats the ones before it and adds one.
+      const { requests, searcher } = searcherAnswering((page) => ({ results: results(page + 1), next: true }))
+      const { data } = yield* searcher.search(search({ limit: 4 }))
+      assert.deepStrictEqual(requests.map(pageOf), [0, 0, 1, 2, 3])
+      assert.deepStrictEqual(data.results.map((result) => result.title), results(4).map((result) => result.title))
+    }))
+
+  it.effect("reads at most one page for each result it wants, as many as a response may name, and answers in the contract's form", () =>
+    Effect.gen(function*() {
+      // Each page adds one new result to the ones before it.
+      const { requests, searcher } = searcherAnswering((page) => ({ results: results(page + 1), next: true }))
+      const response = yield* searcher.search(search({ limit: maxSearchLimit }))
+      // Every page as a browser built it, since the Search wants more than the first page as the server sent it holds.
+      assert.deepStrictEqual(requests.map(pageOf), Array.from({ length: maxSearchLimit }, (_, page) => page))
+      assert.strictEqual(response.meta.pages.length, maxSearchLimit)
+      assert.strictEqual(response.data.results.length, maxSearchLimit)
+      yield* Schema.decodeUnknownEffect(SearchResponse)(response)
+    }))
+
+  it.effect("reads the first page alone when the request gives no limit, and returns its results, at most 10", () =>
+    Effect.gen(function*() {
+      // Each page shows ten new results and a next page; the first shows 12 in one case, 7 in the other.
+      for (const shown of [12, 7]) {
+        const { requests, searcher } = searcherAnswering((page) => ({
+          results: aboutTrains(page === 0 ? shown : 10, page * 10 + 1),
+          next: true
+        }))
+        const { data, meta } = yield* searcher.search(search())
+        // The page as the server sent it answers, though it holds fewer than 10: no later page would follow it.
+        assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [[0, "http"]], `${shown}`)
+        assert.deepStrictEqual(
+          data.results.map((result) => result.url),
+          Array.from({ length: Math.min(shown, 10) }, (_, i) => `https://example.com/${i + 1}`),
+          `${shown}`
+        )
+        assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http"], `${shown}`)
+      }
+      // As a browser builds it, in a Search with less than ten seconds, the first page is read alone too.
       const { requests, searcher } = searcherAnswering((page) => ({
-        results: results(1, Math.floor(page / 2) + 1),
+        results: aboutTrains(7, page * 10 + 1),
         next: true
       }))
-      const response = yield* searcher.search(search({ limit: 50 }))
-      // Every page as a browser built it, since the Search wants more than the first page as the server sent it holds.
-      assert.strictEqual(requests.length, maxSearchLimit)
-      assert.strictEqual(response.meta.pages.length, maxSearchLimit)
-      assert.strictEqual(response.data.results.length, maxSearchLimit / 2)
-      yield* Schema.decodeUnknownEffect(SearchResponse)(response)
+      const { data } = yield* searcher.search(search({ timeoutMs: 5_000 }))
+      assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [[0, "headless"]])
+      assert.strictEqual(data.results.length, 7)
     }))
 
   it.effect("leaves out a result whose link unwraps to no http or https URL, or to one it has", () =>
@@ -1024,7 +1062,7 @@ describe("Searcher", () => {
 
   it.effect("counts its time from its first step, its span's opening annotations among what it holds", () =>
     Effect.gen(function*() {
-      // A tracer holds the thread 1,200 ms of a 1,000 ms Search as its limit is annotated, before any page.
+      // A tracer holds the thread 1,200 ms of a 1,000 ms Search as its backend is annotated, before any page.
       const { clock, leap } = leaping(yield* Clock.Clock)
       const tracer = Tracer.make({
         span(options) {
@@ -1032,7 +1070,7 @@ describe("Searcher", () => {
           const attribute = span.attribute.bind(span)
           span.attribute = (key, value) => {
             attribute(key, value)
-            if (key === "search.limit") leap(1_200)
+            if (key === "search.backend") leap(1_200)
           }
           return span
         }
@@ -1746,9 +1784,22 @@ describe("Searcher's page read as the server sent it", () => {
           const url = "redirected" in shown && shown.redirected ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url
           return Effect.succeed(answered(request, bingPage(shown), url))
         })
-        const error = yield* searcher.search(search()).pipe(Effect.flip)
+        const error = yield* searcher.search(search({ limit: 10 })).pipe(Effect.flip)
         assert.deepStrictEqual(error, new Blocked({ ...blockedFields(refused), attempts }), `${attempts} attempts`)
       }
+    }))
+
+  it.effect("still asks for a degraded first page once more when the request gives no limit", () =>
+    Effect.gen(function*() {
+      // As the server sends it, the first page holds three results, too few for a first page; as a browser builds it,
+      // it holds seven.
+      const { requests, searcher } = searcherSendingAndBuilding(
+        { results: aboutTrains(3), next: true },
+        { results: aboutTrains(7), next: true }
+      )
+      const { data } = yield* searcher.search(search())
+      assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+      assert.strictEqual(data.results.length, 7)
     }))
 
   it.effect("counts every page's attempts in Blocked, a page as the server sent it that does not fill the Search among them", () =>
@@ -1758,7 +1809,7 @@ describe("Searcher's page read as the server sent it", () => {
         { results: aboutTrains(8), next: true },
         { results: aboutTrains(10), redirected: true }
       )
-      const error = yield* searcher.search(search()).pipe(Effect.flip)
+      const error = yield* searcher.search(search({ limit: 10 })).pipe(Effect.flip)
       assert.deepStrictEqual(modesOf(requests), ["http", "headless", "headless"])
       // Each page's Fetch made 2 attempts.
       assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked", status: 200, attempts: 6 })
