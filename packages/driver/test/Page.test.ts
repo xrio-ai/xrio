@@ -40,6 +40,8 @@ interface Script {
   readonly historyRefusalCode?: number
   /** The main frame's document as the frame tree reports it when asked, which the test may change meanwhile. */
   readonly document?: { loaderId: string; url: string }
+  /** The page's HTML, as each read of it answers; a short page of its own by default. */
+  readonly html?: string
 }
 
 /** Answers the commands of opening and reading a page, and navigates as the script says. */
@@ -81,7 +83,7 @@ const answers = (script: Script) => {
           staleReads -= 1
           return { error: { code: -32000, message: "Could not find node with given id" } }
         }
-        return { result: { outerHTML: "<!DOCTYPE html><html><body>Hello</body></html>" } }
+        return { result: { outerHTML: script.html ?? "<!DOCTYPE html><html><body>Hello</body></html>" } }
       default:
         return { result: {} }
     }
@@ -738,6 +740,8 @@ describe("Page.navigate", () => {
         loaded: true,
         networkQuiet: false
       })
+      // With the HTML its check took, for its reader to read as taken.
+      assert.strictEqual(navigation.readyHtml, "<!DOCTYPE html><html><body>Hello</body></html>")
     }))
 
   it.effect("holds the wait for a document the page asks for within the hold after its load, though it has not begun", () =>
@@ -913,14 +917,57 @@ describe("Page.navigate", () => {
         assert.isNotEmpty(checked)
         assert.strictEqual(checked[0], "https://a.test/")
         yield* lifecycle("networkAlmostIdle")
-        assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+        const navigation = yield* Fiber.join(fiber)
+        assert.deepStrictEqual(summary(navigation), {
           url: "https://a.test/",
           status: 200,
           loaded: true,
           networkQuiet: true
         })
+        // Settled, with no HTML a check took, so that its reader reads the page as it is then.
+        assert.isUndefined(navigation.readyHtml)
       }))
   }
+
+  it.effect("waits for the network to go quiet, its HTML unchecked, when the page's HTML is past the check's bound", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        html: `<!DOCTYPE html><html><body><p id="ready">${"a".repeat(70 * 1024)}</p></body></html>`
+      })
+      const checked: Array<string> = []
+      const fiber = yield* Effect.forkChild(
+        Page.navigate(page, "https://a.test/", {
+          maxWait,
+          readyAfterLoad: {
+            ...ready((html) => {
+              checked.push(html)
+              return true
+            }),
+            maxHtmlBytes: Page.BodyBytes.make(64 * 1024)
+          }
+        })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      yield* drain
+      yield* TestClock.adjust("2 seconds")
+      yield* drain
+      assert.isUndefined(fiber.pollUnsafe(), "while the page's HTML is past the bound")
+      assert.deepStrictEqual(checked, [])
+      yield* lifecycle("networkAlmostIdle")
+      const navigation = yield* Fiber.join(fiber)
+      assert.deepStrictEqual(summary(navigation), {
+        url: "https://a.test/",
+        status: 200,
+        loaded: true,
+        networkQuiet: true
+      })
+      assert.isUndefined(navigation.readyHtml)
+    }))
 
   it.effect("fails with the connection's own closing when it closes on a defect while the page loads", () =>
     Effect.gen(function*() {

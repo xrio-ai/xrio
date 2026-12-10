@@ -145,6 +145,13 @@ export interface Navigation {
    * not. The URL is still the site's.
    */
   readonly errorPage: boolean
+  /**
+   * The HTML `readyAfterLoad`'s check took the document `loaderId` names
+   * by, when the wait ended so: its reader reads this, rather than the
+   * document again, so that what it reads is what the check took, though
+   * the page's scripts change it after.
+   */
+  readonly readyHtml?: string | undefined
 }
 
 /** How to navigate to a page, and how long to wait for it. */
@@ -933,7 +940,7 @@ const pendingDocuments = Effect.fn("Page.pendingDocuments")(function*(page: Page
  * the wait, though it has not yet begun. The page is looked at again after
  * its document is checked, so that a document asked for or begun during the
  * check is not taken for the one checked. Never fails: it ends only once the
- * page is ready.
+ * page is ready, with the document and the HTML its check took.
  */
 const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
   page: Page,
@@ -951,13 +958,13 @@ const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
       ? load
       : undefined
   })
-  // Whether the document holds the selector's element, and its HTML at its URL is taken as it stands.
+  // The document's HTML when it holds the selector's element and its HTML at its URL is taken as it stands.
   const accepted = Effect.gen(function*() {
-    if (!(yield* hasSelector(page, ready.selector))) return false
+    if (!(yield* hasSelector(page, ready.selector))) return undefined
     const html = yield* contentWithin(page, ready.maxHtmlBytes)
     const { url } = yield* Ref.get(progress)
-    return yield* Effect.try(() => ready.accepts(html, url))
-  }).pipe(Effect.orElseSucceed(() => false))
+    return (yield* Effect.try(() => ready.accepts(html, url))) ? html : undefined
+  }).pipe(Effect.orElseSucceed(() => undefined))
   while (true) {
     const load = yield* heldSince
     if (load !== undefined) {
@@ -966,7 +973,10 @@ const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
         yield* Effect.sleep(Duration.millis(Math.min(left, readyCheckMs)))
         continue
       }
-      if ((yield* accepted) && (yield* heldSince)?.loaderId === load.loaderId) return
+      const html = yield* accepted
+      if (html !== undefined && (yield* heldSince)?.loaderId === load.loaderId) {
+        return { loaderId: load.loaderId, html }
+      }
     }
     yield* Effect.sleep(Duration.millis(readyCheckMs))
   }
@@ -1048,6 +1058,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       ? Effect.never
       : readyAfterLoad(page, started.frameId, progress, loaded, pending, options.readyAfterLoad)
     const settled = yield* Effect.gen(function*() {
+      // The document and the HTML the check took, when the page was ready before it settled.
       const readyFirst = yield* Effect.raceFirst(
         events.pipe(
           Stream.mapEffect((item) =>
@@ -1065,13 +1076,13 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
           ),
           Stream.takeUntil((current) => current.crashed || isSettled(current, until)),
           Stream.runDrain,
-          Effect.as(false)
+          Effect.as(undefined)
         ),
         Effect.raceFirst(
           // The page's end as soon as the connection reads it, though the events that came before it are still
           // being read: a page that has gone gives nothing more to wait for.
-          Effect.as(page.ended("Page.navigate"), false),
-          Effect.as(ready, true)
+          Effect.as(page.ended("Page.navigate"), undefined),
+          ready
         )
       )
       const reached = yield* Ref.get(progress)
@@ -1079,12 +1090,15 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       // The events end before the page settles only when the connection
       // closes or the page has gone, as when it closed, which the channel
       // tells without a command the browser might leave unanswered.
-      if (!readyFirst && !isSettled(reached, until)) return yield* page.ended("Page.navigate")
+      if (readyFirst === undefined && !isSettled(reached, until)) return yield* page.ended("Page.navigate")
       // The browser answers the page's history itself, not the renderer; the
       // read races the crash still, should a browser leave it unanswered once
       // the renderer has gone.
       yield* Effect.raceFirst(untilActive(page), crash.crashed)
-      return toNavigation(reached)
+      const navigation = toNavigation(reached)
+      return readyFirst !== undefined && readyFirst.loaderId === navigation.loaderId
+        ? { ...navigation, readyHtml: readyFirst.html }
+        : navigation
     }).pipe(timeoutUnlessEnded(page, "Page.navigate", left))
     return Option.isSome(settled) ? settled.value : toNavigation(yield* Ref.get(progress))
   }))

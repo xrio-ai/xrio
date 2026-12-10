@@ -153,6 +153,19 @@ export type SentPage =
     readonly readsSentPage: false
   }
 
+/** How a results page a browser builds says it is ready before its network goes quiet (`SearchBackendParts.readyPage`). */
+export interface ReadyPage {
+  /** The element whose presence says that the page, once loaded, may be read. */
+  readonly selector: string
+  /**
+   * How many results a full page holds. The next page's results start after
+   * a full page's, so a page read before it holds them all, while its
+   * scripts still add some, would leave the rest unread: such a page waits
+   * for its network to go quiet, unless it alone fills the Search.
+   */
+  readonly resultsPerPage: number
+}
+
 /** The parts of a {@link SearchBackend} but whether its page is read as the server sends it. */
 export interface SearchBackendParts {
   /** The name a request or the Engine's setting gives it by. */
@@ -165,12 +178,12 @@ export interface SearchBackendParts {
    */
   readonly mode: ResolvedMode
   /**
-   * The element whose presence says that the results page, as a browser
-   * builds it, is ready to read once it has loaded, so that the Searcher
-   * reads it then rather than once its network goes quiet; none for a page
-   * that builds its results after its load, which is read at network quiet.
+   * How its results page, as a browser builds it, says it is ready to read
+   * once it has loaded, so that the Searcher reads it then rather than once
+   * its network goes quiet; none for a page that builds its results after
+   * its load, which is read at network quiet.
    */
-  readonly readySelector?: string
+  readonly readyPage?: ReadyPage
   /** The results page's URL for `query`. */
   readonly pageUrl: (query: PageQuery) => URL
   /**

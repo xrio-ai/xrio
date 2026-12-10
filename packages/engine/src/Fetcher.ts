@@ -143,16 +143,14 @@ export interface FetchOptions {
   readonly urlHoldsCallerText?: boolean
   /**
    * When a page a browser loads is ready before its network goes quiet, as
-   * one whose own markup says so (`Page.ReadyAfterLoad`), its HTML checked up
-   * to the most the Fetcher reads of a page: each attempt's navigation in
-   * `headless` or `headed` then ends at whichever comes first. A page in
-   * `http` Mode waits for no network, and takes none.
+   * one whose own markup says so (`Page.ReadyAfterLoad`): each attempt's
+   * navigation in `headless` or `headed` then ends at whichever comes first.
+   * The page the check took is read as it took it, the first time the
+   * attempt reads it. A page in `http` Mode waits for no network, and takes
+   * none.
    */
-  readonly readyAfterLoad?: ReadyAfterLoad
+  readonly readyAfterLoad?: Page.ReadyAfterLoad
 }
-
-/** When a page a browser loads is ready before its network goes quiet (`FetchOptions.readyAfterLoad`). */
-export type ReadyAfterLoad = Omit<Page.ReadyAfterLoad, "maxHtmlBytes">
 
 /**
  * What a redirect's judge fails with to refuse it in a Fetch of a page
@@ -3545,13 +3543,20 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * an unreachable one, fails with the browser's reason. A read the browser
    * holds past a command's limit is made again (`HeldRead.untilAnswered`),
    * until the request's time ends the Fetch with `Timeout`, as for any page
-   * that used up its time.
+   * that used up its time. The document a navigation's readiness check took
+   * (`took`, `Page.Navigation`'s `readyHtml`) is read as the check took it.
    */
   const judged = Effect.fn("Fetcher.judged")(
-    function*(request: FetchRequest, { bodies, inputBegan, page, snapshot }: OpenedPage, keep: KeepRead) {
-      const { drawnSizes, html, navigation } = yield* HeldRead.untilAnswered(
+    function*(
+      request: FetchRequest,
+      { bodies, inputBegan, page, snapshot }: OpenedPage,
+      keep: KeepRead,
+      took?: Page.Navigation
+    ) {
+      const { drawnSizes, html: current, navigation } = yield* HeldRead.untilAnswered(
         readJudged(page, snapshot, maxHtmlAnswerBytes)
       )
+      const html = took?.readyHtml !== undefined && took.loaderId === navigation.loaderId ? took.readyHtml : current
       const { networkError, response } = navigation
       if (networkError !== undefined) {
         return yield* new NavigationFailed({
@@ -4464,7 +4469,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       deadline: Monotonic.Moment,
       plan: AttemptPlan,
       refused: (refusal: Refused) => void,
-      readyAfterLoad: ReadyAfterLoad | undefined
+      readyAfterLoad: Page.ReadyAfterLoad | undefined
     ) {
       yield* checkTimeLeft(request, turn)
       const page = yield* session.openPage
@@ -4535,9 +4540,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
               ...arrival,
               onNavigating: plan.pageAskedFor,
-              ...(readyAfterLoad === undefined
-                ? {}
-                : { readyAfterLoad: { ...readyAfterLoad, maxHtmlBytes: maxHtmlAnswerBytes } })
+              ...(readyAfterLoad === undefined ? {} : { readyAfterLoad })
             },
             answers,
             () => redirectRefused,
@@ -4680,7 +4683,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const pauseFirst = actions?.pauseFirst
         const paused = pauseFirst !== undefined &&
           (yield* pauseBeforeJudging(opened.snapshot, pauseFirst, navigation.loaderId, deadline))
-        let read = yield* judged(request, opened, keep)
+        // The first read takes the HTML a readiness check took the page by, should it read that document: what
+        // the check took is what the Fetch returns, though the page's scripts change it after.
+        let read = yield* judged(request, opened, keep, navigation)
         pausedOn = pauseCreditedTo(paused, read)
         const timing = isBlock(read.verdict) ? yield* Stopwatch.start : undefined
         // A check in a frame of another site can pass after the page's own
@@ -5059,7 +5064,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     keep: KeepRead,
     mode: "headless" | "headed",
     refused: (refusal: Refused) => void,
-    readyAfterLoad: ReadyAfterLoad | undefined
+    readyAfterLoad: Page.ReadyAfterLoad | undefined
   ) =>
     Effect.fn("Fetcher.loadedPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const loaded = yield* whileSetUp(
@@ -5326,7 +5331,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>,
     mayFollow: AttemptPlan["mayFollow"],
     pageRefused: RefusedPageOptions<P>["pageRefused"],
-    readyAfterLoad: ReadyAfterLoad | undefined
+    readyAfterLoad: Page.ReadyAfterLoad | undefined
   ) {
     const elapsed = yield* Stopwatch.start
     const { timeoutMs, url } = request

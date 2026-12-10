@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio-dev/content"
+import { Page } from "@xrio-dev/driver"
 import { Cause, Context, Effect, Exit, Layer, Option, Result, Schema } from "effect"
 import { randomUUID } from "node:crypto"
 import {
@@ -30,7 +31,14 @@ import * as Cost from "./Cost.ts"
 import { Fetcher, type FetchError } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { backends, backendsByDefault } from "./search/Backends.ts"
-import type { PageDegradation, PageExtras, PageQuery, PageResult, SearchBackend } from "./search/SearchBackend.ts"
+import type {
+  PageDegradation,
+  PageExtras,
+  PageQuery,
+  PageResult,
+  ReadyPage,
+  SearchBackend
+} from "./search/SearchBackend.ts"
 import * as Topic from "./search/Topic.ts"
 import * as TimeLimit from "./TimeLimit.ts"
 
@@ -57,7 +65,7 @@ const sentPageShare = 1 / 5
 
 /**
  * How long a results page a browser builds, for a backend that names its
- * readiness (`SearchBackend.readySelector`), must go after its load with no
+ * readiness (`SearchBackend.readyPage`), must go after its load with no
  * other document asked for before it is read, rather than once its network
  * goes quiet. As measured on 30 pages of each exit, a page that reached no
  * country it named was replaced by script on every load, the next document's
@@ -73,6 +81,17 @@ const sentPageShare = 1 / 5
  * proxy, with the same results at its load as then.
  */
 const builtPageHeldMs = 1_000
+
+/**
+ * The longest HTML of a results page a browser builds that is checked before
+ * its network goes quiet (`readsAsItStands`), in the bytes of the browser's
+ * escaped answer: a longer page waits for its network to go quiet, unread
+ * until then. A Bing results page was about 130 kB as measured, so this is
+ * about 16 times one, and keeps each check, made every 100 ms until one
+ * takes the page, from reading and parsing a page as long as the Fetcher
+ * reads.
+ */
+const readyPageBytes = Page.BodyBytes.make(2 * 1024 * 1024)
 
 /**
  * How a results page is asked for: as the server sends it, read in `http`
@@ -376,21 +395,32 @@ export const resultsAdded = (
  * results, as a page a browser built is read; it adds at least one the
  * Search would return; those are about the query, as a page read as the
  * server sent it is judged (`Topic.degradationOf`); and either they are as
- * many as the Search wants, or the page links to a next one. Any other page
- * waits for its network to go quiet and is read then, as a page a browser
- * built always was: one that says the search found nothing, is not yet
- * filled in, is about something else, or would end the Search short, as one
- * whose next-page link is not yet there, might be read before its scripts
- * are done with it. Pure and quick: it parses the page once.
+ * many as the Search wants, or the page holds a full page's results
+ * (`ready.resultsPerPage`) and links to a next one. Any other page waits for
+ * its network to go quiet and is read then, as a page a browser built
+ * always was: one that says the search found nothing, is not yet filled in,
+ * is about something else, or would end the Search short or leave results
+ * unread, as one whose next-page link is not yet there, or that holds part
+ * of its results and a link to a next page that starts after a full one,
+ * might be read before its scripts are done with it. Pure and quick: it
+ * parses the page once.
  */
-const readsAsItStands = (backend: SearchBackend, query: PageQuery, soFar: SoFar, html: string, at: string) => {
+const readsAsItStands = (
+  backend: SearchBackend,
+  ready: ReadyPage,
+  query: PageQuery,
+  soFar: SoFar,
+  html: string,
+  at: string
+) => {
   const url = URL.parse(at)
   if (url === null) return false
   const read = backend.read({ html, url, scripting: true, scripts: [] }, query)
   if (Result.isFailure(read) || read.success._tag !== "Results") return false
-  const { returned } = resultsAdded(backend, read.success.results, url, soFar)
+  const { hasNextPage, results } = read.success
+  const { returned } = resultsAdded(backend, results, url, soFar)
   return returned.length > 0 && Topic.degradationOf(query, returned, soFar.wanted) === undefined &&
-    (returned.length >= soFar.wanted || read.success.hasNextPage)
+    (returned.length >= soFar.wanted || (results.length >= ready.resultsPerPage && hasNextPage))
 }
 
 /** A Search's data: its results, with what a page shows beside them. */
@@ -628,6 +658,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     const unreadablePage = (reason: string, meta?: FailureMeta) => unreadable(backend.name, query.page, reason, meta)
     const escalated = (reason: Escalation, attempts: number, status: number) =>
       Effect.as(degraded(backend, query, ask, reason), { _tag: "Degraded" as const, reason, attempts, status })
+    const { readyPage } = backend
     // Held to the Search's deadline, though the Fetch may be given more, so
     // that the Search ends as its time does, not once the stopped Fetch has
     // closed what it opened, and what the Fetch answers past it, a refusal as
@@ -665,13 +696,16 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
             // to can hold it in its path or its host.
             urlHoldsCallerText: true,
             // A page a browser builds is read once it is ready, where the
-            // backend names how its page says so.
-            ...(ask === "built" && backend.readySelector !== undefined
+            // backend names how its page says so and the topic guard can
+            // judge the query: for any other, a page that passes the check
+            // is no more likely to be done than one at network quiet.
+            ...(ask === "built" && readyPage !== undefined && Topic.judgesTopic(query.query)
               ? {
                 readyAfterLoad: {
-                  selector: backend.readySelector,
+                  selector: readyPage.selector,
                   heldMs: builtPageHeldMs,
-                  accepts: (html: string, at: string) => readsAsItStands(backend, query, soFar, html, at)
+                  maxHtmlBytes: readyPageBytes,
+                  accepts: (html: string, at: string) => readsAsItStands(backend, readyPage, query, soFar, html, at)
                 }
               }
               : {}),

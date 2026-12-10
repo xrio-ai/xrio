@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { Page as DriverPage } from "@xrio-dev/driver"
 import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import {
@@ -365,7 +366,12 @@ describe("Searcher", () => {
       const given = {
         requestId: "search-1",
         urlHoldsCallerText: true,
-        readyAfterLoad: { selector: "#b_results", heldMs: 1_000, accepts: "function" },
+        readyAfterLoad: {
+          selector: "#b_results",
+          heldMs: 1_000,
+          maxHtmlBytes: DriverPage.BodyBytes.make(2 * 1024 * 1024),
+          accepts: "function"
+        },
         pageRefused: "function",
         pageHeld: "function"
       } as const
@@ -599,13 +605,19 @@ describe("Searcher", () => {
       assert.isFalse(first?.(bingPage({ nothingFound: true }), url))
       assert.isFalse(first?.(bingPage({}), url))
       assert.isFalse(first?.(bingPage({ results: aboutTrains(10) }), url))
+      // Nor one that holds part of a full page and links to the next, which starts after a full page: read so, the
+      // Search would go on from result 11, and never read the results its scripts had yet to add.
+      assert.isFalse(first?.(bingPage({ results: aboutTrains(5), next: true }), url))
       // The second page's check, after the first gave results 1 to 10: one that repeats them adds nothing.
       assert.isFalse(second?.(bingPage({ results: aboutTrains(10), next: true }), url))
       assert.isTrue(second?.(bingPage({ results: aboutTrains(10, 11) }), url))
-      // Nor for a query too short for the guard to judge, whose page is read at network quiet, as before.
-      checks.length = 0
-      yield* searchOf("tv")
-      assert.isFalse(checks[0]?.(bingPage({ results: aboutTrains(10), next: true }), url))
+      // A query whose results the topic guard cannot judge by its words, too short or in search syntax, gives its
+      // pages no check at all: each is read at network quiet, as before.
+      for (const query of ["tv", "\"night trains\""]) {
+        checks.length = 0
+        yield* searchOf(query)
+        assert.deepStrictEqual(checks, [], query)
+      }
     }))
 
   it.effect("gives a page's Fetch the actions its backend asks for, for the results the Search still wants", () =>

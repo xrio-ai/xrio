@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
+import { Page } from "@xrio-dev/driver"
 import { Cause, Clock, Context, Effect, Exit, FileSystem, Layer, Logger, References, Schema, Tracer } from "effect"
 import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
@@ -252,6 +253,9 @@ class SearchSite extends Context.Service<SearchSite, { readonly origin: string }
 
 /** A page of HTML the local site answers with. */
 const html = (body: string) => ({ status: 200, type: "text/html; charset=utf-8", body })
+
+/** The count a counting page shows in `text`, its HTML. */
+const countIn = (text: string) => /<span id="count">(\d+)<\/span>/.exec(text)?.[1]
 
 /** A page the site refuses, as a search engine refuses a client it does not trust. */
 const refusal = {
@@ -1195,6 +1199,62 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             const quiet = yield* searchFor(elsewhere)
             assert.strictEqual(quiet.results, 20)
             assert.isAbove(quiet.tookMs, busyMs)
+          }),
+        { timeout: 300_000 }
+      )
+
+      it.effect(
+        "gives a page read before its network went quiet as its check took it, though its scripts change it after",
+        () =>
+          Effect.gen(function*() {
+            const busyMs = 8_000
+            const stalled = yield* makeStalledSite("")
+            // Once loaded, the page keeps three requests open, and counts in its markup without pause, a step in
+            // each task of its own, so that any two reads of it apart read two counts.
+            const site = yield* makeTextSite({
+              "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+              "/counting": html(
+                [
+                  "<p id=\"ready\">Counting <span id=\"count\">0</span></p>",
+                  "<script>addEventListener(\"load\", () => { const stop = new AbortController();",
+                  ` for (let n = 0; n < 3; n++) fetch(${JSON.stringify(stalled.origin)} + n,`,
+                  " { mode: \"no-cors\", cache: \"no-store\", signal: stop.signal }).catch(() => {});",
+                  ` setTimeout(() => stop.abort(), ${busyMs});`,
+                  " const count = document.getElementById(\"count\"); const channel = new MessageChannel(); let n = 0;",
+                  " channel.port1.onmessage = () => { count.textContent = String(++n); channel.port2.postMessage(0) };",
+                  " channel.port2.postMessage(0) })</script>"
+                ].join("")
+              )
+            })
+            const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
+            const taken: Array<string> = []
+            const took = yield* Stopwatch.start
+            const { data } = yield* Context.get(engine, Fetcher).fetch(
+              new FetchRequest({
+                url: Schema.decodeSync(HttpUrl)(`${site.origin}/counting`),
+                formats: ["rawHtml"],
+                mode: "headless",
+                maxAgeMs: 0,
+                timeoutMs: 60_000 * timeScale
+              }),
+              {
+                readyAfterLoad: {
+                  selector: "#ready",
+                  heldMs: 300,
+                  maxHtmlBytes: Page.BodyBytes.make(1024 * 1024),
+                  accepts: (text) => {
+                    taken.push(text)
+                    return true
+                  }
+                }
+              }
+            )
+            assert.isBelow(yield* took, busyMs)
+            assert.lengthOf(taken, 1)
+            const count = countIn(taken[0] ?? "")
+            assert.isDefined(count)
+            // The count the check took, not a later one, which the page had moved on to by any later read.
+            assert.strictEqual(countIn(data.rawHtml ?? ""), count)
           }),
         { timeout: 300_000 }
       )

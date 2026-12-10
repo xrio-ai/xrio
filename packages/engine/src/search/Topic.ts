@@ -350,6 +350,14 @@ export const sameQuery = (query: string, echoed: string) => plainQuery(query) ==
 const plainQuery = (text: string) => normalized(text).replace(/\s+/gu, " ").trim()
 
 /**
+ * Whether {@link degradationOf} judges a page's results by `query`'s words:
+ * not for a query that uses search syntax, nor for one with no word to judge
+ * by, whose page it can tell degraded only as thin, as decoys, or as having
+ * nothing to judge.
+ */
+export const judgesTopic = (query: string) => !usesSyntax(query) && queryWords(query).size > 0
+
+/**
  * Why `returned`, the results a results page of `query` adds that a Search
  * would return, at most the `wanted` it wants, are degraded, if they are.
  * The query has no word to judge
