@@ -267,10 +267,10 @@ describe("path settings", () => {
   it.effect("look for a Linux place's own config file as written, on Windows too, where its home has no drive", () =>
     Effect.gen(function*() {
       const { root } = yield* folders
-      // An empty home of the case's own, named with no drive: on Windows it is read from the current drive, which is the
-      // working directory's, so it is made there.
+      // An empty home of the case's own, named as Linux names an absolute path, with no drive and with `/`: on Windows
+      // it is read from the current drive, which is the working directory's, so it is made there.
       const home = (yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ directory: process.cwd() }))
-        .replace(/^[A-Za-z]:/, "")
+        .replace(/^[A-Za-z]:/, "").replaceAll("\\", "/")
       const loaded = load(Option.none(), [], { workingDirectory: root, platform: "linux", home })
       assert.deepStrictEqual(
         yield* loaded.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} }))),
