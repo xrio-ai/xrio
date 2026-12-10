@@ -122,6 +122,27 @@ const openPage = (script: Script = { navigate: { frameId: "F1", loaderId: "L1" }
 
 type FakeBrowser = Effect.Success<ReturnType<typeof makeFakeBrowser>>
 
+/**
+ * A page whose frame tree follows each document the test commits in its main
+ * frame, as a check of its readiness reads its document's URL there.
+ */
+const openReadyPage = (script: Script = { navigate: { frameId: "F1", loaderId: "L1" } }) =>
+  Effect.gen(function*() {
+    const document = { loaderId: "L1", url: "https://a.test/" }
+    const opened = yield* openPage({ ...script, document })
+    return {
+      ...opened,
+      document,
+      committed: (url: string, loaderId = "L1", frameId = "F1") =>
+        Effect.andThen(
+          Effect.sync(() => {
+            if (frameId === "F1") Object.assign(document, { loaderId, url })
+          }),
+          opened.committed(url, loaderId, frameId)
+        )
+    }
+  })
+
 /** Collects the methods sent up to and including the first with this method. */
 const sentUntil = (browser: FakeBrowser, method: string) =>
   Effect.gen(function*() {
@@ -718,7 +739,7 @@ describe("Page.navigate", () => {
 
   it.effect("ends the wait once the page is ready after its load, before its network goes quiet", () =>
     Effect.gen(function*() {
-      const { browser, committed, lifecycle, page, responded } = yield* openPage()
+      const { browser, committed, lifecycle, page, responded } = yield* openReadyPage()
       const fiber = yield* Effect.forkChild(
         Page.navigate(page, "https://a.test/", { maxWait, readyAfterLoad: ready() })
       )
@@ -741,12 +762,15 @@ describe("Page.navigate", () => {
         networkQuiet: false
       })
       // With the HTML its check took, for its reader to read as taken.
-      assert.strictEqual(navigation.readyHtml, "<!DOCTYPE html><html><body>Hello</body></html>")
+      assert.deepStrictEqual(navigation.readyDocument, {
+        html: "<!DOCTYPE html><html><body>Hello</body></html>",
+        url: "https://a.test/"
+      })
     }))
 
   it.effect("holds the wait for a document the page asks for within the hold after its load, though it has not begun", () =>
     Effect.gen(function*() {
-      const { browser, committed, lifecycle, page, responded } = yield* openPage()
+      const { browser, committed, lifecycle, page, responded } = yield* openReadyPage()
       const fiber = yield* Effect.forkChild(
         Page.navigate(page, "https://a.test/", { maxWait, readyAfterLoad: ready() })
       )
@@ -781,7 +805,7 @@ describe("Page.navigate", () => {
 
   it.effect("holds the wait for a document the page asked for before the browser answered the navigation", () =>
     Effect.gen(function*() {
-      const { browser, committed, lifecycle, page, responded } = yield* openPage({})
+      const { browser, committed, lifecycle, page, responded } = yield* openReadyPage({})
       const fiber = yield* Effect.forkChild(
         Page.navigate(page, "https://a.test/", { maxWait, readyAfterLoad: ready() })
       )
@@ -814,7 +838,7 @@ describe("Page.navigate", () => {
 
   it.effect("holds the wait for a document the page asks for just before its selector's check is answered", () =>
     Effect.gen(function*() {
-      const { browser, committed, lifecycle, page, responded } = yield* openPage({
+      const { browser, committed, lifecycle, page, responded } = yield* openReadyPage({
         navigate: { frameId: "F1", loaderId: "L1" },
         unanswered: ["DOM.querySelector"]
       })
@@ -852,7 +876,7 @@ describe("Page.navigate", () => {
 
   it.effect("holds the wait while the page has asked to go to another document, before it asks for it", () =>
     Effect.gen(function*() {
-      const { browser, committed, lifecycle, page, responded } = yield* openPage()
+      const { browser, committed, lifecycle, page, responded } = yield* openReadyPage()
       const fiber = yield* Effect.forkChild(
         Page.navigate(page, "https://a.test/", { maxWait, readyAfterLoad: ready() })
       )
@@ -894,7 +918,7 @@ describe("Page.navigate", () => {
   ) {
     it.effect(`waits for the network to go quiet when the page's check ${taken} its HTML`, () =>
       Effect.gen(function*() {
-        const { browser, committed, lifecycle, page, responded } = yield* openPage()
+        const { browser, committed, lifecycle, page, responded } = yield* openReadyPage()
         const checked: Array<string> = []
         const fiber = yield* Effect.forkChild(
           Page.navigate(page, "https://a.test/", {
@@ -914,8 +938,8 @@ describe("Page.navigate", () => {
         yield* TestClock.adjust("2 seconds")
         yield* drain
         assert.isUndefined(fiber.pollUnsafe(), "while the check does not take the page")
-        assert.isNotEmpty(checked)
-        assert.strictEqual(checked[0], "https://a.test/")
+        // Checked once: the same HTML at the same URL, refused, is not parsed again at each look.
+        assert.deepStrictEqual(checked, ["https://a.test/"])
         yield* lifecycle("networkAlmostIdle")
         const navigation = yield* Fiber.join(fiber)
         assert.deepStrictEqual(summary(navigation), {
@@ -925,9 +949,56 @@ describe("Page.navigate", () => {
           networkQuiet: true
         })
         // Settled, with no HTML a check took, so that its reader reads the page as it is then.
-        assert.isUndefined(navigation.readyHtml)
+        assert.isUndefined(navigation.readyDocument)
       }))
   }
+
+  it.effect("checks the page's HTML at its URL as the frame tree gives it then, a change within the document included", () =>
+    Effect.gen(function*() {
+      const { browser, committed, document, lifecycle, page, responded } = yield* openReadyPage()
+      const checked: Array<string> = []
+      const fiber = yield* Effect.forkChild(
+        Page.navigate(page, "https://a.test/", {
+          maxWait,
+          readyAfterLoad: ready((_html, url) => {
+            checked.push(url)
+            return true
+          })
+        })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      // A script of the page changes its URL within the document, as `history.replaceState` does, in the hold.
+      document.url = "https://a.test/?moved=1"
+      yield* drain
+      yield* TestClock.adjust("1100 millis")
+      yield* drain
+      const navigation = yield* Fiber.join(fiber)
+      assert.deepStrictEqual(checked, ["https://a.test/?moved=1"])
+      assert.strictEqual(navigation.readyDocument?.url, "https://a.test/?moved=1")
+    }))
+
+  // Live, as a snapshot gives the browser's report of the document's response a moment to arrive.
+  it.live("reads a document as its readiness check took it while the page is on it, with no read of its HTML", () =>
+    Effect.gen(function*() {
+      const document = { loaderId: "L1", url: "https://a.test/" }
+      // A read of the page's HTML would wait for an answer that never comes.
+      const { page, responded } = yield* openPage({ document, unanswered: ["DOM.getOuterHTML"] })
+      const snapshot = yield* Page.observeDocument(page)
+      yield* responded(document.url, 200, "L1")
+      const { html, navigation } = yield* Page.readDocument(page, snapshot, {
+        maxHtmlBytes: Page.BodyBytes.make(64 * 1024),
+        taken: { loaderId: "L1", html: "<p>Taken</p>", url: "https://a.test/?taken=1" }
+      })
+      assert.deepStrictEqual([html, navigation.url, navigation.loaderId], [
+        "<p>Taken</p>",
+        "https://a.test/?taken=1",
+        "L1"
+      ])
+    }))
 
   it.effect("waits for the network to go quiet, its HTML unchecked, when the page's HTML is past the check's bound", () =>
     Effect.gen(function*() {
@@ -966,7 +1037,7 @@ describe("Page.navigate", () => {
         loaded: true,
         networkQuiet: true
       })
-      assert.isUndefined(navigation.readyHtml)
+      assert.isUndefined(navigation.readyDocument)
     }))
 
   it.effect("fails with the connection's own closing when it closes on a defect while the page loads", () =>

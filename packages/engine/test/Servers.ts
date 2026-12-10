@@ -961,6 +961,35 @@ export const makeTlsRefusingSite = Effect.gen(function*() {
   return { origin: `https://127.0.0.1:${port}`, port, pin, requests: () => requests }
 })
 
+/** Answers a request to the gated site: an empty page. */
+const answerGated = (response: ServerResponse) => {
+  response.writeHead(200, { "content-type": "text/plain" })
+  response.end()
+}
+
+/**
+ * A site that answers each request with an empty page only once `open` has
+ * been called, those that came before it then too, so that a test decides
+ * when a page's request to it is answered.
+ */
+export const makeGatedSite = Effect.gen(function*() {
+  const connections = new Set<Socket>()
+  const waiting: Array<ServerResponse> = []
+  let opened = false
+  const server = createHttpServer((_request, response) => {
+    if (opened) answerGated(response)
+    else waiting.push(response)
+  })
+  const port = yield* listen(server, connections)
+  return {
+    origin: `http://127.0.0.1:${port}/`,
+    open: () => {
+      opened = true
+      for (const response of waiting.splice(0)) answerGated(response)
+    }
+  }
+})
+
 /**
  * A site that sends the start of a plain-text answer, `start`, with
  * `status` and `headers`, 200 and none unless given, and then nothing more,

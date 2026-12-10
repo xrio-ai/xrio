@@ -2902,11 +2902,17 @@ const pdfReading = (response: Pick<Page.HeldResponse, "headers">): Page.BodyRead
  * draws the elements named for a CAPTCHA outside its forms, of those drawn at
  * least as large as the Verdict reads.
  */
-const readJudged = (page: Page.Page, snapshot: Page.CurrentDocument, maxHtmlBytes: Page.BodyBytes) =>
+const readJudged = (
+  page: Page.Page,
+  snapshot: Page.CurrentDocument,
+  maxHtmlBytes: Page.BodyBytes,
+  taken?: Page.ReadDocumentOptions["taken"]
+) =>
   Page.readDocument(page, snapshot, {
     drawnSelector: Content.drawnCaptchaSelector,
     drawnAtLeast: Content.drawnCaptchaAtLeast,
-    maxHtmlBytes
+    maxHtmlBytes,
+    ...(taken === undefined ? {} : { taken })
   })
 
 /** A page a `headless` attempt opened: what follows its document, and what reads its PDFs' bodies. */
@@ -3544,7 +3550,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * holds past a command's limit is made again (`HeldRead.untilAnswered`),
    * until the request's time ends the Fetch with `Timeout`, as for any page
    * that used up its time. The document a navigation's readiness check took
-   * (`took`, `Page.Navigation`'s `readyHtml`) is read as the check took it.
+   * (`took`, `Page.Navigation`'s `readyDocument`), while the page is still on
+   * it, is read as the check took it, with no read of its HTML.
    */
   const judged = Effect.fn("Fetcher.judged")(
     function*(
@@ -3553,10 +3560,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
       keep: KeepRead,
       took?: Page.Navigation
     ) {
-      const { drawnSizes, html: current, navigation } = yield* HeldRead.untilAnswered(
-        readJudged(page, snapshot, maxHtmlAnswerBytes)
+      const taken = took?.readyDocument === undefined || took.loaderId === undefined
+        ? undefined
+        : { ...took.readyDocument, loaderId: took.loaderId }
+      const { drawnSizes, html, navigation } = yield* HeldRead.untilAnswered(
+        readJudged(page, snapshot, maxHtmlAnswerBytes, taken)
       )
-      const html = took?.readyHtml !== undefined && took.loaderId === navigation.loaderId ? took.readyHtml : current
       const { networkError, response } = navigation
       if (networkError !== undefined) {
         return yield* new NavigationFailed({
@@ -4683,9 +4692,22 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const pauseFirst = actions?.pauseFirst
         const paused = pauseFirst !== undefined &&
           (yield* pauseBeforeJudging(opened.snapshot, pauseFirst, navigation.loaderId, deadline))
-        // The first read takes the HTML a readiness check took the page by, should it read that document: what
+        // A page a readiness check took before its network went quiet may have gone on to another document since,
+        // as the navigation ended: that one is waited for as a page's own navigation is, until it has loaded and
+        // its network has gone quiet, rather than read while it is still being built.
+        const takenEarly = navigation.readyDocument !== undefined
+        if (takenEarly && pauseFirst === undefined) {
+          yield* pauseBeforeJudging(opened.snapshot, Effect.void, navigation.loaderId, deadline)
+        }
+        // The first read takes the document as the readiness check took it, should it read that document: what
         // the check took is what the Fetch returns, though the page's scripts change it after.
         let read = yield* judged(request, opened, keep, navigation)
+        // One that reads as a block, as a page a check briefly covers does, is read again once its network has
+        // gone quiet, as it would have been read without the readiness check, rather than refused for it.
+        if (takenEarly && isBlock(read.verdict) && read.navigation.loaderId === navigation.loaderId) {
+          yield* pauseBeforeJudging(opened.snapshot, Effect.void, undefined, deadline)
+          read = yield* judged(request, opened, keep)
+        }
         pausedOn = pauseCreditedTo(paused, read)
         const timing = isBlock(read.verdict) ? yield* Stopwatch.start : undefined
         // A check in a frame of another site can pass after the page's own

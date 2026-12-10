@@ -146,12 +146,18 @@ export interface Navigation {
    */
   readonly errorPage: boolean
   /**
-   * The HTML `readyAfterLoad`'s check took the document `loaderId` names
-   * by, when the wait ended so: its reader reads this, rather than the
-   * document again, so that what it reads is what the check took, though
-   * the page's scripts change it after.
+   * The document `loaderId` names as `readyAfterLoad`'s check took it, when
+   * the wait ended so: its reader reads this (`ReadDocumentOptions.taken`),
+   * rather than the document again, so that what it reads is what the check
+   * took, though the page's scripts change it after.
    */
-  readonly readyHtml?: string | undefined
+  readonly readyDocument?: ReadyDocument | undefined
+}
+
+/** A document as `readyAfterLoad`'s check took it: its HTML, and its URL then, a change within the document included. */
+export interface ReadyDocument {
+  readonly html: string
+  readonly url: string
 }
 
 /** How to navigate to a page, and how long to wait for it. */
@@ -232,8 +238,9 @@ export interface NavigateOptions {
  * asked to go to another document nor asked for one in the `heldMs` since,
  * as it would for one a script of the page goes on to; the document holds an
  * element `selector` names; and `accepts`, given the document's HTML then,
- * as `contentWithin` reads it up to `maxHtmlBytes`, and its URL, takes it as
- * it stands. A document that begins in its place starts the hold again from
+ * as `contentWithin` reads it up to `maxHtmlBytes`, and its URL as the frame
+ * tree gives it then, a change within the document included, takes it as it
+ * stands. The same HTML at the same URL is not checked twice. A document that begins in its place starts the hold again from
  * its own load. A check that fails, as on a document going away, or HTML
  * past its bound, counts as not ready, so that the wait ends otherwise.
  */
@@ -939,8 +946,10 @@ const pendingDocuments = Effect.fn("Page.pendingDocuments")(function*(page: Page
  * the main frame is on its way to in place of the current document holds
  * the wait, though it has not yet begun. The page is looked at again after
  * its document is checked, so that a document asked for or begun during the
- * check is not taken for the one checked. Never fails: it ends only once the
- * page is ready, with the document and the HTML its check took.
+ * check is not taken for the one checked. A check runs on the connection's
+ * caller, so it holds back the events that would end the wait otherwise, for
+ * as long as it takes. Never fails: it ends only once the page is ready, with
+ * the document as its check took it.
  */
 const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
   page: Page,
@@ -958,13 +967,23 @@ const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
       ? load
       : undefined
   })
-  // The document's HTML when it holds the selector's element and its HTML at its URL is taken as it stands.
-  const accepted = Effect.gen(function*() {
-    if (!(yield* hasSelector(page, ready.selector))) return undefined
-    const html = yield* contentWithin(page, ready.maxHtmlBytes)
-    const { url } = yield* Ref.get(progress)
-    return (yield* Effect.try(() => ready.accepts(html, url))) ? html : undefined
-  }).pipe(Effect.orElseSucceed(() => undefined))
+  // The HTML and URL the check last did not take, which are not checked again.
+  let refused: ReadyDocument | undefined
+  // The document `loaderId` names, when it holds the selector's element and its HTML at its URL is taken as it stands.
+  const accepted = (loaderId: Network.LoaderId) =>
+    Effect.gen(function*() {
+      if (!(yield* hasSelector(page, ready.selector))) return undefined
+      const html = yield* contentWithin(page, ready.maxHtmlBytes)
+      const { frameTree: { frame } } = yield* page.send("Page.getFrameTree")
+      if (frame.loaderId !== loaderId) return undefined
+      const document = { html, url: frame.url }
+      if (refused !== undefined && refused.html === html && refused.url === frame.url) return undefined
+      if (yield* Effect.try(() => ready.accepts(html, frame.url)).pipe(Effect.orElseSucceed(() => false))) {
+        return document
+      }
+      refused = document
+      return undefined
+    }).pipe(Effect.orElseSucceed(() => undefined))
   while (true) {
     const load = yield* heldSince
     if (load !== undefined) {
@@ -973,9 +992,9 @@ const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
         yield* Effect.sleep(Duration.millis(Math.min(left, readyCheckMs)))
         continue
       }
-      const html = yield* accepted
-      if (html !== undefined && (yield* heldSince)?.loaderId === load.loaderId) {
-        return { loaderId: load.loaderId, html }
+      const document = yield* accepted(load.loaderId)
+      if (document !== undefined && (yield* heldSince)?.loaderId === load.loaderId) {
+        return { loaderId: load.loaderId, document }
       }
     }
     yield* Effect.sleep(Duration.millis(readyCheckMs))
@@ -1058,7 +1077,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       ? Effect.never
       : readyAfterLoad(page, started.frameId, progress, loaded, pending, options.readyAfterLoad)
     const settled = yield* Effect.gen(function*() {
-      // The document and the HTML the check took, when the page was ready before it settled.
+      // The document as the check took it, when the page was ready before it settled.
       const readyFirst = yield* Effect.raceFirst(
         events.pipe(
           Stream.mapEffect((item) =>
@@ -1097,7 +1116,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       yield* Effect.raceFirst(untilActive(page), crash.crashed)
       const navigation = toNavigation(reached)
       return readyFirst !== undefined && readyFirst.loaderId === navigation.loaderId
-        ? { ...navigation, readyHtml: readyFirst.html }
+        ? { ...navigation, readyDocument: readyFirst.document }
         : navigation
     }).pipe(timeoutUnlessEnded(page, "Page.navigate", left))
     return Option.isSome(settled) ? settled.value : toNavigation(yield* Ref.get(progress))
@@ -2488,6 +2507,13 @@ export interface ReadDocumentOptions {
   readonly drawnAtLeast?: DrawnSize
   /** The longest HTML to read, as `contentWithin` reads it: past it, the read fails with `HtmlTooLarge`. */
   readonly maxHtmlBytes?: BodyBytes
+  /**
+   * The document `loaderId` names as `readyAfterLoad`'s check took it
+   * (`Navigation.readyDocument`): while the page is on that document, its
+   * HTML and URL are given in place of the page's own, with no read of the
+   * HTML, which could fail or give what the page's scripts changed since.
+   */
+  readonly taken?: ReadyDocument & { readonly loaderId: Network.LoaderId }
 }
 
 /**
@@ -2513,14 +2539,17 @@ export const readDocument = Effect.fn("Page.readDocument")(
   function*(
     page: Page,
     current: CurrentDocument,
-    { drawnAtLeast, drawnSelector, maxHtmlBytes }: ReadDocumentOptions = {}
+    { drawnAtLeast, drawnSelector, maxHtmlBytes, taken }: ReadDocumentOptions = {}
   ) {
     for (let read = 0; read < documentReads; read++) {
       const before = yield* current()
       const sitesOwn = !before.errorPage && !showsPdf(before)
+      const took = sitesOwn && taken?.loaderId === before.loaderId ? taken : undefined
       // Raced with the crash, which these reads would otherwise wait out for
       // a command's whole limit.
-      const html = sitesOwn
+      const html = took !== undefined
+        ? took.html
+        : sitesOwn
         ? yield* Effect.raceFirst(
           Effect.suspend((): Effect.Effect<string, CdpError | HtmlTooLarge> =>
             maxHtmlBytes === undefined ? content(page) : contentWithin(page, maxHtmlBytes)
@@ -2547,7 +2576,7 @@ export const readDocument = Effect.fn("Page.readDocument")(
       // The same document only at the same revision: one the page left and came back to, as from the
       // back-forward cache, while its HTML was read, may have given another's HTML, and is read again.
       if (before.loaderId === after.loaderId && before.revision === after.revision) {
-        return { navigation: after, html, drawnSizes: sizes }
+        return { navigation: took === undefined ? after : { ...after, url: took.url }, html, drawnSizes: sizes }
       }
     }
     return yield* new DocumentKeptChanging({ message: "The document kept changing while it was read" })

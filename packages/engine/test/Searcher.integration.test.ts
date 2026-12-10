@@ -5,7 +5,15 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { Page } from "@xrio-dev/driver"
 import { Cause, Clock, Context, Effect, Exit, FileSystem, Layer, Logger, References, Schema, Tracer } from "effect"
-import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "xrio-contract"
+import {
+  CountryCode,
+  FetchRequest,
+  HttpUrl,
+  maxPageDepth,
+  RetryRules,
+  type SearchBackendName,
+  SearchRequest
+} from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import { bing } from "../src/search/Bing.ts"
@@ -22,7 +30,7 @@ import { folderForWrapper } from "./BuildFolder.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
-import { makeFakeProxy, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
+import { makeFakeProxy, makeGatedSite, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // A Search through the Engine's own Fetcher, in a browser, of results pages
@@ -1255,6 +1263,110 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             assert.isDefined(count)
             // The count the check took, not a later one, which the page had moved on to by any later read.
             assert.strictEqual(countIn(data.rawHtml ?? ""), count)
+          }),
+        { timeout: 300_000 }
+      )
+
+      it.effect(
+        "waits for the document a page taken before its network went quiet goes on to, rather than reading it unbuilt",
+        () =>
+          Effect.gen(function*() {
+            const stalled = yield* makeStalledSite("")
+            const gate = yield* makeGatedSite
+            // Three requests held open from the load for `forMs`, and the network kept busy until then.
+            const keptBusyFor = (forMs: number, then = "") =>
+              [
+                "<script>addEventListener(\"load\", () => { const stop = new AbortController();",
+                ` for (let n = 0; n < 3; n++) fetch(${JSON.stringify(stalled.origin)} + n,`,
+                " { mode: \"no-cors\", cache: \"no-store\", signal: stop.signal }).catch(() => {});",
+                ` setTimeout(() => { ${then} stop.abort() }, ${forMs}) })</script>`
+              ].join("")
+            const site = yield* makeTextSite({
+              "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+              // Once the check takes it, the gate opens, and the page goes on to the next document at once.
+              "/first": html(
+                "<p id=\"ready\">First</p>" + keptBusyFor(8_000) + "<script>addEventListener(\"load\", () => fetch("
+                  + JSON.stringify(gate.origin)
+                  + ", { mode: \"no-cors\", cache: \"no-store\" }).then(() => location.replace(\"/next\")))</script>"
+              ),
+              // A document that builds its content a second after its load, its network busy until then.
+              "/next": html(
+                "<p id=\"ready\">Building</p>"
+                  + keptBusyFor(1_000, "document.getElementById(\"ready\").textContent = \"Built\";")
+              )
+            })
+            const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
+            const { data } = yield* Context.get(engine, Fetcher).fetch(
+              new FetchRequest({
+                url: Schema.decodeSync(HttpUrl)(`${site.origin}/first`),
+                formats: ["rawHtml"],
+                mode: "headless",
+                maxAgeMs: 0,
+                timeoutMs: 60_000 * timeScale
+              }),
+              {
+                readyAfterLoad: {
+                  selector: "#ready",
+                  heldMs: 300,
+                  maxHtmlBytes: Page.BodyBytes.make(1024 * 1024),
+                  accepts: (text) => {
+                    if (text.includes("First")) gate.open()
+                    return true
+                  }
+                }
+              }
+            )
+            // The document the check took, as it took it, or the one it went on to once built: never that one
+            // while it is still being built.
+            assert.notInclude(data.rawHtml ?? "", "Building")
+          }),
+        { timeout: 300_000 }
+      )
+
+      it.effect(
+        "reads a page taken before its network went quiet again at quiet, when a CAPTCHA drawn over it then is gone",
+        () =>
+          Effect.gen(function*() {
+            const stalled = yield* makeStalledSite("")
+            // A CAPTCHA drawn over the page from its load, which its script takes away after a second, three
+            // requests keeping the network busy until two and a half seconds after the load.
+            const site = yield* makeTextSite({
+              "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+              "/covered": html(
+                [
+                  "<p id=\"ready\">The rivers of Europe run from the mountains to the sea.</p>",
+                  "<div id=\"layer\" style=\"position: fixed; inset: 0\">",
+                  "<div id=\"captcha-box\" style=\"width: 320px; height: 160px\"></div></div>",
+                  "<script>addEventListener(\"load\", () => { const stop = new AbortController();",
+                  ` for (let n = 0; n < 3; n++) fetch(${JSON.stringify(stalled.origin)} + n,`,
+                  " { mode: \"no-cors\", cache: \"no-store\", signal: stop.signal }).catch(() => {});",
+                  " setTimeout(() => document.getElementById(\"layer\").remove(), 1000);",
+                  " setTimeout(() => stop.abort(), 2500) })</script>"
+                ].join("")
+              )
+            })
+            const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
+            const { data, meta } = yield* Context.get(engine, Fetcher).fetch(
+              new FetchRequest({
+                url: Schema.decodeSync(HttpUrl)(`${site.origin}/covered`),
+                formats: ["rawHtml"],
+                mode: "headless",
+                maxAgeMs: 0,
+                timeoutMs: 60_000 * timeScale,
+                // As a Search's page takes them: no action for a block, which would wait for this page.
+                retryRules: new RetryRules({ challenge: [], blocked: [], captcha: [] })
+              }),
+              {
+                readyAfterLoad: {
+                  selector: "#ready",
+                  heldMs: 300,
+                  maxHtmlBytes: Page.BodyBytes.make(1024 * 1024),
+                  accepts: () => true
+                }
+              }
+            )
+            assert.strictEqual(meta.verdict, "ok")
+            assert.notInclude(data.rawHtml ?? "", "captcha-box")
           }),
         { timeout: 300_000 }
       )
