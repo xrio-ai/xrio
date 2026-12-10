@@ -3,6 +3,7 @@ import { Result } from "effect"
 import { Base64Url } from "effect/encoding"
 import { linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
 import type { FetchedPage, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
+import { sameQuery, usesSyntax } from "./Topic.ts"
 
 /** How many results the engine's results page holds, which its paging counts in. */
 const resultsPerPage = 10
@@ -118,22 +119,39 @@ const answerBoxOf = (document: Document): string | undefined => {
 }
 
 /**
- * A results page: its organic results are the list's `li.b_algo`, which an
- * advertisement (`li.b_ad`) or a block of videos, images or news
+ * Whether a results page read as the server sent it shows, in its search
+ * box, that it answered another query than `query`: as measured, such a
+ * page came back with results for another query under the very URL a clean
+ * page had, while a page a browser built did not. Never for a query that
+ * uses search syntax (`usesSyntax`), which the engine may write back in its
+ * own form, as a connector in another case.
+ */
+const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
+  if (usesSyntax(query)) return false
+  const echoed = document.querySelector("#sb_form_q")?.getAttribute("value")
+  return echoed !== null && echoed !== undefined && !sameQuery(query, echoed)
+}
+
+/**
+ * A results page of `query`: its organic results are the list's `li.b_algo`,
+ * which an advertisement (`li.b_ad`) or a block of videos, images or news
  * (`li.b_ans`) never is, so those are left out; its questions people also
  * ask are an accordion whose answers load when one is opened, so only the
  * questions are read; its related searches are in a list of their own
  * (`.b_rs`), in the results' column or beside it.
  *
  * A page the engine reached by redirecting its first load, whose URL then
- * carries `rdr=1`, is not read: as measured, most such pages held results
+ * carries `rdr=1`, is degraded: as measured, most such pages held results
  * for a shortened query or another query altogether, or none of the page's
  * other parts, while their markup showed the query asked, so that the page
  * shows nothing that tells the few that answer from the rest; and no page
- * whose URL lacked the mark held results for another query.
+ * whose URL lacked the mark held results for another query in a browser.
+ * A page read as the server sent it is also degraded when, for a query
+ * that uses no search syntax, its search box shows another query
+ * (`answersAnotherQuery`).
  */
-const readDocument = (document: Document, { url }: FetchedPage): PageReading => {
-  if (url.searchParams.get("rdr") === "1") return { _tag: "Unanswered" }
+const readDocument = (document: Document, { scripting, url }: FetchedPage, query: PageQuery): PageReading => {
+  if (url.searchParams.get("rdr") === "1") return { _tag: "Degraded", reason: "redirected" }
   const results = [...document.querySelectorAll("#b_results > li.b_algo")].flatMap((item) => resultOf(item) ?? [])
   const extras = {
     answerBox: answerBoxOf(document),
@@ -141,11 +159,9 @@ const readDocument = (document: Document, { url }: FetchedPage): PageReading => 
     relatedSearches: textsOf(document, ".b_rs li a")
   }
   const [first, ...rest] = results
-  if (first === undefined) {
-    return document.querySelector("#b_results > li.b_no") === null
-      ? { _tag: "Unrecognized" }
-      : { _tag: "NoResults", extras }
-  }
+  if (first === undefined && document.querySelector("#b_results > li.b_no") === null) return { _tag: "Unrecognized" }
+  if (!scripting && answersAnotherQuery(document, query)) return { _tag: "Degraded", reason: "otherQuery" }
+  if (first === undefined) return { _tag: "NoResults", extras }
   return {
     _tag: "Results",
     results: [first, ...rest],

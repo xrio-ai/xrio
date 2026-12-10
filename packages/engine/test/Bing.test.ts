@@ -8,15 +8,34 @@ import { Destination, writtenDestination } from "./Destinations.ts"
 
 const pageUrl = new URL("https://www.bing.com/search?q=the+query")
 
+/** A page of `count` results about night trains, the query the tests search for unless they name another. */
+const onTopic = (count: number) => ({
+  results: Array.from({ length: count }, (_, index) => ({
+    title: `Night trains of line ${index + 1}`,
+    url: `https://example.com/lines/${index + 1}`
+  }))
+})
+
 /**
- * `page`, written by hand, as the backend reads it once a browser has built
- * it, from the results page's URL `url`.
+ * `page`, written by hand, as the backend reads it for the first page of a
+ * search for night trains, from the results page's URL `url`, once a
+ * browser has built it, unless `served`, as the server sent it.
  */
-const reading = (page: Page, url = pageUrl) => {
-  const read = bing.read({ html: bingPage(page), url, scripting: true, scripts: [] })
+const readingOf = (
+  page: Page,
+  { query = "night trains", served, url = pageUrl }: {
+    readonly served: boolean
+    readonly url?: URL
+    readonly query?: string
+  }
+) => {
+  const read = bing.read({ html: bingPage(page), url, scripting: !served, scripts: [] }, { query, page: 0 })
   if (Result.isFailure(read)) throw new Error("A hand-written page always parses")
   return read.success
 }
+
+/** `page` as the backend reads it once a browser has built it, from the results page's URL `url`. */
+const reading = (page: Page, url = pageUrl) => readingOf(page, { served: false, url })
 
 describe("The Bing backend", () => {
   it("builds the results page's URL for a query, a page, a country and a language", () => {
@@ -176,12 +195,54 @@ describe("The Bing backend", () => {
     assert.deepStrictEqual(read.extras.relatedSearches, ["night trains europe", "sleeper cabins", "rail passes"])
   })
 
-  it("reads a page the engine reached by redirecting its first load as one that did not answer the query", () => {
+  it("reads a page the engine reached by redirecting its first load as degraded, whoever built it", () => {
     const page = { results: [{ title: "Shortened", url: "https://example.org/" }] }
     const redirected = new URL("https://www.bing.com/search?q=the+query&rdr=1&rdrig=5D2F0A")
-    assert.deepStrictEqual(reading(page, redirected), { _tag: "Unanswered" })
+    assert.deepStrictEqual(reading(page, redirected), { _tag: "Degraded", reason: "redirected" })
+    assert.deepStrictEqual(readingOf(onTopic(10), { served: true, url: redirected }), {
+      _tag: "Degraded",
+      reason: "redirected"
+    })
     // Another value of the parameter is no such redirect.
     assert.strictEqual(reading(page, new URL("https://www.bing.com/search?q=the+query&rdr=0"))._tag, "Results")
+  })
+
+  describe("a page read as the server sent it", () => {
+    it("reads a page of results about the query as results", () => {
+      const read = readingOf(onTopic(10), { served: true })
+      assert.strictEqual(read._tag, "Results")
+    })
+
+    it("reads a page whose search box shows another query as degraded, but not one that writes it otherwise", () => {
+      assert.deepStrictEqual(readingOf({ ...onTopic(10), echo: "night" }, { served: true }), {
+        _tag: "Degraded",
+        reason: "otherQuery"
+      })
+      const read = readingOf({ ...onTopic(10), echo: "  Night   TRAINS " }, { served: true })
+      assert.strictEqual(read._tag, "Results")
+    })
+
+    it("never compares the query a page shows with one that uses search syntax", () => {
+      // The engine may write the query back in its own form, a connector in another case.
+      for (const [query, echo] of [["rail OR bus", "rail or bus"], ["\"night trains\"", "night trains"]] as const) {
+        assert.strictEqual(readingOf({ ...onTopic(10), echo }, { query, served: true })._tag, "Results", query)
+      }
+      // A plain query's page that shows another is still degraded.
+      assert.deepStrictEqual(readingOf({ ...onTopic(10), echo: "rail or bus" }, { query: "rail bus", served: true }), {
+        _tag: "Degraded",
+        reason: "otherQuery"
+      })
+    })
+
+    it("reads a page that says the search found nothing as such, and one it cannot read as unrecognized", () => {
+      // Whether such a page may answer is the Searcher's to judge.
+      assert.strictEqual(readingOf({ nothingFound: true }, { served: true })._tag, "NoResults")
+      assert.deepStrictEqual(readingOf({}, { served: true }), { _tag: "Unrecognized" })
+    })
+  })
+
+  it("reads a page a browser built as results whatever query its search box shows", () => {
+    assert.strictEqual(readingOf({ ...onTopic(3), echo: "night" }, { served: false })._tag, "Results")
   })
 
   it("tells a page that says it found nothing from a page it cannot read", () => {
