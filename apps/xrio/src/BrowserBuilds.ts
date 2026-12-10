@@ -41,15 +41,37 @@ const notInstalled = (version: string, why: string) =>
  * A build was not installed because its archive's Persona library is not one
  * this release can use (`SessionPool.buildLibrary`): a build the list cannot
  * show unusable, which `xrio browser update` passes over for the next it
- * runs, saying `reason` in its own words.
+ * runs, saying `reasonForInstaller` in its own words.
  */
 class BuildLibraryRefused extends Schema.TaggedError<BuildLibraryRefused>()("BuildLibraryRefused", {
   /** The build's version. */
   version: Schema.String,
-  /** Why its library cannot be used, naming the entry refused. */
-  reason: Schema.String
+  /** Why its library cannot be used, naming the entry refused, in the Engine's words. */
+  reason: Schema.String,
+  /**
+   * What the decoder said of the entry it could not read, which can quote the
+   * file's own keys and values (`PersonaLibrary.PersonaLibraryError.content`).
+   */
+  content: Schema.optional(Schema.String)
 }) {
+  /**
+   * `reason`, then what the decoder said: for the person who installed the
+   * build, as `xrio`'s own output to them, since those words are what lets
+   * them fix a broken build.
+   */
+  get reasonForInstaller() {
+    return this.content === undefined ? this.reason : `${this.reason}: ${this.content}`
+  }
+
   override get message() {
+    return notInstalled(this.version, this.reasonForInstaller)
+  }
+
+  /**
+   * The message without what the decoder said, for a log, which whoever runs
+   * the Engine can keep or export: the file's keys and values stay out of it.
+   */
+  get messageForLog() {
     return notInstalled(this.version, this.reason)
   }
 }
@@ -1087,7 +1109,8 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
           new BuildLibraryRefused({
             version,
             reason: `its Persona library is not one this release of xrio can use: ${basename(error.entry)}: `
-              + SessionPool.libraryReasonForInstaller(error)
+              + error.reason,
+            content: error.content
           })
         )
       )

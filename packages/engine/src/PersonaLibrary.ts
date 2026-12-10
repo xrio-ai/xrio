@@ -910,9 +910,15 @@ export const read = Effect.fn("PersonaLibrary.read")(function*(directory: string
  */
 const beforeWindows11 = (device: Device) => device.operatingSystem.name === "windows" && !onWindows11(device)
 
-/** Why an entry, read from the file `name`, cannot be used with the browser at `browserVersion`. */
+/**
+ * Why an entry, read from the file `name`, cannot be used with the browser at
+ * `browserVersion`. A misnamed file's reason leaves out the device's id: the
+ * reason reaches a client of the Engine in a Session's refusal, which needs
+ * none of the library's contents, and the person who installed the build
+ * finds the id in the file the error names.
+ */
 const reasons = (name: string, entry: Entry, browserVersion: string): ReadonlyArray<string> => [
-  ...(name === `${entry.device.id}.json` ? [] : [`the file is not named after the device's id, ${entry.device.id}`]),
+  ...(name === `${entry.device.id}.json` ? [] : ["the file is not named after its device's id"]),
   ...(entry.device.browserVersion === browserVersion
     ? []
     : [`the device is for Chrome ${entry.device.browserVersion}, not ${browserVersion}`]),

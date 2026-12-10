@@ -343,10 +343,14 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     }).pipe(
       Effect.map(Option.some),
       // A library the list could not show unusable: said, and the build passed over for the next this release runs.
+      // What the decoder said of it stays in, as this is the installer's own output about the build's files.
       Effect.catchTag(
         "BuildLibraryRefused",
         (refusal) =>
-          Effect.as(warn(`Xrio Browser ${refusal.version} was passed over: ${refusal.reason}`), Option.none())
+          Effect.as(
+            warn(`Xrio Browser ${refusal.version} was passed over: ${refusal.reasonForInstaller}`),
+            Option.none()
+          )
       ),
       Effect.catch((error) => failedThenDatabase(error.message))
     )
