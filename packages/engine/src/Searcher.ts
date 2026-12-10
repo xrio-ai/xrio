@@ -62,10 +62,15 @@ const sentPageShare = 1 / 5
  * goes quiet. As measured on 30 pages of each exit, a page that reached no
  * country it named was replaced by script on every load, the next document's
  * response coming 326 to 519 ms after the first one's load: this holds for
- * about twice that, so that the page read is the one its scripts settle on.
- * A page that went on to no other document had its network go quiet 2.9
- * seconds after its load at the median, and 6.7 at the 90th percentile,
- * through a proxy, with the same results at its load as then.
+ * about twice that, so that such a page is read at its next document's
+ * network quiet, as before. A page whose scripts replace it later is read
+ * before they do: through a proxy, 1 of 30 pages asked for its next document
+ * 2.3 seconds after its load. Such a page is judged as a page read as the
+ * server sent it is, and read again at network quiet when it cannot be
+ * trusted so (`fetchPage`). A page that went on to no other document had its
+ * network go quiet 2.9 seconds after its load at the median, and 6.7 at the
+ * 90th percentile, through a proxy, with the same results at its load as
+ * then.
  */
 const builtPageHeldMs = 1_000
 
@@ -77,6 +82,15 @@ const builtPageHeldMs = 1_000
  * read once ready that could not be trusted as it was read.
  */
 type Ask = "sent" | "built" | "settled"
+
+/**
+ * A page a browser built, read once ready, that is no results page, says
+ * the search found nothing, or is degraded, by what it shows of itself or by
+ * its results: it may be a document read before its scripts were done with
+ * it, so it is set aside for one read at network quiet, which is judged as a
+ * page a browser built always was. `attempts` are its Fetch's.
+ */
+const unsettled = (attempts: number) => Effect.succeed({ _tag: "Unsettled" as const, attempts })
 
 /**
  * The Retry Rules of every results page: no action for a block of any kind,
@@ -603,10 +617,6 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // Whether the page a browser built was read once it was ready, before its network went quiet, as its Fetch's
     // attempt that answered last tells it.
     let readReady = false
-    // A page read once ready that is no results page, says the search found nothing, or is degraded, by what it
-    // shows of itself or by its results, may be a document read before its scripts were done with it: it is set
-    // aside for one read at network quiet (`Unsettled`), which is judged as a page a browser built always was.
-    const unsettled = (attempts: number) => Effect.succeed({ _tag: "Unsettled" as const, attempts })
     const escalated = (reason: Escalation, attempts: number, status: number) =>
       Effect.as(degraded(backend, query, ask, reason), { _tag: "Degraded" as const, reason, attempts, status })
     // Held to the Search's deadline, though the Fetch may be given more, so

@@ -1147,6 +1147,45 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     )
   })
 
+  layer(NodeServices.layer, { excludeTestServices: true })(
+    "and a page whose network stays busy past its load",
+    (it) => {
+      it.effect(
+        "reads at network quiet a page a browser read once ready whose results are about something else",
+        () =>
+          Effect.gen(function*() {
+            const busyQuery = "ferries across the sound"
+            // Three requests the page keeps open for 3 seconds after its load, one more than the network going quiet
+            // allows, so that the page is ready, its results region there for a second, well before it goes quiet.
+            const stalled = yield* makeStalledSite("")
+            const keptBusy = [
+              "<script>addEventListener(\"load\", () => { const stop = new AbortController();",
+              ` for (let n = 0; n < 3; n++) fetch(${JSON.stringify(stalled.origin)} + n,`,
+              " { mode: \"no-cors\", cache: \"no-store\", signal: stop.signal }).catch(() => {});",
+              " setTimeout(() => stop.abort(), 3000) })</script>"
+            ].join("")
+            const site = yield* makeTextSite({
+              "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+              // Results about something else, as the server sends them and as a browser builds them.
+              [pathOf(0, busyQuery)]: html(bingPage({ results: results(10) }).replace("</body>", `${keptBusy}</body>`))
+            })
+            const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
+            const searcher = yield* searcherOn(Context.get(engine, Fetcher), site.origin)
+            const { data } = yield* searcher.search(
+              new SearchRequest({ query: busyQuery, backend: "bing", timeoutMs: 60_000 * timeScale })
+            )
+            // The page as sent, about something else, then the page a browser built, read once ready and about
+            // something else too, which its Fetch said it read so, then the same page read at network quiet, which
+            // answers, as a page a browser built always did.
+            const asked = site.received.filter((received) => received.line.includes(pathOf(0, busyQuery)))
+            assert.strictEqual(asked.length, 3)
+            assert.strictEqual(data.results[0]?.title, "Result 1")
+          }),
+        { timeout: 120_000 }
+      )
+    }
+  )
+
   layer(NodeServices.layer, { excludeTestServices: true })("and a browser that never finishes launching", (it) => {
     // The wrapper is a shell script, which Windows does not run as a browser.
     it.effect.skipIf(process.platform === "win32")(
