@@ -1391,7 +1391,7 @@ describe("Page's navigations sent through a page", () => {
       // In one step, so that both are read before either waiter runs.
       yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "F1" })
       yield* browser.reply({ id: command.id, error: { code: -32000, message: "The page's session went" } })
-      assert.deepStrictEqual(yield* Fiber.join(fiber), new CdpTargetGone({ method: "Xrio.navigateThrough" }))
+      assert.deepStrictEqual(yield* Fiber.join(fiber), new CdpTargetGone({ method: "Page.navigate" }))
     }))
 
   it.effect("tells no request sent for a failed one whose only redirect is the browser's from the page sent through", () =>

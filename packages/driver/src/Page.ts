@@ -702,7 +702,9 @@ const written = (url: string) => URL.parse(url)?.href ?? url
  * bounds it. A navigation sent through a page goes on the BrowserContext's
  * connection, not the page's, so the page's end, which would fail the
  * page's own command with `CdpTargetGone`, ends it the same way, and so
- * does the browser's refusal of it once the page has gone.
+ * does the browser's refusal of it once the page has gone: named as
+ * `Page.navigate`, as the navigation's other waits name that end, so that
+ * whichever reads it first, the caller gets the same error.
  */
 const startNavigation = Effect.fn("Page.startNavigation")(
   function*(
@@ -729,11 +731,10 @@ const startNavigation = Effect.fn("Page.startNavigation")(
       ).pipe(
         Effect.catchTag(
           "CdpProtocolError",
-          (error): Effect.Effect<never, CdpError> =>
-            page.hasEnded() ? page.ended("Xrio.navigateThrough") : Effect.fail(error)
+          (error): Effect.Effect<never, CdpError> => page.hasEnded() ? page.ended("Page.navigate") : Effect.fail(error)
         )
       ),
-      page.ended("Xrio.navigateThrough")
+      page.ended("Page.navigate")
     )
   }
 )

@@ -1065,7 +1065,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page's navigations sen
         // Closed once its request, which never gets an answer, is on its way.
         yield* requested.pipe(Stream.filter(({ request }) => request.url === url), Stream.runHead)
         yield* connection.send("Target.closeTarget", { targetId: page.targetId })
-        assert.deepStrictEqual(yield* Fiber.join(navigating), new CdpTargetGone({ method: "Xrio.navigateThrough" }))
+        assert.deepStrictEqual(yield* Fiber.join(navigating), new CdpTargetGone({ method: "Page.navigate" }))
       }).pipe(Effect.scoped)
   )
 })
