@@ -198,7 +198,7 @@ const authenticationOffLoopback = (host: string) =>
  * reach it; or which other file cannot be used and why; or, when the look
  * finds the state directory free, that the other Engine has stopped since.
  * An Engine in server mode at no loopback URL is named by its process, as
- * not asked for its proof, with the signal that stops it
+ * not asked for its proof, with how the user stops it
  * (`Finder.noLoopbackUrl`).
  */
 const refuseRunning = (running: EngineRecord.EngineRunning) =>

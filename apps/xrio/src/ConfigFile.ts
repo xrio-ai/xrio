@@ -4,7 +4,14 @@ import { Flag } from "effect/cli"
 import { homedir } from "node:os"
 import { isAbsolute } from "node:path"
 import { isNode, isScalar, parseDocument, Parser, visit } from "yaml"
-import { joinedAsWritten, notUtf8, replacementCharacter, type UnusableFolder, userConfigFiles } from "./Folders.ts"
+import {
+  joinedAsWritten,
+  notUtf8,
+  readFromCurrentDrive,
+  replacementCharacter,
+  type UnusableFolder,
+  userConfigFiles
+} from "./Folders.ts"
 import { valueCut } from "./Output.ts"
 
 /**
@@ -286,6 +293,31 @@ const ownFileUnfound = (error: UnusableFolder) =>
   )
 
 /**
+ * Why the config file `--config` or `XRIO_CONFIG` names, `path`, read as
+ * `read` from the working directory, would be another file than the one
+ * meant, if it would: on Windows, one named from a drive's current folder or
+ * root, which Windows reads from a folder no setting names
+ * (`readFromCurrentDrive`); and one whose path, or the working directory it is
+ * read from, holds U+FFFD, in place of bytes Node could not read as UTF-8 and
+ * has dropped.
+ */
+const namedProblem = (
+  { by, path, read }: { readonly by: string; readonly path: string; readonly read: string },
+  platform: NodeJS.Platform
+): string | undefined => {
+  const fromCurrentDrive = readFromCurrentDrive(path, platform)
+  if (fromCurrentDrive !== undefined) return `${by} cannot be used: ${fromCurrentDrive}`
+  if (path.includes(replacementCharacter)) {
+    return `${by} cannot be used: it holds U+FFFD, ${notUtf8}. Name it without U+FFFD`
+  }
+  if (read.includes(replacementCharacter)) {
+    return `${by} cannot be used: it is read from the working directory, whose name holds U+FFFD, ${notUtf8}. Give `
+      + "it as an absolute path"
+  }
+  return undefined
+}
+
+/**
  * Finds and reads the config files, as the project's owner decided: the one
  * `--config` names, `flagged`, or else `XRIO_CONFIG`, either of which must
  * exist, and is then the only file read. Otherwise the user's own, the first
@@ -295,8 +327,9 @@ const ownFileUnfound = (error: UnusableFolder) =>
  * `Settings.ts`). They are given the one whose value wins first. Without
  * either, settings are read from elsewhere. Every key in each must be one of
  * `keys`. A file named, or the working directory's, whose path holds U+FFFD,
- * which stands for bytes that could not be read as UTF-8, is refused before
- * it is read or compared with the user's own. A `HOME` that is not an
+ * which stands for bytes that could not be read as UTF-8, and on Windows a
+ * file named from a drive's current folder or root, are refused before they
+ * are read or compared with the user's own (`namedProblem`). A `HOME` that is not an
  * absolute path or holds U+FFFD, or an `XDG_CONFIG_HOME` that holds it, from
  * which the user's own file would be made, is refused when no file is named,
  * since the user's own file is then always looked for.
@@ -316,17 +349,9 @@ export const load = Effect.fn("ConfigFile.load")(
       given,
       ({ by, path }) => ({ by, path, read: fromWorkingDirectory(workingDirectory, path) })
     )
-    // Bytes Node could not read as UTF-8 are gone from a path, so it would read another file than the one meant:
-    // checked before the file is looked at or compared with another.
+    // Checked before the file is looked at or compared with another.
     const unreadable = Option.isSome(named)
-      ? named.value.path.includes(replacementCharacter)
-        ? Option.some(`${named.value.by} cannot be used: it holds U+FFFD, ${notUtf8}. Name it without U+FFFD`)
-        : named.value.read.includes(replacementCharacter)
-        ? Option.some(
-          `${named.value.by} cannot be used: it is read from the working directory, whose name holds U+FFFD, `
-            + `${notUtf8}. Give it as an absolute path`
-        )
-        : Option.none()
+      ? Option.fromNullishOr(namedProblem(named.value, place.platform))
       : inWorkingDirectory.includes(replacementCharacter)
       ? Option.some(
         `The config file in the working directory cannot be looked for: the working directory's name holds U+FFFD, `

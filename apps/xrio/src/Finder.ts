@@ -290,15 +290,25 @@ export interface StopOption {
 }
 
 /**
+ * How the user stops an Engine that no request can reach, on `platform`: by
+ * SIGTERM to its process, which it takes as it takes Ctrl+C; on Windows, by
+ * Ctrl+C in the console it runs in, since another process cannot send it a
+ * signal there, and can only end it at once, without the shutdown Ctrl+C
+ * runs.
+ */
+export const howToStop = (platform: NodeJS.Platform) =>
+  platform === "win32" ? "Ctrl+C in the console it runs in stops it" : "SIGTERM to its process stops it"
+
+/**
  * What every line says of an Engine in server mode on one address off
  * loopback, `pid`, whose record names no loopback URL: that it was not asked
  * for its proof, and with `stop`, not to stop either; that the key file's
- * key was sent nowhere; and that SIGTERM to its process stops it.
+ * key was sent nowhere; and how this system's user stops it (`howToStop`).
  */
-export const noLoopbackUrl = (pid: number, options: StopOption = {}) =>
+export const noLoopbackUrl = (pid: number, options: StopOption = {}, platform = process.platform) =>
   `in server mode, process ${pid}, at no loopback URL, so it was not asked for its proof${
     options.stop === true ? " or to stop" : ""
-  }, and the key file's key was sent nowhere: SIGTERM to its process stops it`
+  }, and the key file's key was sent nowhere: ${howToStop(platform)}`
 
 /**
  * Whether the process a record with no URL names is the Engine that wrote it
