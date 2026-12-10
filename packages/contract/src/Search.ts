@@ -224,7 +224,13 @@ export const SearchResult = Schema.Struct({
 })
 export type SearchResult = typeof SearchResult.Type
 
-/** What a Search found: its results, and what the results page showed beside them, as text. */
+/**
+ * What a Search found: its results, and what the results page showed beside
+ * them, as text. The extras, an answer box, questions people also ask,
+ * related searches and a result's sitelinks, come only when the page the
+ * backend sent carries them. A backend may send a page with its results
+ * alone, and the Search then returns those results without them.
+ */
 export const SearchData = Schema.Struct({
   results: described(
     Schema.Array(SearchResult).check(Schema.isMaxLength(maxSearchLimit)),
