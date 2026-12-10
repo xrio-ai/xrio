@@ -84,7 +84,12 @@ type Ask = "sent" | "built"
  * page holds; one a browser built is not asked for again in the same Mode
  * after the default rules' waits, which the Search's time could not spare:
  * a refusal there waited out three 15-second waits and then the page's
- * whole time before the Search could go on.
+ * whole time before the Search could go on. A check page that would pass by
+ * itself is not waited on either, so that such a page gives the next step's
+ * answer, or the next backend's, where a short wait could have given this
+ * one's: as measured, no results page was one, in 1,082 attempts on two
+ * exits and 60 pages a browser built on both, so a wait could not be shown
+ * to save any Search.
  */
 const resultsPageRetryRules = new RetryRules({ challenge: [], blocked: [], captcha: [] })
 
