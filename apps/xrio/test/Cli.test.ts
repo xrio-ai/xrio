@@ -511,7 +511,7 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
 const configFile = (text: string) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    const path = `${yield* tempFolder}/xrio.yaml`
+    const path = join(yield* tempFolder, "xrio.yaml")
     yield* fileSystem.writeFileString(path, text)
     return path
   }).pipe(Effect.provide(NodeServices.layer))
@@ -1518,7 +1518,7 @@ describe("xrio's settings", () => {
       const fileSystem = yield* FileSystem.FileSystem
       const directory = yield* tempFolder
       const home = yield* tempFolder
-      const path = `${directory}/xrio.yaml`
+      const path = join(directory, "xrio.yaml")
       // Neither --config nor XRIO_CONFIG; a home folder of the test's own, whatever system runs it.
       const env = { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined }
       const place = { workingDirectory: directory, platform: process.platform, home }
@@ -1674,9 +1674,9 @@ describe("xrio's settings", () => {
       )
       // The user's own file takes every key, and is still theirs when xrio runs in its folder.
       yield* fileSystem.remove(path)
-      const own = `${home}/.config/xrio`
+      const own = join(home, ".config", "xrio")
       yield* fileSystem.makeDirectory(own, { recursive: true })
-      yield* fileSystem.writeFileString(`${own}/xrio.yaml`, "allow: [10.0.0.0/8]\n")
+      yield* fileSystem.writeFileString(join(own, "xrio.yaml"), "allow: [10.0.0.0/8]\n")
       for (const workingDirectory of [directory, own]) {
         const ran = yield* xrio(["config", "show"], { env, place: { ...place, workingDirectory } })
         assert.strictEqual(ran.code, 0, ran.stderr)
@@ -1695,29 +1695,32 @@ describe("xrio's settings", () => {
       const fileSystem = yield* FileSystem.FileSystem
       const home = yield* tempFolder
       const folder = yield* tempFolder
-      yield* fileSystem.makeDirectory(`${home}/.config/xrio`, { recursive: true })
+      yield* fileSystem.makeDirectory(join(home, ".config", "xrio"), { recursive: true })
       // The user's stricter limit, and a price the folder's file sets too.
       yield* fileSystem.writeFileString(
-        `${home}/.config/xrio/xrio.yaml`,
+        join(home, ".config", "xrio", "xrio.yaml"),
         "siteLimits:\n  maxInFlight: 1\npricePerGigabyte: 2\n"
       )
       const env = { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined }
       const place = { workingDirectory: folder, platform: process.platform, home }
       // A folder's file that sets only a price keeps the user's limit, which no longer falls back to its default.
-      yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+      yield* fileSystem.writeFileString(join(folder, "xrio.yaml"), "pricePerGigabyte: 4.5\n")
       const both = yield* xrio(["config", "show"], { env, place })
       assert.strictEqual(both.code, 0, both.stderr)
       assert.deepStrictEqual(shownRow(both.stdout, "siteLimits.maxInFlight"), { source: "user-file", value: "1" })
       // A key set in both: the folder's file wins, where it may set it.
       assert.deepStrictEqual(shownRow(both.stdout, "pricePerGigabyte"), { source: "folder-file", value: "4.5" })
-      assert.include(both.stdout, `User's own file (user-file): ${JSON.stringify(`${home}/.config/xrio/xrio.yaml`)}`)
+      assert.include(
+        both.stdout,
+        `User's own file (user-file): ${JSON.stringify(join(home, ".config", "xrio", "xrio.yaml"))}`
+      )
       // A key the folder's file may not set is still refused, though the user's own file sets it too.
-      yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "siteLimits:\n  maxInFlight: 8\n")
+      yield* fileSystem.writeFileString(join(folder, "xrio.yaml"), "siteLimits:\n  maxInFlight: 8\n")
       const relaxed = yield* xrio(["config", "show"], { env, place })
       assert.strictEqual(relaxed.code, usageError)
       assert.include(relaxed.stderr, `siteLimits.maxInFlight in ${folder}/xrio.yaml cannot be set there`)
       // A file named with --config or XRIO_CONFIG is the only file read: the user's limit is not.
-      const named = `${folder}/named.yaml`
+      const named = join(folder, "named.yaml")
       yield* fileSystem.writeFileString(named, "pricePerGigabyte: 9\n")
       for (const [args, variables] of [[["--config", named], env], [[], { ...env, XRIO_CONFIG: named }]] as const) {
         const alone = yield* xrio(["config", "show", ...args], { env: variables, place })
@@ -1733,9 +1736,9 @@ describe("xrio's settings", () => {
       const fileSystem = yield* FileSystem.FileSystem
       const home = yield* tempFolder
       const folder = yield* tempFolder
-      yield* fileSystem.makeDirectory(`${home}/.config/xrio`, { recursive: true })
-      yield* fileSystem.writeFileString(`${home}/.config/xrio/xrio.yaml`, "pricePerGigabyte: -1\n")
-      yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+      yield* fileSystem.makeDirectory(join(home, ".config", "xrio"), { recursive: true })
+      yield* fileSystem.writeFileString(join(home, ".config", "xrio", "xrio.yaml"), "pricePerGigabyte: -1\n")
+      yield* fileSystem.writeFileString(join(folder, "xrio.yaml"), "pricePerGigabyte: 4.5\n")
       const ran = yield* xrio(["config", "show"], {
         env: { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined },
         place: { workingDirectory: folder, platform: process.platform, home }
@@ -1750,11 +1753,11 @@ describe("xrio's settings", () => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const home = yield* tempFolder
-        const preferences = `${home}/Library/Preferences/xrio`
-        yield* fileSystem.makeDirectory(`${home}/.config/xrio`, { recursive: true })
+        const preferences = join(home, "Library", "Preferences", "xrio")
+        yield* fileSystem.makeDirectory(join(home, ".config", "xrio"), { recursive: true })
         yield* fileSystem.makeDirectory(preferences, { recursive: true })
-        yield* fileSystem.writeFileString(`${home}/.config/xrio/xrio.yaml`, "pricePerGigabyte: 2\n")
-        yield* fileSystem.writeFileString(`${preferences}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+        yield* fileSystem.writeFileString(join(home, ".config", "xrio", "xrio.yaml"), "pricePerGigabyte: 2\n")
+        yield* fileSystem.writeFileString(join(preferences, "xrio.yaml"), "pricePerGigabyte: 4.5\n")
         const env = { XRIO_CONFIG: undefined }
         const ran = yield* xrio(["config", "show"], {
           env,
@@ -1763,10 +1766,10 @@ describe("xrio's settings", () => {
         assert.strictEqual(ran.code, 0, ran.stderr)
         assert.deepStrictEqual(shownRow(ran.stdout, "pricePerGigabyte"), { source: "folder-file", value: "4.5" })
         // A folder's file with no user's own file read is not said to be applied over one.
-        yield* fileSystem.remove(`${home}/.config`, { recursive: true })
-        yield* fileSystem.remove(`${home}/Library`, { recursive: true })
+        yield* fileSystem.remove(join(home, ".config"), { recursive: true })
+        yield* fileSystem.remove(join(home, "Library"), { recursive: true })
         const folder = yield* tempFolder
-        yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+        yield* fileSystem.writeFileString(join(folder, "xrio.yaml"), "pricePerGigabyte: 4.5\n")
         const alone = yield* xrio(["config", "show"], {
           env,
           place: { workingDirectory: folder, platform: "darwin", home }
