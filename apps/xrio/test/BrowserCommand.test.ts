@@ -12,6 +12,7 @@ import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { macExecutable } from "@xrio-dev/engine/test/ReleaseFiles"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import {
+  Cause,
   Clock,
   Deferred,
   Duration,
@@ -4065,9 +4066,13 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         )
         yield* Deferred.await(refused)
         const stopped = Date.now()
-        yield* Fiber.interrupt(installing).pipe(Effect.ensuring(ended))
+        const exit = yield* Effect.andThen(Fiber.interrupt(installing), Fiber.await(installing)).pipe(
+          Effect.ensuring(ended)
+        )
         // Within a pause, at most a second, and the cleanup: far short of the 10 s the tries would take.
         assert.isBelow(Date.now() - stopped, 5_000, "the stop waited for the tries")
+        // Ended by the stop, not by its own failure: it was still trying when stopped.
+        assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause), "the install ended by itself")
         assert.isTrue(Option.isNone(yield* BrowserBuilds.current(directory, runnable)), "a default was written")
         assert.notInclude(readdirSync(directory), library)
         // The lock is free: another install takes it at once.
