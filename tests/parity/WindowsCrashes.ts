@@ -29,6 +29,7 @@ const kernelSignatures = {
   CreateToolhelp32Snapshot: { arguments: ["uint32", "uint32"], return: "pointer" },
   Process32FirstW: { arguments: ["pointer", "buffer"], return: "int32" },
   Process32NextW: { arguments: ["pointer", "buffer"], return: "int32" },
+  GetExitCodeProcess: { arguments: ["pointer", "buffer"], return: "int32" },
   GetErrorMode: { arguments: [], return: "uint32" },
   SetErrorMode: { arguments: ["uint32"], return: "uint32" },
   GetModuleHandleW: { arguments: ["buffer"], return: "pointer" },
@@ -60,6 +61,7 @@ export interface Functions {
     readonly Process32NextW: (snapshot: bigint, entry: Buffer) => number
     readonly WaitForSingleObject: (handle: bigint, milliseconds: number) => number
     readonly CloseHandle: (handle: bigint) => number
+    readonly GetExitCodeProcess: (process: bigint, exitCode: Buffer) => number
     readonly GetErrorMode: () => number
     readonly SetErrorMode: (mode: number) => number
     readonly GetModuleHandleW: (name: Buffer) => bigint
@@ -152,6 +154,11 @@ const PROCESS_QUERY_INFORMATION = 0x400
 const HANDLER_RIGHTS = SYNCHRONIZE | PROCESS_QUERY_INFORMATION | 0x2 | 0x8 | 0x10 | 0x20
 /** What `WaitForSingleObject` gives for a process that has ended. */
 const WAIT_OBJECT_0 = 0
+/**
+ * What a query of a process gives while Windows ends it, before its handle
+ * is signalled.
+ */
+const STATUS_PROCESS_IS_TERMINATING = 0xc000010a
 const ProcessDefaultHardErrorMode = 12
 const ProcessCommandLineInformation = 60
 /** `HKEY_LOCAL_MACHINE`, a sign-extended 32-bit value, as a 64-bit handle. */
@@ -363,9 +370,10 @@ export type ReadFunctions = {
  * Reads `listed` through `functions`, on one handle: its command line
  * first, and, only when it is of the launch of `userDataDir`
  * (`isOfLaunch`), its error mode. Gives undefined for a process that is not
- * the launch's, and for one that has ended, before it was opened or while it
- * was read, so that a stranger, or a process that ended in between, fails
- * nothing; fails only where Windows did not read a process that still runs.
+ * the launch's, and for one that has ended or is ending, before it was
+ * opened or while it was read, so that a stranger, or a process that ended in
+ * between, fails nothing; fails only where Windows did not read a process
+ * that still runs.
  */
 export const readProcessWith = Effect.fn("WindowsCrashes.readProcessWith")(function*(
   functions: ReadFunctions,
@@ -379,11 +387,14 @@ export const readProcessWith = Effect.fn("WindowsCrashes.readProcessWith")(funct
     return yield* new WindowsCrashError({ message: `Windows did not open process ${listed.id}: ${hex(opened.status)}` })
   }
   const { handle } = opened
-  const ended = () => kernel.WaitForSingleObject(handle, 0) === WAIT_OBJECT_0
+  // Windows refuses a query while it ends a process, before it signals the
+  // process's handle, so either counts as its end.
+  const ended = (status: number) =>
+    status === STATUS_PROCESS_IS_TERMINATING || kernel.WaitForSingleObject(handle, 0) === WAIT_OBJECT_0
   return yield* Effect.gen(function*() {
     const line = commandLineOn(functions, handle)
     if (line._tag === "Unread") {
-      if (ended()) return undefined
+      if (ended(line.status)) return undefined
       return yield* new WindowsCrashError({
         message: `Windows did not read process ${listed.id}'s command line: ${hex(line.status)}`
       })
@@ -393,7 +404,7 @@ export const readProcessWith = Effect.fn("WindowsCrashes.readProcessWith")(funct
     const mode = Buffer.alloc(4)
     const modeStatus = nt.NtQueryInformationProcess(handle, ProcessDefaultHardErrorMode, mode, mode.length, 0n)
     if (modeStatus !== 0) {
-      if (ended()) return undefined
+      if (ended(modeStatus)) return undefined
       return yield* new WindowsCrashError({
         message: `Windows did not read process ${listed.id}'s error mode: ${hex(modeStatus)}`
       })
@@ -458,6 +469,56 @@ interface Handler {
   readonly ended: () => boolean
 }
 
+/** What opening a process, checking it and following it calls. */
+type OpenFunctions = {
+  readonly kernel: Pick<Functions["kernel"], "CloseHandle" | "WaitForSingleObject">
+  readonly nt: Pick<Functions["nt"], "NtOpenProcess" | "NtQueryInformationProcess">
+  readonly getRawPointer: Functions["getRawPointer"]
+}
+
+/**
+ * Opens process `id` through `functions` with `rights`, until the scope
+ * closes, and gives its handle and its arguments, read on that handle, when
+ * `accepts` takes them. Fails without acting on it otherwise: when it has
+ * ended, when Windows does not open it or read its command line, or when
+ * `accepts` refuses its arguments, as it is not `what`.
+ */
+const openChecked = Effect.fn("WindowsCrashes.openChecked")(function*(
+  functions: OpenFunctions,
+  id: number,
+  rights: number,
+  what: string,
+  accepts: (args: ReadonlyArray<string>) => boolean
+) {
+  const opened = yield* Effect.acquireRelease(
+    Effect.sync(() => openProcess(functions.nt, id, rights)),
+    (result) => result._tag === "Opened" ? Effect.sync(() => functions.kernel.CloseHandle(result.handle)) : Effect.void
+  )
+  if (opened._tag === "Unopened") {
+    return yield* new WindowsCrashError({
+      message: opened.status === STATUS_INVALID_CID
+        ? `process ${id} has ended`
+        : `Windows did not open process ${id}: ${hex(opened.status)}`
+    })
+  }
+  const { handle } = opened
+  const line = commandLineOn(functions, handle)
+  if (line._tag === "Unread") {
+    return yield* new WindowsCrashError({
+      message: `Windows did not read process ${id}'s command line: ${hex(line.status)}`
+    })
+  }
+  const args = commandLineArguments(line.commandLine)
+  if (!accepts(args)) {
+    return yield* new WindowsCrashError({ message: `process ${id} is not ${what}: ${line.commandLine}` })
+  }
+  return {
+    handle,
+    args,
+    ended: () => functions.kernel.WaitForSingleObject(handle, 0) === WAIT_OBJECT_0
+  }
+})
+
 /** What opening, checking, faulting and following a handler calls. */
 export type HandlerFunctions = {
   readonly kernel: Pick<
@@ -481,31 +542,16 @@ export const openHandlerWith = Effect.fn("WindowsCrashes.openHandlerWith")(funct
   database: string
 ) {
   const { kernel } = functions
-  const opened = yield* Effect.acquireRelease(
-    Effect.sync(() => openProcess(functions.nt, id, HANDLER_RIGHTS)),
-    (result) => result._tag === "Opened" ? Effect.sync(() => kernel.CloseHandle(result.handle)) : Effect.void
+  const { handle, args, ended } = yield* openChecked(
+    functions,
+    id,
+    HANDLER_RIGHTS,
+    `the Crashpad handler of ${database}`,
+    (read) => {
+      const named = switchValue(read, "--database")
+      return processType(read) === "crashpad-handler" && named !== undefined && samePath(named, database)
+    }
   )
-  if (opened._tag === "Unopened") {
-    return yield* new WindowsCrashError({
-      message: opened.status === STATUS_INVALID_CID
-        ? `process ${id} has ended`
-        : `Windows did not open process ${id}: ${hex(opened.status)}`
-    })
-  }
-  const { handle } = opened
-  const line = commandLineOn(functions, handle)
-  if (line._tag === "Unread") {
-    return yield* new WindowsCrashError({
-      message: `Windows did not read process ${id}'s command line: ${hex(line.status)}`
-    })
-  }
-  const args = commandLineArguments(line.commandLine)
-  const named = switchValue(args, "--database")
-  if (processType(args) !== "crashpad-handler" || named === undefined || !samePath(named, database)) {
-    return yield* new WindowsCrashError({
-      message: `process ${id} is not the Crashpad handler of ${database}: ${line.commandLine}`
-    })
-  }
   const fault = Effect.fn("WindowsCrashes.fault")(function*(where: Fault) {
     const start = where === "around its filters"
       ? 1n
@@ -518,17 +564,80 @@ export const openHandlerWith = Effect.fn("WindowsCrashes.openHandlerWith")(funct
       kernel.CloseHandle(thread)
     })
   })
-  return {
-    id,
-    monitored: hasSwitch(args, "--monitor-self"),
-    fault,
-    ended: () => kernel.WaitForSingleObject(handle, 0) === WAIT_OBJECT_0
-  } satisfies Handler
+  return { id, monitored: hasSwitch(args, "--monitor-self"), fault, ended } satisfies Handler
 })
 
 /** `openHandlerWith` with Windows' own functions. */
 export const openHandler = Effect.fn("WindowsCrashes.openHandler")(function*(id: number, database: string) {
   return yield* openHandlerWith(yield* windows(), id, database)
+})
+
+/**
+ * Whether a process that ended with `exitCode` ended by a crash. A crash
+ * ends it with a code whose high bit is set: the exception's own, as an
+ * access violation's `0xC0000005`, or one of those Crashpad ends a crashed
+ * process with, `0xFFFF7001` to `0xFFFF7003`. A process of the browser's
+ * that exits, or that the browser ends, gives a small result code instead.
+ */
+export const endedByCrash = (exitCode: number) => (exitCode & 0x8000_0000) !== 0
+
+/**
+ * A process of a launch's, open as one handle until the scope closes, so
+ * that no other process takes its ID while a case counts what is written of
+ * it, and its end, and how it ended, are read from that handle.
+ */
+interface Followed {
+  readonly id: number
+  /** Whether it has ended. */
+  readonly ended: () => boolean
+  /** The code it ended with; undefined while it runs. */
+  readonly exitCode: Effect.Effect<number | undefined, WindowsCrashError>
+}
+
+/** What opening, checking and following a process of a launch's calls. */
+export type FollowFunctions = {
+  readonly kernel: Pick<Functions["kernel"], "CloseHandle" | "WaitForSingleObject" | "GetExitCodeProcess">
+  readonly nt: Pick<Functions["nt"], "NtOpenProcess" | "NtQueryInformationProcess">
+  readonly getRawPointer: Functions["getRawPointer"]
+}
+
+/**
+ * Opens process `id` through `functions`, until the scope closes, as the
+ * launch's of `userDataDir` (`isOfLaunch`) whose `--type` is `type`, or fails
+ * without acting on it, as `openHandlerWith` does.
+ */
+export const followProcessWith = Effect.fn("WindowsCrashes.followProcessWith")(function*(
+  functions: FollowFunctions,
+  id: number,
+  userDataDir: string,
+  type: string
+) {
+  const { kernel } = functions
+  const { handle, ended } = yield* openChecked(
+    functions,
+    id,
+    SYNCHRONIZE | PROCESS_QUERY_INFORMATION,
+    `a --type=${type} process of the launch of ${userDataDir}`,
+    (args) => processType(args) === type && isOfLaunch(args, userDataDir)
+  )
+  const exitCode = Effect.gen(function*() {
+    if (!ended()) return undefined
+    const code = Buffer.alloc(4)
+    if (kernel.GetExitCodeProcess(handle, code) === 0) {
+      return yield* new WindowsCrashError({ message: `Windows did not read process ${id}'s exit code` })
+    }
+    return code.readUInt32LE(0)
+  })
+  return { id, ended, exitCode } satisfies Followed
+})
+
+/** `followProcessWith` with Windows' own functions. */
+export const followProcess = Effect.fn("WindowsCrashes.followProcess")(function*(
+  id: number,
+  userDataDir: string,
+  type: string
+) {
+  return yield* followProcessWith(yield* windows(), id, userDataDir, type)
 })
 
 /**

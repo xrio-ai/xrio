@@ -202,33 +202,72 @@ layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows
         // `Page.navigate` here answers at once; the GPU process's only as if
         // typed in the address bar. The GPU process to crash is chosen before
         // the launch's processes are read, and counted with them, whichever
-        // the browser runs by then.
-        const gpuProcess = launched.send("SystemInfo.getProcessInfo", {}).pipe(
-          Effect.map(({ processInfo }) => processInfo.find((info) => info.type === "GPU")?.id)
-        )
-        const gpu = yield* gpuProcess
-        assert.isDefined(gpu, "the browser runs a GPU process")
+        // the browser runs by then. It is held by one handle, on which it is
+        // checked as the launch's, so that its ID stays its own, and its end
+        // is read from it.
+        const { processInfo } = yield* launched.send("SystemInfo.getProcessInfo", {})
+        const listedGpu = processInfo.find((info) => info.type === "GPU")
+        assert.isDefined(listedGpu, "the browser runs a GPU process")
+        const gpu = yield* WindowsCrashes.followProcess(listedGpu.id, launched.userDataDir, "gpu-process")
         const ids = WindowsCrashes.launchIds(
           yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir),
-          [gpu]
+          [gpu.id]
         )
         const before = yield* dumpPlaces(launched, ids)
         yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://gpucrash/", transitionType: "address_bar" }))
-        const replaced = yield* gpuProcess.pipe(
-          Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (id) => id !== gpu }),
+        const ended = yield* Effect.sync(gpu.ended).pipe(
+          Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (done) => done }),
           Effect.timeoutOption(browserEventBound)
         )
-        assert.isTrue(Option.isSome(replaced), "the GPU process ended")
+        assert.isTrue(Option.isSome(ended), "the GPU process ended")
+        // The request reaches the GPU process the browser runs when it takes
+        // it. One that ended by a crash is that process, since nothing else
+        // here crashes it; one that ended otherwise was replaced before the
+        // request, and the dump of the one it reached would go uncounted.
+        const exitCode = yield* gpu.exitCode
+        assert.isTrue(
+          exitCode !== undefined && WindowsCrashes.endedByCrash(exitCode),
+          `the GPU process the case counts is the one the request crashed: it ended with 0x${exitCode?.toString(16)}`
+        )
 
-        // The renderer asks for a dump without crashing: the request is
-        // answered, not refused, and the renderer still answers after it.
-        // Then it crashes, which may leave no answer.
+        // The launch's renderers, the page's among them, each held by one
+        // handle, as the GPU process is: DevTools names no target's process.
+        // One that ends early, as a spare renderer may, is passed over, since
+        // the case then needs one of those held to end by a crash.
+        const renderers = yield* Effect.forEach(
+          (yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir)).filter((read) =>
+            WindowsCrashes.processType(read.arguments) === "renderer"
+          ),
+          (read) => Effect.option(WindowsCrashes.followProcess(read.id, launched.userDataDir, "renderer"))
+        ).pipe(Effect.map((followed) => followed.filter(Option.isSome).map((some) => some.value)))
+
+        // The renderer asks for a dump without crashing, and still answers
+        // after it. Then it crashes, which may leave no answer. Chromium
+        // gives a debug URL it handled the same reply as one it refused,
+        // `net::ERR_ABORTED` and no navigation, so the reply is checked for
+        // that alone. That the browser takes the page's debug URLs is shown
+        // by the renderer's end by a crash: it refuses them only by policy,
+        // DevTools kept from the page or a block list that names them, and
+        // this launch sets neither.
         const targetCrashed = yield* page.listen("Inspector.targetCrashed")
-        yield* page.send("Page.navigate", { url: "chrome://crashdump/" }).pipe(Effect.timeout(browserEventBound))
+        const dumpReply = yield* page.send("Page.navigate", { url: "chrome://crashdump/" }).pipe(
+          Effect.timeout(browserEventBound)
+        )
+        assert.deepStrictEqual(
+          { errorText: dumpReply.errorText, loaderId: dumpReply.loaderId },
+          { errorText: "net::ERR_ABORTED", loaderId: undefined },
+          "the browser took the dump request as a debug URL, with no navigation"
+        )
         yield* page.send("Page.getFrameTree", {}).pipe(Effect.timeout(browserEventBound))
         yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crash/" }))
         const crashed = yield* Stream.runHead(targetCrashed).pipe(Effect.timeoutOption(browserEventBound))
         assert.isTrue(Option.isSome(crashed) && Option.isSome(crashed.value), "the page's renderer crashed")
+        const crashedRenderer = yield* Effect.forEach(renderers, (renderer) => renderer.exitCode).pipe(
+          Effect.map((codes) => codes.some((code) => code !== undefined && WindowsCrashes.endedByCrash(code))),
+          Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (found) => found }),
+          Effect.timeoutOption(browserEventBound)
+        )
+        assert.isTrue(Option.isSome(crashedRenderer), "a renderer the case holds, the page's, ended by a crash")
         yield* Effect.sleep(afterTheEnd)
         assert.deepStrictEqual(yield* appearedSince(launched, ids, before), [], "nothing while the Session is open")
 

@@ -4,6 +4,9 @@ import { Effect, Schema } from "effect"
 import {
   commandLineArguments,
   dumpFolders,
+  endedByCrash,
+  type FollowFunctions,
+  followProcessWith,
   type HandlerFunctions,
   hasSwitch,
   isOfLaunch,
@@ -103,8 +106,20 @@ const standIns = (commandLine: string | undefined, openStatus = 0) => {
   return { functions, threads, closed }
 }
 
-/** One process, open as handle 0x44: its command line, its error mode as the kernel keeps it, and whether it has ended. */
-const reading = (commandLine: string | undefined, mode: number | undefined, ended: boolean) => {
+/** What a stand-in's query gives: the value read, or the status Windows gives instead of it. */
+type Answer<A> = { readonly value: A } | { readonly status: number }
+
+/** A query refused for want of rights, as of a process that still runs. */
+const ACCESS_DENIED = { status: 0xc0000022 }
+/** A query of a process Windows is ending, whose handle it has not signalled yet. */
+const TERMINATING = { status: 0xc000010a }
+
+/**
+ * One process, open as handle 0x44: its command line, its error mode as the
+ * kernel keeps it, and whether its handle is signalled, as it is once it has
+ * ended.
+ */
+const reading = (commandLine: Answer<string>, mode: Answer<number>, ended: boolean) => {
   const queried: Array<number> = []
   const closed: Array<bigint> = []
   const base = 0x7ff0_0000n
@@ -124,20 +139,65 @@ const reading = (commandLine: string | undefined, mode: number | undefined, ende
       NtQueryInformationProcess: (_process, informationClass, information) => {
         queried.push(informationClass)
         if (informationClass === 60) {
-          if (commandLine === undefined) return 0xc000012b
-          information.writeUInt16LE(commandLine.length * 2, 0)
+          if ("status" in commandLine) return commandLine.status
+          information.writeUInt16LE(commandLine.value.length * 2, 0)
           information.writeBigUInt64LE(base + 16n, 8)
-          information.write(commandLine, 16, "utf16le")
+          information.write(commandLine.value, 16, "utf16le")
           return 0
         }
-        if (mode === undefined) return 0xc000010a
-        information.writeUInt32LE(mode, 0)
+        if ("status" in mode) return mode.status
+        information.writeUInt32LE(mode.value, 0)
         return 0
       }
     },
     getRawPointer: () => base
   }
   return { functions, queried, closed }
+}
+
+/**
+ * Windows' functions for following a process, as stand-ins: one process,
+ * `commandLine`, open as handle 0x44, which runs until `end` ends it with
+ * `exitCode`.
+ */
+const following = (commandLine: string, exitCode: number) => {
+  const closed: Array<bigint> = []
+  const base = 0x7ff0_0000n
+  let ended = false
+  const functions: FollowFunctions = {
+    kernel: {
+      CloseHandle: (handle) => {
+        closed.push(handle)
+        return 1
+      },
+      WaitForSingleObject: () => ended ? 0 : 0x102,
+      GetExitCodeProcess: (_process, code) => {
+        // STILL_ACTIVE while it runs.
+        code.writeUInt32LE(ended ? exitCode : 259, 0)
+        return 1
+      }
+    },
+    nt: {
+      NtOpenProcess: (handle) => {
+        handle.writeBigUInt64LE(0x44n, 0)
+        return 0
+      },
+      NtQueryInformationProcess: (_process, _informationClass, information) => {
+        information.writeUInt16LE(commandLine.length * 2, 0)
+        information.writeBigUInt64LE(base + 16n, 8)
+        information.write(commandLine, 16, "utf16le")
+        return 0
+      }
+    },
+    getRawPointer: () => base
+  }
+  return {
+    functions,
+    closed,
+    end: () => {
+      ended = true
+    }
+  }
 }
 
 const database = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\xrio-parity-a1\\Crashpad"
@@ -193,28 +253,41 @@ describe("WindowsCrashes", () => {
     Effect.gen(function*() {
       const userDataDir = "C:\\t\\xrio-parity-a1"
       const listed = { id: 4312, parent: 4004, executable: "chrome.exe" }
-      const ours = `chrome.exe --type=renderer --user-data-dir=${userDataDir}`
+      const ours = { value: `chrome.exe --type=renderer --user-data-dir=${userDataDir}` }
 
       // The kernel keeps SEM_FAILCRITICALERRORS inverted: 0x8002 there is 0x8003.
-      const read = reading(ours, 0x8002, false)
+      const read = reading(ours, { value: 0x8002 }, false)
       const found = yield* readProcessWith(read.functions, listed, userDataDir)
       assert.strictEqual(found?.errorMode, 0x8003)
       assert.deepStrictEqual(read.closed, [0x44n])
 
       // A stranger's error mode is never read.
-      const stranger = reading("chrome.exe --user-data-dir=C:\\Other", 0x8002, false)
+      const stranger = reading({ value: "chrome.exe --user-data-dir=C:\\Other" }, { value: 0x8002 }, false)
       assert.isUndefined(yield* readProcessWith(stranger.functions, listed, userDataDir))
       assert.deepStrictEqual(stranger.queried, [60])
 
-      // Ended while read, before its command line or before its error mode.
-      for (const [line, mode] of [[undefined, undefined], [ours, undefined]] as const) {
-        const ending = reading(line, mode, true)
+      // Ended while read, before its command line or before its error mode;
+      // or being ended, which Windows answers before it signals the handle.
+      for (
+        const [line, mode, signalled] of [
+          [ACCESS_DENIED, ACCESS_DENIED, true],
+          [ours, ACCESS_DENIED, true],
+          [TERMINATING, TERMINATING, false],
+          [ours, TERMINATING, false]
+        ] as const
+      ) {
+        const ending = reading(line, mode, signalled)
         assert.isUndefined(yield* readProcessWith(ending.functions, listed, userDataDir))
         assert.deepStrictEqual(ending.closed, [0x44n])
       }
 
       // Still running, and not read: the case fails.
-      const unread = reading(ours, undefined, false)
+      const unreadLine = reading(ACCESS_DENIED, { value: 0x8002 }, false)
+      assert.include(
+        (yield* Effect.flip(readProcessWith(unreadLine.functions, listed, userDataDir))).message,
+        "command line"
+      )
+      const unread = reading(ours, ACCESS_DENIED, false)
       const error = yield* Effect.flip(readProcessWith(unread.functions, listed, userDataDir))
       assert.include(error.message, "error mode")
     }))
@@ -373,5 +446,50 @@ describe("WindowsCrashes", () => {
       const unreadError = yield* Effect.flip(Effect.scoped(openHandlerWith(unread.functions, 4004, database)))
       assert.include(unreadError.message, "command line")
       assert.deepStrictEqual([...ended.threads, ...unread.threads], [])
+    }))
+
+  it("tells a crash's exit code from an exit's", () => {
+    // An access violation, Crashpad's codes for a crashed process, and a breakpoint.
+    for (const code of [0xc0000005, 0xffff7001, 0xffff7003, 0x80000003]) {
+      assert.isTrue(endedByCrash(code), code.toString(16))
+    }
+    // An exit, Chromium's result codes, and STILL_ACTIVE.
+    for (const code of [0, 1, 1004, 259]) assert.isFalse(endedByCrash(code), code.toString(16))
+  })
+
+  it.effect("follows a launch's process through the handle it was checked on, to the code it ended with", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      const { functions, closed, end } = following(
+        `D:\\b\\chrome.exe --type=gpu-process --user-data-dir=${userDataDir} --gpu-preferences=UAAAAAAA`,
+        0xc0000005
+      )
+      yield* Effect.scoped(Effect.gen(function*() {
+        const gpu = yield* followProcessWith(functions, 4410, userDataDir, "gpu-process")
+        assert.isFalse(gpu.ended())
+        assert.isUndefined(yield* gpu.exitCode)
+        end()
+        assert.isTrue(gpu.ended())
+        assert.strictEqual(yield* gpu.exitCode, 0xc0000005)
+        assert.deepStrictEqual(closed, [], "the handle stays open while the case counts the process's dumps")
+      }))
+      assert.deepStrictEqual(closed, [0x44n])
+    }))
+
+  it.effect("refuses to follow a process of another type or another launch", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      for (
+        const line of [
+          `D:\\b\\chrome.exe --type=renderer --user-data-dir=${userDataDir}`,
+          "D:\\b\\chrome.exe --type=gpu-process --user-data-dir=C:\\t\\xrio-parity-b2",
+          "D:\\b\\chrome.exe --type=gpu-process"
+        ]
+      ) {
+        const { functions, closed } = following(line, 0)
+        const error = yield* Effect.flip(Effect.scoped(followProcessWith(functions, 4410, userDataDir, "gpu-process")))
+        assert.include(error.message, "is not a --type=gpu-process process of the launch")
+        assert.deepStrictEqual(closed, [0x44n], "the process's handle is closed")
+      }
     }))
 })
