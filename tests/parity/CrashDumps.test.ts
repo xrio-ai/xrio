@@ -192,21 +192,27 @@ layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows
     () =>
       Effect.gen(function*() {
         const { launched, browser } = yield* launchAtErrorModeZero(true)
+        // A Session as the Engine makes one on Windows, where it presents the
+        // machine: by Xrio.createSessionContext, with no Persona.
         const sessionScope = yield* Scope.make()
-        const page = yield* BrowserContext.make(launched).pipe(Effect.flatMap(Page.open), Scope.provide(sessionScope))
-        const ids = new Set(
-          (yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir)).map((read) => read.id)
-        )
-        const before = yield* dumpPlaces(launched, ids)
+        const session = yield* BrowserContext.make(launched, { session: {} }).pipe(Scope.provide(sessionScope))
+        const page = yield* Page.open(session).pipe(Scope.provide(sessionScope))
 
         // Chromium handles a debug URL without navigating to it, so each
         // `Page.navigate` here answers at once; the GPU process's only as if
-        // typed in the address bar.
+        // typed in the address bar. The GPU process to crash is chosen before
+        // the launch's processes are read, and counted with them, whichever
+        // the browser runs by then.
         const gpuProcess = launched.send("SystemInfo.getProcessInfo", {}).pipe(
           Effect.map(({ processInfo }) => processInfo.find((info) => info.type === "GPU")?.id)
         )
         const gpu = yield* gpuProcess
         assert.isDefined(gpu, "the browser runs a GPU process")
+        const ids = WindowsCrashes.launchIds(
+          yield* WindowsCrashes.readLaunch(browser, executable(), launched.userDataDir),
+          [gpu]
+        )
+        const before = yield* dumpPlaces(launched, ids)
         yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://gpucrash/", transitionType: "address_bar" }))
         const replaced = yield* gpuProcess.pipe(
           Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (id) => id !== gpu }),
@@ -214,15 +220,29 @@ layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows
         )
         assert.isTrue(Option.isSome(replaced), "the GPU process ended")
 
+        // The renderer asks for a dump without crashing: the request is
+        // answered, not refused, and the renderer still answers after it.
+        // Then it crashes, which may leave no answer.
         const targetCrashed = yield* page.listen("Inspector.targetCrashed")
-        yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crashdump/" }))
+        yield* page.send("Page.navigate", { url: "chrome://crashdump/" }).pipe(Effect.timeout(browserEventBound))
+        yield* page.send("Page.getFrameTree", {}).pipe(Effect.timeout(browserEventBound))
         yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crash/" }))
         const crashed = yield* Stream.runHead(targetCrashed).pipe(Effect.timeoutOption(browserEventBound))
         assert.isTrue(Option.isSome(crashed) && Option.isSome(crashed.value), "the page's renderer crashed")
         yield* Effect.sleep(afterTheEnd)
         assert.deepStrictEqual(yield* appearedSince(launched, ids, before), [], "nothing while the Session is open")
 
+        // The scope's close asks the browser to dispose of the Session and
+        // does not wait for it, so the case waits until the browser no longer
+        // lists it.
         yield* Scope.close(sessionScope, Exit.void)
+        const disposed = yield* launched.send("Target.getBrowserContexts", {}).pipe(
+          Effect.map(({ browserContextIds }) => !browserContextIds.includes(session.id)),
+          Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (gone) => gone }),
+          Effect.timeoutOption(browserEventBound)
+        )
+        assert.isTrue(Option.isSome(disposed), "the browser disposed of the Session")
+        yield* Effect.sleep(afterTheEnd)
         assert.deepStrictEqual(yield* appearedSince(launched, ids, before), [], "nothing once it has closed")
       })
   )

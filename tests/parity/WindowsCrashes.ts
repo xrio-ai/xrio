@@ -196,7 +196,7 @@ export const processEntry = (entry: Buffer): ListedProcess => {
  * an ended process's ID to another, and keeps a process's parent ID after
  * that parent ends, so the executable keeps a stranger whose parent's ID was
  * reused out of the tree; a case keeps the launch's own by their command
- * lines (`ofLaunch`), and checks a process it acts on through the handle it
+ * lines (`isOfLaunch`), and checks a process it acts on through the handle it
  * acts through (`openHandler`).
  */
 export const treeOf = (processes: ReadonlyArray<ListedProcess>, root: number, executable: string) => {
@@ -333,7 +333,7 @@ const commandLineOn = (functions: Pick<Functions, "nt" | "getRawPointer">, handl
   return commandLine === undefined ? { _tag: "Unread" as const, status } : { _tag: "Read" as const, commandLine }
 }
 
-/** A process of the browser's, read: its command line, its arguments, and its error mode, as `GetErrorMode` would give it there. */
+/** A process of the launch's, read: its command line, its arguments, and its error mode, as `GetErrorMode` would give it there. */
 interface ReadProcess extends ListedProcess {
   readonly commandLine: string
   readonly arguments: ReadonlyArray<string>
@@ -341,68 +341,98 @@ interface ReadProcess extends ListedProcess {
 }
 
 /**
- * Reads the command line and the error mode of `listed`, or gives undefined
- * when it has ended since it was listed, so that a process that ended in
- * between fails nothing.
+ * Whether `args` are of a process of the launch whose user data directory is
+ * `userDataDir`: its `--user-data-dir` names it, as the browser's own does,
+ * by the driver's switch, and Chromium gives every process it starts,
+ * Crashpad's handler among them. A stranger in a tree, whose parent's ID one
+ * of the launch's processes took (`treeOf`), names another or none.
  */
-const readProcess = Effect.fn("WindowsCrashes.readProcess")(function*(listed: ListedProcess) {
-  const { kernel, nt, getRawPointer } = yield* windows()
-  const opened = openProcess(nt, listed.id, PROCESS_QUERY_INFORMATION)
+export const isOfLaunch = (args: ReadonlyArray<string>, userDataDir: string) => {
+  const named = switchValue(args, "--user-data-dir")
+  return named !== undefined && samePath(named, userDataDir)
+}
+
+/** What reading a process calls. */
+export type ReadFunctions = {
+  readonly kernel: Pick<Functions["kernel"], "CloseHandle" | "WaitForSingleObject">
+  readonly nt: Pick<Functions["nt"], "NtOpenProcess" | "NtQueryInformationProcess">
+  readonly getRawPointer: Functions["getRawPointer"]
+}
+
+/**
+ * Reads `listed` through `functions`, on one handle: its command line
+ * first, and, only when it is of the launch of `userDataDir`
+ * (`isOfLaunch`), its error mode. Gives undefined for a process that is not
+ * the launch's, and for one that has ended, before it was opened or while it
+ * was read, so that a stranger, or a process that ended in between, fails
+ * nothing; fails only where Windows did not read a process that still runs.
+ */
+export const readProcessWith = Effect.fn("WindowsCrashes.readProcessWith")(function*(
+  functions: ReadFunctions,
+  listed: ListedProcess,
+  userDataDir: string
+) {
+  const { kernel, nt } = functions
+  const opened = openProcess(nt, listed.id, SYNCHRONIZE | PROCESS_QUERY_INFORMATION)
   if (opened._tag === "Unopened") {
     if (opened.status === STATUS_INVALID_CID) return undefined
     return yield* new WindowsCrashError({ message: `Windows did not open process ${listed.id}: ${hex(opened.status)}` })
   }
+  const { handle } = opened
+  const ended = () => kernel.WaitForSingleObject(handle, 0) === WAIT_OBJECT_0
   return yield* Effect.gen(function*() {
-    const line = commandLineOn({ nt, getRawPointer }, opened.handle)
-    const mode = Buffer.alloc(4)
-    const modeStatus = nt.NtQueryInformationProcess(opened.handle, ProcessDefaultHardErrorMode, mode, mode.length, 0n)
-    if (line._tag === "Unread" || modeStatus !== 0) {
+    const line = commandLineOn(functions, handle)
+    if (line._tag === "Unread") {
+      if (ended()) return undefined
       return yield* new WindowsCrashError({
-        message: `Windows did not read process ${listed.id}: command line ${
-          line._tag === "Unread" ? hex(line.status) : "read"
-        }, error mode ${hex(modeStatus)}`
+        message: `Windows did not read process ${listed.id}'s command line: ${hex(line.status)}`
+      })
+    }
+    const args = commandLineArguments(line.commandLine)
+    if (!isOfLaunch(args, userDataDir)) return undefined
+    const mode = Buffer.alloc(4)
+    const modeStatus = nt.NtQueryInformationProcess(handle, ProcessDefaultHardErrorMode, mode, mode.length, 0n)
+    if (modeStatus !== 0) {
+      if (ended()) return undefined
+      return yield* new WindowsCrashError({
+        message: `Windows did not read process ${listed.id}'s error mode: ${hex(modeStatus)}`
       })
     }
     return {
       ...listed,
       commandLine: line.commandLine,
-      arguments: commandLineArguments(line.commandLine),
+      arguments: args,
       errorMode: mode.readUInt32LE(0) ^ SEM_FAILCRITICALERRORS
     } satisfies ReadProcess
-  }).pipe(Effect.ensuring(Effect.sync(() => kernel.CloseHandle(opened.handle))))
+  }).pipe(Effect.ensuring(Effect.sync(() => kernel.CloseHandle(handle))))
 })
 
 /**
- * Of `read`, the processes of the launch whose user data directory is
- * `userDataDir`: those whose `--user-data-dir` names it, as the browser's
- * own does, by the driver's switch, and Chromium gives every process it
- * starts, Crashpad's handler among them. A stranger in a tree, whose
- * parent's ID one of the launch's processes took (`treeOf`), names another
- * or none, and is left out.
- */
-export const ofLaunch = <A extends { readonly arguments: ReadonlyArray<string> }>(
-  read: ReadonlyArray<A>,
-  userDataDir: string
-) =>
-  read.filter((process) => {
-    const named = switchValue(process.arguments, "--user-data-dir")
-    return named !== undefined && samePath(named, userDataDir)
-  })
-
-/**
  * The processes of `root`'s tree of `executable` (`treeOf`) that are the
- * launch's of `userDataDir` (`ofLaunch`), each read on one handle, its
- * command line and its error mode alike, without those that ended in
- * between.
+ * launch's of `userDataDir`, each read on one handle (`readProcessWith`),
+ * without strangers and those that ended in between.
  */
 export const readLaunch = Effect.fn("WindowsCrashes.readLaunch")(function*(
   root: number,
   executable: string,
   userDataDir: string
 ) {
-  const read = yield* Effect.forEach(treeOf(yield* processes(), root, executable), readProcess)
-  return ofLaunch(read.filter((process) => process !== undefined), userDataDir)
+  const functions = yield* windows()
+  const read = yield* Effect.forEach(
+    treeOf(yield* processes(), root, executable),
+    (listed) => readProcessWith(functions, listed, userDataDir)
+  )
+  return read.filter((process) => process !== undefined)
 })
+
+/**
+ * The IDs whose Windows Error Reporting dumps a case counts: the launch's
+ * processes it read, and each process it chose to crash, read on its own
+ * when it chose it, which may have started after the launch's were read, as
+ * a GPU process the browser started again.
+ */
+export const launchIds = (read: ReadonlyArray<{ readonly id: number }>, crashed: ReadonlyArray<number>) =>
+  new Set([...read.map((process) => process.id), ...crashed])
 
 /**
  * Where a fault is started in a process: at ntdll's `DbgBreakPoint`, whose

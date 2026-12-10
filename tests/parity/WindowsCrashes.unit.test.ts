@@ -6,11 +6,14 @@ import {
   dumpFolders,
   type HandlerFunctions,
   hasSwitch,
-  ofLaunch,
+  isOfLaunch,
+  launchIds,
   openHandlerWith,
   PROCESS_ENTRY_SIZE,
   processEntry,
   processType,
+  type ReadFunctions,
+  readProcessWith,
   switchValue,
   treeOf,
   unicodeString,
@@ -100,6 +103,43 @@ const standIns = (commandLine: string | undefined, openStatus = 0) => {
   return { functions, threads, closed }
 }
 
+/** One process, open as handle 0x44: its command line, its error mode as the kernel keeps it, and whether it has ended. */
+const reading = (commandLine: string | undefined, mode: number | undefined, ended: boolean) => {
+  const queried: Array<number> = []
+  const closed: Array<bigint> = []
+  const base = 0x7ff0_0000n
+  const functions: ReadFunctions = {
+    kernel: {
+      CloseHandle: (handle) => {
+        closed.push(handle)
+        return 1
+      },
+      WaitForSingleObject: () => ended ? 0 : 0x102
+    },
+    nt: {
+      NtOpenProcess: (handle) => {
+        handle.writeBigUInt64LE(0x44n, 0)
+        return 0
+      },
+      NtQueryInformationProcess: (_process, informationClass, information) => {
+        queried.push(informationClass)
+        if (informationClass === 60) {
+          if (commandLine === undefined) return 0xc000012b
+          information.writeUInt16LE(commandLine.length * 2, 0)
+          information.writeBigUInt64LE(base + 16n, 8)
+          information.write(commandLine, 16, "utf16le")
+          return 0
+        }
+        if (mode === undefined) return 0xc000010a
+        information.writeUInt32LE(mode, 0)
+        return 0
+      }
+    },
+    getRawPointer: () => base
+  }
+  return { functions, queried, closed }
+}
+
 const database = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\xrio-parity-a1\\Crashpad"
 const handlerLine = (named: string) =>
   `D:\\b\\chrome.exe --type=crashpad-handler --user-data-dir=C:\\x /prefetch:4 --database=${named} --annotation=plat=Win64`
@@ -138,20 +178,57 @@ describe("WindowsCrashes", () => {
     assert.deepStrictEqual(treeOf(listed, 10, "chrome.exe").map((found) => found.id), [10, 11, 12])
   })
 
-  it("keeps the launch's processes by the user data directory each names, and no stranger", () => {
+  it("holds a process to the launch by the user data directory it names, and no stranger", () => {
     const userDataDir = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\xrio-parity-a1"
-    const read = [
-      { id: 1, arguments: commandLineArguments(`chrome.exe --user-data-dir=${userDataDir} --remote-debugging-pipe`) },
-      {
-        id: 2,
-        arguments: commandLineArguments(`chrome.exe --type=renderer --user-data-dir=${userDataDir.toLowerCase()}`)
-      },
-      // Another launch's browser, a browser that names none, and a path that only starts as the launch's.
-      { id: 3, arguments: commandLineArguments("chrome.exe --user-data-dir=C:\\Other") },
-      { id: 4, arguments: commandLineArguments("chrome.exe --no-startup-window") },
-      { id: 5, arguments: commandLineArguments(`chrome.exe --type=gpu-process --user-data-dir=${userDataDir}2`) }
-    ]
-    assert.deepStrictEqual(ofLaunch(read, userDataDir).map((process) => process.id), [1, 2])
+    const of = (line: string) => isOfLaunch(commandLineArguments(line), userDataDir)
+    assert.isTrue(of(`chrome.exe --user-data-dir=${userDataDir} --remote-debugging-pipe`))
+    assert.isTrue(of(`chrome.exe --type=renderer --user-data-dir=${userDataDir.toLowerCase()}`))
+    // Another launch's browser, a browser that names none, and a path that only starts as the launch's.
+    assert.isFalse(of("chrome.exe --user-data-dir=C:\\Other"))
+    assert.isFalse(of("chrome.exe --no-startup-window"))
+    assert.isFalse(of(`chrome.exe --type=gpu-process --user-data-dir=${userDataDir}2`))
+  })
+
+  it.effect("reads a launch's process, and passes over a stranger or a process that ends while it is read", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      const listed = { id: 4312, parent: 4004, executable: "chrome.exe" }
+      const ours = `chrome.exe --type=renderer --user-data-dir=${userDataDir}`
+
+      // The kernel keeps SEM_FAILCRITICALERRORS inverted: 0x8002 there is 0x8003.
+      const read = reading(ours, 0x8002, false)
+      const found = yield* readProcessWith(read.functions, listed, userDataDir)
+      assert.strictEqual(found?.errorMode, 0x8003)
+      assert.deepStrictEqual(read.closed, [0x44n])
+
+      // A stranger's error mode is never read.
+      const stranger = reading("chrome.exe --user-data-dir=C:\\Other", 0x8002, false)
+      assert.isUndefined(yield* readProcessWith(stranger.functions, listed, userDataDir))
+      assert.deepStrictEqual(stranger.queried, [60])
+
+      // Ended while read, before its command line or before its error mode.
+      for (const [line, mode] of [[undefined, undefined], [ours, undefined]] as const) {
+        const ending = reading(line, mode, true)
+        assert.isUndefined(yield* readProcessWith(ending.functions, listed, userDataDir))
+        assert.deepStrictEqual(ending.closed, [0x44n])
+      }
+
+      // Still running, and not read: the case fails.
+      const unread = reading(ours, undefined, false)
+      const error = yield* Effect.flip(readProcessWith(unread.functions, listed, userDataDir))
+      assert.include(error.message, "error mode")
+    }))
+
+  it("counts the dumps of a process a case crashed, though it started after the launch's processes were read", () => {
+    const ids = launchIds([{ id: 10 }, { id: 11 }], [12])
+    assert.deepStrictEqual(
+      werDumpsOf(
+        ["C:\\d\\chrome.exe.12.dmp", "C:\\d\\chrome.exe.10.dmp", "C:\\d\\chrome.exe.13.dmp"],
+        "chrome.exe",
+        ids
+      ),
+      ["C:\\d\\chrome.exe.12.dmp", "C:\\d\\chrome.exe.10.dmp"]
+    )
   })
 
   it.prop(
