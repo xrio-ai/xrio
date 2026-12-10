@@ -226,6 +226,22 @@ export interface RefusedPageOptions<P> {
   readonly pageRefused?: (refusal: PageRefusal) => P
 }
 
+/**
+ * How a Fetch of one page ends when its Site's limits give its first attempt
+ * no turn before the time for its page runs out (`NoTurnInTime.bySiteLimits`),
+ * as when a refusal's `Retry-After` holds the Site past it, for a caller that
+ * tells that apart from the other ways a first attempt does not begin in its
+ * time, as a Session not prepared in it, or a page whose opening took that
+ * time: `H` is the error it ends with then.
+ */
+export interface HeldPageOptions<H> {
+  /**
+   * The error such a Fetch ends with, given the `Timeout`, with no `meta`,
+   * that it ends with otherwise.
+   */
+  readonly pageHeld?: (timeout: Timeout) => H
+}
+
 /** A page a Fetch was served and refuses to read, as `RefusedPageOptions.pageRefused` is given it. */
 export interface PageRefusal {
   /**
@@ -508,6 +524,12 @@ export class Fetcher extends Context.Service<Fetcher, {
    * the Fetcher reads, and a response that is no page (`RefusedPageOptions`).
    * Every other `InvalidRequest` is the request's own, and stays one.
    *
+   * A caller that gives `pageHeld` has its own error, in place of `Timeout`,
+   * for a Fetch whose first attempt its Site's limits give no turn in the
+   * time for its page (`HeldPageOptions`); one that ends with `Timeout`
+   * before any attempt began for another reason, as a Session not prepared
+   * in that time, still ends with it.
+   *
    * Each attempt is one of its Site's requests, under the politeness limits
    * (`Politeness`): it waits for its turn, though one the browser fails
    * before its page is asked for sends nothing. A Fetch whose first attempt gets
@@ -544,10 +566,14 @@ export class Fetcher extends Context.Service<Fetcher, {
    * page could not be set up or had no turn, carries none, though its
    * Session used some.
    */
-  readonly fetch: <E = never, P extends { readonly _tag: string } = never>(
+  readonly fetch: <
+    E = never,
+    P extends { readonly _tag: string } = never,
+    H extends { readonly _tag: string } = never
+  >(
     request: FetchRequest,
-    options?: FetchOptions & PageRedirectOptions<E> & RefusedPageOptions<P>
-  ) => Effect.Effect<FetchResponse, FetchError | E | P>
+    options?: FetchOptions & PageRedirectOptions<E> & RefusedPageOptions<P> & HeldPageOptions<H>
+  ) => Effect.Effect<FetchResponse, FetchError | E | P | H>
   /**
    * Fetches as `fetch` does, for a caller that would rather have a page late
    * than not at all and can ask for it again, as the job queue can: a page
@@ -5553,13 +5579,23 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ))
     })
 
-  const fetch = <E = never, P extends { readonly _tag: string } = never>(
+  const fetch = <
+    E = never,
+    P extends { readonly _tag: string } = never,
+    H extends { readonly _tag: string } = never
+  >(
     request: FetchRequest,
-    options: FetchOptions & PageRedirectOptions<E> & RefusedPageOptions<P> = {}
+    options: FetchOptions & PageRedirectOptions<E> & RefusedPageOptions<P> & HeldPageOptions<H> = {}
   ) =>
     withRedirectJudge(
       options.judgeRedirect,
-      (mayFollow) => runWithId(request, options, (error) => Effect.fail(noTurn(request)(error)), mayFollow)
+      (mayFollow) =>
+        runWithId(request, options, (error): Effect.Effect<never, Timeout | H> => {
+          const timeout = noTurn(request)(error)
+          return Effect.fail(
+            options.pageHeld !== undefined && error.bySiteLimits ? options.pageHeld(timeout) : timeout
+          )
+        }, mayFollow)
     )
 
   const fetchUnlessHeld = <E = never>(

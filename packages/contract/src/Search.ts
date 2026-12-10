@@ -85,10 +85,12 @@ const SearchQuery = Schema.String.check(
  * return the results they list, as rich results, never the content of the
  * pages they link to, which is a Fetch's. Each results page is fetched as a
  * Fetch is, in a Fresh Session, under the Retry Rules and the politeness
- * limits of the backend's Site. A page the site refused is never a result:
- * when the Retry Rules have no attempt left for it, the Search ends with
- * `Blocked`, unless it is tried once more on another backend, as `backend`
- * says, in which case the Search ends as that backend's does.
+ * limits of the backend's Site. A page the site refused is never a result.
+ * One read first as the server sent it, in `http` Mode, is fetched once
+ * more as a browser builds it, in a new Session. When the Retry Rules have
+ * no attempt left for one a browser built, the Search ends with `Blocked`,
+ * unless it is tried once more on another backend, as `backend` says, in
+ * which case the Search ends as that backend's does.
  *
  * Decoding this schema leaves out any other field a request names, so an
  * interface decodes a request with `decodeSearchRequest`, which refuses it.
@@ -129,21 +131,36 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
   /**
    * The Search Backend to search with, and no other. Without one, the
    * backend the Engine's settings name, and no other, and without that, the
-   * Engine's own, in which case a Search its site refuses is tried once more
-   * on another backend; the result's `meta.backend` says which answered.
+   * Engine's own, in which case a Search its site refuses, whose results
+   * page cannot be read, or whose results page the site's limits, as a
+   * refusal's `Retry-After`, hold past the time it has left, is tried once
+   * more on another backend; the result's `meta.backend` says which answered.
    */
   backend: Schema.optionalKey(
     described(
       SearchBackendName,
-      "The Search Backend to search with, and no other. Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its site refuses is tried once more on another backend; the answer's meta.backend names the one that answered"
+      "The Search Backend to search with, and no other. Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried once more on another backend; the answer's meta.backend names the one that answered"
     )
   ),
   /**
    * How long the Search may take, in milliseconds, from 1,000 to 290,000,
    * 60,000 by default, every results page and attempt included. A Search
-   * still running then ends with `Timeout`.
+   * still running then ends with `Timeout`. With less than 10 seconds, every
+   * results page is read as a browser builds it. With 10 seconds or more,
+   * the Fetch of a first page read first as the server sends it is given at
+   * most a fifth of the time, and the page is read after it, so that a
+   * Search whose browser pages would have ended within the time the page as
+   * sent took, its Fetch and its reading, can end with `Timeout` where one
+   * with no page as sent would have answered.
    */
-  timeoutMs: timeoutMsField("How long the Search may take, in milliseconds, every results page and attempt included")
+  timeoutMs: timeoutMsField(
+    "How long the Search may take, in milliseconds, every results page and attempt included. A Search with less "
+      + "than 10 seconds reads every results page as a browser builds it. With 10 seconds or more, the Fetch of a "
+      + "first page read first as the server sends it, in http mode, is given at most a fifth of the Search's time, "
+      + "and the page is read after it. A Search whose pages a browser builds would have ended within the time the "
+      + "page as sent took, its Fetch and its reading, can then end with timeout where one that read no page as sent "
+      + "would have answered"
+  )
 }) {}
 
 /**
@@ -221,7 +238,13 @@ export const SearchResult = Schema.Struct({
 })
 export type SearchResult = typeof SearchResult.Type
 
-/** What a Search found: its results, and what the results page showed beside them, as text. */
+/**
+ * What a Search found: its results, and what the results page showed beside
+ * them, as text. The extras, an answer box, questions people also ask,
+ * related searches and a result's sitelinks, come only when the page the
+ * backend sent carries them. A backend may send a page with its results
+ * alone, and the Search then returns those results without them.
+ */
 export const SearchData = Schema.Struct({
   results: described(
     Schema.Array(SearchResult).check(Schema.isMaxLength(maxSearchLimit)),

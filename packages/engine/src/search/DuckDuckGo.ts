@@ -463,6 +463,8 @@ const readDocument = (document: Document, { scripts, url }: FetchedPage): PageRe
 export const duckDuckGo: SearchBackend & { readonly name: "duckduckgo" } = {
   name: "duckduckgo",
   mode: "headless",
+  // Its results page builds its results with scripts, and shows more only as a button is pressed.
+  readsSentPage: false,
   pageUrl: resultsPageUrl,
   pageActions,
   read: readHtmlWith(readDocument),

@@ -444,9 +444,12 @@ export class SearchGroup extends HttpApiGroup.make("search").add(
     OpenApi.Description,
     `${bodyBound} The request may name the Search Backend to search with, and no other is tried; without one, the `
       + "Engine's settings name it, and no other is tried, or else the Engine takes its own, in which case a Search "
-      + "its site refuses is tried once more on another backend. The answer's meta.backend names the backend that "
-      + "answered. A results page the site refused is never a result: the Search ends with blocked instead, unless "
-      + "it is tried once more on another backend, in which case it ends as the Search there does."
+      + "its site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's "
+      + "Retry-After, hold past the time it has left, is tried once more on another backend. The answer's "
+      + "meta.backend names the backend that answered. A results page the site refused is never a result. One read first as the server sent it, in http "
+      + "mode, is fetched once more as a browser builds it, in a new Session; one a browser built that the site "
+      + "refused ends the Search with blocked, unless it is tried once more on another backend, in which case it ends "
+      + "as the Search there does."
   )
 ) {}
 

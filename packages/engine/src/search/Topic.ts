@@ -372,6 +372,14 @@ const plainQuery = (text: string) => normalized(text).replace(/\s+/gu, " ").trim
  * every number of the query flagged 9 of the 259 below, all for a query
  * whose answers do not restate its number (`2000 meters`).
  *
+ * Results about something else that share most of the query's words, as
+ * nightclubs in a city are for night trains to it, pass. No rule on words
+ * told them apart without flagging clean pages: requiring every word of the
+ * query to be held by some result flagged 44 of the 259 below, for words
+ * their answers need not restate, as `page`, `when` or `price`. No page of
+ * another query's results that shared the query's words was seen among the
+ * pages measured.
+ *
  * As measured on results pages read as the server sent them: on every
  * page of another query's results, no result held a word of the query. The
  * pages where half of the query's words or fewer were held by any result

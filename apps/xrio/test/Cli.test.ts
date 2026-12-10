@@ -519,7 +519,7 @@ const unreadableRefusal =
  */
 const searchBackendDescription =
   "The Search Backend a Search whose request names none searches on, and no other: bing or duckduckgo; "
-  + "without it, the Engine's own, in which case a Search its site refuses is tried once more on another backend"
+  + "without it, the Engine's own, in which case a Search its site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried once more on another backend"
 
 /** The line of a command's help that describes `--search-backend`, without its indent and the space before the text. */
 const helpLine = (help: string) =>

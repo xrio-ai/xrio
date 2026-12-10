@@ -293,6 +293,56 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         })
     )
 
+    // The wrapper is a bash script, which Windows does not run.
+    it.effect.skipIf(process.platform === "win32")(
+      "ends a Fetch with Timeout, not its caller's error for a page its Site's limits hold, when opening its page takes the page's time",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { origin } = yield* site
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const checked = `${directory}/checked`
+          // The Exit IP check's endpoint, which marks that the check asked it, so that the next page the browser is
+          // asked to open is the Fetch's own.
+          const tracing = createServer((_, response) => {
+            writeFileSync(checked, "")
+            response.writeHead(200, { "content-type": "text/plain" }).end("ip=93.184.216.34\nloc=de\n")
+          })
+          const trace = `http://127.0.0.1:${yield* listen(tracing, new Set())}/trace`
+          // The Fetch's page is opened only after 9 s, as a browser slow to answer would open it: past the page's
+          // deadline, 8 s in, and within the Fetch's time, so that its turn among its Site's requests finds no time
+          // left, which no limit of the Site's made.
+          const wrapper = yield* browserReadingThrough(directory, [
+            "my $slowed = 0;",
+            "while (my $message = <STDIN>) {",
+            String.raw`  if (!$slowed && -e $ARGV[0] && $message =~ /"method":"Target\.createTarget"/) {`,
+            "    $slowed = 1;",
+            `    sleep ${9 * timeScale};`,
+            "  }",
+            "  print $message;",
+            "}"
+          ], checked)
+          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: trace }))
+          // 20 s, of which a Screenshot of the whole page keeps half, and reading and rendering a tenth: the page's
+          // deadline is 8 s in.
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({
+                url: `${origin}/article`,
+                mode: "headless",
+                timeoutMs: 20_000 * timeScale,
+                screenshot: { area: "page" }
+              }),
+              { pageHeld: (timeout) => ({ _tag: "HeldBySite" as const, timeout }) }
+            )
+          )
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "Timeout" ? error.message.endsWith(": no time was left for the request") : ""],
+            ["Timeout", true]
+          )
+        })
+    )
+
     it.effect(
       "ends a Fetch with the attempt before when the browser holds the next Session once its BrowserContext is made, and disposes of it after",
       () =>

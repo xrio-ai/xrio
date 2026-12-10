@@ -185,7 +185,50 @@ describe("RestApi", () => {
   it("says which attempt a blocked error's details are of, when the time ran out during one the site had not answered", () => {
     assert.strictEqual(spec.components.schemas["BlockedError"]?.description, blockedDescription)
     assert.include(blockedDescription, "the last attempt the site sent a response to")
+    // Only a page the site's limits hold stands for the refusal of the page as the server sent it, and only when
+    // that page was refused.
+    assert.include(
+      blockedDescription,
+      "When the site refused the page as the server sent it, and its limits, as that refusal's Retry-After, hold " +
+        "the page a browser builds"
+    )
     assert.include(blockedDescription, "count to the last attempt that began")
+  })
+
+  it("says that a Search's results page read as the server sent it and refused is fetched once more as a browser builds it", () => {
+    assert.include(
+      blockedDescription,
+      "Of a Search, a results page it read first as the server sent it, in http mode, that the site refused or that did not answer its query is fetched once more as a browser builds it"
+    )
+    const search = spec.paths["/v1/search"]?.post?.description ?? ""
+    assert.include(
+      search,
+      "One read first as the server sent it, in http mode, is fetched once more as a browser builds it"
+    )
+  })
+
+  it("says that a Search's blocked counts every page's attempts and may yet be answered on the next backend, and what its time does to the page as sent", () => {
+    assert.include(blockedDescription, "its attempts those of every page fetched for it")
+    assert.include(
+      blockedDescription,
+      "A Search that ends so on the Engine's own backend, neither its request nor the Engine's settings naming one, is tried once more on the next backend, and ends as it does there"
+    )
+    assert.include(
+      describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "timeoutMs"),
+      "A Search with less than 10 seconds reads every results page as a browser builds it"
+    )
+    assert.include(
+      describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "timeoutMs"),
+      "With 10 seconds or more, the Fetch of a first page read first as the server sends it, in http mode, is given "
+        + "at most a fifth of the Search's time, and the page is read after it"
+    )
+  })
+
+  it("says that a Search whose results page the site's limits hold past its time left is tried once more on another backend", () => {
+    const held = "whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is "
+      + "tried once more on another backend"
+    assert.include(describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "backend"), held)
+    assert.include(spec.paths["/v1/search"]?.post?.description ?? "", held)
   })
 
   it("asks every operation but the Engine's proof, its challenge and its stop for the Engine's key as a bearer token, and those for none", () => {

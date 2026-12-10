@@ -87,6 +87,13 @@ export class InvalidSiteLimits extends Schema.TaggedError<InvalidSiteLimits>()("
 export class NoTurnInTime extends Schema.TaggedError<NoTurnInTime>()("NoTurnInTime", {
   site: Schema.String,
   reason: Schema.String,
+  /**
+   * Whether the Site's limits kept the request from its turn or its start:
+   * its hold, the interval between its requests, or its requests in flight.
+   * False when only the request's deadline had come as it asked, as when the
+   * work before its start, such as opening its page, took its time.
+   */
+  bySiteLimits: Schema.Boolean,
   heldUntil: Schema.optionalKey(Schema.Number),
   heldForMs: Schema.optionalKey(Schema.Number)
 }) {}
@@ -370,13 +377,15 @@ const held = (site: Site, until: Monotonic.Moment, read: Monotonic.Readings) => 
   return new NoTurnInTime({
     site,
     reason: `its errors or its Retry-After hold it ${when}`,
+    bySiteLimits: true,
     heldUntil,
     heldForMs: until - read.now
   })
 }
 
 /** The failure of a request asked for once its deadline has come. */
-const noTimeLeft = (site: Site) => new NoTurnInTime({ site, reason: "no time was left for the request" })
+const noTimeLeft = (site: Site) =>
+  new NoTurnInTime({ site, reason: "no time was left for the request", bySiteLimits: false })
 
 /**
  * When a hold read at `now` ends, if it keeps a request from starting before
@@ -509,10 +518,15 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     }
   ): NoTurnInTime | undefined => {
     const until = holdPast(read.heldUntil, read.now, deadline)
+    // A hold read once the deadline has come is the Site's limits too, even
+    // one that came after the deadline, as when the request's page took that
+    // long to open while another request was refused: the Site refuses its
+    // requests then, so a caller that turns to another site for a page its
+    // Site holds does so rightly.
     if (until !== undefined) return held(site, until, read)
     if (read.now >= deadline) return noTimeLeft(site)
     if (read.nextStart !== undefined && read.nextStart >= deadline) {
-      return new NoTurnInTime({ site, reason: `its requests start ${limits.intervalMs} ms apart` })
+      return new NoTurnInTime({ site, reason: `its requests start ${limits.intervalMs} ms apart`, bySiteLimits: true })
     }
     return undefined
   }
@@ -608,7 +622,8 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
       site,
       reason: limits.maxInFlight === 1
         ? "its request in flight did not end in time"
-        : `none of its ${limits.maxInFlight} requests in flight ended in time`
+        : `none of its ${limits.maxInFlight} requests in flight ended in time`,
+      bySiteLimits: true
     })
   })
 

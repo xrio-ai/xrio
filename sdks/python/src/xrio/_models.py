@@ -458,7 +458,8 @@ class SearchOptions(TypedDict, total=False):
     """The Search Backend to search with, and no other.
 
     Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its
-    site refuses is tried once more on another backend.
+    site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's
+    Retry-After, hold past the time it has left, is tried once more on another backend.
     """
     timeout_ms: int
     """How long the Search may take, in milliseconds, from 1,000 to 290,000: 60,000 by default."""

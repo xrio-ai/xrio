@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Cause, Context, Effect, Exit, Layer, Logger, References, Schema, Tracer } from "effect"
+import { Cause, Clock, Context, Effect, Exit, FileSystem, Layer, Logger, References, Schema, Tracer } from "effect"
 import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
@@ -16,10 +16,12 @@ import * as UrlNaming from "../src/UrlNaming.ts"
 import { bingPage, type ShownResult } from "./BingPages.ts"
 import { failedPage, page } from "./BlockSite.ts"
 import { browserWith } from "./Browsers.ts"
+import { folderForWrapper } from "./BuildFolder.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
-import { makeFakeProxy, makeTextSite, makeTlsTextSite } from "./Servers.ts"
+import { makeFakeProxy, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
+import { timeScale } from "./TimeScale.ts"
 
 // A Search through the Engine's own Fetcher, in a browser, of results pages
 // a local site serves in the markup of the Bing backend's engine: the path
@@ -36,6 +38,19 @@ const results = (count: number, from = 1): Array<ShownResult> =>
     siteName: "Example",
     snippet: `About ${from + index}.`
   }))
+
+/**
+ * `count` results about `searched`, as their snippets say, so that a page of
+ * them read as the server sent it is read at once.
+ */
+const resultsAbout = (searched: string, count: number, from = 1): Array<ShownResult> =>
+  results(count, from).map((result) => ({ ...result, snippet: `About ${searched}, ${result.title}.` }))
+
+/**
+ * A query whose results page shows results about something else as the server sends it, and, once a browser has run
+ * its script, results titled for the query.
+ */
+const servedOffTopic = "lanterns along the canal"
 
 /** The path and query of the backend's results page `index`, from 0, for `searched`. */
 const pathOf = (index: number, searched = query) => {
@@ -333,9 +348,18 @@ const captchaRefusal = {
 const searchLayer = Layer.unwrap(Effect.gen(function*() {
   const { origin } = yield* makeTextSite({
     "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
-    [pathOf(0)]: html(bingPage({ results: results(10), next: true, relatedSearches: ["night ferries"] })),
-    [pathOf(1)]: html(bingPage({ results: results(10, 11) })),
-    [pathOf(0, relaunched)]: html(bingPage({ results: results(10) })),
+    [pathOf(0)]: html(bingPage({ results: resultsAbout(query, 10), next: true, relatedSearches: ["night ferries"] })),
+    [pathOf(1)]: html(bingPage({ results: resultsAbout(query, 10, 11) })),
+    [pathOf(0, relaunched)]: html(bingPage({ results: resultsAbout(relaunched, 10) })),
+    // Its results are about something else as the server sends them; a browser runs its script, which titles them
+    // with the query.
+    [pathOf(0, servedOffTopic)]: html(
+      bingPage({ results: results(10) }).replace(
+        "</body>",
+        `<script>for (const title of document.querySelectorAll("#b_results > li.b_algo h2 a")) `
+          + `title.textContent = "${servedOffTopic}, " + title.textContent</script></body>`
+      )
+    ),
     [duckDuckGoPathOf(manyResults)]: html(pressedForMore(70)),
     [duckDuckGoPathOf(fewResults)]: html(pressedForMore(25)),
     [duckDuckGoPathOf(repeatedResults)]: html(pressedForMore(25, { repeated: true })),
@@ -469,10 +493,20 @@ const exportedSpans = (received: ReadonlyArray<{ readonly path: string; readonly
 describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
   layer(searchLayer, { excludeTestServices: true })((it) => {
     it.effect(
-      "reads the results pages a browser built through the Fetcher into results, page after page",
+      "reads the first results page as the server sent it for a Search it can fill, and every page as a browser built it for one that wants more, into results",
       () =>
         Effect.gen(function*() {
           const searcher = yield* localSearcher
+          const filled = yield* searcher.search(new SearchRequest({ query, limit: 10, backend: "bing" }))
+          assert.deepStrictEqual(
+            filled.data.results.map((result) => result.position),
+            Array.from({ length: 10 }, (_, i) => i + 1)
+          )
+          assert.deepStrictEqual(filled.meta.pages.map((read) => [read.status, read.verdict, read.mode]), [
+            [200, "ok", "http"]
+          ])
+          // A Search that wants more results than the first page as the server sends it holds reads every page as a
+          // browser built it, the first among them.
           const { data, meta } = yield* searcher.search(new SearchRequest({ query, limit: 15, backend: "bing" }))
           assert.deepStrictEqual(
             data.results.map((result) => result.position),
@@ -483,7 +517,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             url: Schema.decodeSync(HttpUrl)("https://example.com/15"),
             title: "Result 15",
             siteName: "Example",
-            snippet: "About 15."
+            snippet: `About ${query}, Result 15.`
           })
           assert.deepStrictEqual(data.relatedSearches, ["night ferries"])
           assert.deepStrictEqual(meta.pages.map((read) => [read.status, read.verdict, read.mode]), [
@@ -491,6 +525,33 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             [200, "ok", "headless"]
           ])
           assert.isAbove(meta.cost.bytes, 0)
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "reads the results page a browser built when the page as the server sent it was about something else",
+      () =>
+        Effect.gen(function*() {
+          const searcher = yield* localSearcher
+          // The Mode of each attempt the Fetcher began, from its own line for it.
+          const modes: Array<unknown> = []
+          const logger = Logger.make((options) => {
+            if (String(options.message) === "The request's attempt began") {
+              modes.push(options.fiber.getRef(References.CurrentLogAnnotations).mode)
+            }
+          })
+          const { data, meta } = yield* searcher.search(new SearchRequest({ query: servedOffTopic, backend: "bing" }))
+            .pipe(Effect.provide(Logger.layer([logger])))
+          assert.deepStrictEqual(modes, ["http", "headless"])
+          // The results are the browser's, titled by the script it ran, and its page is the one read.
+          assert.deepStrictEqual(
+            data.results.map((result) => result.title),
+            results(10).map((result) => `${servedOffTopic}, ${result.title}`)
+          )
+          assert.deepStrictEqual(meta.pages.map((read) => [read.status, read.verdict, read.mode]), [
+            [200, "ok", "headless"]
+          ])
         }),
       { timeout: 120_000 }
     )
@@ -1021,6 +1082,123 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           assert.deepStrictEqual(retried[0], [1, "error"])
           assert.isAbove(retried.length, 1)
           for (const [, verdict] of retried.slice(1)) assert.strictEqual(verdict, "captcha")
+        }),
+      { timeout: 300_000 }
+    )
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true })("and a Site whose 429 holds it", (it) => {
+    it.effect(
+      "searches once more on the Engine's next backend when a 429 whose body has not come by the page as sent's time holds the first backend's Site",
+      () =>
+        Effect.gen(function*() {
+          const [firstBackend, nextBackend] = backendsByDefault
+          // The first backend's site, at 127.0.0.1, answers at once with a 429 and a Retry-After of ten minutes,
+          // whose body never ends. The Fetcher judges a refusal on its body, so the page as sent's Fetch ends with
+          // Timeout once its own time, a fifth of the Search's, runs out, and the Retry-After holds the Site past
+          // the Search's time, so that the page a browser builds gets no attempt.
+          const stalled = yield* makeStalledSite("Too many requests", {
+            status: 429,
+            headers: { "retry-after": "600" }
+          })
+          // The next backend's site, reached as localhost, a Site of its own, shows results.
+          const site = yield* makeTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+            [backendPathOf(nextBackend, query)]: html(pageOn[nextBackend](25))
+          })
+          const engine = yield* Layer.build(engineLayer({
+            echoEndpoint: `${site.origin}/trace`,
+            // Retry-After honored in full, as the settings may ask.
+            siteLimits: { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0, honorRetryAfter: true }
+          }))
+          const fetcher = Context.get(engine, Fetcher)
+          const firstHost = backends[firstBackend].pageUrl({ query, page: 0 }).host
+          const origins = { first: new URL(stalled.origin).origin, next: site.origin.replace("127.0.0.1", "localhost") }
+          const searcher = yield* Searcher.make((request, options) => {
+            const url = new URL(request.url)
+            const origin = url.host === firstHost ? origins.first : origins.next
+            const fields = Schema.encodeSync(FetchRequest)(request)
+            return fetcher.fetch(
+              Schema.decodeSync(FetchRequest)({ ...fields, url: `${origin}${url.pathname}${url.search}` }),
+              options
+            )
+          })
+          const { data, meta } = yield* searcher.search(
+            new SearchRequest({ query, timeoutMs: 60_000 * timeScale })
+          )
+          assert.strictEqual(meta.backend, nextBackend)
+          assert.strictEqual(data.results.length, 10)
+          // The page as sent's one request; the page a browser builds made none.
+          assert.strictEqual(stalled.requests(), 1)
+        }),
+      { timeout: 300_000 }
+    )
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true })("and a browser that never finishes launching", (it) => {
+    // The wrapper is a shell script, which Windows does not run as a browser.
+    it.effect.skipIf(process.platform === "win32")(
+      "ends a Search with the Timeout of its Session not prepared in time, trying no other backend, when the browser never finishes launching",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const [firstBackend, nextBackend] = backendsByDefault
+          // A browser that launches once: its wrapper replaces itself, as it starts the browser, with one that
+          // starts nothing and never ends, until the Engine stops it. With one Session per browser, the page as
+          // sent has the first browser, and every later Session waits for a launch that never ends, so it is not
+          // prepared in its page's time: this machine's state, which the next backend's Session would meet too.
+          const wrapper = `${yield* folderForWrapper(executablePath ?? "")}/browser`
+          yield* fileSystem.writeFileString(
+            wrapper,
+            [
+              "#!/bin/sh",
+              `printf '#!/bin/sh\\nexec sleep 600\\n' > "$0.next" && chmod 755 "$0.next" && mv "$0.next" "$0"`,
+              `exec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@"`
+            ].join("\n") + "\n"
+          )
+          yield* fileSystem.chmod(wrapper, 0o755)
+          // The first backend's page as sent is no results page, so that it is asked for again as a browser builds
+          // it; the next backend's site, reached as localhost, a Site of its own, would show results.
+          const site = yield* makeTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+            [backendPathOf(firstBackend, query)]: html("<html><body><p>Something else</p></body></html>"),
+            [backendPathOf(nextBackend, query)]: html(pageOn[nextBackend](25))
+          })
+          const engine = yield* Layer.build(engineLayer({
+            browser: wrapper,
+            echoEndpoint: `${site.origin}/trace`,
+            browserLimits: { sessionsPerBrowser: 1 }
+          }))
+          const fetcher = Context.get(engine, Fetcher)
+          const firstHost = backends[firstBackend].pageUrl({ query, page: 0 }).host
+          const origins = { first: site.origin, next: site.origin.replace("127.0.0.1", "localhost") }
+          // The backend of each results page the Search asked for.
+          const asked: Array<SearchBackendName> = []
+          const searcher = yield* Searcher.make((request, options) => {
+            const url = new URL(request.url)
+            const backend = url.host === firstHost ? firstBackend : nextBackend
+            asked.push(backend)
+            const fields = Schema.encodeSync(FetchRequest)(request)
+            return fetcher.fetch(
+              Schema.decodeSync(FetchRequest)({
+                ...fields,
+                url: `${backend === firstBackend ? origins.first : origins.next}${url.pathname}${url.search}`
+              }),
+              options
+            )
+          })
+          const timeoutMs = 20_000 * timeScale
+          const started = yield* Clock.currentTimeMillis
+          const error = yield* Effect.flip(searcher.search(new SearchRequest({ query, timeoutMs })))
+          // The first backend's page as the server sends it, then as a browser builds it, whose Session was not
+          // prepared in time: the Search ends with that page's own Timeout, before its deadline, and asks the next
+          // backend for nothing.
+          assert.deepStrictEqual(asked, [firstBackend, firstBackend])
+          assert.deepStrictEqual(
+            [error._tag, error.message],
+            ["Timeout", "The Session to load the results page was not prepared in the page's time"]
+          )
+          assert.isBelow((yield* Clock.currentTimeMillis) - started, timeoutMs)
         }),
       { timeout: 300_000 }
     )

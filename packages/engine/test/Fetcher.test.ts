@@ -2859,6 +2859,7 @@ describe("heldOrNoTurn", () => {
       const error = new Politeness.NoTurnInTime({
         site: "shop.test",
         reason: "its errors or its Retry-After hold it",
+        bySiteLimits: true,
         heldUntil: wallNow + 30_000,
         heldForMs: 30_000
       })

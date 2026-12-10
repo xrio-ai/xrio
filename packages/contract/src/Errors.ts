@@ -136,8 +136,15 @@ export const blockedDescription =
   "the last attempt that began. An attempt the site sent nothing to, as one the network or the browser failed before " +
   "any response came, does not count as answered; one that got a response, a redirect's included, does, however it " +
   "ended. A redirect counts only when the network received it in that attempt: one the browser made itself, as to " +
-  "upgrade a request to HTTPS, or took from its cache, does not. A Search whose results page, fetched twice, did not answer its query ends with blocked too: its status is the " +
-  "second page's, and its attempts those of both"
+  "upgrade a request to HTTPS, or took from its cache, does not. Of a Search, a results page it read first as the " +
+  "server sent it, in http mode, that the site refused or that did not answer its query is fetched once more as a " +
+  "browser builds it, as is a page a browser built that did not answer its query. The Search then ends with " +
+  "blocked when the site refused the page a browser built, as a Fetch does, or when the page fetched once more " +
+  "did not answer its query either: its status is then that page's, and its attempts those of every page fetched " +
+  "for it. When the site refused the page as the server sent it, and its limits, as that refusal's Retry-After, " +
+  "hold the page a browser builds past the Search's time, so that it gets no attempt, the Search ends with that " +
+  "refusal. A Search that ends so on the Engine's own backend, neither its request nor the Engine's settings " +
+  "naming one, is tried once more on the next backend, and ends as it does there"
 
 /**
  * The site refused the page: the last attempt the site sent a response to
@@ -162,14 +169,16 @@ export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
   verdict: BlockVerdict,
   /**
    * Of a Fetch, the HTTP status of that attempt's response; of a Search's
-   * own, the second results page's.
+   * own, the last results page's.
    */
   status: Schema.Int,
   /**
    * Of a Fetch, every attempt it made, the first included, whatever each
    * ended with, to the last that began: an attempt the site sent no response
-   * to before the request's time ran out among them. Of a Search's own, the
-   * attempts of both its results pages' Fetches.
+   * to before the request's time ran out among them. Of a Search, the
+   * attempts of every Fetch of the results page it ended on, the page read
+   * first as the server sent it included, whether the site refused the last
+   * of them or none of them answered the query.
    */
   attempts: Schema.Int,
   /**
