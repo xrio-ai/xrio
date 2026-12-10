@@ -25,6 +25,7 @@ import { dirname, join, sep, win32 } from "node:path"
 import { fileURLToPath } from "node:url"
 import { homeVariableOf, RelativeHome, replacementMeaning } from "xrio-contract"
 import { exitCodes } from "../src/ExitCode.ts"
+import { printableLine } from "../src/Output.ts"
 import { rootOf, SkillPlacing, skillSource, stamped, writtenBy, writtenUnchanged } from "../src/SkillCommand.ts"
 import { deniedMark } from "./Denials.ts"
 import { xrio } from "./Xrio.ts"
@@ -197,7 +198,7 @@ describe("xrio skill install", () => {
       for (const args of [["--tool", "claude"], ["--tool", "claude", "--force"]]) {
         const ran = yield* install(home, args)
         assert.strictEqual(ran.code, exitCodes.invalid_request, args.join(" "))
-        assert.include(ran.stderr, `${join(home, claude)} is a folder: remove it`)
+        assert.include(ran.stderr, `${printableLine(join(home, claude))} is a folder: remove it`)
       }
       assert.isTrue(lstatSync(join(home, claude)).isDirectory())
       assert.deepStrictEqual(readdirSync(join(home, dirname(claude))), ["SKILL.md"])
@@ -215,7 +216,7 @@ describe("xrio skill install", () => {
         const ran = yield* install(home, ["--tool", "claude"])
         chmodSync(skillFolder, 0o755)
         assert.strictEqual(ran.code, exitCodes.internal)
-        assert.include(ran.stderr, `this user may not write in ${skillFolder}`)
+        assert.include(ran.stderr, `this user may not write in ${printableLine(skillFolder)}`)
         assert.deepStrictEqual(readdirSync(skillFolder), ["SKILL.md"])
         assert.strictEqual(readFileSync(join(home, claude), "utf8"), earlierSkill("An earlier release's text.\n"))
       }).pipe(Effect.scoped)
@@ -264,7 +265,9 @@ describe("xrio skill install", () => {
       assert.strictEqual(ran.stdout, `Claude Code: ${join(home, claude)} is up to date\n`)
       assert.strictEqual(
         ran.stderr,
-        `xrio: ${home} has its group's write bit set: its group can change the skills Claude Code reads there\n`
+        `xrio: ${
+          printableLine(home)
+        } has its group's write bit set: its group can change the skills Claude Code reads there\n`
       )
     }).pipe(Effect.scoped))
 
@@ -283,7 +286,7 @@ describe("xrio skill install", () => {
         assert.strictEqual(
           refused.stderr,
           `xrio: the skill for Claude Code was not installed: ${
-            join(home, claude)
+            printableLine(join(home, claude))
           } is not a skill file xrio skill install wrote: give --force to replace it, or move it away\n`
         )
         assert.strictEqual(readFileSync(join(home, claude), "utf8"), "a person's own skill\n")
@@ -300,7 +303,10 @@ describe("xrio skill install", () => {
         const ran = yield* install(home, ["--tool", "claude"])
         chmodSync(join(home, dirname(claude)), 0o755)
         assert.strictEqual(ran.code, exitCodes.invalid_request)
-        assert.include(ran.stderr, `${join(home, dirname(claude))} lets any user put a file in it, a sticky folder too`)
+        assert.include(
+          ran.stderr,
+          `${printableLine(join(home, dirname(claude)))} lets any user put a file in it, a sticky folder too`
+        )
         assert.deepStrictEqual(readdirSync(join(home, dirname(claude))), [])
       }).pipe(Effect.scoped)
   )
@@ -366,7 +372,9 @@ describe("xrio skill install", () => {
         const skills = join(home, ".claude", "skills")
         assert.strictEqual(
           ran.stderr,
-          `xrio: ${skills} has its group's write bit set: its group can change the skills Claude Code reads there\n`
+          `xrio: ${
+            printableLine(skills)
+          } has its group's write bit set: its group can change the skills Claude Code reads there\n`
         )
       }).pipe(Effect.scoped)
   )
@@ -381,7 +389,7 @@ describe("xrio skill install", () => {
         const ran = yield* install(home, ["--tool", "claude", "--force"])
         chmodSync(join(home, claude), 0o755)
         assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
-        assert.include(ran.stderr, `${join(home, claude)} is a folder: remove it`)
+        assert.include(ran.stderr, `${printableLine(join(home, claude))} is a folder: remove it`)
         assert.isTrue(lstatSync(join(home, claude)).isDirectory())
       }).pipe(Effect.scoped)
   )
@@ -402,7 +410,9 @@ describe("xrio skill install", () => {
         const skills = join(home, ".claude", "skills")
         assert.strictEqual(
           ran.stderr,
-          `xrio: ${skills} has its group's write bit set: its group can change the skills Claude Code reads there\n`
+          `xrio: ${
+            printableLine(skills)
+          } has its group's write bit set: its group can change the skills Claude Code reads there\n`
         )
       }).pipe(Effect.scoped)
   )
@@ -417,7 +427,9 @@ describe("xrio skill install", () => {
       const own = join(home, dirname(claude))
       assert.strictEqual(
         ran.stderr,
-        `xrio: ${own} has its group's write bit set: its group can change the skills Claude Code reads there\n`
+        `xrio: ${
+          printableLine(own)
+        } has its group's write bit set: its group can change the skills Claude Code reads there\n`
       )
     }).pipe(Effect.scoped))
 
@@ -455,7 +467,10 @@ describe("xrio skill install", () => {
         const ran = yield* install(home, ["--tool", "claude"])
         chmodSync(join(home, ".claude"), 0o755)
         assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
-        assert.include(ran.stderr, `${join(home, ".claude")}: this user may not look in a folder on its path (EACCES)`)
+        assert.include(
+          ran.stderr,
+          `${printableLine(join(home, ".claude"))}: this user may not look in a folder on its path (EACCES)`
+        )
         assert.deepStrictEqual(entries(home), ["folder .claude"])
       }).pipe(Effect.scoped)
   )
@@ -590,7 +605,7 @@ describe("xrio skill install", () => {
         chmodSync(home, 0o707)
         const ran = yield* install(home)
         assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
-        assert.include(ran.stderr, `${home} has the write bit set for any user`)
+        assert.include(ran.stderr, `${printableLine(home)} has the write bit set for any user`)
         assert.include(ran.stderr, "install the skill in a folder only you can change")
         assert.deepStrictEqual(entries(home), [])
       }).pipe(Effect.scoped)
@@ -611,7 +626,9 @@ describe("xrio skill install", () => {
         assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
         assert.include(
           ran.stderr,
-          `xrio: ${home} has its group's write bit set: its group can change the skills Claude Code reads there\n`
+          `xrio: ${
+            printableLine(home)
+          } has its group's write bit set: its group can change the skills Claude Code reads there\n`
         )
         assert.include(ran.stderr, "xrio: cannot write to stdout")
       }).pipe(Effect.scoped)
@@ -630,9 +647,11 @@ describe("xrio skill install", () => {
         assert.strictEqual(readFileSync(join(home, claude), "utf8"), installed)
         assert.strictEqual(
           ran.stderr,
-          `xrio: ${home} has its group's write bit set: its group can change the skills Claude Code reads there\n`
+          `xrio: ${
+            printableLine(home)
+          } has its group's write bit set: its group can change the skills Claude Code reads there\n`
             + `xrio: ${
-              join(home, ".claude")
+              printableLine(join(home, ".claude"))
             } has its group's write bit set: its group can change the skills Claude Code reads there\n`
         )
         // The folders it makes itself are never writable by their group.
@@ -764,7 +783,9 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       assert.strictEqual(ran.code, exitCodes.invalid_request)
       assert.include(
         ran.stderr,
-        `${join(home, ".claude")}: its access list lets S-1-1-0 (Everyone) write in it or its attributes, rename or `
+        `${
+          printableLine(join(home, ".claude"))
+        }: its access list lets S-1-1-0 (Everyone) write in it or its attributes, rename or `
           + "delete it or what it holds"
       )
       assert.deepStrictEqual(entries(home), ["folder .claude"])
@@ -777,7 +798,7 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       icacls(join(home, ".claude"), "/grant", `${everyone}:(WA)`)
       const ran = yield* install(home, ["--tool", "claude"])
       assert.strictEqual(ran.code, exitCodes.invalid_request)
-      assert.include(ran.stderr, `${join(home, ".claude")}: its access list lets S-1-1-0 (Everyone)`)
+      assert.include(ran.stderr, `${printableLine(join(home, ".claude"))}: its access list lets S-1-1-0 (Everyone)`)
       assert.deepStrictEqual(entries(home), ["folder .claude"])
     }).pipe(Effect.scoped))
 
@@ -790,7 +811,9 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       assert.strictEqual(ran.code, exitCodes.invalid_request)
       assert.include(
         ran.stderr,
-        `${join(home, dirname(claude))}: its access list lets S-1-1-0 (Everyone) add a file or a folder to it`
+        `${
+          printableLine(join(home, dirname(claude)))
+        }: its access list lets S-1-1-0 (Everyone) add a file or a folder to it`
       )
       assert.deepStrictEqual(readdirSync(join(home, dirname(claude))), [])
     }).pipe(Effect.scoped))
@@ -810,7 +833,9 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       assert.strictEqual(skills.code, exitCodes.invalid_request)
       assert.include(
         skills.stderr,
-        `${join(home, ".claude", "skills")}: its access list lets S-1-1-0 (Everyone) add a file or a folder to it`
+        `${
+          printableLine(join(home, ".claude", "skills"))
+        }: its access list lets S-1-1-0 (Everyone) add a file or a folder to it`
       )
       assert.deepStrictEqual(readdirSync(join(home, ".claude", "skills")), [])
     }).pipe(Effect.scoped))
@@ -822,7 +847,10 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       icacls(home, "/grant", `${everyone}:(OI)(CI)(IO)(M)`)
       const ran = yield* install(home, ["--tool", "claude"])
       assert.strictEqual(ran.code, exitCodes.invalid_request)
-      assert.include(ran.stderr, `${join(home, ".claude")}: as made, its access list lets S-1-1-0 (Everyone)`)
+      assert.include(
+        ran.stderr,
+        `${printableLine(join(home, ".claude"))}: as made, its access list lets S-1-1-0 (Everyone)`
+      )
       assert.deepStrictEqual(entries(home), [])
     }).pipe(Effect.scoped))
 
@@ -836,7 +864,9 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       assert.strictEqual(ran.code, exitCodes.invalid_request)
       assert.include(
         ran.stderr,
-        `${join(home, dirname(claude))}: what it passes on to a file made in it: its access list lets S-1-1-0 `
+        `${
+          printableLine(join(home, dirname(claude)))
+        }: what it passes on to a file made in it: its access list lets S-1-1-0 `
           + "(Everyone) write to it"
       )
       assert.deepStrictEqual(readdirSync(join(home, dirname(claude))), [])
@@ -850,7 +880,10 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       icacls(join(home, claude), "/grant", `${everyone}:(W)`)
       const kept = yield* install(home, ["--tool", "claude"])
       assert.strictEqual(kept.code, exitCodes.invalid_request)
-      assert.include(kept.stderr, `${join(home, claude)}: its access list lets S-1-1-0 (Everyone) write to it`)
+      assert.include(
+        kept.stderr,
+        `${printableLine(join(home, claude))}: its access list lets S-1-1-0 (Everyone) write to it`
+      )
       assert.include(kept.stderr, "give --force to replace it")
       const forced = yield* install(home, ["--tool", "claude", "--force"])
       assert.strictEqual(forced.code, 0, forced.stderr)
@@ -879,7 +912,9 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
           assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
           assert.include(
             ran.stderr,
-            `${join(home, claude)}: its owner, access list and contents could not be read: ${reason}: move it away, `
+            `${
+              printableLine(join(home, claude))
+            }: its owner, access list and contents could not be read: ${reason}: move it away, `
               + "or make it readable to this user, and run xrio skill install again"
           )
           assert.strictEqual(readFileSync(join(home, claude), "utf8"), "kept\n")
@@ -905,7 +940,10 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       )
       const ran = yield* install(home, ["--tool", "claude"])
       assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
-      assert.include(ran.stderr, `${join(home, claude)}: the file written for it could not be read back by this user`)
+      assert.include(
+        ran.stderr,
+        `${printableLine(join(home, claude))}: the file written for it could not be read back by this user`
+      )
       assert.deepStrictEqual(readdirSync(join(home, dirname(claude))), [])
     }).pipe(Effect.scoped)
   })
@@ -919,7 +957,7 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       symlinkSync(join(elsewhere, "target.md"), join(home, claude), "file")
       const kept = yield* install(home, ["--tool", "claude"])
       assert.strictEqual(kept.code, exitCodes.invalid_request)
-      assert.include(kept.stderr, `${join(home, claude)} is not a skill file xrio skill install wrote`)
+      assert.include(kept.stderr, `${printableLine(join(home, claude))} is not a skill file xrio skill install wrote`)
       const forced = yield* install(home, ["--tool", "claude", "--force"])
       assert.strictEqual(forced.code, 0, forced.stderr)
       assert.isTrue(lstatSync(join(home, claude)).isFile())
@@ -935,7 +973,7 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       assert.strictEqual(folderMade.code, exitCodes.invalid_request)
       assert.include(
         folderMade.stderr,
-        `${join(home, ".claude", "skills")}: as made, it passes on nothing to a folder made in it`
+        `${printableLine(join(home, ".claude", "skills"))}: as made, it passes on nothing to a folder made in it`
       )
       assert.deepStrictEqual(entries(home), ["folder .claude"])
       rmSync(join(home, ".claude"), { recursive: true })
@@ -982,7 +1020,10 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
         const drive = yield* substituted(backing)
         const ran = yield* install(home, ["--tool", "claude"], home, `${drive}\\`)
         assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
-        assert.include(ran.stderr, `${drive}\\: its drive stands for ${realpathSync.native(join(parent, "target"))}`)
+        assert.include(
+          ran.stderr,
+          `${drive}\\: its drive stands for ${printableLine(realpathSync.native(join(parent, "target")))}`
+        )
         assert.include(ran.stderr, "name the folder by its own path")
         assert.deepStrictEqual(entries(join(parent, "target", "claude")), [])
         yield* Effect.sync(() => subst(drive, "/D"))
@@ -1017,7 +1058,9 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       assert.strictEqual(ran.code, exitCodes.invalid_request)
       assert.include(
         ran.stderr,
-        `${join(home, ".claude")} is a link or a junction, which xrio skill install does not follow on Windows`
+        `${
+          printableLine(join(home, ".claude"))
+        } is a link or a junction, which xrio skill install does not follow on Windows`
       )
       assert.deepStrictEqual(entries(elsewhere), [])
     }).pipe(Effect.scoped))
@@ -1030,7 +1073,7 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       symlinkSync(elsewhere, join(home, claude), "junction")
       const ran = yield* install(home, ["--tool", "claude", "--force"])
       assert.strictEqual(ran.code, exitCodes.invalid_request)
-      assert.include(ran.stderr, `${join(home, claude)} is a folder`)
+      assert.include(ran.stderr, `${printableLine(join(home, claude))} is a folder`)
       assert.isTrue(lstatSync(join(home, claude)).isSymbolicLink())
       assert.deepStrictEqual(entries(elsewhere), [])
     }).pipe(Effect.scoped))
@@ -1042,13 +1085,16 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       icacls(join(home, ".agents"), "/setowner", `*${localService}`)
       const folderOwned = yield* install(home, ["--tool", "codex"])
       assert.strictEqual(folderOwned.code, exitCodes.invalid_request)
-      assert.include(folderOwned.stderr, `${join(home, ".agents")}: it is owned by ${localService}, another account`)
+      assert.include(
+        folderOwned.stderr,
+        `${printableLine(join(home, ".agents"))}: it is owned by ${localService}, another account`
+      )
       mkdirSync(join(home, dirname(claude)), { recursive: true })
       writeFileSync(join(home, claude), "another's\n")
       icacls(join(home, claude), "/setowner", `*${localService}`)
       const fileOwned = yield* install(home, ["--tool", "claude", "--force"])
       assert.strictEqual(fileOwned.code, exitCodes.invalid_request)
-      assert.include(fileOwned.stderr, `${join(home, claude)} is another user's`)
+      assert.include(fileOwned.stderr, `${printableLine(join(home, claude))} is another user's`)
       assert.strictEqual(readFileSync(join(home, claude), "utf8"), "another's\n")
       // A file link of another account's, which the rename would replace: refused as the link's, not followed.
       const elsewhere = yield* folder
@@ -1058,7 +1104,7 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       icacls(join(home, claude), "/setowner", `*${localService}`, "/L")
       const linkOwned = yield* install(home, ["--tool", "claude", "--force"])
       assert.strictEqual(linkOwned.code, exitCodes.invalid_request)
-      assert.include(linkOwned.stderr, `${join(home, claude)} is another user's`)
+      assert.include(linkOwned.stderr, `${printableLine(join(home, claude))} is another user's`)
       assert.isTrue(lstatSync(join(home, claude)).isSymbolicLink())
       assert.strictEqual(readFileSync(join(elsewhere, "target.md"), "utf8"), "target\n")
     }).pipe(Effect.scoped))
@@ -1194,7 +1240,7 @@ describe("xrio skill install, where the system refuses a call that puts the file
       assert.strictEqual(refused.code, exitCodes.invalid_request, refused.stderr)
       assert.include(
         refused.stderr,
-        `${join(home, claude)}: the file written for it could not be read back by this user (EACCES)`
+        `${printableLine(join(home, claude))}: the file written for it could not be read back by this user (EACCES)`
       )
       assert.deepStrictEqual(readdirSync(skillFolder), [])
       const otherwise = yield* install(home, ["--tool", "claude"]).pipe(
@@ -1207,7 +1253,10 @@ describe("xrio skill install, where the system refuses a call that puts the file
         })
       )
       assert.strictEqual(otherwise.code, exitCodes.internal, otherwise.stderr)
-      assert.include(otherwise.stderr, `${join(home, claude)}: the file written for it reads back otherwise`)
+      assert.include(
+        otherwise.stderr,
+        `${printableLine(join(home, claude))}: the file written for it reads back otherwise`
+      )
       assert.deepStrictEqual(readdirSync(skillFolder), [])
       assert.strictEqual(refused.stdout + otherwise.stdout, "")
     }).pipe(Effect.scoped))
@@ -1233,7 +1282,9 @@ describe("xrio skill install, where the system refuses a call that puts the file
         assert.notInclude(ran.stderr, "was not installed")
         assert.include(
           ran.stderr,
-          `xrio: ${home} has its group's write bit set: its group can change the skills Claude Code reads there\n`
+          `xrio: ${
+            printableLine(home)
+          } has its group's write bit set: its group can change the skills Claude Code reads there\n`
         )
         // The file left, beside the skill file: the line names it by its whole path.
         const skillFolder = join(home, ".claude", "skills", "xrio")
@@ -1243,8 +1294,8 @@ describe("xrio skill install, where the system refuses a call that puts the file
         assert.notStrictEqual(name, "")
         assert.isTrue(
           ran.stderr.endsWith(
-            `xrio: ${join(skillFolder, name)}, the file ${
-              join(skillFolder, "SKILL.md")
+            `xrio: ${printableLine(join(skillFolder, name))}, the file ${
+              printableLine(join(skillFolder, "SKILL.md"))
             } was first written to, could not be removed (EIO): remove it\n`
           ),
           ran.stderr
@@ -1563,8 +1614,8 @@ describe("xrio skill install, where the system refuses a call that puts the file
       assert.include(ran.stderr, "could not be linked into place (EPERM): ")
       assert.isTrue(
         ran.stderr.endsWith(
-          `; and ${join(skillFolder, name)}, the file ${
-            join(skillFolder, "SKILL.md")
+          `; and ${printableLine(join(skillFolder, name))}, the file ${
+            printableLine(join(skillFolder, "SKILL.md"))
           } was first written to, could not be removed (EACCES): remove it\n`
         ),
         ran.stderr

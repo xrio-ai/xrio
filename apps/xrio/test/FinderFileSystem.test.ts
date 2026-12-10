@@ -17,7 +17,13 @@ import * as KeyFile from "../src/KeyFile.ts"
 import { printableLine } from "../src/Output.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
-import { aroundEntryRead, type EntryReadChange, onEntryReads, onFileSystem } from "./FileSystemChange.ts"
+import {
+  aroundEntryRead,
+  aroundFirstReadOnPath,
+  type EntryReadChange,
+  onEntryReads,
+  onFileSystem
+} from "./FileSystemChange.ts"
 import { xrio } from "./Xrio.ts"
 
 /**
@@ -116,16 +122,20 @@ const keyBackThenSlowLock = (directory: string, lockChecks: Array<number>): Entr
 }
 
 /**
- * Each read of the state directory at `directory` as it is opened slowed by
- * 500 ms, with `counted` called as each begins: its `stat`, or on Windows its
- * read through one handle (`aroundEntryRead`).
+ * The state directory at `directory` slowed by 500 ms as it is opened, with
+ * `counted` called as each slowed read begins: each `stat` of it; or on
+ * Windows, where judging it reads its parent first, the first read through
+ * one handle of it or of a folder above it (`aroundFirstReadOnPath`), so
+ * that the read that begins is the slowed one however long the others take.
  */
-const slowOpen = (directory: string, counted: () => void) =>
-  aroundEntryRead(
-    directory,
-    (read) => Effect.andThen(Effect.sync(counted), Effect.delay(read, Duration.millis(500))),
-    "stat"
-  )
+const slowOpen = (directory: string, counted: () => void): EntryReadChange => {
+  const slowed = <A, E>(read: Effect.Effect<A, E>) =>
+    Effect.andThen(Effect.sync(counted), Effect.delay(read, Duration.millis(500)))
+  return {
+    fileSystem: aroundEntryRead(directory, slowed, "stat").fileSystem,
+    entryCalls: aroundFirstReadOnPath(directory, slowed)
+  }
+}
 
 /**
  * A listener on 127.0.0.1 that answers every request at once with `503`,

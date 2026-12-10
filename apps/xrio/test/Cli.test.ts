@@ -645,7 +645,8 @@ describe("the Search Backend's setting", () => {
       )
       process.env["TMPDIR"] = temporary
       // Its own folders in one whose name holds every name too, with a format character between two, which a line
-      // writes escaped: none of it is shown either.
+      // writes escaped. config show writes paths under it, which are masked, in each form a line writes them, before
+      // the names are counted.
       const root = join(yield* tempFolder, "bing\u200Educkduckgo-google")
       yield* fileSystem.makeDirectory(root)
       assert.notInclude(namings(root), 0)
@@ -708,7 +709,7 @@ describe("xrio's settings", () => {
         { source: "--site-max-in-flight", value: "5" }
       )
       const ran = yield* xrio(["config", "show", "--config", file])
-      assert.include(ran.stdout, `Config file: ${JSON.stringify(file)}\n`)
+      assert.include(ran.stdout, `Config file: ${jsonLine(file)}\n`)
       assert.strictEqual(ran.code, 0)
     }).pipe(Effect.scoped))
 
@@ -1209,7 +1210,10 @@ describe("xrio's settings", () => {
         const mistaken = yield* configFile(`playbooks:\n  pinnedModes:\n    ${pins}\n`)
         const refused = yield* xrio(["config", "show", "--config", mistaken])
         assert.strictEqual(refused.code, usageError, pins)
-        assert.include(refused.stderr, `playbooks.pinnedModes in ${mistaken} cannot be used: its entry 1`)
+        assert.include(
+          refused.stderr,
+          `playbooks.pinnedModes in ${printableLine(mistaken)} cannot be used: its entry 1`
+        )
         assert.notInclude(refused.stdout + refused.stderr, "secret-password")
       }
       const pinned = yield* configFile("playbooks:\n  pinnedModes:\n    example.com: headed\n")
@@ -1544,6 +1548,20 @@ describe("xrio's settings", () => {
       }
     }).pipe(Effect.scoped))
 
+  it.effect("names the file of a refused setting as a line writes it, a backslash before a u doubled", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      // On Windows the backslash before user-temp is the separator; elsewhere it is a character of the folder's name.
+      const folder = join(yield* tempFolder, process.platform === "win32" ? "user-temp" : "a\\user-temp")
+      yield* fileSystem.makeDirectory(folder)
+      const file = join(folder, "xrio.yaml")
+      yield* fileSystem.writeFileString(file, "proxy:\n")
+      const ran = yield* xrio(["config", "show", "--config", file])
+      assert.strictEqual(ran.code, usageError, ran.stderr)
+      assert.include(ran.stderr, `proxy in ${printableLine(file)} cannot be used: it has no value`)
+      assert.include(ran.stderr, "\\\\user-temp")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("refuses an empty path, or one with a NUL, naming where it came from", () =>
     Effect.gen(function*() {
       const file = yield* configFile("browser: \"\"\n")
@@ -1558,7 +1576,10 @@ describe("xrio's settings", () => {
       const nul = yield* configFile("stateDirectory: \"/srv/xrio\\0\"\n")
       const withNul = yield* xrio(["config", "show", "--config", nul])
       assert.strictEqual(withNul.code, usageError)
-      assert.include(withNul.stderr, `stateDirectory in ${nul} cannot be used: Expected a path without a NUL character`)
+      assert.include(
+        withNul.stderr,
+        `stateDirectory in ${printableLine(nul)} cannot be used: Expected a path without a NUL character`
+      )
       const flagged = yield* xrio(["config", "show", "--state-directory", ""])
       assert.strictEqual(flagged.code, usageError)
       assert.include(flagged.stderr, "--state-directory cannot be used: Expected a value with a length of at least 1")
@@ -1712,7 +1733,7 @@ describe("xrio's settings", () => {
       // The line says what such a file may not set, each of the four kinds in the words its refusal gives.
       assert.include(
         harmless.stdout,
-        `Working directory's file (folder-file): ${JSON.stringify(path)}: it may set no key that names a program to `
+        `Working directory's file (folder-file): ${jsonLine(path)}: it may set no key that names a program to `
           + "run, or has one installed; or that names a place data is sent, or whether it is sent; or that names where "
           + "state lives or how long it is kept, or a file the Engine reads as its own; or that relaxes a refusal or a "
           + "bound\n"
@@ -1765,7 +1786,7 @@ describe("xrio's settings", () => {
       assert.deepStrictEqual(shownRow(both.stdout, "pricePerGigabyte"), { source: "folder-file", value: "4.5" })
       assert.include(
         both.stdout,
-        `User's own file (user-file): ${JSON.stringify(join(home, ".config", "xrio", "xrio.yaml"))}`
+        `User's own file (user-file): ${jsonLine(join(home, ".config", "xrio", "xrio.yaml"))}`
       )
       // A key the folder's file may not set is still refused, though the user's own file sets it too.
       yield* fileSystem.writeFileString(join(folder, "xrio.yaml"), "siteLimits:\n  maxInFlight: 8\n")
@@ -2004,7 +2025,10 @@ describe("xrio's settings", () => {
       const bareFile = yield* configFile(`webhookSecret: \${${bare}}\n`)
       const bareRan = yield* xrio(["config", "show", "--config", bareFile])
       assert.strictEqual(bareRan.code, usageError)
-      assert.include(bareRan.stderr, `webhookSecret in ${bareFile} names a variable that is unset or empty`)
+      assert.include(
+        bareRan.stderr,
+        `webhookSecret in ${printableLine(bareFile)} names a variable that is unset or empty`
+      )
       assert.notInclude(bareRan.stdout + bareRan.stderr, bare)
       // Nor does any other refusal of the variable the key names, each of which the proxy's and the collector's
       // name. Each is refused as Linux reads it, whatever system runs the test, since which variables the default
@@ -2029,7 +2053,7 @@ describe("xrio's settings", () => {
           place: linux
         })
         assert.strictEqual(ran.code, usageError, variable)
-        assert.include(ran.stderr, `webhookSecret in ${refusedFile} names ${why}`, variable)
+        assert.include(ran.stderr, `webhookSecret in ${printableLine(refusedFile)} names ${why}`, variable)
         assert.notInclude(ran.stdout + ran.stderr, variable)
         assert.notInclude(ran.stdout + ran.stderr, secret.slice("whsec_".length))
       }
@@ -2041,7 +2065,9 @@ describe("xrio's settings", () => {
       assert.strictEqual(inPlace.code, usageError)
       assert.include(
         inPlace.stderr,
-        `webhookSecret in ${pasted} holds a webhook's secret where the name of the variable that holds the webhooks' `
+        `webhookSecret in ${
+          printableLine(pasted)
+        } holds a webhook's secret where the name of the variable that holds the webhooks' `
           + "secret goes"
       )
       assert.notInclude(inPlace.stdout + inPlace.stderr, named.slice("whsec_".length))
@@ -2059,7 +2085,7 @@ describe("xrio's settings", () => {
         assert.strictEqual(ran.code, usageError)
         assert.include(
           ran.stderr,
-          `webhookSecret in ${unpadded} holds a webhook's secret where the name of the variable`
+          `webhookSecret in ${printableLine(unpadded)} holds a webhook's secret where the name of the variable`
         )
         assert.notInclude(ran.stdout + ran.stderr, otherForm.slice("whsec_".length))
       }
@@ -2094,7 +2120,7 @@ describe("xrio's settings", () => {
         const pastedFile = yield* configFile(`${key}: \${${pasted}}\n`)
         const refused = yield* xrio(["config", "show", "--config", pastedFile])
         assert.strictEqual(refused.code, usageError, key)
-        assert.include(refused.stderr, `${key} in ${pastedFile} names a variable that is unset or empty`)
+        assert.include(refused.stderr, `${key} in ${printableLine(pastedFile)} names a variable that is unset or empty`)
         assert.notInclude(refused.stdout + refused.stderr, pasted.slice("whsec_".length))
       }
     }).pipe(Effect.scoped))
@@ -2301,7 +2327,7 @@ describe("xrio's settings", () => {
       for (const env of [{ TEST_UNSET_PROXY: undefined }, { TEST_UNSET_PROXY: "" }]) {
         const ran = yield* xrio(["fetch", "https://example.com/", "--config", unset, ...noBrowser], { env })
         assert.strictEqual(ran.code, usageError)
-        assert.include(ran.stderr, `proxy in ${unset} names TEST_UNSET_PROXY, which is unset or empty`)
+        assert.include(ran.stderr, `proxy in ${printableLine(unset)} names TEST_UNSET_PROXY, which is unset or empty`)
       }
     }).pipe(Effect.scoped))
 

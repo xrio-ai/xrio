@@ -11,6 +11,7 @@ import { join } from "node:path"
 import { createInterface } from "node:readline"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
+import { onEntryCalls, readFailedReason, readsFailing } from "./FileSystemChange.ts"
 import { assertPrivateFile, letOthers, loosenedWords, modeOf } from "./PrivateEntries.ts"
 
 /**
@@ -328,19 +329,27 @@ describe("EngineRecord", () => {
       assert.include(looseLock.reason, loosenedWords("change"))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  // A mode that takes the owner's read away is POSIX's: on Windows a mode is a file's read-only attribute alone.
-  it.effect.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+  it.effect.skipIf(process.getuid?.() === 0)(
     "takes a lock file it cannot read for one that cannot be looked at, not a free one",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const directory = yield* stateDirectory
         yield* EngineRecord.hold(directory)
-        // Its mode taken away while the Engine holds it, which keeps its lock through the handle it has.
-        yield* fileSystem.chmod(join(directory, EngineRecord.lockFileName), 0o000)
-        const looked = yield* Effect.flip(EngineRecord.look(directory))
+        const lock = join(directory, EngineRecord.lockFileName)
+        // Its mode taken away while the Engine holds it, which keeps its lock through the handle it has. On Windows,
+        // where a mode is a file's read-only attribute alone, the read of its access list fails instead.
+        if (process.platform !== "win32") yield* fileSystem.chmod(lock, 0o000)
+        const failed = { count: 0 }
+        const looked = yield* Effect.flip(
+          onEntryCalls(readsFailing(lock, failed), EngineRecord.look(directory))
+        )
         assert.strictEqual(looked._tag, "EngineRecordUnavailable")
-        assert.include(looked.reason, "it cannot be read")
+        assert.strictEqual(looked.path, lock)
+        assert.include(looked.reason, process.platform === "win32" ? readFailedReason : "it cannot be read")
+        // The lock file is still there, so the look did not take it for one gone in that moment.
+        assert.isTrue(yield* fileSystem.exists(lock))
+        assert.strictEqual(failed.count > 0, process.platform === "win32")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 

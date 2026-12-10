@@ -27,6 +27,7 @@ import { printableLine } from "../src/Output.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import { settingValue } from "../src/SettingsDigest.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
+import { readFailedReason, readsFailing } from "./FileSystemChange.ts"
 import { letOthers } from "./PrivateEntries.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import { xrio } from "./Xrio.ts"
@@ -816,8 +817,7 @@ describe("xrio status and xrio stop", () => {
     60_000
   )
 
-  // A mode that takes the owner's read away is POSIX's: on Windows a mode is a file's read-only attribute alone.
-  it.live.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+  it.live.skipIf(process.getuid?.() === 0)(
     "name a lock file they cannot read, rather than saying no Engine runs",
     () =>
       Effect.gen(function*() {
@@ -826,17 +826,24 @@ describe("xrio status and xrio stop", () => {
         const holder = yield* EngineRecordProcess.start(directory, "http://127.0.0.1:2")
         assert.strictEqual(holder.line, "held")
         const lockFile = join(directory, EngineRecord.lockFileName)
-        yield* fileSystem.chmod(lockFile, 0o000)
+        // Its mode taken away; on Windows, where a mode is a file's read-only attribute alone, the read of its
+        // access list fails instead.
+        if (process.platform !== "win32") yield* fileSystem.chmod(lockFile, 0o000)
+        const why = process.platform === "win32" ? readFailedReason : "it cannot be read"
         for (const command of ["status", "stop"]) {
-          const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: directory } })
+          const failed = { count: 0 }
+          const ran = yield* xrio([command], {
+            env: { XRIO_STATE_DIRECTORY: directory },
+            entryCalls: readsFailing(lockFile, failed)
+          })
           assert.strictEqual(ran.code, engineUnavailable, command)
-          assert.include(
-            ran.stderr,
-            printableLine(`The Engine's file ${lockFile} cannot be used: it cannot be read`),
-            command
-          )
+          assert.include(ran.stderr, printableLine(`The Engine's file ${lockFile} cannot be used: `), command)
+          assert.include(ran.stderr, why, command)
+          assert.strictEqual(failed.count > 0, process.platform === "win32", command)
         }
-        yield* fileSystem.chmod(lockFile, 0o600)
+        // The lock file is still there, and its holder still holds it.
+        assert.isTrue(yield* fileSystem.exists(lockFile))
+        if (process.platform !== "win32") yield* fileSystem.chmod(lockFile, 0o600)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
   )

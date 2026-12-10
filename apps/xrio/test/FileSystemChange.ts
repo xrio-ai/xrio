@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { WindowsEntryCalls } from "@xrio-dev/engine"
+import { AccessList, WindowsEntryCalls } from "@xrio-dev/engine"
 import { Effect, FileSystem } from "effect"
-import { resolve } from "node:path"
+import { resolve, sep } from "node:path"
 
 /**
  * Runs `effect` on the file system it is given, Effect's Node one in a test,
@@ -76,6 +76,56 @@ export const aroundEntryRead = (
   }
 }
 
+/**
+ * The first of Windows' reads through one handle
+ * (`WindowsEntryCalls.Calls`) of the entry at `path` or of a folder above
+ * it made through `around`, and every other read as given: so that the read
+ * `around` changes is whichever of them begins first, as the read of a
+ * folder's parent that judging the folder makes before its own.
+ */
+export const aroundFirstReadOnPath = (
+  path: string,
+  around: <A, E>(read: Effect.Effect<A, E>) => Effect.Effect<A, E>
+) => {
+  const target = comparable(path)
+  const isOnPath = (given: string) => {
+    const read = comparable(given)
+    return target === read || target.startsWith(read.endsWith(sep) ? read : `${read}${sep}`)
+  }
+  let first = true
+  return (live: WindowsEntryCalls.Calls): Partial<WindowsEntryCalls.Calls> => ({
+    read: (given, limit) => {
+      if (!first || !isOnPath(given)) return live.read(given, limit)
+      first = false
+      return around(live.read(given, limit))
+    }
+  })
+}
+
 /** Runs `effect` with `change` made to how entries are read (`aroundEntryRead`). */
 export const onEntryReads = <A, E, R>(change: EntryReadChange, effect: Effect.Effect<A, E, R>) =>
   onFileSystem(change.fileSystem, onEntryCalls(change.entryCalls, effect))
+
+/** Why each read `readsFailing` makes fail fails. */
+export const readFailedReason = "this user may not read its access list"
+
+/**
+ * Windows' reads of the entry at `path` through one handle
+ * (`WindowsEntryCalls.Calls`) failing, as where this user may not read its
+ * access list (`readFailedReason`), with `failed` counting each; every other entry
+ * read as before. The entry itself stays there: a stand-in for a refusal the
+ * runner cannot make, since its elevated process opens a file whose data
+ * this user is denied.
+ */
+export const readsFailing = (path: string, failed: { count: number }) => {
+  const target = comparable(path)
+  return (live: WindowsEntryCalls.Calls): Partial<WindowsEntryCalls.Calls> => ({
+    read: (given, limit) =>
+      comparable(given) === target
+        ? Effect.suspend(() => {
+          failed.count++
+          return Effect.fail(new AccessList.AccessListUnavailable({ path: given, reason: readFailedReason }))
+        })
+        : live.read(given, limit)
+  })
+}
