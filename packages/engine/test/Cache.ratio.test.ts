@@ -64,13 +64,14 @@ describe("Cache", () => {
           fastest.pass = Math.min(fastest.pass, yield* processorTimePerRun(pass))
           fastest.plainRead = Math.min(fastest.plainRead, yield* processorTimePerRun(plainRead))
         }
-        // Walking the rows in the order they are stored in, the look takes 1.2
-        // to 2.1 times as long as the plain read on an Apple M4 Pro at loads up
-        // to 96, and 1.2 to 1.7 in the CI runner's image on an AMD EPYC 9455
-        // beside 64 busy processes. Walking them in the order of their keys,
-        // which are digests, jumps across the table, as the look first did:
-        // 9.3 to 23.5 times. The bound is more than twice the first and less
-        // than half the second.
+        // Walking the rows in the order they are stored in, the look takes 1.25
+        // to 1.34 times as long as the plain read on an AMD Ryzen 9 5900HX, and
+        // 1.15 to 1.55 on a hosted Windows runner. Walking them in the order of
+        // their keys, which are digests, jumps across the table, as the look
+        // first did: 13.7 to 14.3 times there, and 22.9 to 28.1. The bound is
+        // more than twice the first and less than half the second. (Read one
+        // run at a time, before the time per run, the first was 1.2 to 2.1 on
+        // an Apple M4 Pro at loads up to 96, and the second 9.3 to 23.5.)
         assert.isBelow(fastest.pass / fastest.plainRead, 4.5, JSON.stringify(fastest))
       })),
     { timeout: 120_000 }
