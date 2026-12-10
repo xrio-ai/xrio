@@ -163,6 +163,17 @@ const outOfTime = (request: FetchRequest, meta?: FailureMeta) =>
   )
 
 /**
+ * A results page's Fetch that had no turn among its Site's requests in its
+ * time, as when another request held the Site's only turn: it ends with
+ * `Timeout` once that time runs out, with no attempt begun.
+ */
+const noTurnInTime = (request: FetchRequest) => Effect.andThen(Effect.sleep(request.timeoutMs), outOfTime(request))
+
+/** A results page's Fetch that failed before navigating, with no attempt begun. */
+const noNavigation = () =>
+  Effect.fail(new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_ADDRESS_INVALID" }))
+
+/**
  * A Searcher whose Fetch answers each results page with `shown`, given
  * how many Fetches came before, as a Fetch answers a page it read as the
  * server sent it, and keeps the requests it was given. The Searcher reads
@@ -1202,7 +1213,8 @@ describe("Searcher", () => {
         assert.include(error.message, "the results page")
       }
       const error = yield* searcherAnswering(() => refused).searcher.search(search()).pipe(Effect.flip)
-      assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked", status: 403, attempts: 3 })
+      // The page as the server sent it and the page a browser builds were each refused after 3 attempts.
+      assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked", status: 403, attempts: 6 })
     }))
 
   it.effect("keeps its time on the monotonic clock, whatever the wall clock does during it", () =>
@@ -1596,10 +1608,7 @@ describe("Searcher's page read as the server sent it", () => {
       // requests in its time, as when another request held the Site's only turn, or it failed before navigating. As
       // a browser builds it, the page is redirected the first time, then holds ten results, or is redirected every
       // time.
-      const noTurn = (request: FetchRequest) => Effect.andThen(Effect.sleep(request.timeoutMs), outOfTime(request))
-      const noNavigation = () =>
-        Effect.fail(new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_ADDRESS_INVALID" }))
-      for (const [sent, name] of [[noTurn, "no turn"], [noNavigation, "no navigation"]] as const) {
+      for (const [sent, name] of [[noTurnInTime, "no turn"], [noNavigation, "no navigation"]] as const) {
         for (const redirectedEveryTime of [false, true]) {
           const requests: Array<FetchRequest> = []
           const searcher = searcherOver((request) => {
@@ -1635,12 +1644,13 @@ describe("Searcher's page read as the server sent it", () => {
       // The site refuses the page a browser builds, after the page as the server sent it holds 8 results, or is
       // redirected, or after it holds 8 and the first page a browser built is redirected too. Each page that is not
       // refused took 2 attempts, and the refusal 3.
+      const page = { url: "https://www.bing.com/search?q=night+trains", rawHtml: "<html></html>" }
       const refused = new Blocked({
         message: "The site refused the page",
         verdict: "captcha",
         status: 429,
         attempts: 3,
-        page: { url: "https://www.bing.com/search?q=night+trains", rawHtml: "<html></html>" },
+        page,
         meta: refusedPageMeta
       })
       for (
@@ -1667,7 +1677,7 @@ describe("Searcher's page read as the server sent it", () => {
           verdict: refused.verdict,
           status: refused.status,
           attempts,
-          page: refused.page,
+          page,
           meta: refusedPageMeta
         }, `${attempts} attempts`)
       }
