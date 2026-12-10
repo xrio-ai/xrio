@@ -41,6 +41,7 @@ import { maxSiteBytes } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 import { errorsLogged, migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
 import { newStateDirectory, openedStateDirectory, systemPath } from "./Paths.ts"
+import { middle } from "./ProcessorTime.ts"
 import { hour, steppingBy } from "./WallClock.ts"
 
 // Steps that record, in a table the first creates, the order they ran in.
@@ -190,11 +191,12 @@ const modeOf = (path: string) =>
   })
 
 /**
- * That `directory` and `files` in it are private as the Engine makes them:
+ * That `directory` and `files` in it are private as the Engine holds them:
  * by their modes, 0700 and 0600; or on Windows, where Node gives modes that
- * keep no one out, by the folder's owner and its access list in the one
- * private form, which leaves this user and the system alone, and by what it
- * holds, as `AccessList.requirePrivate` reads them.
+ * keep no one out, by the access lists of the folder and of what it holds,
+ * as `AccessList.requirePrivate` reads them: in the one private form, which
+ * gives this user every right and no other account any but the system and
+ * the administrators. Storage reads the folder's owner apart from them.
  */
 const assertPrivate = (directory: string, files: ReadonlyArray<string>) =>
   Effect.gen(function*() {
@@ -451,6 +453,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       }).pipe(Effect.scoped)
   )
 
+  // On Windows a mode keeps no one out, and a folder is made private in the one call that makes it: AccessList.test.ts
+  // holds there an entry another account made in the folder's place meanwhile.
   it.effect.skipIf(process.platform === "win32")(
     "refuses a folder another process makes open to others between the look and its making, leaving it as it is",
     () =>
@@ -479,6 +483,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       }).pipe(Effect.scoped)
   )
 
+  // On Windows such a name is in the extended form, which StorageWindowsPaths.test.ts holds there.
   it.effect.skipIf(process.platform === "win32")(
     "reads a name that begins as Windows' extended form, holding a . or a .., as an ordinary name off Windows",
     () =>
@@ -493,6 +498,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       })
   )
 
+  // On Windows the resolve refuses a link that appears after the door read the path rather than follow it, as
+  // StorageWindowsPaths.test.ts holds there.
   it.effect.skipIf(process.platform === "win32")(
     "follows a link whose folder appears between the look and its reading, and judges that folder as any other",
     () =>
@@ -574,6 +581,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       )
     }).pipe(Effect.scoped))
 
+  // Linux alone takes a name that is not UTF-8: macOS and Windows hold every name as Unicode.
   it.effect.skipIf(process.platform !== "linux")(
     "refuses a link to a folder whose name is not UTF-8, as Node could give back only another path",
     () =>
@@ -632,6 +640,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       }).pipe(Effect.scoped)
   )
 
+  // Windows gives no user id: there a folder's owner is read by its security identifier, as AccessList.test.ts holds.
   it.effect.skipIf(process.geteuid === undefined)(
     "refuses a state directory another user owns before it changes anything there, naming it and its owner",
     () =>
@@ -1221,9 +1230,9 @@ describe("Storage's room", () => {
 
 describe("Storage's figure for a row of the cache's index", () => {
   // Skipped on Windows, where its 10,000 truncating checkpoints, one before each row, took 261 s alone on a hosted
-  // runner and passed the case's limit beside the other files: what it checks is SQLite's page arithmetic, the same
-  // on every system, and the Engine checkpoints its log on a timer, each connection a minute apart, not before each
-  // row it writes.
+  // runner and exceeded the case's limit of 300 s in the Engine's whole step: what it checks is SQLite's page
+  // arithmetic, the same on every system, and the Engine's Storage checkpoints its log a minute after its last
+  // checkpoint ended, not before each row it writes.
   it.effect.skipIf(process.platform === "win32")(
     "allows each row the most log its write takes, a split's pages included, as rows are added one at a time",
     () =>
@@ -1436,7 +1445,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, beside anothe
         yield* Effect.sleep("5 millis")
         sleeps.push(performance.now() - before)
       }
-      const turnMs = sleeps.toSorted((a, b) => a - b)[5]!
+      const turnMs = middle(sleeps)
       const path = yield* Path.Path
       const directory = yield* newStateDirectory
       const storage = yield* open(directory)
