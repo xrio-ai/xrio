@@ -174,6 +174,7 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
 export const bing: SearchBackend & { readonly name: "bing" } = {
   name: "bing",
   mode: "headless",
+  readsSentPage: true,
   pageUrl: resultsPageUrl,
   read: readHtmlWith(readDocument),
   unwrap

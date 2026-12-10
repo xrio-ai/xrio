@@ -123,11 +123,19 @@ export interface SearchBackend {
   /** The name a request or the Engine's setting gives it by. */
   readonly name: SearchBackendName
   /**
-   * The Mode its results page is fetched in, as measured: one whose page
-   * holds its results as the server sends it is read in `http`, and one
-   * that builds them with scripts in `headless`.
+   * The Mode its results page is fetched in when a browser builds it: as
+   * measured, `headless`, for a page that builds its results with scripts
+   * and for one whose page the server sends, in a browser, degraded less
+   * often than as sent.
    */
   readonly mode: ResolvedMode
+  /**
+   * Whether its results page holds its results as the server sends it, so
+   * that a Search asks for it in `http` Mode first, which reads it far
+   * sooner than a browser builds it, and in `mode` only when that page is
+   * refused, cannot be read or is degraded.
+   */
+  readonly readsSentPage: boolean
   /** The results page's URL for `query`. */
   readonly pageUrl: (query: PageQuery) => URL
   /**

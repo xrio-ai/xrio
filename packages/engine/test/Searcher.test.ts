@@ -18,7 +18,8 @@ import {
   SearchLanguage,
   type SearchPageMeta,
   SearchRequest,
-  SearchResponse
+  SearchResponse,
+  type Verdict
 } from "xrio-contract"
 import type { FetchError, FetchOptions, RefusedPageOptions } from "../src/Fetcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
@@ -38,18 +39,22 @@ const searcherOver = (fetch: Searcher.FetchPage, settings?: Searcher.SearcherSet
     Effect.flatMap(Searcher.make(fetch, settings), (searcher) => searcher.search(request, options))
 })
 
-/** `count` results, numbered from `from`, each on a page of its own on a domain reserved for examples. */
+/**
+ * `count` results, numbered from `from`, each on a page of its own on a
+ * domain reserved for examples, about night trains, the query `search`
+ * asks, as their snippets say.
+ */
 const results = (count: number, from = 1): Array<ShownResult> =>
   Array.from({ length: count }, (_, index) => ({
     title: `Result ${from + index}`,
     url: `https://example.com/${from + index}`,
-    snippet: `About ${from + index}.`
+    snippet: `About night trains, ${from + index}.`
   }))
 
 /**
- * A results page's Fetch answered with `html`, as the Fetcher answers one it
- * read in a browser, at the URL asked for, or else at `url`, as after a
- * redirect.
+ * A results page's Fetch answered with `html`, as the Fetcher answers one,
+ * read as the server sent it when asked for in `http` Mode and in a browser
+ * otherwise, at the URL asked for, or else at `url`, as after a redirect.
  */
 const answered = (request: FetchRequest, html: string, url: string = request.url): FetchResponse => ({
   data: { url, rawHtml: html },
@@ -57,7 +62,7 @@ const answered = (request: FetchRequest, html: string, url: string = request.url
     requestId: `request of ${request.url}`,
     status: 200,
     verdict: "ok",
-    mode: "headless",
+    mode: request.mode === "http" ? "http" : "headless",
     session: { id: `session of ${request.url}`, os: "windows" },
     cached: false,
     attempts: 2,
@@ -149,7 +154,11 @@ const aboutTrains = (count: number, from = 1) =>
 
 /** `count` results about garden furniture, numbered from `from`. */
 const aboutGardens = (count: number, from = 1) =>
-  results(count, from).map((result) => ({ ...result, title: `Garden chairs, ${result.title}` }))
+  results(count, from).map((result) => ({
+    ...result,
+    title: `Garden chairs, ${result.title}`,
+    snippet: "About garden chairs."
+  }))
 
 /** A Search of "night trains" on the Bing backend, with what `fields` give. */
 const search = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> = {}) =>
@@ -247,7 +256,7 @@ describe("Searcher", () => {
         position: 1,
         url: Schema.decodeSync(HttpUrl)("https://example.com/1"),
         title: "Result 1",
-        snippet: "About 1."
+        snippet: "About night trains, 1."
       })
       assert.strictEqual(meta.backend, "bing")
     }))
@@ -273,7 +282,7 @@ describe("Searcher", () => {
         requests.map((request): SearchPageMeta => ({
           status: 200,
           verdict: "ok",
-          mode: "headless",
+          mode: "http",
           session: { id: `session of ${request.url}`, os: "windows" },
           attempts: 2
         }))
@@ -307,10 +316,10 @@ describe("Searcher", () => {
 
   it.effect("reads as many pages as the limit needs however few results each holds", () =>
     Effect.gen(function*() {
-      const { requests, searcher } = searcherAnswering((page) => ({ results: results(4, page * 4 + 1), next: true }))
-      const { data } = yield* searcher.search(search({ limit: 10 }))
+      const { requests, searcher } = searcherAnswering((page) => ({ results: results(5, page * 5 + 1), next: true }))
+      const { data } = yield* searcher.search(search({ limit: 12 }))
       assert.deepStrictEqual(requests.map(pageOf), [0, 1, 2])
-      assert.deepStrictEqual(data.results.map((result) => result.title).slice(8), ["Result 9", "Result 10"])
+      assert.deepStrictEqual(data.results.map((result) => result.title).slice(10), ["Result 11", "Result 12"])
     }))
 
   it.effect("reads past pages that add no new result, to the limit", () =>
@@ -334,7 +343,8 @@ describe("Searcher", () => {
         next: true
       }))
       const response = yield* searcher.search(search({ limit: 50 }))
-      assert.strictEqual(requests.length, maxSearchLimit)
+      // The first page, too thin read as the server sent it, was asked for once more as a browser builds it.
+      assert.strictEqual(requests.length, maxSearchLimit + 1)
       assert.strictEqual(response.meta.pages.length, maxSearchLimit)
       assert.strictEqual(response.data.results.length, maxSearchLimit / 2)
       yield* Schema.decodeUnknownEffect(SearchResponse)(response)
@@ -376,13 +386,16 @@ describe("Searcher", () => {
       assert.notProperty(data.results[2], "sitelinks")
     }))
 
-  it.effect("fetches each page live, in the backend's Mode, from the country asked for", () =>
+  it.effect("fetches each page live, from the country asked for, as the server sends it where the backend's page holds its results so", () =>
     Effect.gen(function*() {
-      const { requests, searcher } = searcherAnswering(() => ({ results: results(3) }))
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(5) }))
       const country = Schema.decodeSync(CountryCode)("FR")
       yield* searcher.search(search({ country, language: Schema.decodeSync(SearchLanguage)("fr") }))
-      const [request] = requests
-      assert.strictEqual(request?.mode, "headless")
+      const [request, ...others] = requests
+      assert.strictEqual(others.length, 0)
+      assert.strictEqual(request?.mode, "http")
+      // No retry in `http` Mode for a block of any kind: a browser builds the page the site refused instead.
+      assert.deepInclude(request?.retryRules, { challenge: [], blocked: [], captcha: [] })
       assert.strictEqual(request?.maxAgeMs, 0)
       assert.strictEqual(request?.country, country)
       assert.deepStrictEqual(request?.formats, ["rawHtml"])
@@ -391,7 +404,7 @@ describe("Searcher", () => {
       assert.strictEqual(url.searchParams.get("setlang"), "fr")
     }))
 
-  it.effect("names no referer on any page's Fetch, on either backend, a page fetched once more and a later page among them", () =>
+  it.effect("arrives from no page on a page read as the server sent it, and names no referer on one a browser builds, on either backend", () =>
     Effect.gen(function*() {
       const { requests, searcher } = searcherAnswering((page, asked) => ({
         results: results(10, page * 10 + 1),
@@ -399,16 +412,23 @@ describe("Searcher", () => {
         redirected: page === 0 && asked === 0
       }))
       yield* searcher.search(search({ limit: 20 }))
-      // The first page, asked once more after it did not answer, and the second.
-      assert.strictEqual(requests.length, 3)
+      // The first page as the server sent it, the same page as a browser built it after the first did not answer, and
+      // the second page as the server sent it.
+      assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+        [0, "http"],
+        [0, "headless"],
+        [1, "http"]
+      ])
       const duckDuckGo: Array<FetchRequest> = []
       yield* searcherOver((request) => {
         duckDuckGo.push(request)
         return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
       }).search(search({ backend: "duckduckgo" }))
-      assert.strictEqual(duckDuckGo.length, 1)
+      assert.deepStrictEqual(duckDuckGo.map((request) => request.mode), ["headless"])
+      const [sent, built, later] = requests
+      for (const request of [sent, later]) assert.isNull(request?.referer)
       // Left out, so that the Fetch arrives as the Fetcher has a page reached for the first time arrive.
-      for (const request of [...requests, ...duckDuckGo]) assert.notProperty(request, "referer")
+      for (const request of [built, ...duckDuckGo]) assert.notProperty(request, "referer")
     }))
 
   it.effect("gives a page's Fetch the actions its backend asks for, for the results the Search still wants", () =>
@@ -496,7 +516,7 @@ describe("Searcher", () => {
     it.effect("fetches once more a page whose results are not about the query asked", () =>
       Effect.gen(function*() {
         const { requests, searcher } = searcherServing((asked) => ({
-          results: asked === 0 ? results(10) : aboutTrains(10)
+          results: asked === 0 ? aboutGardens(10) : aboutTrains(10)
         }))
         const { data } = yield* searcher.search(search())
         assert.strictEqual(requests.length, 2)
@@ -534,8 +554,11 @@ describe("Searcher", () => {
 
     it.effect("judges the query's words by the results it returns, never by those past its limit", () =>
       Effect.gen(function*() {
-        const creams = results(5).map((result) => ({ ...result, title: `Night cream, ${result.title}` }))
-        const timetables = results(5, 6).map((result) => ({ ...result, title: `Trains timetable, ${result.title}` }))
+        const creams = aboutGardens(5).map((result) => ({ ...result, title: `Night cream, ${result.title}` }))
+        const timetables = aboutGardens(5, 6).map((result) => ({
+          ...result,
+          title: `Trains timetable, ${result.title}`
+        }))
         const { requests, searcher } = searcherServing((asked) => ({
           results: asked === 0 ? [...creams, ...timetables] : aboutTrains(10)
         }))
@@ -625,7 +648,7 @@ describe("Searcher", () => {
 
     it.effect("ends with Blocked when the page fetched once more is degraded too", () =>
       Effect.gen(function*() {
-        const { requests, searcher } = searcherServing(() => ({ results: results(10) }))
+        const { requests, searcher } = searcherServing(() => ({ results: aboutGardens(10) }))
         const error = yield* searcher.search(search()).pipe(Effect.flip)
         assert.strictEqual(requests.length, 2)
         assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked", status: 200, attempts: 4 })
@@ -1196,7 +1219,11 @@ describe("Searcher", () => {
           return span
         }
       })
-      const { searcher } = searcherAnswering((page) => ({ results: results(10, page * 10 + 1), next: page < 1 }))
+      // Results about the query, so that each page read as the server sent it is read at once.
+      const { searcher } = searcherAnswering((page) => ({
+        results: results(10, page * 10 + 1).map((result) => ({ ...result, snippet: query })),
+        next: page < 1
+      }))
       yield* searcher.search(search({ query, limit: 20 })).pipe(
         Effect.provide(Logger.layer([logger])),
         Effect.provideService(References.MinimumLogLevel, "Debug"),
@@ -1230,7 +1257,7 @@ describe("Searcher", () => {
           return span
         }
       })
-      // A page of results, then a page the site refused.
+      // A page of results, then a page the site refused, as the server sent it and as a browser built it.
       const { requests, searcher } = searcherAnswering((page) =>
         page === 0 ? { results: results(10), next: true } : blocked
       )
@@ -1239,9 +1266,149 @@ describe("Searcher", () => {
       const pages = spans.filter((span) => span.name === "Searcher.fetchPage").map((span) => span.attributes)
       assert.deepStrictEqual(
         pages.map((attributes) => [attributes.get("search.page.origin"), attributes.get("search.page.ended")]),
-        [[origin, "ok"], [origin, "Blocked"]]
+        [[origin, "ok"], [origin, "Blocked"], [origin, "Blocked"]]
       )
       for (const attributes of pages) assert.isAtLeast(Number(attributes.get("search.page.tookMs")), 0)
+    }))
+})
+
+/** How a stand-in engine answers a results page: a page, its Verdict `ok` unless given, or an error of its Fetch. */
+type ModeAnswer = (Page & { readonly redirected?: boolean; readonly verdict?: Verdict }) | FetchError
+
+/**
+ * A Searcher whose Fetch answers a results page asked for in `http` Mode
+ * with `sent`, as the server sent it, and one asked for in a browser with
+ * `built`, each written as the Bing backend's pages are, and keeps the
+ * requests it was given.
+ */
+const searcherSendingAndBuilding = (sent: ModeAnswer, built: ModeAnswer) => {
+  const requests: Array<FetchRequest> = []
+  const searcher = searcherOver((request) => {
+    requests.push(request)
+    const answer = request.mode === "http" ? sent : built
+    if ("_tag" in answer) return Effect.fail(answer)
+    const url = answer.redirected === true ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url
+    const response = answered(request, bingPage(answer), url)
+    return Effect.succeed({ ...response, meta: { ...response.meta, verdict: answer.verdict ?? "ok" } })
+  })
+  return { requests, searcher }
+}
+
+/** The page a browser builds in the cases below: ten results about night trains, numbered from 101. */
+const builtPage: ModeAnswer = { results: aboutTrains(10, 101) }
+
+/** The Mode each of `requests` asked for. */
+const modesOf = (requests: ReadonlyArray<FetchRequest>) => requests.map((request) => request.mode)
+
+describe("Searcher's page read as the server sent it", () => {
+  for (
+    const [degradation, query, sent] of [
+      ["reached by a redirect", "night trains", { results: aboutTrains(10), redirected: true }],
+      ["answering another query", "night trains", { results: aboutTrains(10), echo: "night creams" }],
+      ["about something else", "night trains", { results: aboutGardens(10) }],
+      ["too thin", "night trains", { results: aboutTrains(3) }],
+      [
+        "of titles in another script",
+        "night trains",
+        { results: aboutTrains(10).map((result) => ({ ...result, title: "Ночные поезда" })) }
+      ],
+      ["saying the search found nothing", "night trains", { nothingFound: true }],
+      ["of a query with no word to judge it by", "how to", { results: aboutTrains(10) }]
+    ] as const
+  ) {
+    it.effect(`asks for a page a browser builds in place of one ${degradation}, in a new Fetch, and reads that one`, () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherSendingAndBuilding(sent, builtPage)
+        const { data, meta } = yield* searcher.search(search({ query }))
+        assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+        assert.strictEqual(requests[0]?.url, requests[1]?.url)
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+        assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["headless"])
+        // Its cost counts both Fetches.
+        assert.deepStrictEqual(meta.cost, { bytes: 2_000, browserMs: 20, price: 0.2 })
+      }))
+  }
+
+  it.effect("asks for a page a browser builds in place of one the site refused, of any kind, and reads that one", () =>
+    Effect.gen(function*() {
+      for (const verdict of ["challenge", "blocked", "captcha"] as const) {
+        const refused = new Blocked({ message: "The site refused the page", verdict, status: 403, attempts: 1 })
+        const { requests, searcher } = searcherSendingAndBuilding(refused, builtPage)
+        const { data } = yield* searcher.search(search())
+        assert.deepStrictEqual(modesOf(requests), ["http", "headless"], verdict)
+        assert.strictEqual(data.results.length, 10, verdict)
+      }
+    }))
+
+  it.effect("asks for a page a browser builds in place of one that is no results page, and reads that one", () =>
+    Effect.gen(function*() {
+      const nowhere = [{ title: "Night trains by mail", url: "mailto:someone@example.com" }]
+      for (
+        const sent of [{}, { results: aboutTrains(10), verdict: "empty" }, { results: nowhere }] satisfies Array<
+          ModeAnswer
+        >
+      ) {
+        const { requests, searcher } = searcherSendingAndBuilding(sent, builtPage)
+        const { data } = yield* searcher.search(search())
+        assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+        assert.strictEqual(data.results.length, 10)
+      }
+      // A page its Fetch was served and refused to read.
+      const refusing: Array<FetchRequest> = []
+      const { data } = yield* searcherOver((request, options) => {
+        refusing.push(request)
+        if (request.mode !== "http") return Effect.succeed(answered(request, bingPage(builtPage)))
+        const error = new InvalidRequest({ message: "Refused", meta: refusedPageMeta })
+        return Effect.fail(options?.pageRefused?.({ error, reason: "it sent a body larger than 10 MiB" }) ?? error)
+      }).search(search())
+      assert.deepStrictEqual(modesOf(refusing), ["http", "headless"])
+      assert.strictEqual(data.results.length, 10)
+    }))
+
+  it.effect("ends with Blocked, counting both pages' attempts, when the page a browser builds is degraded too", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherSendingAndBuilding(blocked, { results: aboutTrains(10), redirected: true })
+      const error = yield* searcher.search(search()).pipe(Effect.flip)
+      assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+      // The refused page's 3 attempts and the built page's 2, with the built page's status.
+      assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked", status: 200, attempts: 5 })
+    }))
+
+  it.effect("ends as the page a browser builds ends when that one cannot be read or is refused", () =>
+    Effect.gen(function*() {
+      const unreadable = searcherSendingAndBuilding({ results: aboutGardens(10) }, {})
+      assert.deepInclude(yield* unreadable.searcher.search(search()).pipe(Effect.flip), {
+        _tag: "UnreadableResultsPage",
+        page: 0
+      })
+      const refused = searcherSendingAndBuilding({ results: aboutGardens(10) }, blocked)
+      assert.deepStrictEqual(yield* refused.searcher.search(search()).pipe(Effect.flip), blocked)
+      for (const { requests } of [unreadable, refused]) assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+    }))
+
+  it.effect("ends with any other error of the page's Fetch, asking for no page a browser builds", () =>
+    Effect.gen(function*() {
+      const failed = new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_CONNECTION_RESET" })
+      const { requests, searcher } = searcherSendingAndBuilding(failed, builtPage)
+      assert.deepStrictEqual(yield* searcher.search(search()).pipe(Effect.flip), failed)
+      assert.deepStrictEqual(modesOf(requests), ["http"])
+    }))
+
+  it.effect("never reads a page of a query that uses the engine's syntax as the server sent it, on any page", () =>
+    Effect.gen(function*() {
+      // The first page did not answer at first; then a second page.
+      const { requests, searcher } = searcherAnswering((page, asked) => ({
+        results: aboutTrains(10, page * 10 + 1),
+        next: true,
+        redirected: page === 0 && asked === 0
+      }))
+      yield* searcher.search(search({ query: "\"night trains\" -sleeper", limit: 20 }))
+      assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+        [0, "headless"],
+        [0, "headless"],
+        [1, "headless"]
+      ])
+      for (const request of requests) assert.notProperty(request, "referer")
     }))
 })
 
@@ -1336,7 +1503,8 @@ describe("Searcher's second try", () => {
           return span
         }
       })
-      // The first backend gives a page of results, then refuses the second page, 20 seconds in.
+      // The first backend gives a page of results, then refuses the second page, 20 seconds in, as the server sent
+      // it and as a browser built it.
       const { fetched, searcher } = searcherOnBackends(
         (backend, asked) => backend !== first ? 20 : asked === 0 ? 10 : refusal("Refused"),
         { tookMs: (backend, asked) => backend === first && asked === 1 ? 20_000 : 0 }
@@ -1347,13 +1515,14 @@ describe("Searcher's second try", () => {
       assert.deepStrictEqual(fetched.map(({ backend, request }) => [backend, request.timeoutMs]), [
         [first, 60_000],
         [first, 60_000],
+        [first, 40_000],
         [next, 40_000]
       ])
-      // The next backend's results alone, its own page alone, and what all three Fetches cost.
+      // The next backend's results alone, its own page alone, and what all four Fetches cost.
       assert.strictEqual(meta.backend, next)
       assert.deepStrictEqual(data.results.map((result) => result.url), resultsOn(next, 20).map((result) => result.url))
       assert.strictEqual(meta.pages.length, 1)
-      assert.deepStrictEqual(meta.cost, { bytes: 2_500, browserMs: 25, price: 0.25 })
+      assert.deepStrictEqual(meta.cost, { bytes: 3_000, browserMs: 30, price: 0.3 })
       const searched = spans.find((span) => span.name === "Searcher.search")?.attributes
       assert.deepStrictEqual([searched?.get("search.backend"), searched?.get("search.backend.next")], [first, next])
     }))
@@ -1407,7 +1576,8 @@ describe("Searcher's second try", () => {
       for (const ending of [refusedAgain, failed]) {
         const { fetched, searcher } = searcherOnBackends((backend) => backend === first ? refusal("Refused") : ending)
         assert.deepStrictEqual(yield* searcher.search(searchNamingNone()).pipe(Effect.flip), ending)
-        assert.deepStrictEqual(fetched.map(({ backend }) => backend), [first, next])
+        // The first backend's page as the server sent it and as a browser built it, then the next backend's.
+        assert.deepStrictEqual(fetched.map(({ backend }) => backend), [first, first, next])
       }
       const { searcher } = searcherOnBackends((backend) => backend === first ? refusal("Refused") : "unreadable")
       assert.deepInclude(yield* searcher.search(searchNamingNone()).pipe(Effect.flip), {
@@ -1421,12 +1591,14 @@ describe("Searcher's second try", () => {
     Effect.gen(function*() {
       for (const backend of SearchBackendName.literals) {
         const refused = refusal("Refused")
+        // A page a browser builds after the one the server sent, on a backend whose page holds its results so.
+        const asked = backends[backend].readsSentPage ? [backend, backend] : [backend]
         const named = searcherOnBackends(() => refused)
         assert.deepStrictEqual(yield* named.searcher.search(searchNamingNone({ backend })).pipe(Effect.flip), refused)
-        assert.deepStrictEqual(named.fetched.map((asked) => asked.backend), [backend])
+        assert.deepStrictEqual(named.fetched.map((each) => each.backend), asked)
         const set = searcherOnBackends(() => refused, { settings: { backend } })
         assert.deepStrictEqual(yield* set.searcher.search(searchNamingNone()).pipe(Effect.flip), refused)
-        assert.deepStrictEqual(set.fetched.map((asked) => asked.backend), [backend])
+        assert.deepStrictEqual(set.fetched.map((each) => each.backend), asked)
       }
     }))
 
@@ -1440,8 +1612,12 @@ describe("Searcher's second try", () => {
         _tag: "UnreadableResultsPage",
         backend: first
       })
-      for (const { fetched } of [navigation, unreadable]) {
-        assert.deepStrictEqual(fetched.map(({ backend }) => backend), [first])
-      }
+      // An error of a page's Fetch but a refusal ends the Search where it is; a page that cannot be read as the
+      // server sent it is asked for once more as a browser builds it.
+      assert.deepStrictEqual(navigation.fetched.map(({ backend }) => backend), [first])
+      assert.deepStrictEqual(unreadable.fetched.map(({ request }) => [backendOf(request), request.mode]), [
+        [first, "http"],
+        [first, "headless"]
+      ])
     }))
 })
