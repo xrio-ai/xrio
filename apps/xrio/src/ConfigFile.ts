@@ -135,6 +135,9 @@ const atWindowsDoor = Effect.fn("ConfigFile.atWindowsDoor")(function*(path: stri
   if (process.platform !== "win32") return path
   const refused = (reason: string) =>
     new SettingProblem({ message: `The config file ${path} cannot be read: ${reason}` })
+  // This refuses a pipe's or a device's name, and a link or a junction, so that xrio does not read one by mistake.
+  // A process that can write the folder could swap the entry after the check, but it could as well write the file
+  // itself: the folder's writer is trusted as the file's author.
   const problem = yield* Storage.windowsProblemOf(path, nameOf)
   if (problem !== undefined) return yield* refused(problem)
   const entry = yield* (yield* FileSystem.FileSystem).lstat(path).pipe(Effect.option)
