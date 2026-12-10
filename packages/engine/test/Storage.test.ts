@@ -454,7 +454,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
   )
 
   // On Windows a mode keeps no one out, and a folder is made private in the one call that makes it: AccessList.test.ts
-  // holds there an entry another account made in the folder's place meanwhile.
+  // holds there a folder already in the place, which the private making leaves as it is.
   it.effect.skipIf(process.platform === "win32")(
     "refuses a folder another process makes open to others between the look and its making, leaving it as it is",
     () =>
@@ -498,8 +498,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       })
   )
 
-  // On Windows the resolve refuses a link that appears after the door read the path rather than follow it, as
-  // StorageWindowsPaths.test.ts holds there.
+  // On Windows the resolve refuses a link or a junction that appears at a part the door found missing rather than follow
+  // it, as StorageWindowsPaths.test.ts holds there.
   it.effect.skipIf(process.platform === "win32")(
     "follows a link whose folder appears between the look and its reading, and judges that folder as any other",
     () =>
@@ -581,7 +581,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       )
     }).pipe(Effect.scoped))
 
-  // Linux alone takes a name that is not UTF-8: macOS and Windows hold every name as Unicode.
+  // The case's folder is named with the raw byte 0xFF, which a Linux name may hold: macOS takes only UTF-8 names, and
+  // Windows takes a name as UTF-16 units, which Node gives it from UTF-8.
   it.effect.skipIf(process.platform !== "linux")(
     "refuses a link to a folder whose name is not UTF-8, as Node could give back only another path",
     () =>
@@ -1231,8 +1232,8 @@ describe("Storage's room", () => {
 describe("Storage's figure for a row of the cache's index", () => {
   // Skipped on Windows, where its 10,000 truncating checkpoints, one before each row, took 261 s alone on a hosted
   // runner and exceeded the case's limit of 300 s in the Engine's whole step: what it checks is SQLite's page
-  // arithmetic, the same on every system, and the Engine's Storage checkpoints its log a minute after its last
-  // checkpoint ended, not before each row it writes.
+  // arithmetic, the same on every system, and the Engine's Storage waits a minute between checkpoint cycles, a cycle
+  // trying TRUNCATE again before that wait, never before each row it writes.
   it.effect.skipIf(process.platform === "win32")(
     "allows each row the most log its write takes, a split's pages included, as rows are added one at a time",
     () =>

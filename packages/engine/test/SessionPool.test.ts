@@ -445,11 +445,12 @@ describe("presentation", () => {
       for (const [asked, machine] of others) yield* SessionPool.refuseMacosOnLinux(asked, machine)
     }))
 
-  it.effect.skipIf(process.platform !== "linux")(
+  it.effect(
     "refuses macOS on Linux before the browser starts, with why",
     () =>
       Effect.gen(function*() {
-        const error = yield* Effect.flip(SessionPool.checkOs("macos"))
+        // Linux given as the machine's system, so that the case runs on every system.
+        const error = yield* Effect.flip(SessionPool.checkOs("macos", "linux"))
         assert.deepStrictEqual([error._tag, error.os, error.reason], ["OsUnavailable", "macos", macosOnLinux])
       })
   )
@@ -1565,6 +1566,8 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 layer(NodeServices.layer, { excludeTestServices: true })(
   "SessionPool.fresh, for an operating system no browser here presents",
   (it) => {
+    // A pool takes the machine's own system: on macOS a Session for macOS presents the machine itself, and on Windows
+    // the macOS and Windows case below holds what the pool does.
     it.effect.skipIf(process.platform !== "linux")(
       "refuses macOS on Linux, with why, before it launches a browser",
       () =>
