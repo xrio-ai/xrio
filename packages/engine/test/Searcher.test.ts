@@ -260,6 +260,16 @@ const PageTurn = Schema.Struct({
 
 const blocked = new Blocked({ message: "The site refused the page", verdict: "captcha", status: 200, attempts: 3 })
 
+/** A `Blocked`'s fields, to make another from. */
+const blockedFields = ({ attempts, message, meta, page, status, verdict }: Blocked) => ({
+  message,
+  verdict,
+  status,
+  attempts,
+  ...(page === undefined ? {} : { page }),
+  ...(meta === undefined ? {} : { meta })
+})
+
 describe("The results a page adds", () => {
   it("unwraps a page's links only up to the results the Search wants", () => {
     const unwrapped: Array<string> = []
@@ -795,8 +805,9 @@ describe("Searcher", () => {
 
   it.effect("ends with Blocked when a page is blocked, whatever earlier pages found: a block is never a result", () =>
     Effect.gen(function*() {
+      // The page as the server sent it and the page a browser builds were each refused after 3 attempts.
       const first = yield* searcherAnswering(() => blocked).searcher.search(search()).pipe(Effect.flip)
-      assert.deepStrictEqual(first, blocked)
+      assert.deepStrictEqual(first, new Blocked({ ...blockedFields(blocked), attempts: 6 }))
       const later = yield* searcherAnswering((page) => page === 0 ? { results: results(10), next: true } : blocked)
         .searcher.search(search({ limit: 20 })).pipe(Effect.flip)
       assert.deepStrictEqual(later, blocked)
@@ -1430,13 +1441,10 @@ describe("Searcher's page read as the server sent it", () => {
       })
       const refused = searcherSendingAndBuilding({ results: aboutGardens(10) }, blocked)
       // The refusal, with the degraded page's 2 attempts besides its own 3.
-      assert.deepInclude(yield* refused.searcher.search(search()).pipe(Effect.flip), {
-        _tag: "Blocked",
-        message: blocked.message,
-        verdict: blocked.verdict,
-        status: blocked.status,
-        attempts: 5
-      })
+      assert.deepStrictEqual(
+        yield* refused.searcher.search(search()).pipe(Effect.flip),
+        new Blocked({ ...blockedFields(blocked), attempts: 5 })
+      )
       for (const { requests } of [unreadable, refused]) assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
     }))
 
@@ -1670,16 +1678,7 @@ describe("Searcher's page read as the server sent it", () => {
           return Effect.succeed(answered(request, bingPage(shown), url))
         })
         const error = yield* searcher.search(search()).pipe(Effect.flip)
-        // Compared field by field: an assertion's deep equality compares errors by their name and message alone.
-        assert.deepInclude(error, {
-          _tag: "Blocked",
-          message: refused.message,
-          verdict: refused.verdict,
-          status: refused.status,
-          attempts,
-          page,
-          meta: refusedPageMeta
-        }, `${attempts} attempts`)
+        assert.deepStrictEqual(error, new Blocked({ ...blockedFields(refused), attempts }), `${attempts} attempts`)
       }
     }))
 
@@ -1943,11 +1942,13 @@ describe("Searcher's second try", () => {
         const refused = refusal("Refused")
         // A page a browser builds after the one the server sent, on a backend whose page holds its results so.
         const asked = backends[backend].readsSentPage ? [backend, backend] : [backend]
+        // The refusal, counting every refused page's 3 attempts.
+        const ended = new Blocked({ ...blockedFields(refused), attempts: 3 * asked.length })
         const named = searcherOnBackends(() => refused)
-        assert.deepStrictEqual(yield* named.searcher.search(searchNamingNone({ backend })).pipe(Effect.flip), refused)
+        assert.deepStrictEqual(yield* named.searcher.search(searchNamingNone({ backend })).pipe(Effect.flip), ended)
         assert.deepStrictEqual(named.fetched.map((each) => each.backend), asked)
         const set = searcherOnBackends(() => refused, { settings: { backend } })
-        assert.deepStrictEqual(yield* set.searcher.search(searchNamingNone()).pipe(Effect.flip), refused)
+        assert.deepStrictEqual(yield* set.searcher.search(searchNamingNone()).pipe(Effect.flip), ended)
         assert.deepStrictEqual(set.fetched.map((each) => each.backend), asked)
       }
     }))
