@@ -37,6 +37,16 @@ const results = (count: number, from = 1): Array<ShownResult> =>
     snippet: `About ${from + index}.`
   }))
 
+/**
+ * `count` results about `searched`, as their snippets say, so that a page of
+ * them read as the server sent it is read at once.
+ */
+const resultsAbout = (searched: string, count: number, from = 1): Array<ShownResult> =>
+  results(count, from).map((result) => ({ ...result, snippet: `About ${searched}, ${result.title}.` }))
+
+/** A query whose results page shows results about something else as the server sends it, and so in a browser. */
+const servedOffTopic = "lanterns along the canal"
+
 /** The path and query of the backend's results page `index`, from 0, for `searched`. */
 const pathOf = (index: number, searched = query) => {
   const url = bing.pageUrl({ query: searched, page: index })
@@ -333,9 +343,10 @@ const captchaRefusal = {
 const searchLayer = Layer.unwrap(Effect.gen(function*() {
   const { origin } = yield* makeTextSite({
     "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
-    [pathOf(0)]: html(bingPage({ results: results(10), next: true, relatedSearches: ["night ferries"] })),
-    [pathOf(1)]: html(bingPage({ results: results(10, 11) })),
-    [pathOf(0, relaunched)]: html(bingPage({ results: results(10) })),
+    [pathOf(0)]: html(bingPage({ results: resultsAbout(query, 10), next: true, relatedSearches: ["night ferries"] })),
+    [pathOf(1)]: html(bingPage({ results: resultsAbout(query, 10, 11) })),
+    [pathOf(0, relaunched)]: html(bingPage({ results: resultsAbout(relaunched, 10) })),
+    [pathOf(0, servedOffTopic)]: html(bingPage({ results: results(10) })),
     [duckDuckGoPathOf(manyResults)]: html(pressedForMore(70)),
     [duckDuckGoPathOf(fewResults)]: html(pressedForMore(25)),
     [duckDuckGoPathOf(repeatedResults)]: html(pressedForMore(25, { repeated: true })),
@@ -469,7 +480,7 @@ const exportedSpans = (received: ReadonlyArray<{ readonly path: string; readonly
 describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
   layer(searchLayer, { excludeTestServices: true })((it) => {
     it.effect(
-      "reads the results pages a browser built through the Fetcher into results, page after page",
+      "reads the results pages as the server sent them through the Fetcher into results, page after page",
       () =>
         Effect.gen(function*() {
           const searcher = yield* localSearcher
@@ -483,14 +494,29 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             url: Schema.decodeSync(HttpUrl)("https://example.com/15"),
             title: "Result 15",
             siteName: "Example",
-            snippet: "About 15."
+            snippet: `About ${query}, Result 15.`
           })
           assert.deepStrictEqual(data.relatedSearches, ["night ferries"])
           assert.deepStrictEqual(meta.pages.map((read) => [read.status, read.verdict, read.mode]), [
-            [200, "ok", "headless"],
-            [200, "ok", "headless"]
+            [200, "ok", "http"],
+            [200, "ok", "http"]
           ])
           assert.isAbove(meta.cost.bytes, 0)
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "reads the results page a browser built when the page as the server sent it was about something else",
+      () =>
+        Effect.gen(function*() {
+          const searcher = yield* localSearcher
+          const { data, meta } = yield* searcher.search(new SearchRequest({ query: servedOffTopic, backend: "bing" }))
+          assert.strictEqual(data.results.length, 10)
+          // The page read is the one a browser built, after the page as the server sent it.
+          assert.deepStrictEqual(meta.pages.map((read) => [read.status, read.verdict, read.mode]), [
+            [200, "ok", "headless"]
+          ])
         }),
       { timeout: 120_000 }
     )
