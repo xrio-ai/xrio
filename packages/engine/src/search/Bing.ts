@@ -124,7 +124,10 @@ const answerBoxOf = (document: Document): string | undefined => {
  * page came back with results for another query under the very URL a clean
  * page had, while a page a browser built did not. Never for a query that
  * uses search syntax (`usesSyntax`), which the engine may write back in its
- * own form, as a connector in another case.
+ * own form, as a connector in another case. It reads the box's `value` as the
+ * page's HTML holds it: a value a script gives the box without writing it
+ * there is not read, as no read of a page a browser built reads one, the read
+ * once its network has gone quiet included, and no measured page has set one.
  */
 const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
   if (usesSyntax(query)) return false
