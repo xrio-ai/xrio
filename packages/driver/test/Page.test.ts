@@ -4015,8 +4015,8 @@ describe("Page.readDocumentBodies", () => {
       yield* pausedRedirect(browser, "R1", through, "https://c.test/", { networkId: "L1", answered: true })
       const fail = yield* browser.waitFor("Fetch.failRequest")
       const stopped = yield* bodies.whenStopped
-      // The browser's own redirect, to the navigation's URL, its fragment aside, on another loader: sent on.
-      yield* pausedRedirect(browser, "R2", through, "https://a.test/", { networkId: "L2", answered: true })
+      // The browser's own redirect, to the navigation's URL as written, fragment included, on another loader: sent on.
+      yield* pausedRedirect(browser, "R2", through, "https://a.test/#top", { networkId: "L2", answered: true })
       const answered = yield* browser.waitFor("Fetch.continueRequest")
       assert.deepStrictEqual([fail.params, answered.params, asked], [
         { requestId: "R1", errorReason: "Aborted" },
@@ -4043,14 +4043,14 @@ describe("Page.readDocumentBodies", () => {
         })
         // That page's server copies the reason, each time on another loader, on what the browser's own redirect
         // never is: a 307, which would send a form's POST on with its body; a 302 answering a POST; and a 302 to
-        // the navigation's URL with another fragment. Each is the site's, asked and refused.
-        yield* pausedRedirect(browser, "R1", through, "https://a.test/", {
+        // the navigation's URL with another fragment, or with none. Each is the site's, asked and refused.
+        yield* pausedRedirect(browser, "R1", through, "https://a.test/#top", {
           networkId: "L1",
           answered: true,
           status: 307
         })
         const temporary = yield* browser.waitFor("Fetch.failRequest")
-        yield* pausedRedirect(browser, "R2", through, "https://a.test/", {
+        yield* pausedRedirect(browser, "R2", through, "https://a.test/#top", {
           networkId: "L2",
           answered: true,
           method: "POST"
@@ -4058,15 +4058,25 @@ describe("Page.readDocumentBodies", () => {
         const posted = yield* browser.waitFor("Fetch.failRequest")
         yield* pausedRedirect(browser, "R3", through, "https://a.test/#other", { networkId: "L3", answered: true })
         const fragment = yield* browser.waitFor("Fetch.failRequest")
+        yield* pausedRedirect(browser, "R4", through, "https://a.test/", { networkId: "L4", answered: true })
+        const dropped = yield* browser.waitFor("Fetch.failRequest")
         // The browser's own, to the navigation's URL as written, fragment included: sent on.
-        yield* pausedRedirect(browser, "R4", through, "https://a.test/#top", { networkId: "L4", answered: true })
+        yield* pausedRedirect(browser, "R5", through, "https://a.test/#top", { networkId: "L5", answered: true })
         const answered = yield* browser.waitFor("Fetch.continueRequest")
-        assert.deepStrictEqual([temporary.params, posted.params, fragment.params, answered.params, asked], [
+        assert.deepStrictEqual([
+          temporary.params,
+          posted.params,
+          fragment.params,
+          dropped.params,
+          answered.params,
+          asked
+        ], [
           { requestId: "R1", errorReason: "Aborted" },
           { requestId: "R2", errorReason: "Aborted" },
           { requestId: "R3", errorReason: "Aborted" },
-          { requestId: "R4" },
-          ["R1", "R2", "R3"]
+          { requestId: "R4", errorReason: "Aborted" },
+          { requestId: "R5" },
+          ["R1", "R2", "R3", "R4"]
         ])
       }).pipe(Effect.scoped)
   )

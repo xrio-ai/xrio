@@ -1072,14 +1072,6 @@ export const redirectTarget = (url: string, headers: ReadonlyArray<Fetch.HeaderE
  */
 const answeredReason = { name: "non-authoritative-reason", value: "Answered" }
 
-/** `url` as the browser writes it, without its fragment, which names a place in the same document. */
-const withoutFragment = (url: string) => {
-  const parsed = URL.parse(url)
-  if (parsed === null) return url
-  parsed.hash = ""
-  return parsed.href
-}
-
 /**
  * Whether a paused response is the browser's own redirect from the page a
  * navigation was sent through, `through.from`, to that navigation's URL,
@@ -1087,19 +1079,20 @@ const withoutFragment = (url: string) => {
  * own frame, to the first request of a chain for that page, a `GET`, which
  * the browser answers with a 302 before anything of it is sent, as it
  * answers a critical client hint's return there, carrying the reason it
- * gives that redirect (`answeredReason`), and leading to that URL as written,
- * or to it without its fragment. The browser marks a request a site's
- * redirect led to (`redirectedRequestId`): one for that page is sent, and its
- * response is the site's. So is any other response from that page's server:
- * one without the reason; another status, as a 307 or a 308 that would send
- * a form's `POST` on with its body; the answer to another method; or a
- * redirect to another URL or another fragment of it; as when the browser
- * refused the navigation sent through it, or it failed before its redirect,
- * and the page went there by itself after. That server can still send the
- * reason on a 302 of its own, answering a `GET`, to the navigation's very
- * URL, which then reads as the browser's. Its outcome is the one the
- * browser's own redirect gives, so it gets nothing past `mayFollow` that the
- * navigation did not ask for.
+ * gives that redirect (`answeredReason`), and leading to that URL as
+ * written, its fragment included, as the browser writes it. The browser
+ * marks a request a site's redirect led to (`redirectedRequestId`): one for
+ * that page is sent, and its response is the site's. So is any other
+ * response from that page's server: one without the reason; another status,
+ * as a 307 or a 308 that would send a form's `POST` on with its body; the
+ * answer to another method; or a redirect to another URL, or to that one
+ * with another fragment or none; as when the browser refused the navigation
+ * sent through it, or it failed before its redirect, and the page went
+ * there by itself after. That server can still send the reason on a 302 of
+ * its own, answering a `GET`, to the navigation's very URL as written, which
+ * then reads as the browser's. Its outcome is the one the browser's own
+ * redirect gives, so it gets nothing past `mayFollow` that the navigation
+ * did not ask for.
  */
 const isAnsweredThrough = (page: Page, through: AnsweredThrough | undefined, event: Fetch.RequestPausedEvent) => {
   const headers = event.responseHeaders ?? []
@@ -1110,8 +1103,7 @@ const isAnsweredThrough = (page: Page, through: AnsweredThrough | undefined, eve
     !followsAsRedirect(event.responseStatusCode, headers) ||
     !headers.some(({ name, value }) => name.toLowerCase() === answeredReason.name && value === answeredReason.value)
   ) return false
-  const target = redirectTarget(event.request.url, headers)
-  return target === written(through.to) || target === withoutFragment(through.to)
+  return redirectTarget(event.request.url, headers) === written(through.to)
 }
 
 /** `event`, a paused response of the page's own document that redirects, as `mayFollow` is asked of it. */

@@ -1025,6 +1025,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page's navigations sen
           Option.none()
         ])
 
+        // The same to a URL with a fragment, which the browser's redirect writes whole: it meets the URL as
+        // written, and is never asked of.
+        const withFragment = `${url}#section`
+        const fragmentThrough = `https://127.0.0.1:${listener.port}/goto?${
+          new URLSearchParams({ url: withFragment }).toString()
+        }`
+        const readFragment = yield* Page.open(browserContext)
+        const fragmentBodies = yield* Page.readDocumentBodies(readFragment, {
+          decide: () => "unread",
+          maxBodyBytes,
+          through: { from: fragmentThrough, to: withFragment },
+          mayFollow: () => Effect.succeed(false)
+        })
+        const fragmentNavigation = yield* Page.navigate(readFragment, withFragment, {
+          maxWait,
+          ...referred,
+          through: { url: fragmentThrough, browserContext }
+        })
+        assert.deepStrictEqual([fragmentNavigation.loaded, fragmentBodies.stopped()], [true, Option.none()])
+
         assert.strictEqual(listener.connections(), 0)
       }).pipe(Effect.scoped)
   )
