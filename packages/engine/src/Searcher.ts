@@ -14,11 +14,11 @@ import {
   HttpUrl,
   Internal,
   InvalidRequest,
-  maxSearchLimit,
   NavigationFailed,
   RetryRules,
   SearchBackendName,
   type SearchData,
+  searchLimitByDefault,
   type SearchPageMeta,
   type SearchRequest,
   type SearchResponse,
@@ -109,12 +109,18 @@ interface SearchTime {
 
 /**
  * One Search as it runs, on each backend it tries: when it started, its
- * time, its request's id, and the cost of every Fetch it has taken.
+ * time, its request's id, whether it reads its first page alone, and the
+ * cost of every Fetch it has taken.
  */
 interface SearchRun {
   readonly started: Monotonic.Moment
   readonly time: SearchTime
   readonly requestId: string
+  /**
+   * Whether the Search reads its backend's first results page alone, as one
+   * whose request gives no `limit` does, so that no later page follows it.
+   */
+  readonly firstPageOnly: boolean
   /** The cost of each results page's Fetch, as it answered or failed, on every backend tried. */
   readonly spent: Array<FetchCost>
 }
@@ -166,15 +172,19 @@ export class Searcher extends Context.Service<Searcher, {
    * one the Engine's settings name, or else the Engine's own, reading its
    * results pages, each through a Fetch, one after another, until it has
    * `request.limit` results, a page says no other follows or that the
-   * search found nothing, or it has read as many pages as a response's
-   * `meta` may name. Each page's Fetch has the politeness limits of the
+   * search found nothing, or a page adds no result it has not returned, as
+   * a page that repeats the ones before it, though the backend shows a next
+   * page: paging ends there even if a later page held fresh results. A request
+   * with no `limit` reads the first page alone, and returns its results, at
+   * most `searchLimitByDefault`. Each page's Fetch has the politeness limits of the
    * backend's Site and the Verdict of any Fetch, and the Retry Rules with no
    * action for a block of any kind, so that a page the site refused goes on
    * at once to the Search's next step below, rather than waiting in its own
    * Fetch. It runs in a Fresh Session from `request.country`, read live,
    * never from the cache, with the actions its backend asks for, given how
    * many results the Search still wants, as a page that shows more results
-   * as a button is pressed needs, and within the Search's time left, on the
+   * as a button is pressed needs, and none for a request with no `limit`,
+   * which takes its page as it loads, and within the Search's time left, on the
    * monotonic clock: it is
    * given the least a Fetch takes when less is left, and the Search's time
    * ends it all the same, the Search answering then while the stopped Fetch
@@ -192,7 +202,8 @@ export class Searcher extends Context.Service<Searcher, {
    * page in any other browser; and so is a page asked for as the server
    * sends it once more, in a new Session, when the site refused it, its
    * Fetch could not load it or ran out of its own time, it is no results
-   * page, it holds fewer results than the Search wants, or it is degraded,
+   * page, it holds fewer results than a Search that may read later pages
+   * wants, or it is degraded,
    * as one that did not answer the query asked, or answered it with results
    * for another. A page a browser built that is degraded is fetched once
    * more so, in a new Session, unless it was itself the page asked for once
@@ -560,8 +571,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * Verdict, so that it is asked for once more; any other page whose Verdict
    * is not `ok` is no results page. A page read as the server sent it is
    * also degraded when it says the search found nothing, which only a page a
-   * browser built may say, when it holds fewer results than the Search
-   * wants, or when the results it adds are (`Topic.degradationOf`): judged on those the Search would return only,
+   * browser built may say, when it holds fewer results than a Search that
+   * may read later pages wants, or when the results it adds are (`Topic.degradationOf`): judged on those the Search would return only,
    * so that a result the Search leaves out, or one past what it wants, never
    * stands for one it returns, and never on whether they are about a query
    * that uses search syntax (`Topic.usesSyntax`). A page asked for as the
@@ -574,7 +585,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     url: HttpUrl,
     actions: ReadonlyArray<Action>,
     soFar: SoFar,
-    { requestId, spent, time }: SearchRun,
+    { firstPageOnly, requestId, spent, time }: SearchRun,
     ask: Ask
   ) {
     const asked = yield* Monotonic.nowExact
@@ -711,12 +722,14 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       ? Topic.degradationOf(query, added.returned, soFar.wanted)
       : undefined
     if (degradation !== undefined) return yield* escalated(degradation, attempts, status)
-    // A page read as the server sent it answers only a Search it fills. It
-    // can hold other results than the page a browser builds for the same
-    // query, as fewer, some of the next page's, or no link to a next page,
-    // and every later page is one a browser builds: read after it, those
-    // would skip the results between the two, or end the Search short.
-    if (ask === "sent" && added.returned.length < soFar.wanted) {
+    // A page read as the server sent it answers only a Search it fills, or
+    // one that reads no later page. It can hold other results than the page
+    // a browser builds for the same query, as fewer, some of the next page's,
+    // or no link to a next page, and every later page is one a browser
+    // builds: read after it, those would skip the results between the two,
+    // or end the Search short. A Search that reads its first page alone
+    // returns what that page shows, as a request with no `limit` asks.
+    if (ask === "sent" && !firstPageOnly && added.returned.length < soFar.wanted) {
       return yield* escalated("unfilled", attempts, status)
     }
     return { _tag: "Read" as const, reading, page, added }
@@ -725,7 +738,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
   /**
    * The page of `query` on `backend`, fetched with the actions the backend
    * asks for when the Search, standing at `soFar`, still wants its `wanted`
-   * results, and read as `fetchPage` does, each Fetch's cost going into the
+   * results, and with none for a Search that reads its first page alone,
+   * which takes the page as it loads, and read as `fetchPage` does, each Fetch's cost going into the
    * run's `spent`. A Search's first page is asked for first as the server
    * sends it when the backend's page holds its results so (`readsSentPage`)
    * and holds as many as the Search wants (`sentPageHolds`), the Search has
@@ -762,7 +776,10 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     const url = yield* Schema.decodeEffect(HttpUrl)(backend.pageUrl(query).href).pipe(
       Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
     )
-    const actions = backend.pageActions?.(soFar.wanted) ?? []
+    // A page's actions can ask the site for more results, as a press of a
+    // page's button for its next ones does: a request of a later page's
+    // results, which a Search that reads its first page alone never makes.
+    const actions = run.firstPageOnly ? [] : backend.pageActions?.(soFar.wanted) ?? []
     const sent = query.page === 0 && backend.readsSentPage && soFar.wanted <= backend.sentPageHolds &&
       run.time.timeoutMs >= leastSentPageSearchMs && !Topic.usesSyntax(query.query)
     // A page a browser builds has the Search's time left. The site's refusal
@@ -838,7 +855,11 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
   /**
    * The Search of `request` on `backend`, its pages read one after another,
    * and its answer, as `search` gives it, but for its time once its pages are
-   * read, which `search` holds it to. The run's `spent` holds the cost of
+   * read, which `search` holds it to. It reads the next page only while it
+   * has fewer results than it wants and the page before added at least one,
+   * so it reads at most one page for each result it wants, and never more
+   * than a Search's `meta` may name; a Search that reads its first page
+   * alone reads one. The run's `spent` holds the cost of
    * each Fetch the Search took before, on another backend, and takes the
    * cost of each of this backend's; the answer's cost is all of them.
    */
@@ -853,14 +874,12 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // The Fetch that read each page.
     const pages: Array<SearchPageMeta> = []
     let data = dataWith(results, { peopleAlsoAsk: [], relatedSearches: [] })
-    // At most as many pages as a Search's `meta` names, so that one on a
-    // backend whose pages add few new results, or none, ends; its time ends
-    // it too.
-    for (let page = 0; results.length < request.limit && page < maxSearchLimit; page++) {
+    const limit = request.limit ?? searchLimitByDefault
+    for (let page = 0; results.length < limit; page++) {
       const { added, page: pageRead, reading } = yield* readPage(
         backend,
         { query: request.query, page, country: request.country, language: request.language },
-        { seen, count: results.length, wanted: request.limit - results.length },
+        { seen, count: results.length, wanted: limit - results.length },
         run
       )
       pages.push(pageRead)
@@ -868,7 +887,14 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       if (reading._tag === "NoResults" || added === undefined) break
       results.push(...added.returned)
       seen = added.seen
-      if (!reading.hasNextPage) break
+      // A page that adds no result the Search has not returned is taken for
+      // the end of its results, as the request's `limit` says: as measured, a
+      // backend that serves its first page again for a later one serves it
+      // for every page after it too, so reading on would take a Session and a
+      // page load each, until the Search's time ran out, for nothing. A stated
+      // limit: a backend whose later pages held fresh results after such a
+      // page would have them cut.
+      if (run.firstPageOnly || added.returned.length === 0 || !reading.hasNextPage) break
     }
     const [first, ...rest] = pages
     // Never so: the first page always has the time a Search's least time
@@ -902,9 +928,9 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     yield* Effect.annotateCurrentSpan({
       "search.requestId": requestId,
       "search.backend": name,
-      "search.limit": request.limit
+      ...(request.limit === undefined ? {} : { "search.limit": request.limit })
     })
-    const run: SearchRun = { started, time, requestId, spent: [] }
+    const run: SearchRun = { started, time, requestId, firstPageOnly: request.limit === undefined, spent: [] }
     const searchOn = (backend: SearchBackendName) => Effect.exit(readPages(backend, backends[backend], request, run))
     let ended = yield* searchOn(name)
     if (next !== undefined && nextBackendMayAnswer(ended, yield* Monotonic.nowExact, time)) {

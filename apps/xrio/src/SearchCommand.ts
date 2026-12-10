@@ -24,10 +24,10 @@ const searchFlags = {
     )
   ),
   limit: Flag.Int("limit").pipe(
-    Flag.withSchema(SearchRequest.fields.limit),
-    Flag.withDefault(searchLimitByDefault),
+    Flag.withSchema(SearchRequest.fields.limit.schema),
+    Flag.optional,
     Flag.withDescription(
-      `How many results to write, from 1 to ${maxSearchLimit}, ${searchLimitByDefault} by default; fewer when the search has fewer`
+      `How many results to write, from 1 to ${maxSearchLimit}; fewer when the search has fewer. Without it, the first results page's results, at most ${searchLimitByDefault}`
     )
   ),
   country: countryFlag(
@@ -85,8 +85,8 @@ export const queryOf = (words: ReadonlyArray<string>) => {
 const requestOf = (input: SearchInput) => (refuse: Refuse) =>
   encodedRequest(decodeSearchRequest, SearchRequest, {
     query: queryOf(input.query.map(Redacted.value)),
-    limit: input.limit,
     timeoutMs: input.timeout * 1000,
+    ...fieldWhenGiven("limit", input.limit),
     ...fieldWhenGiven("country", input.country),
     ...fieldWhenGiven("language", input.language),
     ...fieldWhenGiven("backend", input.backend)

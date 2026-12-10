@@ -134,7 +134,8 @@ export type SentPage =
      * far sooner than a browser builds it, its Fetch given at most a fifth of
      * the Search's time, and in the backend's Mode only when that page is
      * refused, cannot be loaded or read, its Fetch runs out of that time, is
-     * degraded, or holds fewer results than the Search wants. A later page,
+     * degraded, or holds fewer results than a Search that may read later
+     * pages wants. A later page,
      * every page of a Search with less time, and every page of a query that
      * uses search syntax, a browser builds from the first.
      */
@@ -170,7 +171,8 @@ export interface SearchBackendParts {
    * The actions the page's Fetch runs before the page is read, given how
    * many results the Search still wants, at least 1, as a page that shows
    * more results when a button is pressed needs, rather than another URL;
-   * none if not given. They run once the page's Verdict is no block, so the
+   * none if not given, and none for a Search whose request gives no
+   * `limit`, which takes its first page as it loads. They run once the page's Verdict is no block, so the
    * Retry Rules act on the page as it loaded, and, once the first that sends
    * input has begun, a script among them, on nothing after, as for any Fetch
    * with actions.

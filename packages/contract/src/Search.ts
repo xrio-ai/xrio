@@ -30,9 +30,10 @@ export const maxSearchQueryLength = 512
 export const maxSearchLimit = 50
 
 /**
- * How many results a Search returns when its request gives no `limit`,
- * written once, for the request and for an interface that says it;
- * `timeoutMs`'s default is in `Common.ts`, shared with a Fetch.
+ * The most results a Search returns when its request gives no `limit`, all
+ * of them from its backend's first results page, written once, for the
+ * Engine and for an interface that says it; `timeoutMs`'s default is in
+ * `Common.ts`, shared with a Fetch.
  */
 export const searchLimitByDefault = 10
 
@@ -107,17 +108,17 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
     `What to search for, up to ${maxSearchQueryLength} characters, with something other than white space`
   ),
   /**
-   * How many results to return, from 1 to 50, 10 by default. The backend
-   * reads as many results pages as it takes, and returns fewer when its
-   * results end first.
+   * How many results to return, from 1 to 50. Without it, a Search returns
+   * the results its backend's first results page shows, at most 10, and
+   * reads no other page. With it, the backend reads as many results pages as
+   * it takes, and returns fewer when its results end first, or when a page
+   * adds none it has not returned.
    */
-  limit: described(
-    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxSearchLimit })),
-    `How many results to return, from 1 to ${maxSearchLimit}; fewer when the search has fewer`,
-    { default: searchLimitByDefault }
-  ).pipe(
-    Schema.withDecodingDefault(Effect.succeed(searchLimitByDefault)),
-    Schema.withConstructorDefault(Effect.succeed(searchLimitByDefault))
+  limit: Schema.optionalKey(
+    described(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxSearchLimit })),
+      `How many results to return, from 1 to ${maxSearchLimit}; fewer when the search has fewer. Without it, the first results page's results, at most ${searchLimitByDefault}`
+    )
   ),
   /**
    * The country to search from: the Exit IP of each Session is in it, and
@@ -291,10 +292,11 @@ export const SearchMeta = Schema.Struct({
   backend: described(SearchBackendName, "The Search Backend that answered"),
   /**
    * Each results page the Search read on that backend, in the order it read
-   * them, one at least, as for a search that found nothing. At most one for
-   * each result it may return, `maxSearchLimit`: a backend reads the next
-   * page only while it has fewer results than the request's `limit`, and each
-   * page it reads past the first follows one that gave at least one result.
+   * them, one at least, as for a search that found nothing, and one alone for
+   * a request with no `limit`. At most one for each result it may return,
+   * `maxSearchLimit`: a backend reads the next page only while it has fewer
+   * results than the request's `limit`, and each page it reads past the first
+   * follows one that added at least one result it had not returned.
    */
   pages: described(
     Schema.NonEmptyArray(SearchPageMeta).check(Schema.isMaxLength(maxSearchLimit)),

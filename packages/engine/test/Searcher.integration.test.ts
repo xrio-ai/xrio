@@ -599,6 +599,12 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             data.results.map((result) => result.url),
             [...results(8), ...results(2, 11)].map((result) => Schema.decodeSync(HttpUrl)(result.url))
           )
+          // A Search that gives no limit takes the first blocks as they load, pressing nothing: their 8 destinations.
+          const first = yield* searcher.search(new SearchRequest({ query: repeatedResults, backend: "duckduckgo" }))
+          assert.deepStrictEqual(
+            first.data.results.map((result) => result.url),
+            results(8).map((result) => Schema.decodeSync(HttpUrl)(result.url))
+          )
           // A destination shown again through the engine's redirect link counts once too: 9, and result 11.
           const wrapped = yield* searcher.search(
             new SearchRequest({ query: wrappedResults, limit: 10, backend: "duckduckgo" })
