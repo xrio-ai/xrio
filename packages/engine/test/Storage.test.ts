@@ -661,13 +661,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
     }).pipe(Effect.scoped))
 })
 
-/** Which of the database's files, `engine.db`, its write-ahead log and its shared memory, hold `text`. */
-const filesHolding = (directory: string, text: string) =>
+/**
+ * Which of the database's files, `engine.db`, its write-ahead log and, but
+ * where `sharedMemory` is false, its shared memory, hold `text`.
+ */
+const filesHolding = (directory: string, text: string, { sharedMemory = true } = {}) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const holding: Array<string> = []
-    for (const name of [Storage.databaseFile, `${Storage.databaseFile}-wal`, `${Storage.databaseFile}-shm`]) {
+    const names = [Storage.databaseFile, `${Storage.databaseFile}-wal`, `${Storage.databaseFile}-shm`]
+    for (const name of sharedMemory ? names : names.slice(0, 2)) {
       const file = path.join(directory, name)
       if (!(yield* fileSystem.exists(file))) continue
       if (Buffer.from(yield* fileSystem.readFile(file)).includes(text)) holding.push(name)
@@ -1398,7 +1402,12 @@ describe("Storage, removing", () => {
       // the other connection, gave up, and was logged.
       assert.strictEqual(yield* warnings.count, 1)
       assert.strictEqual(yield* failures.count, 0)
-      assert.deepStrictEqual(yield* filesHolding(directory, text), [`${Storage.databaseFile}-wal`])
+      // On Windows the shared memory cannot be read while the other connection holds its lock, whose byte ranges in it
+      // Windows locks; it holds the log's index, which the case above reads on every system.
+      assert.deepStrictEqual(
+        yield* filesHolding(directory, text, { sharedMemory: process.platform !== "win32" }),
+        [`${Storage.databaseFile}-wal`]
+      )
       other.exec("ROLLBACK")
       yield* TestClock.adjust("1 minute")
       assert.deepStrictEqual(yield* filesHolding(directory, text), [])
