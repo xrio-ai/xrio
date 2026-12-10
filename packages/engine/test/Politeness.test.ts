@@ -354,6 +354,8 @@ describe("Politeness", () => {
         "shop.test",
         "its request in flight did not end in time"
       ])
+      // The Site's limits kept it from its turn.
+      assert.isTrue(error.bySiteLimits)
       // Its place freed, the Site goes on.
       const next = yield* Effect.forkChild(request(politeness, shop))
       yield* TestClock.adjust("1 minute")
@@ -370,6 +372,7 @@ describe("Politeness", () => {
         "its errors or its Retry-After hold it until 1970-01-01T00:10:00.000Z",
         600_000
       ])
+      assert.isTrue(error.bySiteLimits)
     }))
 
   it.effect("says until when a hold that came after its place was taken keeps a request from its start", () =>
@@ -389,9 +392,12 @@ describe("Politeness", () => {
         Effect.flip(request(politeness, shop, { deadline: Monotonic.at(1_000) }))
       )
       yield* TestClock.adjust("1 second")
-      assert.strictEqual((yield* Fiber.join(atDeadline)).reason, "its requests start 1000 ms apart")
+      const interval = yield* Fiber.join(atDeadline)
+      assert.deepStrictEqual([interval.reason, interval.bySiteLimits], ["its requests start 1000 ms apart", true])
+      // Its deadline had come as it asked, which no limit of the Site's made: as when the work before its start, such
+      // as opening its page, took its time.
       const late = yield* Effect.flip(request(politeness, news, { deadline: Monotonic.at(1_000) }))
-      assert.strictEqual(late.reason, "no time was left for the request")
+      assert.deepStrictEqual([late.reason, late.bySiteLimits], ["no time was left for the request", false])
     }))
 
   it.effect("tells a request that cannot have a turn before any wait for one", () =>
@@ -429,8 +435,9 @@ describe("Politeness", () => {
       yield* request(politeness, shop)
       const error = yield* Effect.flip(request(politeness, shop, { deadline: Monotonic.at(5_000) }))
       assert.deepStrictEqual([error._tag, error.reason], ["NoTurnInTime", "its requests start 10000 ms apart"])
-      // No hold kept it from its turn.
+      // No hold kept it from its turn, but the Site's limits did.
       assert.isUndefined(error.heldUntil)
+      assert.isTrue(error.bySiteLimits)
     }))
 
   it.effect("gives the Sites held now whose holds end within a wait, with when each ends", () =>

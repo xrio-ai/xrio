@@ -1136,7 +1136,8 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
   })
 
   layer(NodeServices.layer, { excludeTestServices: true })("and a browser that never finishes launching", (it) => {
-    it.effect(
+    // The wrapper is a shell script, which Windows does not run as a browser.
+    it.effect.skipIf(process.platform === "win32")(
       "ends a Search with the Timeout of its Session not prepared in time, trying no other backend, when the browser never finishes launching",
       () =>
         Effect.gen(function*() {
