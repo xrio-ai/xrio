@@ -28,6 +28,7 @@ import {
   failWithBody,
   sayNoScreenshot,
   screenshotNotWritten,
+  sentence,
   warn,
   writeContent,
   writeFetched,
@@ -145,7 +146,10 @@ export const startProblem = (
     case "InvalidWebhookAllowEntry":
       return allowProblem(error.entry, reads.webhookAllow)
     case "PersonaLibraryError":
-      return `The Persona library's ${error.entry} does not fit this browser: ${error.reason}`
+      // What the decoder said of the file stays in: this line is xrio's own output to the person who installed the
+      // build, whose files they are, and those words are what lets them fix a broken build. A Session's refusal,
+      // which reaches a client of the Engine, leaves them out (`SessionPool.libraryRefusal`).
+      return `${sentence(SessionPool.libraryRefusal(error))}${error.content === undefined ? "" : `: ${error.content}`}`
     case "InvalidSiteLimits":
       return `The Site limits cannot be used: ${error.reason}`
     case "InvalidBrowserLimits":

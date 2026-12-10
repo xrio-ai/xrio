@@ -279,7 +279,10 @@ const install = Effect.fn("AutoUpdate.install")(
       (error) =>
         Effect.as(
           Effect.logWarning("autoUpdate installed nothing, and the build xrio ran is kept").pipe(
-            Effect.annotateLogs({ version: update.version, reason: error.message })
+            Effect.annotateLogs({
+              version: update.version,
+              reason: error._tag === "BuildLibraryRefused" ? error.messageForLog : error.message
+            })
           ),
           undefined
         )

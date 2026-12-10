@@ -1,10 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio-dev/driver"
-import { BrowserHealth, Cache, Engine, Guard, LocationDatabase, Relay, Storage, WebhookPost } from "@xrio-dev/engine"
-import { Option } from "effect"
+import {
+  BrowserHealth,
+  Cache,
+  Engine,
+  Guard,
+  LocationDatabase,
+  Relay,
+  SessionPool,
+  Storage,
+  WebhookPost
+} from "@xrio-dev/engine"
+import { executableOfBuildCarrying } from "@xrio-dev/engine/test/BuildFolder"
+import { Effect, FileSystem, Option, Path } from "effect"
+import { urlSecretsLeftOut } from "xrio-contract"
 import { startOutput, startProblem } from "../src/FetchCommand.ts"
-import { printableLine } from "../src/Output.ts"
+import { printableLine, sentence } from "../src/Output.ts"
 import type { Source } from "../src/Settings.ts"
 
 /**
@@ -102,6 +115,36 @@ describe("startProblem", () => {
     )
     for (const problem of [storage, migration, settings, limits]) assert.notInclude(problem, "XRIO_PROXY")
   })
+
+  it.effect("names the Persona library's entry refused and why, as a Session's refusal does, its secrets cut", () =>
+    Effect.gen(function*() {
+      // An empty library, in a folder whose name holds what may be a URL's fragment, which Windows allows in a name.
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const folder = path.join(yield* fileSystem.makeTempDirectoryScoped(), "build#token=1")
+      yield* fileSystem.makeDirectory(folder)
+      const refused = yield* Effect.flip(SessionPool.libraryIn(folder, "156.0.8078.80"))
+      const line = startProblem(refused, input)
+      assert.strictEqual(line, sentence(SessionPool.libraryRefusal(refused)))
+      assert.strictEqual(
+        line,
+        `The Persona library's ${path.dirname(folder)}${path.sep}build ${urlSecretsLeftOut} does not fit this `
+          + "browser: it holds no entries"
+      )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("names what the decoder said of an entry it could not read, which a Session's refusal leaves out", () =>
+    Effect.gen(function*() {
+      // The Engine's own library, each entry with a key this release does not know.
+      const build = yield* executableOfBuildCarrying((entry) => ({ ...entry, laterField: true }))
+      const version = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
+      const refused = yield* Effect.flip(SessionPool.buildLibrary(build, version))
+      const clause = SessionPool.libraryRefusal(refused)
+      assert.match(clause, /^the Persona library's [^ ]+\.json does not fit this browser: this release cannot read it$/)
+      const line = startProblem(refused, input)
+      assert.isTrue(line.startsWith(`${sentence(clause)}: `), line)
+      assert.include(line, "laterField")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it("names the Node the Engine needs where it has no node:ffi, and why", () => {
     assert.strictEqual(

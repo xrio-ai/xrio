@@ -851,6 +851,32 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 60_000 })
 
+  // Where Sessions present Personas, as the Engine needs the build's library only there.
+  it.effect.skipIf(!SessionPool.presentsPersonasOn(process.platform))(
+    "logs why a build's Persona library was refused without what the decoder quoted of the file",
+    () => {
+      const { annotations, layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        // A key this release does not know, as the library of a build made for a later release may have.
+        const archive = yield* archiveOf(library, { library: (entry) => ({ ...entry, laterField: "laterValue" }) })
+        const { list } = yield* releases([{ version: library, archive }])
+        assert.isUndefined(
+          yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), yield* stateFolder)(
+            yield* updateOf(list, library)
+          )
+        )
+        assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
+        const reason = String(annotations[0]?.["reason"])
+        assert.match(reason, /its Persona library is not one this release of xrio can use: [^ ]+\.json: /)
+        assert.match(reason, /this release cannot read it$/)
+        assert.notInclude(reason, "laterField")
+        assert.notInclude(reason, "laterValue")
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
+
   it.live("reports no install while its switch is pending, and leaves no folder and no record where it fails", () => {
     const { annotations, layer, logged } = warnings()
     return Effect.gen(function*() {

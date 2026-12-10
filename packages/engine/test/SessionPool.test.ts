@@ -23,7 +23,7 @@ import {
   Scope
 } from "effect"
 import { execFileSync } from "node:child_process"
-import { CountryCode, type PersonaOs } from "xrio-contract"
+import { CountryCode, type PersonaOs, urlSecretsLeftOut } from "xrio-contract"
 import * as BrowserHealth from "../src/BrowserHealth.ts"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
@@ -269,7 +269,10 @@ describe("buildLibrary", () => {
       // A field this release does not know, as a later release's library may have.
       const unknownField = yield* executableOfBuildCarrying((entry) => ({ ...entry, laterField: true }))
       const unreadable = yield* Effect.flip(SessionPool.buildLibrary(unknownField, library))
-      assert.include(unreadable.reason, "laterField")
+      assert.deepStrictEqual([unreadable.reason, unreadable.content?.includes("laterField")], [
+        "this release cannot read it",
+        true
+      ])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses an empty library, with which Sessions would present no Persona", () =>
@@ -1561,6 +1564,62 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             macosOnLinux,
             1
           ])
+        }).pipe(Effect.scoped)
+    )
+  }
+)
+
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "SessionPool.fresh, where the library of a browser it launches is refused",
+  (it) => {
+    // On Linux, where a started Xrio Browser's library is read.
+    it.effect.runIf(SessionPool.presentsPersonasOn(process.platform))(
+      "fails with the entry refused and why, which the library's error gives in place of a message, its secrets cut",
+      () =>
+        Effect.gen(function*() {
+          // A library folder beside a browser whose path holds a secret, as the library's errors name it: as the
+          // entry where the folder is refused, and in the reason where an entry's file cannot be read.
+          const folder = "/builds/xrio?token=1/personas"
+          // And a library whose entries hold a key this release does not know, named as a credential, which the
+          // decoder quotes as it refuses them.
+          const leaking = yield* executableOfBuildCarrying((entry) => ({ ...entry, sk_live_abc123: true }))
+          const version = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
+          const refusals = [
+            Effect.fail(new PersonaLibrary.PersonaLibraryError({ entry: folder, reason: "it holds no entries" })),
+            Effect.fail(
+              new PersonaLibrary.PersonaLibraryError({ entry: "a.json", reason: `${folder}/a.json cannot be read` })
+            ),
+            SessionPool.buildLibrary(leaking, version)
+          ]
+          let reads = 0
+          const { pool } = yield* poolOn(echoing("ip=1.1.1.1"), undefined, {
+            xrioBrowser: { executablePath: "/nonexistent/xrio-browser", version: "156.0.8078.80" },
+            browserLimits: { sessionsPerBrowser: 1 },
+            buildReads: {
+              identifierOf: () => Effect.succeed(undefined),
+              // The pool's first browser's library is read; each next browser's is refused, in turn.
+              library: () => Effect.suspend(() => refusals[reads++ - 1] ?? Effect.succeed([]))
+            }
+          })
+          // Its one Session retires the browser the pool started, so that the next Session launches another.
+          yield* freshClosed(pool)
+          const reasons: Array<string> = []
+          for (const _ of refusals) {
+            const error = yield* Effect.flip(pool.fresh({ checkMaxWait }).pipe(Effect.scoped))
+            reasons.push(error._tag === "CdpConnectionClosed" ? error.reason : error._tag)
+          }
+          const [noEntries, unreadable, undecodable = ""] = reasons
+          assert.deepStrictEqual([noEntries, unreadable], [
+            "Could not start a browser for the Session: the Persona library's "
+            + `/builds/xrio ${urlSecretsLeftOut} does not fit this browser: it holds no entries`,
+            "Could not start a browser for the Session: the Persona library's a.json does not fit this browser: "
+            + `/builds/xrio ${urlSecretsLeftOut}`
+          ])
+          // The entry and the Engine's own reason, without what the decoder said of the file.
+          assert.match(
+            undecodable,
+            /^Could not start a browser for the Session: the Persona library's [^ ]+\.json does not fit this browser: this release cannot read it$/
+          )
         }).pipe(Effect.scoped)
     )
   }

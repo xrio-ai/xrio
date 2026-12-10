@@ -29,7 +29,7 @@ import { Argument, Command } from "effect/cli"
 import { join } from "node:path"
 import { buildFileName, buildLibraryName } from "../src/Files.ts"
 import { BuildFile } from "../src/ReleaseList.ts"
-import { libraryIn, runnableBuilds } from "../src/SessionPool.ts"
+import { libraryIn, libraryReasonForInstaller, runnableBuilds } from "../src/SessionPool.ts"
 
 /** An archive's library cannot be loaded as the Engine loads it, and why. */
 class BuildLibraryProblem extends Schema.TaggedError<BuildLibraryProblem>()("BuildLibraryProblem", {
@@ -56,7 +56,7 @@ const run = Effect.fn("checkBuildLibrary")(function*(input: { readonly folder: s
   )
   const { personaSchema: reads } = yield* runnableBuilds().pipe(
     Effect.mapError((error) =>
-      problem(`This Engine's own Persona library cannot be read: ${error.entry}: ${error.reason}`)
+      problem(`This Engine's own Persona library cannot be read: ${error.entry}: ${libraryReasonForInstaller(error)}`)
     )
   )
   if (reads === undefined) {
@@ -78,7 +78,11 @@ const run = Effect.fn("checkBuildLibrary")(function*(input: { readonly folder: s
   const library = join(input.folder, buildLibraryName)
   const entries = yield* libraryIn(library, version).pipe(
     Effect.mapError((error) =>
-      problem(`The Persona library ${library} is refused for Xrio Browser ${version}: ${error.entry}: ${error.reason}`)
+      problem(
+        `The Persona library ${library} is refused for Xrio Browser ${version}: ${error.entry}: ${
+          libraryReasonForInstaller(error)
+        }`
+      )
     )
   )
   return yield* Console.log(

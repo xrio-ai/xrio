@@ -15,7 +15,20 @@ import {
   Targets,
   Timezones
 } from "@xrio-dev/driver"
-import { Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Schema, Scope, Semaphore } from "effect"
+import {
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Match,
+  Option,
+  Schema,
+  Scope,
+  Semaphore
+} from "effect"
 import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
 import { open, realpath } from "node:fs/promises"
@@ -641,6 +654,38 @@ const nowhere: Location = { country: undefined, city: undefined, timezone: undef
  * Persona library its build carries (`buildLibrary`): on Linux.
  */
 export const presentsPersonasOn = (platform: NodeJS.Platform): boolean => platform === "linux"
+
+/**
+ * Why a build's Persona library was refused, as a clause: the entry refused
+ * and why, which the library's error gives in place of a message. The entry
+ * can be the library's folder, beside the browser's path, and the reason can
+ * repeat it, so both are cut as a launch's message cuts that path. What the
+ * decoder said of the file's content, which can quote its keys and values,
+ * is left out, since a Session's refusal reaches a client of the Engine. A
+ * Session's refusal and `xrio`'s line for an Engine that could not start
+ * both say it so.
+ */
+export const libraryRefusal = (error: PersonaLibrary.PersonaLibraryError): string =>
+  `the Persona library's ${CallerText.withoutPlainTextSecrets(error.entry)} does not fit this browser: ${
+    CallerText.withoutPlainTextSecrets(error.reason)
+  }`
+
+/**
+ * Why a build's Persona library was refused, then what the decoder said of
+ * the entry it could not read, where it said anything: for the person who
+ * installed the build, whose files they are, and not for a client of the
+ * Engine, whose refusal leaves it out (`libraryRefusal`).
+ */
+export const libraryReasonForInstaller = (error: PersonaLibrary.PersonaLibraryError): string =>
+  error.content === undefined ? error.reason : `${error.reason}: ${error.content}`
+
+/**
+ * Why a browser the pool launched for a Session could not start, in its
+ * error's own words. An error a launch gains fails to compile here until it
+ * has its words.
+ */
+const launchProblem = (error: Browser.BrowserLaunchError | PersonaLibrary.PersonaLibraryError): string =>
+  Match.valueTags(error, { BrowserLaunchError: (launch) => launch.message, PersonaLibraryError: libraryRefusal })
 
 /** The one value `values` hold, if they hold one alone. */
 const onlyOf = <A>(values: ReadonlyArray<A>): Option.Option<A> => {
@@ -1357,7 +1402,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // may start another browser than the pool's first.
       const entered = yield* enter(freshOptions.headed ? slots.headed : slots.headless).pipe(
         Effect.mapError((error) =>
-          new CdpConnectionClosed({ reason: `Could not start a browser for the Session: ${error.message}` })
+          new CdpConnectionClosed({ reason: `Could not start a browser for the Session: ${launchProblem(error)}` })
         )
       )
       const { connection, library, targets } = entered

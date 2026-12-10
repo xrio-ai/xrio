@@ -1381,7 +1381,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("load", (it) => {
     }))
 
   it.effect.each<readonly [string, Record<string, string>, string]>([
-    ["named after another id", { "other.json": json(entry) }, "not named after the device's id"],
+    ["named after another id", { "other.json": json(entry) }, "not named after its device's id"],
     [
       "for another browser version",
       { "test-laptop.json": json(withDevice({ browserVersion: "156.0.7000.0" })) },
@@ -1445,7 +1445,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("load", (it) => {
       const directory = yield* libraryWith(files)
       const error = yield* Effect.flip(load(directory, version))
       assert.strictEqual(error._tag, "PersonaLibraryError")
-      assert.include(error.reason, reason)
+      // Where the decoder refused the entry, its words, which can quote the file, are apart from the reason.
+      assert.include(error.content ?? error.reason, reason)
+      if (error.content !== undefined) assert.strictEqual(error.reason, "this release cannot read it")
+    }))
+
+  it.effect("names a misnamed entry's file, and leaves its device's id out of the reason", () =>
+    Effect.gen(function*() {
+      const error = yield* Effect.flip(load(yield* libraryWith({ "other.json": json(entry) }), version))
+      assert.strictEqual(error.entry, "other.json")
+      assert.strictEqual(error.reason, "the file is not named after its device's id")
+      assert.notInclude(error.reason, device.id)
     }))
 
   it.effect("finds a device to probe the browser with, and fails for an empty library", () =>

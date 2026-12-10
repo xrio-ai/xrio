@@ -859,11 +859,21 @@ export const graphicsFromOneCapture = (entry: Entry): boolean =>
 export class PersonaLibraryError extends Schema.TaggedError<PersonaLibraryError>()("PersonaLibraryError", {
   /** The entry's file name, or the library's folder where the folder itself cannot be read. */
   entry: Schema.String,
-  reason: Schema.String
+  /** Why, in the Engine's own words, or the system's where a file or folder cannot be read. */
+  reason: Schema.String,
+  /**
+   * What the decoder said of an entry it could not read, which can quote the
+   * file's own keys and values: for the person who installed the build, whose
+   * files they are, and not for a client of the Engine.
+   */
+  content: Schema.optional(Schema.String)
 }) {}
 
 const unreadable = (entry: string) => (error: { readonly message: string }) =>
   new PersonaLibraryError({ entry, reason: error.message })
+
+const undecodable = (entry: string) => (error: { readonly message: string }) =>
+  new PersonaLibraryError({ entry, reason: "this release cannot read it", content: error.message })
 
 const decodeEntry = Schema.decodeUnknownEffect(Schema.fromJsonString(Entry), { onExcessProperty: "error" })
 
@@ -886,7 +896,7 @@ export const read = Effect.fn("PersonaLibrary.read")(function*(directory: string
   const entries: Array<readonly [string, Entry]> = []
   for (const name of names.filter((file) => file.endsWith(".json")).toSorted()) {
     const text = yield* fs.readFileString(path.join(directory, name)).pipe(Effect.mapError(unreadable(name)))
-    entries.push([name, yield* decodeEntry(text).pipe(Effect.mapError(unreadable(name)))])
+    entries.push([name, yield* decodeEntry(text).pipe(Effect.mapError(undecodable(name)))])
   }
   return entries
 })
@@ -900,9 +910,15 @@ export const read = Effect.fn("PersonaLibrary.read")(function*(directory: string
  */
 const beforeWindows11 = (device: Device) => device.operatingSystem.name === "windows" && !onWindows11(device)
 
-/** Why an entry, read from the file `name`, cannot be used with the browser at `browserVersion`. */
+/**
+ * Why an entry, read from the file `name`, cannot be used with the browser at
+ * `browserVersion`. A misnamed file's reason leaves out the device's id: the
+ * reason reaches a client of the Engine in a Session's refusal, which needs
+ * none of the library's contents, and the person who installed the build
+ * finds the id in the file the error names.
+ */
 const reasons = (name: string, entry: Entry, browserVersion: string): ReadonlyArray<string> => [
-  ...(name === `${entry.device.id}.json` ? [] : [`the file is not named after the device's id, ${entry.device.id}`]),
+  ...(name === `${entry.device.id}.json` ? [] : ["the file is not named after its device's id"]),
   ...(entry.device.browserVersion === browserVersion
     ? []
     : [`the device is for Chrome ${entry.device.browserVersion}, not ${browserVersion}`]),
