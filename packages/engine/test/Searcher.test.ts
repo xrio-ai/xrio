@@ -1962,13 +1962,13 @@ describe("Searcher's second try", () => {
       }
     }))
 
-  it.effect("tries no other backend when the Search ends with anything but a refusal or a page it cannot read", () =>
+  it.effect("tries no other backend when the Search ends with anything but a refusal, a page it cannot read, or a page held past its time left", () =>
     Effect.gen(function*() {
       const failed = new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_CONNECTION_RESET" })
       const navigation = searcherOnBackends(() => failed)
       assert.deepStrictEqual(yield* navigation.searcher.search(searchNamingNone()).pipe(Effect.flip), failed)
       // A page that could not be loaded as the server sends it is asked for as a browser builds it; an error of
-      // that page's Fetch but a refusal ends the Search where it is.
+      // that page's Fetch but a refusal, or a Timeout before any attempt began, ends the Search where it is.
       assert.deepStrictEqual(navigation.fetched.map(({ backend, request }) => [backend, request.mode]), [
         [first, "http"],
         [first, "headless"]
