@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { Browser, BrowserContext, Page } from "@xrio-dev/driver"
-import { Clock, Context, Duration, Effect, Exit, Fiber, Layer, Logger, Schema, Scope } from "effect"
+import { Clock, Context, Duration, Effect, Exit, Fiber, Layer, Logger, Option, Schema, Scope } from "effect"
 import { toErrorBody } from "xrio-contract"
 import * as Cost from "../src/Cost.ts"
 import { DiagnosticOptions } from "../src/Diagnostic.ts"
@@ -272,6 +272,53 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.include(noneHeaders, "sec-fetch-site: none")
           assert.isFalse(afterRedirect(noneHeaders), noneHeaders.join("\n"))
         })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "asks of a server's redirect from the page a navigation was sent through once the page has arrived, in Xrio Browser alone",
+      () =>
+        Effect.gen(function*() {
+          if (!(yield* isXrioBrowserAt(executablePath ?? ""))) return
+          const site = yield* makeTlsTextSite({
+            "/arrived": html(200, page("<p>Arrived</p>")),
+            "/goto": { status: 302, body: "", headers: { location: "/elsewhere" } },
+            "/elsewhere": html(200, page("<p>Elsewhere</p>"))
+          })
+          const { connection } = yield* Browser.launch({
+            executablePath: yield* browserWith(executablePath ?? "", [
+              `--ignore-certificate-errors-spki-list=${site.pin}`
+            ]),
+            headless: true,
+            screen: { width: 1280, height: 720 },
+            webRtcPolicy: "default",
+            environment: Browser.environmentFrom(process.env)
+          })
+          const browserContext = yield* BrowserContext.make(connection)
+          const opened = yield* Page.open(browserContext)
+          const through = `${site.origin}/goto`
+          const asked: Array<string> = []
+          const bodies = yield* Page.readDocumentBodies(opened, {
+            decide: () => "unread",
+            maxBodyBytes: Page.BodyBytes.make(1024 * 1024),
+            through,
+            mayFollow: ({ target }) => Effect.sync(() => asked.push(target) < 0)
+          })
+          // Sent through the site's own redirecting page, which the browser answers: nothing reaches it.
+          const arrived = yield* Page.navigate(opened, `${site.origin}/arrived`, {
+            maxWait: "10 seconds",
+            referrer: "https://www.google.com/",
+            referrerPolicy: "origin",
+            through: { url: through, browserContext }
+          })
+          assert.deepStrictEqual([arrived.url, asked], [`${site.origin}/arrived`, []])
+          // The page's own later visit there, whose server redirects: the site's redirect, asked of and refused.
+          yield* Effect.exit(Page.navigate(opened, through, { maxWait: "10 seconds" }))
+          assert.deepStrictEqual(
+            [asked, site.received.map(({ line }) => line.split(" ")[1])],
+            [[`${site.origin}/elsewhere`], ["/arrived", "/goto"]]
+          )
+          assert.deepInclude(Option.getOrUndefined(bodies.stopped()), { _tag: "RedirectRefused", url: through })
+        }).pipe(Effect.scoped)
     )
 
     it.effect.skipIf(process.platform === "win32")(

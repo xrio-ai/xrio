@@ -1337,6 +1337,39 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           assert.strictEqual(xrio.madeBy(third.browserContext.id), "Xrio.createSessionContext")
         }).pipe(Effect.scoped)
     )
+
+    it.effect(
+      "tells each Session whether its own browser sends a navigation through a page, when a later launch's cannot",
+      () =>
+        Effect.gen(function*() {
+          const version = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
+          const answer = firstOf(closesPages, echoing("ip=1.1.1.1"))
+          // An Xrio Browser before Xrio.navigateThrough, as an earlier build at the same path would be.
+          const earlier = yield* makeStandInBrowser(answer, {
+            product: `HeadlessChrome/${version}`,
+            xrioBrowser: true,
+            lacks: ["Xrio.navigateThrough"]
+          })
+          let launches = 0
+          const { pool } = yield* poolOn(answer, undefined, {
+            xrioBrowser: { executablePath: yield* executableOfBuildWithoutMachineDevices, version },
+            browserLimits: { sessionsPerBrowser: 1 },
+            launchOf: (first) => (options) => (++launches % 2 === 1 ? first : earlier).launch(options)
+          })
+          const options = { os: SessionPool.machineOs }
+          const sessions = [
+            yield* freshClosed(pool, options),
+            yield* freshClosed(pool, options),
+            yield* freshClosed(pool, options)
+          ]
+          assert.deepStrictEqual([launches, ...sessions.map((session) => session.navigatesThrough)], [
+            3,
+            true,
+            false,
+            true
+          ])
+        }).pipe(Effect.scoped)
+    )
   }
 )
 

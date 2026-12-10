@@ -1515,13 +1515,18 @@ const defaultArrival = (url: string) => ({
   through: `https://www.google.com/goto?${new URLSearchParams({ url: new URL(url).href }).toString()}`
 })
 
-/** An attempt's arrival as its Session's navigation takes it. */
+/**
+ * An attempt's arrival as its Session's navigation takes it: sent through its
+ * page only when the Session's browser can (`Session.navigatesThrough`), as
+ * an Xrio Browser before `Xrio.navigateThrough` cannot, which then arrives
+ * from the same referrer directly, as before it.
+ */
 const navigationOf = (
   arrival: Arrival,
   session: Session
 ): Pick<Page.NavigateOptions, "referrer" | "referrerPolicy" | "through"> => {
   const { through, ...referred } = arrival
-  return through === undefined
+  return through === undefined || !session.navigatesThrough
     ? referred
     : { ...referred, through: { url: through, browserContext: session.browserContext } }
 }
@@ -1559,10 +1564,7 @@ const navigateOptions = (
 ): Arrival => {
   if (request.referer === null) return {}
   if (request.referer !== undefined) return { referrer: request.referer }
-  if (!pool.xrioBrowser) return {}
-  // An Xrio Browser before Xrio.navigateThrough arrives from Google's results directly, as before it.
-  const { through, ...referred } = defaultArrival(request.url)
-  return pool.navigatesThrough ? { ...referred, through } : referred
+  return pool.xrioBrowser ? defaultArrival(request.url) : {}
 }
 
 /**
@@ -4409,13 +4411,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // headers and first bytes make it a PDF, as they do for `http` Mode's
           // whole body: any other, such as a file sent as bytes of no stated kind,
           // fails from its first bytes. One read to be handed back is read whole.
+          // One arrival for the navigation below and the body reader, which leaves the browser's own redirect from
+          // the page that navigation is sent through, if any, to the browser.
+          const arrival = navigationOf(plan.arrival, session)
+          const navigatedThrough = arrival.through
           const bodies = yield* Page.readDocumentBodies(page, {
             decide: pdfReading,
             onRead: (response) => answers.fromBody(response.loaderId, response.sentBefore, respondedPaused(response)),
             keepHeld: ({ headers }, start) => Content.isPdf({ body: start, headers }),
             maxBodyBytes,
-            // The browser's own redirect from the page the navigation below is sent through, which no site sent.
-            ...(plan.arrival.through === undefined ? {} : { through: plan.arrival.through }),
+            ...(navigatedThrough === undefined ? {} : { through: navigatedThrough.url }),
             ...judgingInTurn(plan.mayFollow, judging, () => {
               redirectRefused = true
             })
@@ -4456,7 +4461,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             request.url,
             {
               maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
-              ...navigationOf(plan.arrival, session),
+              ...arrival,
               onNavigating: plan.pageAskedFor
             },
             answers,

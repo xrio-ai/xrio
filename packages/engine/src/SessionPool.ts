@@ -189,6 +189,13 @@ export interface Session extends SessionUsage {
   readonly personaId: PersonaId | undefined
   /** Where the Session's pages live. */
   readonly browserContext: BrowserContext.BrowserContext
+  /**
+   * Whether its browser is an Xrio Browser that knows `Xrio.navigateThrough`,
+   * which an earlier build does not (`knowsNavigateThrough`), asked of each
+   * browser the pool starts, so that the Engine arrives through a page the
+   * browser answers itself only in a Session whose own browser can.
+   */
+  readonly navigatesThrough: boolean
   /** The Exit IP, unless the check could not learn it. */
   readonly exitIp: ExitIp.ExitIp | undefined
   /** Where the Exit IP is, as far as the location database knows. */
@@ -259,12 +266,6 @@ const noXvfb = new HeadedUnavailable({
 export class SessionPool extends Context.Service<SessionPool, {
   /** Whether the browser is Xrio Browser. */
   readonly xrioBrowser: boolean
-  /**
-   * Whether it is an Xrio Browser that knows `Xrio.navigateThrough`, which an
-   * earlier build does not, so that the Engine can arrive through a page the
-   * browser answers itself (`knowsNavigateThrough`).
-   */
-  readonly navigatesThrough: boolean
   /** The version of the browser the pool started first, its headless one, such as `156.0.8078.80`. */
   readonly browserVersion: string
   /** That browser's product, as it reports it, such as `HeadlessChrome/156.0.8078.80`. */
@@ -1303,14 +1304,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   // The headless browser now, so that a browser that cannot start stops the
   // pool, and so that what it is tells what every Session presents.
-  const {
-    xrioBrowser,
-    navigatesThrough,
-    browserVersion,
-    browserProduct,
-    browserBuild,
-    library: initialLibrary
-  } = yield* slots.headless
+  const { xrioBrowser, browserVersion, browserProduct, browserBuild, library: initialLibrary } = yield* slots.headless
     .launching
     .withPermits(1)(
       Effect.uninterruptibleMask((restore) => running(slots.headless, restore, false))
@@ -1606,6 +1600,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         os: presented.os,
         personaId: settings?.persona?.id,
         browserContext,
+        navigatesThrough: entered.navigatesThrough,
         exitIp,
         location,
         exitCountry,
@@ -1623,7 +1618,6 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   return SessionPool.of({
     xrioBrowser,
-    navigatesThrough,
     browserVersion,
     browserProduct,
     browserBuild,

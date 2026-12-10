@@ -3235,6 +3235,44 @@ describe("Page.navigateHeld, reading its body", () => {
         [{ requestId: "R1" }, { requestId: "R2" }, through, 302, [through]]
       )
     }).pipe(Effect.scoped))
+
+  it.effect("starts the redirect count again at the browser's own redirect from the page sent through, on a restart", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ unanswered: ["Xrio.navigateThrough"] }))
+      const connection = yield* Connection.make(browser.transport)
+      const browserContext = yield* BrowserContext.make(connection)
+      const page = yield* Page.open(browserContext)
+      const through = "https://b.test/goto?url=https%3A%2F%2Fa.test%2F"
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", {
+          maxWait: "30 seconds",
+          maxBodyBytes: Page.BodyBytes.make(1024),
+          maxRedirects: 1,
+          referrer: "https://b.test/",
+          through: { url: through, browserContext }
+        })
+      )
+      yield* browser.waitFor("Xrio.navigateThrough")
+      // The first chain: the browser's redirect, then the site's one redirect, followed.
+      yield* pausedRedirect(browser, "R1", through, "https://a.test/")
+      yield* browser.waitFor("Fetch.continueRequest")
+      yield* pausedRedirect(browser, "R2", "https://a.test/", "/next", { redirectedRequestId: "R1" })
+      yield* browser.waitFor("Fetch.continueRequest")
+      // A Critical-CH restart's return through the page sent through, answered by the browser again: the
+      // restarted chain's one redirect is followed too, and the one after it held.
+      yield* pausedRedirect(browser, "R3", through, "https://a.test/")
+      yield* browser.waitFor("Fetch.continueRequest")
+      yield* pausedRedirect(browser, "R4", "https://a.test/", "/next", { redirectedRequestId: "R3" })
+      const followed = yield* browser.waitFor("Fetch.continueRequest")
+      yield* pausedRedirect(browser, "R5", "https://a.test/next", "/last", { redirectedRequestId: "R4" })
+      yield* browser.waitFor("Fetch.failRequest")
+      yield* TestClock.adjust("30 seconds")
+      const held = yield* Fiber.join(holding)
+      assert.deepStrictEqual([followed.params, Option.getOrUndefined(held)?.url], [
+        { requestId: "R4" },
+        "https://a.test/next"
+      ])
+    }).pipe(Effect.scoped))
 })
 
 describe("Page.redirectTarget", () => {
@@ -3888,6 +3926,39 @@ describe("Page.readDocumentBodies", () => {
         { requestId: "R3" },
         [through, "https://a.test/again"]
       ])
+    }).pipe(Effect.scoped))
+
+  it.effect("asks of a redirect from the page sent through once the page's main frame has committed a document", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({}))
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const through = "https://b.test/goto?url=https%3A%2F%2Fa.test%2F"
+      const asked: Array<string> = []
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "unread",
+        maxBodyBytes: Page.BodyBytes.make(1024),
+        through,
+        mayFollow: ({ target }) => Effect.sync(() => asked.push(target) < 0)
+      })
+      yield* pausedRedirect(browser, "R1", through, "https://a.test/")
+      const answered = yield* browser.waitFor("Fetch.continueRequest")
+      // A frame's commit leaves it the browser's.
+      yield* commits(browser, "L2", "F2", "F1")
+      yield* pausedRedirect(browser, "R2", through, "https://a.test/")
+      const stillAnswered = yield* browser.waitFor("Fetch.continueRequest")
+      yield* commits(browser, "L1")
+      // A later visit of the page's own to that page, whose server redirects: the site's, asked and refused.
+      yield* pausedRedirect(browser, "R3", through, "https://c.test/")
+      const fail = yield* browser.waitFor("Fetch.failRequest")
+      const stopped = yield* bodies.whenStopped
+      assert.deepStrictEqual([answered.params, stillAnswered.params, fail.params, asked], [
+        { requestId: "R1" },
+        { requestId: "R2" },
+        { requestId: "R3", errorReason: "Aborted" },
+        ["https://c.test/"]
+      ])
+      assert.deepInclude(stopped, { _tag: "RedirectRefused", url: through, target: "https://c.test/" })
     }).pipe(Effect.scoped))
 })
 

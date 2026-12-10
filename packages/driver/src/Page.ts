@@ -1232,13 +1232,15 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
     const held = paused.pipe(
       Stream.mapEffect((event) => {
         const goOn = page.send("Fetch.continueRequest", { requestId: event.requestId }).pipe(Effect.as(undefined))
-        // The browser's own redirect from the page sent through, which no site sent: never counted or asked of.
-        if (isAnsweredThrough(page, options.through?.url, event)) return goOn
         const status = event.responseStatusCode
         const headers = event.responseHeaders ?? []
         const own = event.frameId === page.targetId && event.responseErrorReason === undefined
-        const redirect = followsAsRedirect(status, headers)
+        // First, so that the browser's own redirect, which starts a chain, as a Critical-CH restart's return
+        // does, starts the count again too.
         if (own && event.redirectedRequestId === undefined) redirects = 0
+        // The browser's own redirect from the page sent through, which no site sent: never counted or asked of.
+        if (isAnsweredThrough(page, options.through?.url, event)) return goOn
+        const redirect = followsAsRedirect(status, headers)
         const followed = redirect && redirects < (options.maxRedirects ?? Number.POSITIVE_INFINITY)
         if (!own || status === undefined) return goOn
         if (followed) {
@@ -1637,9 +1639,11 @@ export interface DocumentBodiesOptions {
    * (`NavigateOptions.through`), by its URL: the browser's own redirect from
    * it, which no site sent, goes on unread and is never asked of
    * `mayFollow`. That is a redirect from the first request for that page
-   * in a chain of the page's own frame: a page that goes there by itself
-   * later, with no redirect leading it, finds its redirect taken for the
-   * browser's too.
+   * in a chain of the page's own frame, until the page's main frame first
+   * commits a document after this is called: the browser answers that
+   * navigation's request for the page, and a Critical-CH restart's return
+   * to it, before then. After it, a response for that page is the site's,
+   * and is asked of as any other.
    */
   readonly through?: string
 }
@@ -1735,6 +1739,14 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
   // is sent, on one subscription, so that each response is counted in its
   // place among its request's sendings (`countSent`).
   const paused = yield* page.listenAll(["Network.requestWillBeSent", "Fetch.requestPaused"])
+  // The page sent through, until the page's main frame first commits (`DocumentBodiesOptions.through`). Read as
+  // the connection reads each event, so that a response paused after that commit finds it ended.
+  let sentThrough = options.through
+  if (sentThrough !== undefined) {
+    yield* page.observe(["Page.frameNavigated"], ({ params }) => {
+      if (params.frame.parentId === undefined) sentThrough = undefined
+    })
+  }
   const sentBefore = new Map<string, number>()
   // Only the page's current document is read, and the bodies of those it has
   // left would add up, document by document: each the main frame commits lets
@@ -1826,7 +1838,7 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
         )
       })
       const { mayFollow } = options
-      if (isAnsweredThrough(page, options.through, event)) return Effect.ignore(goOn)
+      if (isAnsweredThrough(page, sentThrough, event)) return Effect.ignore(goOn)
       if (own && redirect && status !== undefined && mayFollow !== undefined) {
         const asked = redirectOf(event, status, headers)
         return Effect.flatMap(
