@@ -895,7 +895,7 @@ describe("Page.navigate", () => {
         const fiber = yield* Effect.forkChild(
           Page.navigate(page, "https://a.test/", {
             maxWait,
-            readyAfterLoad: ready((html, url) => {
+            readyAfterLoad: ready((_html, url) => {
               checked.push(url)
               return accepts()
             })

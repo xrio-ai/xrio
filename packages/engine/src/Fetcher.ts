@@ -143,26 +143,16 @@ export interface FetchOptions {
   readonly urlHoldsCallerText?: boolean
   /**
    * When a page a browser loads is ready before its network goes quiet, as
-   * one whose own markup says so (`Page.ReadyAfterLoad`): each attempt's
-   * navigation in `headless` or `headed` then ends at whichever comes first.
-   * A page in `http` Mode waits for no network, and takes none.
+   * one whose own markup says so (`Page.ReadyAfterLoad`), its HTML checked up
+   * to the most the Fetcher reads of a page: each attempt's navigation in
+   * `headless` or `headed` then ends at whichever comes first. A page in
+   * `http` Mode waits for no network, and takes none.
    */
   readonly readyAfterLoad?: ReadyAfterLoad
 }
 
-/**
- * When a page a browser loads is ready before its network goes quiet
- * (`FetchOptions.readyAfterLoad`), and how the caller learns that it was.
- */
-export interface ReadyAfterLoad extends Page.ReadyAfterLoad {
-  /**
-   * Told, as each attempt's navigation ends, whether it ended because the
-   * page was ready, before its network went quiet. Attempts follow one
-   * another, so the last told is that of the attempt whose page the Fetch
-   * answers with.
-   */
-  readonly navigated?: (ready: boolean) => void
-}
+/** When a page a browser loads is ready before its network goes quiet (`FetchOptions.readyAfterLoad`). */
+export type ReadyAfterLoad = Omit<Page.ReadyAfterLoad, "maxHtmlBytes">
 
 /**
  * What a redirect's judge fails with to refuse it in a Fetch of a page
@@ -2252,17 +2242,6 @@ const stoppedWith = (response: Page.Stop): StoppedFirst => ({
   _tag: "StoppedFirst",
   response
 })
-/**
- * Whether an attempt's navigation ended because its page was ready, before
- * its network went quiet (`ReadyAfterLoad`): never one that failed, that the
- * page's crash or no answer ended, or that a response stopped first.
- */
-const endedReady = (
-  navigation: Page.Navigation | Page.NavigationError | Page.PageCrashed | NoAnswer | StoppedFirst
-): boolean =>
-  !(navigation instanceof Page.NavigationError || navigation instanceof Page.PageCrashed ||
-    navigation instanceof NoAnswer || isStoppedFirst(navigation)) && navigation.ready === true
-
 const isStoppedFirst = (navigation: unknown): navigation is StoppedFirst =>
   typeof navigation === "object" && navigation !== null && "_tag" in navigation && navigation._tag === "StoppedFirst"
 
@@ -4558,7 +4537,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               onNavigating: plan.pageAskedFor,
               ...(readyAfterLoad === undefined
                 ? {}
-                : { readyAfterLoad: { selector: readyAfterLoad.selector, heldMs: readyAfterLoad.heldMs } })
+                : { readyAfterLoad: { ...readyAfterLoad, maxHtmlBytes: maxHtmlAnswerBytes } })
             },
             answers,
             () => redirectRefused,
@@ -5087,7 +5066,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
         session,
         navigateIn(request, session, turn, deadline, plan, refused, readyAfterLoad)
       )
-      readyAfterLoad?.navigated?.(endedReady(loaded.navigation))
       const { actions, bodies, ready } = loaded
       let beforeInput: Learned | undefined
       let learned = false

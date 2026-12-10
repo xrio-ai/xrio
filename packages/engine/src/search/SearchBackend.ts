@@ -169,9 +169,6 @@ export interface SearchBackendParts {
    * builds it, is ready to read once it has loaded, so that the Searcher
    * reads it then rather than once its network goes quiet; none for a page
    * that builds its results after its load, which is read at network quiet.
-   * A page read so is judged on whether its results are about the query, as
-   * a page read as the server sent it is, since it may be the first
-   * document of a page its scripts would go on to replace.
    */
   readonly readySelector?: string
   /** The results page's URL for `query`. */

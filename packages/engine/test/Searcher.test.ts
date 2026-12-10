@@ -240,27 +240,6 @@ const search = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> 
   new SearchRequest({ query: "night trains", backend: "bing", ...fields })
 
 /**
- * A Search of 20 results, more than a page as the server sent it holds, so
- * that every page is one a browser builds, for `query`. Each page's Fetch
- * tells, when the Search asks it to, that its last attempt's navigation ended
- * once the page was ready, or at network quiet, as `ready` says. The first
- * answer is `first`; every later one shows results about night trains. Gives
- * each Fetch's page and whether it was asked to be read once ready, with the
- * Search's results.
- */
-const searchReadingReady = (ready: boolean, first: Page, query = "night trains") => {
-  const asked: Array<readonly [number, boolean]> = []
-  const searcher = searcherOver((request, options) => {
-    options?.readyAfterLoad?.navigated?.(ready)
-    const page = pageOf(request)
-    const shown = asked.length === 0 ? first : { results: aboutTrains(10, page * 10 + 1), next: true }
-    asked.push([page, options?.readyAfterLoad !== undefined])
-    return Effect.succeed(answered(request, bingPage(shown)))
-  })
-  return Effect.map(searcher.search(search({ query, limit: 20 })), ({ data }) => ({ asked, data }))
-}
-
-/**
  * A Searcher whose first Fetch of a results page answers, at a redirected
  * URL, with a page of results whose Verdict is `empty`, and so does every
  * later one when `always`.
@@ -386,7 +365,7 @@ describe("Searcher", () => {
       const given = {
         requestId: "search-1",
         urlHoldsCallerText: true,
-        readyAfterLoad: { selector: "#b_results", heldMs: 1_000, navigated: "function" },
+        readyAfterLoad: { selector: "#b_results", heldMs: 1_000, accepts: "function" },
         pageRefused: "function",
         pageHeld: "function"
       } as const
@@ -396,10 +375,7 @@ describe("Searcher", () => {
           ...(fetchOptions?.readyAfterLoad === undefined
             ? {}
             : {
-              readyAfterLoad: {
-                ...fetchOptions.readyAfterLoad,
-                navigated: typeof fetchOptions.readyAfterLoad.navigated
-              }
+              readyAfterLoad: { ...fetchOptions.readyAfterLoad, accepts: typeof fetchOptions.readyAfterLoad.accepts }
             }),
           pageRefused: typeof fetchOptions?.pageRefused,
           pageHeld: typeof fetchOptions?.pageHeld
@@ -601,29 +577,35 @@ describe("Searcher", () => {
       assert.deepStrictEqual(duckDuckGo, [undefined])
     }))
 
-  it.effect("reads at network quiet a page a browser built that was read once ready and could not be trusted so", () =>
+  it.effect("reads a page a browser builds before its network goes quiet only when the Search takes it as it stands", () =>
     Effect.gen(function*() {
-      const gardens = { results: aboutGardens(10), next: true }
-      const early = yield* searchReadingReady(true, gardens)
-      // The first page, read once ready and about something else, is asked for once more, read at network quiet.
-      assert.deepStrictEqual(early.asked, [[0, true], [0, false], [1, true]])
-      assert.strictEqual(early.data.results[0]?.title, "Night trains, Result 1")
-      // So is one that says the search found nothing, and one for a query too short for the guard to judge, whose
-      // page at network quiet gives its results, not judged on its topic, as a page a browser built never was.
-      const nothing = yield* searchReadingReady(true, { nothingFound: true })
-      assert.deepStrictEqual(nothing.asked, [[0, true], [0, false], [1, true]])
-      assert.strictEqual(nothing.data.results.length, 20)
-      // And one that shows neither results nor that the search found nothing, as a page not yet filled in.
-      const unread = yield* searchReadingReady(true, {})
-      assert.deepStrictEqual(unread.asked, [[0, true], [0, false], [1, true]])
-      assert.strictEqual(unread.data.results.length, 20)
-      const short = yield* searchReadingReady(true, { results: aboutTrains(10), next: true }, "tv")
-      assert.deepStrictEqual(short.asked.slice(0, 2), [[0, true], [0, false]])
-      assert.strictEqual(short.data.results[0]?.title, "Night trains, Result 1")
-      // A page read at network quiet is the one its scripts settled on, and is not judged on its topic, as before.
-      const atQuiet = yield* searchReadingReady(false, gardens)
-      assert.deepStrictEqual(atQuiet.asked, [[0, true], [1, true]])
-      assert.strictEqual(atQuiet.data.results[0]?.title, "Garden chairs, Result 1")
+      // Each page's check of its HTML, as the Search gives it, for a Search of 20, so that every page is one a
+      // browser builds, each answered at network quiet with ten results about night trains and a next page.
+      const checks: Array<(html: string, url: string) => boolean> = []
+      const searchOf = (query: string) =>
+        searcherOver((request, options) => {
+          const accepts = options?.readyAfterLoad?.accepts
+          if (accepts !== undefined) checks.push(accepts)
+          const page = pageOf(request)
+          return Effect.succeed(answered(request, bingPage({ results: aboutTrains(10, page * 10 + 1), next: true })))
+        }).search(search({ query, limit: 20 }))
+      yield* searchOf("night trains")
+      const [first, second] = checks
+      const url = "https://www.bing.com/search?q=night+trains"
+      assert.isTrue(first?.(bingPage({ results: aboutTrains(10), next: true }), url))
+      // Not before its network goes quiet: a page about something else, one that says the search found nothing,
+      // one not yet filled in, and one that would end the Search short, its next page's link not yet there.
+      assert.isFalse(first?.(bingPage({ results: aboutGardens(10), next: true }), url))
+      assert.isFalse(first?.(bingPage({ nothingFound: true }), url))
+      assert.isFalse(first?.(bingPage({}), url))
+      assert.isFalse(first?.(bingPage({ results: aboutTrains(10) }), url))
+      // The second page's check, after the first gave results 1 to 10: one that repeats them adds nothing.
+      assert.isFalse(second?.(bingPage({ results: aboutTrains(10), next: true }), url))
+      assert.isTrue(second?.(bingPage({ results: aboutTrains(10, 11) }), url))
+      // Nor for a query too short for the guard to judge, whose page is read at network quiet, as before.
+      checks.length = 0
+      yield* searchOf("tv")
+      assert.isFalse(checks[0]?.(bingPage({ results: aboutTrains(10), next: true }), url))
     }))
 
   it.effect("gives a page's Fetch the actions its backend asks for, for the results the Search still wants", () =>

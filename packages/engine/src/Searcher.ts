@@ -65,32 +65,20 @@ const sentPageShare = 1 / 5
  * about twice that, so that such a page is read at its next document's
  * network quiet, as before. A page whose scripts replace it later is read
  * before they do: through a proxy, 1 of 30 pages asked for its next document
- * 2.3 seconds after its load. Such a page is judged as a page read as the
- * server sent it is, and read again at network quiet when it cannot be
- * trusted so (`fetchPage`). A page that went on to no other document had its
- * network go quiet 2.9 seconds after its load at the median, and 6.7 at the
- * 90th percentile, through a proxy, with the same results at its load as
- * then.
+ * 2.3 seconds after its load. Such a page is read only when the Searcher
+ * takes it as it stands (`readsAsItStands`), so that a first document that
+ * would end the Search short, or is about something else, is not. A page
+ * that went on to no other document had its network go quiet 2.9 seconds
+ * after its load at the median, and 6.7 at the 90th percentile, through a
+ * proxy, with the same results at its load as then.
  */
 const builtPageHeldMs = 1_000
 
 /**
  * How a results page is asked for: as the server sends it, read in `http`
- * Mode (`sent`); as a browser builds it, in the backend's Mode, read once it
- * is ready where the backend names how its page says so (`built`); or so,
- * read only once its network goes quiet (`settled`), in place of a page
- * read once ready that could not be trusted as it was read.
+ * Mode (`sent`), or as a browser builds it, in the backend's Mode (`built`).
  */
-type Ask = "sent" | "built" | "settled"
-
-/**
- * A page a browser built, read once ready, that is no results page, says
- * the search found nothing, or is degraded, by what it shows of itself or by
- * its results: it may be a document read before its scripts were done with
- * it, so it is set aside for one read at network quiet, which is judged as a
- * page a browser built always was. `attempts` are its Fetch's.
- */
-const unsettled = (attempts: number) => Effect.succeed({ _tag: "Unsettled" as const, attempts })
+type Ask = "sent" | "built"
 
 /**
  * The Retry Rules of every results page: no action for a block of any kind,
@@ -378,6 +366,30 @@ export const resultsAdded = (
   return { returned, seen: new Set([...soFar.seen, ...returned.map(({ url }) => url)]), leadingNowhere }
 }
 
+/**
+ * Whether a results page a browser builds, as `html` at `at` before its
+ * network has gone quiet, can be read as it stands, rather than once its
+ * network goes quiet, for a Search that stands at `soFar`: it reads as
+ * results, as a page a browser built is read; it adds at least one the
+ * Search would return; those are about the query, as a page read as the
+ * server sent it is judged (`Topic.degradationOf`); and either they are as
+ * many as the Search wants, or the page links to a next one. Any other page
+ * waits for its network to go quiet and is read then, as a page a browser
+ * built always was: one that says the search found nothing, is not yet
+ * filled in, is about something else, or would end the Search short, as one
+ * whose next-page link is not yet there, might be read before its scripts
+ * are done with it. Pure and quick: it parses the page once.
+ */
+const readsAsItStands = (backend: SearchBackend, query: PageQuery, soFar: SoFar, html: string, at: string) => {
+  const url = URL.parse(at)
+  if (url === null) return false
+  const read = backend.read({ html, url, scripting: true, scripts: [] }, query)
+  if (Result.isFailure(read) || read.success._tag !== "Results") return false
+  const { returned } = resultsAdded(backend, read.success.results, url, soFar)
+  return returned.length > 0 && Topic.degradationOf(query, returned, soFar.wanted) === undefined &&
+    (returned.length >= soFar.wanted || read.success.hasNextPage)
+}
+
 /** A Search's data: its results, with what a page shows beside them. */
 const dataWith = (
   results: ReadonlyArray<SearchResult>,
@@ -592,12 +604,9 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * wants, or when the results it adds are (`Topic.degradationOf`): judged on those the Search would return only,
    * so that a result the Search leaves out, or one past what it wants, never
    * stands for one it returns, and never on whether they are about a query
-   * that uses search syntax (`Topic.usesSyntax`). A page a browser built
-   * that was read once ready, before its network went quiet
-   * (`SearchBackend.readySelector`), is degraded too when the results it adds
-   * are, judged the same way. A page asked for as the server sends it is
-   * given as degraded, too, when it is no results page, so that a browser
-   * builds it in its place.
+   * that uses search syntax (`Topic.usesSyntax`). A page asked for as the
+   * server sends it is given as degraded, too, when it is no results page,
+   * so that a browser builds it in its place.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
@@ -614,9 +623,6 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // The share rounded down, so that the Fetch is given no more than it.
     const pageTimeMs = ask === "sent" ? Math.min(left, Math.floor(time.timeoutMs * sentPageShare)) : left
     const unreadablePage = (reason: string, meta?: FailureMeta) => unreadable(backend.name, query.page, reason, meta)
-    // Whether the page a browser built was read once it was ready, before its network went quiet, as its Fetch's
-    // attempt that answered last tells it.
-    let readReady = false
     const escalated = (reason: Escalation, attempts: number, status: number) =>
       Effect.as(degraded(backend, query, ask, reason), { _tag: "Degraded" as const, reason, attempts, status })
     // Held to the Search's deadline, though the Fetch may be given more, so
@@ -662,9 +668,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
                 readyAfterLoad: {
                   selector: backend.readySelector,
                   heldMs: builtPageHeldMs,
-                  navigated: (ready: boolean) => {
-                    readReady = ready
-                  }
+                  accepts: (html: string, at: string) => readsAsItStands(backend, query, soFar, html, at)
                 }
               }
               : {}),
@@ -701,11 +705,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // `UnreadableResultsPage`; one read as the server sent it is asked for
     // again as a browser builds it.
     const noResultsPage = (reason: string) =>
-      ask === "sent"
-        ? escalated("unreadable", attempts, status)
-        : readReady
-        ? unsettled(attempts)
-        : Effect.fail(unreadablePage(reason))
+      ask === "sent" ? escalated("unreadable", attempts, status) : Effect.fail(unreadablePage(reason))
     // The page's own URL, after any redirect: what its relative links
     // resolve against, and what can tell the backend how it answered.
     const pageUrl = URL.parse(response.data.url)
@@ -722,9 +722,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
         scripts: (response.data.scripts ?? []).map((script) => script.value)
       }, query)
     const reading = read !== undefined && Result.isSuccess(read) ? read.success : undefined
-    if (reading?._tag === "Degraded") {
-      return yield* (readReady ? unsettled(attempts) : escalated(reading.reason, attempts, status))
-    }
+    if (reading?._tag === "Degraded") return yield* escalated(reading.reason, attempts, status)
     // A Fetch ends a block with `Blocked`, but answers with a page that is
     // no block and not `ok` either, as one with nothing to read or a site's
     // own error page, which is no results page.
@@ -748,7 +746,6 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // have results.
     if (reading._tag === "NoResults") {
       if (mode === "http") return yield* escalated("unconfirmedNoResults", attempts, status)
-      if (readReady) return yield* unsettled(attempts)
       return { _tag: "Read" as const, reading, page, added: undefined }
     }
     const added = resultsAdded(backend, reading.results, pageUrl, soFar)
@@ -760,20 +757,11 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     }
     // A page none of whose results the Search would return is not judged
     // here: one that repeats the pages before it adds nothing, as on a page
-    // a browser built. A page a browser built is judged only when it was
-    // read once ready, before its network went quiet: it may then be the
-    // first document of a page its scripts would go on to replace, and, as
-    // measured, 2 of 30 such first documents held results about something
-    // else. One the guard flags is set aside for the page read at network
-    // quiet, which is not judged on its topic, as a page a browser built
-    // never was, so that a page the guard misreads, as one for a query too
-    // short to judge, still gives its results.
-    const degradation = (mode === "http" || readReady) && added.returned.length > 0
+    // a browser built.
+    const degradation = mode === "http" && added.returned.length > 0
       ? Topic.degradationOf(query, added.returned, soFar.wanted)
       : undefined
-    if (degradation !== undefined) {
-      return yield* (readReady ? unsettled(attempts) : escalated(degradation, attempts, status))
-    }
+    if (degradation !== undefined) return yield* escalated(degradation, attempts, status)
     // A page read as the server sent it answers only a Search it fills. It
     // can hold other results than the page a browser builds for the same
     // query, as fewer, some of the next page's, or no link to a next page,
@@ -831,26 +819,10 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // A page a browser builds has the Search's time left. The site's refusal
     // of it counts the attempts of the pages fetched for it before,
     // `earlier`.
-    const builtAs = (ask: "built" | "settled", earlier: number) =>
-      fetchPage(backend, query, url, actions, soFar, run, ask).pipe(
+    const built = (earlier: number) =>
+      fetchPage(backend, query, url, actions, soFar, run, "built").pipe(
         Effect.catchTag("Blocked", (refusal) => Effect.fail(afterEarlierPages(refusal, earlier)))
       )
-    // A page read once ready that could not be trusted as it was read is
-    // asked for once more, in a new Fetch, read only once its network goes
-    // quiet, as a page a browser built always was, its attempts counted with
-    // those before it.
-    const built = (earlier: number) =>
-      Effect.flatMap(builtAs("built", earlier), (early) =>
-        early._tag !== "Unsettled"
-          ? Effect.succeed(early)
-          : Effect.flatMap(builtAs("settled", earlier + early.attempts), (settled) =>
-            settled._tag === "Unsettled"
-              ? Effect.fail(
-                new Internal({ message: "A results page read at network quiet was set aside as read early" })
-              )
-              : Effect.succeed(
-                settled._tag === "Degraded" ? { ...settled, attempts: early.attempts + settled.attempts } : settled
-              )))
     // A page read as the server sent it that the site refused, that its
     // Fetch refused to read, that its Fetch could not load, as when the
     // connection was reset, or whose Fetch ran out of its own time, its share
