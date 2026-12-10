@@ -346,7 +346,15 @@ const searchLayer = Layer.unwrap(Effect.gen(function*() {
     [pathOf(0)]: html(bingPage({ results: resultsAbout(query, 10), next: true, relatedSearches: ["night ferries"] })),
     [pathOf(1)]: html(bingPage({ results: resultsAbout(query, 10, 11) })),
     [pathOf(0, relaunched)]: html(bingPage({ results: resultsAbout(relaunched, 10) })),
-    [pathOf(0, servedOffTopic)]: html(bingPage({ results: results(10) })),
+    // Its results are about something else as the server sends them; a browser runs its script, which titles them
+    // with the query.
+    [pathOf(0, servedOffTopic)]: html(
+      bingPage({ results: results(10) }).replace(
+        "</body>",
+        `<script>for (const title of document.querySelectorAll("#b_results > li.b_algo h2 a")) `
+          + `title.textContent = "${servedOffTopic}, " + title.textContent</script></body>`
+      )
+    ),
     [duckDuckGoPathOf(manyResults)]: html(pressedForMore(70)),
     [duckDuckGoPathOf(fewResults)]: html(pressedForMore(25)),
     [duckDuckGoPathOf(repeatedResults)]: html(pressedForMore(25, { repeated: true })),
@@ -511,9 +519,21 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       () =>
         Effect.gen(function*() {
           const searcher = yield* localSearcher
+          // The Mode of each attempt the Fetcher began, from its own line for it.
+          const modes: Array<unknown> = []
+          const logger = Logger.make((options) => {
+            if (String(options.message) === "The request's attempt began") {
+              modes.push(options.fiber.getRef(References.CurrentLogAnnotations).mode)
+            }
+          })
           const { data, meta } = yield* searcher.search(new SearchRequest({ query: servedOffTopic, backend: "bing" }))
-          assert.strictEqual(data.results.length, 10)
-          // The page read is the one a browser built, after the page as the server sent it.
+            .pipe(Effect.provide(Logger.layer([logger])))
+          assert.deepStrictEqual(modes, ["http", "headless"])
+          // The results are the browser's, titled by the script it ran, and its page is the one read.
+          assert.deepStrictEqual(
+            data.results.map((result) => result.title),
+            results(10).map((result) => `${servedOffTopic}, ${result.title}`)
+          )
           assert.deepStrictEqual(meta.pages.map((read) => [read.status, read.verdict, read.mode]), [
             [200, "ok", "headless"]
           ])

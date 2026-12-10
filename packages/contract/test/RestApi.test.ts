@@ -191,7 +191,7 @@ describe("RestApi", () => {
   it("says that a Search's results page read as the server sent it and refused is fetched once more as a browser builds it", () => {
     assert.include(
       blockedDescription,
-      "Of a Search, a results page it read first as the server sent it, in http mode, that the site refused is fetched once more as a browser builds it"
+      "Of a Search, a results page it read first as the server sent it, in http mode, that the site refused or that did not answer its query is fetched once more as a browser builds it"
     )
     const search = spec.paths["/v1/search"]?.post?.description ?? ""
     assert.include(

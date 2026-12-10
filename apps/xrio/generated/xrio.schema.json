@@ -275,7 +275,7 @@
             "bing",
             "duckduckgo"
           ],
-          "description": "The Search Backend a Search whose request names none searches on, and no other: bing or duckduckgo; without it, the Engine's own, in which case a Search its site refuses is tried once more on another backend"
+          "description": "The Search Backend a Search whose request names none searches on, and no other: bing or duckduckgo; without it, the Engine's own, in which case a Search its site refuses, or whose results page cannot be read, is tried once more on another backend"
         }
       },
       "additionalProperties": false
