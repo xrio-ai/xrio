@@ -52,6 +52,8 @@ const privateEntries = [
 /** What a stand-in for the security functions was asked to do. */
 interface Calls {
   opened: Array<{ readonly path: string; readonly access: number; readonly flags: number }>
+  /** Each open, by whether it asked for backup semantics, and each close, by its handle, in the order made. */
+  opensAndCloses: Array<"plain" | "backup" | bigint>
   read: Array<{ readonly objectType: number; readonly information: number }>
   closed: Array<bigint>
   freed: Array<bigint>
@@ -152,11 +154,13 @@ const standIns = (
       CreateFileW: (path, access, _share, _security, _disposition, flags) => {
         calls.opened.push({ path: path.toString("utf16le"), access, flags })
         const backup = (flags & backupSemantics) !== 0
+        calls.opensAndCloses.push(backup ? "backup" : "plain")
         if (backup) return opens("backup") ? backupHandle : invalid
         return opens("plain") ? handle : invalid
       },
       CloseHandle: (closed) => {
         calls.closed.push(closed)
+        calls.opensAndCloses.push(closed)
         return 1
       },
       LocalFree: (freed) => {
@@ -221,6 +225,7 @@ const standIns = (
 
 const newCalls = (): Calls => ({
   opened: [],
+  opensAndCloses: [],
   read: [],
   closed: [],
   freed: [],
@@ -343,7 +348,7 @@ describe("EntrySecurity.entryWith", () => {
       assert.deepStrictEqual(calls.opened.map((open) => open.flags), [asItself, asItself | backupSemantics, asItself])
       // The handle with backup semantics was closed before the second plain open, and nothing of the entry but its
       // type and attributes was read through it: its list and bytes came from the plain handle.
-      assert.deepStrictEqual(calls.closed, [backupHandle, handle])
+      assert.deepStrictEqual(calls.opensAndCloses, ["plain", "backup", backupHandle, "plain", handle])
       assert.deepStrictEqual(calls.securityFrom, [handle])
       assert.isTrue(calls.readFrom.length > 0 && calls.readFrom.every((read) => read.handle === handle))
       assert.deepStrictEqual(calls.statted, [])

@@ -889,8 +889,9 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
   }
   const first = yield* Effect.try({ try: () => attempt(true), catch: failed })
   if (first === undefined && (yield* missing(functions, path, named.name))) return undefined
-  // Neither open gave a handle, yet the entry is there: placed after both, it opens now as it would have, so both
-  // are tried once more, with no further plain open after the backup one's file.
+  // Neither open gave a handle, yet the entry is there now. It may have been placed after both, and would then open
+  // as the first try would have opened it, so both are tried once more, with no further plain open after the backup
+  // one's file; an entry there all along fails them again, and is refused.
   const read = first ?? (yield* Effect.try({ try: () => attempt(false), catch: failed }))
   if (read === undefined) return yield* new SecurityCallFailed({ path, reason: unopened(limit !== undefined) })
   return "found" in read ? read.found : yield* new SecurityCallFailed({ path, reason: read.failure })
