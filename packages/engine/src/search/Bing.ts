@@ -175,6 +175,7 @@ export const bing: SearchBackend & { readonly name: "bing" } = {
   name: "bing",
   mode: "headless",
   readsSentPage: true,
+  sentPageHolds: resultsPerPage,
   pageUrl: resultsPageUrl,
   read: readHtmlWith(readDocument),
   unwrap

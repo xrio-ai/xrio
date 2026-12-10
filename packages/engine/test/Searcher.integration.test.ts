@@ -491,7 +491,7 @@ const exportedSpans = (received: ReadonlyArray<{ readonly path: string; readonly
 describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
   layer(searchLayer, { excludeTestServices: true })((it) => {
     it.effect(
-      "reads the first results page as the server sent it when it fills the Search, and else every page as a browser built it, into results",
+      "reads the first results page as the server sent it for a Search it can fill, and every page as a browser built it for one that wants more, into results",
       () =>
         Effect.gen(function*() {
           const searcher = yield* localSearcher
@@ -503,8 +503,8 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           assert.deepStrictEqual(filled.meta.pages.map((read) => [read.status, read.verdict, read.mode]), [
             [200, "ok", "http"]
           ])
-          // A Search that wants more than the first page as the server sent it holds reads every page as a browser
-          // built it, the first among them.
+          // A Search that wants more results than the first page as the server sends it holds reads every page as a
+          // browser built it, the first among them.
           const { data, meta } = yield* searcher.search(new SearchRequest({ query, limit: 15, backend: "bing" }))
           assert.deepStrictEqual(
             data.results.map((result) => result.position),
@@ -776,10 +776,9 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           )
           const traces = exportedAt(collector.received, "/v1/traces")
           const named = (name: string) => traces.split(`"name":"${name}"`).length - 1
-          // The Search read its first page as the server sent it and as a browser built it, then its second: three
-          // spans of the Searcher's, each with how its page ended, and no Fetch's.
-          assert.strictEqual(named("Searcher.fetchPage"), 3)
-          assert.strictEqual(traces.split(`"key":"search.page.ended","value":{"stringValue":"ok"}`).length - 1, 3)
+          // The Search read two pages: two spans of the Searcher's, each with how its page ended, and no Fetch's.
+          assert.strictEqual(named("Searcher.fetchPage"), 2)
+          assert.strictEqual(traces.split(`"key":"search.page.ended","value":{"stringValue":"ok"}`).length - 1, 2)
           assert.strictEqual(named("Fetcher.fetch"), 1)
         }).pipe(isolated),
       { timeout: 120_000 }
@@ -799,9 +798,8 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             )
             const fetcher = Context.get(engine, Fetcher)
             const searcher = yield* searcherOn(fetcher, origin)
-            // The first page as the server sent it and as a browser built it in its place, each a Session on the
-            // browser the pool started, which is then retired.
-            yield* searcher.search(new SearchRequest({ query: servedOffTopic, backend: "bing" }))
+            // Two pages, each a Session on the browser the pool started, which is then retired.
+            yield* searcher.search(new SearchRequest({ query, limit: 15, backend: "bing" }))
             // A told Fetch's Session launches the next browser, and a Fetch that is not told takes its other Session.
             yield* searcher.search(new SearchRequest({ query: relaunched, backend: "bing" }))
             yield* fetcher.fetch(new FetchRequest({ url: Schema.decodeSync(HttpUrl)(`${origin}${pathOf(1)}`) }))

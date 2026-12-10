@@ -119,7 +119,40 @@ export type PageReading =
  * engine's API, would need its answer's body rather than its HTML, and so
  * another input to `read`.
  */
-export interface SearchBackend {
+export type SearchBackend = SearchBackendParts & SentPage
+
+/**
+ * Whether a backend's results page holds its results as the server sends
+ * it, and so how many of them its first page holds.
+ */
+export type SentPage =
+  | {
+    /**
+     * Its results page holds its results as the server sends it, so that a
+     * Search that wants no more than `sentPageHolds` asks for its first page
+     * in `http` Mode first, which reads it far sooner than a browser builds
+     * it, and in the backend's Mode only when that page is refused, cannot
+     * be loaded or read, is degraded, or holds fewer results than the
+     * Search wants. A later page, and every page of a query that uses
+     * search syntax, a browser builds from the first.
+     */
+    readonly readsSentPage: true
+    /**
+     * The most results its first page holds as the server sends it. A
+     * Search that wants more could not take them all from it, and reads
+     * every page in the one numbering a browser builds them in, so its
+     * first page is asked for as a browser builds it from the start, rather
+     * than after a page as sent it cannot use.
+     */
+    readonly sentPageHolds: number
+  }
+  | {
+    /** Its results page is asked for as a browser builds it, always. */
+    readonly readsSentPage: false
+  }
+
+/** The parts of a {@link SearchBackend} but whether its page is read as the server sends it. */
+export interface SearchBackendParts {
   /** The name a request or the Engine's setting gives it by. */
   readonly name: SearchBackendName
   /**
@@ -129,15 +162,6 @@ export interface SearchBackend {
    * often than as sent.
    */
   readonly mode: ResolvedMode
-  /**
-   * Whether its results page holds its results as the server sends it, so
-   * that a Search asks for its first page in `http` Mode first, which reads
-   * it far sooner than a browser builds it, and in `mode` only when that
-   * page is refused, cannot be loaded or read, is degraded, or shows no next
-   * page while the Search wants more. A later page, and every page of a
-   * query that uses search syntax, a browser builds from the first.
-   */
-  readonly readsSentPage: boolean
   /** The results page's URL for `query`. */
   readonly pageUrl: (query: PageQuery) => URL
   /**
