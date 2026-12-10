@@ -4,6 +4,7 @@ import { Config, Context, Effect, FileSystem, Option, Predicate, Schema } from "
 import { Flag } from "effect/cli"
 import { homedir } from "node:os"
 import { isAbsolute } from "node:path"
+import { nameOf } from "xrio-contract/windows"
 import { isNode, isScalar, parseDocument, Parser, visit } from "yaml"
 import {
   joinedAsWritten,
@@ -114,24 +115,31 @@ const fileName = "xrio.yaml"
 const isMapping = (value: unknown): value is Readonly<Record<string, unknown>> =>
   Predicate.isObject(value) && (Object.getPrototypeOf(value) === Object.prototype)
 
+/** Why a config file whose entry is a link or a junction is refused on Windows (`atWindowsDoor`). */
+const linkAtEnd = "it is a link or a junction, which xrio does not follow to a config file on Windows: name the "
+  + "file it leads to"
+
 /**
- * On Windows, the config file `path` as the door of a file a setting names
- * reads it (`Storage.systemPath`), before anything opens or looks at it: a
- * pipe's or a device's name, a separator at its end and a link or a junction
- * at its end are refused there, since opening a pipe's name connects to
- * whatever process serves it, and a look at a link opens what it leads to.
- * A path the door cannot resolve is given as written, for the read to say
- * what is there. Elsewhere `path` as written.
+ * On Windows, `path`, a config file, held before anything opens or looks at
+ * it to how Windows reads a file's path (`Storage.windowsProblemOf` by
+ * `nameOf`), which refuses a pipe's or a device's name and a separator at
+ * its end, and then refused where its entry is a link or a junction, read
+ * with `lstat`, which opens the entry itself: opening a pipe's name connects
+ * to whatever process serves it, and an open or a `stat` of a link opens
+ * what it leads to. Neither goes through `WindowsEntryCalls`, so a settings
+ * read that needs no door of the Engine's makes no call there; on a share
+ * that stalls, the `lstat` waits as the read after it would. Elsewhere
+ * nothing is refused here.
  */
 const atWindowsDoor = Effect.fn("ConfigFile.atWindowsDoor")(function*(path: string) {
   if (process.platform !== "win32") return path
-  return yield* Storage.systemPath(path).pipe(
-    Effect.catchTags({
-      RefusedAtDoor: (refused) =>
-        Effect.fail(new SettingProblem({ message: `The config file ${path} cannot be read: ${refused.reason}` })),
-      StorageUnavailable: () => Effect.succeed(path)
-    })
-  )
+  const refused = (reason: string) =>
+    new SettingProblem({ message: `The config file ${path} cannot be read: ${reason}` })
+  const problem = yield* Storage.windowsProblemOf(path, nameOf)
+  if (problem !== undefined) return yield* refused(problem)
+  const entry = yield* (yield* FileSystem.FileSystem).lstat(path).pipe(Effect.option)
+  if (Option.isSome(entry) && entry.value.type === "SymbolicLink") return yield* refused(linkAtEnd)
+  return path
 })
 
 /**
@@ -172,9 +180,8 @@ const fromWorkingDirectory = (workingDirectory: string, path: string) =>
  */
 const identityOf = Effect.fn("ConfigFile.identityOf")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const opened = yield* atWindowsDoor(path).pipe(Effect.option)
-  if (Option.isNone(opened)) return Option.none<string>()
-  const info = yield* fileSystem.stat(opened.value).pipe(Effect.option)
+  if (Option.isNone(yield* atWindowsDoor(path).pipe(Effect.option))) return Option.none<string>()
+  const info = yield* fileSystem.stat(path).pipe(Effect.option)
   return Option.flatMap(info, ({ dev, ino }) => Option.map(ino, (inode) => `${dev}:${inode}`))
 })
 

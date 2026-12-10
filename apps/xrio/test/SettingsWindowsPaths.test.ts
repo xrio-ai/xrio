@@ -125,6 +125,10 @@ const linkAtEnd = (ownFolder: boolean) =>
   "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is not read before the "
   + `path is resolved: name ${ownFolder ? "the folder it leads to" : "what it leads to"}`
 
+/** Why a config file whose entry is a link or a junction is refused. */
+const configLinkRefused = "it is a link or a junction, which xrio does not follow to a config file on Windows: name "
+  + "the file it leads to"
+
 /**
  * What reading the config files ends with in `root`, which is also the home folder, as `xrio` reads them on Windows,
  * with `flagged` as `--config` and `env` as the variables, as `outcomeOf` gives it.
@@ -390,7 +394,7 @@ describe.runIf(onWindows)("path settings and the browser's lookup, held to Windo
       yield* connectionTime
       assert.strictEqual(pipe.served.connections(), 0)
       const pipeRefused = `The config file ${pipe.path} cannot be read: ${yield* ruleOf(pipe.path, nameOf)}`
-      const linkRefused = `The config file ${link} cannot be read: ${linkAtEnd(false)}`
+      const linkRefused = `The config file ${link} cannot be read: ${configLinkRefused}`
       assert.deepStrictEqual(ends, [pipeRefused, pipeRefused, linkRefused, linkRefused])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -400,7 +404,7 @@ describe.runIf(onWindows)("path settings and the browser's lookup, held to Windo
       const pipe = yield* pipeOfOwn("folder-config")
       const inFolder = join(root, "xrio.yaml")
       symlinkSync(pipe.path, inFolder, "file")
-      const refused = `The config file ${inFolder} cannot be read: ${linkAtEnd(false)}`
+      const refused = `The config file ${inFolder} cannot be read: ${configLinkRefused}`
       // None of the user's own: the working directory's file is read at once.
       const alone = yield* configIn(root, Option.none())
       // The user's own file found first: the working directory's is compared with it before it is read.
