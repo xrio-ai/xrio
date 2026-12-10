@@ -176,8 +176,10 @@ export const bing: SearchBackend & { readonly name: "bing" } = {
   mode: "headless",
   readsSentPage: true,
   sentPageHolds: resultsPerPage,
-  // The page's results region, in its HTML as the server sends it: as measured, the page held the same results at
-  // its load as once its network went quiet.
+  // The page's results region, in its HTML as the server sends it. As measured through a proxy, each of 25 pages the
+  // Searcher's check took before its network went quiet held the same results then as once it had, and the same
+  // questions, related searches and sitelinks beside them. What a page adds only after it is taken is not read: a
+  // stated limit, which none of those pages met.
   readyPage: { selector: "#b_results", resultsPerPage },
   pageUrl: resultsPageUrl,
   read: readHtmlWith(readDocument),
