@@ -120,8 +120,9 @@ const linkAtEnd = "it is a link or a junction, which xrio does not follow to a c
   + "file it leads to"
 
 /**
- * On Windows, `path`, a config file, held before anything opens or looks at
- * it to how Windows reads a file's path (`Storage.windowsProblemOf` by
+ * On Windows, `platform` as the settings' `Place` gives it, `path`, a
+ * config file, held before anything opens or looks at it to how Windows
+ * reads a file's path (`Storage.windowsProblemOf` by
  * `nameOf`), which refuses a pipe's or a device's name and a separator at
  * its end, and then refused where its entry is a link or a junction, read
  * with `lstat`, which opens the entry itself: opening a pipe's name connects
@@ -129,10 +130,11 @@ const linkAtEnd = "it is a link or a junction, which xrio does not follow to a c
  * what it leads to. Neither goes through `WindowsEntryCalls`, so a settings
  * read that needs no door of the Engine's makes no call there; on a share
  * that stalls, the `lstat` waits as the read after it would. Elsewhere
- * nothing is refused here.
+ * nothing is refused here, as for every other reading of a path by the
+ * place's system.
  */
-const atWindowsDoor = Effect.fn("ConfigFile.atWindowsDoor")(function*(path: string) {
-  if (process.platform !== "win32") return path
+const atWindowsDoor = Effect.fn("ConfigFile.atWindowsDoor")(function*(path: string, platform: NodeJS.Platform) {
+  if (platform !== "win32") return path
   const refused = (reason: string) =>
     new SettingProblem({ message: `The config file ${path} cannot be read: ${reason}` })
   // This refuses a pipe's or a device's name, and a link or a junction, so that xrio does not read one by mistake.
@@ -150,9 +152,9 @@ const atWindowsDoor = Effect.fn("ConfigFile.atWindowsDoor")(function*(path: stri
  * read it, such as a folder there or a file it may not read, is a problem,
  * and so, on Windows, is a path its door refuses (`atWindowsDoor`).
  */
-const readIfThere = Effect.fn("ConfigFile.readIfThere")(function*(path: string) {
+const readIfThere = Effect.fn("ConfigFile.readIfThere")(function*(path: string, platform: NodeJS.Platform) {
   const fileSystem = yield* FileSystem.FileSystem
-  return yield* fileSystem.readFileString(yield* atWindowsDoor(path)).pipe(
+  return yield* fileSystem.readFileString(yield* atWindowsDoor(path, platform)).pipe(
     Effect.map(Option.some),
     Effect.catchTag("PlatformError", (error) =>
       error.reason._tag === "NotFound"
@@ -181,9 +183,9 @@ const fromWorkingDirectory = (workingDirectory: string, path: string) =>
  * Windows for a path its door refuses (`atWindowsDoor`), which is not looked
  * at, and whose read then refuses it.
  */
-const identityOf = Effect.fn("ConfigFile.identityOf")(function*(path: string) {
+const identityOf = Effect.fn("ConfigFile.identityOf")(function*(path: string, platform: NodeJS.Platform) {
   const fileSystem = yield* FileSystem.FileSystem
-  if (Option.isNone(yield* atWindowsDoor(path).pipe(Effect.option))) return Option.none<string>()
+  if (Option.isNone(yield* atWindowsDoor(path, platform).pipe(Effect.option))) return Option.none<string>()
   const info = yield* fileSystem.stat(path).pipe(Effect.option)
   return Option.flatMap(info, ({ dev, ino }) => Option.map(ino, (inode) => `${dev}:${inode}`))
 })
@@ -195,10 +197,10 @@ const identityOf = Effect.fn("ConfigFile.identityOf")(function*(path: string) {
  * that file is then not read at all, so that no one who can write the
  * working directory can swap in another file between the check and a read.
  */
-const isUserFile = Effect.fn("ConfigFile.isUserFile")(function*(path: string, own: string) {
+const isUserFile = Effect.fn("ConfigFile.isUserFile")(function*(path: string, own: string, platform: NodeJS.Platform) {
   if (path === own) return true
-  const identity = yield* identityOf(path)
-  const ownIdentity = yield* identityOf(own)
+  const identity = yield* identityOf(path, platform)
+  const ownIdentity = yield* identityOf(own, platform)
   return Option.isSome(identity) && Option.isSome(ownIdentity) && identity.value === ownIdentity.value
 })
 
@@ -398,7 +400,7 @@ export const load = Effect.fn("ConfigFile.load")(
     if (Option.isSome(unreadable)) return yield* new SettingProblem({ message: unreadable.value })
     const read = (path: string, role: FileRole) =>
       Effect.gen(function*() {
-        const text = yield* readIfThere(path)
+        const text = yield* readIfThere(path, place.platform)
         if (Option.isNone(text)) return Option.none<LoadedFile>()
         const values = yield* parse(path, text.value, keys)
         return Option.some<LoadedFile>({
@@ -427,7 +429,7 @@ export const load = Effect.fn("ConfigFile.load")(
       if (Option.isSome(own)) break
     }
     // The working directory's file is applied over it, unless it is the user's own file read, through a link too.
-    const folder = Option.isSome(own) && (yield* isUserFile(inWorkingDirectory, own.value.path))
+    const folder = Option.isSome(own) && (yield* isUserFile(inWorkingDirectory, own.value.path, place.platform))
       ? Option.none<LoadedFile>()
       : yield* read(inWorkingDirectory, "folder")
     return ConfigFile.of([...Option.toArray(folder), ...Option.toArray(own)])

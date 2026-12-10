@@ -263,6 +263,17 @@ describe("path settings", () => {
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  // A place stands for the system the settings are read as, so its config files are held to that system's reading.
+  it.effect("look for a Linux place's own config file as written, on Windows too, where its home has no drive", () =>
+    Effect.gen(function*() {
+      const { root } = yield* folders
+      const loaded = load(Option.none(), [], { workingDirectory: root, platform: "linux", home: "/nonexistent-home" })
+      assert.deepStrictEqual(
+        yield* loaded.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} }))),
+        []
+      )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   // A link to a file asks for a privilege on Windows, where no program is known by the name it is started by.
   it.effect.skipIf(process.platform === "win32")(
     "keep a browser's own name as written on Linux, so that two links to one program stay two browsers",
