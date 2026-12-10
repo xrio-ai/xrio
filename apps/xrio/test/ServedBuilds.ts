@@ -144,11 +144,11 @@ export const windowsProgram = Effect.fn("ServedBuilds.windowsProgram")(function*
 
 /**
  * A hold on a Windows build's file, as a scanner takes one on a new build's
- * files: once the stand-in browser has started, and before it answers,
- * Windows PowerShell opens the `resources.pak` beside it without letting it
- * be deleted, which keeps the build's folder from being renamed. It keeps it
- * open past the browser's end, until `release` exists or `afterClose` has
- * passed, whichever comes first, then closes it and makes `released`.
+ * files: once the stand-in browser has started, and before it answers, a
+ * Node process opens the `resources.pak` beside it with no sharing at all,
+ * which keeps the build's folder from being renamed. It keeps it open past
+ * the browser's end, until `release` exists or `afterClose` has passed,
+ * whichever comes first, then closes it and makes `released`.
  */
 export interface Hold {
   readonly afterClose: Duration.Duration
@@ -156,52 +156,58 @@ export interface Hold {
   readonly released: string
 }
 
-/** `text` as a string of PowerShell's single quotes, in which only a single quote is written twice. */
-const quotedForPowerShell = (text: string) => `'${text.replaceAll("'", "''")}'`
-
 /**
- * What Windows PowerShell runs for `hold` on the file its variable
- * `XRIO_TEST_HELD` names, through .NET alone, as its cmdlets can take
- * seconds to load on a hosted runner. Its end of the browser's pipe to its
- * standard input closes as the browser ends.
+ * What the holding Node process runs for `hold` on the file its variable
+ * `XRIO_TEST_HELD` names. Opened with `UV_FS_O_EXLOCK`, Windows shares it
+ * with no one, a delete among the rest. Its standard input, the browser's
+ * pipe to it, ends as the browser ends.
  */
 const holdScript = ({ afterClose, release, released }: Hold) =>
-  [
-    "$held = [IO.File]::Open($env:XRIO_TEST_HELD, 'Open', 'Read', 'Read')",
-    "[Console]::Out.WriteLine('held')",
-    "[Console]::Out.Flush()",
-    "$null = [Console]::In.ReadLine()",
-    `$until = [DateTime]::UtcNow.AddMilliseconds(${Duration.toMillis(afterClose)})`,
-    `while ([DateTime]::UtcNow -lt $until -and -not [IO.File]::Exists(${quotedForPowerShell(release)})) {`,
-    "  [Threading.Thread]::Sleep(50)",
-    "}",
-    "$held.Close()",
-    `[IO.File]::WriteAllText(${quotedForPowerShell(released)}, '')`
-  ].join("\n")
+  `const fs = require("node:fs")
+const held = fs.openSync(process.env.XRIO_TEST_HELD, fs.constants.O_RDONLY | fs.constants.UV_FS_O_EXLOCK)
+process.stdout.write("held\\n")
+process.stdin.resume()
+process.stdin.on("end", () => {
+  const until = Date.now() + ${Duration.toMillis(afterClose)}
+  const timer = setInterval(() => {
+    if (Date.now() < until && !fs.existsSync(${JSON.stringify(release)})) return
+    clearInterval(timer)
+    fs.closeSync(held)
+    fs.writeFileSync(${JSON.stringify(released)}, "")
+  }, 50)
+})
+`
 
 /**
- * Starts `hold` on the stand-in's `resources.pak`, through Windows
- * PowerShell by its full path, as the browser is given no `PATH` of the
- * test's, and serves once it is held.
+ * Starts `hold` on the stand-in's `resources.pak`, in the Node that runs the
+ * test, by its full path, as the browser is given no `PATH` of the test's.
+ * The stand-in serves once the file is held, and ends 1, saying why, if the
+ * holder says anything else.
  */
-const holding = (hold: Hold) => {
-  const powerShell = win32.join(
-    process.env["SystemRoot"] ?? "C:\\Windows",
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe"
-  )
-  return `const { spawn } = require("node:child_process")
+const holding = (hold: Hold) =>
+  `const { spawn } = require("node:child_process")
 const held = require("node:path").join(require("node:path").dirname(process.execPath), "resources.pak")
-const holder = spawn(${JSON.stringify(powerShell)}, ["-NoProfile", "-NonInteractive", "-Command", ${
-    JSON.stringify(holdScript(hold))
-  }], { env: { ...process.env, XRIO_TEST_HELD: held }, stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
-holder.stdout.once("data", () => {
+const holder = spawn(${JSON.stringify(process.execPath)}, ["-e", ${JSON.stringify(holdScript(hold))}], {
+  env: { ...process.env, XRIO_TEST_HELD: held },
+  stdio: ["pipe", "pipe", "ignore"],
+  windowsHide: true
+})
+let said = ""
+holder.stdout.on("data", (chunk) => {
+  said += chunk
+  if (!said.includes("\\n")) return
   holder.stdout.destroy()
-  serve()
-})`
-}
+  if (said.trim() === "held") return serve()
+  process.stderr.write("the hold did not start: " + said)
+  process.exit(1)
+})
+holder.on("exit", (code) => {
+  if (said === "") {
+    process.stderr.write("the hold ended " + code + " before it started")
+    process.exit(1)
+  }
+})
+`
 
 /**
  * The stand-in browser (`browserScript`) of `version`, at `timing`, as a
