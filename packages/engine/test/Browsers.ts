@@ -58,8 +58,8 @@ export const browserWith = (executablePath: string, switches: ReadonlyArray<stri
  * Browser at `xrioBrowserPath` beside it, in a directory removed with the
  * scope. Not for Windows.
  */
-export const alternatingBrowsers = (xrioBrowserPath: string, executablePaths: ReadonlyArray<string>) =>
-  Effect.gen(function*() {
+export const alternatingBrowsers = Effect.fn("Browsers.alternatingBrowsers")(
+  function*(xrioBrowserPath: string, executablePaths: ReadonlyArray<string>) {
     const fileSystem = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const folder = yield* folderForWrapper(xrioBrowserPath)
@@ -81,7 +81,8 @@ export const alternatingBrowsers = (xrioBrowserPath: string, executablePaths: Re
     )
     yield* fileSystem.chmod(wrapper, 0o755)
     return wrapper
-  })
+  }
+)
 
 /**
  * The browser at `executablePath` behind a script that records each launch's

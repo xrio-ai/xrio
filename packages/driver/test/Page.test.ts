@@ -2601,6 +2601,8 @@ const pausedRedirect = (
     readonly status?: number
     readonly redirectedRequestId?: string
     readonly networkId?: string
+    /** Whether it carries the reason the browser gives a redirect it makes for a page sent through. */
+    readonly answered?: boolean
   } = {}
 ) =>
   browser.emit("Fetch.requestPaused", {
@@ -2609,7 +2611,10 @@ const pausedRedirect = (
     frameId: options.frameId ?? "F1",
     resourceType: "Document",
     responseStatusCode: options.status ?? 302,
-    responseHeaders: [{ name: "location", value: location }],
+    responseHeaders: [
+      { name: "location", value: location },
+      ...(options.answered === true ? [{ name: "Non-Authoritative-Reason", value: "Answered" }] : [])
+    ],
     networkId: options.networkId ?? "L1",
     ...(options.redirectedRequestId === undefined ? {} : { redirectedRequestId: options.redirectedRequestId })
   }, "S1")
@@ -3219,7 +3224,7 @@ describe("Page.navigateHeld, reading its body", () => {
       )
       yield* browser.waitFor("Xrio.navigateThrough")
       // The browser's answer to the first request for the page sent through.
-      yield* pausedRedirect(browser, "R1", through, "https://a.test/")
+      yield* pausedRedirect(browser, "R1", through, "https://a.test/", { answered: true })
       const answered = yield* browser.waitFor("Fetch.continueRequest")
       // The site's one redirect followed, back to the page sent through, whose server's own redirect is the next.
       yield* pausedRedirect(browser, "R2", "https://a.test/", through, { redirectedRequestId: "R1" })
@@ -3259,13 +3264,13 @@ describe("Page.navigateHeld, reading its body", () => {
       )
       yield* browser.waitFor("Xrio.navigateThrough")
       // The first chain: the browser's redirect, then the site's one redirect, followed.
-      yield* pausedRedirect(browser, "R1", through, "https://a.test/")
+      yield* pausedRedirect(browser, "R1", through, "https://a.test/", { answered: true })
       yield* browser.waitFor("Fetch.continueRequest")
       yield* pausedRedirect(browser, "R2", "https://a.test/", "/next", { redirectedRequestId: "R1" })
       yield* browser.waitFor("Fetch.continueRequest")
       // A Critical-CH restart's return through the page sent through, answered by the browser again: the
       // restarted chain's one redirect is followed too, and the one after it held.
-      yield* pausedRedirect(browser, "R3", through, "https://a.test/")
+      yield* pausedRedirect(browser, "R3", through, "https://a.test/", { answered: true })
       yield* browser.waitFor("Fetch.continueRequest")
       yield* pausedRedirect(browser, "R4", "https://a.test/", "/next", { redirectedRequestId: "R3" })
       const followed = yield* browser.waitFor("Fetch.continueRequest")
@@ -3918,7 +3923,7 @@ describe("Page.readDocumentBodies", () => {
         mayFollow: ({ target }) => Effect.sync(() => asked.push(target) > 0)
       })
       // The browser's answer to the first request for the page sent through.
-      yield* pausedRedirect(browser, "R1", through, "https://a.test/")
+      yield* pausedRedirect(browser, "R1", through, "https://a.test/", { answered: true })
       const answered = yield* browser.waitFor("Fetch.continueRequest")
       // The site's redirect back there, and that page's own, which the server sent.
       yield* pausedRedirect(browser, "R2", "https://a.test/", through, { redirectedRequestId: "R1" })
@@ -3948,9 +3953,9 @@ describe("Page.readDocumentBodies", () => {
       })
       // The navigation sent through the page, on its loader: the browser's redirect, and a Critical-CH restart's
       // return to it, both sent on; then the page answers with no content, as a 204, which commits nothing.
-      yield* pausedRedirect(browser, "R1", through, "https://a.test/", { networkId: "L1" })
+      yield* pausedRedirect(browser, "R1", through, "https://a.test/", { networkId: "L1", answered: true })
       const answered = yield* browser.waitFor("Fetch.continueRequest")
-      yield* pausedRedirect(browser, "R2", through, "https://a.test/", { networkId: "L1" })
+      yield* pausedRedirect(browser, "R2", through, "https://a.test/", { networkId: "L1", answered: true })
       const restarted = yield* browser.waitFor("Fetch.continueRequest")
       yield* pausedDocument(browser, "R3", "L1", 204)
       yield* browser.waitFor("Fetch.continueRequest")
@@ -3965,6 +3970,28 @@ describe("Page.readDocumentBodies", () => {
         { requestId: "R4", errorReason: "Aborted" },
         ["https://c.test/"]
       ])
+      assert.deepInclude(stopped, { _tag: "RedirectRefused", url: through, target: "https://c.test/" })
+    }).pipe(Effect.scoped))
+
+  it.effect("asks of a redirect from the page sent through without the browser's reason, as after a refused navigation", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({}))
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const through = "https://b.test/goto?url=https%3A%2F%2Fa.test%2F"
+      const asked: Array<string> = []
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "unread",
+        maxBodyBytes: Page.BodyBytes.make(1024),
+        through,
+        mayFollow: ({ target }) => Effect.sync(() => asked.push(target) < 0)
+      })
+      // The navigation sent through the page made no redirect of its own, as when the browser refused it: the
+      // first 302 from that page is its server's, on the page's own visit there.
+      yield* pausedRedirect(browser, "R1", through, "https://c.test/", { networkId: "L1" })
+      const fail = yield* browser.waitFor("Fetch.failRequest")
+      const stopped = yield* bodies.whenStopped
+      assert.deepStrictEqual([fail.params, asked], [{ requestId: "R1", errorReason: "Aborted" }, ["https://c.test/"]])
       assert.deepInclude(stopped, { _tag: "RedirectRefused", url: through, target: "https://c.test/" })
     }).pipe(Effect.scoped))
 })

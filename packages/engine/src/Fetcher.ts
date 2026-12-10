@@ -1529,9 +1529,7 @@ const refererRefused = () =>
  * Browser's Sessions arrive from a referrer as a link on the referring page
  * does, and any other Chrome sends it with `Sec-Fetch-Site: none`. Each
  * Session refuses it again by its own browser (`navigationOf`), should a
- * later one not be Xrio Browser. A pool whose first browser is not Xrio
- * Browser does not start one that is: its browsers are builds of the one
- * the Engine's settings name.
+ * later one not be Xrio Browser.
  */
 const checkReferer = (request: Pick<FetchRequest, "referer">, pool: SessionPool["Service"]) =>
   request.referer === undefined || request.referer === null || pool.xrioBrowser
@@ -1572,8 +1570,10 @@ const navigationOf = (
  * each Session resolves by its own browser (`navigationOf`). Every Fetch's
  * first page in a Session is its Fresh Session's first visit to the Site,
  * which is where the default belongs. A second attempt after a first that
- * arrived by the default and was refused (`blocked`) arrives from no page
- * instead, as `referer: null` does: some sites refuse a first visit from
+ * arrived from Google's results and was refused (`blocked`) arrives from no
+ * page instead, as `referer: null` does; after a first that arrived from no
+ * page, as the default does in a Session of a browser other than Xrio
+ * Browser, it arrives by the default: some sites refuse a first visit from
  * Google's results that they serve when it comes as an address typed in, so
  * one of the attempts the Retry Rules already take arrives that other common
  * way, and the attempts after it by the default again. A referer the caller
@@ -1587,14 +1587,26 @@ const navigationOf = (
 const arrivalOf = (
   request: Pick<FetchRequest, "referer" | "url">,
   attempt: number,
-  firstEnded: Retried["ended"] | undefined
+  first: Pick<Retried, "ended" | "arrivedFromResults"> | undefined
 ): Arrival => {
   if (request.referer === null) return { _tag: "None" }
   if (request.referer !== undefined) return { _tag: "Referer", referer: request.referer }
-  return attempt === 2 && firstEnded?._tag === "Verdict" && firstEnded.verdict === "blocked"
+  return attempt === 2 && first?.arrivedFromResults === true && first.ended._tag === "Verdict" &&
+      first.ended.verdict === "blocked"
     ? { _tag: "None" }
     : { _tag: "Default", url: request.url }
 }
+
+/**
+ * An attempt's arrival as its Session's navigation takes it
+ * (`navigationOf`), telling the Fetch whether it arrives from Google's
+ * results, which decides the second attempt's after a refusal (`arrivalOf`).
+ */
+const arrivalFor = Effect.fn("Fetcher.arrivalFor")(function*(plan: AttemptPlan, session: Session) {
+  const navigation = yield* navigationOf(plan.arrival, session)
+  yield* plan.arrived(plan.arrival._tag === "Default" && navigation.referrer !== undefined)
+  return navigation
+})
 
 /**
  * How long an attempt's redirects have been judged, on the monotonic clock:
@@ -2646,6 +2658,11 @@ interface AttemptPlan {
   /** Where the attempt's page arrives from (`arrivalOf`). */
   readonly arrival: Arrival
   /**
+   * Tells the Fetch whether the attempt's page arrived from Google's
+   * results, as its Session's browser resolved `arrival` (`arrivalFor`).
+   */
+  readonly arrived: (fromResults: boolean) => Effect.Effect<void>
+  /**
    * Tells the Fetch that the attempt's page is now this refusal, or no longer
    * one, so that the Fetch settles on its `Blocked` as soon as the page is
    * known to be refused (`withinTimeLimit`).
@@ -2696,6 +2713,8 @@ interface Retried {
   readonly ended:
     | { readonly _tag: "Verdict"; readonly verdict: VerdictName }
     | { readonly _tag: "BrowserFailure"; readonly reason: string }
+  /** Whether its page arrived from Google's results, the default as its Session's browser resolved it. */
+  readonly arrivedFromResults: boolean
   readonly action: RetryAction
   readonly tookMs: number
   /**
@@ -3985,6 +4004,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
         pending = { attempt: attempts, mode }
         // The attempt's Session once it is ready, for `progress` as its page is asked for.
         let attemptSession: Session | undefined
+        // Whether this attempt's page arrived from Google's results, once its Session resolved its arrival.
+        let arrivedFromResults = false
         const taken = new Set<RetryAction>()
         let inputBegun = false
         // Whether a response of the site's came for the attempt's page, whatever the attempt then ends with.
@@ -4038,7 +4059,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
             )),
           attempt: attempts,
           // The second attempt's `retried` holds the first's end alone.
-          arrival: arrivalOf(request, attempts, retried[0]?.ended),
+          arrival: arrivalOf(request, attempts, retried[0]),
+          arrived: (fromResults) =>
+            Effect.sync(() => {
+              arrivedFromResults = fromResults
+            }),
           refused: () => Effect.void,
           refusedAtLimit: () => Effect.void,
           over: () => false
@@ -4336,7 +4361,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           }
         }
         // Read once logged, as before the line was, so that a diagnosis's notes give the time they always did.
-        retried.push({ ended: endedWith, action: retryAction, tookMs: yield* attemptTook })
+        retried.push({ ended: endedWith, arrivedFromResults, action: retryAction, tookMs: yield* attemptTook })
         const keepsSession = escalatesInSession && cleared
         yield* close(keepsSession)
         kept = keepsSession
@@ -4420,7 +4445,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // fails from its first bytes. One read to be handed back is read whole.
           // One arrival for the navigation below and the body reader, which leaves the browser's own redirect from
           // the page that navigation is sent through, if any, to the browser.
-          const arrival = yield* navigationOf(plan.arrival, session)
+          const arrival = yield* arrivalFor(plan, session)
           const navigatedThrough = arrival.through
           const bodies = yield* Page.readDocumentBodies(page, {
             decide: pdfReading,
@@ -4695,14 +4720,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
   })
 
   /**
-   * Tells Xrio Browser whether the navigations of the Session's pages ignore
-   * Early Hints, within the time left until `deadline`, and returns whether
-   * it answered in that time. Any other Chrome does not know the setting and
-   * is not told, which counts as in time.
+   * Tells the Session's browser, when it is Xrio Browser, whether the
+   * navigations of the Session's pages ignore Early Hints, within the time
+   * left until `deadline`, and returns whether it answered in that time. Any
+   * other Chrome does not know the setting and is not told, which counts as
+   * in time.
    */
   const setEarlyHintsIgnored = Effect.fn("Fetcher.setEarlyHintsIgnored")(
     function*(session: Session, ignored: boolean, deadline: Monotonic.Moment) {
-      if (!pool.xrioBrowser) return true
+      if (!session.xrioBrowser) return true
       const left = Math.max(0, deadline - (yield* Monotonic.now))
       const answered = yield* BrowserContext.setEarlyHintsIgnored(session.browserContext, ignored).pipe(
         Effect.timeoutOption(Duration.millis(left))
@@ -4744,7 +4770,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
    */
   const warnOfEarlyHints = Effect.fn("Fetcher.warnOfEarlyHints")(
     function*(session: Session, page: Page.Page, url: string) {
-      if (pool.xrioBrowser) return
+      if (session.xrioBrowser) return
       // A scope of the listener's own, closed at the first 103, so that no
       // later one is kept for a reader that has gone.
       const listening = yield* Scope.fork(yield* Scope.Scope)
@@ -4842,7 +4868,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // started, so that the navigation ends by `deadline`.
           const navigation = Page.navigateHeld(page, request.url, {
             maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
-            ...(yield* navigationOf(plan.arrival, session)),
+            ...(yield* arrivalFor(plan, session)),
             // As its headers arrive, so that a `Retry-After` holds the Site while its body still comes.
             onHeld: (response) => {
               answered = true
@@ -5771,7 +5797,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const watched = yield* watchInTurn(turn, opened, request.url, {
             maxWait: Duration.millis(loadBudget),
             until: "load",
-            ...(yield* navigationOf(plan.arrival, session)),
+            ...(yield* arrivalFor(plan, session)),
             onNavigating: plan.pageAskedFor
           })
           // As a Fetch's attempt does, so that a page that gives no answer leaves time for a new exit.

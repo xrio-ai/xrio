@@ -1065,18 +1065,35 @@ export const redirectTarget = (url: string, headers: ReadonlyArray<Fetch.HeaderE
 }
 
 /**
+ * The header the browser's own redirect from a page a navigation is sent
+ * through carries, with the reason its network service gives the redirect it
+ * makes in place of a request (`Non-Authoritative-Reason`), as it gives one
+ * for each redirect it makes itself, such as an upgrade to HTTPS.
+ */
+const answeredReason = { name: "non-authoritative-reason", value: "Answered" }
+
+/**
  * Whether a paused response is the browser's own redirect from the page a
  * navigation was sent through, `through` (`NavigateOptions.through`): the
  * response, in the page's own frame, to the first request of a chain for
  * that page, which the browser answers before anything of it is sent, as it
- * answers a critical client hint's return there. The browser marks a request
- * a site's redirect led to (`redirectedRequestId`): one for that page is
- * sent, and its response is the site's.
+ * answers a critical client hint's return there, carrying the reason it gives
+ * that redirect (`answeredReason`). The browser marks a request a site's
+ * redirect led to (`redirectedRequestId`): one for that page is sent, and its
+ * response is the site's. So is a response from that page's server without
+ * the reason, as when the browser refused the navigation sent through it, or
+ * it failed before its redirect, and the page went there by itself after.
+ * That server can send the reason on a redirect of its own, which then reads
+ * as the browser's: a site's choice, on the one page the navigation was sent
+ * through, to have its redirect not asked of `mayFollow`.
  */
-const isAnsweredThrough = (page: Page, through: string | undefined, event: Fetch.RequestPausedEvent) =>
-  through !== undefined && event.frameId === page.targetId && event.redirectedRequestId === undefined &&
-  event.responseErrorReason === undefined && event.request.url === written(through) &&
-  followsAsRedirect(event.responseStatusCode, event.responseHeaders ?? [])
+const isAnsweredThrough = (page: Page, through: string | undefined, event: Fetch.RequestPausedEvent) => {
+  const headers = event.responseHeaders ?? []
+  return through !== undefined && event.frameId === page.targetId && event.redirectedRequestId === undefined &&
+    event.responseErrorReason === undefined && event.request.url === written(through) &&
+    followsAsRedirect(event.responseStatusCode, headers) &&
+    headers.some(({ name, value }) => name.toLowerCase() === answeredReason.name && value === answeredReason.value)
+}
 
 /** `event`, a paused response of the page's own document that redirects, as `mayFollow` is asked of it. */
 const redirectOf = (event: Fetch.RequestPausedEvent, status: number, headers: ReadonlyArray<Fetch.HeaderEntry>) => {
