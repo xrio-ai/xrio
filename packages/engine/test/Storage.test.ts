@@ -1428,6 +1428,15 @@ const sqliteBusy = 5
 layer(NodeServices.layer, { excludeTestServices: true })("Storage, beside another connection's lock", (it) => {
   it.effect("goes on turning the Engine's thread while another connection holds the write lock, and writes once it is let go", () =>
     Effect.gen(function*() {
+      // How long a sleep of 5 ms takes here, the middle of a few, before the Engine opens anything that could hold the
+      // thread: about 5 ms on Linux and macOS, and on Windows a clock tick, about 16 ms on a hosted runner.
+      const sleeps: Array<number> = []
+      for (let sleep = 0; sleep < 11; sleep++) {
+        const before = performance.now()
+        yield* Effect.sleep("5 millis")
+        sleeps.push(performance.now() - before)
+      }
+      const turnMs = sleeps.toSorted((a, b) => a - b)[5]!
       const path = yield* Path.Path
       const directory = yield* newStateDirectory
       const storage = yield* open(directory)
@@ -1439,15 +1448,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, beside anothe
       const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
       yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
       other.exec("BEGIN IMMEDIATE")
-      // How long a sleep of 5 ms takes here, the middle of a few: about 5 ms on Linux and macOS, and on Windows a
-      // clock tick, about 16 ms on a hosted runner.
-      const sleeps: Array<number> = []
-      for (let sleep = 0; sleep < 11; sleep++) {
-        const before = performance.now()
-        yield* Effect.sleep("5 millis")
-        sleeps.push(performance.now() - before)
-      }
-      const turnMs = sleeps.toSorted((a, b) => a - b)[5]!
       const heldMs = 300
       const letGo = setTimeout(() => other.exec("ROLLBACK"), heldMs)
       yield* Effect.addFinalizer(() => Effect.sync(() => clearTimeout(letGo)))
