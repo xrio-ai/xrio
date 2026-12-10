@@ -23,7 +23,7 @@ import {
   Timeout,
   type Verdict
 } from "xrio-contract"
-import type { FetchError, FetchOptions, RefusedPageOptions } from "../src/Fetcher.ts"
+import type { FetchError, FetchOptions, HeldPageOptions, RefusedPageOptions } from "../src/Fetcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
@@ -90,7 +90,10 @@ type Answer = (Page & { readonly redirected?: boolean }) | FetchError
  */
 const searcherAnswering = (answer: (page: number, asked: number) => Answer, settings?: Searcher.SearcherSettings) => {
   const requests: Array<FetchRequest> = []
-  const options: Array<(FetchOptions & RefusedPageOptions<{ readonly _tag: string }>) | undefined> = []
+  const options: Array<
+    | (FetchOptions & RefusedPageOptions<{ readonly _tag: string }> & HeldPageOptions<{ readonly _tag: string }>)
+    | undefined
+  > = []
   const searcher = searcherOver(
     (request, fetchOptions) => {
       const asked = requests.filter((earlier) => earlier.url === request.url).length
@@ -163,11 +166,42 @@ const outOfTime = (request: FetchRequest, meta?: FailureMeta) =>
   )
 
 /**
- * A results page's Fetch that had no turn among its Site's requests in its
- * time, as when another request held the Site's only turn: it ends with
- * `Timeout` once that time runs out, with no attempt begun.
+ * The error a results page's Fetch ends with, before any attempt began, when
+ * its Site's limits give it no turn in its time, as the Fetcher ends it:
+ * `timeout`, or the error its caller makes of it (`HeldPageOptions`).
  */
-const noTurnInTime = (request: FetchRequest) => Effect.andThen(Effect.sleep(request.timeoutMs), outOfTime(request))
+const heldBy = <H>(options: HeldPageOptions<H> | undefined, timeout: Timeout) =>
+  Effect.fail(options?.pageHeld === undefined ? timeout : options.pageHeld(timeout))
+
+/**
+ * A results page's Fetch that had no turn among its Site's requests in its
+ * time, as when another request held the Site's only turn: it ends once
+ * that time runs out, with no attempt begun, as the Fetcher ends it
+ * (`heldBy`).
+ */
+const noTurnInTime = <H>(request: FetchRequest, options?: HeldPageOptions<H>) =>
+  Effect.andThen(
+    Effect.sleep(request.timeoutMs),
+    heldBy(options, new Timeout({ message: "The page did not come in time", timeoutMs: request.timeoutMs }))
+  )
+
+/**
+ * The `Timeout`, with no attempt begun, of a results page's Fetch whose
+ * Session was not prepared in the page's time, as with a browser that never
+ * finishes launching, and of one with no time left for its page once its
+ * Session was prepared, as the Fetcher words each: neither is the Site's
+ * limits holding it, so the Fetch ends with it whatever its caller asks.
+ */
+const notBegun = {
+  notPrepared: new Timeout({
+    message: "The Session to load the results page was not prepared in the page's time",
+    timeoutMs: 8_000
+  }),
+  noTimeLeft: new Timeout({
+    message: "No time was left to load the results page after preparing its Session",
+    timeoutMs: 8_000
+  })
+} as const
 
 /** A results page's Fetch that failed before navigating, with no attempt begun. */
 const noNavigation = () =>
@@ -326,11 +360,20 @@ describe("Searcher", () => {
         [1, "headless"]
       ])
       // Each page's Fetch carries the Search's id, so that their log lines and spans name it, is told that its URL
-      // holds the caller's text, so that they name its origin alone, and is given the Search's own error for a page
-      // Xrio does not parse.
-      const given = { requestId: "search-1", urlHoldsCallerText: true, pageRefused: "function" } as const
+      // holds the caller's text, so that they name its origin alone, and is given the Search's own errors for a page
+      // Xrio does not parse and for one its Site's limits hold.
+      const given = {
+        requestId: "search-1",
+        urlHoldsCallerText: true,
+        pageRefused: "function",
+        pageHeld: "function"
+      } as const
       assert.deepStrictEqual(
-        options.map((fetchOptions) => ({ ...fetchOptions, pageRefused: typeof fetchOptions?.pageRefused })),
+        options.map((fetchOptions) => ({
+          ...fetchOptions,
+          pageRefused: typeof fetchOptions?.pageRefused,
+          pageHeld: typeof fetchOptions?.pageHeld
+        })),
         [given, given]
       )
       assert.deepStrictEqual(
@@ -1628,10 +1671,10 @@ describe("Searcher's page read as the server sent it", () => {
       for (const [sent, name] of [[noTurnInTime, "no turn"], [noNavigation, "no navigation"]] as const) {
         for (const redirectedEveryTime of [false, true]) {
           const requests: Array<FetchRequest> = []
-          const searcher = searcherOver((request) => {
+          const searcher = searcherOver((request, options) => {
             const built = requests.filter((earlier) => earlier.mode !== "http").length
             requests.push(request)
-            if (request.mode === "http") return sent(request)
+            if (request.mode === "http") return sent(request, options)
             const page = answered(request, bingPage({ results: aboutTrains(10), next: true }))
             return Effect.succeed(
               built === 0 || redirectedEveryTime
@@ -1792,7 +1835,8 @@ const unansweredUrls: { readonly [Name in SearchBackendName]?: (url: string) => 
  * A Searcher whose Fetch answers the results pages of every backend, each
  * page with `answer` of its backend, of how many of that backend's pages
  * were asked for before and of the page, from 0: an error of its Fetch, a page the backend cannot
- * read, 10 results on a page that did not answer the query asked, or that
+ * read, 10 results on a page that did not answer the query asked, a page
+ * its Site's limits hold past its time (`heldPage`, as `heldBy` ends it), or that
  * many results, on the backend's own page, numbered apart for each backend;
  * after the time `tookMs` gives, on the test's clock, none by default. It
  * keeps the backend each Fetch asked, with its request.
@@ -1802,14 +1846,14 @@ const searcherOnBackends = (
     backend: SearchBackendName,
     asked: number,
     page: number
-  ) => number | "unreadable" | "unanswered" | FetchError,
+  ) => number | "unreadable" | "unanswered" | "held" | FetchError,
   { settings, tookMs = () => 0 }: {
     readonly settings?: Searcher.SearcherSettings
     readonly tookMs?: (backend: SearchBackendName, asked: number) => number
   } = {}
 ) => {
   const fetched: Array<{ readonly backend: SearchBackendName; readonly request: FetchRequest }> = []
-  const searcher = searcherOver((request) =>
+  const searcher = searcherOver((request, options) =>
     Effect.gen(function*() {
       const backend = backendOf(request)
       const asked = fetched.filter((earlier) => earlier.backend === backend).length
@@ -1817,6 +1861,7 @@ const searcherOnBackends = (
       yield* TestClock.adjust(tookMs(backend, asked))
       const page = answer(backend, asked, pageOf(request))
       if (typeof page === "object") return yield* Effect.fail(page)
+      if (page === "held") return yield* heldBy(options, heldPage)
       if (page === "unreadable") return answered(request, "<html><body><p>Something else</p></body></html>")
       if (page === "unanswered") {
         const landed = unansweredUrls[backend] ?? assert.fail(`${backend}'s pages are never read as unanswered`)
@@ -1826,6 +1871,12 @@ const searcherOnBackends = (
     }), settings)
   return { fetched, searcher }
 }
+
+/** The `Timeout` of a results page's Fetch whose Site's limits hold it past its time, as a refusal's `Retry-After` does. */
+const heldPage = new Timeout({
+  message: "The results page had no turn among its Site's requests in time: its Site is held until a later time",
+  timeoutMs: 60_000
+})
 
 /** `count` results on `backend`'s pages, numbered apart from every other backend's. */
 const resultsOn = (backend: SearchBackendName, count: number) =>
@@ -1996,16 +2047,12 @@ describe("Searcher's second try", () => {
       assert.deepStrictEqual(named.fetched.map(({ backend }) => backend), [first, first])
     }))
 
-  it.effect("ends with the refusal of the page as the server sent it when the browser's page gets no attempt, and tries the next backend", () =>
+  it.effect("ends with the refusal of the page as the server sent it when its Site's limits hold the browser's page, and tries the next backend", () =>
     Effect.gen(function*() {
       // The site's refusal holds its Site past the page's time, so the browser's page gets no attempt.
-      const held = new Timeout({
-        message: "The request ran out of time before its page could be asked for",
-        timeoutMs: 60_000
-      })
       const refused = refusal("Refused")
       const { fetched, searcher } = searcherOnBackends((backend, asked) =>
-        backend === first ? (asked === 0 ? refused : held) : 10
+        backend === first ? (asked === 0 ? refused : "held") : 10
       )
       const { meta } = yield* searcher.search(searchNamingNone())
       assert.deepStrictEqual(fetched.map(({ backend, request }) => [backend, request.mode]), [
@@ -2015,15 +2062,25 @@ describe("Searcher's second try", () => {
       ])
       assert.strictEqual(meta.backend, next)
       // Named, its backend ends with that refusal, not the browser page's Timeout.
-      const named = searcherOnBackends((_, asked) => asked === 0 ? refused : held)
+      const named = searcherOnBackends((_, asked) => asked === 0 ? refused : "held")
       assert.deepStrictEqual(
         yield* named.searcher.search(searchNamingNone({ backend: first })).pipe(Effect.flip),
         refused
       )
       // A Timeout of a browser's page that began, its `meta` given, is the page's own: the Search ends with it.
-      const late = new Timeout({ message: held.message, timeoutMs: held.timeoutMs, meta: refusedPageMeta })
+      const late = new Timeout({ message: heldPage.message, timeoutMs: heldPage.timeoutMs, meta: refusedPageMeta })
       const timed = searcherOnBackends((_, asked) => asked === 0 ? refused : late)
       assert.deepStrictEqual(yield* timed.searcher.search(searchNamingNone({ backend: first })).pipe(Effect.flip), late)
+      // So is one with no attempt begun that the Site's limits did not hold, its Session not prepared in time or no
+      // time left once it was: the Search ends with it, and tries no other backend.
+      for (const [cause, timeout] of Object.entries(notBegun)) {
+        const unprepared = searcherOnBackends((backend, asked) => backend === first && asked === 0 ? refused : timeout)
+        assert.deepStrictEqual(yield* unprepared.searcher.search(searchNamingNone()).pipe(Effect.flip), timeout, cause)
+        assert.deepStrictEqual(unprepared.fetched.map(({ backend, request }) => [backend, request.mode]), [
+          [first, "http"],
+          [first, "headless"]
+        ], cause)
+      }
     }))
 
   it.effect("keeps the refusal the page as the server sent it saw before its Fetch's own time ran out, and tries the next backend", () =>
@@ -2041,16 +2098,12 @@ describe("Searcher's second try", () => {
         meta: overdueMeta
       })
       const fetched: Array<FetchRequest> = []
-      const searcher = searcherOver((request) =>
+      const searcher = searcherOver((request, options) =>
         Effect.gen(function*() {
           fetched.push(request)
           const backend = backendOf(request)
           if (backend !== first) return answered(request, pageWriters[backend](resultsOn(backend, 10)))
-          if (request.mode !== "http") {
-            return yield* Effect.fail(
-              new Timeout({ message: "The page had no turn among its Site's requests", timeoutMs: request.timeoutMs })
-            )
-          }
+          if (request.mode !== "http") return yield* heldBy(options, heldPage)
           yield* Effect.sleep(Math.min(request.timeoutMs, 3_000))
           if (request.timeoutMs < 3_000) return yield* Effect.fail(refused)
           return answered(request, pageWriters[backend](resultsOn(backend, 10)))
@@ -2073,15 +2126,14 @@ describe("Searcher's second try", () => {
       // 1.5 seconds, which holds its Site, and sends the body at 3. The Fetcher judges a refusal on its body, so the
       // Fetch, its own time 2 seconds, ends with Timeout and the meta of the attempt that began. The browser's page,
       // its Site held past the time left, ends with Timeout before any attempt began, so without meta.
-      const held = new Timeout({ message: "The page had no turn among its Site's requests", timeoutMs: 8_000 })
       const fetched: Array<FetchRequest> = []
       const searcher = (settings?: Searcher.SearcherSettings) =>
-        searcherOver((request) =>
+        searcherOver((request, options) =>
           Effect.gen(function*() {
             fetched.push(request)
             const backend = backendOf(request)
             if (backend !== first) return answered(request, pageWriters[backend](resultsOn(backend, 10)))
-            if (request.mode !== "http") return yield* Effect.fail(held)
+            if (request.mode !== "http") return yield* heldBy(options, heldPage)
             yield* Effect.sleep(Math.min(request.timeoutMs, 3_000))
             return yield* outOfTime(request, overdueMeta)
           }), settings)
@@ -2113,11 +2165,62 @@ describe("Searcher's second try", () => {
         fetched.length = 0
         const ending = yield* Effect.forkChild(named.search(request).pipe(Effect.flip))
         yield* TestClock.adjust("5 seconds")
-        assert.deepStrictEqual(yield* Fiber.join(ending), held)
+        assert.deepStrictEqual(yield* Fiber.join(ending), heldPage)
         assert.deepStrictEqual(fetched.map((each) => [backendOf(each), each.mode]), [[first, "http"], [
           first,
           "headless"
         ]])
+      }
+    }))
+
+  it.effect("tries the next backend only for a page a browser builds that its Site's limits hold, and ends with the Timeout of one whose Session was not prepared in time or left it no time", () =>
+    Effect.gen(function*() {
+      // The Search has 10 seconds. The page as sent's Fetch runs out of its own 2 seconds once an attempt began; the
+      // browser's page then ends before any attempt began, at 1 second, for each of the three reasons the Fetcher
+      // has: its Site's limits hold it, as a refusal's Retry-After does, which the Fetcher tells its caller; its
+      // Session was not prepared in the page's time; or no time was left once it was.
+      const causes = [["held", heldPage], ...Object.entries(notBegun)] as const
+      for (const [cause, timeout] of causes) {
+        const fetched: Array<FetchRequest> = []
+        const told: Array<boolean> = []
+        const searcher = searcherOver((request, options) =>
+          Effect.gen(function*() {
+            fetched.push(request)
+            told.push(options?.pageHeld !== undefined)
+            const backend = backendOf(request)
+            if (backend !== first) return answered(request, pageWriters[backend](resultsOn(backend, 10)))
+            if (request.mode === "http") {
+              yield* Effect.sleep(request.timeoutMs)
+              return yield* outOfTime(request, overdueMeta)
+            }
+            yield* Effect.sleep("1 second")
+            return yield* cause === "held" ? heldBy(options, timeout) : Effect.fail(timeout)
+          })
+        )
+        const searching = yield* Effect.forkChild(
+          Effect.result(searcher.search(searchNamingNone({ timeoutMs: 10_000 })))
+        )
+        yield* TestClock.adjust("5 seconds")
+        const ended = yield* Fiber.join(searching)
+        // Every page's Fetch is asked to tell a page its Site's limits hold.
+        assert.deepStrictEqual(told, fetched.map(() => true), cause)
+        if (cause === "held") {
+          assert.deepStrictEqual(fetched.map((request) => [backendOf(request), request.mode]), [
+            [first, "http"],
+            [first, "headless"],
+            [next, "headless"]
+          ], cause)
+          assert.isTrue(Result.isSuccess(ended), cause)
+          if (Result.isSuccess(ended)) assert.strictEqual(ended.success.meta.backend, next, cause)
+        } else {
+          // This machine's state, not the site's answer: the next backend's Session is prepared the same way, so
+          // the Search ends at once with the Timeout that says why, not at its deadline.
+          assert.deepStrictEqual(fetched.map((request) => [backendOf(request), request.mode]), [
+            [first, "http"],
+            [first, "headless"]
+          ], cause)
+          assert.deepStrictEqual(ended, Result.fail(timeout), cause)
+        }
       }
     }))
 })

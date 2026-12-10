@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Cause, Context, Effect, Exit, Layer, Logger, References, Schema, Tracer } from "effect"
+import { Cause, Clock, Context, Effect, Exit, FileSystem, Layer, Logger, References, Schema, Tracer } from "effect"
 import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
@@ -16,6 +16,7 @@ import * as UrlNaming from "../src/UrlNaming.ts"
 import { bingPage, type ShownResult } from "./BingPages.ts"
 import { failedPage, page } from "./BlockSite.ts"
 import { browserWith } from "./Browsers.ts"
+import { folderForWrapper } from "./BuildFolder.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
@@ -1129,6 +1130,59 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           assert.strictEqual(data.results.length, 10)
           // The page as sent's one request; the page a browser builds made none.
           assert.strictEqual(stalled.requests(), 1)
+        }),
+      { timeout: 300_000 }
+    )
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true })("and a browser that never finishes launching", (it) => {
+    it.effect(
+      "ends a Search with the Timeout of its Session not prepared in time, trying no other backend, when the browser never finishes launching",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const [firstBackend, nextBackend] = backendsByDefault
+          // A browser that starts nothing and never ends, until the Engine stops it, so that no Session is prepared
+          // in a page's time: this machine's state, which the next backend's Session would meet the same way.
+          const wrapper = `${yield* folderForWrapper(executablePath ?? "")}/browser`
+          yield* fileSystem.writeFileString(wrapper, "#!/bin/sh\nexec sleep 600\n")
+          yield* fileSystem.chmod(wrapper, 0o755)
+          // Each backend's site, the next one's reached as localhost, a Site of its own, would show results.
+          const site = yield* makeTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+            [backendPathOf(firstBackend, query)]: html(pageOn[firstBackend](25)),
+            [backendPathOf(nextBackend, query)]: html(pageOn[nextBackend](25))
+          })
+          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${site.origin}/trace` }))
+          const fetcher = Context.get(engine, Fetcher)
+          const firstHost = backends[firstBackend].pageUrl({ query, page: 0 }).host
+          const origins = { first: site.origin, next: site.origin.replace("127.0.0.1", "localhost") }
+          // The backend of each results page the Search asked for.
+          const asked: Array<SearchBackendName> = []
+          const searcher = yield* Searcher.make((request, options) => {
+            const url = new URL(request.url)
+            const backend = url.host === firstHost ? firstBackend : nextBackend
+            asked.push(backend)
+            const fields = Schema.encodeSync(FetchRequest)(request)
+            return fetcher.fetch(
+              Schema.decodeSync(FetchRequest)({
+                ...fields,
+                url: `${backend === firstBackend ? origins.first : origins.next}${url.pathname}${url.search}`
+              }),
+              options
+            )
+          })
+          const timeoutMs = 20_000 * timeScale
+          const started = yield* Clock.currentTimeMillis
+          const error = yield* Effect.flip(searcher.search(new SearchRequest({ query, timeoutMs })))
+          // The first backend's page as the server sends it and as a browser builds it, neither prepared in time;
+          // the Search ends with the second's own Timeout, before its deadline, and asks the next backend for nothing.
+          assert.deepStrictEqual(asked, [firstBackend, firstBackend])
+          assert.deepStrictEqual(
+            [error._tag, error.message],
+            ["Timeout", "The Session to load the results page was not prepared in the page's time"]
+          )
+          assert.isBelow((yield* Clock.currentTimeMillis) - started, timeoutMs)
         }),
       { timeout: 300_000 }
     )
