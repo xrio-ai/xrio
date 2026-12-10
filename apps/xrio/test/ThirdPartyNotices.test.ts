@@ -2264,9 +2264,14 @@ describe("the xrio command's dependencies", () => {
         for (const name of ["effect", "pdfjs-dist", "@photostructure/tz-lookup", "linkedom", "yaml"]) {
           assert.isTrue(listed.some((line) => line.startsWith(`${name} `)), `${name} is not listed`)
         }
-        // It parses every JavaScript file the dependencies ship, twice: about
-        // 5 s alone on a developer's machine, more beside other tests.
+        // It parses every JavaScript file the dependencies ship, and every
+        // source their maps hold: 1,567 files and 1,649 sources of 44 packages
+        // on 2026-12-10. Its time follows the machine's disk and CPU load: about
+        // 3 s on an idle machine, 12 to 15 s alone on a busy one, and 30 to 33 s
+        // beside the rest of the unit tests at a load average of 42 to 57 and on
+        // a CI runner, past the 30 s it had. So it has the 120 s that the
+        // slower test projects have.
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    30_000
+    120_000
   )
 })
