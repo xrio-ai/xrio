@@ -608,6 +608,8 @@ describe("Searcher", () => {
       // Nor one that holds part of a full page and links to the next, which starts after a full page: read so, the
       // Search would go on from result 11, and never read the results its scripts had yet to add.
       assert.isFalse(first?.(bingPage({ results: aboutTrains(5), next: true }), url))
+      // Nor one that holds ten results only by counting one destination twice: nine lead somewhere apart.
+      assert.isFalse(first?.(bingPage({ results: [...aboutTrains(9), ...aboutTrains(1, 9)], next: true }), url))
       // Nor one whose search box shows that it answered another query, its words shared or not, as a page the
       // server sent is judged: its scripts may yet replace it. One that shows the query asked is taken.
       assert.isFalse(first?.(bingPage({ results: aboutTrains(10), next: true, echo: "night trains japan" }), url))

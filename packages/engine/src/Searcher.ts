@@ -400,7 +400,8 @@ export const resultsAdded = (
  * Search would return; those are about the query, as a page read as the
  * server sent it is judged (`Topic.degradationOf`); and either they are as
  * many as the Search wants, or the page holds a full page's results
- * (`ready.resultsPerPage`) and links to a next one. Any other page waits for
+ * (`ready.resultsPerPage`), each leading somewhere no other of them does,
+ * and links to a next one. Any other page waits for
  * its network to go quiet and is read then, as a page a browser built
  * always was: one that says the search found nothing, is not yet filled in,
  * is about something else, or would end the Search short or leave results
@@ -423,8 +424,11 @@ const readsAsItStands = (
   if (Result.isFailure(read) || read.success._tag !== "Results") return false
   const { hasNextPage, results } = read.success
   const { returned } = resultsAdded(backend, results, url, soFar)
+  // A full page by its results that lead somewhere apart, as they would add to a Search with none yet, so that one
+  // destination shown twice is not counted as two results the next page would start after.
+  const apart = resultsAdded(backend, results, url, { seen: new Set(), count: 0, wanted: ready.resultsPerPage })
   return returned.length > 0 && Topic.degradationOf(query, returned, soFar.wanted) === undefined &&
-    (returned.length >= soFar.wanted || (results.length >= ready.resultsPerPage && hasNextPage))
+    (returned.length >= soFar.wanted || (apart.returned.length >= ready.resultsPerPage && hasNextPage))
 }
 
 /** A Search's data: its results, with what a page shows beside them. */
