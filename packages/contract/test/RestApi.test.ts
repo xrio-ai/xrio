@@ -207,7 +207,7 @@ describe("RestApi", () => {
       "A Search that ends so on the Engine's own backend, neither its request nor the Engine's settings naming one, is tried once more on the next backend, and ends as it does there"
     )
     assert.include(
-      describedAs(asSchema(component("SearchRequest")["properties"]), "timeoutMs"),
+      describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "timeoutMs"),
       "A Search with less than 10 seconds reads every results page as a browser builds it"
     )
   })
