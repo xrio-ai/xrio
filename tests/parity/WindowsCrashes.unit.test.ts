@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Effect, Fiber, Option, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import {
   commandLineArguments,
+  crashFirstOf,
   dumpFolders,
   endedByCrash,
+  type FastFailStarted,
   type FaultFunctions,
   type FollowFunctions,
   followProcessWith,
@@ -271,6 +274,10 @@ const faulting = (
   }
   return { functions, threads, closed }
 }
+
+/** A process a fast fail was started in, as a stand-in: the mode read in it, ended, with `exitCode`. */
+const startedIn = (errorMode: number, exitCode: number) =>
+  Option.some<FastFailStarted>({ errorMode, ended: () => true, exitCode: Effect.succeed(exitCode) })
 
 const database = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\xrio-parity-a1\\Crashpad"
 const handlerLine = (named: string) =>
@@ -616,6 +623,58 @@ describe("WindowsCrashes", () => {
       })))
       assert.include(error.message, "did not end")
       assert.deepStrictEqual(closed, [0x88n, 0x44n])
+    }))
+
+  it.effect("passes over a process that ends by itself after its fast fail started, and gives the next to end by one", () =>
+    Effect.gen(function*() {
+      // A spare renderer the browser ended in between, exit code 0, then the page's.
+      const first = yield* crashFirstOf(
+        ["spare", "page's"],
+        (candidate) => Effect.succeed(candidate === "spare" ? startedIn(0x8003, 0) : startedIn(0x8003, 0xc000_0409)),
+        "30 seconds"
+      )
+      assert.deepStrictEqual(first.crashed, Option.some({ errorMode: 0x8003, exitCode: 0xc000_0409 }))
+      assert.deepStrictEqual(first.modes, [0x8003, 0x8003])
+    }))
+
+  it.effect("keeps the mode it read of a process it passes over, a mode without the flag among them", () =>
+    Effect.gen(function*() {
+      const first = yield* crashFirstOf(
+        ["spare", "page's"],
+        (candidate) => Effect.succeed(candidate === "spare" ? startedIn(0x8001, 0) : startedIn(0x8003, 0xc000_0409)),
+        "30 seconds"
+      )
+      assert.deepStrictEqual(first.modes, [0x8001, 0x8003])
+    }))
+
+  it.effect("passes over a process that had ended before its fast fail started, and gives none when every one ended by itself", () =>
+    Effect.gen(function*() {
+      const second = yield* crashFirstOf(
+        ["ended", "page's"],
+        (candidate) => Effect.succeed(candidate === "ended" ? Option.none() : startedIn(0x8003, 0xc000_0409)),
+        "30 seconds"
+      )
+      assert.deepStrictEqual(second, {
+        modes: [0x8003],
+        crashed: Option.some({ errorMode: 0x8003, exitCode: 0xc000_0409 })
+      })
+      const none = yield* crashFirstOf(["a", "b"], () => Effect.succeed(startedIn(0x8003, 0)), "30 seconds")
+      assert.deepStrictEqual(none, { modes: [0x8003, 0x8003], crashed: Option.none() })
+    }))
+
+  it.effect("fails when a process has not ended by the bound after its fast fail started", () =>
+    Effect.gen(function*() {
+      const running = Option.some<FastFailStarted>({
+        errorMode: 0x8003,
+        ended: () => false,
+        exitCode: Effect.succeed(undefined)
+      })
+      const waiting = yield* Effect.forkChild(
+        Effect.flip(crashFirstOf(["running"], () => Effect.succeed(running), "30 seconds"))
+      )
+      yield* TestClock.adjust("31 seconds")
+      const error = yield* Fiber.join(waiting)
+      assert.include(error.message, "had not ended after its fast fail started")
     }))
 
   it("tells a crash's exit code from an exit's", () => {

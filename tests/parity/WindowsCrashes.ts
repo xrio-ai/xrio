@@ -6,7 +6,7 @@
  * browser is started with, and the dumps Windows Error Reporting saves.
  */
 import { NodeFfi } from "@xrio-dev/engine"
-import { Effect, Schema } from "effect"
+import { type Duration, Effect, Option, Schedule, Schema } from "effect"
 import { win32 } from "node:path"
 import {
   kernelSignatures as followSignatures,
@@ -500,8 +500,8 @@ const exported = (kernel: ThreadFunctions, module: string, name: string) =>
 /**
  * Starts a thread at `start` in process `id`, open as `handle`, with
  * `parameter`, and gives the thread's handle, which the caller closes. A
- * process that refuses the thread because Windows is ending it is signalled
- * within `ENDING_BOUND`, and is then told apart as one that has ended.
+ * process that refuses the thread because Windows is ending it is told apart
+ * as one that has ended (`endingOn`).
  */
 const startThread = Effect.fn("WindowsCrashes.startThread")(function*(
   kernel: ThreadFunctions,
@@ -855,6 +855,68 @@ export const openToFault = Effect.fn("WindowsCrashes.openToFault")(function*(
 ) {
   return yield* openToFaultWith(yield* windows(), id, userDataDir, type, subType)
 })
+
+/**
+ * A process a case has set the error mode of, read it back from, and started
+ * a fast fail in: the mode it read, whether the process has ended, and the
+ * code it ended with.
+ */
+export interface FastFailStarted {
+  readonly errorMode: number
+  readonly ended: () => boolean
+  readonly exitCode: Effect.Effect<number | undefined, WindowsCrashError>
+}
+
+/**
+ * What `crashFirstOf` found: every mode it read, of every process it started
+ * a fast fail in, in the order read, those passed over among them; and the
+ * first such process that ended by a crash, with its mode and exit code, or
+ * none when each ended by itself.
+ */
+export interface FirstCrash {
+  readonly modes: ReadonlyArray<number>
+  readonly crashed: Option.Option<{ readonly errorMode: number; readonly exitCode: number | undefined }>
+}
+
+/**
+ * Tries `candidates`, processes of one type, in turn with `start`, which
+ * sets a process's error mode, reads it back and starts its fast fail, until
+ * one ends by a crash. The browser ends some processes of a type by itself,
+ * as a spare renderer, so a process passed over is one that `start` gives
+ * none for, as it had ended before its fast fail started, or one that ends
+ * after it with no crash's exit code, having ended by itself first. Every
+ * mode read is kept, a passed-over process's among them, so that a mode
+ * without the flag is never dropped with the process. Each end is waited for
+ * up to `bound`; a process still running then fails it, and so does an error
+ * of `start`.
+ */
+export const crashFirstOf = <C, E, R>(
+  candidates: ReadonlyArray<C>,
+  start: (candidate: C, index: number) => Effect.Effect<Option.Option<FastFailStarted>, E, R>,
+  bound: Duration.Input
+): Effect.Effect<FirstCrash, E | WindowsCrashError, R> =>
+  Effect.gen(function*() {
+    const modes: Array<number> = []
+    for (const [index, candidate] of candidates.entries()) {
+      const started = yield* start(candidate, index)
+      if (Option.isNone(started)) continue
+      const { errorMode, ended, exitCode } = started.value
+      modes.push(errorMode)
+      const done = yield* Effect.sync(ended).pipe(
+        Effect.repeat({ until: (over) => over, schedule: Schedule.spaced("100 millis") }),
+        Effect.timeoutOption(bound)
+      )
+      if (Option.isNone(done)) {
+        return yield* new WindowsCrashError({
+          message: `process ${index + 1} of ${candidates.length} had not ended after its fast fail started`
+        })
+      }
+      const code = yield* exitCode
+      if (code !== undefined && !endedByCrash(code)) continue
+      return { modes, crashed: Option.some({ errorMode, exitCode: code }) } satisfies FirstCrash
+    }
+    return { modes, crashed: Option.none() } satisfies FirstCrash
+  })
 
 /**
  * Runs `effect` with this process's error mode set to `mode`, then sets it

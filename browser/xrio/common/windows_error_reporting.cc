@@ -78,7 +78,10 @@ NTSTATUS WriteKeepingNoFaultErrorBox(NtSetInformationProcessFunction original,
 // has, keeps SEM_NOGPFAULTERRORBOX. Every other call goes to the service as
 // it came: another class of information, a write of another length, which
 // the service refuses by itself, and a write of another process's mode,
-// which is that process's own.
+// which is that process's own. The one call the hook answers itself is a
+// write of the mode through a real handle it cannot duplicate, which it
+// refuses with STATUS_INVALID_HANDLE, as the service refuses a handle that
+// names nothing.
 //
 // A real handle's object is held by a duplicate of it, with the handle's own
 // rights, for the check and the write, so that another thread closing the

@@ -137,17 +137,13 @@ const crashHandler = Effect.fn("CrashDumps.crashHandler")(function*(fault: Windo
 /**
  * In a browser started at error mode 0, with a page open: sets the error mode
  * of the launch's process of `target`'s type as Windows' GetLongPathNameW
- * does, reads it back, then ends the process by a fast fail, and gives the
+ * does, reads it back, then ends the process by a fast fail, and gives every
  * mode read, the code the process ended with, and what appeared where a dump
  * could be of any process of the launch since before the first one was
  * tried. Each process is checked as the launch's, set, read, faulted and
- * followed through one handle (`openToFault`).
- *
- * The browser ends some processes of a type by itself, as a spare renderer,
- * so each process of the type is tried in turn until one ends by a crash: one
- * that has ended before its fast fail started, or that ends after with no
- * crash's exit code, ended by itself, and is passed over. One that fails a
- * step while it runs, or ends by another crash, fails the case.
+ * followed through one handle (`openToFault`), and the processes of the type
+ * are tried in turn until one ends by a crash (`crashFirstOf`). One that
+ * fails a step while it runs, or ends by another crash, fails the case.
  */
 const setAndFastFail = Effect.fn("CrashDumps.setAndFastFail")(function*(target: (typeof processTypes)[number]) {
   const { launched, browser } = yield* launchAtErrorModeZero(true)
@@ -161,56 +157,59 @@ const setAndFastFail = Effect.fn("CrashDumps.setAndFastFail")(function*(target: 
   assert.isNotEmpty(candidates, `the launch runs ${target.name}`)
   const ids = WindowsCrashes.launchIds(tree, [])
   const before = yield* dumpPlaces(launched, ids)
-  for (const [index, candidate] of candidates.entries()) {
-    // A process still starting up, as under a whole parity run's load, may
-    // refuse a thread for a moment: the attempt is made again, a second
-    // apart, four times, each refusal logged, before the case fails.
-    const faulted = yield* WindowsCrashes.openToFault(candidate.id, launched.userDataDir, target.type, subType).pipe(
-      Effect.flatMap((opened) =>
-        Effect.gen(function*() {
-          yield* opened.setErrorMode(getLongPathNameMode)
-          const errorMode = yield* opened.errorMode
-          yield* opened.fault("fast fail")
-          return Option.some({ process: opened, errorMode })
-        })
-      ),
-      Effect.tapErrorTag(
-        "WindowsCrashError",
-        (error) => Effect.logWarning(`${target.name}, process ${candidate.id}: ${error.message}; trying again`)
-      ),
-      Effect.retry({
-        while: (error) => error._tag === "WindowsCrashError",
-        schedule: Schedule.spaced("1 second"),
-        times: 4
-      }),
-      Effect.catchTag("ProcessEnded", () => Effect.succeed(Option.none())),
-      Effect.catchTag("WindowsCrashError", (error) =>
-        Effect.sync(() =>
-          assert.fail(
-            `${target.name}, process ${candidate.id}, ${
-              index + 1
-            } of ${candidates.length} of its type: ${error.message}`
-          )
-        ))
-    )
-    if (Option.isNone(faulted)) continue
-    const { process, errorMode } = faulted.value
-    const ended = yield* Effect.sync(process.ended).pipe(
-      Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("100 millis") }),
-      Effect.timeoutOption(browserEventBound)
-    )
-    assert.isTrue(Option.isSome(ended), `${target.name} ended after its fast fail`)
-    const exitCode = yield* process.exitCode
-    if (exitCode !== undefined && !WindowsCrashes.endedByCrash(exitCode)) continue
-    yield* Effect.sleep(afterTheEnd)
-    return {
-      process: target.name,
-      errorMode,
-      exitCode,
-      appeared: yield* appearedSince(launched, ids, before)
-    }
+  const first = yield* WindowsCrashes.crashFirstOf(
+    candidates,
+    (candidate, index) => {
+      // A process still starting up, as under a whole parity run's load, may
+      // refuse a thread for a moment: the attempt is made again, a second
+      // apart, up to five attempts, each refusal logged, before the case
+      // fails. A process that ends between the read and its fast fail keeps
+      // its read, and is passed over by its exit code.
+      let attempt = 0
+      return WindowsCrashes.openToFault(candidate.id, launched.userDataDir, target.type, subType).pipe(
+        Effect.flatMap((opened) =>
+          Effect.gen(function*() {
+            yield* opened.setErrorMode(getLongPathNameMode)
+            const errorMode = yield* opened.errorMode
+            yield* opened.fault("fast fail").pipe(Effect.catchTag("ProcessEnded", () => Effect.void))
+            return Option.some({ errorMode, ended: opened.ended, exitCode: opened.exitCode })
+          })
+        ),
+        Effect.tapErrorTag(
+          "WindowsCrashError",
+          (error) =>
+            Effect.logWarning(`${target.name}, process ${candidate.id}, attempt ${++attempt} of 5: ${error.message}`)
+        ),
+        Effect.retry({
+          while: (error) => error._tag === "WindowsCrashError",
+          schedule: Schedule.spaced("1 second"),
+          times: 4
+        }),
+        Effect.catchTag("ProcessEnded", () => Effect.succeed(Option.none())),
+        Effect.catchTag("WindowsCrashError", (error) =>
+          Effect.sync(() =>
+            assert.fail(
+              `${target.name}, process ${candidate.id}, ${
+                index + 1
+              } of ${candidates.length} of its type: ${error.message}`
+            )
+          ))
+      )
+    },
+    browserEventBound
+  ).pipe(
+    Effect.catchTag("WindowsCrashError", (error) => Effect.sync(() => assert.fail(`${target.name}: ${error.message}`)))
+  )
+  if (Option.isNone(first.crashed)) {
+    return assert.fail(`no process of ${target.name}'s type ran until its fast fail ended it`)
   }
-  return assert.fail(`no process of ${target.name}'s type ran until its fast fail ended it`)
+  yield* Effect.sleep(afterTheEnd)
+  return {
+    process: target.name,
+    modes: first.modes,
+    exitCode: first.crashed.value.exitCode,
+    appeared: yield* appearedSince(launched, ids, before)
+  }
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows", (it) => {
@@ -306,12 +305,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Crash dumps on Windows
       Effect.gen(function*() {
         const results = yield* Effect.forEach(processTypes, (target) => Effect.scoped(setAndFastFail(target)))
         assert.deepStrictEqual(
-          results.filter(({ appeared, errorMode, exitCode }) =>
-            (errorMode & WindowsCrashes.SEM_NOGPFAULTERRORBOX) === 0 ||
+          results.filter(({ appeared, modes, exitCode }) =>
+            modes.some((mode) => (mode & WindowsCrashes.SEM_NOGPFAULTERRORBOX) === 0) ||
             exitCode !== WindowsCrashes.FAST_FAIL_EXIT_CODE || appeared.length > 0
-          ).map(({ appeared, errorMode, exitCode, process }) => ({
+          ).map(({ appeared, modes, exitCode, process }) => ({
             process,
-            errorMode: `0x${errorMode.toString(16)}`,
+            modes: modes.map((mode) => `0x${mode.toString(16)}`),
             exitCode: exitCode === undefined ? "none" : `0x${exitCode.toString(16)}`,
             appeared
           })),
