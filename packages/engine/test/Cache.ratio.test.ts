@@ -8,7 +8,8 @@ import * as Cache from "../src/Cache.ts"
 import * as Storage from "../src/Storage.ts"
 import { named } from "./CacheKeys.ts"
 import { removals } from "./CacheLog.ts"
-import { processorTime } from "./ProcessorTime.ts"
+import { newStateDirectory } from "./Paths.ts"
+import { processorTimePerRun } from "./ProcessorTime.ts"
 import { hour } from "./WallClock.ts"
 
 /** Runs a test with this machine's file system, closing what it opened. */
@@ -22,7 +23,7 @@ describe("Cache", () => {
     "looks for results to lower in a few times a plain read's processor time, however their keys are ordered",
     () =>
       run(Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
         // 50,000 results kept an hour, under keys made as the cache makes them,
         // whose order has nothing to do with the order they are stored in.
@@ -53,23 +54,26 @@ describe("Cache", () => {
         }))
         const plainRead = storage.sql`SELECT COUNT(*) AS longer FROM cache_entries
           WHERE expires_at > stored_at + ${10 * hour}`
-        // The processor time this process spends, which waiting for a
-        // processor on a busy machine does not add to, and each one's fastest
-        // of three, taken in turn, which leaves out one slowed by a garbage
-        // collection or a cold page cache.
+        // The processor time this process spends on a run, which waiting for
+        // a processor on a busy machine does not add to, read over enough runs
+        // to outlast Windows' clock tick, and each one's fastest of three,
+        // taken in turn, which leaves out one slowed by a garbage collection or
+        // a cold page cache.
         const fastest = { pass: Number.POSITIVE_INFINITY, plainRead: Number.POSITIVE_INFINITY }
         for (let round = 0; round < 3; round++) {
-          fastest.pass = Math.min(fastest.pass, yield* processorTime(pass))
-          fastest.plainRead = Math.min(fastest.plainRead, yield* processorTime(plainRead))
+          fastest.pass = Math.min(fastest.pass, yield* processorTimePerRun(pass))
+          fastest.plainRead = Math.min(fastest.plainRead, yield* processorTimePerRun(plainRead))
         }
-        // Walking the rows in the order they are stored in, the look takes 1.2
-        // to 2.1 times as long as the plain read on an Apple M4 Pro at loads up
-        // to 96, and 1.2 to 1.7 in the CI runner's image on an AMD EPYC 9455
-        // beside 64 busy processes. Walking them in the order of their keys,
-        // which are digests, jumps across the table, as the look first did:
-        // 9.3 to 23.5 times. The bound is more than twice the first and less
-        // than half the second.
-        assert.isBelow(fastest.pass / fastest.plainRead, 4.5, JSON.stringify(fastest))
+        // Walking the rows in the order they are stored in, the look takes
+        // 1.31 to 1.35 times as long as the plain read in the CI runner's
+        // image on an AMD EPYC 9455, alone and beside 16 busy processes; 1.25
+        // to 1.34 on an AMD Ryzen 9 5900HX; 1.15 to 1.55 on a hosted Windows
+        // runner; and 1.21 to 2.36 on an Apple M2 Pro, alone and beside 20
+        // busy processes. Walking them in the order of their keys, which are
+        // digests, jumps across the table, as the look first did: 11.9 to
+        // 12.4, 13.7 to 14.3, 22.0 to 28.1 and 11.8 to 13.5 times. The bound
+        // is more than twice the first and less than half the second.
+        assert.isBelow(fastest.pass / fastest.plainRead, 5, JSON.stringify(fastest))
       })),
     { timeout: 120_000 }
   )

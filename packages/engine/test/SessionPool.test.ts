@@ -18,10 +18,13 @@ import {
   Logger,
   Option,
   Path,
+  PlatformError,
+  Redacted,
   References,
   Schema,
   Scope
 } from "effect"
+import { ChildProcessSpawner } from "effect/process"
 import { execFileSync } from "node:child_process"
 import { CountryCode, type PersonaOs, urlSecretsLeftOut } from "xrio-contract"
 import * as BrowserHealth from "../src/BrowserHealth.ts"
@@ -298,11 +301,15 @@ describe("buildLibrary", () => {
       yield* fileSystem.writeFileString(path.join(build, "chrome"), "")
       yield* fileSystem.makeDirectory(path.join(build, "child"))
       // A folder with a library of another version, holding a link to the build's inner folder: `link/..` is the
-      // build's folder to the system, where reading the path as text would give this folder.
+      // build's folder to Linux and macOS, where reading the path as text, as Windows reads an ordinary path, would
+      // give this folder.
       const work = path.dirname(yield* executableOfBuildCarrying())
       yield* fileSystem.symlink(path.join(build, "child"), path.join(work, "link"))
-      const entries = yield* SessionPool.buildLibrary(`${work}/link/../chrome`, newer)
-      assert.isTrue(entries.every((entry) => entry.device.browserVersion === newer))
+      // Windows reads a `..` in an ordinary path by the path's text, as it starts a program from it: there `link/..` is
+      // this folder.
+      const started = process.platform === "win32" ? library : newer
+      const entries = yield* SessionPool.buildLibrary(`${work}/link/../chrome`, started)
+      assert.isTrue(entries.every((entry) => entry.device.browserVersion === started))
       assert.notStrictEqual(newer, library)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -438,11 +445,12 @@ describe("presentation", () => {
       for (const [asked, machine] of others) yield* SessionPool.refuseMacosOnLinux(asked, machine)
     }))
 
-  it.effect.skipIf(process.platform !== "linux")(
+  it.effect(
     "refuses macOS on Linux before the browser starts, with why",
     () =>
       Effect.gen(function*() {
-        const error = yield* Effect.flip(SessionPool.checkOs("macos"))
+        // Linux given as the machine's system, so that the case runs on every system.
+        const error = yield* Effect.flip(SessionPool.checkOs("macos", "linux"))
         assert.deepStrictEqual([error._tag, error.os, error.reason], ["OsUnavailable", "macos", macosOnLinux])
       })
   )
@@ -664,26 +672,43 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
 
   it.effect("launches its browser with WebRTC confined to proxied connections, whatever options it is given", () =>
     Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      // A browser that prints the switches it was given and exits.
-      const executablePath = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
-      yield* fileSystem.writeFileString(executablePath, "#!/bin/sh\nprintf '%s\\n' \"$@\" >&2\nexit 1\n")
-      yield* fileSystem.chmod(executablePath, 0o755)
-      // A value of the driver's wider type carries the WebRTC policy past the Engine's own.
+      // A value of the driver's wider type carries the WebRTC policy past the Engine's own. The program is one there
+      // is on every system, this test's own Node, which the launch reads before it starts it.
       const browser: Browser.LaunchOptions = {
-        executablePath,
+        executablePath: process.execPath,
         headless: true,
         screen: { width: 1, height: 1 },
         webRtcPolicy: "default",
         environment: {}
       }
+      // Browser.launch's own start, with a spawner that keeps the arguments of each program it is asked to start,
+      // and starts none: what the browser would have received, read where it is handed to the system.
+      const started: Array<ReadonlyArray<string>> = []
+      const keeping = ChildProcessSpawner.make((command) =>
+        Effect.suspend(() => {
+          if (command._tag === "StandardCommand" && command.command === process.execPath) {
+            started.push(command.args.map((word) => (typeof word === "string" ? word : Redacted.value(word))))
+          }
+          return Effect.fail(
+            PlatformError.systemError({
+              _tag: "Unknown",
+              module: "ChildProcess",
+              method: "spawn",
+              description: "kept, not started"
+            })
+          )
+        })
+      )
       const error = yield* Effect.flip(
-        Effect.flatMap(services, (provided) => SessionPool.make({ browser }).pipe(Effect.provide(provided)))
+        Effect.flatMap(services, (provided) =>
+          SessionPool.make({ browser }).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, keeping),
+            Effect.provide(provided)
+          ))
       )
       assert.strictEqual(error._tag, "BrowserLaunchError")
-      const stderr = error._tag === "BrowserLaunchError" ? error.stderr : ""
-      assert.include(stderr, "--webrtc-ip-handling-policy=disable_non_proxied_udp")
+      assert.strictEqual(started.length, 1)
+      assert.include(started[0] ?? [], "--webrtc-ip-handling-policy=disable_non_proxied_udp")
     }).pipe(Effect.scoped))
 
   it.effect(
@@ -1541,6 +1566,8 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 layer(NodeServices.layer, { excludeTestServices: true })(
   "SessionPool.fresh, for an operating system no browser here presents",
   (it) => {
+    // A pool takes the machine's own system: on macOS a Session for macOS presents the machine itself, and on Windows
+    // the macOS and Windows case below holds what the pool does.
     it.effect.skipIf(process.platform !== "linux")(
       "refuses macOS on Linux, with why, before it launches a browser",
       () =>
@@ -1643,10 +1670,10 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           })
           const other = process.platform === "darwin" ? "windows" : "macos"
           const error = yield* Effect.flip(pool.fresh({ os: other, headed: true, checkMaxWait }).pipe(Effect.scoped))
-          assert.deepStrictEqual([error._tag, error.message], [
-            "CdpConnectionClosed",
+          assert.strictEqual(
+            error._tag === "CdpConnectionClosed" ? error.reason : error._tag,
             "Could not start a browser for the Session: the headed browser did not start"
-          ])
+          )
         }).pipe(Effect.scoped)
     )
   }
