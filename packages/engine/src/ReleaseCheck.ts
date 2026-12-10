@@ -895,6 +895,24 @@ export class ReleaseCheckStatus extends Context.Service<ReleaseCheckStatus, {
 }>()("xrio/engine/ReleaseCheckStatus") {}
 
 /**
+ * Which builds this release runs, as `xrio browser update` asks it
+ * (`runnableBuilds`). Where its own Persona library cannot be read, that is
+ * warned of, and no build is taken as runnable.
+ */
+export const runnableOrNone = Effect.fn("ReleaseCheck.runnableOrNone")(function*() {
+  return yield* runnableBuilds().pipe(
+    Effect.catch((error) =>
+      Effect.as(
+        Effect.logWarning("The release check could not read the Persona library, and names no build runnable").pipe(
+          Effect.annotateLogs({ reason: error.message })
+        ),
+        { madeFor: undefined, personaSchema: undefined }
+      )
+    )
+  )
+})
+
+/**
  * The check as a Layer: it runs in the background, beside the Engine, from
  * once its browser has started until the Layer closes, comparing the list
  * with that browser on this machine's platform, by which builds this release
@@ -923,17 +941,7 @@ export const layer = (
       const stateDirectory = yield* StateDirectory
       const { autoUpdate } = options
       const found = yield* Ref.make(startingState({ xrioBrowser: pool.xrioBrowser, version: pool.browserVersion }))
-      // As `xrio browser update` asks it. A library that cannot be read is warned of, and no build taken as runnable.
-      const runnable = yield* runnableBuilds().pipe(
-        Effect.catch((error) =>
-          Effect.as(
-            Effect.logWarning("The release check could not read the Persona library, and names no build runnable").pipe(
-              Effect.annotateLogs({ reason: error.message })
-            ),
-            { madeFor: undefined, personaSchema: undefined }
-          )
-        )
-      )
+      const runnable = yield* runnableOrNone()
       yield* Effect.forkScoped(
         run(
           {
