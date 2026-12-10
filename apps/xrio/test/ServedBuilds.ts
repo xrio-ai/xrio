@@ -143,32 +143,138 @@ export const windowsProgram = Effect.fn("ServedBuilds.windowsProgram")(function*
 })
 
 /**
+ * A hold on a Windows build's file, as a scanner takes one on a new build's
+ * files: once the stand-in browser has started, and before it answers,
+ * Windows PowerShell opens the `resources.pak` beside it to read, sharing it
+ * for reading alone, so that Windows refuses to delete it, and to rename the
+ * build's folder. Once it holds it, it makes `holding`. It keeps it open
+ * past the browser's end, until `release` exists or `afterClose` has passed,
+ * whichever comes first, then closes it and makes `released`.
+ */
+export interface Hold {
+  readonly afterClose: Duration.Duration
+  readonly holding: string
+  readonly release: string
+  readonly released: string
+}
+
+/**
+ * What Windows PowerShell runs for `hold` on the file its variable
+ * `XRIO_TEST_HELD` names, through .NET alone, as its cmdlets can take
+ * seconds to load on a hosted runner. It reads its marks' paths from
+ * variables too, which PowerShell takes as they are, whatever quotes they
+ * hold. An open that fails ends it before it says the file is held, where
+ * PowerShell would otherwise go on to the next line. Its standard input, the
+ * browser's pipe to it, ends as the browser ends.
+ */
+const holdScript = ({ afterClose }: Hold) =>
+  [
+    "$ErrorActionPreference = 'Stop'",
+    "$held = [IO.File]::Open($env:XRIO_TEST_HELD, 'Open', 'Read', 'Read')",
+    "[IO.File]::WriteAllText($env:XRIO_TEST_HOLDING, '')",
+    "[Console]::Out.WriteLine('held')",
+    "[Console]::Out.Flush()",
+    "$null = [Console]::In.ReadLine()",
+    `$until = [DateTime]::UtcNow.AddMilliseconds(${Duration.toMillis(afterClose)})`,
+    "while ([DateTime]::UtcNow -lt $until -and -not [IO.File]::Exists($env:XRIO_TEST_RELEASE)) {",
+    "  [Threading.Thread]::Sleep(50)",
+    "}",
+    "$held.Close()",
+    "[IO.File]::WriteAllText($env:XRIO_TEST_RELEASED, '')"
+  ].join("\n")
+
+/**
+ * The program that takes `hold` on the file its variable `XRIO_TEST_HELD`
+ * names, its arguments, and the variables beside that one that it reads:
+ * Windows PowerShell, each program by its full
+ * path, as the browser is given no `PATH` of the test's, which says `held`
+ * once the file is held. Started by `cmd.exe`: Node on Windows puts each
+ * child it starts in a job that Windows ends with its parent, but leaves
+ * that child's own children out of it, so the hold outlasts the browser,
+ * whose `cmd.exe` ends with it. Neither is detached, which would start
+ * PowerShell with no console, where it does not run. Its script is given
+ * encoded, so that `cmd.exe` reads none of it.
+ */
+export const holderCommand = (hold: Hold) => {
+  const system = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32")
+  const powerShell = win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
+  const encoded = Buffer.from(holdScript(hold), "utf16le").toString("base64")
+  return {
+    command: win32.join(system, "cmd.exe"),
+    args: ["/d", "/c", powerShell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+    env: { XRIO_TEST_HOLDING: hold.holding, XRIO_TEST_RELEASE: hold.release, XRIO_TEST_RELEASED: hold.released }
+  }
+}
+
+/**
+ * Starts `hold` on the stand-in's `resources.pak` (`holderCommand`). The
+ * stand-in serves once the file is held, and ends 1, saying why, if the
+ * holder says anything else or ends first.
+ */
+const holding = (hold: Hold) => {
+  const { command, args, env } = holderCommand(hold)
+  return `const { spawn } = require("node:child_process")
+const held = require("node:path").join(require("node:path").dirname(process.execPath), "resources.pak")
+const holder = spawn(${JSON.stringify(command)}, ${JSON.stringify(args)}, {
+  env: { ...process.env, ...${JSON.stringify(env)}, XRIO_TEST_HELD: held },
+  stdio: ["pipe", "pipe", "ignore"],
+  windowsHide: true
+})
+let said = ""
+holder.stdout.on("data", (chunk) => {
+  said += chunk
+  if (!said.includes("\\n")) return
+  holder.stdout.destroy()
+  if (said.trim() === "held") return serve()
+  process.stderr.write("the hold did not start: " + said)
+  process.exit(1)
+})
+holder.on("exit", (code) => {
+  if (said === "") {
+    process.stderr.write("the hold ended " + code + " before it started")
+    process.exit(1)
+  }
+})
+`
+}
+
+/**
  * The stand-in browser (`browserScript`) of `version`, at `timing`, as a
  * Windows program runs it, which ends 1, saying nothing, when asked with
  * `--version`, so that any use of the switch fails the test that runs it:
  * Chromium on Windows does not answer the switch, and starts as a browser,
- * so a browser's version there is the one it says started.
+ * so a browser's version there is the one it says started. With `hold`, it
+ * answers only once that hold has started.
  */
-export const windowsBrowserScript = (version: string, probe: Probe = "answers", timing: Timing = {}) =>
+export const windowsBrowserScript = (
+  version: string,
+  probe: Probe = "answers",
+  timing: Timing = {},
+  hold?: Hold
+) =>
   `if (process.argv.includes("--version")) process.exit(1)
 const version = ${JSON.stringify(version)}
 const probe = ${JSON.stringify(probe)}
-${standIn(timing)}`
+function serve() {
+${standIn(timing)}
+}
+${hold === undefined ? "serve()" : holding(hold)}`
 
 /**
  * A build's archive for Windows, in the form the release's packer gives
  * one, a `.tar.xz` of the PAX format: `chrome.exe` at its top, the stand-in
  * browser of `version` as a Windows program (`windowsBrowserScript`),
- * beside a file of its resources, packed by the system's own `tar`. It
- * carries no Persona library, as Sessions present none on Windows.
+ * beside a file of its resources, packed by the system's own `tar`, which,
+ * started, takes `hold` on that file where one is given. It carries no
+ * Persona library, as Sessions present none on Windows.
  */
 export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
-  function*(version: string, probe: Probe = "answers") {
+  function*(version: string, probe: Probe = "answers", hold?: Hold) {
     const fileSystem = yield* FileSystem.FileSystem
     const folder = yield* fileSystem.makeTempDirectoryScoped()
     const build = win32.join(folder, "build")
     yield* fileSystem.makeDirectory(build)
-    yield* windowsProgram(win32.join(build, "chrome.exe"), windowsBrowserScript(version, probe))
+    yield* windowsProgram(win32.join(build, "chrome.exe"), windowsBrowserScript(version, probe, {}, hold))
     yield* fileSystem.writeFileString(win32.join(build, "resources.pak"), "x".repeat(4_096))
     const archive = win32.join(folder, "build.tar.xz")
     const systemTar = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe")
