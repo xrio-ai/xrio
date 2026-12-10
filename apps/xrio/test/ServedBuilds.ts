@@ -145,10 +145,10 @@ export const windowsProgram = Effect.fn("ServedBuilds.windowsProgram")(function*
 /**
  * A hold on a Windows build's file, as a scanner takes one on a new build's
  * files: once the stand-in browser has started, and before it answers, a
- * Node process opens the `resources.pak` beside it with no sharing at all,
- * which keeps the build's folder from being renamed. It keeps it open past
- * the browser's end, until `release` exists or `afterClose` has passed,
- * whichever comes first, then closes it and makes `released`.
+ * Node process opens the `resources.pak` beside it, which keeps the build's
+ * folder from being renamed. It keeps it open past the browser's end, until
+ * `release` exists or `afterClose` has passed, whichever comes first, then
+ * closes it and makes `released`.
  */
 export interface Hold {
   readonly afterClose: Duration.Duration
@@ -158,13 +158,13 @@ export interface Hold {
 
 /**
  * What the holding Node process runs for `hold` on the file its variable
- * `XRIO_TEST_HELD` names. Opened with `UV_FS_O_EXLOCK`, Windows shares it
- * with no one, a delete among the rest. Its standard input, the browser's
- * pipe to it, ends as the browser ends.
+ * `XRIO_TEST_HELD` names. Any open file in a folder keeps Windows from
+ * renaming the folder. Its standard input, the browser's pipe to it, ends as
+ * the browser ends.
  */
 const holdScript = ({ afterClose, release, released }: Hold) =>
   `const fs = require("node:fs")
-const held = fs.openSync(process.env.XRIO_TEST_HELD, fs.constants.O_RDONLY | fs.constants.UV_FS_O_EXLOCK)
+const held = fs.openSync(process.env.XRIO_TEST_HELD, "r")
 process.stdout.write("held\\n")
 process.stdin.resume()
 process.stdin.on("end", () => {
@@ -181,8 +181,10 @@ process.stdin.on("end", () => {
 /**
  * Starts `hold` on the stand-in's `resources.pak`, in the Node that runs the
  * test, by its full path, as the browser is given no `PATH` of the test's.
- * The stand-in serves once the file is held, and ends 1, saying why, if the
- * holder says anything else.
+ * Detached, as Node on Windows otherwise puts a child in a job that Windows
+ * ends with its parent, and the hold must outlast the browser. The stand-in
+ * serves once the file is held, and ends 1, saying why, if the holder says
+ * anything else.
  */
 const holding = (hold: Hold) =>
   `const { spawn } = require("node:child_process")
@@ -190,6 +192,7 @@ const held = require("node:path").join(require("node:path").dirname(process.exec
 const holder = spawn(${JSON.stringify(process.execPath)}, ["-e", ${JSON.stringify(holdScript(hold))}], {
   env: { ...process.env, XRIO_TEST_HELD: held },
   stdio: ["pipe", "pipe", "ignore"],
+  detached: true,
   windowsHide: true
 })
 let said = ""
