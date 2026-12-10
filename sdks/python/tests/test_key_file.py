@@ -996,8 +996,10 @@ def test_the_key_files_name_and_its_variables_are_the_contracts() -> None:
 
 def test_the_refusals_of_u_fffd_say_the_contracts_clause() -> None:
     # The refusals above are held to MEANING, read from the contract's source as this module is collected, which
-    # fails when the reading finds no declaration; one it misreads, as a clause cut short, fails here.
+    # fails when the reading finds no declaration. This checks the clause's first and last words, so that a
+    # reading that stops early, as at a comment between two of the literals, fails here.
     assert MEANING.startswith("U+FFFD may stand for bytes that could not be read as UTF-8")
+    assert MEANING.endswith("so it refuses both")
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS keeps an application's data in its own folder")
