@@ -4692,19 +4692,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const pauseFirst = actions?.pauseFirst
         const paused = pauseFirst !== undefined &&
           (yield* pauseBeforeJudging(opened.snapshot, pauseFirst, navigation.loaderId, deadline))
-        // A page a readiness check took before its network went quiet may have gone on to another document since,
-        // as the navigation ended: that one is waited for as a page's own navigation is, until it has loaded and
-        // its network has gone quiet, rather than read while it is still being built.
-        const takenEarly = navigation.readyDocument !== undefined
-        if (takenEarly && pauseFirst === undefined) {
-          yield* pauseBeforeJudging(opened.snapshot, Effect.void, navigation.loaderId, deadline)
-        }
         // The first read takes the document as the readiness check took it, should it read that document: what
         // the check took is what the Fetch returns, though the page's scripts change it after.
         let read = yield* judged(request, opened, keep, navigation)
-        // One that reads as a block, as a page a check briefly covers does, is read again once its network has
-        // gone quiet, as it would have been read without the readiness check, rather than refused for it.
-        if (takenEarly && isBlock(read.verdict) && read.navigation.loaderId === navigation.loaderId) {
+        // A page the check took before its network went quiet that has gone on to another document by this read,
+        // or that reads as a block, as one a CAPTCHA briefly covers does, is read again once the page has loaded
+        // and its network has gone quiet, as it would have been read without the check, rather than read while
+        // its next document is still being built, or refused for what quiet would have cleared.
+        if (
+          navigation.readyDocument !== undefined &&
+          (read.navigation.loaderId !== navigation.loaderId || isBlock(read.verdict))
+        ) {
           yield* pauseBeforeJudging(opened.snapshot, Effect.void, undefined, deadline)
           read = yield* judged(request, opened, keep)
         }
