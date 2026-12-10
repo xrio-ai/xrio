@@ -301,7 +301,7 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
   [
     "…, at no loopback URL",
     onStderr(Lines.alreadyRuns(path, { _tag: "NoLoopbackUrl", pid: 4242 })),
-    "SIGTERM to its process stops it"
+    stopsIt
   ],
   ["…, not at its record's URL", onStderr(Lines.alreadyRuns(path, { _tag: "NotAtUrl" })), "at its record's URL yet"],
   ["the other has stopped since", onStderr(Lines.stoppedSince(path)), ", and has stopped since: start again"],

@@ -17,6 +17,11 @@ import * as ProcessState from "../src/ProcessState.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { xrio } from "./Xrio.ts"
 
+/** How this system's user stops an Engine no request reaches: on Windows no other process can signal it. */
+const stopsIt = process.platform === "win32"
+  ? "Ctrl+C in the console it runs in stops it"
+  : "SIGTERM to its process stops it"
+
 /** A state directory of the test's own, resolved as Storage resolves one. */
 const stateDirectory = Effect.flatMap(
   Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
@@ -65,7 +70,7 @@ describe("the record of an Engine in server mode", () => {
         const pid = holder.child.pid ?? 0
         const found = yield* Finder.look(directory)
         assert.deepStrictEqual(found, { _tag: "NoLoopbackUrl", pid })
-        const hint = "and the key file's key was sent nowhere: SIGTERM to its process stops it"
+        const hint = `and the key file's key was sent nowhere: ${stopsIt}`
         const named = `in server mode, process ${pid}, at no loopback URL, so it was not asked for its proof`
         const env = { XRIO_STATE_DIRECTORY: directory }
         const status = yield* xrio(["status"], { env })
@@ -220,13 +225,13 @@ describe("the record of an Engine in server mode", () => {
           const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: directory } })
           assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
           assert.include(ran.stderr, `process ${holder.child.pid}, at no loopback URL`)
-          assert.include(ran.stderr, "SIGTERM to its process stops it")
+          assert.include(ran.stderr, stopsIt)
         }
         // A second xrio serve's refusal keeps them too.
         const serve = yield* xrio(["serve"], { env: { XRIO_BROWSER_PATH: undefined, XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(serve.code, engineRunning, serve.stderr)
         assert.include(serve.stderr, `process ${holder.child.pid}, at no loopback URL`)
-        assert.include(serve.stderr, "SIGTERM to its process stops it")
+        assert.include(serve.stderr, stopsIt)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
   )
