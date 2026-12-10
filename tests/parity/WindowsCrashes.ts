@@ -25,7 +25,7 @@ class WindowsCrashError extends Schema.TaggedError<WindowsCrashError>()("Windows
  * a thread could be started in it, as a spare renderer the browser ends may
  * have; a case may pass over it to another of its type.
  */
-export class ProcessEnded extends Schema.TaggedError<ProcessEnded>()("ProcessEnded", {
+class ProcessEnded extends Schema.TaggedError<ProcessEnded>()("ProcessEnded", {
   message: Schema.String
 }) {}
 
@@ -768,7 +768,7 @@ export const followProcess = Effect.fn("WindowsCrashes.followProcess")(function*
  * code would, reads it back, crashes it, and follows it to its end, all on
  * that handle, so that no process that takes its ID is acted on.
  */
-export interface Faultable extends Followed {
+interface Faultable extends Followed {
   /**
    * Runs `SetErrorMode(mode)` on a thread of its own in the process, as a
    * call of the process's would, and waits for that thread to end.
