@@ -131,9 +131,11 @@ export interface SearchBackend {
   readonly mode: ResolvedMode
   /**
    * Whether its results page holds its results as the server sends it, so
-   * that a Search asks for it in `http` Mode first, which reads it far
-   * sooner than a browser builds it, and in `mode` only when that page is
-   * refused, cannot be read or is degraded.
+   * that a Search asks for its first page in `http` Mode first, which reads
+   * it far sooner than a browser builds it, and in `mode` only when that
+   * page is refused, cannot be loaded or read, is degraded, or shows no next
+   * page while the Search wants more. A later page, and every page of a
+   * query that uses search syntax, a browser builds from the first.
    */
   readonly readsSentPage: boolean
   /** The results page's URL for `query`. */

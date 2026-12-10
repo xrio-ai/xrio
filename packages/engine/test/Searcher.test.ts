@@ -389,7 +389,8 @@ describe("Searcher", () => {
 
   it.effect("fetches each page live, from the country asked for, as the server sends it where the backend's page holds its results so", () =>
     Effect.gen(function*() {
-      const { requests, searcher } = searcherAnswering(() => ({ results: results(5) }))
+      // As many results as the Search wants, so that the page read as the server sent it is the only one.
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }))
       const country = Schema.decodeSync(CountryCode)("FR")
       yield* searcher.search(search({ country, language: Schema.decodeSync(SearchLanguage)("fr") }))
       const [request, ...others] = requests
@@ -1387,12 +1388,46 @@ describe("Searcher's page read as the server sent it", () => {
       for (const { requests } of [unreadable, refused]) assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
     }))
 
-  it.effect("ends with any other error of the page's Fetch, asking for no page a browser builds", () =>
+  it.effect("asks for a page a browser builds in place of one its Fetch could not load, and reads that one", () =>
     Effect.gen(function*() {
       const failed = new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_CONNECTION_RESET" })
       const { requests, searcher } = searcherSendingAndBuilding(failed, builtPage)
+      const { data } = yield* searcher.search(search())
+      assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+      assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+    }))
+
+  it.effect("ends with any other error of the page's Fetch, as its time running out, asking for no page a browser builds", () =>
+    Effect.gen(function*() {
+      const failed = new Timeout({ message: "The page did not load in time", timeoutMs: 60_000 })
+      const { requests, searcher } = searcherSendingAndBuilding(failed, builtPage)
       assert.deepStrictEqual(yield* searcher.search(search()).pipe(Effect.flip), failed)
       assert.deepStrictEqual(modesOf(requests), ["http"])
+    }))
+
+  it.effect("confirms in a browser that the results end when a first page read as the server sent it shows no next page", () =>
+    Effect.gen(function*() {
+      // As the server sends it, the first page shows no next page; as a browser builds it, each page shows one.
+      const requests: Array<FetchRequest> = []
+      const searcher = searcherOver((request) => {
+        requests.push(request)
+        const page = pageOf(request)
+        const shown = request.mode === "http"
+          ? { results: aboutTrains(10) }
+          : { results: aboutTrains(10, page * 10 + 1), next: true }
+        return Effect.succeed(answered(request, bingPage(shown)))
+      })
+      const { data } = yield* searcher.search(search({ limit: 15 }))
+      assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+        [0, "http"],
+        [0, "headless"],
+        [1, "headless"]
+      ])
+      assert.strictEqual(data.results.length, 15)
+      // A Search that wants no more than the page holds reads it alone.
+      requests.length = 0
+      assert.strictEqual((yield* searcher.search(search({ limit: 10 }))).data.results.length, 10)
+      assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [[0, "http"]])
     }))
 
   it.effect("reads every page after the first as a browser builds it, so that an explicit limit is never cut short", () =>
@@ -1629,8 +1664,12 @@ describe("Searcher's second try", () => {
       const failed = new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_CONNECTION_RESET" })
       const navigation = searcherOnBackends(() => failed)
       assert.deepStrictEqual(yield* navigation.searcher.search(searchNamingNone()).pipe(Effect.flip), failed)
-      // An error of a page's Fetch but a refusal ends the Search where it is.
-      assert.deepStrictEqual(navigation.fetched.map(({ backend }) => backend), [first])
+      // A page that could not be loaded as the server sends it is asked for as a browser builds it; an error of
+      // that page's Fetch but a refusal ends the Search where it is.
+      assert.deepStrictEqual(navigation.fetched.map(({ backend, request }) => [backend, request.mode]), [
+        [first, "http"],
+        [first, "headless"]
+      ])
     }))
 
   it.effect("searches once more on the Engine's next backend when a Search that names none cannot read its page in either form", () =>

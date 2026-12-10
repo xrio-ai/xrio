@@ -44,7 +44,10 @@ const results = (count: number, from = 1): Array<ShownResult> =>
 const resultsAbout = (searched: string, count: number, from = 1): Array<ShownResult> =>
   results(count, from).map((result) => ({ ...result, snippet: `About ${searched}, ${result.title}.` }))
 
-/** A query whose results page shows results about something else as the server sends it, and so in a browser. */
+/**
+ * A query whose results page shows results about something else as the server sends it, and, once a browser has run
+ * its script, results titled for the query.
+ */
 const servedOffTopic = "lanterns along the canal"
 
 /** The path and query of the backend's results page `index`, from 0, for `searched`. */

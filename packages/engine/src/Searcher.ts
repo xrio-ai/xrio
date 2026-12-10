@@ -55,15 +55,19 @@ const sentPageRetryRules = new RetryRules({ challenge: [], blocked: [], captcha:
  * Why a results page asked for as the server sends it is asked for again as
  * a browser builds it: it is degraded, by what it shows of itself or by its
  * results; it says the search found nothing, which only a page a browser
- * built may say (`unconfirmedNoResults`); the site refused it (`blocked`);
- * or it cannot be read (`unreadable`).
+ * built may say (`unconfirmedNoResults`); it shows no next page while the
+ * Search wants more results, which only a page a browser built may end it
+ * short of (`unconfirmedEnd`); the site refused it (`blocked`); it cannot be
+ * read (`unreadable`); or its Fetch could not load it (`navigationFailed`).
  */
 type Escalation =
   | PageDegradation
   | Topic.ResultsDegradation
   | "unconfirmedNoResults"
+  | "unconfirmedEnd"
   | "blocked"
   | "unreadable"
+  | "navigationFailed"
 
 /** A Search's time: when it must end, on the monotonic clock, and the limit that gave it. */
 interface SearchTime {
@@ -141,16 +145,18 @@ export class Searcher extends Context.Service<Searcher, {
    * ends it all the same, the Search answering then while the stopped Fetch
    * finishes closing what it opened.
    *
-   * A page whose backend's results page holds its results as the server
-   * sends it is asked for so first, in `http` Mode, arriving from no page,
-   * with no Retry Rule for a block, unless the query uses search syntax, as
-   * a quoted phrase, `OR`, a word led by `-` or `site:` does. Any other page
-   * is asked for as a browser builds it, in the backend's Mode, arriving as
-   * a Fetch that names no referer does, from Google's results in Xrio
-   * Browser and from no page in any other browser; and so is a page asked
-   * for as the server sends it once more, in a new Session, when the site
-   * refused it, it is no results page, or it is degraded, as one that did
-   * not answer the query asked, or answered it with results for another. A
+   * The first page, on a backend whose results page holds its results as
+   * the server sends it, is asked for so first, in `http` Mode, arriving
+   * from no page, with no Retry Rule for a block, unless the query uses
+   * search syntax, as a quoted phrase, `OR`, a word led by `-` or `site:`
+   * does. Every later page, and any other first page, is asked for as a
+   * browser builds it, in the backend's Mode, arriving as a Fetch that names
+   * no referer does, from Google's results in Xrio Browser and from no page
+   * in any other browser; and so is a page asked for as the server sends it
+   * once more, in a new Session, when the site refused it, its Fetch could
+   * not load it, it is no results page, it shows no next page while the
+   * Search wants more results, or it is degraded, as one that did not answer
+   * the query asked, or answered it with results for another. A
    * page a browser built that is degraded is fetched once more so, in a new
    * Session, unless it was itself the page asked for once more; and a second
    * degraded page ends the Search with `Blocked`. Whether the results are
@@ -383,12 +389,17 @@ const endingOf = (exit: Exit.Exit<FetchResponse, SearchError>): string =>
 const costOf = (error: FetchError | UnreadableResultsPage): ReadonlyArray<FetchCost> =>
   error._tag === "ForbiddenTarget" || error.meta === undefined ? [] : [error.meta.cost]
 
+/** Why a page read as the server sent it that ended with `error` is asked for again. */
+const escalationOf = (error: Blocked | UnreadableResultsPage | NavigationFailed): Escalation =>
+  error._tag === "Blocked" ? "blocked" : error._tag === "UnreadableResultsPage" ? "unreadable" : "navigationFailed"
+
 /**
  * How many attempts the Fetch of a results page made, as its `error` counts
  * them. A page the Fetch refused to read was served, so an attempt began and
- * the error's `meta` counts them, which the types cannot see.
+ * the error's `meta` counts them, which the types cannot see; one it could
+ * not load counts one when it ended before an attempt began.
  */
-const attemptsOf = (error: Blocked | UnreadableResultsPage) =>
+const attemptsOf = (error: Blocked | UnreadableResultsPage | NavigationFailed) =>
   error._tag === "Blocked" ? error.attempts : error.meta?.attempts ?? 1
 
 /**
@@ -584,6 +595,12 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       ? Topic.degradationOf(query, added.returned, soFar.wanted)
       : undefined
     if (degradation !== undefined) return yield* escalated(degradation, attempts, status)
+    // Only a page a browser built may end a Search short of the results it
+    // wants: a page read as the server sent it may lack the link to the
+    // next page that the browser's page for the same query shows.
+    if (ask === "sent" && !reading.hasNextPage && added.returned.length < soFar.wanted) {
+      return yield* escalated("unconfirmedEnd", attempts, status)
+    }
     return { _tag: "Read" as const, reading, page, added }
   })
 
@@ -599,8 +616,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * it, which nothing tells apart when it repeats the pages before it or
    * shows no next page, never cuts a Search's results short. A page
    * `fetchPage` gives as degraded, and one asked for as the server sends it
-   * that the site refused or that its Fetch refused to read, is asked for
-   * once more, as a browser builds it, in a new Fetch and so a new Session,
+   * that the site refused, that its Fetch refused to read or that its Fetch
+   * could not load, is asked for once more, as a browser builds it, in a new Fetch and so a new Session,
    * and one degraded again ends the Search with `Blocked`. When the site
    * refused the page as the server sent it and the page a browser builds
    * gets no attempt in the Search's time, as when the site's `Retry-After`
@@ -618,13 +635,16 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     const actions = backend.pageActions?.(soFar.wanted) ?? []
     const ask: Ask = query.page === 0 && backend.readsSentPage && !Topic.usesSyntax(query.query) ? "sent" : "built"
     const first = yield* fetchPage(backend, query, url, actions, soFar, run, ask).pipe(
-      // A page read as the server sent it that the site refused, or that its
-      // Fetch refused to read, is asked for again as a browser builds it.
+      // A page read as the server sent it that the site refused, that its
+      // Fetch refused to read, or that its Fetch could not load, as when the
+      // connection was reset, is asked for again as a browser builds it.
+      // Any other error, its time spent among them, ends the Search.
       Effect.catchIf(
-        (error): error is Blocked | UnreadableResultsPage =>
-          ask === "sent" && (error._tag === "Blocked" || error._tag === "UnreadableResultsPage"),
+        (error): error is Blocked | UnreadableResultsPage | NavigationFailed =>
+          ask === "sent" &&
+          (error._tag === "Blocked" || error._tag === "UnreadableResultsPage" || error._tag === "NavigationFailed"),
         (error) =>
-          Effect.as(degraded(backend, query, ask, error._tag === "Blocked" ? "blocked" : "unreadable"), {
+          Effect.as(degraded(backend, query, ask, escalationOf(error)), {
             _tag: "Degraded" as const,
             attempts: attemptsOf(error),
             refusal: error._tag === "Blocked" ? error : undefined
