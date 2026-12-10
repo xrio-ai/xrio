@@ -103,22 +103,6 @@ export type PageReading =
   | { readonly _tag: "Unrecognized"; readonly reason?: string }
 
 /**
- * The operators a search engine reads in a query, as the judgment of its
- * results reads a word that uses one: a word that uses one of `filters`, as
- * `site:amtrak.com`, says which pages answer rather than what they are
- * about, and is no word of the query's topic; a word that uses one of
- * `texts`, as `intitle:night`, names text the results hold, and is its
- * value; and, with `exclusion`, a word that starts with `-` excludes the
- * pages that hold it, and is no word of the topic either. Each operator is
- * its name, lowercased, without its colon.
- */
-export interface QueryOperators {
-  readonly filters: ReadonlySet<string>
-  readonly texts: ReadonlySet<string>
-  readonly exclusion: boolean
-}
-
-/**
  * A search engine that Search can query: how its results page's URL is
  * built, in which Mode the page is fetched, with which actions, how the page
  * is read, and how a link the page wraps is unwrapped.
@@ -170,9 +154,11 @@ export interface SearchBackend {
    */
   readonly unwrap: (href: string, pageUrl: URL) => URL | undefined
   /**
-   * The operators the search engine reads in a query, by which the results
-   * of a page are judged on the query's topic alone; none if not given, so
-   * that every word of the query is of its topic.
+   * The operators the search engine reads in a query, each by its name,
+   * lowercased, without its colon, as `site` of `site:amtrak.com`: a query
+   * that uses one uses the engine's syntax, as a quoted phrase does, and its
+   * results are never judged on whether they are about it
+   * (`Topic.usesSyntax`). None if not given.
    */
-  readonly operators?: QueryOperators
+  readonly operators?: ReadonlySet<string>
 }

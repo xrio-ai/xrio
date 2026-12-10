@@ -115,7 +115,11 @@ export class Searcher extends Context.Service<Searcher, {
    * what it opened. A page the backend reads as degraded, as one that did
    * not answer the query asked, or answered it with results for another, is
    * fetched once more, in a new Session, and a second such page ends the
-   * Search with `Blocked`.
+   * Search with `Blocked`. Whether the results are about the query is never
+   * judged for a query that uses the search engine's syntax, as a quoted
+   * phrase, `OR`, a word with a leading `-` or `site:` does: what such a
+   * query asks for is the engine's to read, so its pages are judged by
+   * every other sign alone.
    *
    * A page the site refused ends the Search on its backend with `Blocked`,
    * as its Fetch does, whatever earlier pages found: a block is never a
@@ -232,9 +236,9 @@ export interface SoFar {
  * a result may have and that no earlier result has, as {@link resultOf}
  * gives it, as many as the Search wants; the Search's URLs with those it
  * returns; and how many of `found` it read lead nowhere a result may. It
- * reads `found` only until it has as many as the Search wants, and unwraps
- * no link past them, since nothing reads one: every one of `found` is read
- * only when it returns fewer.
+ * stops once it has as many as the Search wants, so a result of `found`
+ * after that is never read and its link never unwrapped, since nothing
+ * reads one.
  */
 export const resultsAdded = (
   backend: SearchBackend,
@@ -370,8 +374,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * may say, or when the results it adds are (`Topic.degradationOf`): judged
    * on those the Search would return only, so that a result the Search
    * leaves out, or one past what it wants, never stands for one it returns,
-   * and on the query's topic, without the operators the backend reads
-   * (`Topic.topicOf`), as `site:`.
+   * and never on whether they are about a query that uses the search
+   * engine's syntax (`Topic.usesSyntax`).
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
@@ -495,11 +499,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // page, and one that repeats the pages before it adds nothing, as on a
     // page a browser built.
     const degradation = mode === "http" && added.returned.length > 0
-      ? Topic.degradationOf(
-        { ...query, query: Topic.topicOf(query.query, backend.operators) },
-        added.returned,
-        soFar.wanted
-      )
+      ? Topic.degradationOf(query, added.returned, soFar.wanted, backend.operators)
       : undefined
     if (degradation !== undefined) return yield* degraded(degradation)
     return { _tag: "Read" as const, reading, page, response, added }

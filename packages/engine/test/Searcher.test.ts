@@ -544,17 +544,37 @@ describe("Searcher", () => {
         assert.deepStrictEqual(data.results.map((result) => result.title.split(",")[0]), Array(5).fill("Night trains"))
       }))
 
-    it.effect("judges a query's topic without the operators its backend reads", () =>
-      Effect.gen(function*() {
-        const schedules = results(5).map((result, index) => ({
-          ...result,
-          title: `Amtrak schedules, ${result.title}`,
-          url: `https://www.amtrak.com/schedules/${index + 1}`
+    for (
+      const [query, title, host] of [
+        ["\"curl --resolve\"", "Pin a host to an address with --resolve", "example.com"],
+        ["schedules -\"garden chairs\"", "Train schedules", "example.com"],
+        ["jaguar (site:example.com OR site:example.org)", "Jaguar, the big cat", "example.com"],
+        ["rail schedules OR bus timetables", "Rail schedules", "example.com"],
+        ["site:amtrak.com schedules", "Amtrak timetables", "www.amtrak.com"]
+      ] as const
+    ) {
+      it.effect(`reads the results of ${query}, which uses the engine's syntax, without judging what they are about`, () =>
+        Effect.gen(function*() {
+          const shown = results(5).map((result, index) => ({
+            ...result,
+            title: `${title}, ${result.title}`,
+            url: `https://${host}/${index + 1}`
+          }))
+          const { requests, searcher } = searcherServing(() => ({ results: shown }))
+          const { data } = yield* searcher.search(search({ query }))
+          assert.strictEqual(requests.length, 1)
+          assert.deepStrictEqual(data.results.map((result) => result.title), shown.map((result) => result.title))
         }))
-        const { requests, searcher } = searcherServing(() => ({ results: schedules }))
-        const { data } = yield* searcher.search(search({ query: "site:amtrak.com schedules" }))
-        assert.strictEqual(requests.length, 1)
-        assert.strictEqual(data.results.length, 5)
+    }
+
+    it.effect("fetches once more a thin first page of a query that uses the engine's syntax", () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherServing((asked) => ({
+          results: asked === 0 ? aboutGardens(3) : aboutGardens(10)
+        }))
+        const { data } = yield* searcher.search(search({ query: "\"night trains\"" }))
+        assert.strictEqual(requests.length, 2)
+        assert.strictEqual(data.results.length, 10)
       }))
 
     it.effect("fetches once more a page that says the search found nothing, on either backend", () =>

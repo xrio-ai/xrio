@@ -2,7 +2,7 @@
 import { Result } from "effect"
 import { Base64Url } from "effect/encoding"
 import { linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
-import type { FetchedPage, PageQuery, PageReading, PageResult, QueryOperators, SearchBackend } from "./SearchBackend.ts"
+import type { FetchedPage, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
 import { sameQuery } from "./Topic.ts"
 
 /** How many results the engine's results page holds, which its paging counts in. */
@@ -166,34 +166,33 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
   }
 }
 
-/** The backend of the search engine at `www.bing.com`. */
 /**
  * The operators Bing reads in a query, as its advanced search help lists
- * them: those whose value says which pages answer, by site, file type,
- * address, place, language, feed, the links a page holds, or the media it
- * streams; those whose value is text a result holds, in its title, its
- * body or the links to it; and a `-` that excludes a word.
+ * them: those that say which pages answer, by site, file type, address,
+ * place, language, feed, the links a page holds or the media it streams,
+ * and those that name text a result holds, in its title, its body or the
+ * links to it.
  */
-const operators: QueryOperators = {
-  filters: new Set([
-    "site",
-    "filetype",
-    "ext",
-    "ip",
-    "loc",
-    "location",
-    "language",
-    "url",
-    "feed",
-    "hasfeed",
-    "prefer",
-    "contains",
-    "instreamset"
-  ]),
-  texts: new Set(["intitle", "inbody", "inanchor"]),
-  exclusion: true
-}
+const operators: ReadonlySet<string> = new Set([
+  "site",
+  "filetype",
+  "ext",
+  "ip",
+  "loc",
+  "location",
+  "language",
+  "url",
+  "feed",
+  "hasfeed",
+  "prefer",
+  "contains",
+  "instreamset",
+  "intitle",
+  "inbody",
+  "inanchor"
+])
 
+/** The backend of the search engine at `www.bing.com`. */
 export const bing: SearchBackend & { readonly name: "bing" } = {
   name: "bing",
   mode: "headless",

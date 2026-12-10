@@ -11,12 +11,36 @@ import {
   queryWords,
   sameQuery,
   scriptsOf,
-  topicOf,
+  usesSyntax,
   wordsHeld
 } from "../src/search/Topic.ts"
 
-/** The words of `query`'s topic as Bing's operators leave it, sorted. */
-const topicWords = (query: string) => [...queryWords(topicOf(query, bing.operators))].toSorted()
+/** The operators Bing reads. */
+const operators = bing.operators ?? new Set<string>()
+
+/** Whether `query` uses Bing's syntax. */
+const usesBingSyntax = (query: string) => usesSyntax(query, operators)
+
+/** A letter of no stop word, each of which holds a vowel: a consonant or a digit. */
+const PlainLetter = Schema.Literals("bcdfghjklmnpqrstvwxz0123456789".split(""))
+
+/** One to six words of such letters, each of one to eight, as their letters. */
+const PlainWords = Schema.Array(Schema.Array(PlainLetter).check(Schema.isMinLength(1), Schema.isMaxLength(8))).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(6)
+)
+
+/** The words `letters` spell. */
+const spelled = (letters: ReadonlyArray<ReadonlyArray<string>>) => letters.map((word) => word.join(""))
+
+/** Where in a query a form of the syntax goes, taken modulo its length. */
+const Place = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_000 }))
+
+/** `words` with `word` among them, at `place`. */
+const withWord = (words: ReadonlyArray<string>, word: string, place: number) => {
+  const at = place % (words.length + 1)
+  return [...words.slice(0, at), word, ...words.slice(at)].join(" ")
+}
 
 /** Whether `texts` hold a word of `words`. */
 const holdsAWord = (words: ReadonlySet<string>, texts: ReadonlyArray<string | undefined>) =>
@@ -55,8 +79,9 @@ const holding = (count: number, part: Partial<JudgedResult>): Array<JudgedResult
 const language = Schema.decodeSync(SearchLanguage)
 
 /**
- * Why `results` of the first page of `query`, for a Search that wants ten,
- * are degraded, each one returned, or the first as many as it wants.
+ * Why `results` of the first page of `query` on Bing, for a Search that
+ * wants ten, are degraded, each one returned, or the first as many as it
+ * wants.
  */
 const judged = (results: ReadonlyArray<JudgedResult>, query = "night trains", options: {
   readonly page?: number
@@ -71,7 +96,8 @@ const judged = (results: ReadonlyArray<JudgedResult>, query = "night trains", op
       ...(options.language === undefined ? {} : { language: language(options.language) })
     },
     results.slice(0, wanted),
-    wanted
+    wanted,
+    operators
   )
 }
 
@@ -153,22 +179,84 @@ describe("A query's topic", () => {
     assert.isUndefined(scriptsOf("ᐃᓄᒃᑎᑐᑦ"))
   })
 
-  it("reads a query's topic without the operators its backend reads", () => {
-    // A filter says which pages answer, not what they are about.
-    assert.deepStrictEqual(topicWords("site:amtrak.com schedules"), ["schedules"])
-    assert.deepStrictEqual(topicWords("Site:Amtrak.com FILETYPE:pdf rail map"), ["map", "rail"])
-    // A word the query excludes is none of its topic.
-    assert.deepStrictEqual(topicWords("night trains -cheap"), ["night", "trains"])
-    // An operator that names text counts as its value.
-    assert.deepStrictEqual(topicWords("intitle:night trains"), ["night", "trains"])
-    assert.deepStrictEqual(topicWords("inbody:sleeper inanchor:berths"), ["berths", "sleeper"])
-    // Any other `name:value` is a word as written, a time or a title.
-    assert.strictEqual(topicOf("10:30 train", bing.operators), "10:30 train")
-    assert.deepStrictEqual(topicWords("10:30 train"), [...queryWords("10:30 train")].toSorted())
-    assert.deepStrictEqual(topicWords("re:zero anime"), ["anime", "re:zero"])
-    // A backend that reads no operators judges every word.
-    assert.strictEqual(topicOf("site:amtrak.com schedules", undefined), "site:amtrak.com schedules")
+  it("reads a query that uses the search engine's syntax as such", () => {
+    // A phrase, an excluded phrase, a group, alternatives and a filter.
+    assert.isTrue(usesBingSyntax("\"curl --resolve\""))
+    assert.isTrue(usesBingSyntax("schedules -\"garden chairs\""))
+    assert.isTrue(usesBingSyntax("jaguar (site:example.com OR site:example.org)"))
+    assert.isTrue(usesBingSyntax("rail schedules OR bus timetables"))
+    assert.isTrue(usesBingSyntax("site:amtrak.com schedules"))
+    // An operator in any case, or naming text, and a full-width or typographic form.
+    assert.isTrue(usesBingSyntax("Site:Amtrak.com rail map"))
+    assert.isTrue(usesBingSyntax("intitle:night trains"))
+    assert.isTrue(usesBingSyntax("night ＯＲ trains"))
+    assert.isTrue(usesBingSyntax("\u201cnight trains\u201d"))
+    assert.isTrue(usesBingSyntax("night trains +sleeper"))
+    // A word with no operator before its colon, a hyphen inside a word, and
+    // the connectors' words in lowercase, are plain.
+    assert.isFalse(usesBingSyntax("10:30 train"))
+    assert.isFalse(usesBingSyntax("re:zero anime"))
+    assert.isFalse(usesBingSyntax("mysite:example rail-map"))
+    assert.isFalse(usesBingSyntax("rock and roll or not"))
+    assert.isFalse(usesBingSyntax("night trains"))
+    // An operator is the backend's: one that reads none has only the shared forms.
+    assert.isFalse(usesSyntax("site:amtrak.com schedules"))
+    assert.isTrue(usesSyntax("\"night trains\""))
   })
+
+  it.prop("reads a query made only of words as plain", [PlainWords], ([letters]) => {
+    assert.isFalse(usesBingSyntax(spelled(letters).join(" ")))
+  })
+
+  it.prop(
+    "takes as a plain query's words exactly its words of three or more characters",
+    [PlainWords],
+    ([letters]) => {
+      const words = spelled(letters)
+      assert.deepStrictEqual(
+        [...queryWords(words.join(" "))].toSorted(),
+        [...new Set(words.filter((word) => word.length >= 3))].toSorted()
+      )
+    }
+  )
+
+  it.prop(
+    "reads a quote, a parenthesis, | or & anywhere in a query as syntax",
+    [PlainWords, Schema.Literals(["\"", "\u201c", "\u201d", "\u201e", "(", ")", "|", "&"]), Place],
+    ([letters, mark, place]) => {
+      const query = spelled(letters).join(" ")
+      const at = place % (query.length + 1)
+      assert.isTrue(usesBingSyntax(`${query.slice(0, at)}${mark}${query.slice(at)}`))
+    }
+  )
+
+  it.prop(
+    "reads OR, AND or NOT as a word anywhere in a query as syntax",
+    [PlainWords, Schema.Literals(["OR", "AND", "NOT"]), Place],
+    ([letters, connector, place]) => {
+      assert.isTrue(usesBingSyntax(withWord(spelled(letters), connector, place)))
+    }
+  )
+
+  it.prop(
+    "reads a word with a leading + or - anywhere in a query as syntax",
+    [PlainWords, Schema.Literals(["+", "-"]), Place],
+    ([letters, sign, place]) => {
+      const words = spelled(letters)
+      const at = place % words.length
+      assert.isTrue(usesBingSyntax(words.map((word, index) => index === at ? `${sign}${word}` : word).join(" ")))
+    }
+  )
+
+  it.prop(
+    "reads a word that uses a known operator, in any case, anywhere in a query as syntax",
+    [PlainWords, Schema.Literals([...operators]), Schema.Boolean, Place],
+    ([letters, operator, capitals, place]) => {
+      const words = spelled(letters)
+      const name = capitals ? operator.toUpperCase() : operator
+      assert.isTrue(usesBingSyntax(withWord(words, `${name}:${words[0] ?? ""}`, place)))
+    }
+  )
 
   it("reads a query the page writes in another case or spacing as the same query", () => {
     assert.isTrue(sameQuery("night trains", "  Night   TRAINS "))
@@ -222,6 +310,16 @@ describe("Judging the results a page adds", () => {
     assert.isUndefined(judged([...onTopic(5), ...elsewhere(5)]))
     // The one result a Search that wants one would return.
     assert.strictEqual(judged([...elsewhere(1), ...onTopic(9)], "night trains", { wanted: 1 }), "offTopic")
+  })
+
+  it("never judges the words of a query that uses the search engine's syntax, and keeps every other rule", () => {
+    for (const query of ["\"night trains\"", "night trains -cheap", "night OR trains", "site:example.net trains"]) {
+      assert.isUndefined(judged(elsewhere(10), query))
+      assert.strictEqual(judged(elsewhere(4), query), "thin")
+      assert.strictEqual(judged([...decoys(6), ...elsewhere(4)], query), "decoys")
+    }
+    // Nor whether it has a word to judge by.
+    assert.isUndefined(judged(elsewhere(10), "\"uk tv\""))
   })
 
   it("finds results among which half of the query's words or fewer appear off topic", () => {

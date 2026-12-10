@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Option } from "effect"
 import type { SearchLanguage } from "xrio-contract"
-import type { PageQuery, QueryOperators } from "./SearchBackend.ts"
+import type { PageQuery } from "./SearchBackend.ts"
 
 /**
  * Whether the results a Search would return from a results page are about
@@ -18,7 +18,8 @@ import type { PageQuery, QueryOperators } from "./SearchBackend.ts"
  * should (`thin`); most of their titles are in another script than the
  * query and the language asked for (`decoys`); or under half of them hold a
  * word of the query, or together they hold half of the query's words or
- * fewer (`offTopic`).
+ * fewer (`offTopic`). Neither `nothingToJudge` nor `offTopic` is ever given
+ * for a query that uses the search engine's syntax (`usesSyntax`).
  */
 export type ResultsDegradation = "nothingToJudge" | "thin" | "decoys" | "offTopic"
 
@@ -105,25 +106,38 @@ export const queryWords = (query: string): ReadonlySet<string> =>
     )
   )
 
-/** A word of a query that may use an operator, `name:value`: the letters of its name, and its value. */
-const operatorWord = /^(\p{L}+):(.*)$/su
+/** A quote, straight or typographic, a parenthesis, `|` or `&`, wherever it is in a query. */
+const syntaxMark = /["\u201c\u201d\u201e()|&]/u
+
+/** `OR`, `AND` or `NOT`, in capitals, as a word of a query, as white space parts them. */
+const connector = /(?:^|\s)(?:OR|AND|NOT)(?=\s|$)/u
+
+/** A word of a query, as white space parts them, with a leading `+` or `-`. */
+const signedWord = /(?:^|\s)[+-]/u
+
+/** The name of an operator a word may use: the letters before a colon, with no letter or digit before them. */
+const operatorName = /(?<![\p{L}\p{N}])(\p{L}+):/gu
 
 /**
- * `query` as its topic is judged, by the `operators` its backend reads: each
- * of its words, as white space parts them, that uses a filter, or that the
- * backend excludes, left out; and one that uses an operator naming text,
- * read as its value. Any other word is left as written, `name:value` too,
- * as a time, `10:30`, or a title, `re:zero`, is. `query` itself for a
- * backend that reads no operators.
+ * Whether `query` uses the syntax of a search engine that reads
+ * `operators`: it holds a quote, a parenthesis, `|` or `&`; `OR`, `AND` or
+ * `NOT` as a word; a word with a leading `+` or `-`; or one of `operators`,
+ * in any case, before a colon, as `site:amtrak.com`. Read in NFKC, so that
+ * a full-width form counts as its plain one.
+ *
+ * The results of such a query are never judged on whether they are about
+ * it. What it asks for is the search engine's to read: a phrase, an
+ * excluded word, a group, alternatives or a filter each change which words
+ * a result holds, and a reading of them here would be a parser of the
+ * engine's syntax that the judgment does not need, since a query rarely
+ * uses it, and whose every mistake would end a clean Search `Blocked`. Such
+ * a query keeps every other sign of a degraded page.
  */
-export const topicOf = (query: string, operators: QueryOperators | undefined) =>
-  operators === undefined ? query : query.split(/\s+/u).flatMap((word) => {
-    if (operators.exclusion && word.length > 1 && word.startsWith("-")) return []
-    const [, name, value] = operatorWord.exec(normalized(word)) ?? []
-    if (name === undefined || value === undefined) return [word]
-    if (operators.filters.has(name)) return []
-    return operators.texts.has(name) ? [value] : [word]
-  }).join(" ")
+export const usesSyntax = (query: string, operators: ReadonlySet<string> = new Set()) => {
+  const text = query.normalize("NFKC")
+  return syntaxMark.test(text) || connector.test(text) || signedWord.test(text) ||
+    Array.from(text.matchAll(operatorName)).some(([, name]) => name !== undefined && operators.has(name.toLowerCase()))
+}
 
 /**
  * Whether `word`, of a text, is `queryWord`, or the one starts with the
@@ -318,15 +332,17 @@ const plainQuery = (text: string) => normalized(text).replace(/\s+/gu, " ").trim
 
 /**
  * Why `returned`, the results a results page of `query` adds that a Search
- * would return, at most the `wanted` it wants, are degraded, if they are.
- * The query has no word to judge them by; a first page adds fewer than
- * five, or than the Search wants when that is fewer; more than half of
- * their titles are mostly in another script than the query and its
- * language (`scriptsOf`); under half of them hold a word of the query in
- * their title, snippet, displayed URL or destination; or together they hold
- * half of the query's words or fewer. A result the Search does not return
- * never counts, so that one past what it wants never stands for one it
- * returns.
+ * would return, at most the `wanted` it wants, are degraded, if they are,
+ * on a search engine that reads `operators`. The query has no word to judge
+ * them by; a first page adds fewer than five, or than the Search wants when
+ * that is fewer; more than half of their titles are mostly in another
+ * script than the query and its language (`scriptsOf`); under half of them
+ * hold a word of the query in their title, snippet, displayed URL or
+ * destination; or together they hold half of the query's words or fewer.
+ * A query that uses the engine's syntax (`usesSyntax`) is judged on how
+ * many results the page adds and their scripts alone, never on its words.
+ * A result the Search does not return never counts, so that one past what
+ * it wants never stands for one it returns.
  *
  * Whether a result is about the query's number, as `iphone 15` is and
  * `iphone 14` is not for `iphone 15 cases`, is not judged, but for a word
@@ -350,16 +366,19 @@ const plainQuery = (text: string) => normalized(text).replace(/\s+/gu, " ").trim
 export const degradationOf = (
   { language, page, query }: PageQuery,
   returned: ReadonlyArray<JudgedResult>,
-  wanted: number
+  wanted: number,
+  operators?: ReadonlySet<string>
 ): ResultsDegradation | undefined => {
+  const judgesWords = !usesSyntax(query, operators)
   const words = queryWords(query)
-  if (words.size === 0) return "nothingToJudge"
+  if (judgesWords && words.size === 0) return "nothingToJudge"
   if (page === 0 && returned.length < Math.min(leastFirstPageResults, wanted)) return "thin"
   const allowed = scriptsOf(query, language)
   if (
     allowed !== undefined &&
     returned.filter((result) => inOtherScripts(allowed, result.title)).length * 2 > returned.length
   ) return "decoys"
+  if (!judgesWords) return undefined
   const read = returned.map((result) => readTexts(textsOf(result)))
   const heldByEach = read.map((each) => heldIn(words, each))
   if (heldByEach.filter((held) => held.size > 0).length * 2 < returned.length) return "offTopic"
