@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, FileSystem, Option, Redacted } from "effect"
+import { ConfigProvider, Effect, FileSystem, Option, Redacted } from "effect"
 import { existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { join, sep } from "node:path"
-import { keyText, Place } from "../src/ConfigFile.ts"
+import { keyText, load, Place } from "../src/ConfigFile.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
 import { comparable, engineOptionsFor, pathSettings, valuesOf } from "../src/Settings.ts"
 import { settingsRead, settingsReadOrProblem } from "./ReadSettings.ts"
@@ -236,6 +236,47 @@ describe("path settings", () => {
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
+
+  it.effect("refuse on Windows a config file named from a drive's current folder or root, as the settings' paths are", () =>
+    Effect.gen(function*() {
+      const { root } = yield* folders
+      const why = "it is not fully qualified, so Windows would read it from this process's current folder on that "
+        + "drive, or from the root of its current drive: name it in full, as C:\\folder"
+      for (const path of ["C:xrio.yaml", "\\xrio.yaml"]) {
+        const loaded = (platform: NodeJS.Platform, flagged: Option.Option<string>, env: Record<string, string>) =>
+          Effect.flip(load(flagged, [], { workingDirectory: root, platform, home: root })).pipe(
+            Effect.map(({ message }) => message),
+            Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))
+          )
+        assert.strictEqual(yield* loaded("win32", Option.some(path), {}), `--config cannot be used: ${why}`, path)
+        assert.strictEqual(
+          yield* loaded("win32", Option.none(), { XRIO_CONFIG: path }),
+          `XRIO_CONFIG cannot be used: ${why}`
+        )
+        // Elsewhere a name's characters, as for the settings above: no such file in the working directory.
+        if (process.platform !== "win32") {
+          assert.strictEqual(
+            yield* loaded("linux", Option.some(path), {}),
+            `No config file at ${path}, which --config names`
+          )
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // A place stands for the system the settings are read as, so its config files are held to that system's reading.
+  it.effect("look for a Linux place's own config file as written, on Windows too, where its home has no drive", () =>
+    Effect.gen(function*() {
+      const { root } = yield* folders
+      // An empty home of the case's own, named as Linux names an absolute path, with no drive and with `/`: on Windows
+      // it is read from the current drive, which is the working directory's, so it is made there.
+      const home = (yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ directory: process.cwd() }))
+        .replace(/^[A-Za-z]:/, "").replaceAll("\\", "/")
+      const loaded = load(Option.none(), [], { workingDirectory: root, platform: "linux", home })
+      assert.deepStrictEqual(
+        yield* loaded.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} }))),
+        []
+      )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   // A link to a file asks for a privilege on Windows, where no program is known by the name it is started by.
   it.effect.skipIf(process.platform === "win32")(

@@ -1864,12 +1864,17 @@ const heldToWindowsReading = Effect.fn("Storage.heldToWindowsReading")(function*
 /**
  * On Windows, why `path`, a file or a folder a command names, would not be
  * opened as written, by how Windows reads it and Node opens it
- * (`heldToWindowsReading`), as a pipe's name would not; `undefined` where it
- * would be, and on every other system. Reads text and opens nothing, so a
- * caller asks it before anything opens, stats or resolves the path.
+ * (`heldToWindowsReading`), as a pipe's name would not, by `rule`, a
+ * folder's (`folderNameOf`) unless a caller gives a file's (`nameOf`), which
+ * also refuses a separator at its end; `undefined` where it would be, and on
+ * every other system. Reads text and opens nothing, so a caller asks it
+ * before anything opens, stats or resolves the path.
  */
-export const windowsProblemOf = Effect.fn("Storage.windowsProblemOf")(function*(path: string) {
-  return yield* windowsNameOf(path).pipe(
+export const windowsProblemOf = Effect.fn("Storage.windowsProblemOf")(function*(
+  path: string,
+  rule: (path: string, windows: WindowsReading) => NameToOpen = folderNameOf
+) {
+  return yield* windowsNameOf(path, rule).pipe(
     Effect.flatMap((named) => named === undefined ? Effect.void : refuseAnotherEntry(path, named.name)),
     Effect.as<string | undefined>(undefined),
     Effect.catchTag("StorageUnavailable", (refused) => Effect.succeed(refused.reason))

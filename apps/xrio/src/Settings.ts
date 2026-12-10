@@ -54,6 +54,7 @@ import {
   inHome,
   joinedAsWritten,
   notUtf8,
+  readFromCurrentDrive,
   replacementCharacter,
   type UnusableFolder
 } from "./Folders.ts"
@@ -455,22 +456,6 @@ const readFromOf = (source: Source) =>
  * another wins, as every check is.
  */
 type Anchor<A> = (value: A, from: ReadFrom) => Effect.Effect<A, CheckFailed, FileSystem.FileSystem>
-
-/**
- * On `platform`, why `path`, as a setting writes it, is read from a folder
- * no setting names: on Windows, one from a drive's own current folder, as
- * `C:folder`, or from the current drive's root, as `\folder`, which Windows
- * reads from what this process happens to keep for that drive, so that no
- * folder it is made absolute from would be the one meant; `undefined` for
- * any other path, and on every other system. It is asked of the path as
- * written, before it is made absolute or looked up as a name alone, either
- * of which would hide its form.
- */
-const readFromCurrentDrive = (path: string, platform: NodeJS.Platform): string | undefined =>
-  platform === "win32" && (/^[A-Za-z]:(?![\\/])/u.test(path) || /^[\\/](?![\\/])/u.test(path))
-    ? "it is not fully qualified, so Windows would read it from this process's current folder on that drive, or "
-      + "from the root of its current drive: name it in full, as C:\\folder"
-    : undefined
 
 /**
  * `path` made absolute where it is read from (`madeAbsolute`), refused, on

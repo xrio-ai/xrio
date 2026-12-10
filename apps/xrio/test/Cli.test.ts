@@ -2076,9 +2076,11 @@ describe("xrio's settings", () => {
         for (const [index, place] of places.entries()) {
           const reads = bySystem[index]!
           const on = `${variable} on ${place.platform}`
-          const refused = yield* xrio(["config", "show", "--config", named], {
+          // Named from its own folder, a path every system reads alike: Windows would refuse this system's absolute
+          // path as one from the current drive's root.
+          const refused = yield* xrio(["config", "show", "--config", "xrio.yaml"], {
             env: { ...noFolders, [variable]: proxy },
-            place
+            place: { ...place, workingDirectory: dirname(named) }
           })
           assert.strictEqual(refused.code, usageError, on)
           assert.include(refused.stderr, `proxy in ${named} names ${variable}, ${why[reads]}`, on)

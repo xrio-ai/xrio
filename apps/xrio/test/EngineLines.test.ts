@@ -63,6 +63,15 @@ const reads = {
   }
 } as const
 
+/**
+ * How this system's user stops an Engine no request reaches: on Windows, a
+ * signal Node sends it from another process ends it at once, without its
+ * shutdown, so no stop is named there.
+ */
+const stopsIt = process.platform === "win32"
+  ? `ending its process, as taskkill /F does, stops it at once, without its shutdown, and the next xrio serve here removes the record it leaves`
+  : "SIGTERM to its process stops it"
+
 const wait = Duration.seconds(10)
 const url = "http://127.0.0.1:43517"
 
@@ -117,12 +126,12 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
     "an Engine at no loopback URL",
     onStderr(Lines.atNoLoopbackUrl(path, 4242)),
     "process 4242, at no loopback URL, so it was not asked for its proof, and the key file's key was sent nowhere: "
-    + "SIGTERM to its process stops it"
+    + stopsIt
   ],
   [
     "…, for xrio stop",
     onStderr(Lines.atNoLoopbackUrl(path, 4242, { stop: true })),
-    "or to stop, and the key file's key was sent nowhere: SIGTERM to its process stops it"
+    `or to stop, and the key file's key was sent nowhere: ${stopsIt}`
   ],
   ["not found running within the wait", onStderr(Lines.notFoundWithin(path, wait)), "not found running within 10s"],
   [
@@ -293,7 +302,7 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
   [
     "…, at no loopback URL",
     onStderr(Lines.alreadyRuns(path, { _tag: "NoLoopbackUrl", pid: 4242 })),
-    "SIGTERM to its process stops it"
+    stopsIt
   ],
   ["…, not at its record's URL", onStderr(Lines.alreadyRuns(path, { _tag: "NotAtUrl" })), "at its record's URL yet"],
   ["the other has stopped since", onStderr(Lines.stoppedSince(path)), ", and has stopped since: start again"],
@@ -342,6 +351,22 @@ describe("the lines of xrio status, xrio stop, a refused xrio serve, xrio mcp an
         assert.notInclude(text, "sample-token", text)
       }))
   }
+})
+
+describe("an Engine at no loopback URL", () => {
+  it("names SIGTERM to its process as its stop, and on Windows that ending its process skips its shutdown", () => {
+    for (const platform of ["linux", "darwin"] as const) {
+      assert.match(
+        Finder.noLoopbackUrl(4242, { stop: true }, platform),
+        /: SIGTERM to its process stops it$/u,
+        platform
+      )
+    }
+    const onWindows = Finder.noLoopbackUrl(4242, { stop: true }, "win32")
+    assert.match(onWindows, /: ending its process, as taskkill \/F does, stops it at once, without its shutdown, /u)
+    assert.match(onWindows, /and the next xrio serve here removes the record it leaves$/u)
+    assert.notInclude(onWindows, "SIGTERM")
+  })
 })
 
 describe("the state directory's refusals, as every command says them", () => {

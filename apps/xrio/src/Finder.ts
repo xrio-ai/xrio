@@ -290,15 +290,29 @@ export interface StopOption {
 }
 
 /**
+ * How the user stops an Engine that no request can reach, on `platform`: by
+ * SIGTERM to its process, which it takes as it takes Ctrl+C, and shuts down.
+ * On Windows no stop is named: there a signal Node's `process.kill` sends
+ * from another process ends it at once, as `taskkill /F` does, so its
+ * shutdown does not run, and the record it leaves is removed by the next
+ * Engine to start on its state directory (`EngineRecord.hold`).
+ */
+const howToStop = (platform: NodeJS.Platform) =>
+  platform === "win32"
+    ? "ending its process, as taskkill /F does, stops it at once, without its shutdown, and the next xrio serve "
+      + "here removes the record it leaves"
+    : "SIGTERM to its process stops it"
+
+/**
  * What every line says of an Engine in server mode on one address off
  * loopback, `pid`, whose record names no loopback URL: that it was not asked
  * for its proof, and with `stop`, not to stop either; that the key file's
- * key was sent nowhere; and that SIGTERM to its process stops it.
+ * key was sent nowhere; and how this system's user stops it (`howToStop`).
  */
-export const noLoopbackUrl = (pid: number, options: StopOption = {}) =>
+export const noLoopbackUrl = (pid: number, options: StopOption = {}, platform = process.platform) =>
   `in server mode, process ${pid}, at no loopback URL, so it was not asked for its proof${
     options.stop === true ? " or to stop" : ""
-  }, and the key file's key was sent nowhere: SIGTERM to its process stops it`
+  }, and the key file's key was sent nowhere: ${howToStop(platform)}`
 
 /**
  * Whether the process a record with no URL names is the Engine that wrote it

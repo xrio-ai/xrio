@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Storage } from "@xrio-dev/engine"
 import { Config, Context, Effect, FileSystem, Option, Predicate, Schema } from "effect"
 import { Flag } from "effect/cli"
 import { homedir } from "node:os"
 import { isAbsolute } from "node:path"
+import { nameOf } from "xrio-contract/windows"
 import { isNode, isScalar, parseDocument, Parser, visit } from "yaml"
-import { joinedAsWritten, notUtf8, replacementCharacter, type UnusableFolder, userConfigFiles } from "./Folders.ts"
+import {
+  joinedAsWritten,
+  notUtf8,
+  readFromCurrentDrive,
+  replacementCharacter,
+  type UnusableFolder,
+  userConfigFiles
+} from "./Folders.ts"
 import { valueCut } from "./Output.ts"
 
 /**
@@ -90,7 +99,8 @@ export const configFlag = Flag.String("config").pipe(
     "The config file to read settings from, which must exist, and is then the only file read (or XRIO_CONFIG); by "
       + "default the user's own, xrio/xrio.yaml in XDG_CONFIG_HOME or ~/.config, and on macOS in ~/.config and then "
       + "~/Library/Preferences, with ./xrio.yaml over it for the keys such a file may set, when there is one. A flag "
-      + "wins over its variable, and a variable over the files"
+      + "wins over its variable, and a variable over the files. On Windows a path from a drive's current folder, as "
+      + "C:xrio.yaml, or from the current drive's root, as \\xrio.yaml, is refused"
   )
 )
 
@@ -105,13 +115,46 @@ const fileName = "xrio.yaml"
 const isMapping = (value: unknown): value is Readonly<Record<string, unknown>> =>
   Predicate.isObject(value) && (Object.getPrototypeOf(value) === Object.prototype)
 
+/** Why a config file whose entry is a link or a junction is refused on Windows (`atWindowsDoor`). */
+const linkAtEnd = "it is a link or a junction, which xrio does not follow to a config file on Windows: name the "
+  + "file it leads to"
+
+/**
+ * On Windows, `platform` as the settings' `Place` gives it, `path`, a
+ * config file, held before anything opens or looks at it to how Windows
+ * reads a file's path (`Storage.windowsProblemOf` by
+ * `nameOf`), which refuses a pipe's or a device's name and a separator at
+ * its end, and then refused where its entry is a link or a junction, read
+ * with `lstat`, which opens the entry itself: opening a pipe's name connects
+ * to whatever process serves it, and an open or a `stat` of a link opens
+ * what it leads to. Neither goes through `WindowsEntryCalls`, so a settings
+ * read that needs no door of the Engine's makes no call there; on a share
+ * that stalls, the `lstat` waits as the read after it would. Elsewhere
+ * nothing is refused here, as for every other reading of a path by the
+ * place's system.
+ */
+const atWindowsDoor = Effect.fn("ConfigFile.atWindowsDoor")(function*(path: string, platform: NodeJS.Platform) {
+  if (platform !== "win32") return path
+  const refused = (reason: string) =>
+    new SettingProblem({ message: `The config file ${path} cannot be read: ${reason}` })
+  // This refuses a pipe's or a device's name, and a link or a junction, so that xrio does not read one by mistake.
+  // A process that can write the folder could swap the entry after the check, but it could as well write the file
+  // itself: the folder's writer is trusted as the file's author.
+  const problem = yield* Storage.windowsProblemOf(path, nameOf)
+  if (problem !== undefined) return yield* refused(problem)
+  const entry = yield* (yield* FileSystem.FileSystem).lstat(path).pipe(Effect.option)
+  if (Option.isSome(entry) && entry.value.type === "SymbolicLink") return yield* refused(linkAtEnd)
+  return path
+})
+
 /**
  * The file's text, or none when nothing is at `path`; any other failure to
- * read it, such as a folder there or a file it may not read, is a problem.
+ * read it, such as a folder there or a file it may not read, is a problem,
+ * and so, on Windows, is a path its door refuses (`atWindowsDoor`).
  */
-const readIfThere = Effect.fn("ConfigFile.readIfThere")(function*(path: string) {
+const readIfThere = Effect.fn("ConfigFile.readIfThere")(function*(path: string, platform: NodeJS.Platform) {
   const fileSystem = yield* FileSystem.FileSystem
-  return yield* fileSystem.readFileString(path).pipe(
+  return yield* fileSystem.readFileString(yield* atWindowsDoor(path, platform)).pipe(
     Effect.map(Option.some),
     Effect.catchTag("PlatformError", (error) =>
       error.reason._tag === "NotFound"
@@ -136,10 +179,13 @@ const fromWorkingDirectory = (workingDirectory: string, path: string) =>
  * Which file `path` is, as the system finds it: its device and its inode,
  * read with `stat`, which follows each symbolic link and `..` as the system
  * does, as the read does; `fs.realpath` would resolve `..` first, by the
- * text. None when there is no file, or the system gives no inode.
+ * text. None when there is no file, or the system gives no inode, and on
+ * Windows for a path its door refuses (`atWindowsDoor`), which is not looked
+ * at, and whose read then refuses it.
  */
-const identityOf = Effect.fn("ConfigFile.identityOf")(function*(path: string) {
+const identityOf = Effect.fn("ConfigFile.identityOf")(function*(path: string, platform: NodeJS.Platform) {
   const fileSystem = yield* FileSystem.FileSystem
+  if (Option.isNone(yield* atWindowsDoor(path, platform).pipe(Effect.option))) return Option.none<string>()
   const info = yield* fileSystem.stat(path).pipe(Effect.option)
   return Option.flatMap(info, ({ dev, ino }) => Option.map(ino, (inode) => `${dev}:${inode}`))
 })
@@ -151,10 +197,10 @@ const identityOf = Effect.fn("ConfigFile.identityOf")(function*(path: string) {
  * that file is then not read at all, so that no one who can write the
  * working directory can swap in another file between the check and a read.
  */
-const isUserFile = Effect.fn("ConfigFile.isUserFile")(function*(path: string, own: string) {
+const isUserFile = Effect.fn("ConfigFile.isUserFile")(function*(path: string, own: string, platform: NodeJS.Platform) {
   if (path === own) return true
-  const identity = yield* identityOf(path)
-  const ownIdentity = yield* identityOf(own)
+  const identity = yield* identityOf(path, platform)
+  const ownIdentity = yield* identityOf(own, platform)
   return Option.isSome(identity) && Option.isSome(ownIdentity) && identity.value === ownIdentity.value
 })
 
@@ -286,6 +332,31 @@ const ownFileUnfound = (error: UnusableFolder) =>
   )
 
 /**
+ * Why the config file `--config` or `XRIO_CONFIG` names, `path`, read as
+ * `read` from the working directory, would be another file than the one
+ * meant, if it would: on Windows, one named from a drive's current folder or
+ * root, which Windows reads from a folder no setting names
+ * (`readFromCurrentDrive`); and one whose path, or the working directory it is
+ * read from, holds U+FFFD, in place of bytes Node could not read as UTF-8 and
+ * has dropped.
+ */
+const namedProblem = (
+  { by, path, read }: { readonly by: string; readonly path: string; readonly read: string },
+  platform: NodeJS.Platform
+): string | undefined => {
+  const fromCurrentDrive = readFromCurrentDrive(path, platform)
+  if (fromCurrentDrive !== undefined) return `${by} cannot be used: ${fromCurrentDrive}`
+  if (path.includes(replacementCharacter)) {
+    return `${by} cannot be used: it holds U+FFFD, ${notUtf8}. Name it without U+FFFD`
+  }
+  if (read.includes(replacementCharacter)) {
+    return `${by} cannot be used: it is read from the working directory, whose name holds U+FFFD, ${notUtf8}. Give `
+      + "it as an absolute path"
+  }
+  return undefined
+}
+
+/**
  * Finds and reads the config files, as the project's owner decided: the one
  * `--config` names, `flagged`, or else `XRIO_CONFIG`, either of which must
  * exist, and is then the only file read. Otherwise the user's own, the first
@@ -295,8 +366,9 @@ const ownFileUnfound = (error: UnusableFolder) =>
  * `Settings.ts`). They are given the one whose value wins first. Without
  * either, settings are read from elsewhere. Every key in each must be one of
  * `keys`. A file named, or the working directory's, whose path holds U+FFFD,
- * which stands for bytes that could not be read as UTF-8, is refused before
- * it is read or compared with the user's own. A `HOME` that is not an
+ * which stands for bytes that could not be read as UTF-8, and on Windows a
+ * file named from a drive's current folder or root, are refused before they
+ * are read or compared with the user's own (`namedProblem`). A `HOME` that is not an
  * absolute path or holds U+FFFD, or an `XDG_CONFIG_HOME` that holds it, from
  * which the user's own file would be made, is refused when no file is named,
  * since the user's own file is then always looked for.
@@ -316,17 +388,9 @@ export const load = Effect.fn("ConfigFile.load")(
       given,
       ({ by, path }) => ({ by, path, read: fromWorkingDirectory(workingDirectory, path) })
     )
-    // Bytes Node could not read as UTF-8 are gone from a path, so it would read another file than the one meant:
-    // checked before the file is looked at or compared with another.
+    // Checked before the file is looked at or compared with another.
     const unreadable = Option.isSome(named)
-      ? named.value.path.includes(replacementCharacter)
-        ? Option.some(`${named.value.by} cannot be used: it holds U+FFFD, ${notUtf8}. Name it without U+FFFD`)
-        : named.value.read.includes(replacementCharacter)
-        ? Option.some(
-          `${named.value.by} cannot be used: it is read from the working directory, whose name holds U+FFFD, `
-            + `${notUtf8}. Give it as an absolute path`
-        )
-        : Option.none()
+      ? Option.fromNullishOr(namedProblem(named.value, place.platform))
       : inWorkingDirectory.includes(replacementCharacter)
       ? Option.some(
         `The config file in the working directory cannot be looked for: the working directory's name holds U+FFFD, `
@@ -336,7 +400,7 @@ export const load = Effect.fn("ConfigFile.load")(
     if (Option.isSome(unreadable)) return yield* new SettingProblem({ message: unreadable.value })
     const read = (path: string, role: FileRole) =>
       Effect.gen(function*() {
-        const text = yield* readIfThere(path)
+        const text = yield* readIfThere(path, place.platform)
         if (Option.isNone(text)) return Option.none<LoadedFile>()
         const values = yield* parse(path, text.value, keys)
         return Option.some<LoadedFile>({
@@ -365,7 +429,7 @@ export const load = Effect.fn("ConfigFile.load")(
       if (Option.isSome(own)) break
     }
     // The working directory's file is applied over it, unless it is the user's own file read, through a link too.
-    const folder = Option.isSome(own) && (yield* isUserFile(inWorkingDirectory, own.value.path))
+    const folder = Option.isSome(own) && (yield* isUserFile(inWorkingDirectory, own.value.path, place.platform))
       ? Option.none<LoadedFile>()
       : yield* read(inWorkingDirectory, "folder")
     return ConfigFile.of([...Option.toArray(folder), ...Option.toArray(own)])
