@@ -145,11 +145,6 @@ export interface Navigation {
    * not. The URL is still the site's.
    */
   readonly errorPage: boolean
-  /**
-   * Set when the wait ended because the page was ready as the navigation's
-   * `readyAfterLoad` says, before its network went quiet.
-   */
-  readonly ready?: true
 }
 
 /** How to navigate to a page, and how long to wait for it. */
@@ -226,16 +221,25 @@ export interface NavigateOptions {
 
 /**
  * When a page is ready before its network goes quiet: its current
- * document's `load` event has fired, no other document of the page's main
- * frame has been asked for in the `heldMs` since, as one a script of the
- * page goes on to would be, and the document holds an element `selector`
- * names. A document that begins in its place starts the hold again from its
- * own load. A check of the selector that fails, as on a document going away,
- * counts as no element, so that the wait ends otherwise.
+ * document's `load` event has fired; the page's main frame has neither
+ * asked to go to another document nor asked for one in the `heldMs` since,
+ * as it would for one a script of the page goes on to; the document holds an
+ * element `selector` names; and `accepts`, given the document's HTML then,
+ * as `contentWithin` reads it up to `maxHtmlBytes`, and its URL, takes it as
+ * it stands. A document that begins in its place starts the hold again from
+ * its own load. A check that fails, as on a document going away, or HTML
+ * past its bound, counts as not ready, so that the wait ends otherwise.
  */
 export interface ReadyAfterLoad {
   readonly selector: string
   readonly heldMs: number
+  readonly maxHtmlBytes: BodyBytes
+  /**
+   * Whether the document, as `html` at `url`, can be read as it stands: a
+   * quick check with no effects, which runs on the connection's caller. One
+   * that throws counts as not taking it.
+   */
+  readonly accepts: (html: string, url: string) => boolean
 }
 
 /** A page a navigation is sent through (`NavigateOptions.through`). */
@@ -877,57 +881,83 @@ const timeoutUnlessEnded = (page: Page, during: string, duration: Duration.Input
 /** How often `readyAfterLoad` looks at the page once its load has been held long enough. */
 const readyCheckMs = 100
 
-/** The last document asked for in each frame, by the frame's id, as `askedDocuments` hears their requests. */
-type AskedDocuments = Ref.Ref<ReadonlyMap<string, Network.LoaderId>>
+/**
+ * Whether a frame of the page is on its way to another document, as
+ * `pendingDocuments` hears it: asked to go to one, or asked for one, by the
+ * frame's id, until a document commits there or the frame stops loading.
+ */
+type PendingDocuments = (frameId: string, current: Network.LoaderId) => boolean
 
 /**
- * Hears, until the calling scope closes, each document a frame of `page`
- * asks for, from its request on, though it has not yet begun, keeping the
- * last of each frame. Started before a navigation, so that a request the
- * browser reports before it answers the navigation is heard too.
+ * Hears, until the calling scope closes, each frame of `page` that asks to
+ * go to another document (`Page.frameRequestedNavigation`, as a script's
+ * `location.replace` makes) or asks for one (a document's request), from
+ * then until a document commits there or the frame stops loading. Each event
+ * is taken as the connection reads it, so that one the browser sent before
+ * it answered a command is heard before that answer. Started before a
+ * navigation, so that a request the browser reports before it answers the
+ * navigation is heard too. Gives whether a frame is on its way to a document
+ * other than `current`.
  */
-const askedDocuments = Effect.fn("Page.askedDocuments")(function*(page: Page) {
-  const asked: AskedDocuments = yield* Ref.make<ReadonlyMap<string, Network.LoaderId>>(new Map())
-  const requests = yield* page.listenAll(["Network.requestWillBeSent"])
-  yield* requests.pipe(
-    Stream.runForEach(({ params }) =>
-      params.type === "Document" && params.frameId !== undefined
-        ? Ref.update(asked, (before) => new Map([...before, [params.frameId ?? "", params.loaderId]]))
-        : Effect.void
-    ),
-    Effect.forkScoped
+const pendingDocuments = Effect.fn("Page.pendingDocuments")(function*(page: Page) {
+  const requested = new Set<string>()
+  const asked = new Map<string, Network.LoaderId>()
+  yield* page.observe(
+    ["Page.frameRequestedNavigation", "Network.requestWillBeSent", "Page.frameNavigated", "Page.frameStoppedLoading"],
+    (item) => {
+      if (item.method === "Page.frameRequestedNavigation") {
+        if (item.params.disposition === "currentTab") requested.add(item.params.frameId)
+      } else if (item.method === "Network.requestWillBeSent") {
+        const { frameId, loaderId, type } = item.params
+        if (type === "Document" && frameId !== undefined) asked.set(frameId, loaderId)
+      } else if (item.method === "Page.frameNavigated") {
+        requested.delete(item.params.frame.id)
+      } else {
+        requested.delete(item.params.frameId)
+        asked.delete(item.params.frameId)
+      }
+    }
   )
-  return asked
+  const pending: PendingDocuments = (frameId, current) => {
+    const other = asked.get(frameId)
+    return requested.has(frameId) || (other !== undefined && other !== current)
+  }
+  return pending
 })
 
 /**
  * Waits until the page navigated in `frameId` is ready as `ready` says
  * (`ReadyAfterLoad`), as `navigate`'s events record it in `progress` and
- * `loaded`, and `asked` the documents its frames asked for: one the main
- * frame asks for in place of the current document holds the wait, though
- * it has not yet begun. The page is read again after its selector is
- * checked, so that a document asked for or begun during the check is not
- * taken for the one checked. Never fails: it ends only once the page is
- * ready.
+ * `loaded`, and `pending` the documents its frames are on their way to: one
+ * the main frame is on its way to in place of the current document holds
+ * the wait, though it has not yet begun. The page is looked at again after
+ * its document is checked, so that a document asked for or begun during the
+ * check is not taken for the one checked. Never fails: it ends only once the
+ * page is ready.
  */
 const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
   page: Page,
   frameId: PageDomain.FrameId,
   progress: Ref.Ref<Progress>,
   loaded: Ref.Ref<{ readonly loaderId: Network.LoaderId; readonly atMs: number } | undefined>,
-  asked: AskedDocuments,
+  pending: PendingDocuments,
   ready: ReadyAfterLoad
 ) {
-  // Whether the current document has loaded and no other was asked for in its place since, with when it loaded.
+  // The current document's load, when it has loaded and the frame is on its way to no other document since.
   const heldSince = Effect.gen(function*() {
     const current = yield* Ref.get(progress)
     const load = yield* Ref.get(loaded)
-    const other = (yield* Ref.get(asked)).get(frameId)
-    return load !== undefined && load.loaderId === current.loaderId &&
-        (other === undefined || other === current.loaderId)
+    return load !== undefined && load.loaderId === current.loaderId && !pending(frameId, current.loaderId)
       ? load
       : undefined
   })
+  // Whether the document holds the selector's element, and its HTML at its URL is taken as it stands.
+  const accepted = Effect.gen(function*() {
+    if (!(yield* hasSelector(page, ready.selector))) return false
+    const html = yield* contentWithin(page, ready.maxHtmlBytes)
+    const { url } = yield* Ref.get(progress)
+    return yield* Effect.try(() => ready.accepts(html, url))
+  }).pipe(Effect.orElseSucceed(() => false))
   while (true) {
     const load = yield* heldSince
     if (load !== undefined) {
@@ -936,8 +966,7 @@ const readyAfterLoad = Effect.fn("Page.readyAfterLoad")(function*(
         yield* Effect.sleep(Duration.millis(Math.min(left, readyCheckMs)))
         continue
       }
-      const holds = yield* hasSelector(page, ready.selector).pipe(Effect.orElseSucceed(() => false))
-      if (holds && (yield* heldSince)?.loaderId === load.loaderId) return
+      if ((yield* accepted) && (yield* heldSince)?.loaderId === load.loaderId) return
     }
     yield* Effect.sleep(Duration.millis(readyCheckMs))
   }
@@ -963,8 +992,8 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     // One subscription, so that events arrive in the browser's order, made
     // before navigating, so that none is missed.
     const events = yield* page.listenAll(navigationEvents)
-    // The documents asked for, heard from before the navigation, for `readyAfterLoad`.
-    const asked = options.readyAfterLoad === undefined ? undefined : yield* askedDocuments(page)
+    // The documents the page's frames are on their way to, heard from before the navigation, for `readyAfterLoad`.
+    const pending = options.readyAfterLoad === undefined ? undefined : yield* pendingDocuments(page)
     const sentRequests = yield* watchSentRequests(page)
     // A crashed renderer leaves the navigation's command unanswered, which
     // would otherwise wait out `maxWait`: the crash ends it at once.
@@ -1015,9 +1044,9 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     const loaded = yield* Ref.make<{ readonly loaderId: Network.LoaderId; readonly atMs: number } | undefined>(
       undefined
     )
-    const ready = options.readyAfterLoad === undefined || asked === undefined
+    const ready = options.readyAfterLoad === undefined || pending === undefined
       ? Effect.never
-      : readyAfterLoad(page, started.frameId, progress, loaded, asked, options.readyAfterLoad)
+      : readyAfterLoad(page, started.frameId, progress, loaded, pending, options.readyAfterLoad)
     const settled = yield* Effect.gen(function*() {
       const readyFirst = yield* Effect.raceFirst(
         events.pipe(
@@ -1055,7 +1084,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       // read races the crash still, should a browser leave it unanswered once
       // the renderer has gone.
       yield* Effect.raceFirst(untilActive(page), crash.crashed)
-      return readyFirst ? { ...toNavigation(reached), ready: true as const } : toNavigation(reached)
+      return toNavigation(reached)
     }).pipe(timeoutUnlessEnded(page, "Page.navigate", left))
     return Option.isSome(settled) ? settled.value : toNavigation(yield* Ref.get(progress))
   }))

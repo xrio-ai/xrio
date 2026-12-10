@@ -497,7 +497,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         const startedMs = performance.now()
         const navigation = yield* Page.navigate(page, `${server.origin}/kept-busy`, {
           maxWait,
-          readyAfterLoad: { selector: "#ready", heldMs: 200 }
+          readyAfterLoad: {
+            selector: "#ready",
+            heldMs: 200,
+            maxHtmlBytes: maxBodyBytes,
+            accepts: (html) => html.includes("Busy")
+          }
         })
         // Without the option, the page keeps the wait to its end, `maxWait`.
         assert.isBelow(performance.now() - startedMs, 5_000)
@@ -505,7 +510,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           [navigation.url, navigation.loaded, navigation.networkQuiet],
           [`${server.origin}/kept-busy`, true, false]
         )
-        assert.isTrue(navigation.ready)
       })
   )
 
@@ -520,7 +524,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         // hold ends while the page it replaces is still the current one.
         const navigation = yield* Page.navigate(page, `${server.origin}/kept-busy-replaced`, {
           maxWait,
-          readyAfterLoad: { selector: "#ready", heldMs: 1_000 }
+          readyAfterLoad: { selector: "#ready", heldMs: 1_000, maxHtmlBytes: maxBodyBytes, accepts: () => true }
         })
         assert.isBelow(performance.now() - startedMs, 7_000)
         assert.strictEqual(navigation.url, `${server.origin}/kept-busy-final`)
