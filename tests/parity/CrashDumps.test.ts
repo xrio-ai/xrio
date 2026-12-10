@@ -162,6 +162,9 @@ const setAndFastFail = Effect.fn("CrashDumps.setAndFastFail")(function*(target: 
   const ids = WindowsCrashes.launchIds(tree, [])
   const before = yield* dumpPlaces(launched, ids)
   for (const [index, candidate] of candidates.entries()) {
+    // A process still starting up, as under a whole parity run's load, may
+    // refuse a thread for a moment: the attempt is made again, a second
+    // apart, four times, each refusal logged, before the case fails.
     const faulted = yield* WindowsCrashes.openToFault(candidate.id, launched.userDataDir, target.type, subType).pipe(
       Effect.flatMap((opened) =>
         Effect.gen(function*() {
@@ -171,6 +174,15 @@ const setAndFastFail = Effect.fn("CrashDumps.setAndFastFail")(function*(target: 
           return Option.some({ process: opened, errorMode })
         })
       ),
+      Effect.tapErrorTag(
+        "WindowsCrashError",
+        (error) => Effect.logWarning(`${target.name}, process ${candidate.id}: ${error.message}; trying again`)
+      ),
+      Effect.retry({
+        while: (error) => error._tag === "WindowsCrashError",
+        schedule: Schedule.spaced("1 second"),
+        times: 4
+      }),
       Effect.catchTag("ProcessEnded", () => Effect.succeed(Option.none())),
       Effect.catchTag("WindowsCrashError", (error) =>
         Effect.sync(() =>
