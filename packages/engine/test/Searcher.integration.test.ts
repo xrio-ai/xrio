@@ -19,7 +19,8 @@ import { browserWith } from "./Browsers.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
-import { makeFakeProxy, makeTextSite, makeTlsTextSite } from "./Servers.ts"
+import { makeFakeProxy, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
+import { timeScale } from "./TimeScale.ts"
 
 // A Search through the Engine's own Fetcher, in a browser, of results pages
 // a local site serves in the markup of the Bing backend's engine: the path
@@ -1080,6 +1081,54 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           assert.deepStrictEqual(retried[0], [1, "error"])
           assert.isAbove(retried.length, 1)
           for (const [, verdict] of retried.slice(1)) assert.strictEqual(verdict, "captcha")
+        }),
+      { timeout: 300_000 }
+    )
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true })("and a Site whose 429 holds it", (it) => {
+    it.effect(
+      "searches once more on the Engine's next backend when a 429 whose body has not come by the page as sent's time holds the first backend's Site",
+      () =>
+        Effect.gen(function*() {
+          const [firstBackend, nextBackend] = backendsByDefault
+          // The first backend's site, at 127.0.0.1, answers at once with a 429 and a Retry-After of ten minutes,
+          // whose body never ends. The Fetcher judges a refusal on its body, so the page as sent's Fetch ends with
+          // Timeout once its own time, a fifth of the Search's, runs out, and the Retry-After holds the Site past
+          // the Search's time, so that the page a browser builds gets no attempt.
+          const stalled = yield* makeStalledSite("Too many requests", {
+            status: 429,
+            headers: { "retry-after": "600" }
+          })
+          // The next backend's site, reached as localhost, a Site of its own, shows results.
+          const site = yield* makeTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+            [backendPathOf(nextBackend, query)]: html(pageOn[nextBackend](25))
+          })
+          const engine = yield* Layer.build(engineLayer({
+            echoEndpoint: `${site.origin}/trace`,
+            // Retry-After honored in full, as the settings may ask.
+            siteLimits: { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0, honorRetryAfter: true }
+          }))
+          const fetcher = Context.get(engine, Fetcher)
+          const firstHost = backends[firstBackend].pageUrl({ query, page: 0 }).host
+          const origins = { first: new URL(stalled.origin).origin, next: site.origin.replace("127.0.0.1", "localhost") }
+          const searcher = yield* Searcher.make((request, options) => {
+            const url = new URL(request.url)
+            const origin = url.host === firstHost ? origins.first : origins.next
+            const fields = Schema.encodeSync(FetchRequest)(request)
+            return fetcher.fetch(
+              Schema.decodeSync(FetchRequest)({ ...fields, url: `${origin}${url.pathname}${url.search}` }),
+              options
+            )
+          })
+          const { data, meta } = yield* searcher.search(
+            new SearchRequest({ query, timeoutMs: 60_000 * timeScale })
+          )
+          assert.strictEqual(meta.backend, nextBackend)
+          assert.strictEqual(data.results.length, 10)
+          // The page as sent's one request; the page a browser builds made none.
+          assert.strictEqual(stalled.requests(), 1)
         }),
       { timeout: 300_000 }
     )
