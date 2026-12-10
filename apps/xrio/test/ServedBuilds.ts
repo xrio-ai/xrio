@@ -182,28 +182,27 @@ const holdScript = ({ afterClose, release, released }: Hold) =>
 
 /**
  * Starts `hold` on the stand-in's `resources.pak`, through Windows
- * PowerShell by its full path, as the browser is given no `PATH` of the
- * test's. Detached, as Node on Windows otherwise puts a child in a job that
- * Windows ends with its parent, and the hold must outlast the browser. The
- * stand-in serves once the file is held, and ends 1, saying why, if the
- * holder says anything else or ends first.
+ * PowerShell, each program by its full path, as the browser is given no
+ * `PATH` of the test's. Started by `cmd.exe`: Node on Windows puts each
+ * child it starts in a job that Windows ends with its parent, but leaves
+ * that child's own children out of it, so the hold outlasts the browser,
+ * whose `cmd.exe` ends with it. Neither is detached, which would start
+ * PowerShell with no console, where it does not run. Its script is given
+ * encoded, so that `cmd.exe` reads none of it. The stand-in serves once the
+ * file is held, and ends 1, saying why, if the holder says anything else or
+ * ends first.
  */
 const holding = (hold: Hold) => {
-  const powerShell = win32.join(
-    process.env["SystemRoot"] ?? "C:\\Windows",
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe"
-  )
+  const system = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32")
+  const powerShell = win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
+  const encoded = Buffer.from(holdScript(hold), "utf16le").toString("base64")
   return `const { spawn } = require("node:child_process")
 const held = require("node:path").join(require("node:path").dirname(process.execPath), "resources.pak")
-const holder = spawn(${JSON.stringify(powerShell)}, ["-NoProfile", "-NonInteractive", "-Command", ${
-    JSON.stringify(holdScript(hold))
-  }], {
+const holder = spawn(${JSON.stringify(win32.join(system, "cmd.exe"))}, ["/d", "/c", ${
+    JSON.stringify(powerShell)
+  }, "-NoProfile", "-NonInteractive", "-EncodedCommand", ${JSON.stringify(encoded)}], {
   env: { ...process.env, XRIO_TEST_HELD: held },
   stdio: ["pipe", "pipe", "ignore"],
-  detached: true,
   windowsHide: true
 })
 let said = ""
