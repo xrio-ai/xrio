@@ -671,6 +671,15 @@ export const libraryRefusal = (error: PersonaLibrary.PersonaLibraryError): strin
   }`
 
 /**
+ * Why a build's Persona library was refused, then what the decoder said of
+ * the entry it could not read, where it said anything: for the person who
+ * installed the build, whose files they are, and not for a client of the
+ * Engine, whose refusal leaves it out (`libraryRefusal`).
+ */
+export const libraryReasonForInstaller = (error: PersonaLibrary.PersonaLibraryError): string =>
+  error.content === undefined ? error.reason : `${error.reason}: ${error.content}`
+
+/**
  * Why a browser the pool launched for a Session could not start, in its
  * error's own words. An error a launch gains fails to compile here until it
  * has its words.
