@@ -834,12 +834,15 @@ const contentsOf = (kernel: EntryFunctions["kernel"], handle: bigint, limit: num
  * (`missing`); one that could not be opened and is still there, or of which
  * that cannot be read, is refused.
  *
- * Why a plain open failed is not read (`unopened`), so a file placed after it
- * failed, as another process makes one it was about to read, is found by
- * what comes after: by the open with backup semantics, as a file that opens
- * only so, or, where that open missed it too, by `lstat`, as one still there.
- * Either way the plain open is tried once more, and the entry is read from
- * the handle it gives; where it fails again, the entry is refused as above.
+ * Why an open failed is not read (`unopened`), so an entry placed after it
+ * failed, as another process makes one this one was about to read, is found
+ * by what comes after. A file placed after the plain open failed is found by
+ * the open with backup semantics, as one that opens only so: the plain open
+ * is tried once more, and the file read from the handle it gives. An entry
+ * placed after both opens missed it is found by `lstat`, as one still there:
+ * both opens are tried once more, as above, but a file that opens only with
+ * backup semantics is then refused. Each is tried once more and no further,
+ * and nothing is read that the first try, made a moment later, would not.
  */
 export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
   functions: EntryFunctions,
@@ -866,34 +869,30 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
     )
   const failed = (cause: unknown) =>
     new SecurityCallFailed({ path, reason: `reading its security failed: ${String(cause)}` })
-  // The plain open tried once more, where the entry was found after the first failed: a file placed between the
-  // two, as by another process making it, opens plainly now. `undefined` where it does not open.
-  const plainAgain = () => {
-    const handle = open(false)
-    return valid(handle) ? readOpened(functions, handle, false, limit) : undefined
-  }
   // Where its bytes were asked for, the open asked to read them too, so either may be what is denied.
   const unlisted = limit === undefined
     ? "this user may not read its access list"
     : "this user may not read it, or its access list"
-  const read = yield* Effect.try({
-    try: (): Read | undefined => {
-      const plain = open(false)
-      if (valid(plain)) return readOpened(functions, plain, false, limit)
-      const backup = open(true)
-      if (!valid(backup)) return undefined
-      const throughBackup = readOpened(functions, backup, true, limit)
-      if (throughBackup !== "PlainOnly") return throughBackup
-      return plainAgain() ?? { failure: unlisted }
-    },
-    catch: failed
-  })
-  if (read === undefined) {
-    if (yield* missing(functions, path, named.name)) return undefined
-    const again = yield* Effect.try({ try: plainAgain, catch: failed })
-    if (again === undefined) return yield* new SecurityCallFailed({ path, reason: unopened(limit !== undefined) })
-    return "found" in again ? again.found : yield* new SecurityCallFailed({ path, reason: again.failure })
+  // Opens it plainly, then with backup semantics where that fails, and reads it from the handle one gave, or
+  // `undefined` where neither opens. A file that opens only with backup semantics is refused, but where
+  // `plainAgain` holds: then it may have been placed between the two opens, so the plain open is tried once more,
+  // and the file read from it where it opens.
+  const attempt = (plainAgain: boolean): Read | undefined => {
+    const plain = open(false)
+    if (valid(plain)) return readOpened(functions, plain, false, limit)
+    const backup = open(true)
+    if (!valid(backup)) return undefined
+    const throughBackup = readOpened(functions, backup, true, limit)
+    if (throughBackup !== "PlainOnly") return throughBackup
+    const again = plainAgain ? open(false) : undefined
+    return again !== undefined && valid(again) ? readOpened(functions, again, false, limit) : { failure: unlisted }
   }
+  const first = yield* Effect.try({ try: () => attempt(true), catch: failed })
+  if (first === undefined && (yield* missing(functions, path, named.name))) return undefined
+  // Neither open gave a handle, yet the entry is there: placed after both, it opens now as it would have, so both
+  // are tried once more, with no further plain open after the backup one's file.
+  const read = first ?? (yield* Effect.try({ try: () => attempt(false), catch: failed }))
+  if (read === undefined) return yield* new SecurityCallFailed({ path, reason: unopened(limit !== undefined) })
   return "found" in read ? read.found : yield* new SecurityCallFailed({ path, reason: read.failure })
 })
 
