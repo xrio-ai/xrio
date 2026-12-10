@@ -518,8 +518,8 @@ const exportedSpans = (received: ReadonlyArray<{ readonly path: string; readonly
  * `startTimeout` for the browser to answer: its error, the backend of each results page it asked for, how long
  * it took, and the browser's wrapper, which a launch's error names.
  */
-const searchLaunchingOnce = (timeoutMs: number, startTimeout: Duration.Duration) =>
-  Effect.gen(function*() {
+const searchLaunchingOnce = Effect.fn("test.searchLaunchingOnce")(
+  function*(timeoutMs: number, startTimeout: Duration.Duration) {
     const fileSystem = yield* FileSystem.FileSystem
     const [firstBackend, nextBackend] = backendsByDefault
     // A browser that launches once: its wrapper replaces itself, as it starts the browser, with one that
@@ -570,7 +570,8 @@ const searchLaunchingOnce = (timeoutMs: number, startTimeout: Duration.Duration)
     const started = yield* Clock.currentTimeMillis
     const error = yield* Effect.flip(searcher.search(new SearchRequest({ query, timeoutMs })))
     return { error, asked, tookMs: (yield* Clock.currentTimeMillis) - started, wrapper }
-  })
+  }
+)
 
 describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
   layer(searchLayer, { excludeTestServices: true })((it) => {
