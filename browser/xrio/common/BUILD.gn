@@ -98,6 +98,28 @@ source_set("session_media") {
   ]
 }
 
+# Keeps Windows Error Reporting away from every process's crashes, by a hook
+# chrome.exe installs at its start (windows_error_reporting.h).
+if (is_win) {
+  source_set("windows_error_reporting") {
+    sources = [
+      "windows_error_reporting.cc",
+      "windows_error_reporting.h",
+    ]
+    public_deps = [ "//base" ]
+    deps = [ "//sandbox/win:service_resolver" ]
+  }
+
+  # chrome.dll's word, in its log, that the hook above was not set.
+  source_set("windows_error_reporting_log") {
+    sources = [
+      "windows_error_reporting_log.cc",
+      "windows_error_reporting_log.h",
+    ]
+    deps = [ "//base" ]
+  }
+}
+
 source_set("windows_log10f") {
   sources = [
     "windows_log10f.cc",

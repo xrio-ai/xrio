@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Effect, Fiber, Option, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import {
   commandLineArguments,
+  crashFirstOf,
   dumpFolders,
   endedByCrash,
+  type FastFailStarted,
+  type FaultFunctions,
   type FollowFunctions,
   followProcessWith,
   type HandlerFunctions,
@@ -12,6 +16,7 @@ import {
   isOfLaunch,
   launchIds,
   openHandlerWith,
+  openToFaultWith,
   PROCESS_ENTRY_SIZE,
   processEntry,
   processType,
@@ -86,7 +91,13 @@ const standIns = (commandLine: string | undefined, openStatus = 0) => {
         return 0x88n
       },
       GetModuleHandleW: () => 0x1000n,
-      GetProcAddress: () => 0x1010n
+      GetProcAddress: () => 0x1010n,
+      // STILL_ACTIVE: the process runs.
+      GetExitCodeProcess: (_process, code) => {
+        code.writeUInt32LE(259, 0)
+        return 1
+      },
+      GetLastError: () => 5
     },
     nt: {
       NtOpenProcess: (handle) => {
@@ -199,6 +210,74 @@ const following = (commandLine: string, exitCode: number) => {
     }
   }
 }
+
+/**
+ * Windows' functions for crashing a process, as stand-ins: one process,
+ * `commandLine`, open as handle 0x44, whose error mode the kernel keeps as
+ * `kernelMode`; each thread started in it is handle 0x88, and has ended when
+ * waited for unless `threadsEnd` is false. With `refuses`, Windows starts no
+ * thread in it, and the process reads as `refuses` says when waited for.
+ * With `unread`, Windows gives that status in place of the command line or of
+ * the error mode. `"ending"` is a process Windows has given an exit code to
+ * and not yet signalled.
+ */
+const faulting = (
+  commandLine: string,
+  kernelMode: number,
+  threadsEnd = true,
+  refuses?: "having ended" | "ending" | "still running",
+  unread?: { readonly query: "command line" | "error mode"; readonly status: number }
+) => {
+  const threads: Array<{ readonly process: bigint; readonly start: bigint; readonly parameter: bigint }> = []
+  const closed: Array<bigint> = []
+  const base = 0x7ff0_0000n
+  const functions: FaultFunctions = {
+    kernel: {
+      CloseHandle: (handle) => {
+        closed.push(handle)
+        return 1
+      },
+      WaitForSingleObject: (handle) =>
+        handle === 0x88n ? (threadsEnd ? 0 : 0x102) : refuses === "having ended" ? 0 : 0x102,
+      CreateRemoteThread: (process, _security, _stackSize, start, parameter) => {
+        if (refuses !== undefined) return 0n
+        threads.push({ process, start, parameter })
+        return 0x88n
+      },
+      GetExitCodeProcess: (_process, code) => {
+        code.writeUInt32LE(refuses === "having ended" || refuses === "ending" ? 1 : 259, 0)
+        return 1
+      },
+      GetModuleHandleW: (name) => name.toString("utf16le").startsWith("kernel32") ? 0x2000n : 0x1000n,
+      GetProcAddress: (module, name) => module + (name.toString("latin1").startsWith("SetErrorMode") ? 0x20n : 0x10n),
+      GetLastError: () => 5
+    },
+    nt: {
+      NtOpenProcess: (handle) => {
+        handle.writeBigUInt64LE(0x44n, 0)
+        return 0
+      },
+      NtQueryInformationProcess: (_process, informationClass, information) => {
+        if (informationClass === 12) {
+          if (unread?.query === "error mode") return unread.status
+          information.writeUInt32LE(kernelMode, 0)
+          return 0
+        }
+        if (unread?.query === "command line") return unread.status
+        information.writeUInt16LE(commandLine.length * 2, 0)
+        information.writeBigUInt64LE(base + 16n, 8)
+        information.write(commandLine, 16, "utf16le")
+        return 0
+      }
+    },
+    getRawPointer: () => base
+  }
+  return { functions, threads, closed }
+}
+
+/** A process a fast fail was started in, as a stand-in: the mode read in it, ended, with `exitCode`. */
+const startedIn = (errorMode: number, exitCode: number) =>
+  Option.some<FastFailStarted>({ errorMode, ended: () => true, exitCode: Effect.succeed(exitCode) })
 
 const database = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\xrio-parity-a1\\Crashpad"
 const handlerLine = (named: string) =>
@@ -412,7 +491,7 @@ describe("WindowsCrashes", () => {
         assert.isFalse(handler.monitored)
         assert.isFalse(handler.ended())
         yield* handler.fault("through its filters")
-        yield* handler.fault("around its filters")
+        yield* handler.fault("fast fail")
       }))
       assert.deepStrictEqual(threads, [0x44n, 0x44n])
       // Each thread's handle, then the process's, as the scope closes.
@@ -446,6 +525,156 @@ describe("WindowsCrashes", () => {
       const unreadError = yield* Effect.flip(Effect.scoped(openHandlerWith(unread.functions, 4004, database)))
       assert.include(unreadError.message, "command line")
       assert.deepStrictEqual([...ended.threads, ...unread.threads], [])
+    }))
+
+  it.effect("sets, reads and crashes a launch's process through the handle it was checked on", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      // The kernel keeps SEM_FAILCRITICALERRORS inverted: 0x8002 is 0x8003.
+      const { functions, threads, closed } = faulting(
+        `D:\\b\\chrome.exe --type=utility --utility-sub-type=network.mojom.NetworkService --user-data-dir=${userDataDir}`,
+        0x8002
+      )
+      yield* Effect.scoped(Effect.gen(function*() {
+        const network = yield* openToFaultWith(functions, 4120, userDataDir, "utility", "network.mojom.NetworkService")
+        yield* network.setErrorMode(0x8001)
+        assert.strictEqual(yield* network.errorMode, 0x8003)
+        yield* network.fault("fast fail")
+        assert.isFalse(network.ended())
+      }))
+      assert.deepStrictEqual(threads, [
+        { process: 0x44n, start: 0x2020n, parameter: 0x8001n },
+        { process: 0x44n, start: 1n, parameter: 0n }
+      ])
+      // Each thread's handle, then the process's, as the scope closes.
+      assert.deepStrictEqual(closed, [0x88n, 0x88n, 0x44n])
+    }))
+
+  it.effect("refuses a process of another type, sub-type or launch, without starting a thread in it", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      for (
+        const line of [
+          `D:\\b\\chrome.exe --type=utility --utility-sub-type=storage.mojom.StorageService --user-data-dir=${userDataDir}`,
+          `D:\\b\\chrome.exe --type=renderer --user-data-dir=${userDataDir}`,
+          "D:\\b\\chrome.exe --type=utility --utility-sub-type=network.mojom.NetworkService --user-data-dir=C:\\t\\b2"
+        ]
+      ) {
+        const { functions, threads, closed } = faulting(line, 0x8002)
+        const error = yield* Effect.flip(
+          Effect.scoped(openToFaultWith(functions, 4120, userDataDir, "utility", "network.mojom.NetworkService"))
+        )
+        assert.include(error.message, "is not a --type=utility --utility-sub-type=network.mojom.NetworkService process")
+        assert.deepStrictEqual(threads, [])
+        assert.deepStrictEqual(closed, [0x44n], "the process's handle is closed")
+      }
+    }))
+
+  it.effect("tells a process that refused a thread because it has ended from one that still runs", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      const line = `D:\\b\\chrome.exe --type=renderer --user-data-dir=${userDataDir}`
+      for (const refuses of ["having ended", "ending", "still running"] as const) {
+        const { functions } = faulting(line, 0x8002, true, refuses)
+        const error = yield* Effect.flip(Effect.scoped(Effect.gen(function*() {
+          const renderer = yield* openToFaultWith(functions, 4200, userDataDir, "renderer")
+          yield* renderer.setErrorMode(0x8001)
+        })))
+        if (refuses !== "still running") {
+          assert.strictEqual(error._tag, "ProcessEnded", refuses)
+          assert.include(error.message, "has ended")
+        } else {
+          assert.strictEqual(error._tag, "WindowsCrashError")
+          assert.include(error.message, "which still runs: error 5")
+        }
+      }
+    }))
+
+  it.effect("tells a process Windows is ending as it is read from one that refuses the read while it runs", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      const line = `D:\\b\\chrome.exe --type=renderer --user-data-dir=${userDataDir}`
+      const read = (query: "command line" | "error mode", status: number) =>
+        Effect.flip(Effect.scoped(Effect.gen(function*() {
+          const renderer = yield* openToFaultWith(
+            faulting(line, 0x8002, true, undefined, { query, status }).functions,
+            4200,
+            userDataDir,
+            "renderer"
+          )
+          return yield* renderer.errorMode
+        })))
+      for (const query of ["command line", "error mode"] as const) {
+        const ending = yield* read(query, 0xc000010a)
+        assert.strictEqual(ending._tag, "ProcessEnded", `${query}: STATUS_PROCESS_IS_TERMINATING`)
+        const denied = yield* read(query, 0xc0000022)
+        assert.strictEqual(denied._tag, "WindowsCrashError", `${query}: access denied while it runs`)
+        assert.include(denied.message, query)
+      }
+    }))
+
+  it.effect("fails when the thread that sets the error mode does not end", () =>
+    Effect.gen(function*() {
+      const userDataDir = "C:\\t\\xrio-parity-a1"
+      const { functions, closed } = faulting(`D:\\b\\chrome.exe --user-data-dir=${userDataDir}`, 0x8002, false)
+      const error = yield* Effect.flip(Effect.scoped(Effect.gen(function*() {
+        const browser = yield* openToFaultWith(functions, 4000, userDataDir, "browser")
+        yield* browser.setErrorMode(0x8001)
+      })))
+      assert.include(error.message, "did not end")
+      assert.deepStrictEqual(closed, [0x88n, 0x44n])
+    }))
+
+  it.effect("passes over a process that ends by itself after its fast fail started, and gives the next to end by one", () =>
+    Effect.gen(function*() {
+      // A spare renderer the browser ended in between, exit code 0, then the page's.
+      const first = yield* crashFirstOf(
+        ["spare", "page's"],
+        (candidate) => Effect.succeed(candidate === "spare" ? startedIn(0x8003, 0) : startedIn(0x8003, 0xc000_0409)),
+        "30 seconds"
+      )
+      assert.deepStrictEqual(first.crashed, Option.some({ errorMode: 0x8003, exitCode: 0xc000_0409 }))
+      assert.deepStrictEqual(first.modes, [0x8003, 0x8003])
+    }))
+
+  it.effect("keeps the mode it read of a process it passes over, a mode without the flag among them", () =>
+    Effect.gen(function*() {
+      const first = yield* crashFirstOf(
+        ["spare", "page's"],
+        (candidate) => Effect.succeed(candidate === "spare" ? startedIn(0x8001, 0) : startedIn(0x8003, 0xc000_0409)),
+        "30 seconds"
+      )
+      assert.deepStrictEqual(first.modes, [0x8001, 0x8003])
+    }))
+
+  it.effect("passes over a process that had ended before its fast fail started, and gives none when every one ended by itself", () =>
+    Effect.gen(function*() {
+      const second = yield* crashFirstOf(
+        ["ended", "page's"],
+        (candidate) => Effect.succeed(candidate === "ended" ? Option.none() : startedIn(0x8003, 0xc000_0409)),
+        "30 seconds"
+      )
+      assert.deepStrictEqual(second, {
+        modes: [0x8003],
+        crashed: Option.some({ errorMode: 0x8003, exitCode: 0xc000_0409 })
+      })
+      const none = yield* crashFirstOf(["a", "b"], () => Effect.succeed(startedIn(0x8003, 0)), "30 seconds")
+      assert.deepStrictEqual(none, { modes: [0x8003, 0x8003], crashed: Option.none() })
+    }))
+
+  it.effect("fails when a process has not ended by the bound after its fast fail started", () =>
+    Effect.gen(function*() {
+      const running = Option.some<FastFailStarted>({
+        errorMode: 0x8003,
+        ended: () => false,
+        exitCode: Effect.succeed(undefined)
+      })
+      const waiting = yield* Effect.forkChild(
+        Effect.flip(crashFirstOf(["running"], () => Effect.succeed(running), "30 seconds"))
+      )
+      yield* TestClock.adjust("31 seconds")
+      const error = yield* Fiber.join(waiting)
+      assert.include(error.message, "had not ended after its fast fail started")
     }))
 
   it("tells a crash's exit code from an exit's", () => {

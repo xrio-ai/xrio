@@ -84,10 +84,10 @@ index 8a7a65bb2abf76a097deb247c73f5052f5b775fc..e35a08235a828cd96b8b412e8ca2caf6
  
  bool ChromeCrashReporterClient::EnableBreakpadForProcess(
 diff --git a/chrome/app/chrome_exe_main_win.cc b/chrome/app/chrome_exe_main_win.cc
-index fbb7fe2b00a1e4d0e20a56cc444761d7cffe2e01..ac82501804662677f5061399a1f07a45d8c6b763 100644
+index 4d221d86bc8179793920b26a9786bdd27b9abda1..a59981f04d6a406f31e50474d5c7482716738618 100644
 --- a/chrome/app/chrome_exe_main_win.cc
 +++ b/chrome/app/chrome_exe_main_win.cc
-@@ -325,7 +325,12 @@ int main() {
+@@ -332,7 +332,12 @@ int main() {
      // Check if we should monitor the exit code of this process
      std::unique_ptr<ExitCodeWatcher> exit_code_watcher;
  

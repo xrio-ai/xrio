@@ -3,57 +3,176 @@ From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 19:45:05 +0000
 Subject: Leave Windows Error Reporting no crash dumps
 
-A crash of Crashpad's handler that its own exception filters never see
-went to Windows Error Reporting, which saves a dump of the crashed
-process's memory in the folder its LocalDumps settings name, outside the
-browser's user data directory, unless the process's error mode has
-SEM_NOGPFAULTERRORBOX. Each process takes its error mode from the one
-that started it. Chromium adds the flag only where error dialogs are
-off, by CHROME_HEADLESS or --noerrdialogs, and only after the browser
-has started Crashpad's handler. So a browser started without it left its
-handler without it, and, headed, its renderers and utilities too.
-Measured on a hosted Windows runner (Windows 10.0.26100) with LocalDumps
-on: a browser started at error mode 0 gave its handler mode 0, and a
-fault in the handler that its filters did not see left
-chrome.exe.<pid>.dmp, about 950 KB, in the LocalDumps folder in each of
-six launches; started with the flag, none. The flag kept Windows from
-saving a dump of a fast fail too.
+A crash that no exception filter of a process takes went to Windows
+Error Reporting, which saves a dump of the crashed process's memory in
+the folder its LocalDumps settings name, outside the browser's user data
+directory, unless the process's error mode has SEM_NOGPFAULTERRORBOX
+when it crashes. Such a crash is a fast fail, which Chromium's checks of
+memory and control flow end a process with, a crash of Crashpad's
+handler, or a fault in a process whose filters it bypasses. Each process
+takes its error mode from the one that started it. Chromium adds the
+flag only where error dialogs are off, by CHROME_HEADLESS or
+--noerrdialogs, and only after the browser has started Crashpad's
+handler. So a browser started without it left its handler without it.
 
-The browser now adds SEM_NOGPFAULTERRORBOX to the error mode it was
-started with, as the first thing each of its processes does, so that
-Crashpad's handler has it from its start: the browser has it when it
-starts the handler, and the handler adds it again. Windows then shows no
-crash dialog for the handler and saves no dump of it. Crashes still end
-processes as before.
+Setting the flag once does not hold either. Windows' own functions save
+the process's error mode, set one of their own and set the saved one
+back: GetLongPathNameW sets SEM_FAILCRITICALERRORS |
+SEM_NOOPENFILEERRORBOX, and PathFileExistsW, the shell's
+PathFileExistsAndAttributesW and DirectWrite's file opening set
+SEM_FAILCRITICALERRORS alone. Chromium reaches GetLongPathNameW through
+base::MakeLongFilePath, each time a file is opened, on thread pool
+workers, and the others through its font service and shortcut
+resolution. Two of them on different threads at once leave the second
+one's saved mode, without the flag, in place for good.
+
+Measured on a hosted Windows runner (Windows 10.0.26100) with LocalDumps
+on: every process type but the GPU process dipped to a mode without the
+flag, the browser up to 195 ms at a time, and the browser kept such a
+mode for good in 11 of 30 launches. A fast fail in a process without the
+flag left chrome.exe.<pid>.dmp, about 5 to 7 MB, in the browser, the
+network service, the GPU process and a renderer. So did a fault that no
+filter took, but in a process in a job with
+JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, which does not cover a fast
+fail. With the flag, a fast fail left none. chrome_wer.dll, the module
+Crashpad registers with Windows Error Reporting, claims only fast fails,
+waits for a dump Crashpad's handler does not write here, and is called
+only when the machine's registry lists it; with and without that entry,
+the dumps were the same.
+
+Every process now hooks ntdll's NtSetInformationProcess, as the first
+thing it does, with the sandbox's ServiceResolverThunk, as chrome_elf
+hooks NtMapViewOfSection. A write of the process's own error mode then
+keeps SEM_NOGPFAULTERRORBOX; every other call, and every other bit of
+the mode, passes through unchanged. Then the process adds the flag, so
+that the browser has it when it starts Crashpad's handler. With the
+hook, Windows shows no crash dialog for the process and saves no dump of
+it. Crashes still end processes as before.
+
+A process whose hook cannot be set, as when other software has hooked
+the service first, runs on as before the hook: with the flag added once,
+which Windows' own functions can still take away, as measured above. A
+process that loads chrome.dll says so once in its log when logging is
+on; Crashpad's handler, which loads none, says nothing.
 
 License: AGPL-3.0-only
 Verified-By: none in CI, which builds no Windows browser; tests/parity/CrashDumps.test.ts on Windows
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/app/chrome_exe_main_win.cc | 13 +++++++++++++
- 1 file changed, 13 insertions(+)
+ chrome/BUILD.gn                    |  2 ++
+ chrome/app/BUILD.gn                |  1 +
+ chrome/app/chrome_exe_main_win.cc  | 20 ++++++++++++++++++++
+ chrome/app/chrome_main_delegate.cc |  4 ++++
+ content/test/BUILD.gn              |  7 +++++++
+ 5 files changed, 34 insertions(+)
 
+diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
+index dd55730db9e4d90af42ff323ce5ace5f3c932208..636d8a1d126ca84eb0e11d29b2fa2fa80ee23ac2 100644
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -236,6 +236,7 @@ if (!is_android && !is_mac) {
+         "//sandbox/policy",
+         "//sandbox/policy/mojom",
+         "//third_party/crashpad/crashpad/util",
++        "//xrio/common:windows_error_reporting",
+       ]
+ 
+       data_deps += [
+@@ -468,6 +469,7 @@ if (is_win) {
+       "//third_party/cld_3/src/src:cld_3",
+       "//third_party/wtl",
+       "//ui/views",
++      "//xrio/common:windows_error_reporting_log",
+     ]
+ 
+     configs += [ "//build/config/win:delayloads" ]
+diff --git a/chrome/app/BUILD.gn b/chrome/app/BUILD.gn
+index eddd25c932ddba98c1a6985fc2810555c2463e45..974aa43290f364bd954c2c29fc2603a61ad07839 100644
+--- a/chrome/app/BUILD.gn
++++ b/chrome/app/BUILD.gn
+@@ -217,6 +217,7 @@ static_library("test_support") {
+       "//chrome/chrome_elf:test_stubs",
+       "//chrome/install_static:install_static_util",
+       "//sandbox/win:sandbox",
++      "//xrio/common:windows_error_reporting_log",
+     ]
+   }
+ 
 diff --git a/chrome/app/chrome_exe_main_win.cc b/chrome/app/chrome_exe_main_win.cc
-index 5f9fa297f680b83b4c8757a56a928fc3380be1fb..fbb7fe2b00a1e4d0e20a56cc444761d7cffe2e01 100644
+index 5f9fa297f680b83b4c8757a56a928fc3380be1fb..4d221d86bc8179793920b26a9786bdd27b9abda1 100644
 --- a/chrome/app/chrome_exe_main_win.cc
 +++ b/chrome/app/chrome_exe_main_win.cc
-@@ -224,6 +224,19 @@ int main() {
+@@ -55,6 +55,7 @@
+ #include "content/public/common/content_switches.h"
+ #include "content/public/common/result_codes.h"
+ #include "third_party/crashpad/crashpad/util/win/initial_client_data.h"
++#include "xrio/common/windows_error_reporting.h"
+ 
+ #if defined(WIN_CONSOLE_APP)
+ // Forward declaration of main.
+@@ -224,6 +225,25 @@ int main() {
    HINSTANCE instance = GetModuleHandle(nullptr);
  #endif  // !defined(WIN_CONSOLE_APP)
  
-+  // Xrio Browser leaves Windows Error Reporting no crash dumps of Crashpad's
-+  // handler. A crash of the handler that its own exception filters do not
-+  // see goes to Windows Error Reporting, which saves a dump of its memory in
++  // Xrio Browser leaves Windows Error Reporting no crash dumps. A crash that
++  // no exception filter of the process takes, a fast fail among them, goes to
++  // Windows Error Reporting, which saves a dump of the process's memory in
 +  // the folder its LocalDumps settings name, outside the browser's user data
-+  // directory, unless its error mode has SEM_NOGPFAULTERRORBOX. A process
-+  // takes its error mode from the one that started it, and Chromium adds the
-+  // flag only where error dialogs are off, after the browser has started the
-+  // handler, so a browser started without it left its handler without it.
-+  // Added here, first thing, the flag is in the handler from its start: the
-+  // browser has it when it starts the handler, and the handler adds it here
-+  // too.
++  // directory, unless the process's error mode has SEM_NOGPFAULTERRORBOX
++  // when it crashes. A process takes its error mode from the one that
++  // started it, and Chromium adds the flag only where error dialogs are off,
++  // after the browser has started Crashpad's handler. Windows' own
++  // GetLongPathNameW, PathFileExistsW and DirectWrite's file opening then
++  // each save the mode, set one without the flag and set the saved one back,
++  // so two of them on different threads at once leave it without the flag
++  // for good. So every process, first thing, hooks the writes of its own
++  // error mode to keep the flag (xrio/common/windows_error_reporting.h), then
++  // adds it: the browser has it when it starts Crashpad's handler, and the
++  // handler and every other process add it here too. A process whose hook
++  // cannot be set runs on with the flag added once, as without it.
++  xrio::KeepErrorReportingOff();
 +  ::SetErrorMode(::GetErrorMode() | SEM_NOGPFAULTERRORBOX);
 +
  #if defined(ARCH_CPU_32_BITS)
    enum class FiberStatus { kConvertFailed, kCreateFiberFailed, kSuccess };
    FiberStatus fiber_status = FiberStatus::kSuccess;
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index c6dfce70e64ea638269ef42597c219b920984f3d..52301665d39f6cf5d9a7628bd4de3db0a43bfe62 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -117,6 +117,7 @@
+ #include "sandbox/win/src/sandbox.h"
+ #include "sandbox/win/src/sandbox_factory.h"
+ #include "ui/base/resource/resource_bundle_win.h"
++#include "xrio/common/windows_error_reporting_log.h"
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ #if BUILDFLAG(IS_MAC)
+@@ -1740,6 +1741,9 @@ void ChromeMainDelegate::SandboxInitialized(const std::string& process_type) {
+ #if BUILDFLAG(IS_WIN)
+   InitLogging(process_type);
+   SuppressWindowsErrorDialogs();
++  // Xrio Browser: says once that chrome.exe could not keep Windows Error
++  // Reporting off in this process, now that its log is set up.
++  xrio::LogErrorReportingHookFailure();
+ #endif
+ 
+   // If this is a browser process, initialize the persistent histograms system
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index cd9afa77e4b29f3619d239c7177b61fb17079a34..a9f390b434288974937f8ff51d864295db84e943 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3636,6 +3636,13 @@ test("content_unittests") {
+     }
+   }
+ 
++  # Our test of the hook that keeps Windows Error Reporting off, which is
++  # Windows's alone.
++  if (is_win) {
++    sources += [ "//xrio/common/windows_error_reporting_unittest.cc" ]
++    deps += [ "//xrio/common:windows_error_reporting" ]
++  }
++
+   # Platforms with FontDataManager enabled
+   if (is_win || is_linux || is_chromeos) {
+     sources += [ "../child/font_data/font_data_manager_unittest.cc" ]
