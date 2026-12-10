@@ -2,6 +2,7 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
+import type { WindowsEntryCalls } from "@xrio-dev/engine"
 import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import {
@@ -30,7 +31,7 @@ import { Place, type Whereabouts } from "../src/ConfigFile.ts"
 import { EngineConnection, EngineNotReached } from "../src/EngineConnection.ts"
 import { FfiHost, NodeVersion } from "../src/NodeRelease.ts"
 import { PinFile } from "../src/PinnedBuild.ts"
-import { onFileSystem } from "./FileSystemChange.ts"
+import { onEntryCalls, onFileSystem } from "./FileSystemChange.ts"
 
 /** What `xrio` wrote, and the code it would have exited with. */
 interface Ran {
@@ -100,6 +101,12 @@ interface XrioOptions {
    * makes a file system that is slow to answer: `xrio` runs on the result.
    */
   readonly fileSystem?: (live: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>
+  /**
+   * Windows' calls about an entry to make otherwise, over the ones given,
+   * as `fileSystem` does for Effect's file system: on Windows, the key file,
+   * the Engine's record and the state directory are read through these.
+   */
+  readonly entryCalls?: (live: WindowsEntryCalls.Calls) => Partial<WindowsEntryCalls.Calls>
   /**
    * Once it resolves, the run is interrupted, as SIGINT or SIGTERM would
    * interrupt it, and ends as it then ends, with what it wrote kept.
@@ -266,6 +273,7 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
           }),
         // The file system's change applies within the layer that gives Node's, which it is made from.
         (effect) => (options.fileSystem === undefined ? effect : onFileSystem(options.fileSystem, effect)),
+        (effect) => (options.entryCalls === undefined ? effect : onEntryCalls(options.entryCalls, effect)),
         options.terminal === undefined
           ? (effect) => effect
           : Effect.provideService(Terminal.Terminal, options.terminal),

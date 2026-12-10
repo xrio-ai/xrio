@@ -17,7 +17,7 @@ import * as KeyFile from "../src/KeyFile.ts"
 import { printableLine } from "../src/Output.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
-import { onFileSystem } from "./FileSystemChange.ts"
+import { aroundEntryRead, onEntryReads, onFileSystem } from "./FileSystemChange.ts"
 import { xrio } from "./Xrio.ts"
 
 /**
@@ -225,7 +225,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
     30_000
   )
 
-  it.live.runIf(openStats)(
+  it.live(
     "launches the variables it checked, whatever the caller does with its own object meanwhile",
     () =>
       Effect.gen(function*() {
@@ -239,13 +239,17 @@ describe("the finder, on a file system whose entries change or answer slowly", (
           `require("node:fs").writeFileSync(${JSON.stringify(written)}, JSON.stringify(Object.keys(process.env)))`
         ]
         const variables: Record<string, string> = { XRIO_MAX_AGE: "5" }
-        // The state directory's open is slowed, and the caller changes its object while it waits.
+        // The state directory's open is slowed, by its stat, or on Windows its read through one handle, and the caller
+        // changes its object while it waits.
+        let slowed = 0
         const fiber = yield* Effect.forkScoped(
           Effect.flip(
-            onFileSystem(
-              (fs) => ({
-                stat: (path) => path === directory ? Effect.delay(fs.stat(path), Duration.millis(300)) : fs.stat(path)
-              }),
+            onEntryReads(
+              aroundEntryRead(
+                directory,
+                (read) => Effect.delay(Effect.andThen(Effect.sync(() => slowed += 1), read), Duration.millis(300)),
+                "stat"
+              ),
               Finder.findOrStart(directory, { xrio: standIn, variables, wait: Duration.seconds(10) })
             )
           )
@@ -256,6 +260,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
         variables["NODE_OPTIONS=--stack-trace-limit=1 --stack-trace-limit"] = "2"
         variables["XRIO_CHANGED_MEANWHILE"] = "1"
         yield* Fiber.join(fiber)
+        assert.isAbove(slowed, 0, "the state directory's open was not slowed")
         const names: unknown = JSON.parse(yield* fileSystem.readFileString(written))
         assert.isArray(names)
         assert.include(names, "XRIO_MAX_AGE")
@@ -410,11 +415,20 @@ describe("the finder, on a file system whose entries change or answer slowly", (
         Scope.close(first, Exit.void),
         EngineRecord.hold(directory).pipe(Scope.provide(second))
       ).pipe(Effect.provide(services), Effect.orDie)
-      const keyFile = join(directory, KeyFile.fileName)
-      const found = yield* onFileSystem(
-        (fs) => ({ lstat: (path) => (path === keyFile ? Effect.andThen(takeOver, fs.lstat(path)) : fs.lstat(path)) }),
+      // Read by its lstat, or on Windows through one handle.
+      let tookOver = false
+      const found = yield* onEntryReads(
+        aroundEntryRead(
+          join(directory, KeyFile.fileName),
+          (read) =>
+            Effect.andThen(
+              tookOver ? Effect.void : Effect.andThen(takeOver, Effect.sync(() => tookOver = true)),
+              read
+            )
+        ),
         Finder.look(directory)
       )
+      assert.isTrue(tookOver, "the key file was not read")
       assert.strictEqual(found._tag, "Starting")
       assert.isTrue(found._tag === "Starting" && found.keyFile?.missing === true)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -567,15 +581,19 @@ describe("the finder, on a file system whose entries change or answer slowly", (
         const keyFile = join(directory, KeyFile.fileName)
         for (const command of ["status", "stop"]) {
           // The first look reads the record and finds the key file missing; every look after it is cut short by its
-          // bound while it reads the record, which takes longer than the whole wait.
+          // bound while it reads the record, by its lstat or on Windows through one handle, which takes longer than
+          // the whole wait.
           let reads = 0
+          const change = aroundEntryRead(
+            record,
+            (read) => Effect.suspend(() => reads++ > 0 ? Effect.delay(read, Duration.seconds(20)) : read)
+          )
           const ran = yield* xrio([command], {
             env: { XRIO_STATE_DIRECTORY: directory },
-            fileSystem: (fs) => ({
-              lstat: (path) =>
-                path === record && reads++ > 0 ? Effect.delay(fs.lstat(path), Duration.seconds(20)) : fs.lstat(path)
-            })
+            fileSystem: change.fileSystem,
+            entryCalls: change.entryCalls
           })
+          assert.isAbove(reads, 1, `${command} read the record once`)
           assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
           assert.include(ran.stderr, printableLine(`The key file ${keyFile} cannot be used: there is none`))
         }
