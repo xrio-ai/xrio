@@ -210,6 +210,11 @@ describe("RestApi", () => {
       describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "timeoutMs"),
       "A Search with less than 10 seconds reads every results page as a browser builds it"
     )
+    assert.include(
+      describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "timeoutMs"),
+      "With 10 seconds or more, the Fetch of a first page read first as the server sends it, in http mode, is given "
+        + "at most a fifth of the Search's time, and the page is read after it"
+    )
   })
 
   it("asks every operation but the Engine's proof, its challenge and its stop for the Engine's key as a bearer token, and those for none", () => {
