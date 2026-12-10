@@ -217,14 +217,20 @@ describe("parse, for any file", () => {
 })
 
 /**
- * `load` in `directory`, on this system with `directory` as the home folder
- * unless `place` gives another, with the variables `env` alone.
+ * `load` in `directory`, with `directory` as the home folder unless `place`
+ * gives another, with the variables `env` alone: as Windows reads places on
+ * Windows, and as Linux reads them elsewhere, since the cases that take this
+ * default read `XDG_CONFIG_HOME`, which macOS does not; the macOS case gives
+ * its own place.
  */
 const loadIn = (
   directory: string,
   flagged: Option.Option<string>,
   env: Record<string, string>,
-  place: Omit<Whereabouts, "workingDirectory"> = { platform: process.platform, home: directory }
+  place: Omit<Whereabouts, "workingDirectory"> = {
+    platform: process.platform === "win32" ? "win32" : "linux",
+    home: directory
+  }
 ) =>
   load(flagged, keys, { workingDirectory: directory, ...place }).pipe(
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))

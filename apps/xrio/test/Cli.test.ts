@@ -21,7 +21,7 @@ import { openedStateDirectory, systemPath, tempFolder } from "@xrio-dev/engine/t
 import { unusedPort } from "@xrio-dev/engine/test/Servers"
 import { Effect, FileSystem, Option, Redacted, Schema, Terminal } from "effect"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -564,6 +564,19 @@ afterAll(() => {
 })
 
 /**
+ * `text` with `ownRoot` written `<root>` wherever it stands, as given, as the
+ * system resolves it, and each as JSON escapes it, so that a name a
+ * temporary folder's path holds is not counted as `config show`'s own; the
+ * root, `/`, is left as it is.
+ */
+const withoutOwnRoot = (text: string) =>
+  ownRoot === "/"
+    ? text
+    : [ownRoot, realpathSync.native(ownRoot)]
+      .flatMap((root) => [root, JSON.stringify(root).slice(1, -1)])
+      .reduce((rest, root) => rest.replaceAll(root, "<root>"), text)
+
+/**
  * The variables and the place of a `config show` given no path of the machine
  * running it or of the run: no browser, location database or XDG folder of the
  * machine's, and no config file; its state and browser folders, its working
@@ -628,14 +641,14 @@ describe("the Search Backend's setting", () => {
       assert.strictEqual(shown.code, 0, shown.stderr)
       assert.deepStrictEqual(shownRow(shown.stdout, "search.backend"), { source: "default", value: "(unset)" })
       // Unset, no line of what config show writes names a backend.
-      assert.deepStrictEqual(namings(`${shown.stdout}${shown.stderr}`), [0, 0, 0])
+      assert.deepStrictEqual(namings(withoutOwnRoot(`${shown.stdout}${shown.stderr}`)), [0, 0, 0])
       const named = yield* xrio(["config", "show", "--search-backend", "duckduckgo"], ownSettings)
       assert.deepStrictEqual(shownRow(named.stdout, "search.backend"), {
         source: "--search-backend",
         value: JSON.stringify("duckduckgo")
       })
       // Named, the one it names and no other.
-      assert.deepStrictEqual(namings(`${named.stdout}${named.stderr}`), [0, 1, 0])
+      assert.deepStrictEqual(namings(withoutOwnRoot(`${named.stdout}${named.stderr}`)), [0, 1, 0])
       const schema = JSON.parse((yield* xrio(["config", "schema"])).stdout)
       assert.deepStrictEqual(schema.properties.search.properties.backend, {
         type: "string",
@@ -1469,17 +1482,20 @@ describe("xrio's settings", () => {
           assert.strictEqual(ran.code, 0, ran.stderr)
           assert.strictEqual(JSON.parse(shownRow(ran.stdout, "browser").value ?? ""), browser)
         }
-        // A number too, negative zero with its sign.
-        const negativeZero = yield* xrio(["config", "show", "--max-age=-0", "--keep-cached-for-ms=-0"])
-        assert.strictEqual(negativeZero.code, 0, negativeZero.stderr)
-        assert.isTrue(Object.is(JSON.parse(shownRow(negativeZero.stdout, "maxAge").value ?? ""), -0))
-        // -0 is 0 to the Engine, so what is in effect is no other value.
-        assert.deepStrictEqual(shownRow(negativeZero.stdout, "keepCachedForMs"), {
-          source: "--keep-cached-for-ms",
-          value: "-0"
-        })
       })
   )
+
+  it.effect("writes negative zero with its sign", () =>
+    Effect.gen(function*() {
+      const negativeZero = yield* xrio(["config", "show", "--max-age=-0", "--keep-cached-for-ms=-0"], ownSettings)
+      assert.strictEqual(negativeZero.code, 0, negativeZero.stderr)
+      assert.isTrue(Object.is(JSON.parse(shownRow(negativeZero.stdout, "maxAge").value ?? ""), -0))
+      // -0 is 0 to the Engine, so what is in effect is no other value.
+      assert.deepStrictEqual(shownRow(negativeZero.stdout, "keepCachedForMs"), {
+        source: "--keep-cached-for-ms",
+        value: "-0"
+      })
+    }))
 
   it.effect("refuses a setting the file gives no value, whichever file it is", () =>
     Effect.gen(function*() {
