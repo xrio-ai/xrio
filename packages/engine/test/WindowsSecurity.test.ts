@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest"
+import { assert, describe, it } from "@effect/vitest"
 import { Effect, Option, Result } from "effect"
 import {
   existsSync,
@@ -23,9 +23,9 @@ import * as AccessList from "../src/AccessList.ts"
 import * as NodeFfi from "../src/NodeFfi.ts"
 import * as WindowsSecurity from "../src/WindowsSecurity.ts"
 import * as FfiProcess from "./FfiProcess.ts"
-import { icacls, icaclsPath } from "./Icacls.ts"
+import { icacls } from "./Icacls.ts"
 import * as OwnerProcess from "./OwnerProcess.ts"
-import { holdingStartsTo, type StartsHeld } from "./RecordingStarts.ts"
+import { startingOnlyIcaclsAndNode } from "./RecordingStarts.ts"
 import { servedPipe } from "./ServedPipe.ts"
 import * as WindowsCalls from "./WindowsCalls.ts"
 
@@ -97,16 +97,7 @@ describe.runIf(FfiProcess.hasFfi)("WindowsSecurity on a Node whose node:ffi is t
 })
 
 describe.runIf(process.platform === "win32")("WindowsSecurity on Windows", () => {
-  // Each case starts only icacls and Node, which start in milliseconds: a first start of Windows PowerShell took
-  // seconds on a hosted runner, and a case that made one ran past its time limit.
-  let held: StartsHeld | undefined
-  beforeEach(() => {
-    held = holdingStartsTo([icaclsPath, process.execPath])
-  })
-  afterEach(() => {
-    held?.release()
-    assert.deepStrictEqual(held?.refused, [])
-  })
+  startingOnlyIcaclsAndNode()
 
   it.effect("reads each name as Windows holds it, a conditional entry by its type alone, and a hard link's names", () =>
     Effect.gen(function*() {
@@ -594,16 +585,7 @@ describe("WindowsSecurity.makeFolderWith", () => {
 })
 
 describe.runIf(process.platform === "win32")("WindowsSecurity on Windows, making a folder", () => {
-  // Each case starts only icacls and Node, which start in milliseconds: a first start of Windows PowerShell took
-  // seconds on a hosted runner, and a case that made one ran past its time limit.
-  let held: StartsHeld | undefined
-  beforeEach(() => {
-    held = holdingStartsTo([icaclsPath, process.execPath])
-  })
-  afterEach(() => {
-    held?.release()
-    assert.deepStrictEqual(held?.refused, [])
-  })
+  startingOnlyIcaclsAndNode()
 
   it.effect("marks the folder it made, not an entry put in its place between the making and the marking", () =>
     Effect.acquireUseRelease(

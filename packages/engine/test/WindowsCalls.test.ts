@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Effect, Fiber } from "effect"
+import { Effect, Exit, Fiber } from "effect"
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -123,25 +123,27 @@ describe.runIf(process.platform === "win32")("WindowsCalls on Windows", () => {
   it.effect("removes the file of a raw name when interrupted once it is made, before what it is made for starts", () =>
     withFolder((parent) =>
       Effect.gen(function*() {
-        // The making waits, once the file is there, until the interruption has been sent: one that reached the
-        // fiber between the making and the removal's being set would leave the file, which no later removal of
-        // Node's reaches by its name.
-        const made = yield* Deferred.make<void>()
-        const sent = yield* Deferred.make<void>()
+        // Once the file is there, the making asks for its own fiber's interruption, at once, as an interruption that
+        // came then would: one that reached the fiber between the making and the removal's being set would leave
+        // the file, which no later removal of Node's reaches by its name. Nothing waits on this case, so a failed
+        // assertion here ends it with the file already removed.
+        let made = false
         const using = yield* Effect.forkChild(
           WindowsCalls.withFileNamed(
             parent,
             surrogate,
             Effect.never,
-            Effect.andThen(Deferred.succeed(made, undefined), Deferred.await(sent))
+            Effect.withFiber((fiber) =>
+              Effect.sync(() => {
+                made = true
+                fiber.interruptUnsafe()
+              })
+            )
           )
         )
-        yield* Deferred.await(made)
-        assert.strictEqual(readdirSync(parent).length, 1)
-        const interrupting = yield* Effect.forkChild(Fiber.interrupt(using))
-        yield* Effect.yieldNow
-        yield* Deferred.succeed(sent, undefined)
-        yield* Fiber.join(interrupting)
+        const exit = yield* Fiber.await(using)
+        assert.isTrue(made)
+        assert.isTrue(Exit.hasInterrupts(exit))
         assert.deepStrictEqual(readdirSync(parent), [])
       })
     ))

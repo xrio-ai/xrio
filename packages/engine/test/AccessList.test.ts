@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest"
+import { assert, describe, it } from "@effect/vitest"
 import { Arbitrary, Effect, Schema } from "effect"
 import { spawn } from "node:child_process"
 import {
@@ -19,8 +19,8 @@ import { recordedRelease } from "xrio-contract/test/Spellings"
 import { user } from "xrio-contract/test/StandIns"
 import { fromWindows, keepsOwnerOut, problemOf } from "xrio-contract/windows"
 import * as AccessList from "../src/AccessList.ts"
-import { icacls, icaclsPath } from "./Icacls.ts"
-import { holdingStartsTo, type StartsHeld } from "./RecordingStarts.ts"
+import { icacls } from "./Icacls.ts"
+import { startingOnlyIcaclsAndNode } from "./RecordingStarts.ts"
 import * as WindowsCalls from "./WindowsCalls.ts"
 
 /**
@@ -710,16 +710,7 @@ const problemAt = (path: string) =>
 const privateFolder = (folder: string) => Effect.as(AccessList.makePrivateFolder(folder), folder)
 
 describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
-  // Each case starts only icacls and Node, which start in milliseconds: a first start of Windows PowerShell took
-  // seconds on a hosted runner, and a case that made one ran past its time limit.
-  let held: StartsHeld | undefined
-  beforeEach(() => {
-    held = holdingStartsTo([icaclsPath, process.execPath])
-  })
-  afterEach(() => {
-    held?.release()
-    assert.deepStrictEqual(held?.refused, [])
-  })
+  startingOnlyIcaclsAndNode()
 
   it.effect("refuses, changing nothing, a folder whose own list grants another account a right, denies one, or lets the owner change it", () =>
     withFolder((parent) =>
