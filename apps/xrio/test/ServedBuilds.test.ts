@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Duration, Effect, Fiber, FileSystem, Schedule } from "effect"
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { type Hold, holderCommand, runStep } from "./ServedBuilds.ts"
 
@@ -46,22 +46,25 @@ describe("a Windows test's steps", () => {
 describe.runIf(process.platform === "win32")("a Windows stand-in's hold", () => {
   // On the live clock, as Windows PowerShell's start is waited for on it.
   it.live(
-    "says it holds the file only once it does, ends without saying so where the open fails, and lets go",
+    "says it holds the file only once it does, ends without saying so where the open fails, and lets go, in a folder whose name holds a curly quote",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        // Windows PowerShell reads `’` as a single quote, as under a user's folder such as `O’Neil`.
+        const folder = join(yield* fileSystem.makeTempDirectoryScoped(), "O’Neil")
+        mkdirSync(folder)
         const file = join(folder, "resources.pak")
         writeFileSync(file, "x")
         const hold: Hold = {
           afterClose: Duration.zero,
+          holding: join(folder, "holding"),
           release: join(folder, "release"),
           released: join(folder, "released")
         }
-        const { command, args } = holderCommand(hold)
+        const { command, args, env } = holderCommand(hold)
         const holding = (held: string) =>
           spawnSync(command, args, {
-            env: { ...process.env, XRIO_TEST_HELD: held },
+            env: { ...process.env, ...env, XRIO_TEST_HELD: held },
             input: "",
             encoding: "utf8",
             timeout: 60_000,
@@ -71,11 +74,13 @@ describe.runIf(process.platform === "win32")("a Windows stand-in's hold", () => 
         const refused = holding(join(folder, "missing"))
         assert.notStrictEqual(refused.status, 0, refused.stderr)
         assert.notInclude(refused.stdout, "held")
+        assert.isFalse(existsSync(hold.holding), "it marked a file it could not open as held")
         assert.isFalse(existsSync(hold.released), "it went on past the failed open")
         // A file it opens: it says so, and, its standard input ended, lets go of it at once.
         const opened = holding(file)
         assert.strictEqual(opened.status, 0, opened.stderr)
         assert.strictEqual(opened.stdout.trim(), "held")
+        assert.isTrue(existsSync(hold.holding), "it did not mark the file held")
         assert.isTrue(existsSync(hold.released), "it did not let go")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 150_000 }

@@ -147,45 +147,46 @@ export const windowsProgram = Effect.fn("ServedBuilds.windowsProgram")(function*
  * files: once the stand-in browser has started, and before it answers,
  * Windows PowerShell opens the `resources.pak` beside it to read, sharing it
  * for reading alone, so that Windows refuses to delete it, and to rename the
- * build's folder. It keeps it open past the browser's end, until `release`
- * exists or `afterClose` has passed, whichever comes first, then closes it
- * and makes `released`.
+ * build's folder. Once it holds it, it makes `holding`. It keeps it open
+ * past the browser's end, until `release` exists or `afterClose` has passed,
+ * whichever comes first, then closes it and makes `released`.
  */
 export interface Hold {
   readonly afterClose: Duration.Duration
+  readonly holding: string
   readonly release: string
   readonly released: string
 }
 
-/** `text` as a string of PowerShell's single quotes, in which only a single quote is written twice. */
-const quotedForPowerShell = (text: string) => `'${text.replaceAll("'", "''")}'`
-
 /**
  * What Windows PowerShell runs for `hold` on the file its variable
  * `XRIO_TEST_HELD` names, through .NET alone, as its cmdlets can take
- * seconds to load on a hosted runner. An open that fails ends it before it
- * says the file is held, where PowerShell would otherwise go on to the next
- * line. Its standard input, the browser's pipe to it, ends as the browser
- * ends.
+ * seconds to load on a hosted runner. It reads its marks' paths from
+ * variables too, which PowerShell takes as they are, whatever quotes they
+ * hold. An open that fails ends it before it says the file is held, where
+ * PowerShell would otherwise go on to the next line. Its standard input, the
+ * browser's pipe to it, ends as the browser ends.
  */
-const holdScript = ({ afterClose, release, released }: Hold) =>
+const holdScript = ({ afterClose }: Hold) =>
   [
     "$ErrorActionPreference = 'Stop'",
     "$held = [IO.File]::Open($env:XRIO_TEST_HELD, 'Open', 'Read', 'Read')",
+    "[IO.File]::WriteAllText($env:XRIO_TEST_HOLDING, '')",
     "[Console]::Out.WriteLine('held')",
     "[Console]::Out.Flush()",
     "$null = [Console]::In.ReadLine()",
     `$until = [DateTime]::UtcNow.AddMilliseconds(${Duration.toMillis(afterClose)})`,
-    `while ([DateTime]::UtcNow -lt $until -and -not [IO.File]::Exists(${quotedForPowerShell(release)})) {`,
+    "while ([DateTime]::UtcNow -lt $until -and -not [IO.File]::Exists($env:XRIO_TEST_RELEASE)) {",
     "  [Threading.Thread]::Sleep(50)",
     "}",
     "$held.Close()",
-    `[IO.File]::WriteAllText(${quotedForPowerShell(released)}, '')`
+    "[IO.File]::WriteAllText($env:XRIO_TEST_RELEASED, '')"
   ].join("\n")
 
 /**
  * The program that takes `hold` on the file its variable `XRIO_TEST_HELD`
- * names, and its arguments: Windows PowerShell, each program by its full
+ * names, its arguments, and the variables beside that one that it reads:
+ * Windows PowerShell, each program by its full
  * path, as the browser is given no `PATH` of the test's, which says `held`
  * once the file is held. Started by `cmd.exe`: Node on Windows puts each
  * child it starts in a job that Windows ends with its parent, but leaves
@@ -200,7 +201,8 @@ export const holderCommand = (hold: Hold) => {
   const encoded = Buffer.from(holdScript(hold), "utf16le").toString("base64")
   return {
     command: win32.join(system, "cmd.exe"),
-    args: ["/d", "/c", powerShell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+    args: ["/d", "/c", powerShell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+    env: { XRIO_TEST_HOLDING: hold.holding, XRIO_TEST_RELEASE: hold.release, XRIO_TEST_RELEASED: hold.released }
   }
 }
 
@@ -210,11 +212,11 @@ export const holderCommand = (hold: Hold) => {
  * holder says anything else or ends first.
  */
 const holding = (hold: Hold) => {
-  const { command, args } = holderCommand(hold)
+  const { command, args, env } = holderCommand(hold)
   return `const { spawn } = require("node:child_process")
 const held = require("node:path").join(require("node:path").dirname(process.execPath), "resources.pak")
 const holder = spawn(${JSON.stringify(command)}, ${JSON.stringify(args)}, {
-  env: { ...process.env, XRIO_TEST_HELD: held },
+  env: { ...process.env, ...${JSON.stringify(env)}, XRIO_TEST_HELD: held },
   stdio: ["pipe", "pipe", "ignore"],
   windowsHide: true
 })

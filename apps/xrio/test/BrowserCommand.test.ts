@@ -3953,14 +3953,21 @@ const decoyTar = Effect.fn("decoyTar")(function*(folder: string) {
 /**
  * A hold (`Hold`) on a build's file that lasts `afterClose` past the
  * browser's end, its marks in `parent`, and what ends it, if it has not
- * ended, and waits for its end, so that the test's folder is removed with
- * nothing held in it.
+ * ended, and, where it was taken, waits for its end, so that the test's
+ * folder is removed with nothing held in it.
  */
 const holdIn = (parent: string, afterClose: Duration.Duration) => {
-  const hold: Hold = { afterClose, release: win32.join(parent, "release"), released: win32.join(parent, "released") }
+  const hold: Hold = {
+    afterClose,
+    holding: win32.join(parent, "holding"),
+    release: win32.join(parent, "release"),
+    released: win32.join(parent, "released")
+  }
   const ended = Effect.sync(() => writeFileSync(hold.release, "")).pipe(
     Effect.andThen(
-      Effect.suspend(() => existsSync(hold.released) ? Effect.void : Effect.fail("still held")).pipe(
+      Effect.suspend(() =>
+        !existsSync(hold.holding) || existsSync(hold.released) ? Effect.void : Effect.fail("still held")
+      ).pipe(
         Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 600 })
       )
     ),
@@ -4125,6 +4132,32 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         assert.notInclude(readdirSync(directory), library)
         // The lock is free: another install takes it at once.
         yield* OwnFiles.whileLocked(realpathSync.native(directory), ".lock", Duration.millis(500), "busy", Effect.void)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 180_000 }
+  )
+
+  // On the live clock, as the hold's end is waited for on it.
+  it.live(
+    "fails where the build's executable is not where the list says, before its hold is taken, which then has no end to wait for",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const directory = win32.join(parent, "browsers")
+        const { hold, ended } = holdIn(parent, Duration.minutes(2))
+        const archive = yield* windowsArchiveOf(library, "answers", hold)
+        // The install fails once unpacked, before it starts the build that would take the hold.
+        const { list } = yield* releases([{ version: library, archive, executable: "bin/chrome.exe" }])
+        const { listUrl, runnable, usable } = yield* usableOf(list, library)
+        const result = yield* Effect.result(BrowserBuilds.install(directory, library, usable, listUrl, runnable))
+        const ending = Date.now()
+        yield* ended
+        assert.isBelow(Date.now() - ending, 5_000, "the hold's end waited for a hold never taken")
+        assert.isTrue(Result.isFailure(result), "the build was installed")
+        if (Result.isFailure(result)) {
+          assert.include(result.failure.message, "its archive holds no executable where the list says")
+        }
+        assert.isFalse(existsSync(hold.holding), "the build started")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 180_000 }
   )
