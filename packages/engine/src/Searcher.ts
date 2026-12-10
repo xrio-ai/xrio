@@ -887,10 +887,12 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       results.push(...added.returned)
       seen = added.seen
       // A page that adds no result the Search has not returned is taken for
-      // the end of its results, as the request's `limit` says: a backend that
-      // serves its first page again for a later one serves it for every page
-      // after it too, so reading on would take a Session and a page load
-      // each, until the Search's time ran out, for nothing.
+      // the end of its results, as the request's `limit` says: as measured, a
+      // backend that serves its first page again for a later one serves it
+      // for every page after it too, so reading on would take a Session and a
+      // page load each, until the Search's time ran out, for nothing. A stated
+      // limit: a backend whose later pages held fresh results after such a
+      // page would have them cut.
       if (run.firstPageOnly || added.returned.length === 0 || !reading.hasNextPage) break
     }
     const [first, ...rest] = pages
