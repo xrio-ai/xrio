@@ -9,22 +9,42 @@ import { vi } from "vitest"
 import * as PipeTransport from "../src/PipeTransport.ts"
 import { steppableWallClock } from "./SteppableClock.ts"
 
-/** Runs a shell script with the browser's pipes attached. */
-const spawnWithPipes = Effect.fnUntraced(function*(script: string) {
+/**
+ * Runs `source` in Node, on every system, with the browser's pipes attached,
+ * and `net` loaded. The pipes stay unread until `source` takes them as
+ * sockets (`takePipes`).
+ */
+const spawnWithPipes = Effect.fn("spawnWithPipes")(function*(source: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  return yield* spawner.spawn(ChildProcess.make("/bin/sh", ["-c", script], {
-    additionalFds: {
-      [`fd${PipeTransport.commandFd}`]: { type: "input" },
-      [`fd${PipeTransport.eventFd}`]: { type: "output" }
-    }
-  }))
+  return yield* spawner.spawn(
+    ChildProcess.make(process.execPath, ["-e", `const net = require("node:net")\n${source}`], {
+      additionalFds: {
+        [`fd${PipeTransport.commandFd}`]: { type: "input" },
+        [`fd${PipeTransport.eventFd}`]: { type: "output" }
+      }
+    })
+  )
 })
+
+/**
+ * Takes the browser's pipes as the sockets `commands` and `replies`, as the
+ * stand-in browser does, which never block a thread on the pipes. A socket
+ * starts reading its pipe as soon as it is made, so a program that must
+ * leave the commands unread does not take them.
+ */
+const takePipes = [
+  `const commands = new net.Socket({ fd: ${PipeTransport.commandFd}, readable: true, writable: false })`,
+  `const replies = new net.Socket({ fd: ${PipeTransport.eventFd}, readable: false, writable: true })`,
+  "replies.on(\"error\", () => {})"
+].join("\n")
+
+/** Echoes each command back as an answer. */
+const echo = `${takePipes}\ncommands.pipe(replies)`
 
 layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) => {
   it.effect("carries messages both ways", () =>
     Effect.gen(function*() {
-      // Echoes each command back as an answer.
-      const handle = yield* spawnWithPipes(`cat <&${PipeTransport.commandFd} >&${PipeTransport.eventFd}`)
+      const handle = yield* spawnWithPipes(echo)
       const transport = yield* PipeTransport.make(handle)
       yield* transport.send("{\"id\":1}")
       yield* transport.send("{\"id\":2}")
@@ -35,9 +55,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
   it.effect("drops a message whose deadline passes while the writer is held, and writes the others in order", () =>
     Effect.gen(function*() {
       // Reads nothing for half a second, then echoes each command back as an answer.
-      const handle = yield* spawnWithPipes(
-        `sleep 0.5; cat <&${PipeTransport.commandFd} >&${PipeTransport.eventFd}`
-      )
+      const handle = yield* spawnWithPipes(`setTimeout(() => {\n${echo}\n}, 500)`)
       const transport = yield* PipeTransport.make(handle)
       // More than a pipe holds, so that the writer waits on it until the reader starts.
       const large = JSON.stringify({ id: 1, padding: "x".repeat(1_000_000) })
@@ -57,7 +75,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
 
   it.effect("drops a message whose deadline passes while it is encoded", () =>
     Effect.gen(function*() {
-      const handle = yield* spawnWithPipes(`cat <&${PipeTransport.commandFd} >&${PipeTransport.eventFd}`)
+      const handle = yield* spawnWithPipes(echo)
       // The writer reads this clock, whose wall time encoding the second message moves past its deadline: however
       // late the writer comes to the message, the deadline passes during its encoding, not before.
       const { clock, step } = yield* steppableWallClock
@@ -77,7 +95,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
 
   it.effect("fails to send once its scope has closed", () =>
     Effect.gen(function*() {
-      const handle = yield* spawnWithPipes(`cat <&${PipeTransport.commandFd} >&${PipeTransport.eventFd}`)
+      const handle = yield* spawnWithPipes(echo)
       const transport = yield* Effect.scoped(PipeTransport.make(handle))
       const error = yield* Effect.flip(transport.send("{}"))
       assert.strictEqual(error._tag, "CdpConnectionClosed")
@@ -88,9 +106,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
   // accepting messages.
   it.effect("fails to send once the browser has closed its command pipe", () =>
     Effect.gen(function*() {
-      const handle = yield* spawnWithPipes(
-        `exec ${PipeTransport.commandFd}<&-; printf 'closed\\0' >&${PipeTransport.eventFd}; exec sleep 30`
-      )
+      const handle = yield* spawnWithPipes([
+        takePipes,
+        "commands.destroy()",
+        "commands.on(\"close\", () => replies.write(\"closed\\0\"))",
+        "setTimeout(() => {}, 30000)"
+      ].join("\n"))
       const transport = yield* PipeTransport.make(handle)
       // Sends only once the browser has closed its end.
       yield* transport.incoming(() => Number.POSITIVE_INFINITY).pipe(Stream.take(1), Stream.runDrain)
@@ -108,7 +129,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
   // an unhandled ECONNRESET.
   it.effect("survives a browser that exits with unread commands after the transport closed", () =>
     Effect.gen(function*() {
-      const handle = yield* spawnWithPipes("exec sleep 30")
+      // It takes no pipe, so that the command stays in its pipe, unread, when it is ended.
+      const handle = yield* spawnWithPipes("setTimeout(() => {}, 30000)")
       yield* Effect.scoped(Effect.gen(function*() {
         const transport = yield* PipeTransport.make(handle)
         yield* transport.send("{\"id\":1}")

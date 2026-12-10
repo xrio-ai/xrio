@@ -5,10 +5,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, Exit, FileSystem, Option, PlatformError, Schedule, Schema, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { writeFileSync } from "node:fs"
+import { symlinkSync, writeFileSync } from "node:fs"
 import { connect } from "node:net"
 import { hostname } from "node:os"
-import { basename, join } from "node:path"
+import { basename, join, normalize } from "node:path"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
 import { standInBrowser } from "./StandInBrowser.ts"
@@ -21,6 +21,30 @@ const DirectoryRecord = Schema.fromJsonString(Schema.Struct({
   processId: Schema.optional(Schema.Int),
   started: Schema.optional(Schema.String)
 }))
+
+/**
+ * Whether the tests' launcher runs here as on Windows: there a launch's
+ * directory is held by its launcher's file, not by a Unix socket judged with
+ * its record, and the launcher is not signalled by its process group, so the
+ * cases that start it, or that read its socket, run on Linux and macOS. The
+ * sweep's cases on Windows are in `WindowsAbandoned.test.ts`.
+ */
+const launcherOnWindows = process.platform === "win32"
+
+/**
+ * What a launch's close leaves in its folder of the directory at
+ * `launchDirectory`: on Windows, a placeholder at its path, so that a process
+ * of its browser that writes late can put nothing back there; elsewhere,
+ * nothing.
+ */
+const leftByClose = (launchDirectory: string) => process.platform === "win32" ? [basename(launchDirectory)] : []
+
+/** On Windows, that what is at `launchDirectory` is a launch's placeholder (`leftByClose`). */
+const placeholderAt = Effect.fn("placeholderAt")(function*(launchDirectory: string) {
+  if (process.platform !== "win32") return
+  const fileSystem = yield* FileSystem.FileSystem
+  assert.strictEqual(yield* fileSystem.readFileString(launchDirectory), UserDataDir.placeholderText)
+})
 
 /** Whether the Unix socket at `path` accepts a connection. */
 const answers = Effect.fn("answers")((path: string) =>
@@ -50,7 +74,7 @@ const rewriteRecord = Effect.fn("rewriteRecord")(function*(
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it) => {
-  it.effect(
+  it.effect.skipIf(launcherOnWindows)(
     "removes the directory of a browser killed with its launcher, and leaves a running launcher's",
     () =>
       Effect.gen(function*() {
@@ -69,23 +93,27 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     { timeout: 30_000 }
   )
 
-  it.effect("leaves a running launcher's directory whichever processes its record names", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const { directory, environment } = yield* Launcher.temporaryDirectory()
-      const executablePath = yield* standInBrowser()
-      const killed = yield* Launcher.start(executablePath, environment)
-      const running = yield* Launcher.start(executablePath, environment)
-      yield* Launcher.kill(killed)
-      // As a launcher in another PID namespace sees a record: its browser's
-      // id names a process that does not run here.
-      yield* rewriteRecord(running.launchDirectory, (record) => ({ ...record, processId: killed.browser }))
+  it.effect.skipIf(launcherOnWindows)(
+    "leaves a running launcher's directory whichever processes its record names",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
+        const executablePath = yield* standInBrowser()
+        const killed = yield* Launcher.start(executablePath, environment)
+        const running = yield* Launcher.start(executablePath, environment)
+        yield* Launcher.kill(killed)
+        // As a launcher in another PID namespace sees a record: its browser's
+        // id names a process that does not run here.
+        yield* rewriteRecord(running.launchDirectory, (record) => ({ ...record, processId: killed.browser }))
 
-      yield* UserDataDir.removeAbandoned(directory)
-      assert.isTrue(yield* fileSystem.exists(running.launchDirectory))
-    }), { timeout: 30_000 })
+        yield* UserDataDir.removeAbandoned(directory)
+        assert.isTrue(yield* fileSystem.exists(running.launchDirectory))
+      }),
+    { timeout: 30_000 }
+  )
 
-  it.effect(
+  it.effect.skipIf(launcherOnWindows)(
     "removes the directory of a browser that outlives its killed launcher once it ends, without waiting for it",
     () =>
       Effect.gen(function*() {
@@ -106,7 +134,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     { timeout: 30_000 }
   )
 
-  it.effect(
+  it.effect.skipIf(launcherOnWindows)(
     "removes at once the directory of a browser in another PID namespace, behind a file its late writers cannot write under",
     () =>
       Effect.gen(function*() {
@@ -132,7 +160,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     { timeout: 30_000 }
   )
 
-  it.effect(
+  it.effect.skipIf(launcherOnWindows)(
     "moves a directory a late writer makes again aside too, until the file is in place",
     () =>
       Effect.gen(function*() {
@@ -201,22 +229,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     { timeout: 30_000 }
   )
 
-  it.effect("leaves a directory whose browser ran on another host", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const { directory, environment } = yield* Launcher.temporaryDirectory()
-      const killed = yield* Launcher.start(yield* standInBrowser(), environment)
-      yield* Launcher.kill(killed)
-      // Another name, and on Linux another kernel's boot id.
-      yield* rewriteRecord(killed.launchDirectory, ({ boot, ...record }) => ({
-        ...record,
-        host: `not-${record.host}`,
-        ...(boot === undefined ? {} : { boot: `not-${boot}` })
-      }))
+  it.effect.skipIf(launcherOnWindows)(
+    "leaves a directory whose browser ran on another host",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
+        const killed = yield* Launcher.start(yield* standInBrowser(), environment)
+        yield* Launcher.kill(killed)
+        // Another name, and on Linux another kernel's boot id.
+        yield* rewriteRecord(killed.launchDirectory, ({ boot, ...record }) => ({
+          ...record,
+          host: `not-${record.host}`,
+          ...(boot === undefined ? {} : { boot: `not-${boot}` })
+        }))
 
-      yield* UserDataDir.removeAbandoned(directory)
-      assert.isTrue(yield* fileSystem.exists(killed.launchDirectory))
-    }), { timeout: 30_000 })
+        yield* UserDataDir.removeAbandoned(directory)
+        assert.isTrue(yield* fileSystem.exists(killed.launchDirectory))
+      }),
+    { timeout: 30_000 }
+  )
 
   it.effect.skipIf(process.platform !== "linux")(
     "removes a killed launcher's directory recorded under another name on this kernel, as by another container in this PID namespace",
@@ -250,7 +282,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     { timeout: 30_000 }
   )
 
-  it.effect(
+  it.effect.skipIf(launcherOnWindows)(
     "leaves a directory no launcher holds, as one made before launchers held theirs",
     () =>
       Effect.gen(function*() {
@@ -266,21 +298,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     { timeout: 30_000 }
   )
 
-  it.effect("removes the directory of a launcher killed before its browser started", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const { directory, environment } = yield* Launcher.temporaryDirectory()
-      const killed = yield* Launcher.start(yield* standInBrowser(), environment)
-      yield* Launcher.kill(killed)
-      // As the record is until the browser starts: this host alone.
-      yield* rewriteRecord(
-        killed.launchDirectory,
-        ({ boot, host }) => ({ host, ...(boot === undefined ? {} : { boot }) })
-      )
+  it.effect.skipIf(launcherOnWindows)(
+    "removes the directory of a launcher killed before its browser started",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory, environment } = yield* Launcher.temporaryDirectory()
+        const killed = yield* Launcher.start(yield* standInBrowser(), environment)
+        yield* Launcher.kill(killed)
+        // As the record is until the browser starts: this host alone.
+        yield* rewriteRecord(
+          killed.launchDirectory,
+          ({ boot, host }) => ({ host, ...(boot === undefined ? {} : { boot }) })
+        )
 
-      yield* UserDataDir.removeAbandoned(directory)
-      assert.isFalse(yield* fileSystem.exists(killed.launchDirectory))
-    }), { timeout: 30_000 })
+        yield* UserDataDir.removeAbandoned(directory)
+        assert.isFalse(yield* fileSystem.exists(killed.launchDirectory))
+      }),
+    { timeout: 30_000 }
+  )
 
   it.effect.skipIf(process.platform !== "linux")(
     "leaves a directory whose launcher has made its socket but not yet listens on it",
@@ -314,7 +350,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     { timeout: 30_000 }
   )
 
-  it.effect("removes what a removal cut short left", () =>
+  // On Windows a directory moved aside is removed only while it holds its launcher's file, which this one, as a
+  // removal on Linux and macOS leaves it, does not: the case on Windows is in `WindowsAbandoned.test.ts`.
+  it.effect.skipIf(process.platform === "win32")("removes what a removal cut short left", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { directory } = yield* Launcher.temporaryDirectory()
@@ -377,8 +415,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       )
     }))
 
-  // As its owner, the removal cannot empty a folder it may not write; as root it could.
-  it.effect.skipIf(process.getuid?.() === 0)(
+  // As its owner, the removal cannot empty a folder it may not write; as root it could. On Windows the folder's
+  // mode cannot make that denial, since its access list decides who may write in it.
+  it.effect.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "leaves a directory whose launcher could not remove it to a later launch",
     () =>
       Effect.gen(function*() {
@@ -405,7 +444,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       })
   )
 
-  it.effect(
+  it.effect.skipIf(launcherOnWindows)(
     "leaves a directory a later launch removes when its launcher is killed while removing it",
     () =>
       Effect.gen(function*() {
@@ -439,12 +478,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { directory } = yield* Launcher.temporaryDirectory()
-      // As another user could make one in a shared temporary directory.
+      // As another user could make one in a shared temporary directory: on Windows a junction, which a user may
+      // make without the right to make symbolic links.
       const target = yield* fileSystem.makeTempDirectory({ directory })
-      yield* fileSystem.symlink(target, `${directory}/xrio-removed-link`)
+      symlinkSync(target, `${directory}/xrio-removed-link`, "junction")
 
       yield* UserDataDir.removeAbandoned(directory)
-      assert.strictEqual(yield* fileSystem.readLink(`${directory}/xrio-removed-link`), target)
+      assert.strictEqual(yield* fileSystem.readLink(`${directory}/xrio-removed-link`), normalize(target))
       assert.isTrue(yield* fileSystem.exists(target))
     }))
 
@@ -470,10 +510,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
       const { directory } = yield* Launcher.temporaryDirectory()
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const { userDataDir } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
+      const { launchDirectory, userDataDir } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
       yield* fileSystem.writeFileString(`${userDataDir}/Local State`, "{}")
       yield* Scope.close(scope, Exit.void)
-      assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), leftByClose(launchDirectory))
+      yield* placeholderAt(launchDirectory)
     }))
 
   it.effect.skipIf(process.platform === "win32")(
@@ -681,30 +722,33 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
       })
   )
 
-  it.effect("moves its directory aside while its launcher's socket still answers", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* Launcher.temporaryDirectory()
-      // The real file system, which notes, for every directory it moves,
-      // whether a launcher's socket in it still answers.
-      const answered = new Map<string, boolean>()
-      const noting: FileSystem.FileSystem = {
-        ...fileSystem,
-        rename: (from, to) =>
-          answers(`${from}/xrio-launcher`).pipe(
-            Effect.tap((answer) => Effect.sync(() => answered.set(from, answer))),
-            Effect.andThen(fileSystem.rename(from, to))
-          )
-      }
-      const scope = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
-        Scope.provide(scope),
-        Effect.provideService(FileSystem.FileSystem, noting)
-      )
-      yield* Scope.close(scope, Exit.void)
-      assert.isTrue(answered.get(launchDirectory))
-    }))
+  it.effect.skipIf(launcherOnWindows)(
+    "moves its directory aside while its launcher's socket still answers",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* Launcher.temporaryDirectory()
+        // The real file system, which notes, for every directory it moves,
+        // whether a launcher's socket in it still answers.
+        const answered = new Map<string, boolean>()
+        const noting: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            answers(`${from}/xrio-launcher`).pipe(
+              Effect.tap((answer) => Effect.sync(() => answered.set(from, answer))),
+              Effect.andThen(fileSystem.rename(from, to))
+            )
+        }
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        const { launchDirectory } = yield* UserDataDir.make(directory).pipe(
+          Scope.provide(scope),
+          Effect.provideService(FileSystem.FileSystem, noting)
+        )
+        yield* Scope.close(scope, Exit.void)
+        assert.isTrue(answered.get(launchDirectory))
+      })
+  )
 
   it.effect("removes in place a directory whose removal name another entry holds, and leaves that entry", () =>
     Effect.gen(function*() {
@@ -713,17 +757,19 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const { launchDirectory } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
-      // As another user could make one in a shared temporary directory, seeing the directory's name.
+      // As another user could make one in a shared temporary directory, seeing the directory's name: on Windows a
+      // junction, which a user may make without the right to make symbolic links.
       const target = yield* fileSystem.makeTempDirectory({ directory })
       const removing = Launcher.removalOf(launchDirectory)
-      yield* fileSystem.symlink(target, removing)
+      symlinkSync(target, removing, "junction")
       yield* Scope.close(scope, Exit.void)
 
       assert.deepStrictEqual(
         (yield* fileSystem.readDirectory(directory)).toSorted(),
-        [basename(removing), basename(target)].toSorted()
+        [...leftByClose(launchDirectory), basename(removing), basename(target)].toSorted()
       )
-      assert.strictEqual(yield* fileSystem.readLink(removing), target)
+      yield* placeholderAt(launchDirectory)
+      assert.strictEqual(yield* fileSystem.readLink(removing), normalize(target))
       assert.deepStrictEqual(yield* fileSystem.readDirectory(target), [])
     }))
 })
