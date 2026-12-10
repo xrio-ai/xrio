@@ -613,6 +613,10 @@ describe("Searcher", () => {
       const nothing = yield* searchReadingReady(true, { nothingFound: true })
       assert.deepStrictEqual(nothing.asked, [[0, true], [0, false], [1, true]])
       assert.strictEqual(nothing.data.results.length, 20)
+      // And one that shows neither results nor that the search found nothing, as a page not yet filled in.
+      const unread = yield* searchReadingReady(true, {})
+      assert.deepStrictEqual(unread.asked, [[0, true], [0, false], [1, true]])
+      assert.strictEqual(unread.data.results.length, 20)
       const short = yield* searchReadingReady(true, { results: aboutTrains(10), next: true }, "tv")
       assert.deepStrictEqual(short.asked.slice(0, 2), [[0, true], [0, false]])
       assert.strictEqual(short.data.results[0]?.title, "Night trains, Result 1")
