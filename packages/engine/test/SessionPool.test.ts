@@ -23,7 +23,7 @@ import {
   Scope
 } from "effect"
 import { execFileSync } from "node:child_process"
-import { CountryCode, type PersonaOs } from "xrio-contract"
+import { CountryCode, type PersonaOs, urlSecretsLeftOut } from "xrio-contract"
 import * as BrowserHealth from "../src/BrowserHealth.ts"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
@@ -1571,31 +1571,42 @@ layer(NodeServices.layer, { excludeTestServices: true })(
   (it) => {
     // On Linux, where a started Xrio Browser's library is read.
     it.effect.runIf(SessionPool.presentsPersonasOn(process.platform))(
-      "fails with the entry refused and why, which the library's error gives in place of a message",
+      "fails with the entry refused and why, which the library's error gives in place of a message, its secrets cut",
       () =>
         Effect.gen(function*() {
+          // A library folder beside a browser whose path holds a secret, as the library's errors name it: as the
+          // entry where the folder is refused, and in the reason where an entry's file cannot be read.
+          const folder = "/builds/xrio?token=1/personas"
+          const refusals = [
+            new PersonaLibrary.PersonaLibraryError({ entry: folder, reason: "it holds no entries" }),
+            new PersonaLibrary.PersonaLibraryError({ entry: "a.json", reason: `${folder}/a.json cannot be read` })
+          ]
           let reads = 0
           const { pool } = yield* poolOn(echoing("ip=1.1.1.1"), undefined, {
             xrioBrowser: { executablePath: "/nonexistent/xrio-browser", version: "156.0.8078.80" },
             browserLimits: { sessionsPerBrowser: 1 },
             buildReads: {
               identifierOf: () => Effect.succeed(undefined),
-              // The pool's first browser's library is read; the next browser's is refused.
+              // The pool's first browser's library is read; each next browser's is refused, in turn.
               library: () =>
-                Effect.suspend(() =>
-                  reads++ === 0
-                    ? Effect.succeed([])
-                    : Effect.fail(new PersonaLibrary.PersonaLibraryError({ entry: "a.json", reason: "it is torn" }))
-                )
+                Effect.suspend(() => {
+                  const refusal = refusals[reads++ - 1]
+                  return refusal === undefined ? Effect.succeed([]) : Effect.fail(refusal)
+                })
             }
           })
           // Its one Session retires the browser the pool started, so that the next Session launches another.
           yield* freshClosed(pool)
-          const error = yield* Effect.flip(pool.fresh({ checkMaxWait }).pipe(Effect.scoped))
-          assert.deepStrictEqual([error._tag, error._tag === "CdpConnectionClosed" ? error.reason : ""], [
-            "CdpConnectionClosed",
+          const reasons: Array<string> = []
+          for (const _ of refusals) {
+            const error = yield* Effect.flip(pool.fresh({ checkMaxWait }).pipe(Effect.scoped))
+            reasons.push(error._tag === "CdpConnectionClosed" ? error.reason : error._tag)
+          }
+          assert.deepStrictEqual(reasons, [
+            "Could not start a browser for the Session: the Persona library's "
+            + `/builds/xrio ${urlSecretsLeftOut} does not fit this browser: it holds no entries`,
             "Could not start a browser for the Session: the Persona library's a.json does not fit this browser: "
-            + "it is torn"
+            + `/builds/xrio ${urlSecretsLeftOut}`
           ])
         }).pipe(Effect.scoped)
     )

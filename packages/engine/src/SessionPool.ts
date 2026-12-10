@@ -659,14 +659,18 @@ export const presentsPersonasOn = (platform: NodeJS.Platform): boolean => platfo
  * Why a browser the pool launched for a Session could not start, in its
  * error's own words: a launch's message, or the library entry a build's
  * Persona library was refused for and why, which that error gives in place
- * of a message. An error a launch gains fails to compile here until it has
- * its words.
+ * of a message. The entry can be the library's folder, beside the browser's
+ * path, and the reason can repeat it, so both are cut as a launch's message
+ * cuts that path: a client of the Engine reads them. An error a launch gains
+ * fails to compile here until it has its words.
  */
 const launchProblem = (error: Browser.BrowserLaunchError | PersonaLibrary.PersonaLibraryError): string =>
   Match.valueTags(error, {
     BrowserLaunchError: (launch) => launch.message,
     PersonaLibraryError: (library) =>
-      `the Persona library's ${library.entry} does not fit this browser: ${library.reason}`
+      `the Persona library's ${CallerText.withoutPlainTextSecrets(library.entry)} does not fit this browser: ${
+        CallerText.withoutPlainTextSecrets(library.reason)
+      }`
   })
 
 /** The one value `values` hold, if they hold one alone. */
