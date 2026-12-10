@@ -143,32 +143,103 @@ export const windowsProgram = Effect.fn("ServedBuilds.windowsProgram")(function*
 })
 
 /**
+ * A hold on a Windows build's file, as a scanner takes one on a new build's
+ * files: once the stand-in browser has started, and before it answers,
+ * Windows PowerShell opens the `resources.pak` beside it without letting it
+ * be deleted, which keeps the build's folder from being renamed. It keeps it
+ * open past the browser's end, until `release` exists or `afterClose` has
+ * passed, whichever comes first, then closes it and makes `released`.
+ */
+export interface Hold {
+  readonly afterClose: Duration.Duration
+  readonly release: string
+  readonly released: string
+}
+
+/** `text` as a string of PowerShell's single quotes, in which only a single quote is written twice. */
+const quotedForPowerShell = (text: string) => `'${text.replaceAll("'", "''")}'`
+
+/**
+ * What Windows PowerShell runs for `hold` on the file its variable
+ * `XRIO_TEST_HELD` names, through .NET alone, as its cmdlets can take
+ * seconds to load on a hosted runner. Its end of the browser's pipe to its
+ * standard input closes as the browser ends.
+ */
+const holdScript = ({ afterClose, release, released }: Hold) =>
+  [
+    "$held = [IO.File]::Open($env:XRIO_TEST_HELD, 'Open', 'Read', 'Read')",
+    "[Console]::Out.WriteLine('held')",
+    "[Console]::Out.Flush()",
+    "$null = [Console]::In.ReadLine()",
+    `$until = [DateTime]::UtcNow.AddMilliseconds(${Duration.toMillis(afterClose)})`,
+    `while ([DateTime]::UtcNow -lt $until -and -not [IO.File]::Exists(${quotedForPowerShell(release)})) {`,
+    "  [Threading.Thread]::Sleep(50)",
+    "}",
+    "$held.Close()",
+    `[IO.File]::WriteAllText(${quotedForPowerShell(released)}, '')`
+  ].join("\n")
+
+/**
+ * Starts `hold` on the stand-in's `resources.pak`, through Windows
+ * PowerShell by its full path, as the browser is given no `PATH` of the
+ * test's, and serves once it is held.
+ */
+const holding = (hold: Hold) => {
+  const powerShell = win32.join(
+    process.env["SystemRoot"] ?? "C:\\Windows",
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe"
+  )
+  return `const { spawn } = require("node:child_process")
+const held = require("node:path").join(require("node:path").dirname(process.execPath), "resources.pak")
+const holder = spawn(${JSON.stringify(powerShell)}, ["-NoProfile", "-NonInteractive", "-Command", ${
+    JSON.stringify(holdScript(hold))
+  }], { env: { ...process.env, XRIO_TEST_HELD: held }, stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
+holder.stdout.once("data", () => {
+  holder.stdout.destroy()
+  serve()
+})`
+}
+
+/**
  * The stand-in browser (`browserScript`) of `version`, at `timing`, as a
  * Windows program runs it, which ends 1, saying nothing, when asked with
  * `--version`, so that any use of the switch fails the test that runs it:
  * Chromium on Windows does not answer the switch, and starts as a browser,
- * so a browser's version there is the one it says started.
+ * so a browser's version there is the one it says started. With `hold`, it
+ * answers only once that hold has started.
  */
-export const windowsBrowserScript = (version: string, probe: Probe = "answers", timing: Timing = {}) =>
+export const windowsBrowserScript = (
+  version: string,
+  probe: Probe = "answers",
+  timing: Timing = {},
+  hold?: Hold
+) =>
   `if (process.argv.includes("--version")) process.exit(1)
 const version = ${JSON.stringify(version)}
 const probe = ${JSON.stringify(probe)}
-${standIn(timing)}`
+function serve() {
+${standIn(timing)}
+}
+${hold === undefined ? "serve()" : holding(hold)}`
 
 /**
  * A build's archive for Windows, in the form the release's packer gives
  * one, a `.tar.xz` of the PAX format: `chrome.exe` at its top, the stand-in
  * browser of `version` as a Windows program (`windowsBrowserScript`),
- * beside a file of its resources, packed by the system's own `tar`. It
- * carries no Persona library, as Sessions present none on Windows.
+ * beside a file of its resources, packed by the system's own `tar`, which,
+ * started, takes `hold` on that file where one is given. It carries no
+ * Persona library, as Sessions present none on Windows.
  */
 export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
-  function*(version: string, probe: Probe = "answers") {
+  function*(version: string, probe: Probe = "answers", hold?: Hold) {
     const fileSystem = yield* FileSystem.FileSystem
     const folder = yield* fileSystem.makeTempDirectoryScoped()
     const build = win32.join(folder, "build")
     yield* fileSystem.makeDirectory(build)
-    yield* windowsProgram(win32.join(build, "chrome.exe"), windowsBrowserScript(version, probe))
+    yield* windowsProgram(win32.join(build, "chrome.exe"), windowsBrowserScript(version, probe, {}, hold))
     yield* fileSystem.writeFileString(win32.join(build, "resources.pak"), "x".repeat(4_096))
     const archive = win32.join(folder, "build.tar.xz")
     const systemTar = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe")

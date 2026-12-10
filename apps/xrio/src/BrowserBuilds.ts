@@ -14,7 +14,7 @@
  */
 import { Browser } from "@xrio-dev/driver"
 import { AccessList, ReleaseList, SessionPool, Storage, WindowsEntryCalls } from "@xrio-dev/engine"
-import { DateTime, Duration, Effect, FileSystem, Option, Schema, Stream } from "effect"
+import { Clock, DateTime, Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { open, realpath } from "node:fs/promises"
@@ -701,6 +701,53 @@ const makeRemovable: (path: string) => Effect.Effect<void, never, FileSystem.Fil
   yield* Effect.forEach(names, (name) => makeRemovable(joinedAsWritten(path, name)), { discard: true })
 })
 
+/** How long an install's rename of its folder is tried again while another program holds a file in it, on Windows. */
+const heldLimit = Duration.seconds(10)
+
+/** The first pause between those tries, which doubles after each, up to `longestPause`. */
+const firstPause = Duration.millis(50)
+
+/** The longest pause between those tries. */
+const longestPause = Duration.seconds(1)
+
+/**
+ * Renames `from`, a folder of the install's own, to `to`. On Windows, a
+ * rename fails `EPERM`, `EACCES` or `EBUSY` while another program holds a
+ * file in the folder without letting it be deleted, as a scanner can for a
+ * moment after the build it just unpacked has run. There, a rename that
+ * fails so is tried again after a pause that doubles from `firstPause` to
+ * `longestPause`, until `heldLimit` has passed since the first try, and then
+ * fails, saying that another program held a file in the folder. Any other
+ * failure, and any failure elsewhere, fails at once. Each pause runs through
+ * `pause`, so that a caller in a step a stop does not cut can let a stop end
+ * the wait, between tries, when nothing has been renamed.
+ */
+const renameWhenFree = Effect.fn("BrowserBuilds.renameWhenFree")(function*(
+  from: string,
+  to: string,
+  pause: (wait: Effect.Effect<void>) => Effect.Effect<void>
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const started = yield* Clock.currentTimeMillis
+  let next = firstPause
+  for (;;) {
+    const renamed = yield* Effect.result(fileSystem.rename(from, to))
+    if (Result.isSuccess(renamed)) return renamed.success
+    const { failure } = renamed
+    const held = process.platform === "win32"
+      && (failure.reason._tag === "PermissionDenied" || failure.reason._tag === "Busy")
+    if (!held) return yield* failure
+    if ((yield* Clock.currentTimeMillis) - started >= Duration.toMillis(heldLimit)) {
+      return yield* problem(
+        `${from} could not be renamed within ${Duration.format(heldLimit)}: another program, such as a scanner, held `
+          + `a file in it (${failure.message})`
+      )
+    }
+    yield* pause(Effect.sleep(next))
+    next = Duration.min(Duration.times(next, 2), longestPause)
+  }
+})
+
 /** What an install says of another that holds the browser directory's lock longer than it waits. */
 const busy = "another install is installing a build"
 
@@ -941,7 +988,9 @@ const startTimeout = Duration.seconds(30)
  *   already, a name of its own beside it, and this release's default file
  *   (`currentName`) names it, its build's identifier and its archive's
  *   SHA-256 (`pointTo`), each by a rename, all as one step a stop does not
- *   cut. The default of a release that runs other builds, or of one on
+ *   cut. On Windows, the folder's rename waits out another program, such as
+ *   a scanner, that holds a file in it, for up to 10 seconds, and is then
+ *   refused, saying so (`renameWhenFree`); a stop ends that wait. The default of a release that runs other builds, or of one on
  *   another platform, is left as it is. So an install that fails or is
  *   stopped leaves `xrio` running the old build or the new one whole, never
  *   part of one. A loss of power soon after can still leave the build's own
@@ -1058,18 +1107,21 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
         let published = false
         // The folder's rename and the switch, as one step a stop does not cut, with the record of how far it
         // went, so that what is undone is exactly what was made.
-        return yield* Effect.uninterruptible(Effect.gen(function*() {
-          yield* fileSystem.rename(unpacked, folder)
-          placed = true
-          yield* pointTo(resolved, defaultFile, name, record, options.madeDefaultBy)
-          published = true
-          yield* options.whenSwitched ?? Effect.void
-          return {
-            executablePath: joinedAsWritten(folder, listed.executable),
-            current: version,
-            madeCurrentByAnother: false
-          }
-        })).pipe(
+        return yield* Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function*() {
+            // Its pauses alone may be stopped: no try has renamed anything then.
+            yield* renameWhenFree(unpacked, folder, restore)
+            placed = true
+            yield* pointTo(resolved, defaultFile, name, record, options.madeDefaultBy)
+            published = true
+            yield* options.whenSwitched ?? Effect.void
+            return {
+              executablePath: joinedAsWritten(folder, listed.executable),
+              current: version,
+              madeCurrentByAnother: false
+            }
+          })
+        ).pipe(
           // Undone, while the lock is still held, only where this install placed its folder and the switch was not
           // made: the folder is this install's own, which nothing names.
           Effect.onExit(() => placed && !published ? removed(folder) : Effect.void)

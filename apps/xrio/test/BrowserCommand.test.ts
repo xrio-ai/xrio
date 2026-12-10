@@ -11,7 +11,7 @@ import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { macExecutable } from "@xrio-dev/engine/test/ReleaseFiles"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
-import { Duration, Effect, Exit, Fiber, FileSystem, Option, Result, Schema, Sink, Stdio } from "effect"
+import { Duration, Effect, Exit, Fiber, FileSystem, Option, Result, Schedule, Schema, Sink, Stdio } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -45,6 +45,7 @@ import { withVariable } from "./ProcessVariable.ts"
 import {
   archiveOf,
   browserScript,
+  type Hold,
   listedBuild,
   listText,
   platform,
@@ -3892,6 +3893,25 @@ const decoyTar = Effect.fn("decoyTar")(function*(folder: string) {
   return () => existsSync(marker)
 })
 
+/**
+ * A hold (`Hold`) on a build's file that lasts `afterClose` past the
+ * browser's end, its marks in `parent`, and what ends it, if it has not
+ * ended, and waits for its end, so that the test's folder is removed with
+ * nothing held in it.
+ */
+const holdIn = (parent: string, afterClose: Duration.Duration) => {
+  const hold: Hold = { afterClose, release: win32.join(parent, "release"), released: win32.join(parent, "released") }
+  const ended = Effect.sync(() => writeFileSync(hold.release, "")).pipe(
+    Effect.andThen(
+      Effect.suspend(() => existsSync(hold.released) ? Effect.void : Effect.fail("still held")).pipe(
+        Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 600 })
+      )
+    ),
+    Effect.orDie
+  )
+  return { hold, ended }
+}
+
 describe.runIf(process.platform === "win32")("the browser's install on Windows", () => {
   // On the live clock, as the build's start is waited for on it; long, as the stand-in and the decoys are copies of
   // Node.
@@ -3926,6 +3946,56 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         assert.strictEqual(installed.executablePath, win32.join(resolved, library, "chrome.exe"))
         assert.strictEqual(installed.build, listedBuild)
         assert.deepStrictEqual(readdirSync(directory).toSorted(), [library, defaultFile].toSorted())
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 180_000 }
+  )
+
+  // On the live clock, as the build's start and the hold are waited for on it.
+  it.live(
+    "waits out another program's brief hold on a file in the build's folder, as a scanner's, and installs it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const directory = win32.join(parent, "browsers")
+        // Held from the start until 3 s past the close, which the rename comes right after.
+        const { hold, ended } = holdIn(parent, Duration.seconds(3))
+        const archive = yield* windowsArchiveOf(library, "answers", hold)
+        const { list } = yield* releases([{ version: library, archive, executable: "chrome.exe" }])
+        const { listUrl, runnable, usable } = yield* usableOf(list, library)
+        const done = yield* BrowserBuilds.install(directory, library, usable, listUrl, runnable).pipe(
+          Effect.ensuring(ended)
+        )
+        assert.strictEqual(done.current, library)
+        const installed = Option.getOrThrow(yield* BrowserBuilds.current(directory, runnable))
+        assert.strictEqual(installed.executablePath, win32.join(realpathSync.native(directory), library, "chrome.exe"))
+        assert.deepStrictEqual(readdirSync(directory).toSorted(), [library, defaultFile].toSorted())
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 180_000 }
+  )
+
+  // On the live clock, as the build's start and the rename's tries are waited for on it.
+  it.live(
+    "refuses a build whose folder another program holds past the wait, naming the folder, and keeps the build xrio ran",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const directory = win32.join(parent, "browsers")
+        // Held until the test ends it, long past the rename's wait.
+        const { hold, ended } = holdIn(parent, Duration.minutes(2))
+        const archive = yield* windowsArchiveOf(library, "answers", hold)
+        const { list } = yield* releases([{ version: library, archive, executable: "chrome.exe" }])
+        const { listUrl, runnable, usable } = yield* usableOf(list, library)
+        const refused = yield* Effect.flip(BrowserBuilds.install(directory, library, usable, listUrl, runnable)).pipe(
+          Effect.ensuring(ended)
+        )
+        assert.match(
+          refused.message,
+          /\\\.installing-[0-9a-f]{12} could not be renamed within 10s: another program, such as a scanner, held a file in it/u
+        )
+        assert.isTrue(Option.isNone(yield* BrowserBuilds.current(directory, runnable)), "a default was written")
+        assert.notInclude(readdirSync(directory), library)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 180_000 }
   )
