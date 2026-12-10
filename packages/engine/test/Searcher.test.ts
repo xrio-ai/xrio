@@ -1430,6 +1430,51 @@ describe("Searcher's page read as the server sent it", () => {
       assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [[0, "http"]])
     }))
 
+  it.effect("asks for the first page as a browser builds it when the page as the server sent it does not fill the Search, so that its results follow one ranking", () =>
+    Effect.gen(function*() {
+      // As the server sends it, the first page holds results 1 to 8, or 1 to 8 and 11 and 12, and shows a next page;
+      // as a browser builds them, each page holds the next ten.
+      for (
+        const [sentResults, limit] of [
+          [aboutTrains(8), 15],
+          [aboutTrains(8), 20],
+          [[...aboutTrains(8), ...aboutTrains(2, 11)], 20]
+        ] as const
+      ) {
+        const requests: Array<FetchRequest> = []
+        const searcher = searcherOver((request) => {
+          requests.push(request)
+          const page = pageOf(request)
+          const shown = request.mode === "http"
+            ? { results: sentResults, next: true }
+            : { results: aboutTrains(10, page * 10 + 1), next: true }
+          return Effect.succeed(answered(request, bingPage(shown)))
+        })
+        const { data } = yield* searcher.search(search({ limit }))
+        assert.deepStrictEqual(
+          data.results.map((result) => result.url),
+          Array.from({ length: limit }, (_, i) => `https://example.com/${i + 1}`),
+          `${sentResults.length} results as sent, limit ${limit}`
+        )
+        assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+          [0, "http"],
+          [0, "headless"],
+          [1, "headless"]
+        ])
+      }
+    }))
+
+  it.effect("counts no attempt for a page as the server sent it whose Fetch failed before one began", () =>
+    Effect.gen(function*() {
+      // Its Fetch failed before navigating, so its error has no meta; the page a browser builds is degraded too.
+      const failed = new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_ADDRESS_INVALID" })
+      const { requests, searcher } = searcherSendingAndBuilding(failed, { results: aboutTrains(10), redirected: true })
+      const error = yield* searcher.search(search()).pipe(Effect.flip)
+      assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+      // The built page's 2 attempts alone.
+      assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked", status: 200, attempts: 2 })
+    }))
+
   it.effect("reads every page after the first as a browser builds it, so that an explicit limit is never cut short", () =>
     Effect.gen(function*() {
       // As the server sends it, every page repeats the first page's results and shows no next page; as a browser
