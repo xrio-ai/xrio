@@ -422,17 +422,14 @@ describe("Searcher", () => {
       assert.deepStrictEqual(data.results.map((result) => result.title).slice(10), ["Result 11", "Result 12"])
     }))
 
-  it.effect("ends its pages at one that adds no result it has not returned, since the pages after it repeat it too", () =>
+  it.effect("ends its pages at one that adds no result it has not returned", () =>
     Effect.gen(function*() {
-      // Pages 1 and 2 repeat page 0's five results, as a backend that serves its first page again for a later one
-      // does; page 3 would have five new ones.
-      const { requests, searcher } = searcherAnswering((page) => ({
-        results: results(5, page === 3 ? 6 : 1),
-        next: true
-      }))
+      // Every page after the first repeats its five results and shows a next page, as a backend that serves its first
+      // page again for a later one does.
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(5), next: true }))
       const { data, meta } = yield* searcher.search(search({ limit: 10 }))
       // The first page as the server sent it, which does not fill the Search, then as a browser builds it; then page
-      // 1, which adds nothing, and no page after it.
+      // 1, which adds nothing, and no page after it, though it shows a next page.
       assert.deepStrictEqual(requests.map(pageOf), [0, 0, 1])
       assert.deepStrictEqual(data.results.map((result) => result.title), results(5).map((result) => result.title))
       // The page that added nothing was read, so meta names it.
@@ -600,6 +597,11 @@ describe("Searcher", () => {
       const [action, ...others] = requests[0]?.actions ?? []
       assert.strictEqual(others.length, 0)
       assert.isTrue(action?.type === "script" && action.code.includes("while (kept() < 25 &&"))
+      // A Search that gives no limit takes the page as it loads, with no action that would ask for more results.
+      requests.length = 0
+      const first = yield* searcher.search(search({ backend: "duckduckgo" }))
+      assert.deepStrictEqual(requests.map((request) => request.actions), [undefined])
+      assert.deepStrictEqual(first.data.results.map((result) => result.url), results(10).map((result) => result.url))
       // A backend that asks for none gets none.
       const bing = searcherAnswering((page) => ({ results: results(10, page * 10 + 1), next: true }))
       yield* bing.searcher.search(search({ limit: 20 }))

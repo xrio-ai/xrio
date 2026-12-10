@@ -737,7 +737,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
   /**
    * The page of `query` on `backend`, fetched with the actions the backend
    * asks for when the Search, standing at `soFar`, still wants its `wanted`
-   * results, and read as `fetchPage` does, each Fetch's cost going into the
+   * results, and with none for a Search that reads its first page alone,
+   * which takes the page as it loads, and read as `fetchPage` does, each Fetch's cost going into the
    * run's `spent`. A Search's first page is asked for first as the server
    * sends it when the backend's page holds its results so (`readsSentPage`)
    * and holds as many as the Search wants (`sentPageHolds`), the Search has
@@ -774,7 +775,10 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     const url = yield* Schema.decodeEffect(HttpUrl)(backend.pageUrl(query).href).pipe(
       Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
     )
-    const actions = backend.pageActions?.(soFar.wanted) ?? []
+    // A page's actions can ask the site for more results, as a press of a
+    // page's button for its next ones does: a request of a later page's
+    // results, which a Search that reads its first page alone never makes.
+    const actions = run.firstPageOnly ? [] : backend.pageActions?.(soFar.wanted) ?? []
     const sent = query.page === 0 && backend.readsSentPage && soFar.wanted <= backend.sentPageHolds &&
       run.time.timeoutMs >= leastSentPageSearchMs && !Topic.usesSyntax(query.query)
     // A page a browser builds has the Search's time left. The site's refusal
@@ -882,11 +886,11 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       if (reading._tag === "NoResults" || added === undefined) break
       results.push(...added.returned)
       seen = added.seen
-      // A page that adds no result the Search has not returned repeats the
-      // pages before it, as a backend can serve its first page again for a
-      // later one, and the pages after it repeat them too: read on, they
-      // would each take a Session and a page load, until the Search's time
-      // ran out, and add nothing.
+      // A page that adds no result the Search has not returned is taken for
+      // the end of its results, as the request's `limit` says: a backend that
+      // serves its first page again for a later one serves it for every page
+      // after it too, so reading on would take a Session and a page load
+      // each, until the Search's time ran out, for nothing.
       if (run.firstPageOnly || added.returned.length === 0 || !reading.hasNextPage) break
     }
     const [first, ...rest] = pages

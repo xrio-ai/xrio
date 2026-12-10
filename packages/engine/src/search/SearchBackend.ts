@@ -171,7 +171,8 @@ export interface SearchBackendParts {
    * The actions the page's Fetch runs before the page is read, given how
    * many results the Search still wants, at least 1, as a page that shows
    * more results when a button is pressed needs, rather than another URL;
-   * none if not given. They run once the page's Verdict is no block, so the
+   * none if not given, and none for a Search whose request gives no
+   * `limit`, which takes its first page as it loads. They run once the page's Verdict is no block, so the
    * Retry Rules act on the page as it loaded, and, once the first that sends
    * input has begun, a script among them, on nothing after, as for any Fetch
    * with actions.
