@@ -215,16 +215,27 @@ describe("parse, for any file", () => {
   )
 })
 
-/** `load` in `directory`, on Linux with the home folder `home`, with the variables `env` alone. */
+/**
+ * `load` in `directory`, on this system with `directory` as the home folder
+ * unless `place` gives another, with the variables `env` alone.
+ */
 const loadIn = (
   directory: string,
   flagged: Option.Option<string>,
   env: Record<string, string>,
-  place: Omit<Whereabouts, "workingDirectory"> = { platform: "linux", home: directory }
+  place: Omit<Whereabouts, "workingDirectory"> = { platform: process.platform, home: directory }
 ) =>
   load(flagged, keys, { workingDirectory: directory, ...place }).pipe(
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))
   )
+
+/**
+ * Whether this system reads a `..` in an ordinary path by the path's text,
+ * before any folder is looked for, so that `link/..` is the folder `link` is
+ * in, not the one above where the link leads: Windows' reading, for a path
+ * not in the extended form `\\?\`.
+ */
+const readsUpByText = process.platform === "win32"
 
 /** The paths of the files `load` read, the one whose value wins first. */
 const found = (files: ReadonlyArray<LoadedFile>) => files.map(({ path }) => path)
@@ -259,41 +270,45 @@ describe("load", () => {
       assert.deepStrictEqual(first(flagged, ["proxy"]), Option.none())
     }).pipe(Effect.provide(NodeServices.layer)))
 
-  it.effect("reads the user's file on macOS from ~/.config, or else from ~/Library/Preferences", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const home = yield* fileSystem.makeTempDirectoryScoped()
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
-      const macOS = { platform: "darwin", home } as const
-      const preferences = join(home, "Library", "Preferences", "xrio")
-      yield* fileSystem.makeDirectory(preferences, { recursive: true })
-      yield* fileSystem.writeFileString(join(preferences, "xrio.yaml"), "maxAge: 1\n")
-      assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), {}, macOS)), [
-        join(preferences, "xrio.yaml")
-      ])
-      yield* fileSystem.makeDirectory(join(home, ".config", "xrio"), { recursive: true })
-      yield* fileSystem.writeFileString(join(home, ".config", "xrio", "xrio.yaml"), "maxAge: 2\n")
-      assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), {}, macOS)), [
-        join(home, ".config", "xrio", "xrio.yaml")
-      ])
-      // On Linux, as on macOS, ~/.config is read; ~/Library/Preferences on macOS alone.
-      const linux = { platform: "linux", home } as const
-      assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), {}, linux)), [
-        join(home, ".config", "xrio", "xrio.yaml")
-      ])
-      // macOS has no XDG variables of its own: one that names a folder holding a file of its own moves nothing.
-      const elsewhere = yield* fileSystem.makeTempDirectoryScoped()
-      yield* fileSystem.makeDirectory(join(elsewhere, "xrio"), { recursive: true })
-      yield* fileSystem.writeFileString(join(elsewhere, "xrio", "xrio.yaml"), "maxAge: 3\n")
-      assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), { XDG_CONFIG_HOME: elsewhere }, macOS)), [
-        join(home, ".config", "xrio", "xrio.yaml")
-      ])
-      assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), { XDG_CONFIG_HOME: elsewhere }, linux)), [
-        join(elsewhere, "xrio", "xrio.yaml")
-      ])
-      yield* fileSystem.remove(join(home, ".config"), { recursive: true })
-      assert.deepStrictEqual(yield* loadIn(directory, Option.none(), {}, linux), [])
-    }).pipe(Effect.provide(NodeServices.layer)))
+  // A macOS place is given this machine's folders, which on Windows are no paths macOS's rules read as absolute.
+  it.effect.skipIf(process.platform === "win32")(
+    "reads the user's file on macOS from ~/.config, or else from ~/Library/Preferences",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const home = yield* fileSystem.makeTempDirectoryScoped()
+        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const macOS = { platform: "darwin", home } as const
+        const preferences = join(home, "Library", "Preferences", "xrio")
+        yield* fileSystem.makeDirectory(preferences, { recursive: true })
+        yield* fileSystem.writeFileString(join(preferences, "xrio.yaml"), "maxAge: 1\n")
+        assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), {}, macOS)), [
+          join(preferences, "xrio.yaml")
+        ])
+        yield* fileSystem.makeDirectory(join(home, ".config", "xrio"), { recursive: true })
+        yield* fileSystem.writeFileString(join(home, ".config", "xrio", "xrio.yaml"), "maxAge: 2\n")
+        assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), {}, macOS)), [
+          join(home, ".config", "xrio", "xrio.yaml")
+        ])
+        // On Linux, as on macOS, ~/.config is read; ~/Library/Preferences on macOS alone.
+        const linux = { platform: "linux", home } as const
+        assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), {}, linux)), [
+          join(home, ".config", "xrio", "xrio.yaml")
+        ])
+        // macOS has no XDG variables of its own: one that names a folder holding a file of its own moves nothing.
+        const elsewhere = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.makeDirectory(join(elsewhere, "xrio"), { recursive: true })
+        yield* fileSystem.writeFileString(join(elsewhere, "xrio", "xrio.yaml"), "maxAge: 3\n")
+        assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), { XDG_CONFIG_HOME: elsewhere }, macOS)), [
+          join(home, ".config", "xrio", "xrio.yaml")
+        ])
+        assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), { XDG_CONFIG_HOME: elsewhere }, linux)), [
+          join(elsewhere, "xrio", "xrio.yaml")
+        ])
+        yield* fileSystem.remove(join(home, ".config"), { recursive: true })
+        assert.deepStrictEqual(yield* loadIn(directory, Option.none(), {}, linux), [])
+      }).pipe(Effect.provide(NodeServices.layer))
+  )
 
   it.effect("trusts the user's own file in its own folder, reached by any path, as when a link leads to it", () =>
     Effect.gen(function*() {
@@ -304,7 +319,7 @@ describe("load", () => {
       yield* fileSystem.writeFileString(join(home, "dotfiles", "xrio", "xrio.yaml"), "maxAge: 1\n")
       yield* fileSystem.makeDirectory(join(home, ".config"))
       yield* fileSystem.symlink(join(home, "dotfiles", "xrio"), join(home, ".config", "xrio"))
-      const place = { platform: "linux", home } as const
+      const place = { platform: process.platform, home }
       for (const directory of [join(home, ".config", "xrio"), join(home, "dotfiles", "xrio"), home]) {
         const files = yield* loadIn(directory, Option.none(), {}, place)
         // Read once, as the user's own, by the user's own path, which only the user can change, not by the working
@@ -340,21 +355,32 @@ describe("load", () => {
           [Option.some(`${root}/work/${relative}`), {}]
         ] as const
       ) {
-        const files = yield* loadIn(join(root, "work"), flagged, env)
-        assert.deepStrictEqual(first(files, ["maxAge"]), Option.some(7))
+        if (readsUpByText) {
+          // There work/link/.. is work, which holds no xrio.yaml.
+          const refused = yield* Effect.flip(loadIn(join(root, "work"), flagged, env))
+          assert.include(refused.message, "No config file at")
+        } else {
+          const files = yield* loadIn(join(root, "work"), flagged, env)
+          assert.deepStrictEqual(first(files, ["maxAge"]), Option.some(7))
+        }
       }
-      // The user's own file, from an XDG_CONFIG_HOME with .. after a link: settings/xrio/xrio.yaml.
+      // The user's own file, from an XDG_CONFIG_HOME with .. after a link: settings/xrio/xrio.yaml, or on Windows
+      // work/xrio/xrio.yaml, which is not there.
       yield* fileSystem.makeDirectory(join(root, "settings", "xrio"))
       yield* fileSystem.writeFileString(join(root, "settings", "xrio", "xrio.yaml"), "maxAge: 8\n")
       const user = yield* loadIn(join(root, "work"), Option.none(), { XDG_CONFIG_HOME: `${root}/work/link/..` })
-      assert.deepStrictEqual(first(user, ["maxAge"]), Option.some(8))
-      // And still the user's own, trusted, when xrio runs in its folder, as the system finds that folder.
+      assert.deepStrictEqual(first(user, ["maxAge"]), readsUpByText ? Option.none() : Option.some(8))
+      // And still the user's own, trusted, when xrio runs in its folder, as the system finds that folder; on
+      // Windows, the working directory's own file, since the user's is elsewhere.
       const inItsFolder = yield* loadIn(join(root, "settings", "xrio"), Option.none(), {
         XDG_CONFIG_HOME: `${root}/work/link/..`
       })
-      assert.deepStrictEqual(inItsFolder.map(({ path, role }) => ({ path, role })), [
-        { path: `${root}/work/link/../xrio/xrio.yaml`, role: "user" }
-      ])
+      assert.deepStrictEqual(
+        inItsFolder.map(({ path, role }) => ({ path, role })),
+        readsUpByText
+          ? [{ path: join(root, "settings", "xrio", "xrio.yaml"), role: "folder" }]
+          : [{ path: `${root}/work/link/../xrio/xrio.yaml`, role: "user" }]
+      )
     }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("reads no file when none is found, and refuses a file --config or XRIO_CONFIG names that is not there", () =>

@@ -6,7 +6,7 @@ import { libraryInto } from "@xrio-dev/engine/test/BuildFolder"
 import { Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect"
 import { createHmac } from "node:crypto"
 import { mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve, sep } from "node:path"
 import { EngineSettings, settingsDigestLabel } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { SettingsDiffer } from "../src/EngineConnection.ts"
@@ -31,10 +31,11 @@ const key = Redacted.make("A".repeat(43))
 const proxy = "http://user-session-1:secret@proxy.test:8080"
 const webhookSecret = `whsec_${Buffer.alloc(32, 8).toString("base64")}`
 
-const workingDirectory = "/nonexistent-work"
+/** A working directory that does not exist, absolute on this system: on Windows, on the current drive. */
+const workingDirectory = resolve("/nonexistent-work")
 
-/** Where the settings are read: a working directory and a home folder that do not exist, on Linux. */
-const place = { workingDirectory, platform: "linux", home: "/nonexistent-home" } as const
+/** Where the settings are read: a working directory and a home folder that do not exist, on this system. */
+const place = { workingDirectory, platform: process.platform, home: resolve("/nonexistent-home") }
 
 /**
  * The settings `xrio` reads with the command line `args` and the variables
@@ -107,7 +108,7 @@ describe("comparable", () => {
           "secret",
           "proxy.test",
           "10.0.0.1",
-          "/nonexistent-home",
+          place.home,
           webhookSecret.slice("whsec_".length)
         ]
       ) {
@@ -316,7 +317,7 @@ describe("engineVariables", () => {
           "--webhook-allow",
           "hooks.internal",
           "--state-directory",
-          "/var/xrio/state"
+          resolve("/var/xrio/state")
         ],
         { XRIO_SITE_MAX_IN_FLIGHT: "3", XRIO_PROXY: proxy, XRIO_WEBHOOK_SECRET: webhookSecret }
       )
@@ -364,7 +365,7 @@ describe("engineVariables", () => {
         comparable(engine, key, Option.none()),
         comparable(reads, key, Option.none())
       )
-      assert.strictEqual(valuesOf(engine).locationDatabase, `${workingDirectory}/relative/location.mmdb`)
+      assert.strictEqual(valuesOf(engine).locationDatabase, `${workingDirectory}${sep}relative/location.mmdb`)
     }))
 })
 

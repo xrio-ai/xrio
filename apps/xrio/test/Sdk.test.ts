@@ -7,6 +7,7 @@ import { Batcher, Crawler, JobQueue, Jobs, Playbook, Site, Storage, Telemetry } 
 import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { crawlWebhooks } from "@xrio-dev/engine/test/CrawlWebhooks"
 import { macosOnLinux } from "@xrio-dev/engine/test/OsRefusals"
+import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { eventually, listen, unusedPort } from "@xrio-dev/engine/test/Servers"
 import {
   Array as Arr,
@@ -1070,11 +1071,15 @@ const collected = async <A>(items: AsyncIterable<A>): Promise<ReadonlyArray<A>> 
   return all
 }
 
-/** A state directory of the test's own whose key file holds `text`, made private as the Engine makes its own. */
+/**
+ * A state directory of the test's own whose key file holds `text`, made
+ * private as the Engine makes its own: opened as the Engine opens one, so
+ * that on Windows the key file takes the private folder's access list.
+ */
 const stateDirectoryWith = (text: string) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    const directory = yield* fileSystem.makeTempDirectoryScoped()
+    const directory = yield* openedStateDirectory
     yield* fileSystem.writeFileString(join(directory, "engine.key"), text, { mode: 0o600 })
     return directory
   })
@@ -6035,8 +6040,8 @@ describe("The SDK's clients", () => {
       const url = `http://127.0.0.1:${unusedPort}`
       const notAKey = "not-a-key-but-a-secret-of-the-users"
       const holdsNone = yield* stateDirectoryWith(notAKey)
-      const missing = yield* fileSystem.makeTempDirectoryScoped()
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const missing = yield* openedStateDirectory
+      const directory = yield* openedStateDirectory
       yield* fileSystem.makeDirectory(join(directory, "engine.key"))
       for (
         const [stateDirectory, reason] of [

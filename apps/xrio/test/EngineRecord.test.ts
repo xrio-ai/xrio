@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Effect, Exit, FileSystem, Scope } from "effect"
 import { spawn, spawnSync } from "node:child_process"
 import { readdirSync, readlinkSync, writeFileSync } from "node:fs"
@@ -11,12 +11,14 @@ import { join } from "node:path"
 import { createInterface } from "node:readline"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
+import { assertPrivateFile, letOthers, loosenedWords, modeOf } from "./PrivateEntries.ts"
 
-/** A state directory of the test's own, resolved as Storage resolves one. */
-const stateDirectory = Effect.flatMap(
-  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  systemPath
-)
+/**
+ * A state directory of the test's own, opened as an Engine opens one, so
+ * that it is private, and on Windows passes its access list on to what is
+ * made in it, and resolved as Storage resolves one.
+ */
+const stateDirectory = openedStateDirectory
 
 const record = { pid: 4242, url: "http://127.0.0.1:43517" }
 
@@ -57,9 +59,6 @@ const lockFor = (directory: string, ms: number) =>
     )
   )
 
-const modeOf = (path: string) =>
-  Effect.map(Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.stat(path)), (info) => info.mode & 0o777)
-
 describe("EngineRecord", () => {
   it.effect("finds no Engine on a state directory none holds, then one starting, then one running, then none", () =>
     Effect.gen(function*() {
@@ -72,8 +71,8 @@ describe("EngineRecord", () => {
       yield* EngineRecord.publish(directory, record)
       assert.deepStrictEqual(yield* EngineRecord.look(directory), { _tag: "Running", record })
       const file = join(directory, EngineRecord.recordFileName)
-      assert.strictEqual(yield* modeOf(file), 0o600)
-      assert.strictEqual(yield* modeOf(join(directory, EngineRecord.lockFileName)), 0o600)
+      yield* assertPrivateFile(file)
+      yield* assertPrivateFile(join(directory, EngineRecord.lockFileName))
       yield* Scope.close(scope, Exit.void)
       assert.deepStrictEqual(yield* EngineRecord.look(directory), { _tag: "None" })
       assert.isFalse(yield* fileSystem.exists(file))
@@ -201,20 +200,26 @@ describe("EngineRecord", () => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const directory = yield* stateDirectory
+      // A mode a hold would change; on Windows, where a folder's mode is its read-only attribute alone, the one Node
+      // gives.
       yield* fileSystem.chmod(directory, 0o755)
+      const folderMode = yield* modeOf(directory)
       assert.deepStrictEqual(yield* EngineRecord.look(directory), { _tag: "None" })
       assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
-      assert.strictEqual(yield* modeOf(directory), 0o755)
+      assert.strictEqual(yield* modeOf(directory), folderMode)
       // With a lock file no Engine holds, as one a stopped Engine left: still nothing written.
       const lock = join(directory, EngineRecord.lockFileName)
       yield* fileSystem.writeFileString(lock, "", { mode: 0o644 })
+      const lockMode = yield* modeOf(lock)
       assert.deepStrictEqual(yield* EngineRecord.look(directory), { _tag: "None" })
       assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [EngineRecord.lockFileName])
-      assert.strictEqual(yield* modeOf(lock), 0o644)
+      assert.strictEqual(yield* modeOf(lock), lockMode)
       assert.strictEqual((yield* fileSystem.stat(lock)).size, 0n)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect.skipIf(process.getuid?.() === 0)(
+  // A umask and a mode that take the owner's read away are POSIX's: on Windows a mode is a file's read-only
+  // attribute alone, and the file takes its access list from the private folder.
+  it.effect.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "takes a lock file a start stopped before it set the file's mode left with none",
     () =>
       Effect.gen(function*() {
@@ -236,6 +241,7 @@ describe("EngineRecord", () => {
       const elsewhere = join(yield* stateDirectory, "elsewhere.lock")
       yield* fileSystem.writeFileString(elsewhere, "")
       yield* fileSystem.chmod(elsewhere, 0o644)
+      const mode = yield* modeOf(elsewhere)
       yield* fileSystem.symlink(elsewhere, join(directory, EngineRecord.lockFileName))
       const refused = yield* Effect.flip(Effect.scoped(EngineRecord.hold(directory)))
       assert.strictEqual(refused._tag, "EngineRecordUnavailable")
@@ -244,27 +250,32 @@ describe("EngineRecord", () => {
         "it is a symbolic link, not a file"
       )
       // Neither its mode nor anything else of the file it names was changed.
-      assert.strictEqual(yield* modeOf(elsewhere), 0o644)
+      assert.strictEqual(yield* modeOf(elsewhere), mode)
       const looked = yield* Effect.flip(EngineRecord.look(directory))
       assert.include(looked.reason, "it is a symbolic link, not a file")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("leaves a record in place when the folder at its path no longer holds the lock file this hold took", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const parent = yield* stateDirectory
-      const directory = join(parent, "state")
-      yield* fileSystem.makeDirectory(directory)
-      const scope = yield* Scope.make()
-      yield* EngineRecord.hold(directory).pipe(Scope.provide(scope))
-      // The folder moved aside, and another put at its path, with another Engine's record in it.
-      yield* fileSystem.rename(directory, join(parent, "moved"))
-      yield* fileSystem.makeDirectory(directory)
-      yield* fileSystem.writeFileString(join(directory, EngineRecord.lockFileName), "")
-      yield* fileSystem.writeFileString(join(directory, EngineRecord.recordFileName), JSON.stringify(record))
-      yield* Scope.close(scope, Exit.void)
-      assert.isTrue(yield* fileSystem.exists(join(directory, EngineRecord.recordFileName)))
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  // Windows renames no folder while a file in it is open, as the lock is while it is held, so no other folder can
+  // be put at the state directory's path while an Engine runs there.
+  it.effect.skipIf(process.platform === "win32")(
+    "leaves a record in place when the folder at its path no longer holds the lock file this hold took",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* stateDirectory
+        const directory = join(parent, "state")
+        yield* fileSystem.makeDirectory(directory)
+        const scope = yield* Scope.make()
+        yield* EngineRecord.hold(directory).pipe(Scope.provide(scope))
+        // The folder moved aside, and another put at its path, with another Engine's record in it.
+        yield* fileSystem.rename(directory, join(parent, "moved"))
+        yield* fileSystem.makeDirectory(directory)
+        yield* fileSystem.writeFileString(join(directory, EngineRecord.lockFileName), "")
+        yield* fileSystem.writeFileString(join(directory, EngineRecord.recordFileName), JSON.stringify(record))
+        yield* Scope.close(scope, Exit.void)
+        assert.isTrue(yield* fileSystem.exists(join(directory, EngineRecord.recordFileName)))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect("names why a holder's record cannot be read when it refuses a second hold", () =>
     Effect.gen(function*() {
@@ -300,20 +311,23 @@ describe("EngineRecord", () => {
       yield* EngineRecord.hold(directory)
       const recordFile = join(directory, EngineRecord.recordFileName)
       yield* fileSystem.writeFileString(recordFile, JSON.stringify(record))
-      yield* fileSystem.chmod(recordFile, 0o666)
+      yield* letOthers(recordFile, "change")
       const loose = yield* Effect.flip(EngineRecord.look(directory))
       assert.strictEqual(loose.path, recordFile)
-      assert.include(loose.reason, "others may change it (mode 0666)")
+      assert.include(loose.reason, "others may change it")
+      assert.include(loose.reason, loosenedWords("change"))
       const other = yield* stateDirectory
       const lockFile = join(other, EngineRecord.lockFileName)
       yield* fileSystem.writeFileString(lockFile, "")
-      yield* fileSystem.chmod(lockFile, 0o666)
+      yield* letOthers(lockFile, "change")
       const looseLock = yield* Effect.flip(EngineRecord.look(other))
       assert.strictEqual(looseLock.path, lockFile)
-      assert.include(looseLock.reason, "others may change it (mode 0666)")
+      assert.include(looseLock.reason, "others may change it")
+      assert.include(looseLock.reason, loosenedWords("change"))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect.skipIf(process.getuid?.() === 0)(
+  // A mode that takes the owner's read away is POSIX's: on Windows a mode is a file's read-only attribute alone.
+  it.effect.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "takes a lock file it cannot read for one that cannot be looked at, not a free one",
     () =>
       Effect.gen(function*() {
@@ -346,18 +360,23 @@ describe("EngineRecord", () => {
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("refuses a lock file taken for another user's, though its mode would pass", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const another = (process.geteuid?.() ?? 0) + 1
-      // This user's own files, taken for another user's: the check is by owner, read from the entry itself.
-      const directory = yield* stateDirectory
-      yield* fileSystem.writeFileString(join(directory, EngineRecord.lockFileName), "", { mode: 0o600 })
-      const lock = yield* Effect.flip(EngineRecord.look(directory, { owner: another }))
-      assert.include(lock.reason, "it belongs to another user")
-      const held = yield* Effect.flip(Effect.scoped(EngineRecord.hold(directory, { owner: another })))
-      assert.include(held._tag === "EngineRecordUnavailable" ? held.reason : "", "it belongs to another user")
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  // An owner by user id is POSIX's: on Windows the access list names who may read or change a file, which
+  // "refuses a lock file or a record that others may change" holds there.
+  it.effect.skipIf(process.platform === "win32")(
+    "refuses a lock file taken for another user's, though its mode would pass",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const another = (process.geteuid?.() ?? 0) + 1
+        // This user's own files, taken for another user's: the check is by owner, read from the entry itself.
+        const directory = yield* stateDirectory
+        yield* fileSystem.writeFileString(join(directory, EngineRecord.lockFileName), "", { mode: 0o600 })
+        const lock = yield* Effect.flip(EngineRecord.look(directory, { owner: another }))
+        assert.include(lock.reason, "it belongs to another user")
+        const held = yield* Effect.flip(Effect.scoped(EngineRecord.hold(directory, { owner: another })))
+        assert.include(held._tag === "EngineRecordUnavailable" ? held.reason : "", "it belongs to another user")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect.skipIf(process.platform !== "linux")(
     "closes its SQLite connection when the lock file is not a database",
