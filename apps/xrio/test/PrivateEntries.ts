@@ -14,6 +14,18 @@ export const modeOf = (path: string) =>
   Effect.map(Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.stat(path)), (info) => info.mode & 0o777)
 
 /**
+ * Who may do what with `file`, as this system keeps it: its mode; or on
+ * Windows, where the mode says nothing of who may read, its access list,
+ * with this user (`PrivateFile.windowsAccess`). A case that refuses a file
+ * compares it before and after, to show the refusal left it as it was.
+ */
+export const accessOf = (file: string) =>
+  Effect.gen(function*() {
+    const windows = yield* PrivateFile.windowsAccess(file)
+    return windows === undefined ? { mode: yield* modeOf(file) } : { windows }
+  })
+
+/**
  * That `file` is private to this user as the Engine keeps its files: mode
  * `0600`; or on Windows, where Node gives a mode that keeps no one out, an
  * access list that lets no other account read or change it

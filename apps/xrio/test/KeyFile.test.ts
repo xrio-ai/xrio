@@ -10,7 +10,7 @@ import { dirname, join } from "node:path"
 import { format } from "node:util"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as KeyFileProcess from "./KeyFileProcess.ts"
-import { assertPrivateFile, letOthers, type Loosened, loosenedWords, modeOf } from "./PrivateEntries.ts"
+import { accessOf, assertPrivateFile, letOthers, type Loosened, loosenedWords, modeOf } from "./PrivateEntries.ts"
 import { underUmask } from "./Umask.ts"
 
 /** Runs `effect`, and gives its result with the messages it logged. */
@@ -142,6 +142,7 @@ describe("KeyFile.ensure", () => {
         const key = yield* KeyFileProcess.ensureOpened(stateDirectory)
         const file = join(stateDirectory, KeyFile.fileName)
         yield* letOthers(file, loosened)
+        const loosenedAccess = yield* accessOf(file)
         // Through the folder already opened: on Windows a reopening refuses the folder first, since an entry in it
         // now has a list of its own.
         const error = yield* Effect.flip(KeyFile.ensure(stateDirectory))
@@ -150,6 +151,7 @@ describe("KeyFile.ensure", () => {
         assert.include(error.reason, "remove it")
         assert.notInclude(error.reason, Redacted.value(key))
         assert.strictEqual(yield* fileSystem.readFileString(file), `${Redacted.value(key)}\n`)
+        assert.deepStrictEqual(yield* accessOf(file), loosenedAccess)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
   }
 
@@ -403,12 +405,13 @@ describe("KeyFile.ensure", () => {
         const file = join(stateDirectory, KeyFile.fileName)
         // Its own file, taken for another user's: the check is by owner, read through the handle the key is read from.
         const another = (process.geteuid?.() ?? 0) + 1
+        const access = yield* accessOf(file)
         const error = yield* Effect.flip(KeyFileProcess.ensureOpened(stateDirectory, { owner: another }))
         assert.include(error.reason, "it belongs to another user")
         assert.include(error.reason, "remove it")
         assert.notInclude(error.reason, Redacted.value(key))
         assert.strictEqual(yield* fileSystem.readFileString(file), `${Redacted.value(key)}\n`)
-        assert.strictEqual(yield* modeOf(file), 0o600)
+        assert.deepStrictEqual(yield* accessOf(file), access)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 })
