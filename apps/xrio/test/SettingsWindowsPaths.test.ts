@@ -4,7 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { WindowsEntryCalls, WindowsSecurity } from "@xrio-dev/engine"
 import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { servedPipe } from "@xrio-dev/engine/test/ServedPipe"
-import { Duration, Effect, Option, Result } from "effect"
+import { ConfigProvider, Duration, Effect, Option, Result } from "effect"
 import { execFile } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -12,7 +12,7 @@ import { join, win32 } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { folderNameOf, nameOf } from "xrio-contract/windows"
-import { Place } from "../src/ConfigFile.ts"
+import { load, Place } from "../src/ConfigFile.ts"
 import { browserFileOf, engineOptionsFor, valuesOf } from "../src/Settings.ts"
 import { settingsReadOrProblem } from "./ReadSettings.ts"
 
@@ -124,6 +124,18 @@ const systemRoot = { SystemRoot: process.env["SystemRoot"] ?? "C:\\Windows" }
 const linkAtEnd = (ownFolder: boolean) =>
   "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is not read before the "
   + `path is resolved: name ${ownFolder ? "the folder it leads to" : "what it leads to"}`
+
+/**
+ * What reading the config files ends with in `root`, which is also the home folder, as `xrio` reads them on Windows,
+ * with `flagged` as `--config` and `env` as the variables, as `outcomeOf` gives it.
+ */
+const configIn = (root: string, flagged: Option.Option<string>, env: Readonly<Record<string, string>> = {}) =>
+  outcomeOf(
+    Effect.map(
+      load(flagged, [], { workingDirectory: root, platform: "win32", home: root }),
+      (files) => files.map(({ path, role }) => ({ path, role }))
+    ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { ...env } })))
+  )
 
 describe.runIf(onWindows)("path settings and the browser's lookup, held to Windows' reading", () => {
   it.effect("refuse a pipe named as the browser directory, and a link to one, as the settings are read, connecting to none", () =>
@@ -359,6 +371,59 @@ describe.runIf(onWindows)("path settings and the browser's lookup, held to Windo
             engineOptionsIn(root, ["--browser", join(root, "chrome.exe"), "--location-database", database])
           ),
           `The location database ${database} cannot be used: ${yield* ruleOf(database, nameOf)}`
+        )
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuse a config file named as a pipe, or as a link to one, by --config or XRIO_CONFIG, connecting to none", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      const pipe = yield* pipeOfOwn("config")
+      const link = join(root, "linked.yaml")
+      symlinkSync(pipe.path, link, "file")
+      const ends = [
+        yield* configIn(root, Option.some(pipe.path)),
+        yield* configIn(root, Option.none(), { XRIO_CONFIG: pipe.path }),
+        yield* configIn(root, Option.some(link)),
+        yield* configIn(root, Option.none(), { XRIO_CONFIG: link })
+      ]
+      yield* connectionTime
+      assert.strictEqual(pipe.served.connections(), 0)
+      const pipeRefused = `The config file ${pipe.path} cannot be read: ${yield* ruleOf(pipe.path, nameOf)}`
+      const linkRefused = `The config file ${link} cannot be read: ${linkAtEnd(false)}`
+      assert.deepStrictEqual(ends, [pipeRefused, pipeRefused, linkRefused, linkRefused])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuse a working directory's xrio.yaml that is a link to a pipe, beside the user's own file or none, connecting to none", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      const pipe = yield* pipeOfOwn("folder-config")
+      const inFolder = join(root, "xrio.yaml")
+      symlinkSync(pipe.path, inFolder, "file")
+      const refused = `The config file ${inFolder} cannot be read: ${linkAtEnd(false)}`
+      // None of the user's own: the working directory's file is read at once.
+      const alone = yield* configIn(root, Option.none())
+      // The user's own file found first: the working directory's is compared with it before it is read.
+      const own = join(root, ".config", "xrio", "xrio.yaml")
+      mkdirSync(join(root, ".config", "xrio"), { recursive: true })
+      writeFileSync(own, "{}\n")
+      const besideOwn = yield* configIn(root, Option.none())
+      yield* connectionTime
+      assert.strictEqual(pipe.served.connections(), 0)
+      assert.deepStrictEqual([alone, besideOwn], [refused, refused])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuse a config file written with a separator at the end, on a drive and through a share", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      writeFileSync(join(root, "named.yaml"), "{}\n")
+      // Through a share Windows opens a file by a name with a separator at its end; refused before anything opens it.
+      const share = `\\\\localhost\\${root[0]}$\\${root.slice(3)}`
+      for (const base of [root, share]) {
+        const named = `${join(base, "named.yaml")}\\`
+        assert.strictEqual(
+          yield* configIn(root, Option.some(named)),
+          `The config file ${named} cannot be read: ${yield* ruleOf(named, nameOf)}`
         )
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

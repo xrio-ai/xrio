@@ -115,20 +115,33 @@ const isMapping = (value: unknown): value is Readonly<Record<string, unknown>> =
   Predicate.isObject(value) && (Object.getPrototypeOf(value) === Object.prototype)
 
 /**
+ * On Windows, the config file `path` as the door of a file a setting names
+ * reads it (`Storage.systemPath`), before anything opens or looks at it: a
+ * pipe's or a device's name, a separator at its end and a link or a junction
+ * at its end are refused there, since opening a pipe's name connects to
+ * whatever process serves it, and a look at a link opens what it leads to.
+ * A path the door cannot resolve is given as written, for the read to say
+ * what is there. Elsewhere `path` as written.
+ */
+const atWindowsDoor = Effect.fn("ConfigFile.atWindowsDoor")(function*(path: string) {
+  if (process.platform !== "win32") return path
+  return yield* Storage.systemPath(path).pipe(
+    Effect.catchTags({
+      RefusedAtDoor: (refused) =>
+        Effect.fail(new SettingProblem({ message: `The config file ${path} cannot be read: ${refused.reason}` })),
+      StorageUnavailable: () => Effect.succeed(path)
+    })
+  )
+})
+
+/**
  * The file's text, or none when nothing is at `path`; any other failure to
- * read it, such as a folder there or a file it may not read, is a problem.
- * On Windows, a path Windows would not open as written, as a pipe's or a
- * device's name, is a problem before anything opens it
- * (`Storage.windowsProblemOf`): opening a pipe's name connects to whatever
- * process serves it.
+ * read it, such as a folder there or a file it may not read, is a problem,
+ * and so, on Windows, is a path its door refuses (`atWindowsDoor`).
  */
 const readIfThere = Effect.fn("ConfigFile.readIfThere")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const problem = yield* Storage.windowsProblemOf(path)
-  if (problem !== undefined) {
-    return yield* new SettingProblem({ message: `The config file ${path} cannot be read: ${problem}` })
-  }
-  return yield* fileSystem.readFileString(path).pipe(
+  return yield* fileSystem.readFileString(yield* atWindowsDoor(path)).pipe(
     Effect.map(Option.some),
     Effect.catchTag("PlatformError", (error) =>
       error.reason._tag === "NotFound"
@@ -153,11 +166,15 @@ const fromWorkingDirectory = (workingDirectory: string, path: string) =>
  * Which file `path` is, as the system finds it: its device and its inode,
  * read with `stat`, which follows each symbolic link and `..` as the system
  * does, as the read does; `fs.realpath` would resolve `..` first, by the
- * text. None when there is no file, or the system gives no inode.
+ * text. None when there is no file, or the system gives no inode, and on
+ * Windows for a path its door refuses (`atWindowsDoor`), which is not looked
+ * at, and whose read then refuses it.
  */
 const identityOf = Effect.fn("ConfigFile.identityOf")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const info = yield* fileSystem.stat(path).pipe(Effect.option)
+  const opened = yield* atWindowsDoor(path).pipe(Effect.option)
+  if (Option.isNone(opened)) return Option.none<string>()
+  const info = yield* fileSystem.stat(opened.value).pipe(Effect.option)
   return Option.flatMap(info, ({ dev, ino }) => Option.map(ino, (inode) => `${dev}:${inode}`))
 })
 

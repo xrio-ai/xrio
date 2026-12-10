@@ -2,9 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, FileSystem, Option, Redacted } from "effect"
-import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
-import { createServer } from "node:net"
 import { join, sep } from "node:path"
 import { keyText, load, Place } from "../src/ConfigFile.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
@@ -264,44 +262,6 @@ describe("path settings", () => {
         }
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
-
-  // Where a pipe can be served: opening its name, as a read of the file would, connects to the process serving it.
-  it.effect.skipIf(process.platform !== "win32")(
-    "refuse on Windows a config file named by a pipe's name, before anything opens it",
-    () =>
-      Effect.gen(function*() {
-        const { root } = yield* folders
-        let connections = 0
-        const pipe = `\\\\.\\pipe\\xrio-config-${randomUUID()}`
-        const server = createServer((socket) => {
-          connections++
-          socket.end()
-        })
-        yield* Effect.acquireRelease(
-          Effect.callback<void>((resume) => {
-            server.listen(pipe, () => resume(Effect.void))
-          }),
-          () =>
-            Effect.callback<void>((resume) => {
-              server.close(() => resume(Effect.void))
-            })
-        )
-        const place = { workingDirectory: root, platform: "win32" as const, home: root }
-        for (
-          const [by, flagged, env] of [
-            ["--config", Option.some(pipe), {}],
-            ["XRIO_CONFIG", Option.none(), { XRIO_CONFIG: pipe }]
-          ] as const
-        ) {
-          const message = yield* Effect.flip(load(flagged, [], place)).pipe(
-            Effect.map((problem) => problem.message),
-            Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))
-          )
-          assert.match(message, /^The config file .* cannot be read: /u, by)
-        }
-        assert.strictEqual(connections, 0, "a read connected to the pipe")
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
-  )
 
   // A link to a file asks for a privilege on Windows, where no program is known by the name it is started by.
   it.effect.skipIf(process.platform === "win32")(
