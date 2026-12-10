@@ -1445,7 +1445,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("load", (it) => {
       const directory = yield* libraryWith(files)
       const error = yield* Effect.flip(load(directory, version))
       assert.strictEqual(error._tag, "PersonaLibraryError")
-      assert.include(error.reason, reason)
+      // Where the decoder refused the entry, its words, which can quote the file, are apart from the reason.
+      assert.include(error.content ?? error.reason, reason)
+      if (error.content !== undefined) assert.strictEqual(error.reason, "this release cannot read it")
     }))
 
   it.effect("finds a device to probe the browser with, and fails for an empty library", () =>

@@ -13,6 +13,7 @@ import {
   Storage,
   WebhookPost
 } from "@xrio-dev/engine"
+import { executableOfBuildCarrying } from "@xrio-dev/engine/test/BuildFolder"
 import { Effect, FileSystem, Option, Path } from "effect"
 import { urlSecretsLeftOut } from "xrio-contract"
 import { startOutput, startProblem } from "../src/FetchCommand.ts"
@@ -130,6 +131,19 @@ describe("startProblem", () => {
         `The Persona library's ${path.dirname(folder)}${path.sep}build ${urlSecretsLeftOut} does not fit this `
           + "browser: it holds no entries"
       )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("names what the decoder said of an entry it could not read, which a Session's refusal leaves out", () =>
+    Effect.gen(function*() {
+      // The Engine's own library, each entry with a key this release does not know.
+      const build = yield* executableOfBuildCarrying((entry) => ({ ...entry, laterField: true }))
+      const version = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
+      const refused = yield* Effect.flip(SessionPool.buildLibrary(build, version))
+      const clause = SessionPool.libraryRefusal(refused)
+      assert.match(clause, /^the Persona library's [^ ]+\.json does not fit this browser: this release cannot read it$/)
+      const line = startProblem(refused, input)
+      assert.isTrue(line.startsWith(`${sentence(clause)}: `), line)
+      assert.include(line, "laterField")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it("names the Node the Engine needs where it has no node:ffi, and why", () => {

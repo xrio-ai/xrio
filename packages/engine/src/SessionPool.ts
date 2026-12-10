@@ -659,7 +659,9 @@ export const presentsPersonasOn = (platform: NodeJS.Platform): boolean => platfo
  * Why a build's Persona library was refused, as a clause: the entry refused
  * and why, which the library's error gives in place of a message. The entry
  * can be the library's folder, beside the browser's path, and the reason can
- * repeat it, so both are cut as a launch's message cuts that path. A
+ * repeat it, so both are cut as a launch's message cuts that path. What the
+ * decoder said of the file's content, which can quote its keys and values,
+ * is left out, since a Session's refusal reaches a client of the Engine. A
  * Session's refusal and `xrio`'s line for an Engine that could not start
  * both say it so.
  */

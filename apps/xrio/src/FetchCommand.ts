@@ -146,7 +146,8 @@ export const startProblem = (
     case "InvalidWebhookAllowEntry":
       return allowProblem(error.entry, reads.webhookAllow)
     case "PersonaLibraryError":
-      return sentence(SessionPool.libraryRefusal(error))
+      // What the decoder said of the file is for the person who installed the build, whose files they are.
+      return `${sentence(SessionPool.libraryRefusal(error))}${error.content === undefined ? "" : `: ${error.content}`}`
     case "InvalidSiteLimits":
       return `The Site limits cannot be used: ${error.reason}`
     case "InvalidBrowserLimits":
