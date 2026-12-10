@@ -1240,8 +1240,9 @@ const flaggedSettings = {
     schema: SearchBackendName,
     description: `The Search Backend a Search whose request names none searches on, and no other: `
       + `${SearchBackendName.literals.slice(0, -1).join(", ")} or ${SearchBackendName.literals.at(-1)}; without it, `
-      + `the Engine's own, in which case a Search its site refuses, or whose results page cannot be read, is tried `
-      + `once more on another backend`
+      + `the Engine's own, in which case a Search its site refuses, whose results page cannot be read, or whose `
+      + `results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried once `
+      + `more on another backend`
   })
 }
 
