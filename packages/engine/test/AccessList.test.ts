@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Arbitrary, Effect, Schema } from "effect"
-import { execFileSync, spawn } from "node:child_process"
+import { spawn } from "node:child_process"
 import {
   linkSync,
   mkdirSync,
@@ -20,6 +20,8 @@ import { user } from "xrio-contract/test/StandIns"
 import { fromWindows, keepsOwnerOut, problemOf } from "xrio-contract/windows"
 import * as AccessList from "../src/AccessList.ts"
 import { icacls } from "./Icacls.ts"
+import { startingOnlyIcaclsAndNode } from "./RecordingStarts.ts"
+import * as WindowsCalls from "./WindowsCalls.ts"
 
 /**
  * The table of the folder that holds a state directory or a browser
@@ -659,26 +661,6 @@ describe("AccessList.folderListProblem, for every list", () => {
   )
 })
 
-/** Runs `script` in Windows PowerShell, given as its own text, so that nothing between reads it. */
-const powershell = (script: string) =>
-  execFileSync(
-    win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-    ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-    { windowsHide: true, stdio: "ignore" }
-  )
-
-/** Sets the list `text` on the folder or file at `path`, through .NET, as a user may. */
-const setList = (path: string, kind: "Directory" | "File", text: string) =>
-  powershell(
-    [
-      "$ErrorActionPreference = 'Stop'",
-      `$path = '${path}'`,
-      `$security = [System.IO.${kind}]::GetAccessControl($path)`,
-      `$security.SetSecurityDescriptorSddlForm('${text}')`,
-      `[System.IO.${kind}]::SetAccessControl($path, $security)`
-    ].join("\n")
-  )
-
 /**
  * A program that changes the files of the folder its argument names until
  * it is stopped: `k<n>.result` written, as `y`, under a partial name and
@@ -728,6 +710,8 @@ const problemAt = (path: string) =>
 const privateFolder = (folder: string) => Effect.as(AccessList.makePrivateFolder(folder), folder)
 
 describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
+  startingOnlyIcaclsAndNode()
+
   it.effect("refuses, changing nothing, a folder whose own list grants another account a right, denies one, or lets the owner change it", () =>
     withFolder((parent) =>
       Effect.gen(function*() {
@@ -956,18 +940,12 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
     withFolder((parent) =>
       Effect.gen(function*() {
         const identifier = yield* AccessList.user
-        // Made by .NET's CreateDirectory with the private form's descriptor and nothing set after, so that its list
-        // lacks the mark Windows gives a list passed on automatically: what is made in it still takes the folder's
-        // entries as inherited, which is what the walk judges.
+        // Made with the private form's descriptor and nothing set after, so that its list lacks the mark Windows
+        // gives a list passed on automatically, as a failed marking leaves it: what is made in it still takes the
+        // folder's entries as inherited, which is what the walk judges.
         const folder = join(parent, "described")
-        powershell(
-          [
-            "$ErrorActionPreference = 'Stop'",
-            "$security = New-Object System.Security.AccessControl.DirectorySecurity",
-            `$security.SetSecurityDescriptorSddlForm('${AccessList.privateList(identifier)}')`,
-            `[void][System.IO.Directory]::CreateDirectory('${folder}', $security)`
-          ].join("\n")
-        )
+        assert.isTrue(yield* WindowsCalls.makeUnmarkedFolder(folder, AccessList.privateList(identifier)))
+        assert.deepStrictEqual(yield* WindowsCalls.marksOf(folder), { protected: true, autoInherited: false })
         yield* AccessList.requirePrivate(folder)
         writeFileSync(join(folder, "file"), "x")
         mkdirSync(join(folder, "folder"))
@@ -1059,33 +1037,27 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         writeFileSync(join(parent, "a"), "x")
         icacls(join(parent, "a"), "/grant", "*S-1-5-32-545:(R)")
         // A name of an unpaired surrogate of UTF-16, which Windows keeps and readdir gives with U+FFFD in its place,
-        // made through .NET, which writes the name as Windows holds it.
-        const surrogate = (verb: string) =>
-          powershell(
-            [
-              "$ErrorActionPreference = 'Stop'",
-              `$path = [System.IO.Path]::Combine('${parent}', [string][char]0xD800 + 'key')`,
-              verb === "make" ? "[System.IO.File]::WriteAllText($path, 'x')" : "[System.IO.File]::Delete($path)"
-            ].join("\n")
-          )
-        surrogate("make")
-        try {
-          const listed = readdirSync(parent).find((name) => name !== "a") ?? ""
-          assert.include(listed, "\uFFFD")
-          const why =
-            `${join(parent, listed)} within it has a name that holds U+FFFD, which stands for what could not be `
-            + "read whole, so its own name is not known: rename it"
-          assert.include((yield* Effect.flip(AccessList.requirePrivate(parent))).reason, why)
-          // A sibling of the very name readdir gave, U+FFFD written as itself, which Users may read: refused by the
-          // name alike, before either list is read.
-          writeFileSync(join(parent, listed), "x")
-          icacls(join(parent, listed), "/grant", "*S-1-5-32-545:(R)")
-          assert.deepStrictEqual(readdirSync(parent).filter((name) => name === listed).length, 2)
-          assert.include((yield* Effect.flip(AccessList.requirePrivate(parent))).reason, why)
-          rmSync(join(parent, listed))
-        } finally {
-          surrogate("remove")
-        }
+        // made as Windows holds it.
+        const surrogate = [0xd800, ...Array.from("key", (character) => character.charCodeAt(0))]
+        yield* WindowsCalls.withFileNamed(
+          parent,
+          surrogate,
+          Effect.gen(function*() {
+            const listed = readdirSync(parent).find((name) => name !== "a") ?? ""
+            assert.include(listed, "\uFFFD")
+            const why =
+              `${join(parent, listed)} within it has a name that holds U+FFFD, which stands for what could not be `
+              + "read whole, so its own name is not known: rename it"
+            assert.include((yield* Effect.flip(AccessList.requirePrivate(parent))).reason, why)
+            // A sibling of the very name readdir gave, U+FFFD written as itself, which Users may read: refused by the
+            // name alike, before either list is read.
+            writeFileSync(join(parent, listed), "x")
+            icacls(join(parent, listed), "/grant", "*S-1-5-32-545:(R)")
+            assert.deepStrictEqual(readdirSync(parent).filter((name) => name === listed).length, 2)
+            assert.include((yield* Effect.flip(AccessList.requirePrivate(parent))).reason, why)
+            rmSync(join(parent, listed))
+          })
+        )
         // A name that holds U+FFFD itself is refused alike, since readdir gives the two the same.
         const named = join(parent, "caf\uFFFD")
         writeFileSync(named, "x")
@@ -1106,12 +1078,14 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
           + "which a private folder's list does not hold"
         // A grant to SYSTEM that holds under a condition, on the private form, which nothing in the form needs.
         const system = yield* privateFolder(join(root, "system"))
-        setList(system, "Directory", `${AccessList.privateList(identifier)}(XA;OICI;FA;;;SY;(@User.Project == "a"))`)
+        yield* WindowsCalls.setList(
+          system,
+          `${AccessList.privateList(identifier)}(XA;OICI;FA;;;SY;(@User.Project == "a"))`
+        )
         // Grants to Users under conditions around a plain one, as the list a user set may hold them.
         const around = yield* privateFolder(join(root, "around"))
-        setList(
+        yield* WindowsCalls.setList(
           around,
-          "Directory",
           `D:PAI(XA;OICI;FR;;;WD;(@User.Project == "a"))(A;OICI;FR;;;BU)(XA;OICI;FR;;;WD;(@User.Project == "b"))`
             + `(A;OICI;FA;;;${identifier})(A;OICI;FA;;;SY)(A;OICI;RC;;;OW)`
         )
@@ -1128,9 +1102,8 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         const key = join(state, "key")
         writeFileSync(key, "x")
         yield* AccessList.requirePrivate(state)
-        setList(
+        yield* WindowsCalls.setList(
           key,
-          "File",
           `D:AI(XA;;FA;;;${identifier};(@User.Project == "a"))(A;ID;FA;;;${identifier})(A;ID;FA;;;SY)(A;ID;RC;;;OW)`
         )
         const within = yield* Effect.flip(AccessList.requirePrivate(state))
