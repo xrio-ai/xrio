@@ -7,7 +7,7 @@ import { Effect, FileSystem } from "effect"
 import * as PrivateFile from "../src/PrivateFile.ts"
 
 /** The Users group, by its security identifier: every ordinary account of a Windows machine is in it. */
-export const usersGroup = "S-1-5-32-545"
+const usersGroup = "S-1-5-32-545"
 
 /** The permission bits of the entry at `path`, as `stat` gives them. */
 export const modeOf = (path: string) =>
