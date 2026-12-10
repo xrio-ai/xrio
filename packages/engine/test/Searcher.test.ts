@@ -530,6 +530,23 @@ describe("Searcher", () => {
       for (const request of [...built, ...duckDuckGo]) assert.notProperty(request, "referer")
     }))
 
+  it.effect("gives a page a browser builds no Retry Rule for a block, on either backend, so that a refusal goes on at once", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherAnswering((page) => ({ results: results(10, page * 10 + 1), next: true }))
+      // Two pages a browser built, for a Search that wants more than a page as the server sent it holds.
+      yield* searcher.search(search({ limit: 20 }))
+      const duckDuckGo: Array<FetchRequest> = []
+      yield* searcherOver((request) => {
+        duckDuckGo.push(request)
+        return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
+      }).search(search({ backend: "duckduckgo" }))
+      const built = [...requests, ...duckDuckGo].filter((request) => request.mode !== "http")
+      assert.lengthOf(built, 3)
+      for (const request of built) {
+        assert.deepInclude(request.retryRules, { challenge: [], blocked: [], captcha: [] })
+      }
+    }))
+
   it.effect("gives a page's Fetch the actions its backend asks for, for the results the Search still wants", () =>
     Effect.gen(function*() {
       const requests: Array<FetchRequest> = []

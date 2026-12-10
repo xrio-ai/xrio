@@ -10,6 +10,7 @@ import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import { bing } from "../src/search/Bing.ts"
 import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
 import * as Searcher from "../src/Searcher.ts"
+import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import { withoutUrlSecrets } from "../src/TelemetryExport.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
@@ -63,6 +64,15 @@ const pathRedirected = "overnight carriages southward"
 
 /** A query whose results page the site redirects onto a host that holds it, which the Guard refuses. */
 const hostRedirected = "midnight ferries westward"
+
+/**
+ * How soon a Search whose results page the site refuses, or redirects onto a
+ * path it then refuses, ends: a page as sent and a page a browser builds,
+ * each one attempt, with no Retry Rule's wait between them, well inside the
+ * Search's 60 seconds, where the waits took it to about 54 seconds: the
+ * page's own deadline, which keeps a tenth of the Search's time back.
+ */
+const refusedWithinMs = 10_000 * timeScale
 
 /** A query whose one results page a Search reads after another Search has had the browser retired. */
 const relaunched = "slow boats along the coast"
@@ -688,15 +698,17 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     )
 
     it.effect(
-      "ends with Blocked when the site refuses the results page, after the Retry Rules' attempts",
+      "ends with Blocked soon when the site refuses the results page as sent and as a browser builds it",
       () =>
         Effect.gen(function*() {
           const searcher = yield* localSearcher
+          const took = yield* Stopwatch.start
           const error = yield* searcher.search(new SearchRequest({ query: "refused", backend: "bing" })).pipe(
             Effect.flip
           )
-          assert.strictEqual(error._tag, "Blocked")
-          if (error._tag === "Blocked") assert.isAbove(error.attempts, 1)
+          // One attempt for each page, with no Retry Rule's wait between, well inside the Search's 60 seconds.
+          assert.isBelow(yield* took, refusedWithinMs)
+          assert.deepInclude(error, { _tag: "Blocked", attempts: 2 })
         }),
       { timeout: 120_000 }
     )
@@ -839,9 +851,11 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
         Effect.gen(function*() {
           const searcher = yield* localSearcher
           const { recorded, spans, written } = recorder()
+          const took = yield* Stopwatch.start
           const error = yield* recorded(
             searcher.search(new SearchRequest({ query: pathRedirected, backend: "bing" }))
           ).pipe(Effect.flip)
+          assert.isBelow(yield* took, refusedWithinMs)
           assert.strictEqual(error._tag, "Blocked")
           assertHoldsNoWordOf([...written(), error.message], pathRedirected)
           // Each page's Fetch, told that its URL is the caller's text, is not traced; the Searcher's spans are.
@@ -1077,11 +1091,10 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             .pipe(Effect.provide(Logger.layer([logger])))
           assert.strictEqual(meta.backend, nextBackend)
           assert.strictEqual(data.results.length, 10)
-          // The first backend's first attempt failed, and the attempts after it met the CAPTCHA that ended its
-          // Fetch with Blocked.
-          assert.deepStrictEqual(retried[0], [1, "error"])
-          assert.isAbove(retried.length, 1)
-          for (const [, verdict] of retried.slice(1)) assert.strictEqual(verdict, "captcha")
+          // The first backend's first attempt failed, which the Retry Rules tried again; the attempts after it met
+          // the CAPTCHA, which a results page takes no Retry Rule for, so that each ended its Fetch with Blocked at
+          // once.
+          assert.deepStrictEqual(retried, [[1, "error"]])
         }),
       { timeout: 300_000 }
     )
