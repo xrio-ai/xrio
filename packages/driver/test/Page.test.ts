@@ -2596,7 +2596,12 @@ const pausedRedirect = (
   requestId: string,
   url: string,
   location: string,
-  options: { readonly frameId?: string; readonly status?: number; readonly redirectedRequestId?: string } = {}
+  options: {
+    readonly frameId?: string
+    readonly status?: number
+    readonly redirectedRequestId?: string
+    readonly networkId?: string
+  } = {}
 ) =>
   browser.emit("Fetch.requestPaused", {
     requestId,
@@ -2605,7 +2610,7 @@ const pausedRedirect = (
     resourceType: "Document",
     responseStatusCode: options.status ?? 302,
     responseHeaders: [{ name: "location", value: location }],
-    networkId: "L1",
+    networkId: options.networkId ?? "L1",
     ...(options.redirectedRequestId === undefined ? {} : { redirectedRequestId: options.redirectedRequestId })
   }, "S1")
 
@@ -3928,7 +3933,7 @@ describe("Page.readDocumentBodies", () => {
       ])
     }).pipe(Effect.scoped))
 
-  it.effect("asks of a redirect from the page sent through once the page's main frame has committed a document", () =>
+  it.effect("leaves the redirect from the page sent through to the browser on its navigation's loader alone, and asks of another's", () =>
     Effect.gen(function*() {
       const browser = yield* makeFakeBrowser(answers({}))
       const connection = yield* Connection.make(browser.transport)
@@ -3941,21 +3946,23 @@ describe("Page.readDocumentBodies", () => {
         through,
         mayFollow: ({ target }) => Effect.sync(() => asked.push(target) < 0)
       })
-      yield* pausedRedirect(browser, "R1", through, "https://a.test/")
+      // The navigation sent through the page, on its loader: the browser's redirect, and a Critical-CH restart's
+      // return to it, both sent on; then the page answers with no content, as a 204, which commits nothing.
+      yield* pausedRedirect(browser, "R1", through, "https://a.test/", { networkId: "L1" })
       const answered = yield* browser.waitFor("Fetch.continueRequest")
-      // A frame's commit leaves it the browser's.
-      yield* commits(browser, "L2", "F2", "F1")
-      yield* pausedRedirect(browser, "R2", through, "https://a.test/")
-      const stillAnswered = yield* browser.waitFor("Fetch.continueRequest")
-      yield* commits(browser, "L1")
-      // A later visit of the page's own to that page, whose server redirects: the site's, asked and refused.
-      yield* pausedRedirect(browser, "R3", through, "https://c.test/")
+      yield* pausedRedirect(browser, "R2", through, "https://a.test/", { networkId: "L1" })
+      const restarted = yield* browser.waitFor("Fetch.continueRequest")
+      yield* pausedDocument(browser, "R3", "L1", 204)
+      yield* browser.waitFor("Fetch.continueRequest")
+      // A later visit of the page's own to that page, another navigation, whose server redirects: the site's,
+      // asked and refused.
+      yield* pausedRedirect(browser, "R4", through, "https://c.test/", { networkId: "L2" })
       const fail = yield* browser.waitFor("Fetch.failRequest")
       const stopped = yield* bodies.whenStopped
-      assert.deepStrictEqual([answered.params, stillAnswered.params, fail.params, asked], [
+      assert.deepStrictEqual([answered.params, restarted.params, fail.params, asked], [
         { requestId: "R1" },
         { requestId: "R2" },
-        { requestId: "R3", errorReason: "Aborted" },
+        { requestId: "R4", errorReason: "Aborted" },
         ["https://c.test/"]
       ])
       assert.deepInclude(stopped, { _tag: "RedirectRefused", url: through, target: "https://c.test/" })

@@ -11,7 +11,7 @@ import { DiagnosticOptions } from "../src/Diagnostic.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import { page } from "./BlockSite.ts"
-import { browserWith, isXrioBrowserAt } from "./Browsers.ts"
+import { alternatingBrowsers, browserWith, isXrioBrowserAt } from "./Browsers.ts"
 import {
   arrival,
   assertSameHops,
@@ -275,18 +275,77 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     )
 
     it.effect.skipIf(process.platform === "win32")(
-      "asks of a server's redirect from the page a navigation was sent through once the page has arrived, in Xrio Browser alone",
+      "arrives by each Session's own browser, and refuses a referer in one that is not Xrio Browser, when the pool's browsers differ",
+      () =>
+        Effect.gen(function*() {
+          const xrio = executablePath ?? ""
+          const reference = process.env["XRIO_REFERENCE_PATH"]
+          if (reference === undefined || reference === xrio || !(yield* isXrioBrowserAt(xrio))) return
+          const paths = ["xrio-1", "chrome-2", "xrio-3", "chrome-4", "chrome-a", "xrio-b"]
+          const site = yield* makeTlsTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\n" },
+            ...Object.fromEntries(paths.map((path) => [`/${path}`, arrival]))
+          })
+          const trusting = (path: string) => browserWith(path, [`--ignore-certificate-errors-spki-list=${site.pin}`])
+          /** An Engine whose pool starts these browsers in turn, one Session each. */
+          const engineOf = Effect.fn("test.engineOf")(function*(browsers: ReadonlyArray<string>) {
+            const engine = yield* Layer.build(engineLayer({
+              browser: yield* alternatingBrowsers(xrio, browsers),
+              echoEndpoint: `${site.origin}/trace`,
+              browserLimits: { sessionsPerBrowser: 1 }
+            }))
+            return Context.get(engine, Fetcher.Fetcher)
+          })
+          const fetchOf = (fetcher: Fetcher.Fetcher["Service"]) =>
+            Effect.fn("test.fetchOf")(function*(path: string, fields: Readonly<Record<string, unknown>> = {}) {
+              return yield* fetcher.fetch(yield* request({ url: `${site.origin}/${path}`, ...fields }))
+            })
+          const refererOf = (path: string) =>
+            headersOf(site.received, `/${path}`).find((header) => header.startsWith("referer:"))
+
+          // Xrio Browser first, then Chrome for Testing, in turn.
+          const xrioFirst = fetchOf(yield* engineOf([yield* trusting(xrio), yield* trusting(reference)]))
+          for (const path of ["xrio-1", "chrome-2", "xrio-3"]) yield* xrioFirst(path)
+          // A referer, which the pool's first browser takes, refused in a Session of Chrome's.
+          const refused = yield* Effect.flip(xrioFirst("chrome-4", { referer: `${site.origin}/results` }))
+          // Chrome for Testing first, then Xrio Browser.
+          const chromeFirst = fetchOf(yield* engineOf([yield* trusting(reference), yield* trusting(xrio)]))
+          for (const path of ["chrome-a", "xrio-b"]) yield* chromeFirst(path)
+
+          for (const path of ["xrio-1", "xrio-3", "xrio-b"]) {
+            assert.strictEqual(refererOf(path), "referer: https://www.google.com/", path)
+            // Sent through Google's redirecting page, where the browser knows the command.
+            assert.isTrue(afterRedirect(headersOf(site.received, `/${path}`)), path)
+          }
+          for (const path of ["chrome-2", "chrome-a"]) {
+            assert.isUndefined(refererOf(path), path)
+            assert.include(headersOf(site.received, `/${path}`), "sec-fetch-site: none", path)
+          }
+          assert.deepInclude(refused, {
+            _tag: "InvalidRequest",
+            message: "A referer needs Xrio Browser: this browser would send it as no visit from a link does"
+          })
+          assert.isFalse(site.received.some(({ line }) => line.startsWith("GET /chrome-4 ")))
+        }).pipe(Effect.scoped),
+      { timeout: 60_000 }
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "leaves the redirect from the page a navigation is sent through to the browser for that navigation alone, in Xrio Browser alone",
       () =>
         Effect.gen(function*() {
           if (!(yield* isXrioBrowserAt(executablePath ?? ""))) return
           const site = yield* makeTlsTextSite({
             "/arrived": html(200, page("<p>Arrived</p>")),
+            "/empty": { status: 204, body: "" },
             "/goto": { status: 302, body: "", headers: { location: "/elsewhere" } },
             "/elsewhere": html(200, page("<p>Elsewhere</p>"))
           })
+          // `/middle` asks for a client hint critically, so the browser starts the navigation again from its first URL.
+          const hinting = yield* makeCriticalHintSite
           const { connection } = yield* Browser.launch({
             executablePath: yield* browserWith(executablePath ?? "", [
-              `--ignore-certificate-errors-spki-list=${site.pin}`
+              `--ignore-certificate-errors-spki-list=${site.pin},${hinting.pin}`
             ]),
             headless: true,
             screen: { width: 1280, height: 720 },
@@ -294,34 +353,68 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             environment: Browser.environmentFrom(process.env)
           })
           const browserContext = yield* BrowserContext.make(connection)
-          const opened = yield* Page.open(browserContext)
-          const through = `${site.origin}/goto`
-          const asked: Array<string> = []
-          const bodies = yield* Page.readDocumentBodies(opened, {
-            decide: () => "unread",
-            maxBodyBytes: Page.BodyBytes.make(1024 * 1024),
-            through,
-            mayFollow: ({ target }) => Effect.sync(() => asked.push(target) < 0)
+          const referred = { referrer: "https://www.google.com/", referrerPolicy: "origin" } as const
+          /** A new page whose document bodies are read with a judge that refuses every redirect from `through`. */
+          const readPage = Effect.fn("test.readPage")(function*(through: string) {
+            const opened = yield* Page.open(browserContext)
+            const asked: Array<string> = []
+            const bodies = yield* Page.readDocumentBodies(opened, {
+              decide: () => "unread",
+              maxBodyBytes: Page.BodyBytes.make(1024 * 1024),
+              through,
+              mayFollow: ({ url }) => Effect.sync(() => asked.push(url) > 0 && url !== through)
+            })
+            return { opened, asked, bodies }
           })
-          // Sent through the site's own redirecting page, which the browser answers: nothing reaches it.
-          const arrived = yield* Page.navigate(opened, `${site.origin}/arrived`, {
+          const got = (path: string) => site.received.filter(({ line }) => line.startsWith(`GET ${path} `)).length
+          const through = `${site.origin}/goto`
+
+          // Arrived, then the page's own later visit there, whose server redirects: the site's redirect, refused.
+          const committed = yield* readPage(through)
+          const arrived = yield* Page.navigate(committed.opened, `${site.origin}/arrived`, {
             maxWait: "10 seconds",
-            referrer: "https://www.google.com/",
-            referrerPolicy: "origin",
+            ...referred,
             through: { url: through, browserContext }
           })
-          assert.deepStrictEqual([arrived.url, asked], [`${site.origin}/arrived`, []])
-          // The page's own later visit there, whose server redirects: the site's redirect, asked of and refused.
-          yield* Effect.exit(Page.navigate(opened, through, { maxWait: "10 seconds" }))
-          // The site got the page's own visit to its redirecting page alone, and never the redirect's target.
-          const got = (path: string) => site.received.filter(({ line }) => line.startsWith(`GET ${path} `)).length
-          assert.deepStrictEqual([asked, got("/arrived"), got("/goto"), got("/elsewhere")], [
-            [`${site.origin}/elsewhere`],
-            1,
-            1,
-            0
-          ])
-          assert.deepInclude(Option.getOrUndefined(bodies.stopped()), { _tag: "RedirectRefused", url: through })
+          assert.deepStrictEqual([arrived.url, committed.asked, got("/goto")], [`${site.origin}/arrived`, [], 0])
+          yield* Effect.exit(Page.navigate(committed.opened, through, { maxWait: "10 seconds" }))
+          assert.deepStrictEqual([committed.asked, got("/goto"), got("/elsewhere")], [[through], 1, 0])
+          assert.deepInclude(Option.getOrUndefined(committed.bodies.stopped()), {
+            _tag: "RedirectRefused",
+            url: through
+          })
+
+          // The same after a navigation that ends with no content, a 204, which commits no document.
+          const empty = yield* readPage(through)
+          yield* Effect.exit(Page.navigate(empty.opened, `${site.origin}/empty`, {
+            maxWait: "10 seconds",
+            ...referred,
+            through: { url: through, browserContext }
+          }))
+          assert.deepStrictEqual([empty.asked, got("/empty"), got("/goto")], [[], 1, 1])
+          yield* Effect.exit(Page.navigate(empty.opened, through, { maxWait: "10 seconds" }))
+          assert.deepStrictEqual([empty.asked, got("/goto"), got("/elsewhere")], [[through], 2, 0])
+
+          // A restart for a critical client hint goes back through the page, which the browser answers again, for
+          // the same navigation: it is never asked of, and the navigation arrives. The site's own redirects are.
+          const hintThrough = `${hinting.origin}/goto`
+          const restarted = yield* readPage(hintThrough)
+          const final = yield* Page.navigate(restarted.opened, `${hinting.origin}/start`, {
+            maxWait: "10 seconds",
+            ...referred,
+            through: { url: hintThrough, browserContext }
+          }).pipe(Effect.exit)
+          assert.deepStrictEqual(
+            [
+              Exit.isSuccess(final) ? final.value.url : final,
+              restarted.asked.includes(hintThrough),
+              restarted.asked.includes(`${hinting.origin}/middle`),
+              hinting.received.some(({ path }) => path === "/goto"),
+              // The restart sent the first URL's request again, with the hint.
+              hinting.received.some(({ path, hinted }) => path === "/start" && hinted)
+            ],
+            [`${hinting.origin}/final`, false, true, false, true]
+          )
         }).pipe(Effect.scoped)
     )
 

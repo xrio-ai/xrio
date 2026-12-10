@@ -1639,11 +1639,14 @@ export interface DocumentBodiesOptions {
    * (`NavigateOptions.through`), by its URL: the browser's own redirect from
    * it, which no site sent, goes on unread and is never asked of
    * `mayFollow`. That is a redirect from the first request for that page
-   * in a chain of the page's own frame, until the page's main frame first
-   * commits a document after this is called: the browser answers that
-   * navigation's request for the page, and a Critical-CH restart's return
-   * to it, before then. After it, a response for that page is the site's,
-   * and is asked of as any other.
+   * in a chain of the page's own frame, of the navigation sent through it:
+   * the first such redirect after this is called names that navigation by
+   * its loader (its `networkId`), which a Critical-CH restart's return to
+   * the page keeps, and only a redirect of that loader is the browser's
+   * after it. Another navigation of the page's, as a later visit to that
+   * page, has a loader of its own, and its redirect is the site's, asked of
+   * as any other, however the navigation sent through ended: a commit, a
+   * response with no content, as a 204, or a failure.
    */
   readonly through?: string
 }
@@ -1739,14 +1742,9 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
   // is sent, on one subscription, so that each response is counted in its
   // place among its request's sendings (`countSent`).
   const paused = yield* page.listenAll(["Network.requestWillBeSent", "Fetch.requestPaused"])
-  // The page sent through, until the page's main frame first commits (`DocumentBodiesOptions.through`). Read as
-  // the connection reads each event, so that a response paused after that commit finds it ended.
-  let sentThrough = options.through
-  if (sentThrough !== undefined) {
-    yield* page.observe(["Page.frameNavigated"], ({ params }) => {
-      if (params.frame.parentId === undefined) sentThrough = undefined
-    })
-  }
+  // The loader of the navigation sent through the page, once the browser's first redirect for it has named it
+  // (`DocumentBodiesOptions.through`).
+  let answeredLoader: string | undefined
   const sentBefore = new Map<string, number>()
   // Only the page's current document is read, and the bodies of those it has
   // left would add up, document by document: each the main frame commits lets
@@ -1838,7 +1836,13 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
         )
       })
       const { mayFollow } = options
-      if (isAnsweredThrough(page, sentThrough, event)) return Effect.ignore(goOn)
+      if (
+        networkId !== undefined && isAnsweredThrough(page, options.through, event) &&
+        (answeredLoader ?? networkId) === networkId
+      ) {
+        answeredLoader = networkId
+        return Effect.ignore(goOn)
+      }
       if (own && redirect && status !== undefined && mayFollow !== undefined) {
         const asked = redirectOf(event, status, headers)
         return Effect.flatMap(

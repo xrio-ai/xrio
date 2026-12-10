@@ -1491,12 +1491,14 @@ const startTurn = Effect.fn("Fetcher.startTurn")(function*<E>(turn: Turn, lost: 
 })
 
 /**
- * Where an attempt's page arrives from: its referrer, and the page it is sent
- * through, if any (`Page.NavigateOptions.through`), by its URL.
+ * Where a Fetch's caller asked its pages to arrive from: from no page
+ * (`referer: null`), from its own referer, or, asking nothing, from the
+ * default, Google's results, in a Session that can (`navigationOf`).
  */
-interface Arrival extends Pick<Page.NavigateOptions, "referrer" | "referrerPolicy"> {
-  readonly through?: string
-}
+type Arrival =
+  | { readonly _tag: "None" }
+  | { readonly _tag: "Referer"; readonly referer: string }
+  | { readonly _tag: "Default"; readonly url: string }
 
 /**
  * Where a Fetch of `url` arrives from when its caller names nothing: a link
@@ -1515,78 +1517,83 @@ const defaultArrival = (url: string) => ({
   through: `https://www.google.com/goto?${new URLSearchParams({ url: new URL(url).href }).toString()}`
 })
 
-/**
- * An attempt's arrival as its Session's navigation takes it: sent through its
- * page only when the Session's browser can (`Session.navigatesThrough`), as
- * an Xrio Browser before `Xrio.navigateThrough` cannot, which then arrives
- * from the same referrer directly, as before it.
- */
-const navigationOf = (
-  arrival: Arrival,
-  session: Session
-): Pick<Page.NavigateOptions, "referrer" | "referrerPolicy" | "through"> => {
-  const { through, ...referred } = arrival
-  return through === undefined || !session.navigatesThrough
-    ? referred
-    : { ...referred, through: { url: through, browserContext: session.browserContext } }
-}
+/** The refusal of a caller's referer by a browser that would send it unlike any visit from a link. */
+const refererRefused = () =>
+  new InvalidRequest({
+    message: "A referer needs Xrio Browser: this browser would send it as no visit from a link does"
+  })
 
 /**
- * Refuses a referer the browser would send unlike any visit from a link:
- * only Xrio Browser's Sessions arrive from a referrer as a link on the
- * referring page does, and any other Chrome sends it with
- * `Sec-Fetch-Site: none`.
+ * Refuses a referer the browser would send unlike any visit from a link,
+ * before anything starts, by the first browser the pool started: only Xrio
+ * Browser's Sessions arrive from a referrer as a link on the referring page
+ * does, and any other Chrome sends it with `Sec-Fetch-Site: none`. Each
+ * Session refuses it again by its own browser (`navigationOf`), should a
+ * later one not be Xrio Browser. A pool whose first browser is not Xrio
+ * Browser does not start one that is: its browsers are builds of the one
+ * the Engine's settings name.
  */
 const checkReferer = (request: Pick<FetchRequest, "referer">, pool: SessionPool["Service"]) =>
   request.referer === undefined || request.referer === null || pool.xrioBrowser
     ? Effect.void
-    : Effect.fail(
-      new InvalidRequest({
-        message: "A referer needs Xrio Browser: this browser would send it as no visit from a link does"
-      })
-    )
+    : Effect.fail(refererRefused())
 
 /**
- * Where the navigation to the request's URL arrives from: no page, when the
- * caller asks for none; the caller's referer; or, when it names nothing,
- * {@link defaultArrival} in Xrio Browser, the one browser that arrives from a
- * referrer as a link does. Every Fetch's first page in a Session is its Fresh
- * Session's first visit to the Site, which is where the default belongs. The
- * page an escalation loads in the same Session, after one that was no block,
- * takes its own attempt's arrival (`arrivalOf`): in Xrio Browser, with no
- * referer named, Google's results again, as a result opened again from the
- * same results page in a new tab once the first has closed, even when the
- * attempt before it was the second after a refusal and sent no referer.
+ * An attempt's arrival as its Session's navigation takes it, by the
+ * Session's own browser (`Session.xrioBrowser`, `Session.navigatesThrough`),
+ * which can differ from the first browser the pool started. Only Xrio
+ * Browser's Sessions arrive from a referrer as a link on the referring page
+ * does: in any other Chrome, which would send it with `Sec-Fetch-Site:
+ * none`, a caller's referer is refused, and the default is no referer. In
+ * Xrio Browser, the default is {@link defaultArrival}, sent through Google's
+ * redirecting page where the browser knows `Xrio.navigateThrough`, and
+ * otherwise from Google's results directly, as an earlier build arrives.
  */
-const navigateOptions = (
-  request: FetchRequest,
-  pool: SessionPool["Service"]
-): Arrival => {
-  if (request.referer === null) return {}
-  if (request.referer !== undefined) return { referrer: request.referer }
-  return pool.xrioBrowser ? defaultArrival(request.url) : {}
+const navigationOf = (
+  arrival: Arrival,
+  session: Session
+): Effect.Effect<Pick<Page.NavigateOptions, "referrer" | "referrerPolicy" | "through">, InvalidRequest> => {
+  if (arrival._tag === "None") return Effect.succeed({})
+  if (arrival._tag === "Referer") {
+    return session.xrioBrowser ? Effect.succeed({ referrer: arrival.referer }) : Effect.fail(refererRefused())
+  }
+  if (!session.xrioBrowser) return Effect.succeed({})
+  const { through, ...referred } = defaultArrival(arrival.url)
+  return Effect.succeed(
+    session.navigatesThrough
+      ? { ...referred, through: { url: through, browserContext: session.browserContext } }
+      : referred
+  )
 }
 
 /**
- * Where an attempt's page arrives from: as {@link navigateOptions} says, but
- * for a second attempt after a first that arrived from
- * {@link defaultArrival} and was refused (`blocked`), which arrives from no
- * page instead, as `referer: null` does. Some sites refuse a first visit
- * from Google's results that they serve when it comes as an address typed
- * in, so one of the attempts the Retry Rules already take arrives that other
- * common way, and the attempts after it from Google's results again. A
- * referer the caller names, `null` included, holds for every attempt.
+ * Where an attempt's page arrives from: no page, when the caller asks for
+ * none; the caller's referer; or, when it names nothing, the default, which
+ * each Session resolves by its own browser (`navigationOf`). Every Fetch's
+ * first page in a Session is its Fresh Session's first visit to the Site,
+ * which is where the default belongs. A second attempt after a first that
+ * arrived by the default and was refused (`blocked`) arrives from no page
+ * instead, as `referer: null` does: some sites refuse a first visit from
+ * Google's results that they serve when it comes as an address typed in, so
+ * one of the attempts the Retry Rules already take arrives that other common
+ * way, and the attempts after it by the default again. A referer the caller
+ * names, `null` included, holds for every attempt. The page an escalation
+ * loads in the same Session, after one that was no block, takes its own
+ * attempt's arrival: with no referer named, the default again, as a result
+ * opened again from the same results page in a new tab once the first has
+ * closed, even when the attempt before it was the second after a refusal and
+ * sent no referer.
  */
 const arrivalOf = (
-  request: FetchRequest,
-  pool: SessionPool["Service"],
+  request: Pick<FetchRequest, "referer" | "url">,
   attempt: number,
   firstEnded: Retried["ended"] | undefined
 ): Arrival => {
-  const fromDefault = request.referer === undefined && pool.xrioBrowser
-  return attempt === 2 && firstEnded?._tag === "Verdict" && firstEnded.verdict === "blocked" && fromDefault
-    ? {}
-    : navigateOptions(request, pool)
+  if (request.referer === null) return { _tag: "None" }
+  if (request.referer !== undefined) return { _tag: "Referer", referer: request.referer }
+  return attempt === 2 && firstEnded?._tag === "Verdict" && firstEnded.verdict === "blocked"
+    ? { _tag: "None" }
+    : { _tag: "Default", url: request.url }
 }
 
 /**
@@ -4031,7 +4038,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             )),
           attempt: attempts,
           // The second attempt's `retried` holds the first's end alone.
-          arrival: arrivalOf(request, pool, attempts, retried[0]?.ended),
+          arrival: arrivalOf(request, attempts, retried[0]?.ended),
           refused: () => Effect.void,
           refusedAtLimit: () => Effect.void,
           over: () => false
@@ -4413,7 +4420,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // fails from its first bytes. One read to be handed back is read whole.
           // One arrival for the navigation below and the body reader, which leaves the browser's own redirect from
           // the page that navigation is sent through, if any, to the browser.
-          const arrival = navigationOf(plan.arrival, session)
+          const arrival = yield* navigationOf(plan.arrival, session)
           const navigatedThrough = arrival.through
           const bodies = yield* Page.readDocumentBodies(page, {
             decide: pdfReading,
@@ -4835,7 +4842,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // started, so that the navigation ends by `deadline`.
           const navigation = Page.navigateHeld(page, request.url, {
             maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
-            ...navigationOf(plan.arrival, session),
+            ...(yield* navigationOf(plan.arrival, session)),
             // As its headers arrive, so that a `Retry-After` holds the Site while its body still comes.
             onHeld: (response) => {
               answered = true
@@ -5764,7 +5771,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const watched = yield* watchInTurn(turn, opened, request.url, {
             maxWait: Duration.millis(loadBudget),
             until: "load",
-            ...navigationOf(plan.arrival, session),
+            ...(yield* navigationOf(plan.arrival, session)),
             onNavigating: plan.pageAskedFor
           })
           // As a Fetch's attempt does, so that a page that gives no answer leaves time for a new exit.

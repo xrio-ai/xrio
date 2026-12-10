@@ -190,6 +190,12 @@ export interface Session extends SessionUsage {
   /** Where the Session's pages live. */
   readonly browserContext: BrowserContext.BrowserContext
   /**
+   * Whether its browser is Xrio Browser, asked of each browser the pool
+   * starts: only Xrio Browser's Sessions arrive from a referrer as a link on
+   * the referring page does.
+   */
+  readonly xrioBrowser: boolean
+  /**
    * Whether its browser is an Xrio Browser that knows `Xrio.navigateThrough`,
    * which an earlier build does not (`knowsNavigateThrough`), asked of each
    * browser the pool starts, so that the Engine arrives through a page the
@@ -1600,6 +1606,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         os: presented.os,
         personaId: settings?.persona?.id,
         browserContext,
+        xrioBrowser: entered.xrioBrowser,
         navigatesThrough: entered.navigatesThrough,
         exitIp,
         location,
