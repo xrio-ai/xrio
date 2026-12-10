@@ -361,22 +361,16 @@ describe("Searcher", () => {
       ])
       // Each page's Fetch carries the Search's id, so that their log lines and spans name it, is told that its URL
       // holds the caller's text, so that they name its origin alone, and is given the Search's own errors for a page
-      // Xrio does not parse and for one its Site's limits hold, and, each built by a browser, when it is ready.
+      // Xrio does not parse and for one its Site's limits hold.
       const given = {
         requestId: "search-1",
         urlHoldsCallerText: true,
-        readyAfterLoad: { selector: "#b_results", heldMs: 1_000, accepts: "function" },
         pageRefused: "function",
         pageHeld: "function"
       } as const
       assert.deepStrictEqual(
         options.map((fetchOptions) => ({
           ...fetchOptions,
-          ...(fetchOptions?.readyAfterLoad === undefined
-            ? {}
-            : {
-              readyAfterLoad: { ...fetchOptions.readyAfterLoad, accepts: typeof fetchOptions.readyAfterLoad.accepts }
-            }),
           pageRefused: typeof fetchOptions?.pageRefused,
           pageHeld: typeof fetchOptions?.pageHeld
         })),
@@ -551,61 +545,6 @@ describe("Searcher", () => {
       for (const request of built) {
         assert.deepInclude(request.retryRules, { challenge: [], blocked: [], captcha: [] })
       }
-    }))
-
-  it.effect("reads a page a browser builds once it is ready, where its backend names how its page says so", () =>
-    Effect.gen(function*() {
-      const asked: Array<[string, unknown]> = []
-      const bingPages = searcherOver((request, options) => {
-        const ready = options?.readyAfterLoad
-        asked.push([request.mode, ready === undefined ? undefined : { selector: ready.selector, heldMs: ready.heldMs }])
-        // The page as the server sent it was redirected, so that a browser builds it once more.
-        const url = request.mode === "http" ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url
-        return Effect.succeed(answered(request, bingPage({ results: results(10) }), url))
-      })
-      yield* bingPages.search(search())
-      assert.deepStrictEqual(asked, [
-        ["http", undefined],
-        ["headless", { selector: "#b_results", heldMs: 1_000 }]
-      ])
-      // A page whose results its scripts build after its load names none, and is read once its network goes quiet.
-      const duckDuckGo: Array<unknown> = []
-      yield* searcherOver((request, options) => {
-        duckDuckGo.push(options?.readyAfterLoad)
-        return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
-      }).search(search({ backend: "duckduckgo" }))
-      assert.deepStrictEqual(duckDuckGo, [undefined])
-    }))
-
-  it.effect("reads a page a browser builds before its network goes quiet only when the Search takes it as it stands", () =>
-    Effect.gen(function*() {
-      // Each page's check of its HTML, as the Search gives it, for a Search of 20, so that every page is one a
-      // browser builds, each answered at network quiet with ten results about night trains and a next page.
-      const checks: Array<(html: string, url: string) => boolean> = []
-      const searchOf = (query: string) =>
-        searcherOver((request, options) => {
-          const accepts = options?.readyAfterLoad?.accepts
-          if (accepts !== undefined) checks.push(accepts)
-          const page = pageOf(request)
-          return Effect.succeed(answered(request, bingPage({ results: aboutTrains(10, page * 10 + 1), next: true })))
-        }).search(search({ query, limit: 20 }))
-      yield* searchOf("night trains")
-      const [first, second] = checks
-      const url = "https://www.bing.com/search?q=night+trains"
-      assert.isTrue(first?.(bingPage({ results: aboutTrains(10), next: true }), url))
-      // Not before its network goes quiet: a page about something else, one that says the search found nothing,
-      // one not yet filled in, and one that would end the Search short, its next page's link not yet there.
-      assert.isFalse(first?.(bingPage({ results: aboutGardens(10), next: true }), url))
-      assert.isFalse(first?.(bingPage({ nothingFound: true }), url))
-      assert.isFalse(first?.(bingPage({}), url))
-      assert.isFalse(first?.(bingPage({ results: aboutTrains(10) }), url))
-      // The second page's check, after the first gave results 1 to 10: one that repeats them adds nothing.
-      assert.isFalse(second?.(bingPage({ results: aboutTrains(10), next: true }), url))
-      assert.isTrue(second?.(bingPage({ results: aboutTrains(10, 11) }), url))
-      // Nor for a query too short for the guard to judge, whose page is read at network quiet, as before.
-      checks.length = 0
-      yield* searchOf("tv")
-      assert.isFalse(checks[0]?.(bingPage({ results: aboutTrains(10), next: true }), url))
     }))
 
   it.effect("gives a page's Fetch the actions its backend asks for, for the results the Search still wants", () =>

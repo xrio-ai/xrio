@@ -56,25 +56,6 @@ const leastSentPageSearchMs = 10_000
 const sentPageShare = 1 / 5
 
 /**
- * How long a results page a browser builds, for a backend that names its
- * readiness (`SearchBackend.readySelector`), must go after its load with no
- * other document asked for before it is read, rather than once its network
- * goes quiet. As measured on 30 pages of each exit, a page that reached no
- * country it named was replaced by script on every load, the next document's
- * response coming 326 to 519 ms after the first one's load: this holds for
- * about twice that, so that such a page is read at its next document's
- * network quiet, as before. A page whose scripts replace it later is read
- * before they do: through a proxy, 1 of 30 pages asked for its next document
- * 2.3 seconds after its load. Such a page is read only when the Searcher
- * takes it as it stands (`readsAsItStands`), so that a first document that
- * would end the Search short, or is about something else, is not. A page
- * that went on to no other document had its network go quiet 2.9 seconds
- * after its load at the median, and 6.7 at the 90th percentile, through a
- * proxy, with the same results at its load as then.
- */
-const builtPageHeldMs = 1_000
-
-/**
  * How a results page is asked for: as the server sends it, read in `http`
  * Mode (`sent`), or as a browser builds it, in the backend's Mode (`built`).
  */
@@ -188,19 +169,20 @@ export class Searcher extends Context.Service<Searcher, {
    * backend's Site and the Verdict of any Fetch, and the Retry Rules with no
    * action for a block of any kind, so that a page the site refused goes on
    * at once to the Search's next step below, rather than waiting in its own
-   * Fetch, in a Fresh Session from `request.country`, read live, never from the cache, with
-   * the actions its backend asks for, given how many results the Search
-   * still wants, as a page that shows more results as a button is pressed
-   * needs, and within the Search's time left, on the monotonic clock: it is
+   * Fetch. It runs in a Fresh Session from `request.country`, read live,
+   * never from the cache, with the actions its backend asks for, given how
+   * many results the Search still wants, as a page that shows more results
+   * as a button is pressed needs, and within the Search's time left, on the
+   * monotonic clock: it is
    * given the least a Fetch takes when less is left, and the Search's time
    * ends it all the same, the Search answering then while the stopped Fetch
    * finishes closing what it opened.
    *
    * The first page, on a backend whose results page holds its results as
    * the server sends it, is asked for so first, in `http` Mode, arriving
-   * from no page, its Fetch given at most a
-   * fifth of the Search's time as its own, when the Search wants no more
-   * results than that page holds and has at least 10 seconds, unless the
+   * from no page, its Fetch given at most a fifth of the Search's time as
+   * its own, when the Search wants no more results than that page holds and
+   * has at least 10 seconds, unless the
    * query uses search syntax, as a quoted phrase, `OR`, a word led by `-` or
    * `site:` does. Every later page, and any other first page, is asked for
    * as a browser builds it, in the backend's Mode, arriving as a Fetch that
@@ -364,30 +346,6 @@ export const resultsAdded = (
     else if (result !== "seen") returned.push(result)
   }
   return { returned, seen: new Set([...soFar.seen, ...returned.map(({ url }) => url)]), leadingNowhere }
-}
-
-/**
- * Whether a results page a browser builds, as `html` at `at` before its
- * network has gone quiet, can be read as it stands, rather than once its
- * network goes quiet, for a Search that stands at `soFar`: it reads as
- * results, as a page a browser built is read; it adds at least one the
- * Search would return; those are about the query, as a page read as the
- * server sent it is judged (`Topic.degradationOf`); and either they are as
- * many as the Search wants, or the page links to a next one. Any other page
- * waits for its network to go quiet and is read then, as a page a browser
- * built always was: one that says the search found nothing, is not yet
- * filled in, is about something else, or would end the Search short, as one
- * whose next-page link is not yet there, might be read before its scripts
- * are done with it. Pure and quick: it parses the page once.
- */
-const readsAsItStands = (backend: SearchBackend, query: PageQuery, soFar: SoFar, html: string, at: string) => {
-  const url = URL.parse(at)
-  if (url === null) return false
-  const read = backend.read({ html, url, scripting: true, scripts: [] }, query)
-  if (Result.isFailure(read) || read.success._tag !== "Results") return false
-  const { returned } = resultsAdded(backend, read.success.results, url, soFar)
-  return returned.length > 0 && Topic.degradationOf(query, returned, soFar.wanted) === undefined &&
-    (returned.length >= soFar.wanted || read.success.hasNextPage)
 }
 
 /** A Search's data: its results, with what a page shows beside them. */
@@ -661,17 +619,6 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
             // A results page's URL holds the query, and a page it redirects
             // to can hold it in its path or its host.
             urlHoldsCallerText: true,
-            // A page a browser builds is read once it is ready, where the
-            // backend names how its page says so.
-            ...(ask === "built" && backend.readySelector !== undefined
-              ? {
-                readyAfterLoad: {
-                  selector: backend.readySelector,
-                  heldMs: builtPageHeldMs,
-                  accepts: (html: string, at: string) => readsAsItStands(backend, query, soFar, html, at)
-                }
-              }
-              : {}),
             // The search engine's page, which the caller's request did not make.
             pageRefused: ({ error, reason }) => unreadablePage(reason, error.meta),
             // Told apart from the page's other ways of ending before it began.

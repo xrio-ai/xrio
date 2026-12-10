@@ -488,50 +488,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
       assert.include(yield* Page.content(page), "Final")
     }))
 
-  it.effect.skipIf(executablePath === undefined)(
-    "ends the wait once the page is ready after its load, though its network never goes quiet",
-    () =>
-      Effect.gen(function*() {
-        const server = yield* makeTestServer
-        const page = yield* openPage()
-        const startedMs = performance.now()
-        const navigation = yield* Page.navigate(page, `${server.origin}/kept-busy`, {
-          maxWait,
-          readyAfterLoad: {
-            selector: "#ready",
-            heldMs: 200,
-            maxHtmlBytes: maxBodyBytes,
-            accepts: (html) => html.includes("Busy")
-          }
-        })
-        // Without the option, the page keeps the wait to its end, `maxWait`.
-        assert.isBelow(performance.now() - startedMs, 5_000)
-        assert.deepStrictEqual(
-          [navigation.url, navigation.loaded, navigation.networkQuiet],
-          [`${server.origin}/kept-busy`, true, false]
-        )
-      })
-  )
-
-  it.effect.skipIf(executablePath === undefined)(
-    "waits on for the document a script asks for within the hold after the load, though it has not yet begun",
-    () =>
-      Effect.gen(function*() {
-        const server = yield* makeTestServer
-        const page = yield* openPage()
-        const startedMs = performance.now()
-        // The page asks for the next document 300 ms after its load, which answers 1.5 seconds later, so that the
-        // hold ends while the page it replaces is still the current one.
-        const navigation = yield* Page.navigate(page, `${server.origin}/kept-busy-replaced`, {
-          maxWait,
-          readyAfterLoad: { selector: "#ready", heldMs: 1_000, maxHtmlBytes: maxBodyBytes, accepts: () => true }
-        })
-        assert.isBelow(performance.now() - startedMs, 7_000)
-        assert.strictEqual(navigation.url, `${server.origin}/kept-busy-final`)
-        assert.include(yield* Page.content(page), "Final")
-      })
-  )
-
   it.effect.skipIf(executablePath === undefined)("fails when nothing answers", () =>
     Effect.gen(function*() {
       const url = `http://127.0.0.1:${unusedPort}/`

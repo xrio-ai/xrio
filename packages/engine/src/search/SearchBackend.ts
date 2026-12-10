@@ -164,13 +164,6 @@ export interface SearchBackendParts {
    * often than as sent.
    */
   readonly mode: ResolvedMode
-  /**
-   * The element whose presence says that the results page, as a browser
-   * builds it, is ready to read once it has loaded, so that the Searcher
-   * reads it then rather than once its network goes quiet; none for a page
-   * that builds its results after its load, which is read at network quiet.
-   */
-  readonly readySelector?: string
   /** The results page's URL for `query`. */
   readonly pageUrl: (query: PageQuery) => URL
   /**

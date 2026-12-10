@@ -1147,59 +1147,6 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     )
   })
 
-  layer(NodeServices.layer, { excludeTestServices: true })(
-    "and pages whose network stays busy past their load",
-    (it) => {
-      it.effect(
-        "reads a page a browser builds once it is ready when the Search takes it as it stands, and else at network quiet",
-        () =>
-          Effect.gen(function*() {
-            const aboutQuery = "ferries across the sound"
-            const elsewhere = "ferries along the coast"
-            // Three requests each page keeps open for 8 seconds after its load, one more than the network going quiet
-            // allows, so that a page is ready, its results region there for a second, well before it goes quiet.
-            const busyMs = 8_000
-            const stalled = yield* makeStalledSite("")
-            const keptBusy = [
-              "<script>addEventListener(\"load\", () => { const stop = new AbortController();",
-              ` for (let n = 0; n < 3; n++) fetch(${JSON.stringify(stalled.origin)} + n,`,
-              " { mode: \"no-cors\", cache: \"no-store\", signal: stop.signal }).catch(() => {});",
-              ` setTimeout(() => stop.abort(), ${busyMs}) })</script>`
-            ].join("")
-            const busy = (shown: Parameters<typeof bingPage>[0]) =>
-              html(bingPage(shown).replace("</body>", `${keptBusy}</body>`))
-            const site = yield* makeTextSite({
-              "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
-              // Results about the query, with a next page, which the Search takes as they stand.
-              [pathOf(0, aboutQuery)]: busy({ results: resultsAbout(aboutQuery, 10), next: true }),
-              [pathOf(1, aboutQuery)]: busy({ results: resultsAbout(aboutQuery, 10, 11), next: true }),
-              // Results about something else, which it does not, and reads once the page's network goes quiet.
-              [pathOf(0, elsewhere)]: busy({ results: results(10), next: true }),
-              [pathOf(1, elsewhere)]: busy({ results: results(10, 11), next: true })
-            })
-            const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
-            const searcher = yield* searcherOn(Context.get(engine, Fetcher), site.origin)
-            // Twenty results, more than a page as the server sent it holds, so that both pages are ones a browser builds.
-            const searchFor = (searched: string) =>
-              Effect.gen(function*() {
-                const took = yield* Stopwatch.start
-                const { data } = yield* searcher.search(
-                  new SearchRequest({ query: searched, backend: "bing", limit: 20, timeoutMs: 120_000 * timeScale })
-                )
-                return { results: data.results.length, tookMs: yield* took }
-              })
-            const ready = yield* searchFor(aboutQuery)
-            assert.strictEqual(ready.results, 20)
-            assert.isBelow(ready.tookMs, busyMs)
-            const quiet = yield* searchFor(elsewhere)
-            assert.strictEqual(quiet.results, 20)
-            assert.isAbove(quiet.tookMs, busyMs)
-          }),
-        { timeout: 300_000 }
-      )
-    }
-  )
-
   layer(NodeServices.layer, { excludeTestServices: true })("and a browser that never finishes launching", (it) => {
     // The wrapper is a shell script, which Windows does not run as a browser.
     it.effect.skipIf(process.platform === "win32")(

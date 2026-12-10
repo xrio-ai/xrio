@@ -176,9 +176,6 @@ export const bing: SearchBackend & { readonly name: "bing" } = {
   mode: "headless",
   readsSentPage: true,
   sentPageHolds: resultsPerPage,
-  // The page's results region, in its HTML as the server sends it: as measured, the page held the same results at
-  // its load as once its network went quiet.
-  readySelector: "#b_results",
   pageUrl: resultsPageUrl,
   read: readHtmlWith(readDocument),
   unwrap
