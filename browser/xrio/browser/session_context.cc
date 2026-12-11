@@ -92,15 +92,16 @@ void PostRetry(base::OnceClosure task, base::TimeDelta delay) {
 }
 
 // Deletes `path`, an entry of the Sessions' directory, with all it holds,
-// and says whether it is gone. Through a Sessions' directory that is a link,
-// or a junction on Windows, it deletes nothing: such a directory leads
-// somewhere that is not the browser's, and one can be put in the directory's
-// place between two tries. Its own entries are deleted as themselves, since
-// the deletion follows no link. A stated limit: a process of the user's own
-// that puts a link in place of the Sessions' directory, before a deletion's
-// retry or during one deletion, can lead that deletion's empty file and
-// rename into the link's target, under the Session's own name; it deletes
-// nothing there.
+// and says whether it is gone. It first checks that the Sessions' directory
+// is not a link, or a junction on Windows, and deletes nothing when it is:
+// such a directory leads somewhere that is not the browser's, and one can be
+// put in the directory's place between two tries. Its own entries are
+// deleted as themselves, since the deletion follows no link. The check and
+// the deletion are two calls on `path`, and nothing holds the directory
+// between them. A stated limit: a process of the user's own that puts a link
+// in place of `Xrio Sessions` can lead a deletion's empty file and rename
+// into the link's target, and, between `DeleteEntry`'s check and its
+// deletion, the deletion of the entry of the Session's own name there.
 bool DeleteEntry(const base::FilePath& path) {
   return !base::IsLink(path.DirName()) && base::DeletePathRecursively(path);
 }
@@ -237,7 +238,9 @@ class SessionsMarkedWhileDeleting {
 // still holds on Windows, goes once it is let go, and so does one such a
 // process writes again, as the network service saving its state as it ends.
 // The Sessions marked meanwhile stay named until then. Through a `sessions`
-// that is a link, or a junction on Windows, it deletes nothing (DeleteEntry).
+// that is a link, or a junction on Windows, when it is read, it deletes
+// nothing, and each deletion checks again, with the window DeleteEntry's
+// stated limit names.
 void DeleteEntriesOfEarlierRuns(const base::FilePath& sessions,
                                 base::TimeTicks give_up,
                                 base::TimeDelta delay) {

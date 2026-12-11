@@ -42,7 +42,8 @@ CONTENT_EXPORT void MarkSessionContext(
 // of the earlier run still holds on Windows, or writes again as it ends,
 // goes too; it leaves the directories of the Sessions marked meanwhile.
 // Through a Sessions' directory that is a link, or a junction on Windows, it
-// deletes nothing.
+// deletes nothing, but for a link put in place between a deletion's check and
+// the deletion itself, a stated limit (DeleteEntry in session_context.cc).
 CONTENT_EXPORT void DeleteStorageOfEarlierRuns(
     const base::FilePath& user_data_directory);
 
