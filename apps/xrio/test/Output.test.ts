@@ -560,12 +560,15 @@ describe("xrio's own text", () => {
         ["C:\\Keys#2026\\clients.key", "linux"],
         ["/home/me/https:/user:PASSWORDSECRET2207@host/c?token=QUERYSECRET4821", "linux"]
       ]
+      // Every case that is not written as its line as one text, or that holds a secret, so that each one is told.
+      const unlike: Array<string> = []
       for (const [path, platform] of cases) {
         const parts = yield* written(warn(["no key written to ", heldPath(path, platform), ": it is full"]))
         const asText = yield* written(warn(`no key written to ${path}: it is full`))
-        assert.strictEqual(parts.stderr, asText.stderr, `${platform} ${path}`)
-        for (const secret of ["PASSWORDSECRET2207", "QUERYSECRET4821"]) assert.notInclude(parts.stderr, secret, path)
+        const held = ["PASSWORDSECRET2207", "QUERYSECRET4821"].filter((secret) => parts.stderr.includes(secret))
+        if (parts.stderr !== asText.stderr || held.length > 0) unlike.push(`${platform} ${path}`)
       }
+      assert.deepStrictEqual(unlike, [])
     }))
 
   it.effect("cuts an argument the command line gave in a raw form, a tab after its scheme, where a message quotes it", () =>
