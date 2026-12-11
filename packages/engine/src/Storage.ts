@@ -1170,7 +1170,9 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
   })
   // What only Storage itself runs, unchecked, on the connection as a
   // statement outside a transaction borrows it: its settings, set as the
-  // database opens, before `migrate` reports a newer version as its own.
+  // database opens, before `migrate` reports a newer version as its own;
+  // and its minute's checkpoint, for as long as the Engine runs, which needs
+  // no check of the version and runs as it is written.
   const unchecked = <A, E, R>(run: (connection: Connection.Connection) => Effect.Effect<A, E, R>) =>
     retryingOnLock<A, E | SqlError, R>(
       (inTime) => acquirers.borrower((borrowed) => Effect.andThen(inTime, run(borrowed))),
@@ -1195,9 +1197,9 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
  * them, so `secure_delete` has it overwrite them with zeros as it removes
  * the row. The write-ahead log still holds the pages as they were before,
  * until a checkpoint copies it into the database and empties it, so a log
- * that holds pages is emptied once a minute, from the opening, and once it
- * passes `checkpointAtBytes`; and SQLite empties it as the last connection to
- * the database closes. Overwriting
+ * that holds pages is checkpointed once a minute, from the opening, and once
+ * it passes `checkpointAtBytes`, and emptied unless another connection keeps
+ * it; and SQLite empties it as the last connection to the database closes. Overwriting
  * happens in the files; what the file system or the disk keeps of earlier
  * copies of them, such as snapshots or a solid-state disk's old blocks, is
  * beyond it.
@@ -1245,28 +1247,30 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
   // The salts of the log a checkpoint was kept from emptying, while the
   // size is raised past it.
   let keptSalts: string | undefined
-  const rearm = Effect.sync(() => {
-    const left = logBytes()
-    if (left > checkpointAtBytes) {
-      checkpointAt = left + checkpointAtBytes
-      keptSalts = logSalts()
-    } else {
-      checkpointAt = checkpointAtBytes
-    }
-  })
+  // After a checkpoint that began on the log of `saltsBefore`
+  // (`checkpointAfter`).
+  const rearm = (saltsBefore: string | undefined) =>
+    Effect.sync(() => {
+      const saltsAfter = logSalts()
+      checkpointAt = checkpointAfter(logBytes(), saltsBefore, saltsAfter)
+      keptSalts = saltsAfter
+    })
   // The checkpoint of a log past `checkpointAt`, on `connection`, outside any
   // transaction: copied into the database and emptied, so that the log holds
-  // at most the size and the one write that took it past, unless another
-  // connection keeps it from being emptied, which it does not wait for
+  // at most the size and the one write that took it past, and one more of
+  // each other Engine writing on the database at that moment, which checks
+  // the size before it takes SQLite's write lock; unless another connection
+  // keeps it from being emptied, which it does not wait for
   // (`busy_timeout` 0); the log is then checkpointed again once it has grown
   // by the size again, or by the minute's checkpoint. `node:sqlite` runs it
   // on the Engine's thread, so the Engine's timers and requests wait for it
   // as its statements do.
   const checkpointPastSize = Effect.fn("Storage.checkpointPastSize")(function*(connection: Connection.Connection) {
+    const saltsBefore = logSalts()
     yield* unprepared(connection, "PRAGMA wal_checkpoint(TRUNCATE)").pipe(
       Effect.catch((error) => Effect.logWarning("Storage could not checkpoint its write-ahead log", error))
     )
-    yield* rearm
+    yield* rearm(saltsBefore)
   })
   // Before a statement outside a transaction, or a transaction, begins on
   // `connection`: the commit that passed the size does not wait for its
@@ -1309,11 +1313,12 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
   // On the connection as it is, not through the statements' check of the
   // log's size, so that the minute's checkpoint runs as it is written,
   // passive first, and leaves that check to every other statement.
-  const checkpoint = (mode: "PASSIVE" | "TRUNCATE") =>
-    unchecked((connection) => connection.executeUnprepared(`PRAGMA wal_checkpoint(${mode})`, [], undefined)).pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(CheckpointRows)),
-      Effect.withSpan("Storage.checkpoint", { attributes: { mode } })
-    )
+  const checkpoint = Effect.fn("Storage.checkpoint")(function*(mode: "PASSIVE" | "TRUNCATE") {
+    yield* Effect.annotateCurrentSpan({ mode })
+    return yield* unchecked((connection) =>
+      connection.executeUnprepared(`PRAGMA wal_checkpoint(${mode})`, [], undefined)
+    ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(CheckpointRows)))
+  })
   const truncate = retryingOnLock(
     () => checkpoint("TRUNCATE"),
     (exit) => Exit.isSuccess(exit) && checkpointBlocked(exit.value)
@@ -1324,12 +1329,14 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
         : Effect.void
     )
   )
-  const checkpointWriteAheadLog = checkpoint("PASSIVE").pipe(
-    Effect.flatMap(([{ log }]) => log > 0 ? truncate : Effect.void),
-    Effect.catch((error) => Effect.logWarning("Storage could not checkpoint its write-ahead log", error)),
-    Effect.andThen(rearm),
-    Effect.withSpan("Storage.checkpointWriteAheadLog")
-  )
+  const checkpointWriteAheadLog = Effect.suspend(() => {
+    const saltsBefore = logSalts()
+    return checkpoint("PASSIVE").pipe(
+      Effect.flatMap(([{ log }]) => log > 0 ? truncate : Effect.void),
+      Effect.catch((error) => Effect.logWarning("Storage could not checkpoint its write-ahead log", error)),
+      Effect.andThen(rearm(saltsBefore))
+    )
+  }).pipe(Effect.withSpan("Storage.checkpointWriteAheadLog"))
   yield* Effect.forkScoped(checkpointWriteAheadLog.pipe(Effect.andThen(Effect.sleep(checkpointEvery)), Effect.forever))
   return Storage.of({ sql, newer })
 })
@@ -1431,7 +1438,9 @@ export const fileSystemFloorBytes = 64 * 2 ** 20
  * beside its checkpoint once a minute. A quarter of `fileSystemFloorBytes`,
  * which keeps the room for the log beside a removal's transaction
  * (`keptOnFileSystem`), so that the log holds at most this and the one write
- * that took it past, unless another connection keeps it from being emptied.
+ * that took it past, and one more of each other Engine writing on the
+ * database at that moment, unless another connection keeps it from being
+ * emptied.
  * SQLite's own checkpoint, which copied the log back within the commit that
  * passed 1,000 pages, about 4 MiB, is off: on a hosted Windows runner most
  * took 1 to 3 seconds. Storage's took 2.3 seconds on average there, the
@@ -1441,6 +1450,25 @@ export const fileSystemFloorBytes = 64 * 2 ** 20
  * the Engine.
  */
 export const checkpointAtBytes = fileSystemFloorBytes / 4
+
+/**
+ * The size of the log past which Storage next checkpoints it, after a
+ * checkpoint that began on the log whose salts were `saltsBefore` and left
+ * `left` bytes in the log whose salts are `saltsAfter`: `checkpointAtBytes`,
+ * unless the checkpoint was kept from emptying that same log, which is then
+ * checkpointed again once it has grown by `checkpointAtBytes` more. SQLite
+ * writes the salts anew in the log's header each time the log starts again,
+ * by any connection: a log another Engine emptied and filled again meanwhile
+ * has others, and is held to `checkpointAtBytes`, whatever its size.
+ */
+export const checkpointAfter = (
+  left: number,
+  saltsBefore: string | undefined,
+  saltsAfter: string | undefined
+): number =>
+  left > checkpointAtBytes && saltsBefore !== undefined && saltsBefore === saltsAfter
+    ? left + checkpointAtBytes
+    : checkpointAtBytes
 
 /**
  * The part of a floor of `floorBytes` the file system's free space keeps
@@ -1454,9 +1482,9 @@ export const checkpointAtBytes = fileSystemFloorBytes / 4
  * the job queue's removal writes no more than `removalWrittenBytes` a
  * transaction, and Storage's own checkpoint folds the log back once it passes
  * `checkpointAtBytes`, a quarter of `fileSystemFloorBytes`: the log then holds
- * at most that and the one write that took it past, unless another
- * connection keeps it from being emptied, and the rest of this part keeps
- * the room for them. Each check of the room also counts the log
+ * at most that and the one write that took it past, and one more of each
+ * other Engine writing at that moment, unless another connection keeps it
+ * from being emptied, and the rest of this part keeps the room for them. Each check of the room also counts the log
  * as it is (`Room.checkpointBytes`). A removal the file system could not hold
  * waits.
  */

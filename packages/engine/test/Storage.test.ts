@@ -1594,6 +1594,51 @@ describe("Storage, removing", () => {
       assert.isBelow(logBytes(), 2 ** 20)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("holds the log to its size and one write of each Engine that writes as it passes, and empties it at the next statement", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const { storage, directory, logBytes, transaction } = yield* logOnDisk
+      yield* storage.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
+      yield* transaction
+      const oneWrite = logBytes()
+      // Just below the size.
+      for (let count = 0; count < 80 && logBytes() + oneWrite <= Storage.checkpointAtBytes; count++) {
+        yield* transaction
+      }
+      assert.isAtMost(logBytes(), Storage.checkpointAtBytes)
+      // Another Engine's connection, its own checkpoint off as Storage's is, writes as much in a transaction.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("PRAGMA wal_autocheckpoint = 0")
+      const insert = other.prepare("INSERT INTO notes (value) VALUES (randomblob(3072))")
+      // This Engine's next transaction checks the size, still below it; the other's write, which takes the log
+      // past it, lands before this one takes SQLite's write lock, as when two Engines write at once: run as this
+      // transaction's cutoff is read, between the two.
+      let otherWrote = false
+      const testClock = yield* Clock.Clock
+      const clock = withMonotonicTime(testClock, () => {
+        if (!otherWrote) {
+          otherWrote = true
+          other.exec("BEGIN IMMEDIATE")
+          for (let row = 0; row < 64; row++) insert.run()
+          other.exec("COMMIT")
+        }
+        return testClock.monotonicTimeNanosUnsafe()
+      })
+      const cutoff = Monotonic.after(yield* Monotonic.now, hour)
+      yield* transaction.pipe(
+        Effect.provideService(Storage.CurrentLockCutoff, cutoff),
+        Effect.provideService(Clock.Clock, clock)
+      )
+      assert.isTrue(otherWrote)
+      // Past the size by the other's write and this one's: one each.
+      assert.isAbove(logBytes(), Storage.checkpointAtBytes)
+      assert.isAtMost(logBytes(), Storage.checkpointAtBytes + 2 * oneWrite)
+      // This Engine's next statement empties it.
+      yield* storage.sql`SELECT 1`
+      assert.strictEqual(logBytes(), 0)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("starts no write past its cutoff once a checkpoint before it has taken it there, on its own or as a transaction's start", () =>
     Effect.gen(function*() {
       const { storage, pastSize } = yield* logOnDisk
@@ -2164,4 +2209,24 @@ describe("Storage.inTransaction", () => {
       const exit = yield* Effect.exit(endingAs(Effect.die(bug)))
       assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause) && Cause.squash(exit.cause) === bug)
     }))
+})
+
+describe("Storage's size for its next checkpoint", () => {
+  const past = Storage.checkpointAtBytes + 1
+  it("holds the log to the size after a checkpoint that emptied it", () => {
+    assert.strictEqual(Storage.checkpointAfter(0, "a", "b"), Storage.checkpointAtBytes)
+    assert.strictEqual(Storage.checkpointAfter(Storage.checkpointAtBytes, "a", "a"), Storage.checkpointAtBytes)
+  })
+
+  it("lets the log grow by the size again after a checkpoint another connection kept from emptying it", () => {
+    assert.strictEqual(Storage.checkpointAfter(past, "a", "a"), past + Storage.checkpointAtBytes)
+  })
+
+  // The checkpoint was kept from emptying one log, and another Engine emptied it and filled it past the size again
+  // before this one read it: the log it reads is not the one it was kept from.
+  it("holds a log whose salts changed during the checkpoint to the size, whatever its size", () => {
+    assert.strictEqual(Storage.checkpointAfter(past, "a", "b"), Storage.checkpointAtBytes)
+    assert.strictEqual(Storage.checkpointAfter(past, undefined, "b"), Storage.checkpointAtBytes)
+    assert.strictEqual(Storage.checkpointAfter(past, "a", undefined), Storage.checkpointAtBytes)
+  })
 })
