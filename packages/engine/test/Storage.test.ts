@@ -1430,6 +1430,53 @@ describe("Storage, removing", () => {
       assert.deepStrictEqual(yield* filesHolding(directory, text), [])
       assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // SQLite's own checkpoint, once the log passes 1,000 pages, copies it into the database within the commit that
+  // passed them, holding the write lock: on Windows that took 2 to 3 seconds a time. Storage turns it off, and
+  // checkpoints the log itself, outside any transaction, before the next statement once the log is past
+  // `checkpointAtBytes`.
+  it.effect("runs no checkpoint within a commit, and keeps the log to its size and one write through a long write", () =>
+    Effect.gen(function*() {
+      const directory = yield* newStateDirectory
+      const storage = yield* open(directory)
+      const log = join(directory, `${Storage.databaseFile}-wal`)
+      const logBytes = () => statSync(log, { throwIfNoEntry: false })?.size ?? 0
+      yield* storage.sql`CREATE TABLE notes (value BLOB NOT NULL)`
+      // The checkpoint from the opening has run, and the minute's next is a minute away on the test clock, which
+      // does not move.
+      yield* TestClock.adjust("1 minute")
+      // Transactions of 64 rows of 3 KiB, a page each, about a quarter of a MiB of log each.
+      let transactions = 0
+      const transaction = storage.sql.withTransaction(
+        Effect.forEach(
+          Array.from({ length: 64 }, (_, row) => row),
+          () => storage.sql`INSERT INTO notes (value) VALUES (randomblob(3072))`,
+          { discard: true }
+        )
+      ).pipe(Effect.tap(() => Effect.sync(() => transactions++)))
+      yield* storage.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
+      yield* transaction
+      const oneWrite = logBytes()
+      // 40 of them, about 10 MiB: past twice SQLite's own point, 1,000 pages, and below Storage's size, so the log
+      // holds every frame, none copied back within a commit.
+      for (let count = 1; count < 40; count++) yield* transaction
+      assert.isAbove(logBytes(), 10 * 2 ** 20)
+      // 80 more, about 20 MiB, past Storage's size: the log never holds more than the size and the one write that
+      // took it past, and is emptied once.
+      let most = 0
+      let emptied = 0
+      for (let count = 0; count < 80; count++) {
+        const before = logBytes()
+        yield* transaction
+        const after = logBytes()
+        if (after < before) emptied++
+        most = Math.max(most, after)
+      }
+      assert.isAtMost(most, Storage.checkpointAtBytes + oneWrite)
+      assert.strictEqual(emptied, 1)
+      // Every row is kept.
+      assert.lengthOf(yield* storage.sql`SELECT rowid FROM notes`, 64 * transactions)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
 // SQLite's primary result code for a lock another connection holds.
