@@ -122,22 +122,24 @@ export type PageReading =
 export type SearchBackend = SearchBackendParts & SentPage
 
 /**
- * Whether a backend's results page holds its results as the server sends
- * it, and so how many of them its first page holds.
+ * Whether a backend has a first results page that holds its results as the
+ * server sends it, which page that is, how it is read, and how many results
+ * it holds.
  */
 export type SentPage =
   | {
     /**
-     * Its results page holds its results as the server sends it, so that a
-     * Search that wants no more than `sentPageHolds`, and has at least 10
-     * seconds, asks for its first page in `http` Mode first, which reads it
-     * far sooner than a browser builds it, its Fetch given at most a fifth of
-     * the Search's time, and in the backend's Mode only when that page is
+     * It has a first results page that holds its results as the server
+     * sends it, so that a Search that wants no more than `sentPageHolds`,
+     * and has at least 10 seconds, asks for that page in `http` Mode first,
+     * which reads it far sooner than a browser builds its own, its Fetch
+     * given at most a fifth of the Search's time, and for its first page as
+     * a browser builds it, in the backend's Mode, only when that page is
      * refused, cannot be loaded or read, its Fetch runs out of that time, is
      * degraded, or holds fewer results than a Search that may read later
-     * pages wants. A later page,
-     * every page of a Search with less time, and every page of a query that
-     * uses search syntax, a browser builds from the first.
+     * pages wants. A later page, every page of a Search with less time, and
+     * every page of a query that uses search syntax, a browser builds from
+     * the first.
      */
     readonly readsSentPage: true
     /**
@@ -148,6 +150,21 @@ export type SentPage =
      * than after a page as sent it cannot use.
      */
     readonly sentPageHolds: number
+    /**
+     * The URL of the first results page as the server sends it for `query`:
+     * the page a browser builds, as `pageUrl` gives it, when that page holds
+     * its results as sent, or another page of the engine's, one written to
+     * be read without scripts. `undefined` when it has none that answers the
+     * query as the page a browser builds does, as for a region the page as
+     * sent would not ask for as that one does, so that the first page is
+     * asked for as a browser builds it.
+     */
+    readonly sentPageUrl: (query: PageQuery) => URL | undefined
+    /**
+     * Reads the first results page as the server sent it, at its URL after
+     * any redirect, as `read` reads the page a browser built.
+     */
+    readonly readSentPage: SearchBackendParts["read"]
   }
   | {
     /** Its results page is asked for as a browser builds it, always. */

@@ -28,7 +28,7 @@ import * as Monotonic from "../src/Monotonic.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
-import { duckDuckGoPage } from "./DuckDuckGoPages.ts"
+import { duckDuckGoLitePage, duckDuckGoPage } from "./DuckDuckGoPages.ts"
 import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
 
 /**
@@ -1886,11 +1886,14 @@ const pageWriters: { readonly [Name in SearchBackendName]: (shown: ReadonlyArray
   duckduckgo: (shown) => duckDuckGoPage({ results: shown })
 }
 
-/** The backend whose results page `request` asks for, by its host. */
+/** The backend whose results page `request` asks for, by its host, its page as sent's among them. */
 const backendOf = (request: FetchRequest): SearchBackendName =>
-  SearchBackendName.literals.find((name) =>
-    backends[name].pageUrl({ query: "night trains", page: 0 }).hostname === new URL(request.url).hostname
-  ) ?? assert.fail(`no backend's results page is at ${request.url}`)
+  SearchBackendName.literals.find((name) => {
+    const backend = backends[name]
+    const query = { query: "night trains", page: 0, country: Schema.decodeSync(CountryCode)("US") }
+    const hosts = [backend.pageUrl(query), backend.readsSentPage ? backend.sentPageUrl(query) : undefined]
+    return hosts.some((url) => url?.hostname === new URL(request.url).hostname)
+  }) ?? assert.fail(`no backend's results page is at ${request.url}`)
 
 /**
  * Where a backend's results page lands when the search engine answered
@@ -2104,8 +2107,10 @@ describe("Searcher's second try", () => {
     Effect.gen(function*() {
       for (const backend of SearchBackendName.literals) {
         const refused = refusal("Refused")
-        // A page a browser builds after the one the server sent, on a backend whose page holds its results so.
-        const asked = backends[backend].readsSentPage ? [backend, backend] : [backend]
+        // A page a browser builds after the one the server sent, on a backend whose page as sent answers the Search.
+        const chosen = backends[backend]
+        const sentFirst = chosen.readsSentPage && chosen.sentPageUrl({ query: "night trains", page: 0 }) !== undefined
+        const asked = sentFirst ? [backend, backend] : [backend]
         // The refusal, counting every refused page's 3 attempts.
         const ended = new Blocked({ ...blockedFields(refused), attempts: 3 * asked.length })
         const named = searcherOnBackends(() => refused)
@@ -2309,4 +2314,85 @@ describe("Searcher's second try", () => {
         assert.deepStrictEqual(ended, Result.fail(notBegun[cause]))
       }))
   }
+})
+
+describe("Searcher's DuckDuckGo page without scripts", () => {
+  const unitedStates = Schema.decodeSync(CountryCode)("US")
+
+  /**
+   * A Searcher whose Fetch answers DuckDuckGo's page without scripts with
+   * `lite`, a page of it or an error of its Fetch, and its page with scripts
+   * with 10 results, and keeps the requests it was given.
+   */
+  const searcherOnDuckDuckGo = (lite: string | FetchError) => {
+    const requests: Array<FetchRequest> = []
+    const searcher = searcherOver((request) => {
+      requests.push(request)
+      if (request.mode !== "http") return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
+      return typeof lite === "string" ? Effect.succeed(answered(request, lite)) : Effect.fail(lite)
+    })
+    return { requests, searcher }
+  }
+
+  /** Where each Fetch went, in which Mode, with which actions, and from which page. */
+  const asked = (requests: ReadonlyArray<FetchRequest>) =>
+    requests.map((request) => {
+      const url = new URL(request.url)
+      return [`${url.host}${url.pathname}`, request.mode, request.actions?.length ?? 0, request.referer]
+    })
+
+  it.effect("asks for it first, in http Mode, from no page and with no action, and answers from it alone", () =>
+    Effect.gen(function*() {
+      for (const limit of [undefined, 10]) {
+        const { requests, searcher } = searcherOnDuckDuckGo(
+          duckDuckGoLitePage({ results: results(10), echoed: "night trains" })
+        )
+        const { data, meta } = yield* searcher.search(
+          search({ backend: "duckduckgo", country: unitedStates, ...(limit === undefined ? {} : { limit }) })
+        )
+        assert.deepStrictEqual(data.results.map((result) => result.url), results(10).map((result) => result.url))
+        assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http"])
+        assert.deepStrictEqual(asked(requests), [["lite.duckduckgo.com/lite/", "http", 0, null]])
+        assert.strictEqual(new URL(requests[0]?.url ?? "").searchParams.get("kl"), "us-en")
+      }
+    }))
+
+  it.effect("asks for the page with scripts in its place when it cannot be used, with the actions it asks for", () =>
+    Effect.gen(function*() {
+      const lites = [
+        refusal("Refused"),
+        new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_CONNECTION_RESET" }),
+        "<html><body><p>Something else</p></body></html>",
+        duckDuckGoLitePage({ nothingFoundFor: "night trains", echoed: "night trains" }),
+        duckDuckGoLitePage({ results: results(10), echoed: "night creams" }),
+        duckDuckGoLitePage({ results: results(5), echoed: "night trains" })
+      ]
+      for (const lite of lites) {
+        const { requests, searcher } = searcherOnDuckDuckGo(lite)
+        const { data, meta } = yield* searcher.search(
+          search({ backend: "duckduckgo", country: unitedStates, limit: 10 })
+        )
+        assert.deepStrictEqual(data.results.map((result) => result.url), results(10).map((result) => result.url))
+        assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["headless"])
+        assert.deepStrictEqual(asked(requests), [
+          ["lite.duckduckgo.com/lite/", "http", 0, null],
+          ["duckduckgo.com/", "headless", 1, undefined]
+        ])
+      }
+    }))
+
+  it.effect("is not asked for a Search that wants more than it holds, or that asks for no region", () =>
+    Effect.gen(function*() {
+      for (
+        const request of [
+          search({ backend: "duckduckgo", country: unitedStates, limit: 11 }),
+          search({ backend: "duckduckgo" }),
+          search({ backend: "duckduckgo", query: "\"night trains\" -sleeper", country: unitedStates })
+        ]
+      ) {
+        const { requests, searcher } = searcherOnDuckDuckGo(duckDuckGoLitePage({ results: results(10) }))
+        yield* searcher.search(request)
+        assert.deepStrictEqual(asked(requests).map(([page, mode]) => [page, mode]), [["duckduckgo.com/", "headless"]])
+      }
+    }))
 })

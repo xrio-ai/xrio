@@ -5,7 +5,7 @@ import { CountryCode, SearchLanguage } from "xrio-contract"
 import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
 import type { PageQuery } from "../src/search/SearchBackend.ts"
 import { Destination, writtenDestination } from "./Destinations.ts"
-import { duckDuckGoPage, type Page } from "./DuckDuckGoPages.ts"
+import { duckDuckGoLitePage, duckDuckGoPage, type LitePage, type Page } from "./DuckDuckGoPages.ts"
 
 const pageUrl = new URL("https://duckduckgo.com/?q=the+query&ia=web")
 
@@ -318,5 +318,133 @@ describe("The DuckDuckGo backend", () => {
     const wrapped = `//duckduckgo.com/l/?uddg=${encodeURIComponent(written)}&rut=2f40`
     // The destination as the URL parser writes it, which the Searcher gives.
     assert.strictEqual(duckDuckGo.unwrap(wrapped, pageUrl)?.href, new URL(written).href)
+  })
+})
+
+const litePageUrl = new URL("https://lite.duckduckgo.com/lite/?q=the+query&kl=us-en")
+
+/** The page without scripts, written by hand, as the backend reads it as the server sent it, for `query`. */
+const readingLite = (page: LitePage, query = "the query") => {
+  if (!duckDuckGo.readsSentPage) throw new Error("The backend reads its page without scripts as the server sent it")
+  const read = duckDuckGo.readSentPage({
+    html: duckDuckGoLitePage(page),
+    url: litePageUrl,
+    scripting: false,
+    scripts: []
+  }, {
+    query,
+    page: 0
+  })
+  if (Result.isFailure(read)) throw new Error("A hand-written page always parses")
+  return read.success
+}
+
+/** The URL of the page without scripts for "q", from the country and in the language given, if it has one. */
+const liteUrlFor = (country?: string, language?: string) => {
+  if (!duckDuckGo.readsSentPage) throw new Error("The backend reads its page without scripts as the server sent it")
+  return duckDuckGo.sentPageUrl({
+    query: "q",
+    page: 0,
+    ...(country === undefined ? {} : { country: Schema.decodeSync(CountryCode)(country) }),
+    ...(language === undefined ? {} : { language: Schema.decodeSync(SearchLanguage)(language) })
+  })
+}
+
+describe("The DuckDuckGo backend's page without scripts", () => {
+  it("holds ten results as the server sends it", () => {
+    assert.isTrue(duckDuckGo.readsSentPage && duckDuckGo.sentPageHolds === 10)
+  })
+
+  it("asks for the region the page with scripts asks for, and for no page at all when that asks for none", () => {
+    const url = liteUrlFor("US")
+    assert.strictEqual(`${url?.origin}${url?.pathname}`, "https://lite.duckduckgo.com/lite/")
+    assert.strictEqual(url?.searchParams.get("q"), "q")
+    for (const [country, language] of [["US", undefined], ["CH", "fr"], [undefined, "pt-BR"], ["GB", "en"]] as const) {
+      const region = urlFor(country, language).searchParams.get("kl")
+      assert.isNotNull(region)
+      assert.deepStrictEqual(askedFor(liteUrlFor(country, language) ?? assert.fail("no page")), [region, null])
+    }
+    // Without a region the page with scripts takes the Session's Exit IP's, which this page would not.
+    assert.isUndefined(liteUrlFor())
+    assert.isUndefined(liteUrlFor(undefined, "fr-US"))
+    assert.isUndefined(liteUrlFor("SL"))
+  })
+
+  it("reads each part of a result it shows, leaving advertisements out, and that no other page follows", () => {
+    const shown = [
+      {
+        title: "Night trains",
+        url: "https://example.com/a?b=c",
+        snippet: "About night trains.",
+        displayedUrl: "example.com/a"
+      },
+      { title: "Ferries", url: "https://example.org/", snippet: "About ferries." },
+      { title: "Bare", url: "https://example.net/bare" }
+    ]
+    const read = readingLite({
+      results: shown,
+      ads: [{ title: "Buy tickets", url: "https://example.com/ad", snippet: "An ad." }]
+    })
+    assert.deepStrictEqual(read, {
+      _tag: "Results",
+      results: [
+        {
+          title: "Night trains",
+          link: "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fb%3Dc&rut=2f40",
+          displayedUrl: "example.com/a",
+          snippet: "About night trains.",
+          sitelinks: []
+        },
+        {
+          title: "Ferries",
+          link: "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F&rut=2f40",
+          displayedUrl: undefined,
+          snippet: "About ferries.",
+          sitelinks: []
+        },
+        {
+          title: "Bare",
+          link: "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.net%2Fbare&rut=2f40",
+          displayedUrl: undefined,
+          snippet: undefined,
+          sitelinks: []
+        }
+      ],
+      extras: { peopleAlsoAsk: [], relatedSearches: [] },
+      hasNextPage: false
+    })
+    // Its links lead where they say, through the engine's redirect link, resolved against the page's own URL.
+    const [first] = read._tag === "Results" ? read.results : []
+    assert.strictEqual(duckDuckGo.unwrap(first?.link ?? "", litePageUrl)?.href, "https://example.com/a?b=c")
+  })
+
+  it("tells a page that says it found nothing for the query from one it cannot read", () => {
+    assert.deepStrictEqual(readingLite({ nothingFoundFor: "the query" }), {
+      _tag: "NoResults",
+      extras: { peopleAlsoAsk: [], relatedSearches: [] }
+    })
+    // One that names another query, shows advertisements alone, or nothing at all, it cannot read.
+    assert.deepStrictEqual(readingLite({ nothingFoundFor: "another query" }), { _tag: "Unrecognized" })
+    assert.deepStrictEqual(readingLite({ ads: [{ title: "Buy tickets", url: "https://example.com/ad" }] }), {
+      _tag: "Unrecognized"
+    })
+    assert.deepStrictEqual(readingLite({}), { _tag: "Unrecognized" })
+  })
+
+  it("reads a page whose search box shows another query as degraded, but for a query that uses search syntax", () => {
+    const shown = [{ title: "Lanterns", url: "https://example.com/lanterns" }]
+    assert.deepStrictEqual(readingLite({ results: shown, echoed: "lanterns" }), {
+      _tag: "Degraded",
+      reason: "otherQuery"
+    })
+    assert.deepStrictEqual(readingLite({ nothingFoundFor: "the query", echoed: "lanterns" }), {
+      _tag: "Degraded",
+      reason: "otherQuery"
+    })
+    // The query as the box writes it back, its case and spaces aside, is the same query.
+    assert.strictEqual(readingLite({ results: shown, echoed: "The  Query" })._tag, "Results")
+    // A query that uses search syntax the engine may write back in its own form.
+    const syntax = "\"the query\" -lanterns"
+    assert.strictEqual(readingLite({ results: shown, echoed: "the query" }, syntax)._tag, "Results")
   })
 })

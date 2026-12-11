@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import type { Action, CountryCode, SearchLanguage } from "xrio-contract"
 import { linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
 import type { FetchedPage, PageExtras, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
+import { sameQuery, usesSyntax } from "./Topic.ts"
 
 /** Where the engine's results page is: the one its scripts build, which shows more results as a button is pressed. */
 const searchUrl = "https://duckduckgo.com/"
@@ -152,14 +153,40 @@ const pageLanguageOf = (language: SearchLanguage, country: CountryCode | undefin
 const resultsPageUrl = ({ country, language, query }: PageQuery): URL => {
   const url = new URL(searchUrl)
   url.searchParams.set("q", query)
-  const region = country !== undefined
-    ? regionOf(country, language)
-    : language === undefined
-    ? undefined
-    : regionOfLanguage(language)
+  const region = regionAsked(country, language)
   if (region !== undefined) url.searchParams.set("kl", region)
   const pageLanguage = language === undefined ? undefined : pageLanguageOf(language, country)
   if (pageLanguage !== undefined) url.searchParams.set("kad", pageLanguage)
+  return url
+}
+
+/** The region a Search from `country`, in `language`, asks for its results, as `resultsPageUrl` says. */
+const regionAsked = (country: CountryCode | undefined, language: SearchLanguage | undefined) =>
+  country !== undefined ? regionOf(country, language) : language === undefined ? undefined : regionOfLanguage(language)
+
+/**
+ * The engine's results page without scripts, which holds its results as the
+ * server sends it, and its first ten organic results.
+ */
+const liteUrl = "https://lite.duckduckgo.com/lite/"
+
+/** The most organic results the page without scripts holds, as measured: ten, beside its advertisements. */
+const litePageHolds = 10
+
+/**
+ * The page without scripts for `query`, in the region `resultsPageUrl` asks
+ * for (`kl`), which the page offers as the other does; `undefined` when that
+ * asks for none. As measured, the page with scripts then takes the region
+ * from the Session's Exit IP, and the one without names "all regions"
+ * instead, so it would not answer as the other does. The page's language is
+ * not asked for: it shows no part a language changes, as related searches.
+ */
+const litePageUrl = ({ country, language, query }: PageQuery): URL | undefined => {
+  const region = regionAsked(country, language)
+  if (region === undefined) return undefined
+  const url = new URL(liteUrl)
+  url.searchParams.set("q", query)
+  url.searchParams.set("kl", region)
   return url
 }
 
@@ -459,12 +486,79 @@ const readDocument = (document: Document, { scripts, url }: FetchedPage): PageRe
   return { _tag: "Results", results: [first, ...rest], extras, hasNextPage: false }
 }
 
+/**
+ * A result of the page without scripts: its title link's row, and the rows
+ * after it up to the next result's, which hold its snippet and its displayed
+ * URL, each a cell of its own.
+ */
+const liteResultOf = (link: Element): PageResult | undefined => {
+  const title = textOf(link)
+  const href = linkOf(link)
+  if (title === undefined || href === undefined) return undefined
+  const rows: Array<Element> = []
+  for (
+    let row = link.closest("tr")?.nextElementSibling;
+    row !== null && row !== undefined && row.querySelector("a.result-link") === null;
+    row = row.nextElementSibling
+  ) rows.push(row)
+  const partOf = (selector: string) =>
+    rows.map((row) => textOf(row.querySelector(selector))).find((text) => text !== undefined)
+  return {
+    title,
+    link: href,
+    displayedUrl: partOf("span.link-text"),
+    snippet: partOf("td.result-snippet"),
+    sitelinks: []
+  }
+}
+
+/**
+ * Whether the page without scripts says the search found nothing for
+ * `query`: as measured, it shows no result, and a heading of its own that
+ * names the query in bold, in its own words, which the reader does not read.
+ */
+const liteSaysNothingFound = (document: Document, query: string) =>
+  [...document.querySelectorAll(".no-results__message h1 strong")].some((named) =>
+    asNamed(named.textContent ?? "") === asNamed(query)
+  )
+
+/**
+ * The page without scripts, as the server sends it: its organic results are
+ * the title links of its table's rows (`a.result-link`) outside the rows of
+ * advertisements (`tr.result-sponsored`), which hold the advertisement's
+ * link and one to learn about it; it shows nothing beside them, and its
+ * next page is asked for by a form that sends a POST, which a Search's
+ * Fetch never sends, so that no other page follows. A page whose search box
+ * shows another query than `query`, for a query that uses no search syntax
+ * (`usesSyntax`), is degraded, as one the engine answered for another query
+ * is; and a page without results is one that found nothing only as
+ * `liteSaysNothingFound` says.
+ */
+const readLiteDocument = (document: Document, _page: FetchedPage, query: PageQuery): PageReading => {
+  const results = [...document.querySelectorAll("a.result-link")]
+    .filter((link) => link.closest("tr.result-sponsored") === null)
+    .flatMap((link) => liteResultOf(link) ?? [])
+  const [first, ...rest] = results
+  if (first === undefined && !liteSaysNothingFound(document, query.query)) return { _tag: "Unrecognized" }
+  const echoed = document.querySelector("input.query[name=q]")?.getAttribute("value")
+  if (!usesSyntax(query.query) && echoed !== null && echoed !== undefined && !sameQuery(query.query, echoed)) {
+    return { _tag: "Degraded", reason: "otherQuery" }
+  }
+  const extras: PageExtras = { peopleAlsoAsk: [], relatedSearches: [] }
+  if (first === undefined) return { _tag: "NoResults", extras }
+  return { _tag: "Results", results: [first, ...rest], extras, hasNextPage: false }
+}
+
 /** The backend of the search engine at `duckduckgo.com`. */
 export const duckDuckGo: SearchBackend & { readonly name: "duckduckgo" } = {
   name: "duckduckgo",
   mode: "headless",
-  // Its results page builds its results with scripts, and shows more only as a button is pressed.
-  readsSentPage: false,
+  // Its results page builds its results with scripts, and shows more only as a button is pressed; its page without
+  // scripts holds its first ones as the server sends it.
+  readsSentPage: true,
+  sentPageHolds: litePageHolds,
+  sentPageUrl: litePageUrl,
+  readSentPage: readHtmlWith(readLiteDocument),
   pageUrl: resultsPageUrl,
   pageActions,
   read: readHtmlWith(readDocument),

@@ -170,13 +170,18 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
   }
 }
 
+const read = readHtmlWith(readDocument)
+
 /** The backend of the search engine at `www.bing.com`. */
 export const bing: SearchBackend & { readonly name: "bing" } = {
   name: "bing",
   mode: "headless",
+  // Its one results page holds its results as the server sends it, read by the one reader.
   readsSentPage: true,
   sentPageHolds: resultsPerPage,
+  sentPageUrl: resultsPageUrl,
+  readSentPage: read,
   pageUrl: resultsPageUrl,
-  read: readHtmlWith(readDocument),
+  read,
   unwrap
 }

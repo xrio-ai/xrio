@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Results pages written by hand in the markup the engine's own pages use,
-// once its scripts have built them, with made-up results on domains reserved
+// once its scripts have built them, and in that of its page without scripts,
+// as the server sends it, with made-up results on domains reserved
 // for examples, so that the backend's reader is tested on each part of a
 // page without a saved page of the engine's, and without reaching it.
 
@@ -139,4 +140,62 @@ export const duckDuckGoPage = (page: Page): string => {
     : `<section data-testid="mainline" data-area="mainline">${assistant}${nothingFound}<ol>${blocks}</ol>${more}</section>`
   return "<!doctype html><html lang=\"en-US\"><head><title>the query at DuckDuckGo</title></head><body>"
     + `<div id="react-layout"><div><div>${column}</div></div></div></body></html>`
+}
+
+/** What a hand-written page without scripts shows. */
+export interface LitePage {
+  readonly results?: ReadonlyArray<ShownResult>
+  /** Advertisements, shown above the results in rows of their own, as the engine shows them. */
+  readonly ads?: ReadonlyArray<ShownResult>
+  /** Shown in place of results, as the engine says it found nothing for the query its heading names. */
+  readonly nothingFoundFor?: string
+  /** The query its search box shows: "the query" if not given. */
+  readonly echoed?: string
+}
+
+/** `url` in the engine's redirect link, as its page without scripts writes a result's link. */
+export const throughEngine = (url: string) => `//duckduckgo.com/l/?uddg=${encodeURIComponent(url)}&amp;rut=2f40`
+
+/** `result`'s rows as the page without scripts shows them, numbered `number`, as an advertisement when `sponsored`. */
+const liteRowsHtml = (result: ShownResult, number: number, sponsored: boolean) => {
+  const row = sponsored ? "<tr class=\"result-sponsored\">" : "<tr>"
+  const link = throughEngine(sponsored ? adLink(result.url) : result.url)
+  const more = sponsored
+    ? " (Sponsored link - <a href=\"https://duckduckgo.com/duckduckgo-help-pages/\" rel=\"nofollow\""
+      + " class=\"result-link\">more info</a>)"
+    : ""
+  return `${row}<td valign="top">${number}.&nbsp;</td><td><a rel="nofollow" href="${link}" class='result-link'>${
+    escaped(result.title)
+  }</a>${more}</td></tr>`
+    + (result.snippet === undefined
+      ? ""
+      : `${row}<td>&nbsp;&nbsp;&nbsp;</td><td class='result-snippet'>${escaped(result.snippet)}</td></tr>`)
+    + (result.displayedUrl === undefined
+      ? ""
+      : `${row}<td>&nbsp;&nbsp;&nbsp;</td><td><span class='link-text'>${escaped(result.displayedUrl)}</span></td></tr>`)
+    + `${row}<td>&nbsp;</td><td>&nbsp;</td></tr>`
+}
+
+/** A page without scripts that shows `page`, in the markup the engine's page without scripts sends. */
+export const duckDuckGoLitePage = (page: LitePage): string => {
+  const ads = page.ads ?? []
+  const rows = [
+    ...ads.map((ad, index) => liteRowsHtml(ad, index + 1, true)),
+    ...(page.results ?? []).map((result, index) => liteRowsHtml(result, ads.length + index + 1, false))
+  ].join("")
+  const nothingFound = page.nothingFoundFor === undefined
+    ? ""
+    : "<tr><td colspan=\"2\"><div class='no-results__container'><span class='no-results'>"
+      + `<div class="no-results__message"><h1>No results found for <strong>&quot;${
+        escaped(page.nothingFoundFor)
+      }&quot;</strong></h1><p><strong>Suggestions</strong>:</p></div></span></div></td></tr>`
+  const form = `<form action="/lite/" method="post"><input class='query' type="text" size="40" name="q" value="${
+    escaped(page.echoed ?? "the query")
+  }"><input class='submit' type="submit" value="Search"></form>`
+  const next = "<table border=\"0\"><tr><td></td><td><form class=\"next_form\" action=\"/lite/\" method=\"post\">"
+    + "<input type=\"submit\" class='navbutton' value=\"Next Page &gt;\"><input type=\"hidden\" name=\"q\" value=\"x\">"
+    + "<input type=\"hidden\" name=\"s\" value=\"10\"></form></td></tr></table>"
+  return "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\"><html><head>"
+    + "<title>the query at DuckDuckGo</title></head><body><div class=\"header\">DuckDuckGo</div>"
+    + `${form}${next}<table border="0"></table><table border="0">${nothingFound}${rows}</table></body></html>`
 }

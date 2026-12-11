@@ -190,13 +190,15 @@ export class Searcher extends Context.Service<Searcher, {
    * ends it all the same, the Search answering then while the stopped Fetch
    * finishes closing what it opened.
    *
-   * The first page, on a backend whose results page holds its results as
-   * the server sends it, is asked for so first, in `http` Mode, arriving
-   * from no page, its Fetch given at most a fifth of the Search's time as
-   * its own, when the Search wants no more results than that page holds and
-   * has at least 10 seconds, unless the
-   * query uses search syntax, as a quoted phrase, `OR`, a word led by `-` or
-   * `site:` does. Every later page, and any other first page, is asked for
+   * The first page, on a backend that has a first results page that holds
+   * its results as the server sends it, its own results page or another page
+   * of the engine's written to be read without scripts, is asked for so
+   * first, that page in `http` Mode, arriving from no page, with no action,
+   * its Fetch given at most a fifth of the Search's time as its own, when the
+   * Search wants no more results than that page holds and has at least 10
+   * seconds, unless the query uses search syntax, as a quoted phrase, `OR`, a
+   * word led by `-` or `site:` does, or the backend has no such page that
+   * answers it as the page a browser builds does. Every later page, and any other first page, is asked for
    * as a browser builds it, in the backend's Mode, arriving as a Fetch that
    * names no referer does, from Google's results in Xrio Browser and from no
    * page in any other browser; and so is a page asked for as the server
@@ -672,10 +674,12 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     if (pageUrl === null) return yield* noResultsPage("its URL is not one a URL parser reads")
     const html = response.data.rawHtml
     // A page read as the server sent it is parsed as a browser with
-    // scripting off shows it, and one a browser built, as that browser did.
+    // scripting off shows it, and one a browser built, as that browser did,
+    // each by the backend's reader of the page it asked for.
+    const readAsked = ask === "sent" && backend.readsSentPage ? backend.readSentPage : backend.read
     const read = html === undefined
       ? undefined
-      : backend.read({
+      : readAsked({
         html,
         url: pageUrl,
         scripting: mode !== "http",
@@ -741,11 +745,13 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * results, and with none for a Search that reads its first page alone,
    * which takes the page as it loads, and read as `fetchPage` does, each Fetch's cost going into the
    * run's `spent`. A Search's first page is asked for first as the server
-   * sends it when the backend's page holds its results so (`readsSentPage`)
-   * and holds as many as the Search wants (`sentPageHolds`), the Search has
+   * sends it when the backend has such a page (`readsSentPage`) that holds
+   * as many results as the Search wants (`sentPageHolds`) and answers the
+   * query as its page a browser builds does (`sentPageUrl`), the Search has
    * at least `leastSentPageSearchMs`, and the query uses no search syntax
-   * (`Topic.usesSyntax`), whose pages a browser always builds; that page's
-   * Fetch is given its share of the Search's time (`sentPageShare`) as its
+   * (`Topic.usesSyntax`), whose pages a browser always builds; that page is
+   * read by the backend's reader of it (`readSentPage`), and its Fetch is
+   * given its share of the Search's time (`sentPageShare`) as its
    * own, so that the pages a browser builds after it have the rest; a later
    * page, and any other first page, is asked for as a browser builds it, so
    * that a later page read as the server sent it, which nothing tells apart
@@ -773,15 +779,24 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     soFar: SoFar,
     run: SearchRun
   ) {
-    const url = yield* Schema.decodeEffect(HttpUrl)(backend.pageUrl(query).href).pipe(
-      Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
-    )
+    const asHttpUrl = (built: URL) =>
+      Schema.decodeEffect(HttpUrl)(built.href).pipe(
+        Effect.mapError(() =>
+          new Internal({ message: "The backend built a results page URL that is not http or https" })
+        )
+      )
+    const url = yield* asHttpUrl(backend.pageUrl(query))
     // A page's actions can ask the site for more results, as a press of a
     // page's button for its next ones does: a request of a later page's
     // results, which a Search that reads its first page alone never makes.
     const actions = run.firstPageOnly ? [] : backend.pageActions?.(soFar.wanted) ?? []
-    const sent = query.page === 0 && backend.readsSentPage && soFar.wanted <= backend.sentPageHolds &&
-      run.time.timeoutMs >= leastSentPageSearchMs && !Topic.usesSyntax(query.query)
+    // The backend's page as the server sends it, which may be another page
+    // than the one a browser builds, when the Search may ask for it.
+    const sentPageUrl = query.page === 0 && backend.readsSentPage && soFar.wanted <= backend.sentPageHolds &&
+        run.time.timeoutMs >= leastSentPageSearchMs && !Topic.usesSyntax(query.query)
+      ? backend.sentPageUrl(query)
+      : undefined
+    const sentUrl = sentPageUrl === undefined ? undefined : yield* asHttpUrl(sentPageUrl)
     // A page a browser builds has the Search's time left. The site's refusal
     // of it counts the attempts of the pages fetched for it before,
     // `earlier`.
@@ -795,26 +810,28 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // of the Search's, is asked for again as a browser builds it. A `Timeout`
     // the Search's own deadline gave leaves the page a browser builds no time,
     // so that the Search ends with `Timeout` all the same. Any other error
-    // ends the Search.
-    const asSent = fetchPage(backend, query, url, actions, soFar, run, "sent").pipe(
-      // Held by its Site's limits, it ran out of its own time as any other.
-      Effect.catchTag("PageHeld", (held) => Effect.fail(held.timeout)),
-      Effect.catchIf(
-        (error): error is SentPageError =>
-          error._tag === "Blocked" || error._tag === "UnreadableResultsPage" || error._tag === "NavigationFailed" ||
-          error._tag === "Timeout",
-        (error) => {
-          const reason = escalationOf(error)
-          return Effect.as(degraded(backend, query, "sent", reason), {
-            _tag: "Degraded" as const,
-            reason,
-            attempts: attemptsOf(error),
-            refusal: error._tag === "Blocked" ? error : undefined
-          })
-        }
+    // ends the Search. It runs no actions: what the server sends runs no
+    // script, and holds no button to press.
+    const asSent = (sentUrl: HttpUrl) =>
+      fetchPage(backend, query, sentUrl, [], soFar, run, "sent").pipe(
+        // Held by its Site's limits, it ran out of its own time as any other.
+        Effect.catchTag("PageHeld", (held) => Effect.fail(held.timeout)),
+        Effect.catchIf(
+          (error): error is SentPageError =>
+            error._tag === "Blocked" || error._tag === "UnreadableResultsPage" || error._tag === "NavigationFailed" ||
+            error._tag === "Timeout",
+          (error) => {
+            const reason = escalationOf(error)
+            return Effect.as(degraded(backend, query, "sent", reason), {
+              _tag: "Degraded" as const,
+              reason,
+              attempts: attemptsOf(error),
+              refusal: error._tag === "Blocked" ? error : undefined
+            })
+          }
+        )
       )
-    )
-    const asked = sent ? yield* asSent : yield* built(0)
+    const asked = sentUrl === undefined ? yield* built(0) : yield* asSent(sentUrl)
     // A page as the server sent it that holds fewer results than the Search
     // wants is the site's clean answer, not a degraded one, and one whose
     // Fetch ended before an attempt began reached no site, so the page a
