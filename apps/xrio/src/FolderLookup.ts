@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { SystemErrors } from "@xrio-dev/engine"
+import { AccessList, SystemErrors } from "@xrio-dev/engine"
 import { Effect, Schema } from "effect"
 import type { BigIntStats } from "node:fs"
 import { dirname, isAbsolute, win32 } from "node:path"
@@ -251,6 +251,65 @@ export const rootOf = (path: string) => deviceShareRoot.exec(path)?.[0] ?? win32
 export const rootKey = (root: string) =>
   withoutEndingSeparator(root).replace(/^\\\\[?.]\\UNC\\/iu, "\\\\").replace(/^\\\\[?.]\\(?=[A-Za-z]:)/u, "")
     .toUpperCase()
+
+/**
+ * The first part of `path`, a full path as Windows resolves it, below its
+ * root, whose name ends in a period or a space (`AccessList.readAsAnotherName`),
+ * if one does: Windows keeps that end within a longer path and drops it where
+ * a prefix of the path ends there, so that a walk down to it would read
+ * another folder than the one written.
+ */
+export const partReadAsAnother = (path: string) =>
+  path.slice(rootOf(path).length).split(win32.sep).find(AccessList.readAsAnotherName)
+
+/** Why a path holding `part`, as `partReadAsAnother` gives it, is refused, in words. */
+export const partReadAsAnotherReason = (part: string) =>
+  `its part ${JSON.stringify(part)} ends in a period or a space, which Windows drops where the part ends a path, so `
+  + "that a folder on the way could not be read as itself: name it without that end"
+
+/** Why a folder on a Windows walk may not be on the way, as `wayRefusalOf` gives it. */
+export type WayRefusal =
+  | { readonly _tag: "Missing" }
+  | { readonly _tag: "Link" }
+  | { readonly _tag: "NotFolder" }
+  | { readonly _tag: "Changeable"; readonly why: string }
+
+/**
+ * Why the entry `read` at a folder on a Windows walk, read from one handle
+ * on it, not following it, may not be on the way, if it may not: there is
+ * nothing; it is a link or a junction, which is not followed; it is no
+ * folder; or `listProblem` gives why its access list may not be, or its
+ * owner is another account than `user`, the system and the administrators,
+ * or TrustedInstaller (`AccessList.wayOwnerProblemOf`), the list judged
+ * first. Each command words the refusal for itself.
+ */
+export const wayRefusalOf = (
+  read: AccessList.Read | undefined,
+  user: string,
+  listProblem: (list: AccessList.AccessList) => string | undefined
+): WayRefusal | undefined => {
+  if (read === undefined) return { _tag: "Missing" }
+  if (read.reparsePoint) return { _tag: "Link" }
+  if (read.kind !== "Folder") return { _tag: "NotFolder" }
+  const why = listProblem(read.list) ?? AccessList.wayOwnerProblemOf(read.owner, user)
+  return why === undefined ? undefined : { _tag: "Changeable", why }
+}
+
+/**
+ * Whether `real`, where the file system resolves `folder`, is on another
+ * drive or share than the one `folder` names, as through a drive letter
+ * `subst` gives a folder, or one that names a share: whoever may change a
+ * folder above that one, or a junction on the way to it, which a walk from
+ * the drive's own root does not see, may change where the letter leads.
+ * Only the root is compared, so a short name, as `RUNNER~1`, or another case
+ * of a name below it, is taken.
+ */
+export const standsElsewhere = (folder: string, real: string) => rootKey(rootOf(real)) !== rootKey(rootOf(folder))
+
+/** Why a folder whose drive stands for `real`, as `standsElsewhere` finds, is refused, in words. */
+export const standsElsewhereReason = (real: string) =>
+  `its drive stands for ${real}, as a drive subst gives a folder or one that names a share does, and whoever may `
+  + "change a folder or a junction on the way to that one may change where it leads: name the folder by its own path"
 
 /** Every folder from the root of `path`'s drive or share (`rootOf`) down to `path`, the root first. */
 export const foldersDownTo = (path: string) => {

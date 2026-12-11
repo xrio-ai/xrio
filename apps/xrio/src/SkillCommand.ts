@@ -27,11 +27,14 @@ import {
   lookUp,
   type LookupFailed,
   type Lookups,
+  partReadAsAnother,
+  partReadAsAnotherReason,
   type PathRefused,
   reaches,
-  rootKey,
-  rootOf,
-  sharedReason
+  sharedReason,
+  standsElsewhere,
+  standsElsewhereReason,
+  wayRefusalOf
 } from "./FolderLookup.ts"
 import { inHome, replacementCharacter, replacementMeaning } from "./Folders.ts"
 import { heldPath, type OwnLine, ownLineParts, OwnLineSchema, warn, writeOwnOutput } from "./Output.ts"
@@ -388,16 +391,12 @@ const unread = (path: string, held = false) => (error: AccessList.AccessListUnav
  * `base` is first held to how Windows reads it and Node opens it
  * (`Storage.windowsProblemOf`), so that a pipe's or a device's name is
  * refused before anything opens it; and refused when a part of it ends in a
- * period or a space (`AccessList.readAsAnotherName`), which Windows drops
+ * period or a space (`partReadAsAnother`), which Windows drops
  * from the part when a prefix of the path that ends there is read, so that
  * the walk would read another folder than the one the install goes through.
  * It is refused, too, where the file system resolves `base` on another
  * drive or share than the one it names, as through a drive letter `subst`
- * gives a folder, or one that names a share: whoever may change a folder
- * above that one, or a junction on the way to it, which the walk from the
- * drive's own root does not see, may change where the drive letter leads.
- * Only the root is compared, so a short name, as `RUNNER~1`, or another
- * case of a name below it, is taken.
+ * gives a folder, or one that names a share (`standsElsewhere`).
  *
  * A missing folder is first judged by the list the folder above would give
  * it (`AccessList.passedToFolder`), so that one that would be refused is not
@@ -411,13 +410,8 @@ const ownFoldersOnWindows = Effect.fn("SkillCommand.ownFoldersOnWindows")(functi
   const problem = yield* Storage.windowsProblemOf(base)
   if (problem !== undefined) return yield* new SkillRefused({ reason: `${base}: ${problem}` })
   const resolved = win32.resolve(base)
-  const dropped = resolved.slice(rootOf(resolved).length).split(win32.sep).find(AccessList.readAsAnotherName)
-  if (dropped !== undefined) {
-    return yield* new SkillRefused({
-      reason: `${base}: its part ${JSON.stringify(dropped)} ends in a period or a space, which Windows drops where the `
-        + "part ends a path, so that a folder on the way could not be read as itself: name it without that end"
-    })
-  }
+  const dropped = partReadAsAnother(resolved)
+  if (dropped !== undefined) return yield* new SkillRefused({ reason: `${base}: ${partReadAsAnotherReason(dropped)}` })
   const user = yield* AccessList.user.pipe(Effect.mapError(unread(base)))
   const calls = yield* WindowsEntryCalls.Calls
   /** Why a folder at `folder`, as `where` places it, whose list is `list`, may not be on the way, if it may not. */
@@ -437,19 +431,27 @@ const ownFoldersOnWindows = Effect.fn("SkillCommand.ownFoldersOnWindows")(functi
     held: boolean
   ) {
     const named = folderNamed(folder, held)
-    if (read === undefined) return yield* new SkillRefused({ reason: [named, `: ${lookupWords("ENOENT")}`] })
-    if (read.reparsePoint) {
-      return yield* new SkillRefused({
-        reason: [
-          named,
-          " is a link or a junction, which xrio skill install does not follow on Windows: install the skill by a "
-          + "path without links or junctions"
-        ]
-      })
+    const refusal = wayRefusalOf(read, user, (list) => listProblem(list, where, last))
+    if (refusal === undefined && read !== undefined) return read
+    switch (refusal?._tag) {
+      case undefined:
+      case "Missing":
+        return yield* new SkillRefused({ reason: [named, `: ${lookupWords("ENOENT")}`] })
+      case "Link":
+        return yield* new SkillRefused({
+          reason: [
+            named,
+            " is a link or a junction, which xrio skill install does not follow on Windows: install the skill by a "
+            + "path without links or junctions"
+          ]
+        })
+      case "NotFolder":
+        return yield* new SkillRefused({ reason: [named, `: ${lookupWords("ENOTDIR")}`] })
+      case "Changeable":
+        return yield* refused(folder, refusal.why, held)
+      default:
+        return refusal satisfies never
     }
-    if (read.kind !== "Folder") return yield* new SkillRefused({ reason: [named, `: ${lookupWords("ENOTDIR")}`] })
-    const why = listProblem(read.list, where, last) ?? AccessList.wayOwnerProblemOf(read.owner, user)
-    return why === undefined ? read : yield* refused(folder, why, held)
   })
   let above: AccessList.Read | undefined
   for (const folder of foldersDownTo(resolved)) {
@@ -457,12 +459,8 @@ const ownFoldersOnWindows = Effect.fn("SkillCommand.ownFoldersOnWindows")(functi
   }
   // A drive letter that stands for a folder, or names a share, resolves on another drive or share.
   const real = yield* systemCall(() => realpath(resolved)).pipe(Effect.mapError(({ code }) => lookupFailed(base, code)))
-  if (rootKey(rootOf(real)) !== rootKey(rootOf(resolved))) {
-    return yield* new SkillRefused({
-      reason: `${base}: its drive stands for ${real}, as a drive subst gives a folder or one that names a share does, `
-        + "and whoever may change a folder or a junction on the way to that one may change where it leads: name the "
-        + "folder by its own path"
-    })
+  if (standsElsewhere(resolved, real)) {
+    return yield* new SkillRefused({ reason: `${base}: ${standsElsewhereReason(real)}` })
   }
   let folder = resolved
   for (const [index, part] of parts.entries()) {
