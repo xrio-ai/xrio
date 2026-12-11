@@ -485,19 +485,33 @@ const searchLayer = Layer.unwrap(Effect.gen(function*() {
 
 /**
  * A Searcher on `fetcher` whose results pages come from the site at
- * `origin`: each page's URL has its origin replaced by the site's.
+ * `origin`: each page's URL has its origin replaced by the site's. With
+ * `takeSession`, it takes each page as sent's Session with it.
  */
-const searcherOn = (fetcher: Fetcher["Service"], origin: string) =>
-  Searcher.make((request, options) => {
-    const url = new URL(request.url)
-    const local = Schema.decodeSync(HttpUrl)(`${origin}${url.pathname}${url.search}`)
-    const fields = Schema.encodeSync(FetchRequest)(request)
-    return fetcher.fetch(Schema.decodeSync(FetchRequest)({ ...fields, url: local }), options)
-  })
+const searcherOn = (fetcher: Fetcher["Service"], origin: string, takeSession?: Searcher.TakeSession) =>
+  Searcher.make(
+    (request, options) => {
+      const url = new URL(request.url)
+      const local = Schema.decodeSync(HttpUrl)(`${origin}${url.pathname}${url.search}`)
+      const fields = Schema.encodeSync(FetchRequest)(request)
+      return fetcher.fetch(Schema.decodeSync(FetchRequest)({ ...fields, url: local }), options)
+    },
+    {},
+    takeSession
+  )
 
 /** A Searcher on the Engine's Fetcher whose results pages come from the local site (`searcherOn`). */
 const localSearcher = Effect.gen(function*() {
   return yield* searcherOn(yield* Fetcher, (yield* SearchSite).origin)
+})
+
+/** The same, taking each page as sent's Session from its backend's, kept across Searches, as the Engine's does. */
+const localKeepingSearcher = Effect.gen(function*() {
+  return yield* searcherOn(
+    yield* Fetcher,
+    (yield* SearchSite).origin,
+    yield* Searcher.poolSessions(yield* SessionPool)
+  )
 })
 
 /** What a collector is sent of traces, as far as these tests read it: each span's trace and name. */
@@ -928,43 +942,45 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       { timeout: 120_000 }
     )
 
-    it.effect(
-      "puts the query on no log line, span or error when its results page redirects onto a path holding it",
-      () =>
-        Effect.gen(function*() {
-          const searcher = yield* localSearcher
-          const { recorded, spans, written } = recorder()
-          const took = yield* Stopwatch.start
-          const error = yield* recorded(
-            searcher.search(new SearchRequest({ query: pathRedirected, backend: "bing" }))
-          ).pipe(Effect.flip)
-          assert.isBelow(yield* took, refusedWithinMs)
-          assert.strictEqual(error._tag, "Blocked")
-          assertHoldsNoWordOf([...written(), error.message], pathRedirected)
-          // Each page's Fetch, told that its URL is the caller's text, is not traced; the Searcher's spans are.
-          assert.deepStrictEqual(notTheSearchers(spans), [])
-          assert.isNotEmpty(spans)
-        }),
-      { timeout: 120_000 }
-    )
+    for (const [sessions, made] of [["Fresh", localSearcher], ["kept", localKeepingSearcher]] as const) {
+      it.effect(
+        `puts the query on no log line, span or error when its results page redirects onto a path holding it, in ${sessions} Sessions`,
+        () =>
+          Effect.gen(function*() {
+            const searcher = yield* made
+            const { recorded, spans, written } = recorder()
+            const took = yield* Stopwatch.start
+            const error = yield* recorded(
+              searcher.search(new SearchRequest({ query: pathRedirected, backend: "bing" }))
+            ).pipe(Effect.flip)
+            assert.isBelow(yield* took, refusedWithinMs)
+            assert.strictEqual(error._tag, "Blocked")
+            assertHoldsNoWordOf([...written(), error.message], pathRedirected)
+            // Each page's Fetch, told that its URL is the caller's text, is not traced; the Searcher's spans are.
+            assert.deepStrictEqual(notTheSearchers(spans), [])
+            assert.isNotEmpty(spans)
+          }),
+        { timeout: 120_000 }
+      )
 
-    it.effect(
-      "puts the query on no log line, span or error when its results page redirects onto a host holding it",
-      () =>
-        Effect.gen(function*() {
-          const searcher = yield* localSearcher
-          const { recorded, spans, written } = recorder()
-          const error = yield* recorded(
-            searcher.search(new SearchRequest({ query: hostRedirected, backend: "bing" }))
-          ).pipe(Effect.flip)
-          assert.strictEqual(error._tag, "NavigationFailed")
-          assertHoldsNoWordOf([...written(), error.message], hostRedirected)
-          // Neither the page's Fetch nor its Session's connections, which the Guard refused, are traced.
-          assert.deepStrictEqual(notTheSearchers(spans), [])
-          assert.isNotEmpty(spans)
-        }),
-      { timeout: 120_000 }
-    )
+      it.effect(
+        `puts the query on no log line, span or error when its results page redirects onto a host holding it, in ${sessions} Sessions`,
+        () =>
+          Effect.gen(function*() {
+            const searcher = yield* made
+            const { recorded, spans, written } = recorder()
+            const error = yield* recorded(
+              searcher.search(new SearchRequest({ query: hostRedirected, backend: "bing" }))
+            ).pipe(Effect.flip)
+            assert.strictEqual(error._tag, "NavigationFailed")
+            assertHoldsNoWordOf([...written(), error.message], hostRedirected)
+            // Neither the page's Fetch nor its Session's connections, which the Guard refused, are traced.
+            assert.deepStrictEqual(notTheSearchers(spans), [])
+            assert.isNotEmpty(spans)
+          }),
+        { timeout: 120_000 }
+      )
+    }
 
     it.effect(
       "names no media type a site sent, in a Fetch told that its URL is the caller's text",
@@ -1147,6 +1163,38 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           const four = yield* searchFor(queries[3])
           assert.strictEqual(four.meta.pages[0].mode, "http")
           assert.notStrictEqual(four.meta.pages[0].session.id, first.session.id)
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "sends the next Search's page no client hint the page before asked for",
+      () =>
+        Effect.gen(function*() {
+          const queries = ["hinted trains one", "hinted trains two"] as const
+          const hint = "Sec-CH-UA-Full-Version-List"
+          const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" } })
+          const site = yield* makeTlsTextSite({
+            // The first page asks for a client hint from then on, as a site may of every page it sends.
+            [pathOf(0, queries[0])]: { ...pageAbout(queries[0]), headers: { "accept-ch": hint } },
+            [pathOf(0, queries[1])]: pageAbout(queries[1])
+          }, { http2: true })
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${site.pin}`]),
+            echoEndpoint: `${echo.origin}/trace`
+          }))
+          const fetcher = Context.get(engine, Fetcher)
+          const searcher = yield* searcherOn(
+            fetcher,
+            site.origin,
+            yield* Searcher.poolSessions(Context.get(engine, SessionPool))
+          )
+          const one = yield* searcher.search(new SearchRequest({ query: queries[0], backend: "bing" }))
+          const two = yield* searcher.search(new SearchRequest({ query: queries[1], backend: "bing" }))
+          assert.strictEqual(two.meta.pages[0].session.id, one.meta.pages[0].session.id)
+          const asked = site.received.find((received) => received.line.startsWith(`GET ${pathOf(0, queries[1])} `))
+          assert.isDefined(asked)
+          assert.isTrue(asked?.headers.every((header) => !header.toLowerCase().startsWith(`${hint.toLowerCase()}:`)))
         }),
       { timeout: 120_000 }
     )
