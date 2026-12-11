@@ -1611,8 +1611,8 @@ export const removalBegun = 0
 // time than the part of it kept for one removal counts, one item's worst case
 // and one transaction's events apart (`Storage.keptOnFileSystem`): a
 // transaction of events alone, or of items within that part, stays under
-// it, and SQLite's own checkpoint, which Storage leaves on, folds the log
-// back between.
+// it, and Storage's own checkpoint folds the log back once it passes
+// `Storage.checkpointAtBytes`.
 const removePerTransaction = 20
 const removeBytesPerTransaction = 2_000_000
 

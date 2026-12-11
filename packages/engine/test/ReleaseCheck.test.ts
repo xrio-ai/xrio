@@ -1147,7 +1147,10 @@ describe("ReleaseCheck", () => {
     () =>
       Effect.gen(function*() {
         let firstTold: number | undefined
-        for (let steps = 0; steps < 300 && (firstTold === undefined || steps < firstTold + 10); steps++) {
+        // Each step a turn of one operation; the first close after the Engine told .90 came at step 291, and at 303
+        // once Storage checked its log before each statement, a few operations more each, though a database in memory
+        // has no log to read. The search ends 10 steps after it, so its bound only needs to lie past it.
+        for (let steps = 0; steps < 600 && (firstTold === undefined || steps < firstTold + 10); steps++) {
           const { layer, logged } = warnings()
           const told = yield* Effect.gen(function*() {
             const { server, storage } = yield* setUp()
