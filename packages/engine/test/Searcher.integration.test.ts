@@ -341,7 +341,13 @@ const recorder = () => {
  * Fetch to, `TimeLimit.until`, which ends with the error it gives, its URL removed.
  */
 const notTheSearchers = (spans: ReadonlyArray<Tracer.Span>) =>
-  spans.map((span) => span.name).filter((name) => !name.startsWith("Searcher.") && name !== "TimeLimit.until")
+  spans.map((span) => span.name).filter((name) =>
+    !name.startsWith("Searcher.") && !name.startsWith("SearchSessions.") && name !== "TimeLimit.until"
+  )
+
+/** Each span's attributes, as text, so that a test can hold them to the words of a query. */
+const attributesOf = (spans: ReadonlyArray<Tracer.Span>) =>
+  spans.map((span) => JSON.stringify(Object.fromEntries(span.attributes)))
 
 /** The words of `text` that are long enough to tell it by, each of which `texts` must not hold. */
 const assertHoldsNoWordOf = (texts: ReadonlyArray<string>, text: string) => {
@@ -955,7 +961,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             ).pipe(Effect.flip)
             assert.isBelow(yield* took, refusedWithinMs)
             assert.strictEqual(error._tag, "Blocked")
-            assertHoldsNoWordOf([...written(), error.message], pathRedirected)
+            assertHoldsNoWordOf([...written(), error.message, ...attributesOf(spans)], pathRedirected)
             // Each page's Fetch, told that its URL is the caller's text, is not traced; the Searcher's spans are.
             assert.deepStrictEqual(notTheSearchers(spans), [])
             assert.isNotEmpty(spans)
@@ -973,7 +979,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
               searcher.search(new SearchRequest({ query: hostRedirected, backend: "bing" }))
             ).pipe(Effect.flip)
             assert.strictEqual(error._tag, "NavigationFailed")
-            assertHoldsNoWordOf([...written(), error.message], hostRedirected)
+            assertHoldsNoWordOf([...written(), error.message, ...attributesOf(spans)], hostRedirected)
             // Neither the page's Fetch nor its Session's connections, which the Guard refused, are traced.
             assert.deepStrictEqual(notTheSearchers(spans), [])
             assert.isNotEmpty(spans)
