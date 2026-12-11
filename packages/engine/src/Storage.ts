@@ -1114,12 +1114,12 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
     // is: the client reserves one, as the release check's claim takes it,
     // with `transactionAcquirer`, whose transactions `withTransaction` below
     // replaces.
-    // A reserved connection, as the release check's claim takes, checkpoints
-    // a log past its size as it is reserved, before the claim's own cutoff
-    // and cancellation are read.
-    acquirer: Effect.as(Effect.tap(acquirers.acquirer, () => beforeWrite(connection)), checked),
+    acquirer: Effect.as(acquirers.acquirer, checked),
     borrower,
-    transactionAcquirer: Effect.as(acquirers.transactionAcquirer, checked),
+    // A connection reserved, as the release check's claim takes one, which
+    // the client leases with this, checkpoints a log past its size as it is
+    // reserved, before the claim's own cutoff and cancellation are read.
+    transactionAcquirer: Effect.as(Effect.tap(acquirers.transactionAcquirer, () => beforeWrite(connection)), checked),
     compiler: Statement.makeCompilerSqlite(),
     spanAttributes
   })

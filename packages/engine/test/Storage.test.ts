@@ -705,30 +705,35 @@ const filesHolding = (directory: string, text: string, { sharedMemory = true } =
  * from the opening has run, and the minute's next is a minute away on the
  * test clock, which the cases do not move.
  */
-const logOnDisk = Effect.gen(function*() {
-  const directory = yield* newStateDirectory
-  const storage = yield* open(directory)
-  const log = join(directory, `${Storage.databaseFile}-wal`)
-  const logBytes = () => statSync(log, { throwIfNoEntry: false })?.size ?? 0
-  yield* storage.sql`CREATE TABLE notes (value BLOB NOT NULL)`
-  yield* storage.sql`CREATE TABLE late (value TEXT NOT NULL)`
-  yield* TestClock.adjust("1 minute")
-  const transaction = storage.sql.withTransaction(
-    Effect.forEach(
-      Array.from({ length: 64 }, (_, row) => row),
-      () => storage.sql`INSERT INTO notes (value) VALUES (randomblob(3072))`,
-      { discard: true }
+const logOnDiskTraced = (tracer?: Tracer.Tracer) =>
+  Effect.gen(function*() {
+    const directory = yield* newStateDirectory
+    const storage = yield* (tracer === undefined
+      ? open(directory)
+      : open(directory).pipe(Effect.provideService(Tracer.Tracer, tracer)))
+    const log = join(directory, `${Storage.databaseFile}-wal`)
+    const logBytes = () => statSync(log, { throwIfNoEntry: false })?.size ?? 0
+    yield* storage.sql`CREATE TABLE notes (value BLOB NOT NULL)`
+    yield* storage.sql`CREATE TABLE late (value TEXT NOT NULL)`
+    yield* TestClock.adjust("1 minute")
+    const transaction = storage.sql.withTransaction(
+      Effect.forEach(
+        Array.from({ length: 64 }, (_, row) => row),
+        () => storage.sql`INSERT INTO notes (value) VALUES (randomblob(3072))`,
+        { discard: true }
+      )
     )
-  )
-  const pastSize = Effect.gen(function*() {
-    for (let count = 0; count < 80 && logBytes() <= Storage.checkpointAtBytes; count++) yield* transaction
-    if (logBytes() <= Storage.checkpointAtBytes) {
-      return yield* Effect.die(new Error("the log did not pass its size within 80 transactions"))
-    }
-    return undefined
+    const pastSize = Effect.gen(function*() {
+      for (let count = 0; count < 80 && logBytes() <= Storage.checkpointAtBytes; count++) yield* transaction
+      if (logBytes() <= Storage.checkpointAtBytes) {
+        return yield* Effect.die(new Error("the log did not pass its size within 80 transactions"))
+      }
+      return undefined
+    })
+    return { storage, directory, logBytes, transaction, pastSize }
   })
-  return { storage, directory, logBytes, transaction, pastSize }
-})
+
+const logOnDisk = logOnDiskTraced()
 
 const warningsOf = (message: string) => {
   let count = 0
@@ -1532,6 +1537,28 @@ describe("Storage, removing", () => {
       yield* pastSize
       yield* storage.sql`SELECT 1`
       assert.strictEqual(logBytes(), 0)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("starts the minute's checkpoint passive though the log is past its size", () =>
+    Effect.gen(function*() {
+      // Storage's statements named as they run, from its opening: its fibers take its tracer then.
+      const spans: Array<string> = []
+      const tracer = Tracer.make({
+        span: (options) => {
+          spans.push(options.name)
+          return Tracer.nativeTracer.span(options)
+        }
+      })
+      const { logBytes, pastSize } = yield* logOnDiskTraced(tracer)
+      yield* pastSize
+      assert.isAbove(logBytes(), Storage.checkpointAtBytes)
+      // No statement follows, and the minute's checkpoint empties the log: passive first, as always, with no
+      // checkpoint past the size run before it.
+      const from = spans.length
+      yield* TestClock.adjust("1 minute")
+      assert.strictEqual(logBytes(), 0)
+      assert.include(spans.slice(from), "Storage.checkpointWriteAheadLog")
+      assert.notInclude(spans.slice(from), "Storage.checkpointPastSize")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("starts no write past its cutoff once a checkpoint before it has taken it there, on its own or as a transaction's start", () =>
