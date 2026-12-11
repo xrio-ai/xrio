@@ -448,6 +448,32 @@ describe("Targets", () => {
       yield* Deferred.succeed(gate, undefined)
     }))
 
+  it.effect("closes the page of a target whose set-up fails, and fails the following, though the line saying so fails", () =>
+    Effect.gen(function*() {
+      // A logger that throws on that line alone.
+      const logger = Logger.make((options) => {
+        if (String(options.message).includes("so the page is closed")) throw new Error("The log is full")
+      })
+      yield* Effect.gen(function*() {
+        const { browser, connection, follow } = yield* setUp()
+        const followed = yield* follow("C1", {
+          setUp: (target) => target.type === "iframe" ? Effect.die("A defect") : Effect.void
+        })
+        yield* nextCommands(browser, 2)
+        yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+        yield* nextCommands(browser, 2)
+        yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
+        yield* settle
+        // Sent once the page's close would have been asked, so that a close never asked fails here.
+        yield* marker(connection)
+        assert.deepStrictEqual(yield* nextCommands(browser, 2), [
+          ["S2", "Target.setAutoAttach", childFollowing],
+          [undefined, "Target.closeTarget", { targetId: "P1" }]
+        ])
+        assert.strictEqual((yield* Effect.flip(followed.failed)).targetId, "F1")
+      }).pipe(Effect.provide(Logger.layer([logger])))
+    }))
+
   it.effect("lets a target whose set-up was held run once it ends, though the line saying it was held fails", () =>
     Effect.gen(function*() {
       // A logger that throws on that line alone.
