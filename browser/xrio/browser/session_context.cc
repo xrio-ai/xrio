@@ -62,18 +62,48 @@ class AnsweredRedirectData final : public base::SupportsUserData::Data {
 constexpr base::FilePath::CharType kSessionsDirectory[] =
     FILE_PATH_LITERAL("Xrio Sessions");
 
-// How long a Session's deletion waits for the processes that hold files in
-// its directory. Windows renames no directory in which a process holds a file
-// open without sharing its deletion, as SQLite and LevelDB open theirs, and
-// the network service, the storage service and the browser's own storage
-// close a Session's files a moment after its BrowserContext is gone: on a
-// hosted Windows runner, none was held a second after the Session ended. So
-// the deletion tries again, after delays that double from the first to the
-// longest, for a minute, before it deletes in place. Where a held file can be
-// unlinked, as on Linux and macOS, the first try renames the directory.
+// How long a deletion tries again for what it could not delete. Windows
+// deletes no file, and renames no directory holding a file, that a process
+// holds open without sharing its deletion, as SQLite and LevelDB open
+// theirs, and the network service, the storage service and the browser's own
+// storage close a Session's files a moment after its BrowserContext is gone:
+// on a hosted Windows runner, none was held a second after the Session
+// ended. So a deletion tries again, after delays that double from the first
+// to the longest, for a minute. A delayed task cannot block shutdown, so a
+// browser that closes meanwhile leaves the rest to its next start
+// (DeleteStorageOfEarlierRuns).
 constexpr base::TimeDelta kFirstRetryDelay = base::Milliseconds(100);
 constexpr base::TimeDelta kLongestRetryDelay = base::Seconds(2);
 constexpr base::TimeDelta kRetriesFor = base::Minutes(1);
+
+base::TimeDelta NextRetryDelay(base::TimeDelta delay) {
+  return std::min(delay * 2, kLongestRetryDelay);
+}
+
+// Runs `task` after `delay` on a task of its own, if the browser is not
+// closing by then.
+void PostRetry(base::OnceClosure task, base::TimeDelta delay) {
+  base::ThreadPool::PostDelayedTask(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+      std::move(task), delay);
+}
+
+// Deletes each of `paths`, and tries again for those it could not, until
+// `give_up`, after `delay`, which doubles each time.
+void DeleteUntilGone(std::vector<base::FilePath> paths,
+                     base::TimeTicks give_up,
+                     base::TimeDelta delay) {
+  std::erase_if(paths, [](const base::FilePath& path) {
+    return base::DeletePathRecursively(path);
+  });
+  if (!paths.empty() && base::TimeTicks::Now() < give_up) {
+    PostRetry(base::BindOnce(&DeleteUntilGone, std::move(paths), give_up,
+                             NextRetryDelay(delay)),
+              delay);
+  }
+}
 
 // Puts an empty file at a Session's directory's path, which fails while the
 // directory is there.
@@ -81,6 +111,20 @@ bool PutFile(const base::FilePath& directory) {
   return base::File(directory, base::File::FLAG_CREATE | base::File::FLAG_WRITE)
       .IsValid();
 }
+
+// A Session's deletion, from one try to the next.
+struct SessionDeletion {
+  base::FilePath directory;
+  // Until when it tries again (kRetriesFor), and after how long.
+  base::TimeTicks give_up;
+  base::TimeDelta delay;
+  // The number of the next name the directory is moved aside to, its own
+  // name with the number as its extension. Each is used once, so no try
+  // moves the directory to where an earlier one moved it.
+  int next_aside = 0;
+  // Where earlier tries moved it, which could not be deleted yet.
+  std::vector<base::FilePath> moved_aside;
+};
 
 // Deletes a Session's storage directory and leaves an empty file in its
 // place. Writers that finish after the BrowserContext is gone, such as the
@@ -93,43 +137,40 @@ bool PutFile(const base::FilePath& directory) {
 // The directory is moved aside first, so the file is in place however long
 // the deletion takes. A writer can create the directory again before the
 // file is created, so moving repeats until it is. Moving is a rename, never a
-// copy. A directory that cannot be renamed is left as it is, and the
-// deletion tries again after `delay`, which doubles each time; once
-// `give_up` has passed (kRetriesFor), it is deleted where it is, once.
-void DeleteSessionStorage(const base::FilePath& directory,
-                          base::TimeTicks give_up,
-                          base::TimeDelta delay) {
+// copy. A directory that cannot be moved is deleted where it is, as far as
+// it can be, and the file put in its place once it is gone. What could not
+// be deleted, the directory where it is or what was moved aside, is tried
+// again (kRetriesFor).
+void DeleteSessionStorage(SessionDeletion deletion) {
+  const base::FilePath& directory = deletion.directory;
   base::CreateDirectory(directory.DirName());
-  std::vector<base::FilePath> moved;
   bool ended = true;
   while (!PutFile(directory)) {
-    const base::FilePath aside =
-        directory.AddExtensionASCII(base::NumberToString(moved.size()));
+    const base::FilePath aside = directory.AddExtensionASCII(
+        base::NumberToString(deletion.next_aside++));
     if (base::ReplaceFile(directory, aside, nullptr)) {
-      moved.push_back(aside);
+      deletion.moved_aside.push_back(aside);
       continue;
     }
-    if (base::TimeTicks::Now() < give_up) {
-      ended = false;
-      break;
-    }
     base::DeletePathRecursively(directory);
-    PutFile(directory);
+    ended = PutFile(directory);
     break;
   }
-  for (const base::FilePath& path : moved) {
-    base::DeletePathRecursively(path);
+  std::erase_if(deletion.moved_aside, [](const base::FilePath& path) {
+    return base::DeletePathRecursively(path);
+  });
+  if (base::TimeTicks::Now() >= deletion.give_up) {
+    return;
   }
+  const base::TimeDelta delay = deletion.delay;
+  deletion.delay = NextRetryDelay(delay);
   if (!ended) {
-    // A delayed task cannot block shutdown, so a browser that closes
-    // meanwhile leaves the directory to its next start.
-    base::ThreadPool::PostDelayedTask(
-        FROM_HERE,
-        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
-         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
-        base::BindOnce(&DeleteSessionStorage, directory, give_up,
-                       std::min(delay * 2, kLongestRetryDelay)),
-        delay);
+    PostRetry(base::BindOnce(&DeleteSessionStorage, std::move(deletion)),
+              delay);
+  } else if (!deletion.moved_aside.empty()) {
+    PostRetry(base::BindOnce(&DeleteUntilGone, std::move(deletion.moved_aside),
+                             deletion.give_up, deletion.delay),
+              delay);
   }
 }
 
@@ -176,26 +217,42 @@ class SessionsMarkedWhileDeleting {
 
 // Deletes every entry in `sessions` but the directories of this browser's
 // Sessions, and those moved aside to be deleted (DeleteSessionStorage), which
-// are named by their Session with an extension.
+// are named by their Session with an extension. An entry that cannot be
+// deleted yet, as one whose file a process of the earlier run still holds on
+// Windows, is tried again (kRetriesFor). A `sessions` that is a link, or a
+// junction on Windows, leads somewhere that is not the browser's, so nothing
+// is deleted through it; an entry that is one is deleted as itself, since
+// the deletion follows no link.
 void DeleteEntriesOfEarlierRuns(const base::FilePath& sessions) {
-  base::FileEnumerator entries(
-      sessions, /*recursive=*/false,
-      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
-  for (base::FilePath entry = entries.Next(); !entry.empty();
-       entry = entries.Next()) {
-    if (!SessionsMarkedWhileDeleting::Get().Contains(
-            entry.BaseName().RemoveFinalExtension().value())) {
-      base::DeletePathRecursively(entry);
+  std::vector<base::FilePath> left;
+  if (!base::IsLink(sessions)) {
+    base::FileEnumerator entries(
+        sessions, /*recursive=*/false,
+        base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
+    for (base::FilePath entry = entries.Next(); !entry.empty();
+         entry = entries.Next()) {
+      if (!SessionsMarkedWhileDeleting::Get().Contains(
+              entry.BaseName().RemoveFinalExtension().value()) &&
+          !base::DeletePathRecursively(entry)) {
+        left.push_back(entry);
+      }
     }
   }
   SessionsMarkedWhileDeleting::Get().Stop();
+  if (!left.empty()) {
+    PostRetry(base::BindOnce(&DeleteUntilGone, std::move(left),
+                             base::TimeTicks::Now() + kRetriesFor,
+                             NextRetryDelay(kFirstRetryDelay)),
+              kFirstRetryDelay);
+  }
 }
 
 // The mark, which owns the Session's storage directory. A BrowserContext's
 // user data is destroyed after its storage partitions, so the directory is
 // deleted once the Session can no longer open anything in it. A closing
-// browser waits for the deletion, so a Session still open then is deleted
-// too.
+// browser waits for the deletion's first try, so a Session still open then
+// is deleted too, but for what its processes still hold, which on Windows
+// stays until the next start.
 class SessionMark final : public base::SupportsUserData::Data {
  public:
   explicit SessionMark(base::FilePath storage_directory)
@@ -206,8 +263,12 @@ class SessionMark final : public base::SupportsUserData::Data {
         FROM_HERE,
         {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
          base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
-        base::BindOnce(&DeleteSessionStorage, storage_directory_,
-                       base::TimeTicks::Now() + kRetriesFor, kFirstRetryDelay));
+        base::BindOnce(&DeleteSessionStorage,
+                       SessionDeletion{
+                           .directory = storage_directory_,
+                           .give_up = base::TimeTicks::Now() + kRetriesFor,
+                           .delay = kFirstRetryDelay,
+                       }));
   }
 
   const base::FilePath& storage_directory() const { return storage_directory_; }

@@ -22,6 +22,9 @@
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#if BUILDFLAG(IS_WIN)
+#include "base/test/file_path_reparse_point_win.h"
+#endif
 #include "content/browser/blob_storage/chrome_blob_storage_context.h"
 #include "content/browser/code_cache/generated_code_cache.h"
 #include "content/browser/code_cache/generated_code_cache_context.h"
@@ -274,65 +277,198 @@ class SessionStorageDeletionTest : public testing::Test {
       base::test::TaskEnvironment::ThreadPoolExecutionMode::QUEUED};
 };
 
-// While its directory cannot be moved aside, as on Windows while the network
-// service still holds a database in it, the deletion deletes nothing where
-// the directory is, which on Windows would leave the held files and every
-// file the services write after them, and tries again once it can.
-TEST_F(SessionStorageDeletionTest, TriesAgainWhileItsDirectoryCannotBeMoved) {
-  auto context = MakeSession();
-  const base::FilePath directory = SessionDirectory(*context);
-  Store(*context);
-  // A directory cannot be renamed over a file, so this one stays where it is
-  // until the file goes.
-  const base::FilePath aside = directory.AddExtensionASCII("0");
-  ASSERT_TRUE(base::WriteFile(aside, "not the Session's"));
-  context.reset();
-  task_environment_.RunUntilIdle();
-  EXPECT_TRUE(base::PathExists(
-      directory.AppendASCII("Network").AppendASCII("Cookies")));
-  ASSERT_TRUE(base::DeleteFile(aside));
-  task_environment_.FastForwardBy(base::Seconds(1));
-  ExpectEnded(directory);
-}
-
-#if BUILDFLAG(IS_WIN)
-// Only Windows refuses to rename a directory in which a process holds a file
-// open without sharing its deletion, as the network service holds a
-// Session's cookie database for a moment after the Session ends.
-TEST_F(SessionStorageDeletionTest, TriesAgainWhileAFileInItsDirectoryIsHeld) {
-  auto context = MakeSession();
-  const base::FilePath directory = SessionDirectory(*context);
-  Store(*context);
-  base::File held(directory.AppendASCII("Network").AppendASCII("Cookies"),
-                  base::File::FLAG_OPEN | base::File::FLAG_READ);
-  ASSERT_TRUE(held.IsValid());
-  context.reset();
-  task_environment_.RunUntilIdle();
-  EXPECT_TRUE(base::DirectoryExists(directory));
-  held.Close();
-  task_environment_.FastForwardBy(base::Seconds(1));
-  ExpectEnded(directory);
-}
-#endif  // BUILDFLAG(IS_WIN)
-
-// A directory that cannot be moved aside for a minute is deleted where it is.
+// A directory that cannot be moved aside is deleted where it is at once, and
+// the file put in its place, as a closing browser waits for this first try.
+// A file of another's at the name it would be moved to keeps it from moving.
 TEST_F(SessionStorageDeletionTest,
-       DeletesItsDirectoryInPlaceWhenItCannotBeRenamed) {
+       DeletesItsDirectoryInPlaceWhenItCannotBeMoved) {
   auto context = MakeSession();
   const base::FilePath directory = SessionDirectory(*context);
   Store(*context);
   const base::FilePath aside = directory.AddExtensionASCII("0");
   ASSERT_TRUE(base::WriteFile(aside, "not the Session's"));
   context.reset();
-  task_environment_.FastForwardBy(base::Seconds(59));
-  EXPECT_TRUE(base::DirectoryExists(directory));
-  task_environment_.FastForwardBy(base::Seconds(3));
+  task_environment_.RunUntilIdle();
   EXPECT_FALSE(base::DirectoryExists(directory));
   EXPECT_EQ(base::GetFileSize(directory), 0);
   std::string kept;
   EXPECT_TRUE(base::ReadFileToString(aside, &kept));
   EXPECT_EQ(kept, "not the Session's");
 }
+
+#if BUILDFLAG(IS_WIN)
+// Only Windows refuses to rename a directory in which a process holds a file
+// open without sharing its deletion, or to delete that file, as the network
+// service holds a Session's cookie database for a moment after the Session
+// ends. The deletion takes what it can at once, and the rest once the file is
+// let go.
+TEST_F(SessionStorageDeletionTest, TriesAgainWhileAFileInItsDirectoryIsHeld) {
+  auto context = MakeSession();
+  const base::FilePath directory = SessionDirectory(*context);
+  Store(*context);
+  const base::FilePath cookies =
+      directory.AppendASCII("Network").AppendASCII("Cookies");
+  base::File held(cookies, base::File::FLAG_OPEN | base::File::FLAG_READ);
+  ASSERT_TRUE(held.IsValid());
+  context.reset();
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(base::PathExists(cookies));
+  held.Close();
+  task_environment_.FastForwardBy(base::Seconds(1));
+  ExpectEnded(directory);
+}
+
+// A file an earlier run left, which a process of that run still holds as
+// the browser starts again, as its network service can a moment after the
+// browser's exit, is deleted once it is let go.
+TEST_F(SessionStorageDeletionTest, TriesAgainForAHeldFileEarlierRunsLeft) {
+  const base::FilePath left = Sessions().AppendASCII("LEFT");
+  const base::FilePath cookies =
+      left.AppendASCII("Network").AppendASCII("Cookies");
+  ASSERT_TRUE(base::CreateDirectory(cookies.DirName()));
+  ASSERT_TRUE(base::WriteFile(cookies, "cookie"));
+  base::File held(cookies, base::File::FLAG_OPEN | base::File::FLAG_READ);
+  ASSERT_TRUE(held.IsValid());
+  xrio::DeleteStorageOfEarlierRuns(user_data_directory_.GetPath());
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(base::PathExists(cookies));
+  held.Close();
+  task_environment_.FastForwardBy(base::Seconds(1));
+  EXPECT_FALSE(base::PathExists(left));
+}
+
+// A directory leading elsewhere, a junction, through which the deletion of
+// what earlier runs left would reach what is not the browser's.
+TEST_F(SessionStorageDeletionTest,
+       DeletesNothingThroughALinkedSessionsDirectory) {
+  base::ScopedTempDir elsewhere;
+  ASSERT_TRUE(elsewhere.CreateUniqueTempDir());
+  const base::FilePath kept = elsewhere.GetPath().AppendASCII("kept");
+  ASSERT_TRUE(base::WriteFile(kept, "not the browser's"));
+  ASSERT_TRUE(base::CreateDirectory(Sessions()));
+  auto junction =
+      base::test::FilePathReparsePoint::Create(Sessions(), elsewhere.GetPath());
+  ASSERT_TRUE(junction.has_value());
+  xrio::DeleteStorageOfEarlierRuns(user_data_directory_.GetPath());
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(base::PathExists(kept));
+}
+#endif  // BUILDFLAG(IS_WIN)
+
+#if BUILDFLAG(IS_POSIX)
+// What a held file is on Windows, a folder whose entries cannot be removed
+// is on POSIX: one without write permission, for a user who is not root, as
+// the tests run. So these cases hold the deletion's retries on the systems
+// that build the native list in CI.
+class UnremovableEntries {
+ public:
+  explicit UnremovableEntries(base::FilePath folder)
+      : folder_(std::move(folder)) {
+    EXPECT_TRUE(base::SetPosixFilePermissions(folder_, 0555));
+  }
+  UnremovableEntries(const UnremovableEntries&) = delete;
+  UnremovableEntries& operator=(const UnremovableEntries&) = delete;
+  ~UnremovableEntries() { Release(); }
+
+  void Release() { base::SetPosixFilePermissions(folder_, 0755); }
+
+  void MoveTo(base::FilePath folder) { folder_ = std::move(folder); }
+
+ private:
+  base::FilePath folder_;
+};
+
+// A directory that can neither be moved aside nor deleted where it is stays
+// where it is, with what could not be deleted, and the deletion tries again
+// until both are possible.
+TEST_F(SessionStorageDeletionTest,
+       TriesAgainWhileItsDirectoryCannotBeMovedOrDeleted) {
+  auto context = MakeSession();
+  const base::FilePath directory = SessionDirectory(*context);
+  Store(*context);
+  ASSERT_TRUE(base::WriteFile(directory.AddExtensionASCII("0"), ""));
+  UnremovableEntries unremovable(directory.AppendASCII("Network"));
+  context.reset();
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(base::PathExists(
+      directory.AppendASCII("Network").AppendASCII("Cookies")));
+  unremovable.Release();
+  task_environment_.FastForwardBy(base::Seconds(1));
+  EXPECT_FALSE(base::DirectoryExists(directory));
+  EXPECT_EQ(base::GetFileSize(directory), 0);
+  // The next name it was moved to, now deleted.
+  EXPECT_FALSE(base::PathExists(directory.AddExtensionASCII("1")));
+}
+
+// What was moved aside and could not be deleted yet, as a file a process
+// opened after the move would keep on Windows, is deleted once it can be.
+TEST_F(SessionStorageDeletionTest, TriesAgainToDeleteWhatItMovedAside) {
+  auto context = MakeSession();
+  const base::FilePath directory = SessionDirectory(*context);
+  Store(*context);
+  const base::FilePath aside = directory.AddExtensionASCII("0");
+  UnremovableEntries unremovable(directory.AppendASCII("Network"));
+  unremovable.MoveTo(aside.AppendASCII("Network"));
+  context.reset();
+  task_environment_.RunUntilIdle();
+  EXPECT_EQ(base::GetFileSize(directory), 0);
+  EXPECT_TRUE(
+      base::PathExists(aside.AppendASCII("Network").AppendASCII("Cookies")));
+  unremovable.Release();
+  task_environment_.FastForwardBy(base::Seconds(1));
+  EXPECT_FALSE(base::PathExists(aside));
+}
+
+// The deletion tries for a minute, and leaves what it still cannot delete
+// to the next start. Its last try comes about a minute after the Session
+// ended, by delays that double up to 2 s.
+TEST_F(SessionStorageDeletionTest, StopsTryingAfterAMinute) {
+  auto context = MakeSession();
+  const base::FilePath directory = SessionDirectory(*context);
+  Store(*context);
+  const base::FilePath aside = directory.AddExtensionASCII("0");
+  UnremovableEntries unremovable(directory.AppendASCII("Network"));
+  unremovable.MoveTo(aside.AppendASCII("Network"));
+  context.reset();
+  task_environment_.FastForwardBy(base::Seconds(65));
+  unremovable.Release();
+  task_environment_.FastForwardBy(base::Minutes(1));
+  EXPECT_TRUE(
+      base::PathExists(aside.AppendASCII("Network").AppendASCII("Cookies")));
+}
+
+// What an earlier run left that cannot be deleted yet is deleted once it can
+// be, as a file a process of that run held a moment after it ended would be
+// on Windows.
+TEST_F(SessionStorageDeletionTest, TriesAgainForWhatEarlierRunsLeft) {
+  const base::FilePath left = Sessions().AppendASCII("LEFT");
+  ASSERT_TRUE(base::CreateDirectory(left.AppendASCII("Network")));
+  ASSERT_TRUE(base::WriteFile(
+      left.AppendASCII("Network").AppendASCII("Cookies"), "cookie"));
+  UnremovableEntries unremovable(left.AppendASCII("Network"));
+  xrio::DeleteStorageOfEarlierRuns(user_data_directory_.GetPath());
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(
+      base::PathExists(left.AppendASCII("Network").AppendASCII("Cookies")));
+  unremovable.Release();
+  task_environment_.FastForwardBy(base::Seconds(1));
+  EXPECT_FALSE(base::PathExists(left));
+}
+
+// A link leading elsewhere, through which the deletion of what earlier runs
+// left would reach what is not the browser's.
+TEST_F(SessionStorageDeletionTest,
+       DeletesNothingThroughALinkedSessionsDirectory) {
+  base::ScopedTempDir elsewhere;
+  ASSERT_TRUE(elsewhere.CreateUniqueTempDir());
+  const base::FilePath kept = elsewhere.GetPath().AppendASCII("kept");
+  ASSERT_TRUE(base::WriteFile(kept, "not the browser's"));
+  ASSERT_TRUE(base::CreateSymbolicLink(elsewhere.GetPath(), Sessions()));
+  xrio::DeleteStorageOfEarlierRuns(user_data_directory_.GetPath());
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(base::PathExists(kept));
+}
+#endif  // BUILDFLAG(IS_POSIX)
 
 // What an earlier run left goes as the browser starts: an open Session's
 // directory, one moved aside to be deleted, and an ended Session's file. A

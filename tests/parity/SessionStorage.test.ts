@@ -231,7 +231,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session storage", (it)
       yield* closeBrowser(connection)
     }))
 
-  it.effect("a browser that closes with a Session open deletes the Session's storage", () =>
+  it.effect("a browser that closes with a Session open deletes the Session's storage, on Windows as it next starts", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-storage-" })
