@@ -10,36 +10,41 @@ work which of them another BrowserContext's live context had used:
 measured on WARP, a copy another BrowserContext had made first cost a
 page 0.22 of a new one's, about 2 ms less, and a resolve 0.19.
 
-A cache partition now keeps a blitter and a clearer of its own, made at
-their first use, which the contexts that name it share. None of their
-shaders, nor the textures they resolve into, is reachable from another
-partition. A context that names no partition uses the display's own, as
-every context did before. A client holds each partition it names until
-it releases it with the mode EGL_PROGRAM_CACHE_RELEASE_PARTITION_XRIO of
+A cache partition now keeps a blitter and a clearer of its own, in
+xrio/gpu/lazy_device_objects.h, made at their first use, which the
+contexts that name it share. None of their shaders, nor the textures
+they resolve into, is reachable from another partition. A context that
+names no partition uses the display's own, as every context did before.
+A client holds each partition it names until it releases it with the
+mode EGL_PROGRAM_CACHE_RELEASE_PARTITION_XRIO of
 eglProgramCacheResizeANGLE, as on Metal; the partition then goes once no
 context names it. A device reset lets every partition's blitter and
 clearer go with the device. The release is traced in gpu.angle, with the
 partition and whether it was forgotten then.
 
-The sampler, rasterizer and depth-stencil states stay shared, as does
-what D3DCompile and the driver keep: no measure showed another
-BrowserContext's use saving a page anything there.
+Measured on WARP after the change, another BrowserContext's copy costs a
+page 0.96 of a new one's, and its resolve 0.77: about 1.3 ms of a
+resolve's 5.6 is still saved, as is about 2 ms of 9 for mipmaps, held
+below the maps kept here and not found. The sampler, rasterizer and
+depth-stencil states stay shared, as does what D3DCompile and the driver
+keep: no measure showed another BrowserContext's use saving a page
+anything there.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
-Verified-By: none in CI, which builds no Windows browser; content_unittests --gtest_filter=ContextPartitions*, which holds the partitions' map logic but has no Direct3D 11 device; a probe of first copies, resolves, mipmaps and clears across Sessions on Direct3D 11, run before and after on a hosted Windows runner
+Verified-By: none in CI, which builds no Windows browser; tests/parity/GpuRoutines.test.ts on Windows, "copies another Session's live context used on Direct3D 11 cost a Session what new ones do, and its renderers share them", "resolves another Session's live context used on Direct3D 11 cost a Session what new ones do, and its renderers share them", "lets a Session's Direct3D 11 cache partition go once the Session ends"; content_unittests --gtest_filter=ContextPartitionsTest.*, whose cases hold the partitions' holders but have no Direct3D 11 device
 ---
  src/libANGLE/renderer/d3d/BUILD.gn            |   1 +
  src/libANGLE/renderer/d3d/DisplayD3D.cpp      |  10 +-
  src/libANGLE/renderer/d3d/DisplayD3D.h        |   4 +
  src/libANGLE/renderer/d3d/RendererD3D.h       |   9 +-
  src/libANGLE/renderer/d3d/d3d11/Context11.cpp |  15 ++-
- src/libANGLE/renderer/d3d/d3d11/Context11.h   |  16 ++-
+ src/libANGLE/renderer/d3d/d3d11/Context11.h   |  18 +++-
  .../renderer/d3d/d3d11/Framebuffer11.cpp      |   2 +-
- .../renderer/d3d/d3d11/Renderer11.cpp         | 119 ++++++++++++------
- src/libANGLE/renderer/d3d/d3d11/Renderer11.h  |  55 ++++++--
+ .../renderer/d3d/d3d11/Renderer11.cpp         | 101 +++++++++++-------
+ src/libANGLE/renderer/d3d/d3d11/Renderer11.h  |  35 ++++--
  .../renderer/d3d/d3d11/TextureStorage11.cpp   |  10 +-
- 10 files changed, 183 insertions(+), 58 deletions(-)
+ 10 files changed, 145 insertions(+), 60 deletions(-)
 
 diff --git a/src/libANGLE/renderer/d3d/BUILD.gn b/src/libANGLE/renderer/d3d/BUILD.gn
 index 8351cbf2991f19b03e876c3244e7223b88bf003e..f8a566e7179c983ef2ead9c6528fa1f0dbaf1c64 100644
@@ -142,10 +147,10 @@ index 74e98da0668f32d41fd31c41186658940eeea73e..6c899f9bdf1e6dabb6fd3cdb0051c43e
  angle::Result Context11::initialize(const angle::ImageLoadContext &imageLoadContext)
  {
 diff --git a/src/libANGLE/renderer/d3d/d3d11/Context11.h b/src/libANGLE/renderer/d3d/d3d11/Context11.h
-index 57a593b6d9a4e9fb508064c2078adb3434614ebe..f8eefe05f25543621eda5da428867d652ba84413 100644
+index 57a593b6d9a4e9fb508064c2078adb3434614ebe..7a45a119a0cac513d27c7ef5e356f79a2b1299d4 100644
 --- a/src/libANGLE/renderer/d3d/d3d11/Context11.h
 +++ b/src/libANGLE/renderer/d3d/d3d11/Context11.h
-@@ -10,6 +10,7 @@
+@@ -10,20 +10,25 @@
  #ifndef LIBANGLE_RENDERER_D3D_D3D11_CONTEXT11_H_
  #define LIBANGLE_RENDERER_D3D_D3D11_CONTEXT11_H_
  
@@ -153,13 +158,14 @@ index 57a593b6d9a4e9fb508064c2078adb3434614ebe..f8eefe05f25543621eda5da428867d65
  #include <stack>
  #include "image_util/loadimage.h"
  #include "libANGLE/renderer/ContextImpl.h"
-@@ -18,12 +19,18 @@
+ #include "libANGLE/renderer/d3d/ContextD3D.h"
++#include "libANGLE/renderer/d3d/d3d11/Renderer11.h"
+ #include "libANGLE/renderer/d3d/d3d11/ResourceManager11.h"
  
  namespace rx
  {
-+class CachePartition11;
- class Renderer11;
- 
+-class Renderer11;
+-
  class Context11 : public ContextD3D, public MultisampleTextureInitializer
  {
    public:
@@ -173,7 +179,7 @@ index 57a593b6d9a4e9fb508064c2078adb3434614ebe..f8eefe05f25543621eda5da428867d65
      ~Context11() override;
  
      angle::Result initialize(const angle::ImageLoadContext &imageLoadContext) override;
-@@ -239,6 +246,9 @@ class Context11 : public ContextD3D, public MultisampleTextureInitializer
+@@ -239,6 +244,9 @@ class Context11 : public ContextD3D, public MultisampleTextureInitializer
      const ShPixelLocalStorageOptions &getNativePixelLocalStorageOptions() const override;
  
      Renderer11 *getRenderer() const { return mRenderer; }
@@ -183,7 +189,7 @@ index 57a593b6d9a4e9fb508064c2078adb3434614ebe..f8eefe05f25543621eda5da428867d65
      const angle::ImageLoadContext &getImageLoadContext() const { return mImageLoadContext; }
  
      angle::Result dispatchCompute(const gl::Context *context,
-@@ -291,6 +301,10 @@ class Context11 : public ContextD3D, public MultisampleTextureInitializer
+@@ -291,6 +299,10 @@ class Context11 : public ContextD3D, public MultisampleTextureInitializer
      bool mDisjointQueryStarted;
      bool mDisjoint;
      UINT64 mFrequency;
@@ -208,7 +214,7 @@ index 347b4e48aab99d19dc884c9bfef82d913591051f..2cfb010284545e6ef6e7d977988caebe
      const gl::FramebufferAttachment *colorAttachment = mState.getFirstColorAttachment();
      if (clearParams.scissorEnabled == true && colorAttachment != nullptr &&
 diff --git a/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp b/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
-index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..622939c35543c776044af720cda0aa42ffbca56f 100644
+index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..229c50076d8ac8cad2a70803e972a649967137c6 100644
 --- a/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
 +++ b/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
 @@ -69,6 +69,7 @@
@@ -251,7 +257,7 @@ index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..622939c35543c776044af720cda0aa42
 -    SafeDelete(mBlit);
 -    SafeDelete(mClear);
 +    mCachePartitions.ForEach(
-+        [](CachePartition11 &partition) { partition.releaseDeviceResources(); });
++        [](CachePartition11 &partition) { partition.ReleaseDeviceResources(); });
      SafeDelete(mTrim);
      SafeDelete(mPixelTransfer);
  
@@ -366,7 +372,7 @@ index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..622939c35543c776044af720cda0aa42
      }
  
      const auto &formatSet = renderTarget->getFormatSet();
-@@ -4088,9 +4080,60 @@ DeviceImpl *Renderer11::createEGLDevice()
+@@ -4088,9 +4080,42 @@ DeviceImpl *Renderer11::createEGLDevice()
      return new Device11(mDevice.Get());
  }
  
@@ -389,90 +395,55 @@ index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..622939c35543c776044af720cda0aa42
 +                              partition, "forgotten", forgotten);
 +}
 +
++std::shared_ptr<CachePartition11> Renderer11::acquireCachePartition(uint32_t partition)
++{
++    return mCachePartitions.Acquire(partition);
++}
++
++void Renderer11::releaseCachePartition(uint32_t partition)
++{
++    mCachePartitions.Release(partition);
++}
++
 +Blit11 *Renderer11::getBlitter(const gl::Context *context)
 +{
-+    return GetImplAs<Context11>(context)->getCachePartition()->getBlitter(this);
++    return GetImplAs<Context11>(context)->getCachePartition()->Get<Blit11>(this);
 +}
 +
 +Clear11 *Renderer11::getClearer(const gl::Context *context)
-+{
-+    return GetImplAs<Context11>(context)->getCachePartition()->getClearer(this);
-+}
-+
-+CachePartition11::CachePartition11() = default;
-+
-+CachePartition11::~CachePartition11() = default;
-+
-+Blit11 *CachePartition11::getBlitter(Renderer11 *renderer)
-+{
-+    if (!mBlit)
-+    {
-+        mBlit = std::make_unique<Blit11>(renderer);
-+    }
-+    return mBlit.get();
-+}
-+
-+Clear11 *CachePartition11::getClearer(Renderer11 *renderer)
-+{
-+    if (!mClear)
-+    {
-+        mClear = std::make_unique<Clear11>(renderer);
-+    }
-+    return mClear.get();
-+}
-+
-+void CachePartition11::releaseDeviceResources()
  {
 -    return new Context11(state, errorSet, this);
-+    mBlit.reset();
-+    mClear.reset();
++    return GetImplAs<Context11>(context)->getCachePartition()->Get<Clear11>(this);
  }
  
  FramebufferImpl *Renderer11::createDefaultFramebuffer(const gl::FramebufferState &state)
 diff --git a/src/libANGLE/renderer/d3d/d3d11/Renderer11.h b/src/libANGLE/renderer/d3d/d3d11/Renderer11.h
-index 00a10fcbe42b35a6341929d3113e4a348f299b8a..b088147a37c93ce6a99c52fe4e5a08dad4b27621 100644
+index 00a10fcbe42b35a6341929d3113e4a348f299b8a..c056c8db7a0fd633f5a62856e6247d5443b60367 100644
 --- a/src/libANGLE/renderer/d3d/d3d11/Renderer11.h
 +++ b/src/libANGLE/renderer/d3d/d3d11/Renderer11.h
-@@ -23,6 +23,7 @@
+@@ -23,6 +23,8 @@
  #include "libANGLE/renderer/d3d/d3d11/ResourceManager11.h"
  #include "libANGLE/renderer/d3d/d3d11/StateManager11.h"
  #include "libANGLE/renderer/d3d/d3d11/renderer11_utils.h"
 +#include "xrio/gpu/context_partitions.h"
++#include "xrio/gpu/lazy_device_objects.h"
  
  namespace gl
  {
-@@ -71,6 +72,30 @@ struct Renderer11DeviceCaps
+@@ -71,6 +73,12 @@ struct Renderer11DeviceCaps
      Optional<LARGE_INTEGER> driverVersion;  // Four-part driver version number.
  };
  
-+// What a cache partition (xrio/gpu/cache_partition.h) keeps on Direct3D 11: the blitter and
-+// clearer, whose shaders, made at their first use, its contexts share, none of them reachable from
-+// another partition. A shader another BrowserContext had made would otherwise cost a page less, by
-+// which the page could tell which copies, resolves and clears the other had done. The device's own
-+// partition, for contexts that name none, keeps the blitter and clearer every context shared
++// What a cache partition (xrio/gpu/cache_partition.h) keeps on Direct3D 11
++// (xrio/gpu/lazy_device_objects.h): the blitter and clearer, whose shaders its contexts share.
++// The device's own partition, for contexts that name none, keeps the pair every context shared
 +// before partitions.
-+class CachePartition11 : angle::NonCopyable
-+{
-+  public:
-+    CachePartition11();
-+    ~CachePartition11();
-+
-+    // The partition's blitter and clearer, made for `renderer` at their first use.
-+    Blit11 *getBlitter(Renderer11 *renderer);
-+    Clear11 *getClearer(Renderer11 *renderer);
-+
-+    // Lets the blitter and clearer go with the device they were made on.
-+    void releaseDeviceResources();
-+
-+  private:
-+    std::unique_ptr<Blit11> mBlit;
-+    std::unique_ptr<Clear11> mClear;
-+};
++using CachePartition11 = xrio::LazyDeviceObjects<Blit11, Clear11>;
 +
  enum
  {
      MAX_VERTEX_UNIFORM_VECTORS_D3D11   = 1024,
-@@ -89,7 +114,21 @@ class Renderer11 : public RendererD3D
+@@ -89,7 +97,18 @@ class Renderer11 : public RendererD3D
      egl::ConfigSet generateConfigs() override;
      void generateDisplayExtensions(egl::DisplayExtensions *outExtensions) const override;
  
@@ -484,18 +455,15 @@ index 00a10fcbe42b35a6341929d3113e4a348f299b8a..b088147a37c93ce6a99c52fe4e5a08da
 +    // Cache partition `partition` for a context that names it, or the device's own for 0. Each
 +    // call is paired with one releaseCachePartition() of the same partition when the context
 +    // ends.
-+    std::shared_ptr<CachePartition11> acquireCachePartition(uint32_t partition)
-+    {
-+        return mCachePartitions.Acquire(partition);
-+    }
-+    void releaseCachePartition(uint32_t partition) { mCachePartitions.Release(partition); }
++    std::shared_ptr<CachePartition11> acquireCachePartition(uint32_t partition);
++    void releaseCachePartition(uint32_t partition);
 +    // The client has ended what `partition` was numbered for, a BrowserContext in Chromium, so the
 +    // partition goes with its last context.
 +    void releaseHeldCachePartition(uint32_t partition) override;
  
      angle::Result flush(Context11 *context11);
      angle::Result finish(Context11 *context11);
-@@ -320,8 +359,9 @@ class Renderer11 : public RendererD3D
+@@ -320,8 +339,9 @@ class Renderer11 : public RendererD3D
                                    ID3D11SamplerState **outSamplerState);
      UINT getSampleDescQuality(GLuint supportedSamples) const;
  
@@ -507,7 +475,7 @@ index 00a10fcbe42b35a6341929d3113e4a348f299b8a..b088147a37c93ce6a99c52fe4e5a08da
      DebugAnnotatorContext11 *getDebugAnnotatorContext();
  
      // Buffer-to-texture and Texture-to-buffer copies
-@@ -573,13 +613,12 @@ class Renderer11 : public RendererD3D
+@@ -573,13 +593,12 @@ class Renderer11 : public RendererD3D
      StreamingIndexBufferInterface *mLineLoopIB;
      StreamingIndexBufferInterface *mTriangleFanIB;
  
