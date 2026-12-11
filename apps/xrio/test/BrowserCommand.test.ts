@@ -4363,6 +4363,46 @@ describe.runIf(process.platform === "win32")("the browser directory's setting on
 })
 
 describe("sayDatabaseStep", () => {
+  it.effect("names the database's file whole on Windows where its path holds a #, and off Windows as the same line as one text", () =>
+    Effect.gen(function*() {
+      const browser = {
+        names: { key: ["browser"], flag: "browser", variable: "XRIO_BROWSER_PATH", secret: false, kind: "program" },
+        source: { _tag: "Flag" }
+      } as const
+      const said = (step: LocationDatabaseStep.Step, system: NodeJS.Platform) =>
+        Effect.gen(function*() {
+          const out = { stdout: "", stderr: "" }
+          const collect = (to: "stdout" | "stderr") => () =>
+            Sink.forEach((chunk: string | Uint8Array) =>
+              Effect.sync(() => {
+                out[to] += typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)
+              })
+            )
+          yield* Effect.exit(
+            sayDatabaseStep(step, browser, system).pipe(
+              Effect.provide(Stdio.layerTest({ stdout: collect("stdout"), stderr: collect("stderr") }))
+            )
+          )
+          return out.stdout + out.stderr
+        })
+      const file = "C:\\Users\\me\\AppData\\Local\\xrio#2026\\GeoLite2-City.mmdb"
+      const steps: ReadonlyArray<LocationDatabaseStep.Step> = [
+        { _tag: "Fetched", file, version: "150.0.7800.1", buildEpoch: 0 },
+        { _tag: "AsNew", file, version: "150.0.7800.1", buildEpoch: 0 },
+        { _tag: "Failed", file, why: "the list cannot be read" }
+      ]
+      for (const step of steps) assert.include(yield* said(step, "win32"), file, step._tag)
+      // Off Windows, and for a path a URL's cleaning would cut more of, as `main` wrote the line, the path in it.
+      for (const other of [file, "C://reader@example.invalid/key?token=QUERYSECRET4821"]) {
+        for (const system of ["linux", "win32"] as const) {
+          if (system === "win32" && other === file) continue
+          const failed = yield* said({ _tag: "Failed", file: other, why: "the list cannot be read" }, system)
+          assert.notInclude(failed, "QUERYSECRET4821")
+          assert.notInclude(failed, "#2026\\GeoLite2")
+        }
+      }
+    }))
+
   it.effect("says why the step fetched nothing on standard error, nothing for the user's own file, and goes on", () =>
     Effect.gen(function*() {
       // A browser a flag names, as the update's `NamedBrowser` words it.

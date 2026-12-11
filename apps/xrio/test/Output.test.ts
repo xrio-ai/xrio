@@ -19,12 +19,16 @@ import {
   ArgumentsCut,
   argumentsCut,
   cleanedJsonLine,
+  endWith,
   failToStart,
   failWith,
   heldPath,
   jsonLogger,
   jsonText,
+  type OwnLine,
+  ownLineText,
   printableLine,
+  saidOf,
   sayNoScreenshot,
   screenshotNotWritten,
   valueCut,
@@ -32,6 +36,7 @@ import {
   writeFetched,
   writeJobPart,
   writeOutput,
+  writeOwnOutput,
   writePages,
   writeScreenshotOf
 } from "../src/Output.ts"
@@ -545,6 +550,54 @@ describe("xrio's own text", () => {
     assert.isTrue(heldPath("z:\\Keys#2026\\clients.key", "win32").whole)
     // The Kelvin sign and the long s fold to `k` and `s` in a case-insensitive Unicode match.
     for (const drive of ["\u212A", "\u017F"]) assert.isFalse(heldPath(`${drive}:\\Keys#2026\\k`, "win32").whole, drive)
+  })
+
+  it.effect("writes a path held on Windows whole on standard output and in an ending line, and the body of an ending line cleaned as a text", () =>
+    Effect.gen(function*() {
+      const path = "C:\\Keys#2026\\browser\\current-x64.json"
+      const out = yield* written(writeOwnOutput(["Installed it at ", heldPath(path, "win32"), `, and ${named}`]))
+      assert.strictEqual(out.stdout, `Installed it at ${path}, and https://shop.example/p${cut}\n`)
+      const line: OwnLine = [heldPath(path, "win32"), " could not be made: EIO"]
+      const ended = yield* written(endWith(line, 3))
+      assert.strictEqual(ended.stderr, `xrio: ${printableLine(path)} could not be made: EIO\n`)
+      // With --json the body's message is a text, cleaned as every error body's is, as the same text alone is.
+      const json = yield* written(failToStart(line, "j", true, 3))
+      const asText = yield* written(failToStart(ownLineText(line), "j", true, 3))
+      assert.strictEqual(json.stdout, asText.stdout)
+    }))
+
+  it.effect("writes a line in parts on standard output and in an ending line as the same line as one text, but for a path held on Windows", () =>
+    Effect.gen(function*() {
+      const lines: ReadonlyArray<OwnLine> = [
+        // No path held: its parts are cleaned as one text, so that a URL split across them is still read whole.
+        ["Opening https://reader:PASSWORDSECRET2207@shop.example", "/p?token=QUERYSECRET4821"],
+        // A path a URL's cleaning would cut more of, or off Windows.
+        ["At ", heldPath("C://reader@example.invalid/key?token=QUERYSECRET4821", "win32"), ", made"],
+        ["At ", heldPath("C:/Keys#2026/clients.key", "win32"), ", made"],
+        ["At ", heldPath("C:\\Keys#2026\\clients.key", "linux"), ", made"],
+        ["At ", heldPath("/home/me/https:/reader:PASSWORDSECRET2207@host/c?token=QUERYSECRET4821", "linux"), ", made"]
+      ]
+      const unlike: Array<string> = []
+      for (const line of lines) {
+        const text = ownLineText(line)
+        const pairs = [
+          [yield* written(writeOwnOutput(line)), yield* written(writeOwnOutput(text))],
+          [yield* written(endWith(line, 3)), yield* written(endWith(text, 3))]
+        ] as const
+        for (const [parts, asText] of pairs) {
+          const held = ["PASSWORDSECRET2207", "QUERYSECRET4821"].filter((secret) =>
+            (parts.stdout + parts.stderr).includes(secret)
+          )
+          if (parts.stdout !== asText.stdout || parts.stderr !== asText.stderr || held.length > 0) unlike.push(text)
+        }
+      }
+      assert.deepStrictEqual(unlike, [])
+    }))
+
+  it("says an error's line where its words name a path held, and its message otherwise", () => {
+    const line: OwnLine = [heldPath("C:\\Keys#2026\\k", "win32"), " is gone"]
+    assert.strictEqual(saidOf({ message: ownLineText(line), line }), line)
+    assert.strictEqual(saidOf({ message: "is gone" }), "is gone")
   })
 
   it.effect("cleans a line with any other path xrio holds as one text, as it cleans any of its lines, and every such line off Windows", () =>

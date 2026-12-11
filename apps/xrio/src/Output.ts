@@ -536,10 +536,11 @@ export const writeJsonAnswer = Effect.fn("Output.writeJsonAnswer")(function*<A, 
  * cleanedOwnText}): a path it names, such as a config file's or a browser's
  * as the system resolved it, is written without a URL's secrets, as `xrio
  * config show` writes it. What a command was asked for, such as a page or a
- * script, goes through {@link writeOutput} as it is.
+ * script, goes through {@link writeOutput} as it is. A line in parts
+ * writes a path `xrio` holds as {@link HeldPath} says, each as it was given.
  */
-export const writeOwnOutput = Effect.fn("Output.writeOwnOutput")(function*(text: string) {
-  yield* writeLine("stdout", yield* cleanedOwnText(text))
+export const writeOwnOutput = Effect.fn("Output.writeOwnOutput")(function*(text: OwnLine) {
+  yield* writeLine("stdout", yield* cleanedOwnLine(text, (written) => written))
 })
 
 /**
@@ -801,20 +802,27 @@ export const failWithBody = Effect.fn("Output.failWithBody")(
  * an escape's text would otherwise follow it (`printable`), as a script's
  * error is; each cleaned of a URL's secrets as
  * {@link cleanedOwnText} cleans `xrio`'s own text, with the mark on each
- * line it cut.
+ * line it cut. A message in parts writes a path `xrio` holds as
+ * {@link HeldPath} says on standard error, and as a text in the body.
  */
 export const failToStart = Effect.fn("Output.failToStart")(
   function*(
-    message: string,
+    message: OwnLine,
     requestId: string | undefined,
     json: boolean,
     code: number,
     output: ReadonlyArray<string> = []
   ) {
     if (json) {
-      return yield* failWith(new Internal({ message: [message, ...output].join("\n") }), requestId, true, code)
+      // The error body's message is a text, cleaned as every error body's is.
+      return yield* failWith(
+        new Internal({ message: [ownLineText(message), ...output].join("\n") }),
+        requestId,
+        true,
+        code
+      )
     }
-    const own = yield* cleanedOwnText(message, (text) => printableMessage(text, false))
+    const own = yield* cleanedOwnLine(message, onOneLineShown)
     const theirs = yield* Effect.forEach(output, (line) => cleanedOwnText(line, printable))
     yield* writeLine("stderr", [`xrio: ${own}`, ...theirs].join("\n"))
     return yield* new Exit({ code })
@@ -825,7 +833,7 @@ export const failToStart = Effect.fn("Output.failToStart")(
  * Ends a command that has no `--json` with `message` on standard error, as
  * `failToStart` writes it, and `code`.
  */
-export const endWith = (message: string, code: number) => failToStart(message, randomUUID(), false, code)
+export const endWith = (message: OwnLine, code: number) => failToStart(message, randomUUID(), false, code)
 
 /**
  * A path `xrio` holds, as a part of a line of its own ({@link OwnLine}): a
@@ -864,8 +872,62 @@ export const heldPath = (path: string, platform: NodeJS.Platform = process.platf
  */
 export type OwnLine = string | ReadonlyArray<string | HeldPath>
 
+/**
+ * A line of `xrio`'s own ({@link OwnLine}) as an error carries it, beside
+ * its message as a text ({@link ownLineText}), for the writer of `xrio`'s
+ * own output to write its paths as {@link HeldPath} says, where every other
+ * reader, a log, a span or an error body, reads the text, cleaned as
+ * before.
+ */
+export const OwnLineSchema = Schema.Union([
+  Schema.String,
+  Schema.Array(Schema.Union([
+    Schema.String,
+    Schema.Struct({ _tag: Schema.Literal("HeldPath"), path: Schema.String, whole: Schema.Boolean })
+  ]))
+])
+
+/** `line` as a text, each path it holds in its place as it was given. */
+export const ownLineText = (line: OwnLine): string =>
+  typeof line === "string" ? line : line.map((part) => typeof part === "string" ? part : part.path).join("")
+
+/**
+ * What `error` says as a line of `xrio`'s own: its `line`, where its words
+ * name a path `xrio` holds ({@link OwnLineSchema}), and its `message`
+ * otherwise.
+ */
+export const saidOf = (error: { readonly message: string; readonly line?: OwnLine | undefined }): OwnLine =>
+  error.line ?? error.message
+
+/** `line`'s parts, a text being one, to join with others' (`ownLineText` reads them as one text). */
+export const ownLineParts = (line: OwnLine): ReadonlyArray<string | HeldPath> =>
+  typeof line === "string" ? [line] : line
+
 /** A text of `xrio`'s own as it reaches the terminal on one line (`printableMessage`). */
 const onOneLineShown = (text: string) => printableMessage(text, false)
+
+/**
+ * `line`, a line of `xrio`'s own, cleaned as {@link cleanedOwnText} cleans a
+ * text, after `shown`. A line in parts that holds a path, and whose every path is written whole
+ * ({@link HeldPath}) has each text so cleaned by itself, and each path
+ * written through `shown` alone, with neither the line's cleaning nor the
+ * arguments' cut ({@link ArgumentsCut}) reaching it; any other is cleaned
+ * as one text, each path in its place as it was given, so that off Windows
+ * the line is written exactly as the same text is.
+ */
+const cleanedOwnLine = Effect.fnUntraced(function*(line: OwnLine, shown: (written: string) => string) {
+  if (
+    typeof line === "string" || !line.some((part) => typeof part !== "string")
+    || !line.every((part) => typeof part === "string" || part.whole)
+  ) {
+    return yield* cleanedOwnText(ownLineText(line), shown)
+  }
+  const written = yield* Effect.forEach(
+    line,
+    (part) => typeof part === "string" ? cleanedOwnText(part, shown) : Effect.succeed(shown(part.path))
+  )
+  return written.join("")
+})
 
 /**
  * Writes `message` as a line of `xrio`'s on standard error, as a warning that
@@ -879,16 +941,7 @@ const onOneLineShown = (text: string) => printableMessage(text, false)
  * for a caller that must go on regardless to let go of.
  */
 export const warn = Effect.fn("Output.warn")(function*(message: OwnLine) {
-  const parts = typeof message === "string"
-    ? [message]
-    : message.every((part) => typeof part === "string" || part.whole)
-    ? message
-    : [message.map((part) => typeof part === "string" ? part : part.path).join("")]
-  const written = yield* Effect.forEach(
-    parts,
-    (part) => typeof part === "string" ? cleanedOwnText(part, onOneLineShown) : Effect.succeed(printableLine(part.path))
-  )
-  yield* writeLine("stderr", `xrio: ${written.join("")}`)
+  yield* writeLine("stderr", `xrio: ${yield* cleanedOwnLine(message, onOneLineShown)}`)
 })
 
 /**

@@ -4,6 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import { Deferred, Duration, Effect, Exit, Fiber, FileSystem, Option } from "effect"
 import { vi } from "vitest"
 import { joinedAsWritten } from "../src/Folders.ts"
+import { type OwnLine, ownLineText } from "../src/Output.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
 
 /** How the system opens, writes and closes the files this file's tests open, as this file makes it. */
@@ -52,7 +53,45 @@ vi.mock("node:fs/promises", async (original) => {
   }
 })
 
+/** The paths `line` holds as parts of their own, in order. */
+const heldIn = (line: OwnLine | undefined) =>
+  typeof line === "object" ? line.flatMap((part) => typeof part === "string" ? [] : [part.path]) : []
+
 layer(NodeServices.layer, { excludeTestServices: true })("OwnFiles", (it) => {
+  it.effect("names the file it could not write, and a lock it could not have, as paths held, its words as its message", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      const file = joinedAsWritten(folder, OwnFiles.scratchName("record"))
+      yield* OwnFiles.writeSynced(file, new TextEncoder().encode("held\n"))
+      const again = yield* Effect.flip(OwnFiles.writeSynced(file, new TextEncoder().encode("other\n")))
+      assert.strictEqual(ownLineText(again.line ?? ""), again.message)
+      assert.deepStrictEqual(heldIn(again.line), [file])
+      // A lock another holder keeps past the wait: the lock and its takeover file are held, the folder a text.
+      const holding = yield* Deferred.make<void>()
+      const releasing = yield* Deferred.make<void>()
+      const first = yield* Effect.forkChild(
+        OwnFiles.whileLocked(
+          folder,
+          ".lock",
+          Duration.seconds(5),
+          "another holder is busy",
+          Effect.andThen(Deferred.succeed(holding, undefined), Deferred.await(releasing))
+        )
+      )
+      yield* Deferred.await(holding)
+      const busy = yield* Effect.flip(
+        OwnFiles.whileLocked(folder, ".lock", Duration.millis(200), "another holder is busy", Effect.void)
+      )
+      yield* Deferred.succeed(releasing, undefined)
+      yield* Fiber.join(first)
+      assert.strictEqual(ownLineText(busy.line ?? ""), busy.message)
+      const [lock, takeover] = heldIn(busy.line)
+      assert.strictEqual(lock, joinedAsWritten(folder, ".lock"))
+      assert.isTrue(takeover?.startsWith(folder), takeover)
+      assert.include(busy.message, `another holder is busy in ${folder}: wait for it, or remove `)
+    }))
+
   it.effect("writes the bytes to a new file, of mode 0600 where the system keeps modes, and refuses a file already there", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

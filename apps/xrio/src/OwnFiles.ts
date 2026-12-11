@@ -13,12 +13,24 @@ import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
 import { joinedAsWritten } from "./Folders.ts"
+import { heldPath, type OwnLine, OwnLineSchema, ownLineText } from "./Output.ts"
 import * as PathNaming from "./PathNaming.ts"
 
-/** One of these files cannot be read or made, or a lock cannot be had, and why. */
-class OwnFileProblem extends Schema.TaggedError<OwnFileProblem>()("OwnFileProblem", { message: Schema.String }) {}
+/**
+ * One of these files cannot be read or made, or a lock cannot be had, and
+ * why: `message`, as every reader takes it, and, where it names a file
+ * `xrio` made, `line`, the same in parts, for `xrio`'s own output to write
+ * the path as `heldPath` says.
+ */
+class OwnFileProblem extends Schema.TaggedError<OwnFileProblem>()("OwnFileProblem", {
+  message: Schema.String,
+  line: Schema.optional(OwnLineSchema)
+}) {}
 
 const problem = (message: string) => new OwnFileProblem({ message })
+
+/** A problem whose words, `line`, name a file `xrio` made. */
+const problemNaming = (line: OwnLine) => new OwnFileProblem({ message: ownLineText(line), line })
 
 /** The most `readOwn` reads of a file: each one `xrio` writes beside what it installs is a few hundred bytes. */
 const ownFileLimit = 64 * 1024
@@ -160,7 +172,12 @@ export const writeSynced = Effect.fn("OwnFiles.writeSynced")(function*(
 ) {
   yield* Effect.uninterruptible(Effect.tryPromise({
     try: async () => writeAndClose(await open(file, "wx", 0o600), bytes),
-    catch: (error) => problem(`${naming.path(file)} could not be written: ${naming.error(error, reasonOf(error))}`)
+    catch: (error) =>
+      problemNaming([
+        // Held only where the path is written as given: a cleaned naming cuts it as the Engine's logs need.
+        naming === PathNaming.asWritten ? heldPath(file) : naming.path(file),
+        ` could not be written: ${naming.error(error, reasonOf(error))}`
+      ])
   }))
 })
 
@@ -208,13 +225,13 @@ const made = Effect.fn("OwnFiles.made")(function*(file: string, text: string) {
         Option.some,
         (error: unknown) => SystemErrors.isThereAlready(error) ? Option.none() : Promise.reject(error)
       ),
-    catch: (error) => problem(`${file} could not be made: ${reasonOf(error)}`)
+    catch: (error) => problemNaming([heldPath(file), ` could not be made: ${reasonOf(error)}`])
   })
   if (Option.isNone(opened)) return false
   // Made by this holder, so removed where its marker is not all written, or its close fails.
   yield* Effect.tryPromise({
     try: () => writeAndClose(opened.value, new TextEncoder().encode(text)),
-    catch: (error) => problem(`${file} could not be made: ${reasonOf(error)}`)
+    catch: (error) => problemNaming([heldPath(file), ` could not be made: ${reasonOf(error)}`])
   }).pipe(Effect.onError(() => Effect.ignore(fileSystem.remove(file, { force: true }))))
   return true
 })
@@ -287,7 +304,7 @@ export const whileLocked = <A, E, R>(
         : undefined
       yield* fileSystem.remove(takeover, { force: true }).pipe(Effect.ignore)
       if (removed !== undefined && removed._tag === "Failure") {
-        return yield* problem(`${lock}, an ended holder's lock, cannot be removed: remove it`)
+        return yield* problemNaming([heldPath(lock), ", an ended holder's lock, cannot be removed: remove it"])
       }
       return true
     }, Effect.uninterruptible)
@@ -313,7 +330,13 @@ export const whileLocked = <A, E, R>(
             continue
           }
           if ((yield* Clock.currentTimeMillis) >= deadline) {
-            return yield* problem(`${busy} in ${directory}: wait for it, or remove ${lock} and ${takeover} if none is`)
+            return yield* problemNaming([
+              `${busy} in ${directory}: wait for it, or remove `,
+              heldPath(lock),
+              " and ",
+              heldPath(takeover),
+              " if none is"
+            ])
           }
           yield* Effect.sleep(Duration.millis(100))
         }
