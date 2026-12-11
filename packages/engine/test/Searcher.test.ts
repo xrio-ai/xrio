@@ -37,9 +37,13 @@ import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
  * page's Fetch stopped at the end of the Search's time finishes stopping, so
  * that a test can hold it as a plain value.
  */
-const searcherOver = (fetch: Searcher.FetchPage, settings?: Searcher.SearcherSettings) => ({
+const searcherOver = (
+  fetch: Searcher.FetchPage,
+  settings?: Searcher.SearcherSettings,
+  takeSession?: Searcher.TakeSession
+) => ({
   search: (request: SearchRequest, options?: Searcher.SearchOptions) =>
-    Effect.flatMap(Searcher.make(fetch, settings), (searcher) => searcher.search(request, options))
+    Effect.flatMap(Searcher.make(fetch, settings, takeSession), (searcher) => searcher.search(request, options))
 })
 
 /**
@@ -2315,10 +2319,10 @@ describe("Searcher's second try", () => {
 /**
  * A stand-in for the backend's Session, taken for the page as sent: it is
  * named `id`, and counts the Searches that took it, kept it, and gave it
- * back, with the country and time each took it for; or it fails to be had,
- * when it is not `available`.
+ * back, with the country and time each took it for, each take taking
+ * `takesMs`; or it fails to be had, when it is not `available`.
  */
-const standIn = (available = true, id = "taken session") => {
+const standIn = (available = true, id = "taken session", takesMs = 0) => {
   const counted = {
     taken: 0,
     kept: 0,
@@ -2330,6 +2334,7 @@ const standIn = (available = true, id = "taken session") => {
     Effect.gen(function*() {
       counted.waits.push(maxWaitMs)
       counted.countries.push(country)
+      if (takesMs > 0) yield* Effect.sleep(takesMs)
       if (!available) {
         return yield* new SearchSessions.SearchSessionUnavailable({ reason: "it was not prepared in its time" })
       }
@@ -2455,8 +2460,41 @@ describe("Searcher with a Session taken for its page as sent", () => {
       const { data } = yield* searcher.search(search({ timeoutMs: 20_000 }))
       assert.strictEqual(data.results.length, 10)
       assert.deepStrictEqual(requests.map((request) => request.mode), ["headless"])
-      // A fifth of the Search's 20 seconds.
-      assert.deepStrictEqual(counted.waits, [4_000])
+      // A fifth of the Search's 20 seconds, less the least time the page's Fetch can be given.
+      assert.deepStrictEqual(counted.waits, [3_000])
+    }))
+
+  it.effect("asks a browser for the page, and keeps the Session unused, when taking it left the page less than a Fetch's least time", () =>
+    Effect.gen(function*() {
+      // Its whole wait and a millisecond more, of a 10-second Search's 2-second share.
+      const { counted, take } = standIn(true, "taken session", 1_001)
+      const { requests, searcher } = searcherTaking(take, () => ({ results: results(10) }))
+      const searching = yield* searcher.search(search({ timeoutMs: 10_000 })).pipe(Effect.forkChild)
+      yield* TestClock.adjust("2 seconds")
+      const { meta } = yield* Fiber.join(searching)
+      assert.deepStrictEqual(counted.waits, [1_000])
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["headless"])
+      assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["headless"])
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 1, 1])
+    }))
+
+  it.effect("keeps the Session a page its Site's limits held never used", () =>
+    Effect.gen(function*() {
+      const { counted, take } = standIn()
+      const requests: Array<FetchRequest> = []
+      const searcher = searcherOver(
+        (request, options) => {
+          requests.push(request)
+          return request.mode === "http"
+            ? heldBy(options, new Timeout({ message: "The page did not come in time", timeoutMs: request.timeoutMs }))
+            : Effect.succeed(answered(request, bingPage({ results: results(10) })))
+        },
+        undefined,
+        take
+      )
+      yield* searcher.search(search())
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "headless"])
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 1, 1])
     }))
 
   it.effect("takes no Session for a page a browser builds from the first, as for a query that uses search syntax", () =>
