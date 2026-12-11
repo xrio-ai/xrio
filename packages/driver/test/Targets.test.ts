@@ -518,7 +518,7 @@ describe("Targets", () => {
         yield* Deferred.succeed(gate, undefined)
         assert.deepStrictEqual(yield* nextCommands(browser, 1), [["S2", "Runtime.runIfWaitingForDebugger", {}]])
         assert.deepStrictEqual((yield* followed.targets).map((target) => target.targetId), ["P1", "F1"])
-      }).pipe(Effect.provide(Logger.layer([logger])), Effect.provideService(References.MinimumLogLevel, "Debug"))
+      }).pipe(Effect.provide(Logger.layer([logger])))
     }))
 
   it.effect("ends a held set-up, never letting its target run and closing nothing, when the target or the connection goes", () =>

@@ -504,9 +504,11 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
    * closes its page. Should the target go first, its page's going or the
    * connection's included, nothing is left to let run or close: the set-up
    * is cut short, and not waited for, as it is when this is interrupted. A
-   * set-up still held past `setUpHeldAfter` is logged once at the debug
-   * level, by the target's id and type and never its URL, and marked on this
-   * span, so that a slow frame shows in a trace.
+   * set-up still held past `setUpHeldAfter` is logged once, at the info
+   * level, by the target's id and type and never its URL, so that a slow
+   * frame shows where a failed set-up does: the log, since a caller may run
+   * this module untraced, as the Engine does to keep the browser's words out
+   * of its traces.
    */
   const supervise = Effect.fn("Targets.supervise")(function*(attached: Attached, setting: Fiber.Fiber<void, CdpError>) {
     const stop = cutShort(setting)
@@ -514,14 +516,9 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
       Effect.raceFirst(Deferred.await(attached.gone), connection.closed),
       Option.none<Exit.Exit<void, CdpError>>()
     )
-    // On the set-up's span too, which a trace keeps whatever the logs' level.
     const heldStill = Effect.sleep(setUpHeldAfter).pipe(
-      Effect.andThen(Effect.annotateCurrentSpan({
-        "target.id": attached.target.targetId,
-        "target.setUpHeldPastMs": Duration.toMillis(setUpHeldAfter)
-      })),
       Effect.andThen(
-        Effect.logDebug(`Setting up ${what[attached.target.type]} is still held, and is waited for`).pipe(
+        Effect.logInfo(`Setting up ${what[attached.target.type]} is still held, and is waited for`).pipe(
           Effect.annotateLogs({ ...described(attached.target), heldFor: Duration.format(setUpHeldAfter) })
         )
       ),

@@ -216,7 +216,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       )
 
       it.effect(
-        "reads a page past a command's usual 30 seconds, by the page's time, when the page holds its read or its site its answer",
+        "reads a page past a command's usual 30 seconds, by the page's time, when the page holds its read or a frame's set-up, or its site its answer",
         () =>
           Effect.gen(function*() {
             const fetcher = yield* Fetcher.Fetcher
