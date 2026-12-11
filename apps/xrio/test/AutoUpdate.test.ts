@@ -526,8 +526,12 @@ describe("autoUpdate", () => {
           Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
           library
         )
-        assert.strictEqual(logged.length, 1, String(logged))
-        assert.isTrue(logged[0]?.startsWith(`autoUpdate installed Xrio Browser ${library}`), String(logged))
+        // The install's own warning, once: another, as of an archive a scanner kept from being removed, may come too.
+        assert.strictEqual(
+          logged.filter((line) => line.startsWith(`autoUpdate installed Xrio Browser ${library}`)).length,
+          1,
+          String(logged)
+        )
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
     { timeout: caseLimit }
@@ -1517,12 +1521,18 @@ describe("autoUpdate", () => {
             trusting()
           )
         )
-        yield* Deferred.await(reached)
-        assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, later)
-        // The build is the default, and the install has not returned: nothing is told of it yet.
         const installed = (line: string) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`)
-        assert.isFalse(logged.some(installed), String(logged))
-        yield* Deferred.succeed(release, undefined)
+        // The install let go however this ends, a failed read or check among it, so that it can finish its switch,
+        // which a stop does not cut, and let the browser directory go.
+        yield* Effect.gen(function*() {
+          yield* Deferred.await(reached)
+          assert.strictEqual(
+            Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
+            later
+          )
+          // The build is the default, and the install has not returned: nothing is told of it yet.
+          assert.isFalse(logged.some(installed), String(logged))
+        }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
         // Told once the install has returned, which is after it makes the build the default: waited for.
         yield* until(
           Effect.sync(() => logged.some(installed)),
