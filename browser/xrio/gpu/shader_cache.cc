@@ -33,10 +33,11 @@ void GL_APIENTRY EmptyBlobCacheSet(const void*,
                                    const void*) {}
 
 // Ends the BrowserContext's hold on `partition` in ANGLE's Metal or Direct3D
-// 11 backend, on the display ANGLE made every WebGL context on, through the
-// mode of eglProgramCacheResizeANGLE that cache_partition.h defines. Looked up
-// at each release, which comes once per BrowserContext. The call goes through
-// a pointer resolved at run time into ANGLE's EGL library, which control-flow
+// 11 backend, the latter on a GPU or on WARP, Windows's software device, on
+// the display ANGLE made every WebGL context on, through the mode of
+// eglProgramCacheResizeANGLE that cache_partition.h defines. Looked up at
+// each release, which comes once per BrowserContext. The call goes through a
+// pointer resolved at run time into ANGLE's EGL library, which control-flow
 // integrity's check cannot pass, as below.
 NO_SANITIZE("cfi-icall")
 void ReleaseAngleCachePartition(uint32_t partition) {
@@ -65,7 +66,8 @@ NO_SANITIZE("cfi-icall")
 void ReleaseDeviceCachePartition(uint32_t partition) {
   const gl::ANGLEImplementation angle = gl::GetANGLEImplementation();
   if (angle == gl::ANGLEImplementation::kMetal ||
-      angle == gl::ANGLEImplementation::kD3D11) {
+      angle == gl::ANGLEImplementation::kD3D11 ||
+      angle == gl::ANGLEImplementation::kD3D11Warp) {
     ReleaseAngleCachePartition(partition);
     return;
   }
@@ -278,7 +280,8 @@ uint32_t WebGLCachePartition(const base::UnguessableToken& browser_context) {
   if (browser_context.is_empty() ||
       (angle != gl::ANGLEImplementation::kSwiftShader &&
        angle != gl::ANGLEImplementation::kMetal &&
-       angle != gl::ANGLEImplementation::kD3D11)) {
+       angle != gl::ANGLEImplementation::kD3D11 &&
+       angle != gl::ANGLEImplementation::kD3D11Warp)) {
     return 0;
   }
   return BrowserContextShaders::Get().CachePartition(browser_context);
