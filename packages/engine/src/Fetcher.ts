@@ -22,6 +22,7 @@ import {
   Layer,
   Match,
   Option,
+  References,
   Result,
   Schema,
   Scope,
@@ -105,6 +106,13 @@ import * as UrlNaming from "./UrlNaming.ts"
 import * as Verdict from "./Verdict.ts"
 import * as WaitCondition from "./WaitCondition.ts"
 
+/** Runs `effect` with the log annotations it would have, but for a request's id (`requestId`). */
+const withoutRequestId = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.gen(function*() {
+    const { requestId: _requestId, ...others } = yield* References.CurrentLogAnnotations
+    return yield* effect.pipe(Effect.provideService(References.CurrentLogAnnotations, others))
+  })
+
 /** The errors a Fetch can end with after one of its attempts began, which then carry the `meta` of how it ran. */
 const ErrorAfterAttempts = Schema.Union([InvalidRequest, Blocked, NavigationFailed, Timeout, ActionFailed, Internal])
 type ErrorAfterAttempts = typeof ErrorAfterAttempts.Type
@@ -155,38 +163,47 @@ export interface FetchOptions {
   readonly endsBy?: Monotonic.Moment
 }
 
-/** How a Fetch of one page takes a Session its caller lends it. */
+/** How a Fetch of one page shares its first attempt's Session with its caller. */
 export interface LentSessionOptions {
   /**
-   * A Session its caller lends the Fetch's first attempt, when that attempt
-   * is in `http` Mode, in place of the Fresh Session it would prepare: the
-   * attempt has it readied where it would prepare that one, in the same
-   * time, opens its page in it, and closes that page and nothing more of it,
-   * so that its lender keeps or closes it once the Fetch has answered. Every
-   * later attempt prepares a Fresh Session as without it, and so does an
-   * escalation from the lent Session's attempt, which never keeps it.
+   * What the Fetch's caller gives its first attempt, when that attempt is
+   * in `http` Mode (`LentSession`): a Session the caller holds, in place of
+   * the Fresh Session the attempt would prepare, or else a taker of the
+   * Fresh Session the attempt prepares as without it. Every later attempt
+   * prepares a Fresh Session as without it, and so does an escalation from
+   * that attempt, which never keeps its Session.
    */
   readonly session?: LentSession
 }
 
-/** How a lent Session's readying can fail: as a Fresh Session's preparation can. */
-export type LentSessionError = Effect.Error<ReturnType<SessionPool["Service"]["fresh"]>> | CdpError
-
 /**
- * A Session lent to a Fetch's first attempt (`LentSessionOptions.session`):
- * its lender makes or holds it, and closes it.
+ * A Fetch's first attempt's Session, shared with its caller, its lender
+ * (`LentSessionOptions.session`), which closes it.
  */
 export interface LentSession {
   /**
-   * Readies the Session for the attempt: one its lender makes then, as a
-   * Fresh Session is prepared, or one it holds, its pages' state cleared.
-   * It gives `countUsage` what the Session uses from when it begins
-   * preparing, for one made then, or from now, for one held, as a Fresh
-   * Session's preparation gives it, so that the Fetch's cost counts that
-   * use whatever the attempt ends with. The attempt waits for it only until
-   * its page's time ends, as for a Fresh Session.
+   * The Session the lender holds, which `ready` readies for the attempt, its
+   * pages' state cleared, giving `countUsage` what it uses from then, as a
+   * Fresh Session's preparation gives it. The attempt readies it where it
+   * would prepare a Fresh Session, waits for it until its page's time ends,
+   * and closes its page and nothing more of it. One whose readying fails, as
+   * when its browser has gone, leaves the attempt to prepare a Fresh
+   * Session in the time left, which it hands to `adopt`.
    */
-  readonly ready: (countUsage: (usage: SessionUsage) => Effect.Effect<void>) => Effect.Effect<Session, LentSessionError>
+  readonly held?: {
+    readonly ready: (countUsage: (usage: SessionUsage) => Effect.Effect<void>) => Effect.Effect<Session, CdpError>
+  }
+  /**
+   * Given the Fresh Session the attempt prepared, once ready, as the
+   * attempt's close closes its page and turn, with the scope that closes it,
+   * which the Fetch then never closes: what the lender keeps or closes. A
+   * Fetch stopped at its own time closes its attempt after it has answered,
+   * so this can come after the Fetch's caller is done with it. Its route's
+   * connections log without the Fetch's request id, since the Session
+   * outlives it. A Session never ready is not given, and is disposed of as
+   * without a lender.
+   */
+  readonly adopt: (made: { readonly session: Session; readonly scope: Scope.Closeable }) => Effect.Effect<void>
 }
 
 /**
@@ -4174,20 +4191,29 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const turns = kept?.turns ?? Scope.makeUnsafe()
         const sessionScope = kept?.scope ?? Scope.makeUnsafe()
         const sessionPage = kept?.page ?? { current: undefined }
-        const sessionClosing = kept?.closing ?? closeOnce(Effect.suspend(() =>
-          closeInOrder([
-            ...(sessionPage.current === undefined ? [] : [sessionPage.current]),
-            sessionScope,
-            turns
-          ])
-        ))
+        // A Fresh Session this attempt prepared for its lender, once it is
+        // ready (`LentSession.adopt`): its one close then closes its page
+        // and turns alone, and hands the Session, with its scope, to the
+        // lender, which closes it from then on.
+        let handing: { readonly session: Session; readonly adopt: LentSession["adopt"] } | undefined
+        const sessionClosing = kept?.closing ?? closeOnce(Effect.suspend(() => {
+          const page = sessionPage.current === undefined ? [] : [sessionPage.current]
+          return handing === undefined
+            ? closeInOrder([...page, sessionScope, turns])
+            : Effect.andThen(
+              closeInOrder([...page, turns]),
+              handing.adopt({ session: handing.session, scope: sessionScope })
+            )
+        }))
         if (kept === undefined) {
           yield* Scope.addFinalizer(scope, Effect.suspend(() => handedOff ? Effect.void : sessionClosing.last))
         }
         const turnScope = yield* Scope.fork(turns)
-        // The Session lent for the first attempt, when that attempt is in
-        // `http` Mode: its lender's, which the scopes above never hold, so
-        // that the attempt's close closes its page and turn alone.
+        // What the lender of the first attempt's Session gives it, when that
+        // attempt is in `http` Mode: the Session it holds, which the scopes
+        // above never hold, so that the attempt's close closes its page and
+        // turn alone; or else a Fresh Session the attempt prepares, as
+        // without a lender, which its close hands to the lender.
         const borrowed = attempts === 1 && mode === "http" ? lent : undefined
         // The attempt's Session, whose use counts from when it begins
         // preparing, even when its page then gets no turn, kept once it is
@@ -4203,40 +4229,67 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // own, waited for only until then, so that nothing of it that is
         // slow to stop holds the attempt. One given up is interrupted and
         // left to end on its own; what the browser makes for it afterwards
-        // is disposed of, or closed, as soon as it is made. A lent Session is
-        // readied by its lender the same way, in the same time, its use
-        // counted as a Fresh Session's.
+        // is disposed of, or closed, as soon as it is made. A Session its
+        // lender holds is readied the same way, in the same time, its use
+        // counted as a Fresh Session's; one whose readying fails, as when
+        // its browser has gone, leaves the attempt to prepare a Fresh
+        // Session in the time left.
         const countUsage = (usage: SessionUsage) =>
           Effect.sync(() => {
             progress.used.add(usage)
           })
-        const prepare = kept === undefined
-          ? Effect.gen(function*() {
-            const preparing = yield* Effect.forkDetach(
-              borrowed !== undefined
-                ? borrowed.ready(countUsage)
-                : pool.fresh({
-                  ...(request.country === undefined ? {} : { country: request.country }),
-                  ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
-                  checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare),
-                  headed: mode === "headed",
-                  countUsage,
-                  humanize: request.humanize
-                }).pipe(Scope.provide(sessionScope))
-            )
+        const withinPageTime = <E2>(preparation: Effect.Effect<Session, E2>) =>
+          Effect.gen(function*() {
+            const preparing = yield* Effect.forkDetach(preparation)
             const giveUp = Effect.asVoid(Effect.forkDetach(Fiber.interrupt(preparing)))
-            const fresh = yield* Fiber.join(preparing).pipe(
+            const ready = yield* Fiber.join(preparing).pipe(
               Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Monotonic.now)))),
               Effect.onInterrupt(() => giveUp)
             )
-            if (Option.isNone(fresh)) {
+            if (Option.isNone(ready)) {
               yield* giveUp
               return yield* notPreparedInTime(request)
             }
-            prepared = fresh.value
-            return fresh.value
+            return ready.value
           })
-          : Effect.succeed(kept.session)
+        const prepareFresh = Effect.gen(function*() {
+          const preparation = pool.fresh({
+            ...(request.country === undefined ? {} : { country: request.country }),
+            ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
+            checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare),
+            headed: mode === "headed",
+            countUsage,
+            humanize: request.humanize
+          }).pipe(Scope.provide(sessionScope))
+          // One the attempt hands to its lender outlives the Fetch, and its
+          // route's connections log in the context it was prepared in, for
+          // every later request of the lender's: without this request's id,
+          // which would name it on theirs.
+          const fresh = yield* withinPageTime(borrowed === undefined ? preparation : withoutRequestId(preparation))
+          prepared = fresh
+          if (borrowed !== undefined) handing = { session: fresh, adopt: borrowed.adopt }
+          return fresh
+        })
+        const held = borrowed?.held
+        const prepare = kept !== undefined
+          ? Effect.succeed(kept.session)
+          : held === undefined
+          ? prepareFresh
+          : withinPageTime(held.ready(countUsage)).pipe(
+            Effect.tap((session) =>
+              Effect.sync(() => {
+                prepared = session
+              })
+            ),
+            Effect.catchIf(
+              (error): error is CdpError => error._tag !== "NotPrepared",
+              (error) =>
+                Effect.logInfo("The lent Session could not be readied, so the attempt prepares a Fresh Session").pipe(
+                  Effect.annotateLogs({ reason: error._tag }),
+                  Effect.andThen(prepareFresh)
+                )
+            )
+          )
         const begun = yield* Effect.exit(
           Effect.gen(function*() {
             const { prepared: session, turn } = yield* turnAfter(politeness, Site.of(request.url), deadline, prepare)

@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
+import { CdpConnectionClosed } from "@xrio-dev/driver"
 import {
   Cause,
   Clock,
@@ -15,6 +16,7 @@ import {
   Logger,
   References,
   Schema,
+  Scope,
   Tracer
 } from "effect"
 import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "xrio-contract"
@@ -506,6 +508,17 @@ const searcherOn = (fetcher: Fetcher["Service"], origin: string, sessions?: Sear
     {},
     sessions
   )
+
+/** The Sessions open in the Session Pool once `settled` holds of them, waited for up to 10 seconds, as closes end. */
+const openWhen = (settled: (open: number) => boolean) =>
+  Effect.gen(function*() {
+    for (let waited = 0; waited < 200; waited++) {
+      const open = yield* Telemetry.sessionsOpen
+      if (settled(open)) return open
+      yield* Effect.sleep("50 millis")
+    }
+    return yield* Telemetry.sessionsOpen
+  })
 
 /**
  * A Searcher on the Engine's Fetcher whose results pages come from the local
@@ -1011,6 +1024,48 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     }
 
     it.effect(
+      "logs a later Search's refusal in its backend's kept Session with no earlier Search's request id",
+      () =>
+        Effect.gen(function*() {
+          const { searcher, lent } = yield* localKeepingSearcher
+          // Each line logged, with its request id, if any, and whether the first Search had ended.
+          const logged: Array<{ readonly message: string; readonly requestId: unknown; readonly second: boolean }> = []
+          let second = false
+          const logger = Logger.make((options) => {
+            logged.push({
+              message: String(options.message),
+              requestId: options.fiber.getRef(References.CurrentLogAnnotations)["requestId"],
+              second
+            })
+          })
+          const recorded = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+            effect.pipe(
+              Effect.provide(Logger.layer([logger])),
+              Effect.provideService(References.MinimumLogLevel, "Debug")
+            )
+          // The first Search makes its backend's Session and keeps it; the second's page, in that Session,
+          // redirects onto a host the Guard refuses, which the Session's route logs.
+          yield* recorded(searcher.search(new SearchRequest({ query, backend: "bing" })))
+          second = true
+          yield* recorded(searcher.search(new SearchRequest({ query: hostRedirected, backend: "bing" }))).pipe(
+            Effect.flip
+          )
+          const firstIds = new Set(
+            logged.flatMap((line) => !line.second && typeof line.requestId === "string" ? [line.requestId] : [])
+          )
+          assert.isNotEmpty(firstIds)
+          const refused = logged.filter((line) => line.second && line.message === "The Guard refused a destination")
+          assert.isNotEmpty(refused)
+          for (const line of logged.filter((each) => each.second)) {
+            assert.isFalse(typeof line.requestId === "string" && firstIds.has(line.requestId), line.message)
+          }
+          // Both pages as sent read in the kept Session, in Xrio Browser, whose Sessions alone are kept.
+          assert.strictEqual(lent() === 2, (yield* SessionPool).xrioBrowser)
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
       "names no media type a site sent, in a Fetch told that its URL is the caller's text",
       () =>
         Effect.gen(function*() {
@@ -1129,6 +1184,71 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
   })
 
   layer(NodeServices.layer, { excludeTestServices: true })("and its Sessions kept across Searches", (it) => {
+    it.effect(
+      "hands the Fresh Session its first attempt prepared to a caller that takes it, and closes it as before for one that does not",
+      () =>
+        Effect.gen(function*() {
+          const site = yield* makeTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+            "/page": html(bingPage({ results: resultsAbout(query, 10) }))
+          })
+          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
+          const fetcher = Context.get(engine, Fetcher)
+          const asked = Schema.decodeSync(FetchRequest)({ url: `${site.origin}/page`, mode: "http" })
+          const before = yield* openWhen(() => true)
+          // With no caller to take it, the Fetch closes its Session, as without one.
+          yield* fetcher.fetch(asked)
+          assert.strictEqual(yield* openWhen((open) => open <= before), before)
+          // A caller that takes it gets it, open, with the scope that closes it.
+          const adopted: Array<{ readonly id: string; readonly scope: Scope.Closeable }> = []
+          const { meta } = yield* fetcher.fetch(asked, {
+            session: {
+              adopt: ({ scope, session }) =>
+                Effect.sync(() => {
+                  adopted.push({ id: session.id, scope })
+                })
+            }
+          })
+          assert.deepStrictEqual(adopted.map((each) => each.id), [meta.session.id])
+          assert.strictEqual(yield* openWhen((open) => open <= before + 1), before + 1)
+          yield* Effect.forEach(adopted, ({ scope }) => Scope.close(scope, Exit.void))
+          assert.strictEqual(yield* openWhen((open) => open <= before), before)
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "prepares a Fresh Session when the held Session lent to it cannot be readied, as when its browser has gone, and hands it over",
+      () =>
+        Effect.gen(function*() {
+          const site = yield* makeTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+            "/page": html(bingPage({ results: resultsAbout(query, 10) }))
+          })
+          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
+          const fetcher = Context.get(engine, Fetcher)
+          const adopted: Array<Scope.Closeable> = []
+          const { meta } = yield* fetcher.fetch(
+            Schema.decodeSync(FetchRequest)({ url: `${site.origin}/page`, mode: "http" }),
+            {
+              session: {
+                held: { ready: () => Effect.fail(new CdpConnectionClosed({ reason: "the browser has gone" })) },
+                adopt: ({ scope }) =>
+                  Effect.sync(() => {
+                    adopted.push(scope)
+                  })
+              }
+            }
+          )
+          // Read at once, in the Session the attempt prepared in its place, and handed over.
+          assert.strictEqual(meta.verdict, "ok")
+          assert.strictEqual(meta.attempts, 1)
+          assert.strictEqual(adopted.length, 1)
+          yield* Effect.forEach(adopted, (scope) => Scope.close(scope, Exit.void))
+        }),
+      { timeout: 120_000 }
+    )
+
     it.effect(
       "asks each first page as sent in the Session the Search before kept, on its connection and without its cookies, and in a new one after a degraded page",
       () =>

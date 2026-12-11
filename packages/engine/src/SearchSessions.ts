@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { CdpError, Page } from "@xrio-dev/driver"
-import { Effect, Exit, Fiber, Option, Scope, Semaphore } from "effect"
+import { Effect, Exit, Option, Scope, Semaphore } from "effect"
 import type { CountryCode, SearchBackendName } from "xrio-contract"
 import * as Monotonic from "./Monotonic.ts"
-import type { Session, SessionPool, SessionUsage } from "./SessionPool.ts"
+import type { Session, SessionUsage } from "./SessionPool.ts"
 import * as UrlNaming from "./UrlNaming.ts"
 
 /**
@@ -16,37 +16,27 @@ import * as UrlNaming from "./UrlNaming.ts"
 export const searchesPerSession = 30
 
 /**
- * How long a Session is kept, from when it began preparing, before it is
- * renewed: under the shortest time a proxy's sticky session was seen to keep
- * its exit, which bounds how long a Session goes on from the Exit IP it
- * checked and presents; nothing checks that exit again within it. A Session
- * that runs past it while a Search uses it is renewed once that Search is
- * done; one that reaches it while it waits for a Search is closed.
+ * How long a Session is kept, from when the Search that made it took it,
+ * before it is renewed: under the shortest time a proxy's sticky session was
+ * seen to keep its exit, which bounds how long a Session goes on from the
+ * Exit IP it checked and presents; nothing checks that exit again within it.
+ * A Session that runs past it while a Search uses it is renewed once that
+ * Search is done; one that reaches it while it waits for a Search is closed.
  */
 export const keptForMs = 5 * 60_000
 
 /**
- * How Sessions are made and readied, apart from when, which the keeper
- * decides (`make`), so that its rules can be held to a stand-in. Each is
- * given the Search's own `count`, which it passes what the Session uses.
+ * How a held Session is readied for its next Search, and whether one may be
+ * kept, apart from when, which the keeper decides (`make`), so that its
+ * rules can be held to a stand-in.
  */
 export interface Lender<S, E, C> {
   /**
-   * Prepares a Session for `backend` that leaves from `country`, or from
-   * where Sessions leave by default, in the scope it lives in, giving
-   * `count` what it uses from when it begins preparing.
-   */
-  readonly prepare: (
-    country: CountryCode | undefined,
-    backend: SearchBackendName,
-    count: C
-  ) => Effect.Effect<S, E, Scope.Scope>
-  /**
    * Readies a Session the keeper held for another Search, its pages'
    * cookies, cache and storage cleared, in the scope it lives in, giving
-   * `count` what it uses from now.
+   * `count` what it uses from now: the Session as the Search is to use it.
    */
-  readonly refresh: (session: S, backend: SearchBackendName, count: C) => Effect.Effect<void, E, Scope.Scope>
+  readonly refresh: (session: S, backend: SearchBackendName, count: C) => Effect.Effect<S, E, Scope.Scope>
   /**
    * Whether `session` may be kept across Searches. One that may not is lent
    * to the one Search that made it, and closed after it.
@@ -54,32 +44,42 @@ export interface Lender<S, E, C> {
   readonly keepable: (session: S) => boolean
 }
 
+/** A Session a Search made, with the scope that closes it, which its maker hands to the keeper (`Taken.adopt`). */
+export interface Made<S> {
+  readonly session: S
+  readonly scope: Scope.Closeable
+}
+
 /**
  * A backend's Session a Search took, until the scope it was taken in closes:
- * the one the keeper held, or one the Search makes. Without `keep` or
- * `unused`, the Session is closed then; with either, the last of them called
- * says what is done with it.
+ * the one the keeper held (`held`), or else the one the Search makes and
+ * hands over (`adopt`). Without `keep` or `unused`, the Session is closed
+ * then; with either, the last of them called says what is done with it.
  */
 export interface Taken<S, E, C> {
   /**
-   * Readies the Session, in the caller's time: makes it, when the keeper
-   * held none, or else clears its pages' state (`Lender`), giving `count`
-   * what it uses, as the lender does. Its work runs in a fiber of the
-   * keeper's, so that it ends, and is closed if need be, however the
-   * caller stops waiting for it; a caller stopped while it waits stops it.
-   * Asked again, it waits for the same work.
+   * The Session the keeper held, which `ready` readies for the Search
+   * (`Lender.refresh`); a readying that fails closes it. None when the
+   * keeper held none for the Search's country.
    */
-  readonly ready: (count: C) => Effect.Effect<S, E>
+  readonly held: Option.Option<{ readonly ready: (count: C) => Effect.Effect<S, E> }>
   /**
-   * Keeps it for its backend's next Search once the scope it was taken in
-   * closes, unless it has served its Searches or its time, or may not be
-   * kept (`Lender.keepable`): for a Search whose page in it read clean.
+   * Takes the Session the Search made, with its scope, as the one it uses:
+   * kept or closed as the Search gives it back, and closed at once when the
+   * Search has already given its Session back.
+   */
+  readonly adopt: (made: Made<S>) => Effect.Effect<void>
+  /**
+   * Keeps the Session the Search used for its backend's next Search once the
+   * scope it was taken in closes, unless it has served its Searches or its
+   * time, or may not be kept (`Lender.keepable`): for a Search whose page in
+   * it read clean.
    */
   readonly keep: Effect.Effect<void>
   /**
-   * Gives it back as it was taken once the scope it was taken in closes, for
-   * a Search that never used it, as one whose page its Site's limits held:
-   * not counted among the Searches it serves, so that it waits for its
+   * Gives the Session back as it was once the scope it was taken in closes,
+   * for a Search that never used it, as one whose page its Site's limits
+   * held: not counted among the Searches it serves, so that it waits for its
    * backend's next Search. One whose time ended meanwhile is closed.
    */
   readonly unused: Effect.Effect<void>
@@ -93,24 +93,26 @@ interface Held<S> {
   readonly session: S
   readonly scope: Scope.Closeable
   readonly country: CountryCode | undefined
-  /** When it is renewed, from when it began preparing (`keptForMs`). */
+  /** When it is renewed (`keptForMs`). */
   readonly until: Monotonic.Moment
   /** The Searches that used it so far. */
   served: number
 }
 
 /** One Search's taking of its backend's Session, from `take` until the keeper has done with it. */
-interface Lending<S, E> {
+interface Lending<S> {
   readonly backend: SearchBackendName
   readonly country: CountryCode | undefined
-  /** The Session the keeper held and lends, or none when the Search makes one. */
+  /** When the Search took it, from which a Session it makes is held to its time. */
+  readonly takenAt: Monotonic.Moment
+  /** The Session the keeper held and lends, or none. */
   readonly from: Held<S> | undefined
-  /** The work that readies it, once the Search asked (`Taken.ready`). */
-  work: Fiber.Fiber<Held<S>, E> | undefined
-  /** Whether that work has ended. */
-  done: boolean
-  /** Whether the Search gave the Session back while that work still ran, so that what it ends with is closed. */
-  abandoned: boolean
+  /** Whether the held Session was readied for the Search, and whether that failed, which closed it. */
+  readied: "no" | "yes" | "failed"
+  /** The Session the Search made and handed over, if it did. */
+  made: Held<S> | undefined
+  /** Whether the Search has given its Session back. */
+  returned: boolean
 }
 
 /**
@@ -127,19 +129,20 @@ const lentOut = { _tag: "Lent" } as const
 
 /**
  * The keeper of Search's Sessions: for each Search Backend, at most one
- * Session, which a Search makes in its own time when the keeper holds none,
- * and which the keeper then keeps for the backend's next Searches (`take`).
- * A Search never waits for it: one that finds it lent to another Search
- * takes none, and its page goes in a Fresh Session, as without a keeper.
- * Nothing is made or readied but in a Search's own path. Before each Search
- * after its first, the Session's pages' cookies, cache and storage are
- * cleared, so that what carries from one Search to the next is its
- * connections, and the browser's own records of a host's transport security
- * (HSTS), which no clearing of a Session's pages removes. It is closed after
- * a Search that does not keep it, as one whose page was refused or degraded,
- * after `searchesPerSession` Searches, and once `keptForMs` has passed; the
- * next Search then makes another. Every Session lives in the scope the
- * keeper is made in, which closes them all.
+ * Session, which a Search makes as it makes a Fresh Session, when the
+ * keeper holds none, and hands to the keeper, which keeps it for the
+ * backend's next Searches (`take`). A Search never waits for it: one that
+ * finds it lent to another Search takes none. The keeper makes nothing and
+ * runs nothing of its own but the timer that closes a Session whose time
+ * ends while it waits. Before each Search after the one that made it, the
+ * Session's pages' cookies, cache and storage are cleared, so that what
+ * carries from one Search to the next is its connections, and the browser's
+ * own records of a host's transport security (HSTS), which no clearing of a
+ * Session's pages removes. It is closed after a Search that does not keep
+ * it, as one whose page was refused or degraded, after `searchesPerSession`
+ * Searches, and once `keptForMs` has passed; the next Search then makes
+ * another. Every Session lives until the keeper's scope closes, which
+ * closes them all.
  */
 export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: Lender<S, E, C>) {
   const scope = yield* Effect.scope
@@ -147,14 +150,34 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
   const places = new Map<SearchBackendName, Place<S>>()
   const placeOf = (backend: SearchBackendName): Place<S> => places.get(backend) ?? empty
   const locked = lock.withPermits(1)
+  // Whether the keeper's scope has closed, after which it keeps nothing.
+  let shut = false
 
   // Closed in the keeper's scope, without waiting: closing a Session waits
-  // on the browser, which a Search's answer never does. Not traced, as a
-  // Fetch told that its URL is the caller's text closes its own Session
-  // untraced, so that nothing of a Session's life is in a trace but the
-  // keeper's own steps. Closing one twice closes it once.
-  const close = (held: Held<S>) =>
-    Effect.asVoid(Effect.forkIn(Scope.close(held.scope, Exit.void).pipe(Effect.withTracerEnabled(false)), scope))
+  // on the browser, which a Search's answer never does; once that scope has
+  // closed, closed and waited for. Not traced, as a Fetch told that its URL
+  // is the caller's text closes its own Session untraced, so that nothing of
+  // a Session's life is in a trace but the keeper's own steps. Closing one
+  // twice closes it once.
+  const close = (held: Held<S>) => {
+    const closing = Scope.close(held.scope, Exit.void).pipe(Effect.withTracerEnabled(false))
+    return shut ? closing : Effect.asVoid(Effect.forkIn(closing, scope))
+  }
+
+  // The Sessions it holds closed as its scope closes, a Session a Search
+  // made living in a scope of the Search's Fetch's own; one lent to a Search
+  // then is closed as that Search gives it back.
+  yield* Effect.addFinalizer(() =>
+    locked(Effect.gen(function*() {
+      shut = true
+      for (const [backend, place] of places) {
+        if (place._tag === "Ready") {
+          places.set(backend, empty)
+          yield* close(place.held)
+        }
+      }
+    }))
+  )
 
   // Whether `held`'s time has ended (`keptForMs`).
   const ended = (held: Held<S>) => Effect.map(Monotonic.now, (now) => now >= held.until)
@@ -172,147 +195,117 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
     }))
   })
 
-  // What readies `lending`'s Session: the one it lends, its pages' state
-  // cleared, or a new one, made in a scope of its own, with the timer that
-  // closes it once its time ends while it waits. Each closes what it made of
-  // its Session however it ends short of it, the scope it made and the step
-  // that set its cleanup on error being one step no stop can split.
-  const readying = (lending: Lending<S, E>, count: C): Effect.Effect<Held<S>, E> => {
-    const from = lending.from
-    if (from !== undefined) {
-      return Effect.uninterruptibleMask((restore) =>
-        restore(lender.refresh(from.session, lending.backend, count)).pipe(
-          Scope.provide(from.scope),
-          Effect.as(from),
-          Effect.onError(() => Scope.close(from.scope, Exit.void))
+  // Readies the held Session for `lending`'s Search, in the Search's own
+  // fiber; one whose readying fails or is stopped is closed.
+  const ready = (lending: Lending<S>, from: Held<S>) =>
+    Effect.fn("SearchSessions.ready")(function*(count: C) {
+      return yield* lender.refresh(from.session, lending.backend, count).pipe(
+        Scope.provide(from.scope),
+        Effect.tap(() =>
+          Effect.sync(() => {
+            lending.readied = "yes"
+          })
+        ),
+        Effect.onError(() =>
+          locked(Effect.suspend(() => {
+            lending.readied = "failed"
+            return close(from)
+          }))
         )
       )
-    }
-    return Effect.uninterruptibleMask((restore) =>
-      Effect.flatMap(Scope.fork(scope), (own) =>
-        restore(Effect.gen(function*() {
-          const until = Monotonic.after(yield* Monotonic.now, keptForMs)
-          const session = yield* lender.prepare(lending.country, lending.backend, count).pipe(Scope.provide(own))
-          const held: Held<S> = { session, scope: own, country: lending.country, until, served: 0 }
-          yield* Effect.forkIn(
-            Effect.andThen(Effect.sleep(Math.max(0, until - (yield* Monotonic.now))), expire(lending.backend, held)),
-            own
-          )
-          return held
-        })).pipe(Effect.onError(() => Scope.close(own, Exit.void))))
-    )
-  }
-
-  // Once `lending`'s readying has ended: what it made is closed, if its
-  // Search gave it back while it ran.
-  const readied = Effect.fn("SearchSessions.readied")(
-    function*(lending: Lending<S, E>, exit: Exit.Exit<Held<S>, E>) {
-      yield* locked(Effect.gen(function*() {
-        lending.done = true
-        if (lending.abandoned && Exit.isSuccess(exit)) yield* close(exit.value)
-      }))
-    }
-  )
-
-  // Readies `lending`'s Session in a fiber of the keeper's, once, and waits
-  // for it, stopping it should the caller stop waiting.
-  const ready = (lending: Lending<S, E>) => (count: C): Effect.Effect<S, E> =>
-    Effect.gen(function*() {
-      const work = lending.work ?? (yield* locked(Effect.suspend(() =>
-        lending.work === undefined
-          ? Effect.map(
-            Effect.forkIn(Effect.onExit(readying(lending, count), (exit) => readied(lending, exit)), scope),
-            (forked) => {
-              lending.work = forked
-              return forked
-            }
-          )
-          : Effect.succeed(lending.work)
-      )))
-      const held = yield* Fiber.join(work).pipe(
-        Effect.onInterrupt(() => Effect.asVoid(Effect.forkIn(Fiber.interrupt(work), scope)))
-      )
-      return held.session
     })
 
-  // After a Search that took `lending`'s Session. With its readying still
-  // running, it is stopped, and what it made is closed as it ends; what it
-  // readies is closed too. With none asked, the Session the keeper held goes
-  // back as it was. Otherwise, once readied: as it was, when the Search never
-  // used it, while its time lasts; kept, when the Search kept it within its
-  // Searches and its time, and it may be kept; and closed otherwise. Its
-  // place is then free, or holds it, never another lent to a Search.
-  const giveBack = Effect.fn("SearchSessions.giveBack")(
-    function*(lending: Lending<S, E>, returned: Return) {
+  // Takes the Session `lending`'s Search made, held to its time from when the
+  // Search took it, with the timer that closes it once that ends while it
+  // waits; closed at once when the Search has already given its Session
+  // back, as after a Fetch stopped at its own time hands it over late.
+  const adopt = (lending: Lending<S>) =>
+    Effect.fn("SearchSessions.adopt")(function*(made: Made<S>) {
       yield* locked(Effect.gen(function*() {
-        const backend = lending.backend
-        places.set(backend, empty)
-        const work = lending.work
-        if (work === undefined) {
-          if (lending.from !== undefined) {
-            if (yield* ended(lending.from)) yield* close(lending.from)
-            else places.set(backend, { _tag: "Ready", held: lending.from })
-          }
+        const held: Held<S> = {
+          session: made.session,
+          scope: made.scope,
+          country: lending.country,
+          until: Monotonic.after(lending.takenAt, keptForMs),
+          served: 0
+        }
+        if (lending.returned || lending.made !== undefined || shut) {
+          yield* close(held)
           return
         }
-        if (!lending.done) {
-          lending.abandoned = true
-          if (lending.from !== undefined) yield* close(lending.from)
-          yield* Effect.forkIn(Fiber.interrupt(work), scope)
-          return
-        }
-        const exit = yield* Fiber.await(work)
-        if (Exit.isFailure(exit)) {
-          // Closed as its readying failed, or never begun, when it was stopped
-          // before its first step: closed here in either case.
-          if (lending.from !== undefined) yield* close(lending.from)
-          return
-        }
-        const held = exit.value
-        const timeEnded = yield* ended(held)
-        if (returned === "unused") {
-          if (timeEnded) yield* close(held)
-          else places.set(backend, { _tag: "Ready", held })
-          return
-        }
-        held.served++
-        const kept = returned === "kept"
-        const keepable = lender.keepable(held.session)
-        if (kept && keepable && held.served < searchesPerSession && !timeEnded) {
-          places.set(backend, { _tag: "Ready", held })
-          return
-        }
-        yield* Effect.logDebug("A Search's Session is renewed").pipe(
-          Effect.annotateLogs({
-            backend,
-            reason: !kept
-              ? "not kept"
-              : !keepable
-              ? "not keepable"
-              : held.served >= searchesPerSession
-              ? "searches"
-              : "time"
-          })
+        lending.made = held
+        yield* Effect.forkIn(
+          Effect.andThen(Effect.sleep(Math.max(0, held.until - (yield* Monotonic.now))), expire(lending.backend, held)),
+          held.scope
         )
-        yield* close(held)
       }))
-    }
-  )
+    })
+
+  // After a Search that took `lending`'s Session: the Session it used, the
+  // one it made or else the held one once readied, kept within its Searches
+  // and its time when the Search kept it and it may be kept, waiting as it
+  // was when the Search never used it, and closed otherwise. A held Session
+  // the Search never readied goes back as it was; one it put aside for a
+  // Session it made is closed. Its place is then free, or holds it.
+  const giveBack = Effect.fn("SearchSessions.giveBack")(function*(lending: Lending<S>, returned: Return) {
+    yield* locked(Effect.gen(function*() {
+      const backend = lending.backend
+      lending.returned = true
+      places.set(backend, empty)
+      const from = lending.from
+      const used = lending.made ?? (from !== undefined && lending.readied === "yes" ? from : undefined)
+      if (from !== undefined && used !== from) {
+        if (lending.readied === "no" && lending.made === undefined && !shut && !(yield* ended(from))) {
+          places.set(backend, { _tag: "Ready", held: from })
+          return
+        }
+        yield* close(from)
+      }
+      if (used === undefined) return
+      const timeEnded = shut || (yield* ended(used))
+      if (returned === "unused") {
+        if (timeEnded) yield* close(used)
+        else places.set(backend, { _tag: "Ready", held: used })
+        return
+      }
+      used.served++
+      const kept = returned === "kept"
+      const keepable = lender.keepable(used.session)
+      if (kept && keepable && used.served < searchesPerSession && !timeEnded) {
+        places.set(backend, { _tag: "Ready", held: used })
+        return
+      }
+      yield* Effect.logDebug("A Search's Session is renewed").pipe(
+        Effect.annotateLogs({
+          backend,
+          reason: !kept
+            ? "not kept"
+            : !keepable
+            ? "not keepable"
+            : used.served >= searchesPerSession
+            ? "searches"
+            : "time"
+        })
+      )
+      yield* close(used)
+    }))
+  })
 
   /**
    * Takes `backend`'s Session for a Search that leaves from `country`, at
    * once: the one the keeper holds, when it leaves from there and its time
-   * has not ended, or else one for the Search to make, any other closed; or
-   * none, when the backend's Session is lent to another Search, which the
-   * Search does not wait for. The Session is readied in the Search's own
-   * time (`Taken.ready`), and given back as the scope it was taken in
-   * closes, however the Search ends.
+   * has not ended, or else a place for the Session the Search makes, any
+   * other closed; or none, when the backend's Session is lent to another
+   * Search, which the Search does not wait for. What the Search took is
+   * given back as the scope it was taken in closes, however the Search
+   * ends.
    */
   const take = Effect.fn("SearchSessions.take")(
     function*(backend: SearchBackendName, country: CountryCode | undefined) {
       // Taken and its giving back registered in one step, which no
       // interruption splits.
       return yield* Effect.uninterruptible(Effect.gen(function*() {
+        const takenAt = yield* Monotonic.now
         const lending = yield* locked(Effect.gen(function*() {
           const place = placeOf(backend)
           if (place._tag === "Lent") return undefined
@@ -322,14 +315,24 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
             else yield* close(place.held)
           }
           places.set(backend, lentOut)
-          const taking: Lending<S, E> = { backend, country, from, work: undefined, done: false, abandoned: false }
+          const taking: Lending<S> = {
+            backend,
+            country,
+            takenAt,
+            from,
+            readied: "no",
+            made: undefined,
+            returned: false
+          }
           return taking
         }))
         if (lending === undefined) return Option.none<Taken<S, E, C>>()
         let returned: Return = "renewed"
         yield* Effect.addFinalizer(() => giveBack(lending, returned))
+        const from = lending.from
         const taken: Taken<S, E, C> = {
-          ready: ready(lending),
+          held: from === undefined ? Option.none() : Option.some({ ready: ready(lending, from) }),
+          adopt: adopt(lending),
           keep: Effect.sync(() => {
             returned = "kept"
           }),
@@ -345,98 +348,75 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
   return { take }
 })
 
-/** Takes a backend's Session, as the keeper's `take` does. */
-export type Take<S, E, C> = (
-  backend: SearchBackendName,
-  country: CountryCode | undefined
-) => Effect.Effect<Option.Option<Taken<S, E, C>>, never, Scope.Scope>
-
-/** A page opened ahead in a Session, with the scope that closes it. */
-interface PageAhead {
-  readonly page: Page.Page
-  readonly scope: Scope.Closeable
-}
-
-/** The errors of preparing a pooled Session. */
-type PoolError = Effect.Error<ReturnType<SessionPool["Service"]["fresh"]>> | CdpError
-
 /** How a pooled Session's use is counted: as a Fresh Session's preparation counts it (`FreshOptions.countUsage`). */
 type CountUsage = (usage: SessionUsage) => Effect.Effect<void>
 
 /**
- * Sessions of `pool`, each with a page opened ahead: a Fresh Session's own,
- * and for a kept one, a new page in which its cookies, its cache and the
- * storage of its backend's results page's origin (`originOf`) are cleared
- * first. A results page held as `http` Mode holds it runs nothing, so what
- * it can leave is its responses' cookies, their place in the cache, and the
- * transport security a host's response asks the browser to keep, which no
- * clearing removes. The page opened ahead goes to the Session's next
- * `openPage`, whose scope then closes it. A Session made is counted from
- * when it begins preparing, as the pool counts a Fresh Session; one readied,
- * from when its readying begins, so that each byte and millisecond it
- * spends for Searches is counted once, and its time waiting between them in
- * none.
+ * Sessions of the Session Pool, made as Fresh Sessions by a Search's Fetch
+ * and held by the keeper: each readied for its next Search with a new page
+ * in which its cookies, its cache and the storage of its backend's results
+ * page's origin (`originOf`) are cleared first, which that Search's Fetch
+ * opens as its page. A results page held as `http` Mode holds it runs
+ * nothing, so what it can leave is its responses' cookies, their place in
+ * the cache, and the transport security a host's response asks the browser
+ * to keep, which no clearing removes. A Session readied is counted from
+ * when its readying begins, so that each byte and millisecond it spends for
+ * Searches is counted once, and its time waiting between them in none; the
+ * Search that made it counted all of it before, as a Fresh Session's.
  *
- * A Session is prepared and readied as a Fetch told that its URL is the
- * caller's text is run (`FetchOptions.urlHoldsCallerText`): not traced, and
- * under a naming that names its backend's results page's origin alone, which
- * its route keeps for its whole life, so that what its connections log of a
- * later page, as a host a redirect wrote the query into, names nothing a
- * site chose.
+ * A Session is readied as a Fetch told that its URL is the caller's text is
+ * run (`FetchOptions.urlHoldsCallerText`): not traced, and under a naming
+ * that names its backend's results page's origin alone, so that nothing of
+ * it names what a site chose.
  */
-export const poolLender = (
-  pool: Pick<SessionPool["Service"], "fresh">,
-  originOf: (backend: SearchBackendName) => string
-) => {
-  const holders = new WeakMap<Session, { ahead: PageAhead | undefined }>()
+export const poolLender = (originOf: (backend: SearchBackendName) => string) => {
   // As a Fetch of the caller's text runs, for `backend`'s results page.
   const asCallerText = (backend: SearchBackendName) => <A, E2, R>(effect: Effect.Effect<A, E2, R>) =>
     effect.pipe(
       Effect.withTracerEnabled(false),
       Effect.provideService(UrlNaming.Current, UrlNaming.callerText(originOf(backend)))
     )
-  const openAhead = Effect.fn("SearchSessions.openAhead")(function*(session: Session, clearing?: SearchBackendName) {
-    const holder = holders.get(session)
-    if (holder === undefined) return
-    if (holder.ahead !== undefined) yield* Scope.close(holder.ahead.scope, Exit.void)
-    holder.ahead = undefined
-    const scope = yield* Scope.fork(yield* Scope.Scope)
-    const page = yield* session.openPage.pipe(Scope.provide(scope), Effect.onError(() => Scope.close(scope, Exit.void)))
-    if (clearing !== undefined) {
-      yield* page.send("Network.clearBrowserCookies")
-      yield* page.send("Network.clearBrowserCache")
-      yield* page.send("Storage.clearDataForOrigin", { origin: originOf(clearing), storageTypes: "all" })
-    }
-    holder.ahead = { page, scope }
-  })
-  const lender: Lender<Session, PoolError, CountUsage> = {
-    prepare: (country, backend, countUsage) =>
-      Effect.gen(function*() {
-        const fresh = yield* pool.fresh({ ...(country === undefined ? {} : { country }), countUsage })
-        const holder: { ahead: PageAhead | undefined } = { ahead: undefined }
-        const session: Session = {
-          ...fresh,
-          openPage: Effect.gen(function*() {
-            const ahead = holder.ahead
-            if (ahead === undefined) return yield* fresh.openPage
-            holder.ahead = undefined
-            yield* Effect.addFinalizer(() => Scope.close(ahead.scope, Exit.void))
-            return ahead.page
-          })
-        }
-        holders.set(session, holder)
-        yield* openAhead(session)
-        return session
-      }).pipe(asCallerText(backend)),
+  // The page each held Session was last readied with, until a Fetch takes
+  // it, so that one no Fetch took, as when the Search's page got no turn, is
+  // closed as the Session is readied again.
+  const readiedPages = new WeakMap<Session, Scope.Closeable>()
+  const lender: Lender<Session, CdpError, CountUsage> = {
     refresh: (session, backend, countUsage) =>
       Effect.gen(function*() {
+        const left = readiedPages.get(session)
+        readiedPages.delete(session)
+        if (left !== undefined) yield* Scope.close(left, Exit.void)
         const transferredFrom = yield* session.transferred
         const browserMsFrom = yield* session.browserMs
         yield* countUsage({
           transferred: Effect.map(session.transferred, (now) => now - transferredFrom),
           browserMs: Effect.map(session.browserMs, (now) => now - browserMsFrom)
         })
-        yield* openAhead(session, backend)
+        // The page, cleared, in a scope of its own, which the Fetch's page's
+        // scope closes once it takes it as its page.
+        const pageScope = yield* Scope.fork(yield* Scope.Scope)
+        const page: Page.Page = yield* session.openPage.pipe(
+          Scope.provide(pageScope),
+          Effect.onError(() => Scope.close(pageScope, Exit.void))
+        )
+        yield* Effect.gen(function*() {
+          yield* page.send("Network.clearBrowserCookies")
+          yield* page.send("Network.clearBrowserCache")
+          yield* page.send("Storage.clearDataForOrigin", { origin: originOf(backend), storageTypes: "all" })
+        }).pipe(Effect.onError(() => Scope.close(pageScope, Exit.void)))
+        readiedPages.set(session, pageScope)
+        let opened = false
+        const readied: Session = {
+          ...session,
+          openPage: Effect.gen(function*() {
+            if (opened) return yield* session.openPage
+            opened = true
+            readiedPages.delete(session)
+            yield* Effect.addFinalizer(() => Scope.close(pageScope, Exit.void))
+            return page
+          })
+        }
+        return readied
       }).pipe(asCallerText(backend)),
     // Only a Session of Xrio Browser's: another browser, as stock Chrome,
     // loads the subresources a held page's Early Hints name, whose responses

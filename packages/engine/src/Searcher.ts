@@ -1135,13 +1135,13 @@ export const make = Effect.fn("Searcher.make")(function*(
  * a Fresh Session.
  */
 export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
-  pool: Pick<SessionPool["Service"], "fresh" | "xrioBrowser" | "direct">,
+  pool: Pick<SessionPool["Service"], "xrioBrowser" | "direct">,
   politeness: Pick<Politeness["Service"], "checkHold">,
   rates: Cost.Rates = {}
 ) {
   if (!pool.xrioBrowser) return undefined
   const keeper = yield* SearchSessions.make(
-    SearchSessions.poolLender(pool, (backend) => backends[backend].pageUrl({ query: "", page: 0 }).origin)
+    SearchSessions.poolLender((backend) => backends[backend].pageUrl({ query: "", page: 0 }).origin)
   )
   const takeSession: TakeSession = (backend, country) =>
     Effect.flatMap(
@@ -1150,24 +1150,39 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
         onNone: () => Effect.succeed(undefined),
         onSome: (taken) =>
           Effect.sync(() => {
-            // What the Session used for this page, each use its readying
-            // counted, kept for `cost` as well as given to the Fetch.
+            // What the held Session used for this page once readied, kept for
+            // `cost` as well as given to the Fetch; and the id of the Session
+            // the page's Fetch used, held or made.
             const usages: Array<SessionUsage> = []
             let readiedId: string | undefined
             const lent: LentSession = {
-              ready: (countUsage) =>
-                taken.ready((usage) =>
-                  Effect.andThen(
-                    Effect.sync(() => {
-                      usages.push(usage)
-                    }),
-                    countUsage(usage)
-                  )
-                ).pipe(Effect.tap((session) =>
+              ...Option.match(taken.held, {
+                onNone: () => ({}),
+                onSome: (held) => ({
+                  held: {
+                    ready: (countUsage: (usage: SessionUsage) => Effect.Effect<void>) =>
+                      held.ready((usage) =>
+                        Effect.andThen(
+                          Effect.sync(() => {
+                            usages.push(usage)
+                          }),
+                          countUsage(usage)
+                        )
+                      ).pipe(Effect.tap((session) =>
+                        Effect.sync(() => {
+                          readiedId = session.id
+                        })
+                      ))
+                  }
+                })
+              }),
+              adopt: (made) =>
+                Effect.andThen(
                   Effect.sync(() => {
-                    readiedId = session.id
-                  })
-                ))
+                    readiedId = made.session.id
+                  }),
+                  taken.adopt(made)
+                )
             }
             const session: PageSession = {
               readied: () => readiedId,

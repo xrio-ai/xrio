@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import type { Page as DriverPage } from "@xrio-dev/driver"
-import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Tracer } from "effect"
+import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Scope, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import {
   Blocked,
@@ -2683,34 +2683,38 @@ describe("Searcher with a Session taken for its page as sent", () => {
       // was replaced: each Session says so of itself.
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion
       const page = { send: () => Effect.void } as unknown as DriverPage.Page
-      let made = 0
-      const pool = {
-        xrioBrowser: true,
-        direct: false,
-        fresh: () =>
-          Effect.sync(() => {
-            made++
-            // What the keeper's lender reads of a Session.
-            const session = {
-              id: `replaced ${made}`,
-              xrioBrowser: false,
-              transferred: Effect.succeed(0),
-              browserMs: Effect.succeed(0),
-              openPage: Effect.succeed(page)
-            }
-            // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-            return session as unknown as Session
-          })
-      }
-      const sessions = yield* Searcher.poolSessions(pool, yield* Politeness.make({}))
+      let sessions = 0
+      // A Fresh Session as the page's Fetch prepares it, with the scope that closes it: what the keeper's lender
+      // reads of it.
+      const fresh = Effect.gen(function*() {
+        sessions++
+        const session = {
+          id: `replaced ${sessions}`,
+          xrioBrowser: false,
+          transferred: Effect.succeed(0),
+          browserMs: Effect.succeed(0),
+          openPage: Effect.succeed(page)
+        }
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        return { session: session as unknown as Session, scope: yield* Scope.make() }
+      })
+      const kept = yield* Searcher.poolSessions({ xrioBrowser: true, direct: false }, yield* Politeness.make({}))
       const lent: Array<string> = []
       const searcher = searcherOver(
         (request, options) =>
           Effect.gen(function*() {
-            // The lent Session readied, as the Fetch readies it in place of a Fresh Session.
-            const id = options?.session === undefined
+            // As the Fetch takes the lent Session: the one held, readied, or else one it makes and hands over.
+            const borrowed = options?.session
+            const held = borrowed?.held
+            const id = borrowed === undefined
               ? undefined
-              : (yield* Effect.orDie(options.session.ready(() => Effect.void))).id
+              : held !== undefined
+              ? (yield* Effect.orDie(held.ready(() => Effect.void))).id
+              : yield* Effect.gen(function*() {
+                const made = yield* fresh
+                yield* borrowed.adopt(made)
+                return made.session.id
+              })
             if (id !== undefined) lent.push(id)
             const response = answered(request, bingPage({ results: results(10) }))
             return {
@@ -2719,7 +2723,7 @@ describe("Searcher with a Session taken for its page as sent", () => {
             }
           }),
         undefined,
-        sessions
+        kept
       )
       for (let searches = 0; searches < 4; searches++) {
         yield* searcher.search(search())
@@ -2732,16 +2736,7 @@ describe("Searcher with a Session taken for its page as sent", () => {
 
   it.effect("keeps no Session in a browser other than Xrio Browser, as stock Chrome, and asks each page as sent in a Fresh Session", () =>
     Effect.gen(function*() {
-      let prepared = 0
-      const pool = {
-        xrioBrowser: false,
-        direct: false,
-        fresh: () => {
-          prepared++
-          return Effect.die("no Session is prepared ahead")
-        }
-      }
-      const sessions = yield* Searcher.poolSessions(pool, yield* Politeness.make({}))
+      const sessions = yield* Searcher.poolSessions({ xrioBrowser: false, direct: false }, yield* Politeness.make({}))
       assert.isUndefined(sessions)
       const lent: Array<unknown> = []
       const searcher = searcherOver(
@@ -2756,9 +2751,8 @@ describe("Searcher with a Session taken for its page as sent", () => {
         const { meta } = yield* searcher.search(search())
         assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http"])
       }
-      // No Session lent to any page's Fetch, nor prepared ahead.
+      // Nothing lent to any page's Fetch, which prepares its Fresh Session and closes it, as without a keeper.
       assert.deepStrictEqual(lent, [undefined, undefined])
-      assert.strictEqual(prepared, 0)
     }))
 
   it.effect("takes no Session for a page a browser builds from the first, as for a query that uses search syntax", () =>
