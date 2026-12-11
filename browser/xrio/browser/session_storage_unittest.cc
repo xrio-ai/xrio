@@ -11,14 +11,17 @@
 #include <utility>
 
 #include "base/containers/span.h"
+#include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
+#include "build/build_config.h"
 #include "content/browser/blob_storage/chrome_blob_storage_context.h"
 #include "content/browser/code_cache/generated_code_cache.h"
 #include "content/browser/code_cache/generated_code_cache_context.h"
@@ -231,21 +234,131 @@ TEST_F(SessionStorageTest, BlocksItsDirectoryWhenTheSessionStoredNothing) {
   ExpectEnded(directory);
 }
 
-TEST_F(SessionStorageTest, DeletesItsDirectoryInPlaceWhenItCannotBeRenamed) {
-  auto context = MakeContext(/*session=*/true);
+// A Session's end and the deletion of what earlier runs left, on a clock the
+// test moves and with the thread pool's tasks run only when it asks, so that
+// each step happens when the test says.
+class SessionStorageDeletionTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    ASSERT_TRUE(user_data_directory_.CreateUniqueTempDir());
+  }
+
+  std::unique_ptr<TestBrowserContext> MakeSession() {
+    auto context = std::make_unique<TestBrowserContext>();
+    context->set_is_off_the_record(true);
+    xrio::MarkSessionContext(*context, user_data_directory_.GetPath());
+    return context;
+  }
+
+  base::FilePath Sessions() const {
+    return user_data_directory_.GetPath().AppendASCII("Xrio Sessions");
+  }
+
+  base::FilePath SessionDirectory(const BrowserContext& context) const {
+    return Sessions().AppendASCII(context.UniqueId());
+  }
+
+  // A Session's directory as a page's storage leaves it: a database in a
+  // folder of its own.
+  void Store(const BrowserContext& context) {
+    ASSERT_TRUE(base::CreateDirectory(
+        SessionDirectory(context).AppendASCII("Network")));
+    ASSERT_TRUE(base::WriteFile(
+        SessionDirectory(context).AppendASCII("Network").AppendASCII("Cookies"),
+        "cookie"));
+  }
+
+  base::ScopedTempDir user_data_directory_;
+  BrowserTaskEnvironment task_environment_{
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME,
+      base::test::TaskEnvironment::ThreadPoolExecutionMode::QUEUED};
+};
+
+// While its directory cannot be moved aside, as on Windows while the network
+// service still holds a database in it, the deletion deletes nothing where
+// the directory is, which on Windows would leave the held files and every
+// file the services write after them, and tries again once it can.
+TEST_F(SessionStorageDeletionTest, TriesAgainWhileItsDirectoryCannotBeMoved) {
+  auto context = MakeSession();
   const base::FilePath directory = SessionDirectory(*context);
-  ASSERT_TRUE(base::CreateDirectory(directory));
-  ASSERT_TRUE(base::WriteFile(directory.AppendASCII("Cookies"), "cookie"));
-  // A directory cannot be renamed over a file, so this one stays where it is.
+  Store(*context);
+  // A directory cannot be renamed over a file, so this one stays where it is
+  // until the file goes.
   const base::FilePath aside = directory.AddExtensionASCII("0");
   ASSERT_TRUE(base::WriteFile(aside, "not the Session's"));
   context.reset();
   task_environment_.RunUntilIdle();
+  EXPECT_TRUE(base::PathExists(
+      directory.AppendASCII("Network").AppendASCII("Cookies")));
+  ASSERT_TRUE(base::DeleteFile(aside));
+  task_environment_.FastForwardBy(base::Seconds(1));
+  ExpectEnded(directory);
+}
+
+#if BUILDFLAG(IS_WIN)
+// Only Windows refuses to rename a directory in which a process holds a file
+// open without sharing its deletion, as the network service holds a
+// Session's cookie database for a moment after the Session ends.
+TEST_F(SessionStorageDeletionTest, TriesAgainWhileAFileInItsDirectoryIsHeld) {
+  auto context = MakeSession();
+  const base::FilePath directory = SessionDirectory(*context);
+  Store(*context);
+  base::File held(directory.AppendASCII("Network").AppendASCII("Cookies"),
+                  base::File::FLAG_OPEN | base::File::FLAG_READ);
+  ASSERT_TRUE(held.IsValid());
+  context.reset();
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(base::DirectoryExists(directory));
+  held.Close();
+  task_environment_.FastForwardBy(base::Seconds(1));
+  ExpectEnded(directory);
+}
+#endif  // BUILDFLAG(IS_WIN)
+
+// A directory that cannot be moved aside for a minute is deleted where it is.
+TEST_F(SessionStorageDeletionTest,
+       DeletesItsDirectoryInPlaceWhenItCannotBeRenamed) {
+  auto context = MakeSession();
+  const base::FilePath directory = SessionDirectory(*context);
+  Store(*context);
+  const base::FilePath aside = directory.AddExtensionASCII("0");
+  ASSERT_TRUE(base::WriteFile(aside, "not the Session's"));
+  context.reset();
+  task_environment_.FastForwardBy(base::Seconds(59));
+  EXPECT_TRUE(base::DirectoryExists(directory));
+  task_environment_.FastForwardBy(base::Seconds(3));
   EXPECT_FALSE(base::DirectoryExists(directory));
   EXPECT_EQ(base::GetFileSize(directory), 0);
   std::string kept;
   EXPECT_TRUE(base::ReadFileToString(aside, &kept));
   EXPECT_EQ(kept, "not the Session's");
+}
+
+// What an earlier run left goes as the browser starts: an open Session's
+// directory, one moved aside to be deleted, and an ended Session's file. A
+// Session made meanwhile keeps its own.
+TEST_F(SessionStorageDeletionTest, DeletesWhatEarlierRunsLeft) {
+  const base::FilePath left = Sessions().AppendASCII("LEFT");
+  ASSERT_TRUE(base::CreateDirectory(left.AppendASCII("Network")));
+  ASSERT_TRUE(base::WriteFile(
+      left.AppendASCII("Network").AppendASCII("Cookies"), "cookie"));
+  ASSERT_TRUE(base::CreateDirectory(left.AddExtensionASCII("0")));
+  const base::FilePath ended = Sessions().AppendASCII("ENDED");
+  ASSERT_TRUE(base::WriteFile(ended, ""));
+
+  xrio::DeleteStorageOfEarlierRuns(user_data_directory_.GetPath());
+  // Made before the deletion runs, which the thread pool holds until the
+  // test runs it.
+  auto context = MakeSession();
+  Store(*context);
+  task_environment_.RunUntilIdle();
+
+  EXPECT_FALSE(base::PathExists(left));
+  EXPECT_FALSE(base::PathExists(left.AddExtensionASCII("0")));
+  EXPECT_FALSE(base::PathExists(ended));
+  EXPECT_TRUE(base::PathExists(
+      SessionDirectory(*context).AppendASCII("Network").AppendASCII(
+          "Cookies")));
 }
 
 }  // namespace

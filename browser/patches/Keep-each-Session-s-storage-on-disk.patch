@@ -20,11 +20,18 @@ regular one, it asks xrio::StorageDirectory. The Session's mark owns the
 directory and deletes it after the BrowserContext's storage partitions.
 The code cache a Session kept in memory is now in the directory too.
 
+As Chrome starts, before any Session of the run exists, it asks
+xrio::DeleteStorageOfEarlierRuns to delete what earlier runs left in
+that directory: a browser that crashed or was killed leaves its open
+Sessions' directories, and on Windows so does one that closed with
+Sessions open, since its own processes still held their files.
+
 License: AGPL-3.0-only
-Verified-By: tests/reference/Parity.test.ts; tests/parity/SessionStorage.test.ts; tests/parity/CodeCache.test.ts; content_unittests --gtest_filter=SessionStorageTest.*
+Verified-By: tests/reference/Parity.test.ts; tests/parity/SessionStorage.test.ts; tests/parity/CodeCache.test.ts; content_unittests --gtest_filter=SessionStorageTest.*:SessionStorageDeletionTest.*
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  chrome/browser/BUILD.gn                               |  1 +
+ chrome/browser/chrome_browser_main.cc                 |  6 ++++++
  chrome/browser/chrome_content_browser_client.cc       |  5 +++++
  chrome/browser/net/BUILD.gn                           |  1 +
  chrome/browser/net/profile_network_context_service.cc | 10 ++++++++--
@@ -36,7 +43,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  content/public/browser/BUILD.gn                       |  1 +
  content/public/browser/storage_partition_config.cc    |  9 ++++++---
  content/test/BUILD.gn                                 |  2 ++
- 12 files changed, 43 insertions(+), 14 deletions(-)
+ 13 files changed, 49 insertions(+), 14 deletions(-)
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
 index e1444347f40914f309b8fac2b946e90b5b275fbc..936de742be675b8924fb7d89b5fdd5a503e1cf09 100644
@@ -50,6 +57,30 @@ index e1444347f40914f309b8fac2b946e90b5b275fbc..936de742be675b8924fb7d89b5fdd5a5
      "//xrio/browser:session_settings",
    ]
  
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+index b2619baa8f61dfc4699a27f17e44fc4a94dd94f7..322ecad12b5e0903fb040d016a125e04709853e7 100644
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -145,6 +145,7 @@
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/color/color_provider_manager.h"
+ #include "ui/gl/gl_switches.h"
++#include "xrio/browser/session_context.h"
+ 
+ // Per-platform #include blocks, in alphabetical order.
+ 
+@@ -2162,6 +2163,11 @@ int ChromeBrowserMainParts::PreMainMessageLoopRunImpl() {
+   // is no main loop yet.
+   browser_process_->profile_manager()->UnblockAsyncLoading();
+ 
++  // Xrio Browser: what earlier runs left of their Sessions' storage goes
++  // before any Session of this run exists, which DevTools makes only once
++  // the main loop runs.
++  xrio::DeleteStorageOfEarlierRuns(user_data_dir_);
++
+   PostBrowserStart();
+ 
+ #if BUILDFLAG(ENABLE_DOWNGRADE_PROCESSING)
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
 index d89a0d9ea2459eddfa5acc4e7cdfb4740e905493..c9744cd84929144f39223558a143202d574d6ee3 100644
 --- a/chrome/browser/chrome_content_browser_client.cc

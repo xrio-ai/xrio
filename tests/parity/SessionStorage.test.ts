@@ -84,7 +84,13 @@ const store = Effect.fn("SessionStorage.store")(function*(page: Page.Page) {
 const sessionDirectory = (userDataDir: string, context: BrowserContext.BrowserContext) =>
   `${userDataDir}/Xrio Sessions/${context.id}`
 
-/** The files under `directory` that hold `marker`, by their paths relative to it. */
+/** Whether the tests run on Windows, where a Session's storage differs as the cases below say. */
+const windows = process.platform === "win32"
+
+/**
+ * The files under `directory` that hold `marker`, by their paths relative to
+ * it, with `/` between folders, which Windows names with `\`.
+ */
 const filesHolding = Effect.fn("SessionStorage.filesHolding")(function*(directory: string, marker: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const needle = Buffer.from(marker)
@@ -93,7 +99,9 @@ const filesHolding = Effect.fn("SessionStorage.filesHolding")(function*(director
     const info = yield* fileSystem.stat(`${directory}/${entry}`).pipe(Effect.option)
     if (info._tag === "None" || info.value.type !== "File") continue
     const contents = yield* fileSystem.readFile(`${directory}/${entry}`).pipe(Effect.option)
-    if (contents._tag === "Some" && Buffer.from(contents.value).includes(needle)) found.push(entry)
+    if (contents._tag === "Some" && Buffer.from(contents.value).includes(needle)) {
+      found.push(windows ? entry.replaceAll("\\", "/") : entry)
+    }
   }
   return found
 })
@@ -134,6 +142,16 @@ const untilEnded = Effect.fn("SessionStorage.untilEnded")(function*(directory: s
   while (!(yield* ended(directory))) yield* Effect.sleep("50 millis")
 }, Effect.timeout(browserEventBound))
 
+/**
+ * Waits until nothing is at a Session's path, which fails after the suite's
+ * `browserEventBound`: a browser deletes what earlier runs left of their
+ * Sessions as it starts, on a task of its own.
+ */
+const untilGone = Effect.fn("SessionStorage.untilGone")(function*(path: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  while (yield* fileSystem.exists(path)) yield* Effect.sleep("50 millis")
+}, Effect.timeout(browserEventBound))
+
 /** The quota the browser enforces for the page's origin, which can differ from what the page is told. */
 const quotaOf = Effect.fn("SessionStorage.quotaOf")(function*(page: Page.Page, url: string) {
   return (yield* page.send("Storage.getUsageAndQuota", { origin: new URL(url).origin })).quota
@@ -153,9 +171,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session storage", (it)
       // Off the record, a Session kept all of it in memory, and nothing at all
       // reached the disk.
       yield* untilStored(directory, marker)
-      // Chrome on Linux keeps the network service's files at the top of a
-      // profile's directory, and so at the top of a Session's.
-      assert.isTrue(yield* fileSystem.exists(`${directory}/Cookies`), "the Session's cookie database")
+      // Chrome keeps the network service's files at the top of a profile's
+      // directory on Linux, and in its Network folder on Windows, and so in a
+      // Session's.
+      assert.isTrue(
+        yield* fileSystem.exists(`${directory}/${windows ? "Network/" : ""}Cookies`),
+        "the Session's cookie database"
+      )
       assert.deepEqual(
         (yield* filesHolding(userDataDir, marker)).filter((file) => !file.startsWith("Xrio Sessions/")),
         [],
@@ -217,11 +239,45 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session storage", (it)
       const url = yield* fixture(marker)
       const connection = yield* launch([], userDataDir)
       const context = yield* BrowserContext.make(connection)
+      const directory = sessionDirectory(userDataDir, context)
       yield* store(yield* openPageIn(context, url))
+      yield* untilStored(directory, marker)
+      yield* closeBrowser(connection)
+      if (windows) {
+        // A closing browser deletes the Session's directory while its own
+        // processes still hold files in it, which Windows does not allow, so
+        // the directory stays until the next start of the same user data
+        // directory deletes it.
+        const next = yield* launch([], userDataDir)
+        yield* untilGone(directory)
+        yield* closeBrowser(next)
+      } else {
+        assert.isTrue(yield* ended(directory))
+      }
+      assert.deepEqual(yield* filesHolding(userDataDir, marker), [])
+    }))
+
+  it.effect("a browser's start deletes what earlier runs left of their Sessions", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-storage-" })
+      const marker = `xrio-storage-${randomUUID()}`
+      const sessions = `${userDataDir}/Xrio Sessions`
+      // As a browser killed with a Session open leaves it, one ended while it
+      // was moved aside to be deleted, and an ended Session's file.
+      const left = [`${sessions}/LEFT`, `${sessions}/LEFT.0`, `${sessions}/ENDED`]
+      yield* fileSystem.makeDirectory(`${sessions}/LEFT/Network`, { recursive: true })
+      yield* fileSystem.writeFileString(`${sessions}/LEFT/Network/Cookies`, marker)
+      yield* fileSystem.makeDirectory(`${sessions}/LEFT.0`)
+      yield* fileSystem.writeFileString(`${sessions}/ENDED`, "")
+
+      const connection = yield* launch([], userDataDir)
+      const context = yield* BrowserContext.make(connection)
+      yield* store(yield* openPageIn(context, yield* fixture(marker)))
+      for (const path of left) yield* untilGone(path)
+      // The Session of this run keeps its own.
       yield* untilStored(sessionDirectory(userDataDir, context), marker)
       yield* closeBrowser(connection)
-      assert.isTrue(yield* ended(sessionDirectory(userDataDir, context)))
-      assert.deepEqual(yield* filesHolding(userDataDir, marker), [])
     }))
 
   it.effect("a Session's storage has the quota of the disk it is on, as a regular profile's does", () =>

@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "xrio/browser/session_context.h"
 
+#include <algorithm>
 #include <memory>
+#include <set>
 #include <utility>
 #include <vector>
 
 #include "base/files/file.h"
+#include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/supports_user_data.h"
+#include "base/synchronization/lock.h"
 #include "base/task/thread_pool.h"
+#include "base/thread_annotations.h"
+#include "base/time/time.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/navigation_request.h"
 #include "content/public/browser/browser_context.h"
@@ -55,37 +62,133 @@ class AnsweredRedirectData final : public base::SupportsUserData::Data {
 constexpr base::FilePath::CharType kSessionsDirectory[] =
     FILE_PATH_LITERAL("Xrio Sessions");
 
+// How long a Session's deletion waits for the processes that hold files in
+// its directory. Windows renames no directory in which a process holds a file
+// open without sharing its deletion, as SQLite and LevelDB open theirs, and
+// the network service, the storage service and the browser's own storage
+// close a Session's files a moment after its BrowserContext is gone: on a
+// hosted Windows runner, none was held a second after the Session ended. So
+// the deletion tries again, after delays that double from the first to the
+// longest, for a minute, before it deletes in place. Where a held file can be
+// unlinked, as on Linux and macOS, the first try renames the directory.
+constexpr base::TimeDelta kFirstRetryDelay = base::Milliseconds(100);
+constexpr base::TimeDelta kLongestRetryDelay = base::Seconds(2);
+constexpr base::TimeDelta kRetriesFor = base::Minutes(1);
+
+// Puts an empty file at a Session's directory's path, which fails while the
+// directory is there.
+bool PutFile(const base::FilePath& directory) {
+  return base::File(directory, base::File::FLAG_CREATE | base::File::FLAG_WRITE)
+      .IsValid();
+}
+
 // Deletes a Session's storage directory and leaves an empty file in its
 // place. Writers that finish after the BrowserContext is gone, such as the
 // network service saving its state or a cache writing its index, create the
 // directories of the file they write, and would put the directory back with
 // some of the Session's data in it. Under a file, nothing can be created. The
-// file holds nothing, and goes with the user data directory.
-void DeleteSessionStorage(const base::FilePath& directory) {
+// file holds nothing, and goes with the user data directory, or at the next
+// start (DeleteStorageOfEarlierRuns).
+//
+// The directory is moved aside first, so the file is in place however long
+// the deletion takes. A writer can create the directory again before the
+// file is created, so moving repeats until it is. Moving is a rename, never a
+// copy. A directory that cannot be renamed is left as it is, and the
+// deletion tries again after `delay`, which doubles each time; once
+// `give_up` has passed (kRetriesFor), it is deleted where it is, once.
+void DeleteSessionStorage(const base::FilePath& directory,
+                          base::TimeTicks give_up,
+                          base::TimeDelta delay) {
   base::CreateDirectory(directory.DirName());
-  const auto put_file = [&directory] {
-    return base::File(directory,
-                      base::File::FLAG_CREATE | base::File::FLAG_WRITE)
-        .IsValid();
-  };
-  // The directory is moved aside first, so the file is in place however long
-  // the deletion takes. A writer can create the directory again before the
-  // file is created, so moving repeats until it is. Moving is a rename, never
-  // a copy; a directory that cannot be renamed is deleted where it is, once.
   std::vector<base::FilePath> moved;
-  while (!put_file()) {
+  bool ended = true;
+  while (!PutFile(directory)) {
     const base::FilePath aside =
         directory.AddExtensionASCII(base::NumberToString(moved.size()));
-    if (!base::ReplaceFile(directory, aside, nullptr)) {
-      base::DeletePathRecursively(directory);
-      put_file();
+    if (base::ReplaceFile(directory, aside, nullptr)) {
+      moved.push_back(aside);
+      continue;
+    }
+    if (base::TimeTicks::Now() < give_up) {
+      ended = false;
       break;
     }
-    moved.push_back(aside);
+    base::DeletePathRecursively(directory);
+    PutFile(directory);
+    break;
   }
   for (const base::FilePath& path : moved) {
     base::DeletePathRecursively(path);
   }
+  if (!ended) {
+    // A delayed task cannot block shutdown, so a browser that closes
+    // meanwhile leaves the directory to its next start.
+    base::ThreadPool::PostDelayedTask(
+        FROM_HERE,
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+        base::BindOnce(&DeleteSessionStorage, directory, give_up,
+                       std::min(delay * 2, kLongestRetryDelay)),
+        delay);
+  }
+}
+
+// The names of the directories of the Sessions marked while the storage
+// earlier runs left is deleted (DeleteStorageOfEarlierRuns), which that
+// deletion leaves alone. A Session is marked before anything of its storage
+// exists, so a directory of this browser's is named here before the deletion
+// can find it. Nothing is kept outside that time.
+class SessionsMarkedWhileDeleting {
+ public:
+  static SessionsMarkedWhileDeleting& Get() {
+    static base::NoDestructor<SessionsMarkedWhileDeleting> sessions;
+    return *sessions;
+  }
+
+  void Start() {
+    base::AutoLock lock(lock_);
+    deleting_ = true;
+  }
+
+  void Add(const base::FilePath::StringType& name) {
+    base::AutoLock lock(lock_);
+    if (deleting_) {
+      names_.insert(name);
+    }
+  }
+
+  bool Contains(const base::FilePath::StringType& name) {
+    base::AutoLock lock(lock_);
+    return names_.contains(name);
+  }
+
+  void Stop() {
+    base::AutoLock lock(lock_);
+    deleting_ = false;
+    names_.clear();
+  }
+
+ private:
+  base::Lock lock_;
+  bool deleting_ GUARDED_BY(lock_) = false;
+  std::set<base::FilePath::StringType> names_ GUARDED_BY(lock_);
+};
+
+// Deletes every entry in `sessions` but the directories of this browser's
+// Sessions, and those moved aside to be deleted (DeleteSessionStorage), which
+// are named by their Session with an extension.
+void DeleteEntriesOfEarlierRuns(const base::FilePath& sessions) {
+  base::FileEnumerator entries(
+      sessions, /*recursive=*/false,
+      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
+  for (base::FilePath entry = entries.Next(); !entry.empty();
+       entry = entries.Next()) {
+    if (!SessionsMarkedWhileDeleting::Get().Contains(
+            entry.BaseName().RemoveFinalExtension().value())) {
+      base::DeletePathRecursively(entry);
+    }
+  }
+  SessionsMarkedWhileDeleting::Get().Stop();
 }
 
 // The mark, which owns the Session's storage directory. A BrowserContext's
@@ -103,7 +206,8 @@ class SessionMark final : public base::SupportsUserData::Data {
         FROM_HERE,
         {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
          base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
-        base::BindOnce(&DeleteSessionStorage, storage_directory_));
+        base::BindOnce(&DeleteSessionStorage, storage_directory_,
+                       base::TimeTicks::Now() + kRetriesFor, kFirstRetryDelay));
   }
 
   const base::FilePath& storage_directory() const { return storage_directory_; }
@@ -121,10 +225,22 @@ const SessionMark* GetMark(const content::BrowserContext& context) {
 
 void MarkSessionContext(content::BrowserContext& context,
                         const base::FilePath& user_data_directory) {
+  const base::FilePath directory =
+      user_data_directory.Append(kSessionsDirectory)
+          .AppendASCII(context.UniqueId());
+  SessionsMarkedWhileDeleting::Get().Add(directory.BaseName().value());
   context.SetUserData(kSessionContextKey,
-                      std::make_unique<SessionMark>(
-                          user_data_directory.Append(kSessionsDirectory)
-                              .AppendASCII(context.UniqueId())));
+                      std::make_unique<SessionMark>(directory));
+}
+
+void DeleteStorageOfEarlierRuns(const base::FilePath& user_data_directory) {
+  SessionsMarkedWhileDeleting::Get().Start();
+  base::ThreadPool::PostTask(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+      base::BindOnce(&DeleteEntriesOfEarlierRuns,
+                     user_data_directory.Append(kSessionsDirectory)));
 }
 
 bool IsSessionContext(const content::BrowserContext& context) {
