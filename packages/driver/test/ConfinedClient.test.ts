@@ -415,7 +415,7 @@ describe("ConfinedClient.serve", () => {
         || (message.method === "Target.attachedToTarget" && attachedOf(message).targetInfo.targetId === targetId)
       ).map((message) => message.method ?? "answer")
       assert.deepStrictEqual(order, ["Target.attachedToTarget", "answer"])
-      const attached = attachedOf(client.events("Target.attachedToTarget").at(-1)!)
+      const attached = attachedOf(client.events("Target.attachedToTarget").at(-1))
       // The driver's own channel to the page, which lets it run once every set-up has ended.
       const driverChannel = [...browser.channels()].find(([, channel]) =>
         channel.targetId === targetId && channel.parent === undefined
