@@ -10,7 +10,6 @@ import {
   createServer as createHttpServer,
   type IncomingMessage,
   request,
-  type RequestListener,
   type ServerResponse
 } from "node:http"
 import { createSecureServer } from "node:http2"
@@ -65,7 +64,7 @@ export interface Received {
 }
 
 /** A request as a site received it: its request line, and its headers in order. */
-const receivedOf = (req: IncomingMessage): Received => {
+const receivedOf = (req: Pick<IncomingMessage, "method" | "url" | "httpVersion" | "rawHeaders">): Received => {
   const headers: Array<string> = []
   for (let index = 0; index < req.rawHeaders.length; index += 2) {
     headers.push(`${req.rawHeaders[index]}: ${req.rawHeaders[index + 1]}`)
@@ -687,12 +686,21 @@ export interface TextAnswer {
  */
 export type PathAnswer = TextAnswer | readonly [TextAnswer, ...Array<TextAnswer>]
 
+/** A request a site answers, over HTTP/1.1 or HTTP/2. */
+type Asked = Pick<IncomingMessage, "method" | "url" | "httpVersion" | "rawHeaders">
+
+/** What a site answers a request with, over HTTP/1.1 or HTTP/2. */
+interface Answering {
+  readonly writeHead: (status: number, headers: Record<string, string | Array<string>>) => unknown
+  readonly end: (body: string | Uint8Array) => unknown
+}
+
 /**
  * Answers each path as `answers` gives it, and 404 for any other, recording
  * each request in `received`.
  */
 const textAnswers =
-  (answers: Readonly<Record<string, PathAnswer>>, received: Array<Received>): RequestListener => (req, res) => {
+  (answers: Readonly<Record<string, PathAnswer>>, received: Array<Received>) => (req: Asked, res: Answering) => {
     const asking = receivedOf(req)
     const asked = received.filter((earlier) => earlier.line === asking.line).length
     received.push(asking)
@@ -719,15 +727,19 @@ export const makeTextSite = (answers: Readonly<Record<string, PathAnswer>>, host
 
 /**
  * The same over HTTPS, at 127.0.0.1, with a certificate made for this run,
- * which a browser trusts by its `pin`; `handshakes` counts the TLS
- * connections it has accepted.
+ * which a browser trusts by its `pin`, over HTTP/1.1, or HTTP/2 when
+ * `http2` is set, as a browser then asks for it; `handshakes` counts the
+ * TLS connections it has accepted.
  */
-export const makeTlsTextSite = (answers: Readonly<Record<string, PathAnswer>>) =>
+export const makeTlsTextSite = (answers: Readonly<Record<string, PathAnswer>>, options: { http2?: boolean } = {}) =>
   Effect.gen(function*() {
     const { key, cert, pin } = yield* makeCertificate("127.0.0.1")
     const received: Array<Received> = []
     const connections = new Set<Socket>()
-    const server = createHttpsServer({ key, cert }, textAnswers(answers, received))
+    const answering = textAnswers(answers, received)
+    const server = options.http2 === true
+      ? createSecureServer({ key, cert }, answering)
+      : createHttpsServer({ key, cert }, answering)
     let handshakes = 0
     server.on("secureConnection", () => {
       handshakes++

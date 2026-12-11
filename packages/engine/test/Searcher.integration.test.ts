@@ -1104,7 +1104,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             [pathOf(0, queries[2])]: { status: 302, body: "", headers: { location: `${pathOf(0, queries[2])}&rdr=1` } },
             [`${pathOf(0, queries[2])}&rdr=1`]: pageAbout(queries[2]),
             [pathOf(0, queries[3])]: pageAbout(queries[3])
-          })
+          }, { http2: true })
           const engine = yield* Layer.build(engineLayer({
             browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${site.pin}`]),
             echoEndpoint: `${echo.origin}/trace`
@@ -1135,7 +1135,8 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           assert.isDefined(first.session.exitCountry)
           assert.strictEqual(sent[0]?.get("cc"), first.session.exitCountry)
           assert.strictEqual(sent[0]?.get("setlang"), "de")
-          // Both pages came over one connection, and the second without the cookie the first page's redirect set.
+          // Both pages came over one connection, the site's over HTTP/2 as a search engine's is, and the second
+          // without the cookie the first page's redirect set.
           assert.strictEqual(site.handshakes(), 1)
           const askedFor = (searched: string) =>
             site.received.find((received) => received.line.startsWith(`GET ${pathOf(0, searched)} `))
