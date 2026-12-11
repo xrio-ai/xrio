@@ -2,9 +2,9 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { assert, beforeEach, describe, it } from "@effect/vitest"
+import { assert, beforeAll, beforeEach, describe, it } from "@effect/vitest"
 import { Engine, ReleaseCheck, ReleaseList, SessionPool, Storage, Telemetry, VerifiedLists } from "@xrio-dev/engine"
-import { unknownKey, unreadableOwnLibrary } from "@xrio-dev/engine/test/BuildFolder"
+import { type EntryJson, unknownKey, unreadableOwnLibrary } from "@xrio-dev/engine/test/BuildFolder"
 import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { buildEpoch, maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import { makeTestKey, signedList, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
@@ -27,12 +27,21 @@ import {
 } from "effect"
 import { createHash, randomUUID } from "node:crypto"
 import { mkdtempDisposableSync, readFileSync, statSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { gzipSync } from "node:zlib"
 import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { connection } from "../src/RunningEngine.ts"
 import type { Read, Reads, SettingNames, Source } from "../src/Settings.ts"
-import { archiveOf, browserScript, listedBuild, platform, releases } from "./ServedBuilds.ts"
+import {
+  archiveOf as archiveForLinuxOrMac,
+  browserScript,
+  listedBuild,
+  platform,
+  releases as releasesOf,
+  windowsArchiveOf
+} from "./ServedBuilds.ts"
 import { defaultDatabaseIn, xrio } from "./Xrio.ts"
 
 /** A span as OTLP/HTTP exports it, with what these tests read of it. */
@@ -84,6 +93,46 @@ const releaseRuns = await Effect.runPromise(
   SessionPool.runnableBuilds().pipe(Effect.provide(NodeServices.layer))
 )
 
+/** Whether this is Windows, whose builds hold `chrome.exe`, a program, where Linux's hold `chrome`, a script. */
+const onWindows = process.platform === "win32"
+
+/** The executable at the top of a build's archive, as this system's builds name it, and a list gives it. */
+const executable = onWindows ? "chrome.exe" : "chrome"
+
+/** What a test's archive differs by: a rebuild of its version, or, on Linux and macOS, the Persona library it carries. */
+type Variant = { readonly rebuilt?: true; readonly library?: (entry: EntryJson) => EntryJson }
+
+/**
+ * The Windows builds' archives the tests serve, by version, and the library's
+ * rebuilt, made once before them (`beforeAll` below): each stand-in is a Node
+ * program, about 100 MB, which takes seconds to make and pack.
+ */
+const windowsBuilds = new Map<string, Buffer>()
+
+/** The key of a Windows build's archive in `windowsBuilds`. */
+const windowsKey = (version: string, variant: Variant) => variant.rebuilt === true ? `${version} rebuilt` : version
+
+/**
+ * A build's archive of `version` for this system: on Linux and macOS as
+ * `ServedBuilds.archiveOf` makes it, a rebuild's stand-in with a line of its
+ * own; on Windows a Windows build (`ServedBuilds.windowsArchiveOf`), made
+ * before the tests, which carries no Persona library, as Sessions present
+ * none there.
+ */
+const archiveOf = (version: string, variant: Variant = {}) =>
+  onWindows
+    ? Effect.sync(() =>
+      windowsBuilds.get(windowsKey(version, variant)) ?? assert.fail(`no Windows build of ${version} was made`)
+    )
+    : archiveForLinuxOrMac(version, {
+      ...(variant.rebuilt === true ? { script: `${browserScript(version)}// rebuilt\n` } : {}),
+      ...(variant.library === undefined ? {} : { library: variant.library })
+    })
+
+/** The list's builds served on 127.0.0.1, as `ServedBuilds.releases` serves them, each with this system's executable. */
+const releases = (builds: Parameters<typeof releasesOf>[0], signed?: Parameters<typeof releasesOf>[1]) =>
+  releasesOf(builds.map((each) => ({ executable, ...each })), signed)
+
 /** The file in a browser directory that names the build this release runs by default. */
 const defaultName = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this release is made for no version")
 
@@ -132,7 +181,7 @@ const readsOf = (
     browser: named
       ? readOf(names, Option.some("/opt/xrio/chrome"), { _tag: "Flag" })
       : {
-        ...readOf(names, Option.some(`${directory}/${library}/chrome`)),
+        ...readOf(names, Option.some(`${directory}/${library}/${executable}`)),
         defaultFile: `${directory}/${defaultName}`
       }
   }
@@ -328,19 +377,42 @@ const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
     Effect.catch((error) => Effect.sync(() => assert.fail(String(error))))
   )
 
-describe.skipIf(process.platform === "win32")("autoUpdate", () => {
+// On Windows a case installs a build of about 100 MB, which takes seconds there: it is given longer.
+describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
+  // Windows' builds, made once: the library's, the older and the later build's, and the library's rebuilt, whose
+  // archive must differ from the library's, as a rebuild's does.
+  beforeAll(async () => {
+    if (!onWindows) return
+    for (const [version, variant] of [[library, {}], [older, {}], [later, {}], [library, { rebuilt: true }]] as const) {
+      windowsBuilds.set(
+        windowsKey(version, variant),
+        await Effect.runPromise(windowsArchiveOf(version).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+      )
+    }
+    const rebuilt = windowsBuilds.get(windowsKey(library, { rebuilt: true }))
+    assert.isFalse(
+      rebuilt === undefined || windowsBuilds.get(library)?.equals(rebuilt),
+      "the rebuild's archive is the build's"
+    )
+  }, 600_000)
+
   beforeEach(({ onTestFinished }) => {
     // A shared root can make launch cleanup wait for another test's launcher.
-    // Keep the root short enough for browser sockets.
-    const previous = process.env["TMPDIR"]
-    const temporaryRoot = mkdtempDisposableSync("/tmp/xrio-")
+    // Keep the root short enough for browser sockets. Windows has no /tmp, and reads its temporary folder from
+    // TEMP and TMP.
+    const names = onWindows ? ["TMPDIR", "TEMP", "TMP"] : ["TMPDIR"]
+    const previous = names.map((name) => process.env[name])
+    const temporaryRoot = mkdtempDisposableSync(onWindows ? join(tmpdir(), "xrio-") : "/tmp/xrio-")
     // Vitest discards a setup hook's return value when the hook times out.
     onTestFinished(() => {
-      if (previous === undefined) delete process.env["TMPDIR"]
-      else process.env["TMPDIR"] = previous
+      names.forEach((name, index) => {
+        const value = previous[index]
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      })
       temporaryRoot.remove()
     })
-    process.env["TMPDIR"] = temporaryRoot.path
+    for (const name of names) process.env[name] = temporaryRoot.path
   })
 
   // On the live clock, so that the time the default file says is compared with when the archive was asked for.
@@ -737,7 +809,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const { asked, list } = yield* releases([
         {
           version: library,
-          archive: yield* archiveOf(library, { script: `${browserScript(library)}// rebuilt\n` }),
+          archive: yield* archiveOf(library, { rebuilt: true }),
           build: rebuilt,
           file: "rebuilt.tar.gz"
         },
@@ -756,7 +828,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const executablePath = Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))
         ?.executablePath
       // In a folder of its own beside the default's, which an Engine may still run.
-      assert.notStrictEqual(executablePath, `${folder}/chrome`)
+      assert.notStrictEqual(executablePath, `${folder}/${executable}`)
       assert.deepStrictEqual(logged, [
         `autoUpdate installed Xrio Browser ${library}, its build ${rebuilt}, a rebuild of the one it replaces, at `
         + `${executablePath}: xrio runs it from the next Engine that starts`
@@ -784,7 +856,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const fresh = yield* releases([
         {
           version: library,
-          archive: yield* archiveOf(library, { script: `${browserScript(library)}// rebuilt\n` }),
+          archive: yield* archiveOf(library, { rebuilt: true }),
           build: second,
           file: "second.tar.gz"
         }
@@ -812,7 +884,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const served = yield* releases([
           {
             version: library,
-            archive: yield* archiveOf(library, { script: `${browserScript(library)}// rebuilt\n` }),
+            archive: yield* archiveOf(library, { rebuilt: true }),
             build: laterBuild,
             file: "rebuilt.tar.gz"
           },
