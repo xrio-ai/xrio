@@ -50,7 +50,9 @@ import type { WindowsFunctions } from "../src/WindowsDirectory.ts"
 import * as WindowsDirectoryCalls from "../src/WindowsDirectoryCalls.ts"
 import * as Launcher from "./Launcher.ts"
 import { heldRemovalChannel, letGo } from "./SlowDirectoryCalls.ts"
-import { nodeProgram, standInBrowser } from "./StandInBrowser.ts"
+import { buildStandInsFirst, nodeProgram, standInBrowser } from "./StandInBrowser.ts"
+
+buildStandInsFirst()
 
 /** The file a launcher creates and holds in its directory on Windows. */
 const launcherHold = "xrio-launcher"

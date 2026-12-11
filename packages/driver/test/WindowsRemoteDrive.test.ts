@@ -10,7 +10,9 @@ import { Cause, Effect, Exit, FileSystem } from "effect"
 import { join } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as Launcher from "./Launcher.ts"
-import { standInBrowser } from "./StandInBrowser.ts"
+import { buildStandInsFirst, standInBrowser } from "./StandInBrowser.ts"
+
+buildStandInsFirst()
 
 /** What `GetDriveTypeW` answers for a root on a network drive. */
 const DRIVE_REMOTE = 4
