@@ -69,17 +69,23 @@ net::IPEndPoint Peer() {
 // context it is assigned, answers each datagram of it with `echo:` and its
 // payload from the same peer, and records the request's head and the
 // capsules' types. With `close_context`, it closes the context once it has
-// acknowledged it.
+// acknowledged it. Without `accept`, it listens and accepts nothing, as a
+// relay whose accept completes only after the test has looked: a connection
+// stays in the listen queue, unseen on the relay's side.
 class FakeRelay {
  public:
-  explicit FakeRelay(int status = 101, bool close_context = false)
+  explicit FakeRelay(int status = 101,
+                     bool close_context = false,
+                     bool accept = true)
       : status_(status), close_context_(close_context) {
     server_ = std::make_unique<net::TCPServerSocket>(nullptr, net::NetLogSource());
     CHECK_EQ(server_->Listen(net::IPEndPoint(net::IPAddress::IPv4Localhost(), 0),
                              1, std::nullopt),
              net::OK);
     CHECK_EQ(server_->GetLocalAddress(&address_), net::OK);
-    Accept();
+    if (accept) {
+      Accept();
+    }
   }
 
   const net::IPEndPoint& address() const { return address_; }
@@ -375,7 +381,11 @@ TEST_F(ProxiedDatagramSocketTest, EndsWhenTheProxyClosesTheContext) {
 }
 
 TEST_F(ProxiedDatagramSocketTest, OpensNothingOnceClosed) {
-  FakeRelay relay;
+  // A relay that accepts nothing, so that the test holds where an accept
+  // completes after the loop is idle: what the relay sees cannot tell a
+  // socket that opened nothing from one whose connection waits to be
+  // accepted, so the test reads the factory the socket asks.
+  FakeRelay relay(/*status=*/101, /*close_context=*/false, /*accept=*/false);
   CountingSocketFactory factory;
   auto context = Context(&relay, &factory);
   auto socket = Socket(*context);
@@ -384,17 +394,16 @@ TEST_F(ProxiedDatagramSocketTest, OpensNothingOnceClosed) {
   EXPECT_EQ(Send(*socket, "ping"), 4);
   socket->Close();
   base::RunLoop().RunUntilIdle();
-  // Read from the factory, not the relay, whose accept of a connection the
-  // socket asked for could come after the loop is idle.
   EXPECT_EQ(factory.connections(), 0);
   EXPECT_EQ(Send(*socket, "ping"), net::ERR_SOCKET_NOT_CONNECTED);
 
-  // A socket left open asks the same factory for its connection.
+  // A socket left open asks the same factory for its connection, in the
+  // tasks the loop has run.
   auto open = Socket(*context);
   ASSERT_EQ(open->Listen(net::IPEndPoint(net::IPAddress::IPv4AllZeros(), 0)),
             net::OK);
   EXPECT_EQ(Send(*open, "ping"), 4);
-  relay.WaitForRequest();
+  base::RunLoop().RunUntilIdle();
   EXPECT_EQ(factory.connections(), 1);
 }
 
