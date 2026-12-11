@@ -1230,11 +1230,7 @@ describe("Storage's room", () => {
 })
 
 describe("Storage's figure for a row of the cache's index", () => {
-  // Skipped on Windows, where its 10,000 truncating checkpoints, one before each row, took 261 s alone on a hosted
-  // runner and exceeded the case's limit of 300 s in the Engine's whole step: what it checks is SQLite's page
-  // arithmetic, the same on every system, and the Engine's Storage waits a minute between checkpoint cycles, a cycle
-  // trying TRUNCATE again before that wait, never before each row it writes.
-  it.effect.skipIf(process.platform === "win32")(
+  it.effect(
     "allows each row the most log its write takes, a split's pages included, as rows are added one at a time",
     () =>
       Effect.gen(function*() {
