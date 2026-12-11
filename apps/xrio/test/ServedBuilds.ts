@@ -264,8 +264,10 @@ ${hold === undefined ? "serve()" : holding(hold)}`
  * A build's archive for Windows, in the form the release's packer gives
  * one, a `.tar.xz` of the PAX format: `chrome.exe` at its top, the stand-in
  * browser of `version` as a Windows program (`windowsBrowserScript`),
- * beside a file of its resources, packed by the system's own `tar`, which,
- * started, takes `hold` on that file where one is given. It carries no
+ * beside a file of its resources, `resources` (4,096 `x` by default), so
+ * that a rebuild of a version can differ from its build by what it holds,
+ * packed by the system's own `tar`, which, started, takes `hold` on that
+ * file where one is given. It carries no
  * Persona library, as Sessions present none on Windows. Compressed at xz's
  * lowest preset: the stand-in is a copy of Node, about 100 MB, which xz's
  * default preset took 25 to 35 s to compress on a hosted runner with nothing
@@ -274,13 +276,13 @@ ${hold === undefined ? "serve()" : holding(hold)}`
  * not its size.
  */
 export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
-  function*(version: string, probe: Probe = "answers", hold?: Hold) {
+  function*(version: string, probe: Probe = "answers", hold?: Hold, resources: string = "x".repeat(4_096)) {
     const fileSystem = yield* FileSystem.FileSystem
     const folder = yield* fileSystem.makeTempDirectoryScoped()
     const build = win32.join(folder, "build")
     yield* fileSystem.makeDirectory(build)
     yield* windowsProgram(win32.join(build, "chrome.exe"), windowsBrowserScript(version, probe, {}, hold))
-    yield* fileSystem.writeFileString(win32.join(build, "resources.pak"), "x".repeat(4_096))
+    yield* fileSystem.writeFileString(win32.join(build, "resources.pak"), resources)
     const archive = win32.join(folder, "build.tar.xz")
     const systemTar = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe")
     yield* runStep(systemTar, [

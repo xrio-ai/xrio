@@ -416,7 +416,11 @@ describe("autoUpdate", () => {
     for (const [version, variant] of [[library, {}], [older, {}], [later, {}], [library, { rebuilt: true }]] as const) {
       windowsBuilds.set(
         windowsKey(version, variant),
-        await Effect.runPromise(windowsArchiveOf(version).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+        await Effect.runPromise(
+          // A rebuild holds other resources than its build, as a rebuild's bytes differ.
+          windowsArchiveOf(version, "answers", undefined, "rebuilt" in variant ? "y".repeat(4_096) : undefined)
+            .pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+        )
       )
     }
     const rebuilt = windowsBuilds.get(windowsKey(library, { rebuilt: true }))
