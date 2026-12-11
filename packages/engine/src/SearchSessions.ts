@@ -111,8 +111,12 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E>(lender: Len
   const locked = lock.withPermits(1)
 
   // Closed in the keeper's scope, without waiting: closing a Session waits
-  // on the browser, which a Search's answer never does.
-  const close = (held: Held<S>) => Effect.asVoid(Effect.forkIn(Scope.close(held.scope, Exit.void), scope))
+  // on the browser, which a Search's answer never does. Not traced, as a
+  // Fetch told that its URL is the caller's text closes its own Session
+  // untraced, so that nothing of a Session's life is in a trace but the
+  // keeper's own steps.
+  const close = (held: Held<S>) =>
+    Effect.asVoid(Effect.forkIn(Scope.close(held.scope, Exit.void).pipe(Effect.withTracerEnabled(false)), scope))
 
   // Whether `held`'s time has ended (`keptForMs`).
   const ended = (held: Held<S>) => Effect.map(Monotonic.now, (now) => now >= held.until)
