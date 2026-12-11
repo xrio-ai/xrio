@@ -2324,8 +2324,8 @@ const lentCost = { bytes: 2_048, browserMs: 30, price: 0.05 }
 
 /**
  * A stand-in for the backend's Session, taken for the page as sent: it is
- * named `id`, and counts the Searches that took it, kept it, gave it back
- * unused, and gave it back, with the country each took it for, each take
+ * named `id`, and counts the Searches that took it, kept it, and gave it
+ * back, with the country each took it for, each take
  * taking `takesMs`; or none is ready, when it is not `available`. It used
  * `lentCost` while lent. Its Sites are never held.
  */
@@ -2333,7 +2333,6 @@ const standIn = (available = true, id = "taken session", takesMs = 0) => {
   const counted = {
     taken: 0,
     kept: 0,
-    unused: 0,
     givenBack: 0,
     countries: [] as Array<CountryCode | undefined>
   }
@@ -2354,9 +2353,6 @@ const standIn = (available = true, id = "taken session", takesMs = 0) => {
         options: {},
         keep: Effect.sync(() => {
           counted.kept++
-        }),
-        unused: Effect.sync(() => {
-          counted.unused++
         }),
         cost: Effect.succeed(lentCost)
       }
@@ -2475,7 +2471,7 @@ describe("Searcher with a Session taken for its page as sent", () => {
       )
       const { meta } = yield* searcher.search(search())
       assert.deepStrictEqual(meta.pages.map((page) => [page.mode, page.session.id]), [["http", "taken session"]])
-      assert.deepStrictEqual([counted.taken, counted.kept, counted.unused, counted.givenBack], [1, 0, 0, 1])
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 0, 1])
     }))
 
   it.effect("keeps no Session the page was not read in, as after its attempt was tried again in a Fresh Session", () =>
@@ -2506,7 +2502,7 @@ describe("Searcher with a Session taken for its page as sent", () => {
       assert.deepStrictEqual([counted.countries.length, counted.taken, counted.givenBack], [1, 0, 0])
     }))
 
-  it.effect("gives back unused the Session a page its Site's limits held never used", () =>
+  it.effect("closes the Session a page its Site's limits held, and counts what it used, its readying included", () =>
     Effect.gen(function*() {
       const { counted, sessions } = standIn()
       const requests: Array<FetchRequest> = []
@@ -2520,9 +2516,16 @@ describe("Searcher with a Session taken for its page as sent", () => {
         undefined,
         sessions
       )
-      yield* searcher.search(search())
+      const { meta } = yield* searcher.search(search())
       assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "headless"])
-      assert.deepStrictEqual([counted.taken, counted.kept, counted.unused, counted.givenBack], [1, 0, 1, 1])
+      // What the Session used is counted, its readying included, with the page a browser built.
+      assert.deepStrictEqual(meta.cost, {
+        bytes: lentCost.bytes + 1_000,
+        browserMs: lentCost.browserMs + 10,
+        price: 0.15
+      })
+      // Nothing is given back unused: the Session is given back unkept, and closed.
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 0, 1])
     }))
 
   it.effect("takes no Session for a page whose Site its limits hold past the page's share, and asks for it without one", () =>
@@ -2594,7 +2597,7 @@ describe("Searcher with a Session taken for its page as sent", () => {
       // The page as sent's cost is counted, as its Fetch gave it.
       assert.strictEqual(meta.cost.bytes, overdueMeta.cost.bytes + 1_000)
       // Stopped, it may have used its Session, which is renewed.
-      assert.deepStrictEqual([counted.taken, counted.kept, counted.unused, counted.givenBack], [1, 0, 0, 1])
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 0, 1])
     }))
 
   it.effect("counts what the Session lent to the page as sent used when its Fetch ends before any attempt began, as when its page could not be set up", () =>
@@ -2618,7 +2621,7 @@ describe("Searcher with a Session taken for its page as sent", () => {
         price: 0.15
       })
       // Renewed, as a Session its page may have used.
-      assert.deepStrictEqual([counted.taken, counted.kept, counted.unused, counted.givenBack], [1, 0, 0, 1])
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 0, 1])
     }))
 
   it.effect("checks its Site's hold, before it takes a Session, against the moment the page's Fetch checks its turn against", () =>

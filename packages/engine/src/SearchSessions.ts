@@ -53,8 +53,8 @@ export interface Made<S> {
 /**
  * A backend's Session a Search took, until the scope it was taken in closes:
  * the one the keeper held (`held`), or else the one the Search makes and
- * hands over (`adopt`). Without `keep` or `unused`, the Session is closed
- * then; with either, the last of them called says what is done with it.
+ * hands over (`adopt`). Without `keep`, every Session the Search took or
+ * made is closed then: nothing is given back unused.
  */
 export interface Taken<S, E, C> {
   /**
@@ -76,17 +76,7 @@ export interface Taken<S, E, C> {
    * it read clean.
    */
   readonly keep: Effect.Effect<void>
-  /**
-   * Gives the Session back as it was once the scope it was taken in closes,
-   * for a Search that never used it, as one whose page its Site's limits
-   * held: not counted among the Searches it serves, so that it waits for its
-   * backend's next Search. One whose time ended meanwhile is closed.
-   */
-  readonly unused: Effect.Effect<void>
 }
-
-/** What a Search does with the Session it took, once done with it (`Taken`). */
-type Return = "renewed" | "kept" | "unused"
 
 /** A Session the keeper holds, with the scope it lives in and what it is held to. */
 interface Held<S> {
@@ -107,8 +97,8 @@ interface Lending<S> {
   readonly takenAt: Monotonic.Moment
   /** The Session the keeper held and lends, or none. */
   readonly from: Held<S> | undefined
-  /** Whether the held Session was readied for the Search, and whether that failed, which closed it. */
-  readied: "no" | "yes" | "failed"
+  /** Whether the held Session was readied for the Search. */
+  readied: boolean
   /** The Session the Search made and handed over, if it did. */
   made: Held<S> | undefined
   /** Whether the Search has given its Session back. */
@@ -155,13 +145,14 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
 
   // Closed in the keeper's scope, without waiting: closing a Session waits
   // on the browser, which a Search's answer never does; once that scope has
-  // closed, closed and waited for. Not traced, as a Fetch told that its URL
-  // is the caller's text closes its own Session untraced, so that nothing of
-  // a Session's life is in a trace but the keeper's own steps. Closing one
-  // twice closes it once.
+  // closed, closed and waited for. A close is not interrupted, so that the
+  // keeper's scope closing waits for one queued before it rather than drops
+  // it. Not traced, as a Fetch told that its URL is the caller's text closes
+  // its own Session untraced, so that nothing of a Session's life is in a
+  // trace but the keeper's own steps. Closing one twice closes it once.
   const close = (held: Held<S>) => {
     const closing = Scope.close(held.scope, Exit.void).pipe(Effect.withTracerEnabled(false))
-    return shut ? closing : Effect.asVoid(Effect.forkIn(closing, scope))
+    return shut ? closing : Effect.asVoid(Effect.forkIn(closing, scope, { uninterruptible: true }))
   }
 
   // The Sessions it holds closed as its scope closes, a Session a Search
@@ -203,15 +194,10 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
         Scope.provide(from.scope),
         Effect.tap(() =>
           Effect.sync(() => {
-            lending.readied = "yes"
+            lending.readied = true
           })
         ),
-        Effect.onError(() =>
-          locked(Effect.suspend(() => {
-            lending.readied = "failed"
-            return close(from)
-          }))
-        )
+        Effect.onError(() => locked(Effect.suspend(() => close(from))))
       )
     })
 
@@ -243,33 +229,21 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
 
   // After a Search that took `lending`'s Session: the Session it used, the
   // one it made or else the held one once readied, kept within its Searches
-  // and its time when the Search kept it and it may be kept, waiting as it
-  // was when the Search never used it, and closed otherwise. A held Session
-  // the Search never readied goes back as it was; one it put aside for a
-  // Session it made is closed. Its place is then free, or holds it.
-  const giveBack = Effect.fn("SearchSessions.giveBack")(function*(lending: Lending<S>, returned: Return) {
+  // and its time when the Search kept it and it may be kept, and closed
+  // otherwise. A held Session the Search did not use, readied or not, is
+  // closed: nothing is given back unused. Its place is then free, or holds
+  // the Session kept.
+  const giveBack = Effect.fn("SearchSessions.giveBack")(function*(lending: Lending<S>, kept: boolean) {
     yield* locked(Effect.gen(function*() {
       const backend = lending.backend
       lending.returned = true
       places.set(backend, empty)
       const from = lending.from
-      const used = lending.made ?? (from !== undefined && lending.readied === "yes" ? from : undefined)
-      if (from !== undefined && used !== from) {
-        if (lending.readied === "no" && lending.made === undefined && !shut && !(yield* ended(from))) {
-          places.set(backend, { _tag: "Ready", held: from })
-          return
-        }
-        yield* close(from)
-      }
+      const used = lending.made ?? (from !== undefined && lending.readied ? from : undefined)
+      if (from !== undefined && used !== from) yield* close(from)
       if (used === undefined) return
       const timeEnded = shut || (yield* ended(used))
-      if (returned === "unused") {
-        if (timeEnded) yield* close(used)
-        else places.set(backend, { _tag: "Ready", held: used })
-        return
-      }
       used.served++
-      const kept = returned === "kept"
       const keepable = lender.keepable(used.session)
       if (kept && keepable && used.served < searchesPerSession && !timeEnded) {
         places.set(backend, { _tag: "Ready", held: used })
@@ -320,24 +294,21 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
             country,
             takenAt,
             from,
-            readied: "no",
+            readied: false,
             made: undefined,
             returned: false
           }
           return taking
         }))
         if (lending === undefined) return Option.none<Taken<S, E, C>>()
-        let returned: Return = "renewed"
-        yield* Effect.addFinalizer(() => giveBack(lending, returned))
+        let kept = false
+        yield* Effect.addFinalizer(() => giveBack(lending, kept))
         const from = lending.from
         const taken: Taken<S, E, C> = {
           held: from === undefined ? Option.none() : Option.some({ ready: ready(lending, from) }),
           adopt: adopt(lending),
           keep: Effect.sync(() => {
-            returned = "kept"
-          }),
-          unused: Effect.sync(() => {
-            returned = "unused"
+            kept = true
           })
         }
         return Option.some(taken)

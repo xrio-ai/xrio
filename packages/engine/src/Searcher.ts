@@ -307,11 +307,10 @@ export interface PageSession {
   readonly options: LentSessionOptions
   /**
    * Keeps it for its backend's next Search, for a page read clean in it;
-   * without it, or `unused`, it is renewed.
+   * without it, it is closed, whatever ended the page: nothing is given back
+   * unused.
    */
   readonly keep: Effect.Effect<void>
-  /** Gives it back as it was, for a page whose Fetch never used it, as `SearchSessions`'s `unused` does. */
-  readonly unused: Effect.Effect<void>
   /**
    * What it has used while lent, its preparation included on its first
    * Search, priced as a Fetch's cost is: for a page whose Fetch ended before
@@ -526,14 +525,6 @@ const costOf = (error: FetchError | UnreadableResultsPage | PageHeld): ReadonlyA
  * next. The Search's caller gets `timeout`.
  */
 class PageHeld extends Schema.TaggedError<PageHeld>()("PageHeld", { timeout: Timeout }) {}
-
-/**
- * Whether a results page's Fetch ended with `error` before any attempt of it
- * began, so that it used no Session: held by its Site's limits, or refused
- * by the Guard. Not a `Timeout` with no `meta`, which the Search's own time
- * gives too, its page's Fetch stopped while it may have used its Session.
- */
-const notAttempted = (error: SearchError | PageHeld) => error._tag === "PageHeld" || error._tag === "ForbiddenTarget"
 
 /** The errors of a page asked for as the server sends it that have it asked for again as a browser builds it. */
 type SentPageError = Blocked | UnreadableResultsPage | NavigationFailed | Timeout
@@ -753,11 +744,10 @@ export const make = Effect.fn("Searcher.make")(function*(
             const cost = costOf(error)
             // A Fetch that ended before any attempt began carries no `meta`,
             // as one whose page could not be set up in the Session lent to
-            // it, which then is renewed: what that Session used is counted
-            // all the same, its preparation included on its first Search.
-            // One that made no attempt (`notAttempted`) gives it back as it
-            // was, with nothing used.
-            return cost.length === 0 && sent?.session !== undefined && !notAttempted(error)
+            // it, or one its Site's limits held: what that Session used is
+            // counted all the same, its readying or its preparation included,
+            // and it is closed, as nothing is given back unused.
+            return cost.length === 0 && sent?.session !== undefined
               ? Effect.map(sent.session.cost, (used) => spent.push(used))
               : Effect.sync(() => spent.push(...cost))
           }),
@@ -945,12 +935,7 @@ export const make = Effect.fn("Searcher.make")(function*(
         if (session === undefined) {
           return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs })
         }
-        return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs, session }).pipe(
-          // A Fetch that made no attempt, as one its Site's limits held or the
-          // Guard refused, never used the Session, which then waits for the
-          // next Search as it was, neither readied nor counted.
-          Effect.tapError((error) => notAttempted(error) ? session.unused : Effect.void)
-        )
+        return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs, session })
       }))
     // A page read as the server sent it that the site refused, that its
     // Fetch refused to read, that its Fetch could not load, as when the
@@ -1188,7 +1173,6 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
               readied: () => readiedId,
               options: { session: lent },
               keep: taken.keep,
-              unused: taken.unused,
               cost: Effect.map(
                 Effect.forEach(usages, (usage) => Effect.all([usage.transferred, usage.browserMs])),
                 (used) =>

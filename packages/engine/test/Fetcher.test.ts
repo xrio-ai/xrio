@@ -55,6 +55,7 @@ import {
   captureWhileShown,
   checkPageOptions,
   checkRequest,
+  closeAndHandOver,
   closeBy,
   closeInOrder,
   closeKeptAttempt,
@@ -1964,6 +1965,38 @@ describe("closeInOrder", () => {
       yield* Scope.addFinalizer(turns, Effect.sync(() => order.push("turn given back")))
       const exit = yield* Effect.exit(closeInOrder([page, session, turns]))
       assert.deepStrictEqual(order, ["session", "turn given back"])
+      assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause))
+    }))
+})
+
+describe("closeAndHandOver", () => {
+  it.effect("hands the Session over once its page and turn have closed", () =>
+    Effect.gen(function*() {
+      const order: Array<string> = []
+      const page = yield* Scope.make()
+      const turns = yield* Scope.make()
+      const session = yield* Scope.make()
+      yield* Scope.addFinalizer(page, Effect.sync(() => order.push("page")))
+      yield* Scope.addFinalizer(turns, Effect.sync(() => order.push("turn given back")))
+      yield* Scope.addFinalizer(session, Effect.sync(() => order.push("session")))
+      yield* closeAndHandOver([page, turns], session, Effect.sync(() => order.push("handed over")))
+      assert.deepStrictEqual(order, ["page", "turn given back", "handed over"])
+    }))
+
+  it.effect("closes the Session rather than hands it over when its page's close fails, and fails with that failure", () =>
+    Effect.gen(function*() {
+      // A page whose close fails leaves no Session clean to hand over, nor its scope open.
+      const order: Array<string> = []
+      const page = yield* Scope.make()
+      const turns = yield* Scope.make()
+      const session = yield* Scope.make()
+      yield* Scope.addFinalizer(page, Effect.die("the page's close failed"))
+      yield* Scope.addFinalizer(turns, Effect.sync(() => order.push("turn given back")))
+      yield* Scope.addFinalizer(session, Effect.sync(() => order.push("session")))
+      const exit = yield* Effect.exit(
+        closeAndHandOver([page, turns], session, Effect.sync(() => order.push("handed over")))
+      )
+      assert.deepStrictEqual(order, ["turn given back", "session"])
       assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause))
     }))
 })

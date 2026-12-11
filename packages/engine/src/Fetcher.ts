@@ -2098,6 +2098,25 @@ export const closeInOrder = Effect.fn("Fetcher.closeInOrder")(function*(scopes: 
 })
 
 /**
+ * Closes a lent attempt's page and turns (`scopes`, in order, as
+ * `closeInOrder` does), then hands its Fresh Session to its lender
+ * (`handOver`), which closes it from then on. When one of them fails to
+ * close, the Session is no Session left clean: it is closed, in
+ * `sessionScope`, rather than handed over, and the close fails with every
+ * failure.
+ */
+export const closeAndHandOver = Effect.fn("Fetcher.closeAndHandOver")(function*(
+  scopes: ReadonlyArray<Scope.Closeable>,
+  sessionScope: Scope.Closeable,
+  handOver: Effect.Effect<void>
+) {
+  const closed = yield* Effect.exit(closeInOrder(scopes))
+  if (Exit.isSuccess(closed)) return yield* handOver
+  const session = yield* Effect.exit(Scope.close(sessionScope, Exit.void))
+  return yield* Effect.failCause(Exit.isFailure(session) ? Cause.combine(closed.cause, session.cause) : closed.cause)
+})
+
+/**
  * Closes an attempt's page and then its turn, by `deadline` (`closeBy`),
  * for a Session kept for the next attempt: the turn though the page's close
  * fails (`closeInOrder`), so that the next attempt, in the same Session,
@@ -4200,8 +4219,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const page = sessionPage.current === undefined ? [] : [sessionPage.current]
           return handing === undefined
             ? closeInOrder([...page, sessionScope, turns])
-            : Effect.andThen(
-              closeInOrder([...page, turns]),
+            : closeAndHandOver(
+              [...page, turns],
+              sessionScope,
               handing.adopt({ session: handing.session, scope: sessionScope })
             )
         }))
@@ -4238,8 +4258,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           Effect.sync(() => {
             progress.used.add(usage)
           })
-        const withinPageTime = <E2>(preparation: Effect.Effect<Session, E2>) =>
-          Effect.gen(function*() {
+        const withinPageTime = Effect.fn("Fetcher.withinPageTime")(
+          function*<E2>(preparation: Effect.Effect<Session, E2>) {
             const preparing = yield* Effect.forkDetach(preparation)
             const giveUp = Effect.asVoid(Effect.forkDetach(Fiber.interrupt(preparing)))
             const ready = yield* Fiber.join(preparing).pipe(
@@ -4251,8 +4271,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
               return yield* notPreparedInTime(request)
             }
             return ready.value
-          })
-        const prepareFresh = Effect.gen(function*() {
+          }
+        )
+        const prepareFresh = Effect.fn("Fetcher.prepareFresh")(function*() {
           const preparation = pool.fresh({
             ...(request.country === undefined ? {} : { country: request.country }),
             ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
@@ -4274,7 +4295,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const prepare = kept !== undefined
           ? Effect.succeed(kept.session)
           : held === undefined
-          ? prepareFresh
+          ? prepareFresh()
           : withinPageTime(held.ready(countUsage)).pipe(
             Effect.tap((session) =>
               Effect.sync(() => {
@@ -4286,7 +4307,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               (error) =>
                 Effect.logInfo("The lent Session could not be readied, so the attempt prepares a Fresh Session").pipe(
                   Effect.annotateLogs({ reason: error._tag }),
-                  Effect.andThen(prepareFresh)
+                  Effect.andThen(() => prepareFresh())
                 )
             )
           )

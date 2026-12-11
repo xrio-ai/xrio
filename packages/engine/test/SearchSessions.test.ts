@@ -87,12 +87,12 @@ const settle = TestClock.adjust("1 millis")
 /**
  * One Search on `backend` from `country`, as its page's Fetch takes the
  * Session: it readies the held one, or makes one and hands it over, unless
- * `uses` is false; then keeps it, gives it back unused, or neither, and
- * gives it back. Its Session, "none" when none was lent, or "not used".
+ * `uses` is false; then keeps it or not, and gives it back. Its Session,
+ * "none" when none was lent, or "not used".
  */
 const searchWith = (
   kept: Kept,
-  options: { readonly keep: boolean | "unused"; readonly country?: CountryCode; readonly uses?: boolean },
+  options: { readonly keep: boolean; readonly country?: CountryCode; readonly uses?: boolean },
   backend: "bing" | "duckduckgo" = "bing"
 ) =>
   Effect.scoped(Effect.gen(function*() {
@@ -109,8 +109,7 @@ const searchWith = (
         session = made.session
       }
     }
-    if (options.keep === "unused") yield* taken.unused
-    else if (options.keep) yield* taken.keep
+    if (options.keep) yield* taken.keep
     return session
   })).pipe(Effect.tap(() => settle))
 
@@ -215,26 +214,16 @@ describe("SearchSessions", () => {
       assert.strictEqual(kept.lent.made.length, 1)
     }))
 
-  it.effect("gives back as it was a held Session a Search never used, and holds nothing for one that made none", () =>
+  it.effect("closes a held Session a Search took and never used, and holds nothing for one that made none", () =>
     Effect.gen(function*() {
       const kept = yield* keeper()
       assert.strictEqual(yield* searchWith(kept, { keep: true, uses: false }), "not used")
       yield* searchWith(kept, { keep: true })
-      assert.strictEqual(yield* searchWith(kept, { keep: false, uses: false }), "not used")
+      // Nothing is given back unused: a Search that took the held Session and did not keep it closes it.
+      assert.strictEqual(yield* searchWith(kept, { keep: true, uses: false }), "not used")
       assert.deepStrictEqual(kept.lent.refreshed, [])
-      assert.deepStrictEqual(kept.lent.closed, [])
-      assert.strictEqual(yield* searchWith(kept, { keep: true }), 1)
-    }))
-
-  it.effect("keeps a Session a Search readied but never used, without counting it among the Searches it serves", () =>
-    Effect.gen(function*() {
-      const kept = yield* keeper()
-      yield* searchWith(kept, { keep: true })
-      for (let search = 0; search <= SearchSessions.searchesPerSession; search++) {
-        assert.strictEqual(yield* searchWith(kept, { keep: "unused" }), 1)
-      }
-      assert.deepStrictEqual(kept.lent.closed, [])
-      assert.strictEqual(yield* searchWith(kept, { keep: true }), 1)
+      assert.deepStrictEqual(kept.lent.closed, [1])
+      assert.strictEqual(yield* searchWith(kept, { keep: true }), 2)
     }))
 
   it.effect("closes a held Session whose readying fails, as when its browser has gone, and keeps the one its Search makes in its place", () =>
@@ -283,7 +272,7 @@ describe("SearchSessions", () => {
       assert.strictEqual(yield* searchWith(kept, { keep: true }), 2)
     }))
 
-  it.effect("gives back a held Session a Search took, though the Search is stopped as it takes it", () =>
+  it.effect("closes a held Session a Search took, though the Search is stopped as it takes it", () =>
     Effect.gen(function*() {
       const kept = yield* keeper()
       yield* searchWith(kept, { keep: true })
@@ -301,9 +290,24 @@ describe("SearchSessions", () => {
       )
       assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(stopped)))
       yield* settle
-      // Given back as it was: never used, so held for the next Search.
-      assert.deepStrictEqual(kept.lent.closed, [])
-      assert.strictEqual(yield* searchWith(kept, { keep: true }), 1)
+      // Not kept, so closed: nothing is given back unused.
+      assert.deepStrictEqual(kept.lent.closed, [1])
+      assert.strictEqual(yield* searchWith(kept, { keep: true }), 2)
+    }))
+
+  it.effect("closes a Session a Search gave back, though the keeper's scope closes before that close has run", () =>
+    Effect.gen(function*() {
+      const scope = yield* Scope.make()
+      const kept = yield* keeper().pipe(Scope.provide(scope))
+      yield* searchWith(kept, { keep: true })
+      // A Search readies the kept Session and does not keep it: its close is queued in the keeper's scope, which
+      // closes at once, before the queued close has run.
+      yield* Effect.scoped(Effect.gen(function*() {
+        const taken = Option.getOrThrow(yield* kept.take("bing", undefined))
+        yield* Option.getOrThrow(taken.held).ready(kept.count)
+      }))
+      yield* Scope.close(scope, Exit.void)
+      assert.deepStrictEqual(kept.lent.closed, [1])
     }))
 
   it.effect("closes every Session it holds as its scope closes", () =>
