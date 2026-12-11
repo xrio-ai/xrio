@@ -455,9 +455,10 @@ TEST_F(SessionStorageDeletionTest, TriesAgainForWhatEarlierRunsLeft) {
   EXPECT_FALSE(base::PathExists(left));
 }
 
-// The Sessions' directory replaced by a link between two tries, which the
-// retry must not delete through: its entry's path, kept from the first try,
-// would lead into the link's target.
+// The Sessions' directory replaced by a link between two sweeps, which the
+// next sweep must not delete through: the entry it lists again there, by the
+// same name as the one the first sweep could not delete, is in the link's
+// target.
 TEST_F(SessionStorageDeletionTest,
        DeletesNothingThroughASessionsDirectoryLinkedBetweenTries) {
   const base::FilePath left = Sessions().AppendASCII("LEFT");

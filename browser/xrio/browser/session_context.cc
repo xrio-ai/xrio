@@ -68,10 +68,11 @@ constexpr base::FilePath::CharType kSessionsDirectory[] =
 // theirs, and the network service, the storage service and the browser's own
 // storage close a Session's files a moment after its BrowserContext is gone:
 // on a hosted Windows runner, none was held a second after the Session
-// ended. So a deletion tries again, after delays that double from the first
-// to the longest, for a minute. A delayed task cannot block shutdown, so a
-// browser that closes meanwhile leaves the rest to its next start
-// (DeleteStorageOfEarlierRuns).
+// ended. So a deletion tries again, after delays it asks the thread pool
+// for, which double from the first to the longest, for about a minute: the
+// thread pool may run a try later than asked. A delayed task cannot block
+// shutdown, so a browser that closes meanwhile leaves the rest to its next
+// start (DeleteStorageOfEarlierRuns).
 constexpr base::TimeDelta kFirstRetryDelay = base::Milliseconds(100);
 constexpr base::TimeDelta kLongestRetryDelay = base::Seconds(2);
 constexpr base::TimeDelta kRetriesFor = base::Minutes(1);
@@ -95,7 +96,11 @@ void PostRetry(base::OnceClosure task, base::TimeDelta delay) {
 // or a junction on Windows, it deletes nothing: such a directory leads
 // somewhere that is not the browser's, and one can be put in the directory's
 // place between two tries. Its own entries are deleted as themselves, since
-// the deletion follows no link.
+// the deletion follows no link. A stated limit: a process of the user's own
+// that puts a link in place of the Sessions' directory, before a deletion's
+// retry or during one deletion, can lead that deletion's empty file and
+// rename into the link's target, under the Session's own name; it deletes
+// nothing there.
 bool DeleteEntry(const base::FilePath& path) {
   return !base::IsLink(path.DirName()) && base::DeletePathRecursively(path);
 }
@@ -103,7 +108,7 @@ bool DeleteEntry(const base::FilePath& path) {
 // Deletes each of `paths`, entries of the Sessions' directory, and tries
 // again for those it could not, until `give_up`, after `delay`, which
 // doubles each time. A try made before `give_up` can schedule one more, so
-// the last comes up to kLongestRetryDelay after it.
+// the last is asked for up to kLongestRetryDelay after it.
 void DeleteUntilGone(std::vector<base::FilePath> paths,
                      base::TimeTicks give_up,
                      base::TimeDelta delay) {
@@ -183,11 +188,11 @@ void DeleteSessionStorage(SessionDeletion deletion) {
 }
 
 // The names of the directories of the Sessions marked while the storage
-// earlier runs left is deleted (DeleteStorageOfEarlierRuns), in the minute
-// after the browser starts, which that deletion leaves alone. A Session is
-// marked before anything of its storage exists, so a directory of this
-// browser's is named here before the deletion can find it. Nothing is kept
-// outside that minute, nor if the browser closes in it.
+// earlier runs left is deleted (DeleteStorageOfEarlierRuns), for about a
+// minute after the browser starts, which that deletion leaves alone. A
+// Session is marked before anything of its storage exists, so a directory of
+// this browser's is named here before the deletion can find it. Nothing is
+// kept outside that time, nor if the browser closes in it.
 class SessionsMarkedWhileDeleting {
  public:
   static SessionsMarkedWhileDeleting& Get() {
