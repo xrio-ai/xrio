@@ -54,13 +54,13 @@ import { basename, dirname, join, win32 } from "node:path"
 import { gzipSync } from "node:zlib"
 import { ErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
-import { atExecutable, sayDatabaseStep } from "../src/BrowserCommand.ts"
+import { atExecutable, installLines, sayDatabaseStep, updateLines } from "../src/BrowserCommand.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
 import { storageLine } from "../src/EngineLines.ts"
 import { databaseNotFetched, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
 import * as LocationDatabaseFetch from "../src/LocationDatabaseFetch.ts"
 import * as LocationDatabaseStep from "../src/LocationDatabaseStep.ts"
-import { printableLine } from "../src/Output.ts"
+import { type OwnLine, printableLine, warn, writeOwnOutput } from "../src/Output.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
 import type * as PinnedBuild from "../src/PinnedBuild.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
@@ -4374,6 +4374,107 @@ describe("atExecutable", () => {
     ])
     assert.isFalse(typeof atExecutable("at ", executable, "", "linux")[1] === "string")
   })
+})
+
+/** What `effect` writes to standard output and standard error. */
+const writtenBy = <E>(effect: Effect.Effect<void, E, Stdio.Stdio>) =>
+  Effect.gen(function*() {
+    const out = { stdout: "", stderr: "" }
+    const collect = (to: "stdout" | "stderr") => () =>
+      Sink.forEach((chunk: string | Uint8Array) =>
+        Effect.sync(() => {
+          out[to] += typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)
+        })
+      )
+    yield* Effect.exit(
+      effect.pipe(Effect.provide(Stdio.layerTest({ stdout: collect("stdout"), stderr: collect("stderr") })))
+    )
+    return out
+  })
+
+describe("the browser commands' lines", () => {
+  // A nested executable in a build under a browser directory whose name holds a `#`, joined as Windows joins a path.
+  const executable = BrowserBuilds.executableIn("C:\\builds#maps\\150.0.7800.1", "bin/chrome.exe", "win32")
+  const shown = printableLine(executable)
+
+  it("joins a nested executable with backslashes on Windows, and with `/` off Windows as before", () => {
+    assert.strictEqual(executable, "C:\\builds#maps\\150.0.7800.1\\bin\\chrome.exe")
+    assert.strictEqual(
+      BrowserBuilds.executableIn("/home/me/builds", "bin/chrome", "linux"),
+      "/home/me/builds/bin/chrome"
+    )
+  })
+
+  it.effect("writes each line of xrio browser update and install, as the command writes it, with its executable whole on Windows", () =>
+    Effect.gen(function*() {
+      const ending = "; xrio runs it from the next Engine that starts"
+      const lines: ReadonlyArray<readonly [OwnLine, string]> = [
+        [
+          updateLines.installedAlready("150.0.7800.1", executable, "", "win32"),
+          `Xrio Browser 150.0.7800.1 is installed already, at ${shown}`
+        ],
+        [
+          updateLines.meanwhile("150.0.7800.1", executable, "", "win32"),
+          `Xrio Browser 150.0.7800.1, which another install installed meanwhile, is as new, at ${shown}`
+        ],
+        [
+          updateLines.installed("150.0.7800.1", ", which replaces 149.0.7700.1,", executable, "", "win32"),
+          `Installed Xrio Browser 150.0.7800.1, which replaces 149.0.7700.1, at ${shown}${ending}`
+        ],
+        [
+          installLines.installedAlready("150.0.7800.1", executable, "", "win32"),
+          `Xrio Browser 150.0.7800.1, the build this release pins, is installed already, at ${shown}`
+        ],
+        [
+          installLines.meanwhile("150.0.7800.1", executable, "", "win32"),
+          `Xrio Browser 150.0.7800.1, the build this release pins, which another install made the default meanwhile, `
+          + `is at ${shown}`
+        ],
+        [
+          installLines.madeDefault("150.0.7800.1", executable, ", in place of 149.0.7700.1", ending, "win32"),
+          `Made Xrio Browser 150.0.7800.1, the build this release pins, installed already at ${shown}, the default, `
+          + `in place of 149.0.7700.1${ending}`
+        ],
+        [
+          installLines.installed("150.0.7800.1", executable, "", ending, "win32"),
+          `Installed Xrio Browser 150.0.7800.1, the build this release pins, at ${shown}${ending}`
+        ]
+      ]
+      for (const [line, expected] of lines) {
+        const { stdout } = yield* writtenBy(writeOwnOutput(line))
+        assert.strictEqual(stdout, `${expected}\n`)
+      }
+    }))
+
+  it.effect("escapes a text beside a whole executable, as a config file's name that holds a format character", () =>
+    Effect.gen(function*() {
+      const wins = "; the config file C:\\work\\\u202Eevil.yaml still names the browser xrio runs, which wins over it"
+      const { stdout } = yield* writtenBy(
+        writeOwnOutput(updateLines.installedAlready("150", executable, wins, "win32"))
+      )
+      assert.notInclude(stdout, "\u202E")
+      assert.include(stdout, shown)
+      assert.include(stdout, printableLine(wins))
+    }))
+
+  it.effect("writes a busy lock's warning with its advice and both lock files, the folder cut by itself", () =>
+    Effect.gen(function*() {
+      const folder = "C:\\builds#maps"
+      const line = OwnFiles.busyLine(
+        "another install is busy",
+        folder,
+        `${folder}\\.lock`,
+        `${folder}\\.lock-takeover`,
+        "win32"
+      )
+      const { stderr } = yield* writtenBy(warn(line))
+      assert.include(stderr, ": wait for it, or remove ")
+      assert.include(
+        stderr,
+        ` ${printableLine(`${folder}\\.lock`)} and ${printableLine(`${folder}\\.lock-takeover`)} if none is`
+      )
+      assert.notInclude(stderr, `in ${folder}`)
+    }))
 })
 
 describe("sayDatabaseStep", () => {

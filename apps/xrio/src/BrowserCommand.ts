@@ -355,11 +355,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value, next, order)) {
       // Installed already: no build to download.
       return yield* thenDatabase(
-        atExecutable(
-          `Xrio Browser ${installed.value.version} is installed already, at `,
-          installed.value.executablePath,
-          wins
-        ),
+        updateLines.installedAlready(installed.value.version, installed.value.executablePath, wins),
         false
       )
     }
@@ -389,14 +385,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     }
     const done = outcome.value
     if (done.madeCurrentByAnother) {
-      return yield* thenDatabase(
-        atExecutable(
-          `Xrio Browser ${done.current}, which another install installed meanwhile, is as new, at `,
-          done.executablePath,
-          wins
-        ),
-        true
-      )
+      return yield* thenDatabase(updateLines.meanwhile(done.current, done.executablePath, wins), true)
     }
     // A rebuild of the version it replaces is told from it by the builds' identifiers.
     const replaces = next._tag === "Rebuild"
@@ -405,11 +394,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       ? ""
       : `, which replaces ${runningBuild.version},`
     return yield* thenDatabase(
-      atExecutable(
-        `Installed Xrio Browser ${next.version}${replaces} at `,
-        done.executablePath,
-        wins === "" ? "; xrio runs it from the next Engine that starts" : wins
-      ),
+      updateLines.installed(next.version, replaces, done.executablePath, wins),
       true,
       { version: next.version, build: usable.success.download.build }
     )
@@ -538,11 +523,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   const installed = yield* BrowserBuilds.current(directory, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
   if (Option.isSome(installed) && isPinned(installed.value)) {
     return yield* thenDatabase(
-      atExecutable(
-        `Xrio Browser ${version}, the build this release pins, is installed already, at `,
-        installed.value.executablePath,
-        wins
-      ),
+      installLines.installedAlready(version, installed.value.executablePath, wins),
       listForDatabase
     )
   }
@@ -559,12 +540,8 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     )
     return yield* thenDatabase(
       made.madeCurrentByAnother
-        ? meanwhile(version, made.executablePath, wins)
-        : atExecutable(
-          `Made Xrio Browser ${version}, the build this release pins, installed already at `,
-          made.executablePath,
-          `, the default${replacing}${ending}`
-        ),
+        ? installLines.meanwhile(version, made.executablePath, wins)
+        : installLines.madeDefault(version, made.executablePath, replacing, ending),
       listForDatabase
     )
   }
@@ -584,12 +561,8 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   )
   return yield* thenDatabase(
     done.madeCurrentByAnother
-      ? meanwhile(version, done.executablePath, wins)
-      : atExecutable(
-        `Installed Xrio Browser ${version}, the build this release pins, at `,
-        done.executablePath,
-        `${replacing}${ending}`
-      ),
+      ? installLines.meanwhile(version, done.executablePath, wins)
+      : installLines.installed(version, done.executablePath, replacing, ending),
     Effect.succeed({ list, listUrl })
   )
 })
@@ -609,13 +582,88 @@ export const atExecutable = (
   platform?: NodeJS.Platform
 ): OwnLine => [before, held(executablePath, platform), after]
 
-/** What `xrio browser install` says where another install made the pinned build the default meanwhile. */
-const meanwhile = (version: string, executablePath: string, wins: string): OwnLine =>
-  atExecutable(
-    `Xrio Browser ${version}, the build this release pins, which another install made the default meanwhile, is at `,
-    executablePath,
-    wins
-  )
+/**
+ * What `xrio browser update` says of the build it found installed, of one
+ * another install installed meanwhile, and of the one it installed, `wins`
+ * after it where a setting names another browser (`stillWins`): each
+ * naming its executable as a path `xrio` holds ({@link atExecutable}), on
+ * `platform`, this process's by default. The command writes each as it is.
+ */
+export const updateLines = {
+  installedAlready: (version: string, executablePath: string, wins: string, platform?: NodeJS.Platform): OwnLine =>
+    atExecutable(`Xrio Browser ${version} is installed already, at `, executablePath, wins, platform),
+  meanwhile: (version: string, executablePath: string, wins: string, platform?: NodeJS.Platform): OwnLine =>
+    atExecutable(
+      `Xrio Browser ${version}, which another install installed meanwhile, is as new, at `,
+      executablePath,
+      wins,
+      platform
+    ),
+  installed: (
+    version: string,
+    replaces: string,
+    executablePath: string,
+    wins: string,
+    platform?: NodeJS.Platform
+  ): OwnLine =>
+    atExecutable(
+      `Installed Xrio Browser ${version}${replaces} at `,
+      executablePath,
+      wins === "" ? "; xrio runs it from the next Engine that starts" : wins,
+      platform
+    )
+}
+
+/**
+ * What `xrio browser install` says of the build this release pins: found
+ * installed and the default already, made the default meanwhile by another
+ * install, made the default from a folder already on disk, and installed,
+ * each naming its executable as a path `xrio` holds ({@link atExecutable}),
+ * on `platform`, this process's by default. The command writes each as it
+ * is.
+ */
+export const installLines = {
+  installedAlready: (version: string, executablePath: string, wins: string, platform?: NodeJS.Platform): OwnLine =>
+    atExecutable(
+      `Xrio Browser ${version}, the build this release pins, is installed already, at `,
+      executablePath,
+      wins,
+      platform
+    ),
+  meanwhile: (version: string, executablePath: string, wins: string, platform?: NodeJS.Platform): OwnLine =>
+    atExecutable(
+      `Xrio Browser ${version}, the build this release pins, which another install made the default meanwhile, is at `,
+      executablePath,
+      wins,
+      platform
+    ),
+  madeDefault: (
+    version: string,
+    executablePath: string,
+    replacing: string,
+    ending: string,
+    platform?: NodeJS.Platform
+  ): OwnLine =>
+    atExecutable(
+      `Made Xrio Browser ${version}, the build this release pins, installed already at `,
+      executablePath,
+      `, the default${replacing}${ending}`,
+      platform
+    ),
+  installed: (
+    version: string,
+    executablePath: string,
+    replacing: string,
+    ending: string,
+    platform?: NodeJS.Platform
+  ): OwnLine =>
+    atExecutable(
+      `Installed Xrio Browser ${version}, the build this release pins, at `,
+      executablePath,
+      `${replacing}${ending}`,
+      platform
+    )
+}
 
 const install = Command.make("install", { config: configFlag, settings: settingsFlags }, runInstall).pipe(
   Command.withDescription(

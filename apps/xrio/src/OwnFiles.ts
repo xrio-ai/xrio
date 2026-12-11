@@ -237,6 +237,29 @@ const made = Effect.fn("OwnFiles.made")(function*(file: string, text: string) {
 })
 
 /**
+ * Why `busy`, a holder of the lock `lock` in `directory`, kept it past the
+ * wait, with the advice: the lock and its `takeover` file as paths `xrio`
+ * holds ({@link heldPath}), on `platform`, this process's by default; and
+ * the folder, which a setting can name, a text of its own, so that its
+ * cleaning keeps the advice and the lock's paths after it.
+ */
+export const busyLine = (
+  busy: string,
+  directory: string,
+  lock: string,
+  takeover: string,
+  platform: NodeJS.Platform = process.platform
+): OwnLine => [
+  `${busy} in `,
+  directory,
+  ": wait for it, or remove ",
+  heldPath(lock, platform),
+  " and ",
+  heldPath(takeover, platform),
+  " if none is"
+]
+
+/**
  * Runs `publish` while this holder alone holds the lock `name` in
  * `directory`: a file made only where none is, that holds this holder's own
  * marker, the process's id, where it can be looked for (`lockPlace`) and a
@@ -330,16 +353,7 @@ export const whileLocked = <A, E, R>(
             continue
           }
           if ((yield* Clock.currentTimeMillis) >= deadline) {
-            // The folder, which a setting can name, a text of its own, so that its cleaning keeps the advice after it.
-            return yield* problemNaming([
-              `${busy} in `,
-              directory,
-              ": wait for it, or remove ",
-              heldPath(lock),
-              " and ",
-              heldPath(takeover),
-              " if none is"
-            ])
+            return yield* problemNaming(busyLine(busy, directory, lock, takeover))
           }
           yield* Effect.sleep(Duration.millis(100))
         }

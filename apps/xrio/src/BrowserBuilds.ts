@@ -19,7 +19,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { open, realpath } from "node:fs/promises"
 import { basename, sep, win32 } from "node:path"
-import type { AutoUpdateInstall } from "xrio-contract"
+import { type AutoUpdateInstall, joinedAsWrittenOn } from "xrio-contract"
 import { joinedAsWritten } from "./Folders.ts"
 import { heldPath, type OwnLine, ownLineParts, OwnLineSchema, ownLineText } from "./Output.ts"
 import * as OwnFiles from "./OwnFiles.ts"
@@ -302,12 +302,23 @@ const isOwnPrivateFolder = Effect.fn("BrowserBuilds.isOwnPrivateFolder")(functio
 })
 
 /**
+ * `executable`, a path a release list gives inside a build's archive, with
+ * `/` between its names (`ReleaseList.Executable`), in `folder`, joined as
+ * written with `platform`'s separator, this process's by default: so that on
+ * Windows a nested executable, as `bin/chrome.exe`, is named with
+ * backslashes alone, as Windows names a path, and a line naming it can write
+ * it whole (`heldPath`).
+ */
+export const executableIn = (folder: string, executable: string, platform: string = process.platform): string =>
+  joinedAsWrittenOn(platform, folder, ...executable.split("/"))
+
+/**
  * `executable`'s path in the build folder `folder`, as the system resolves
  * it, where it is a file inside the folder this user may run, as an install
  * checks it, or why not.
  */
 const runnableIn = Effect.fn("BrowserBuilds.runnableIn")(function*(folder: string, executable: string) {
-  const path = yield* insideFolder(joinedAsWritten(folder, executable), folder, "its executable is missing")
+  const path = yield* insideFolder(executableIn(folder, executable), folder, "its executable is missing")
   yield* runnableFile(path, "its executable is not a file")
   return path
 })
@@ -1143,7 +1154,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
       catch: (error) => problem(`it could not be unpacked: ${error instanceof Error ? error.message : String(error)}`)
     })
     const executable = yield* insideFolder(
-      joinedAsWritten(unpacked, listed.executable),
+      executableIn(unpacked, listed.executable),
       top,
       "its archive holds no executable where the list says"
     )
@@ -1208,7 +1219,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
             published = true
             yield* options.whenSwitched ?? Effect.void
             return {
-              executablePath: joinedAsWritten(folder, listed.executable),
+              executablePath: executableIn(folder, listed.executable),
               current: version,
               madeCurrentByAnother: false
             }

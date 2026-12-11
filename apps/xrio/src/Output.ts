@@ -537,10 +537,14 @@ export const writeJsonAnswer = Effect.fn("Output.writeJsonAnswer")(function*<A, 
  * as the system resolved it, is written without a URL's secrets, as `xrio
  * config show` writes it. What a command was asked for, such as a page or a
  * script, goes through {@link writeOutput} as it is. A line in parts
- * writes a path `xrio` holds as {@link HeldPath} says, each as it was given.
+ * writes a path `xrio` holds as {@link HeldPath} says; where one is written
+ * whole, each text part beside it is escaped too, once cleaned
+ * (`printableLine`), so that the line, which no longer ends at the path's
+ * `#`, writes no control or format character a text it holds, as a config
+ * file's name, carries. Any other line is written as before.
  */
 export const writeOwnOutput = Effect.fn("Output.writeOwnOutput")(function*(text: OwnLine) {
-  yield* writeLine("stdout", yield* cleanedOwnLine(text, (written) => written))
+  yield* writeLine("stdout", yield* cleanedOwnLine(text, (written) => written, printableLine))
 })
 
 /**
@@ -911,14 +915,19 @@ const onOneLineShown = (text: string) => printableMessage(text, false)
  * `line`, a line of `xrio`'s own, cleaned as {@link cleanedOwnText} cleans a
  * text, after `shown`. A line in parts that holds a path, and whose every
  * path is written whole ({@link HeldPath}), has each text so cleaned by
- * itself, and each path escaped once by `printableLine`, on every writer,
+ * itself, then given to `cleanedShown`, and each path escaped once by
+ * `printableLine`, on every writer,
  * so that no control or format character it holds reaches the terminal,
  * with neither the line's cleaning nor the arguments' cut
  * ({@link ArgumentsCut}) reaching it; any other is cleaned as one text,
  * each path in its place as its line's text names it, so that off Windows
  * the line is written exactly as `xrio` wrote it before.
  */
-const cleanedOwnLine = Effect.fnUntraced(function*(line: OwnLine, shown: (written: string) => string) {
+const cleanedOwnLine = Effect.fn("Output.cleanedOwnLine")(function*(
+  line: OwnLine,
+  shown: (written: string) => string,
+  cleanedShown: (cleaned: string) => string = (cleaned) => cleaned
+) {
   if (
     typeof line === "string" || !line.some((part) => typeof part !== "string")
     || !line.every((part) => typeof part === "string" || part.whole)
@@ -927,7 +936,10 @@ const cleanedOwnLine = Effect.fnUntraced(function*(line: OwnLine, shown: (writte
   }
   const written = yield* Effect.forEach(
     line,
-    (part) => typeof part === "string" ? cleanedOwnText(part, shown) : Effect.succeed(printableLine(part.path))
+    (part) =>
+      typeof part === "string"
+        ? Effect.map(cleanedOwnText(part, shown), cleanedShown)
+        : Effect.succeed(printableLine(part.path))
   )
   // A text cut to its end ends with the mark, which a space keeps apart from a path after it.
   return written.map((part, at) =>
