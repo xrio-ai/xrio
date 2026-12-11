@@ -35,7 +35,7 @@ import {
   Schema
 } from "effect"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdtempDisposableSync, readFileSync, statSync } from "node:fs"
+import { mkdirSync, mkdtempDisposableSync, readFileSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { gzipSync } from "node:zlib"
@@ -124,9 +124,9 @@ const windowsKey = (version: string, variant: Variant) => variant.rebuilt === tr
 /**
  * A build's archive of `version` for this system: on Linux and macOS as
  * `ServedBuilds.archiveOf` makes it, a rebuild's stand-in with a line of its
- * own; on Windows a Windows build (`ServedBuilds.windowsArchiveOf`), made
- * before the tests, which carries no Persona library, as Sessions present
- * none there.
+ * own; on Windows a stand-in Windows build (`ServedBuilds.windowsArchiveOf`),
+ * made before the tests, which carries no Persona library, as Sessions
+ * present none there, though a Windows release's archive carries one.
  */
 const archiveOf = Effect.fn("AutoUpdate.test.archiveOf")(function*(version: string, variant: Variant = {}) {
   if (onWindows) {
@@ -297,7 +297,7 @@ const autoUpdateOf = (options: Engine.EngineOptions) =>
  * one: of mode `0700`, or on Windows private by its access list from the call
  * that makes it, as Storage makes one there (`AccessList.makePrivateFolder`).
  */
-const stateFolder = Effect.gen(function*() {
+const stateFolder = Effect.fn("AutoUpdate.test.stateFolder")(function*() {
   const fileSystem = yield* FileSystem.FileSystem
   const folder = join(yield* fileSystem.makeTempDirectoryScoped(), "state")
   if (onWindows) assert.isTrue(yield* AccessList.makePrivateFolder(folder))
@@ -393,7 +393,7 @@ const stoppedLine = `autoUpdate was stopped once Xrio Browser ${library} was the
  * makes it, as `xrio` makes its own folders there, since the database's step
  * refuses a folder that was already there and is not private.
  */
-const databaseFolder = Effect.gen(function*() {
+const databaseFolder = Effect.fn("AutoUpdate.test.databaseFolder")(function*() {
   const folder = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
   if (!onWindows) return `${folder}/dbip-city-lite.mmdb`
   const own = join(folder, "database")
@@ -433,8 +433,9 @@ describe("autoUpdate", () => {
   beforeEach(({ onTestFinished }) => {
     // A shared root can make launch cleanup wait for another test's launcher.
     // Keep the root short enough for browser sockets. Windows has no /tmp, and reads its temporary folder from
-    // TEMP and TMP.
-    const names = onWindows ? ["TMPDIR", "TEMP", "TMP"] : ["TMPDIR"]
+    // TEMP and TMP; there LOCALAPPDATA is the root too, whose Temp folder is the temporary folder, as a launch makes
+    // its directory, and sweeps abandoned ones, in LOCALAPPDATA's Temp folder, never then in the user's own.
+    const names = onWindows ? ["TMPDIR", "TEMP", "TMP", "LOCALAPPDATA"] : ["TMPDIR"]
     const previous = names.map((name) => process.env[name])
     const temporaryRoot = mkdtempDisposableSync(onWindows ? join(tmpdir(), "xrio-") : "/tmp/xrio-")
     // Vitest discards a setup hook's return value when the hook times out.
@@ -446,7 +447,9 @@ describe("autoUpdate", () => {
       })
       temporaryRoot.remove()
     })
-    for (const name of names) process.env[name] = temporaryRoot.path
+    const temporary = onWindows ? join(temporaryRoot.path, "Temp") : temporaryRoot.path
+    if (onWindows) mkdirSync(temporary)
+    for (const name of names) process.env[name] = name === "LOCALAPPDATA" ? temporaryRoot.path : temporary
   })
 
   // On the live clock, so that the time the default file says is compared with when the archive was asked for.
@@ -465,7 +468,7 @@ describe("autoUpdate", () => {
         }
       }])
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       // The attempt of this build under an earlier claim, as an Engine killed while it installed leaves: the next
       // claim installs all the same, and its begin removes that file.
       yield* (yield* FileSystem.FileSystem).writeFileString(`${state}/${attemptOf(list, 0, library)}`, "")
@@ -505,9 +508,9 @@ describe("autoUpdate", () => {
           asked: () => order.push("archive"),
           database: { packed: database.packed, asked: () => order.push("database") }
         }])
-        const file = yield* databaseFolder
+        const file = yield* databaseFolder()
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
-        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder())(yield* updateOf(list, library)), library)
         assert.deepStrictEqual(order, ["archive", "database"])
         assert.deepStrictEqual(readFileSync(file), database.bytes)
         const executablePath = Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))
@@ -541,10 +544,10 @@ describe("autoUpdate", () => {
         }])
         // A database of a day before, there already.
         const before = databaseOf(buildEpoch - 24 * 60 * 60)
-        const file = yield* databaseFolder
+        const file = yield* databaseFolder()
         yield* (yield* FileSystem.FileSystem).writeFile(file, before.bytes)
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
-        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder())(yield* updateOf(list, library)), library)
         assert.include(asked, "/dbip-city-lite.mmdb.gz")
         // The build is installed and the default, as autoUpdate made it, whatever the database's step did.
         assert.strictEqual(
@@ -573,12 +576,12 @@ describe("autoUpdate", () => {
           archive: yield* archiveOf(library),
           database: { packed: databaseOf().packed }
         }])
-        const file = yield* databaseFolder
+        const file = yield* databaseFolder()
         // A file no fetch put there, as one the user put in the default place, is kept where it is built later.
         const builtLater = buildEpoch + 24 * 60 * 60
         yield* (yield* FileSystem.FileSystem).writeFile(file, databaseOf(builtLater).bytes)
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
-        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder())(yield* updateOf(list, library)), library)
         assert.notInclude(asked, "/dbip-city-lite.mmdb.gz")
         assert.strictEqual(
           logged[1],
@@ -600,7 +603,7 @@ describe("autoUpdate", () => {
         database: { packed: databaseOf().packed }
       }])
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
-      assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+      assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder())(yield* updateOf(list, library)), library)
       assert.include(asked, `/${library}.tar.gz`)
       assert.notInclude(asked, "/dbip-city-lite.mmdb.gz")
       assert.strictEqual(logged.length, 1)
@@ -636,11 +639,11 @@ describe("autoUpdate", () => {
             ? Effect.andThen(fileSystem.rename(from, to), fileSystem.writeFileString(to, olderDefault))
             : fileSystem.rename(from, to)
       }
-      const file = yield* databaseFolder
+      const file = yield* databaseFolder()
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file)).pipe(
         Effect.provideService(FileSystem.FileSystem, meanwhile)
       )
-      assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+      assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder())(yield* updateOf(list, library)), library)
       assert.include(asked, `/${library}.tar.gz`)
       // Neither build's database: the older build's is that other install's to fetch.
       assert.deepStrictEqual(asked.filter((path) => path.endsWith(".mmdb.gz")), [])
@@ -671,9 +674,9 @@ describe("autoUpdate", () => {
             asked: () => Effect.runSync(Deferred.succeed(databaseAsked, undefined))
           }
         }])
-        const file = yield* databaseFolder
+        const file = yield* databaseFolder()
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
-        const state = yield* stateFolder
+        const state = yield* stateFolder()
         const installing = yield* Effect.forkChild(
           Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state))
         )
@@ -718,11 +721,11 @@ describe("autoUpdate", () => {
             )
             : fileSystem.rename(from, to)
       }
-      const file = yield* databaseFolder
+      const file = yield* databaseFolder()
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file)).pipe(
         Effect.provideService(FileSystem.FileSystem, holding)
       )
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       const installing = yield* Effect.forkChild(Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state)))
       yield* Deferred.await(reached)
       // As the release check's close interrupts the install it handed, which ends once the switch is made.
@@ -764,7 +767,7 @@ describe("autoUpdate", () => {
         const local = join(home, "AppData", "Local")
         const file = onWindows ? join(local, "xrio", "Cache", "dbip-city-lite.mmdb") : defaultDatabaseIn(home)
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
-        const state = yield* stateFolder
+        const state = yield* stateFolder()
         const installing = yield* Effect.forkChild(
           Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state))
         )
@@ -808,9 +811,9 @@ describe("autoUpdate", () => {
         asked: () => Effect.runSync(Deferred.succeed(archiveAsked, undefined)),
         database: { packed: databaseOf().packed }
       }])
-      const file = yield* databaseFolder
+      const file = yield* databaseFolder()
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       const installing = yield* Effect.forkChild(Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state)))
       yield* Deferred.await(archiveAsked)
       yield* Fiber.interrupt(installing)
@@ -825,7 +828,7 @@ describe("autoUpdate", () => {
       // The default stands for the build handed: the library's own, as another install made it.
       const { directory } = yield* withDefault(library)
       const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       // The default stands for it, which the next Engine that starts runs.
       assert.strictEqual(
         yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), state)(
@@ -860,7 +863,7 @@ describe("autoUpdate", () => {
       // As the check hands a rebuild of the build the Engine runs, the default.
       const update = { ...(yield* updateOf(list, library, library)), replacesBuild: listedBuild }
       assert.strictEqual(update.build, rebuilt)
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       assert.strictEqual(
         yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), state)(update),
         library
@@ -892,7 +895,7 @@ describe("autoUpdate", () => {
       const failing = yield* releases([
         { version: library, archive: yield* archiveOf(library), build: first, sent: yield* archiveOf(older) }
       ])
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       const autoUpdate = autoUpdateIn(yield* withAutoUpdate(optionsOf(failing.list), readsOf(true, directory)), state)
       const tried = yield* updateOf(failing.list, library)
       assert.strictEqual(tried.build, first)
@@ -971,7 +974,7 @@ describe("autoUpdate", () => {
       const archive = yield* archiveOf(library)
       // The list's SHA-256 is the archive's; what the server sends is another build's.
       const { list } = yield* releases([{ version: library, archive, sent: yield* archiveOf(older) }])
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       assert.isUndefined(
         yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), state)(
           yield* updateOf(list, library)
@@ -1008,7 +1011,7 @@ describe("autoUpdate", () => {
         const archive = yield* archiveOf(library, { library: (entry) => ({ ...entry, laterField: "laterValue" }) })
         const { list } = yield* releases([{ version: library, archive }])
         assert.isUndefined(
-          yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), yield* stateFolder)(
+          yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), yield* stateFolder())(
             yield* updateOf(list, library)
           )
         )
@@ -1034,7 +1037,7 @@ describe("autoUpdate", () => {
         const { list } = yield* releases([{ version: library, archive }])
         const autoUpdate = autoUpdateIn(
           yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)),
-          yield* stateFolder
+          yield* stateFolder()
         )
         const update = yield* updateOf(list, library)
         // Inside the Engine's telemetry, closed before the export is read, which sends what is left.
@@ -1076,7 +1079,7 @@ describe("autoUpdate", () => {
         const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
         const autoUpdate = autoUpdateIn(
           yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)),
-          yield* stateFolder
+          yield* stateFolder()
         )
         const update = yield* updateOf(list, library)
         const { folder, refused: entry } = yield* unreadableOwnLibrary
@@ -1097,7 +1100,7 @@ describe("autoUpdate", () => {
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
       const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       const fileSystem = yield* FileSystem.FileSystem
       // The default file's rename is held once the build's folder is placed, then fails, as a scanner holding the
       // file fails one.
@@ -1148,7 +1151,7 @@ describe("autoUpdate", () => {
       const sent = yield* archiveOf(older)
       const first = yield* releases([{ version: library, archive: yield* archiveOf(library), sent }])
       const second = yield* releases([{ version: library, archive: yield* archiveOf(library), sent }])
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       const install = (list: string, claim: number) =>
         Effect.flatMap(
           withAutoUpdate(optionsOf(list), readsOf(true, directory)),
@@ -1172,7 +1175,7 @@ describe("autoUpdate", () => {
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
       const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)).pipe(
         Effect.provideService(
           FileSystem.FileSystem,
@@ -1202,7 +1205,7 @@ describe("autoUpdate", () => {
           { version: later, archive: yield* archiveOf(later), sent }
         ])
         const archivesOf = (version: string) => asked.filter((path) => path === `/${version}.tar.gz`).length
-        const state = yield* stateFolder
+        const state = yield* stateFolder()
         // A, then B, then A under one claim, each by an installer of its own, as three Engines one after the other.
         for (const version of [library, later, library]) {
           const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
@@ -1242,7 +1245,7 @@ describe("autoUpdate", () => {
           { version: library, archive: yield* archiveOf(library), sent: yield* archiveOf(older) }
         ])
         const archives = () => asked.filter((path) => path.endsWith(".tar.gz")).length
-        const state = yield* stateFolder
+        const state = yield* stateFolder()
         const storage = Storage.layer(state)
         const handed: Array<number> = []
         const ended: Array<string | undefined> = []
@@ -1366,7 +1369,7 @@ describe("autoUpdate", () => {
             signing
           )
           const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
-          const state = yield* stateFolder
+          const state = yield* stateFolder()
           const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, state) }
           const checked = yield* Effect.forkChild(
             ReleaseCheck.run(releaseCheck, {
@@ -1428,7 +1431,8 @@ describe("autoUpdate", () => {
   )
 
   // On the live clock, as the release check runs in an Engine. A build newer than this release's own library is
-  // for, which it runs with the library that build carries, on Linux as on the other systems.
+  // for, whose own library the Engine loads on Linux; the test reads the stand-in build's library on Linux and
+  // macOS, whose stand-ins carry one.
   it.live(
     "installs a newer build of its major version than its own library is for, which its release check hands",
     () => {
@@ -1437,7 +1441,7 @@ describe("autoUpdate", () => {
         const { directory } = yield* withDefault(library)
         const { asked, list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
-        const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, yield* stateFolder) }
+        const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, yield* stateFolder()) }
         const checked = yield* Effect.forkChild(
           ReleaseCheck.run(releaseCheck, {
             xrioBrowser: true,
@@ -1463,7 +1467,7 @@ describe("autoUpdate", () => {
         )
         assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, later)
         // The build made the default carries a library for its own version, which an Engine of this release loads;
-        // a Windows build carries none, as Sessions present none there.
+        // the tests' Windows stand-in builds carry none.
         if (!onWindows) {
           const now = Option.getOrThrow(yield* BrowserBuilds.current(directory, releaseRuns))
           const entries = yield* SessionPool.buildLibrary(now.executablePath, later)
@@ -1526,7 +1530,7 @@ describe("autoUpdate", () => {
     () =>
       Effect.gen(function*() {
         const { directory } = yield* withDefault(older)
-        const state = yield* stateFolder
+        const state = yield* stateFolder()
         const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
         assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)), library)
@@ -1553,7 +1557,7 @@ describe("autoUpdate", () => {
     () =>
       Effect.gen(function*() {
         const { directory } = yield* withDefault(older)
-        const state = yield* stateFolder
+        const state = yield* stateFolder()
         const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
         assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)), library)
