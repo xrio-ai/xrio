@@ -492,6 +492,14 @@ const costOf = (error: FetchError | UnreadableResultsPage | PageHeld): ReadonlyA
  */
 class PageHeld extends Schema.TaggedError<PageHeld>()("PageHeld", { timeout: Timeout }) {}
 
+/**
+ * Whether a results page's Fetch ended with `error` before any attempt of it
+ * began, so that it used no Session: held by its Site's limits, or refused
+ * by the Guard. Not a `Timeout` with no `meta`, which the Search's own time
+ * gives too, its page's Fetch stopped while it may have used its Session.
+ */
+const notAttempted = (error: SearchError | PageHeld) => error._tag === "PageHeld" || error._tag === "ForbiddenTarget"
+
 /** The errors of a page asked for as the server sends it that have it asked for again as a browser builds it. */
 type SentPageError = Blocked | UnreadableResultsPage | NavigationFailed | Timeout
 
@@ -853,19 +861,35 @@ export const make = Effect.fn("Searcher.make")(function*(
         const until = Monotonic.at(
           Math.min(run.time.deadline, now + Math.floor(run.time.timeoutMs * sentPageShare))
         )
-        const taken = yield* Effect.result(takeSession(backend.name, query.country, until - now))
-        if (Result.isFailure(taken)) {
-          yield* Effect.logDebug("A Search's Session could not be had for its page as sent").pipe(
-            Effect.annotateLogs({ backend: backend.name, reason: taken.failure.reason })
+        const unprepared = (reason: string) =>
+          Effect.andThen(
+            Effect.logDebug("A Search's Session could not be had for its page as sent").pipe(
+              Effect.annotateLogs({ backend: backend.name, reason })
+            ),
+            Effect.as(degraded(backend, query, "sent", "unprepared"), {
+              _tag: "Degraded" as const,
+              reason: "unprepared" as const,
+              attempts: 0,
+              status: 0
+            })
           )
-          return yield* Effect.as(degraded(backend, query, "sent", "unprepared"), {
-            _tag: "Degraded" as const,
-            reason: "unprepared" as const,
-            attempts: 0,
-            status: 0
-          })
+        // Waited for only as long as leaves the page's Fetch the least time a
+        // Fetch can be given, within the page's share, so that the pages a
+        // browser builds after it keep the rest of the Search's time.
+        const taken = yield* Effect.result(takeSession(backend.name, query.country, until - now - minPageTimeMs))
+        if (Result.isFailure(taken)) return yield* unprepared(taken.failure.reason)
+        const session = taken.success
+        if (until - (yield* Monotonic.nowExact) < minPageTimeMs) {
+          // Unused, it waits for the next Search as it was.
+          yield* session.keep
+          return yield* unprepared("its page's share of the Search's time was spent")
         }
-        return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, session: taken.success })
+        return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, session }).pipe(
+          // A Fetch that made no attempt, as one its Site's limits held or the
+          // Guard refused, never used the Session, which then waits for the
+          // next Search as it was, rather than being renewed for nothing.
+          Effect.tapError((error) => notAttempted(error) ? session.keep : Effect.void)
+        )
       }))
     // A page read as the server sent it that the site refused, that its
     // Fetch refused to read, that its Fetch could not load, as when the

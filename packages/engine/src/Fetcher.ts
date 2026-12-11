@@ -159,7 +159,7 @@ export interface LentSessionOptions {
 }
 
 /**
- * A Session lent to a Fetch's first attempt (`FetchOptions.session`), with
+ * A Session lent to a Fetch's first attempt (`LentSessionOptions.session`), with
  * what the Fetch counts of its use: its lender made it, and its lender
  * closes it.
  */

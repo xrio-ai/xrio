@@ -5,6 +5,7 @@ import type { CountryCode, SearchBackendName } from "xrio-contract"
 import type { LentSession } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
 import type { Session, SessionPool, SessionUsage } from "./SessionPool.ts"
+import * as UrlNaming from "./UrlNaming.ts"
 
 /**
  * How many Searches one Session serves before it is renewed, so that no
@@ -34,8 +35,11 @@ export class SearchSessionUnavailable extends Schema.TaggedError<SearchSessionUn
  * decides (`make`), so that its rules can be held to a stand-in.
  */
 export interface Lender<S, E> {
-  /** Prepares a Session that leaves from `country`, or from where Sessions leave by default, in the scope it lives in. */
-  readonly prepare: (country: CountryCode | undefined) => Effect.Effect<S, E, Scope.Scope>
+  /**
+   * Prepares a Session for `backend` that leaves from `country`, or from
+   * where Sessions leave by default, in the scope it lives in.
+   */
+  readonly prepare: (country: CountryCode | undefined, backend: SearchBackendName) => Effect.Effect<S, E, Scope.Scope>
   /**
    * Readies a Session a Search has used for the next one, with nothing of
    * the pages before it kept but its connections, in the scope it lives in.
@@ -110,43 +114,57 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E>(lender: Len
   // on the browser, which a Search's answer never does.
   const close = (held: Held<S>) => Effect.asVoid(Effect.forkIn(Scope.close(held.scope, Exit.void), scope))
 
-  // Waiting in its place, until its time ends while no Search takes it.
-  const ready = (backend: SearchBackendName, held: Held<S>) => {
-    places.set(backend, { _tag: "Ready", held })
-  }
+  // Whether `held`'s time has ended (`keptForMs`).
+  const ended = (held: Held<S>) => Effect.map(Monotonic.now, (now) => now >= held.until)
 
   // Once a preparation is done: its Session goes to the Search that claimed
-  // it, or else waits in its backend's place, if that place still holds the
-  // preparation, and is closed if not.
-  const settle = (backend: SearchBackendName, preparation: Preparation<S, E>, exit: Exit.Exit<Held<S>, E>) =>
-    locked(Effect.suspend(() => {
-      preparation.done = true
-      const place = placeOf(backend)
-      const holds = place._tag === "Preparing" && place.preparation === preparation
-      if (holds) places.set(backend, empty)
-      if (preparation.claimed || Exit.isFailure(exit)) {
-        return Exit.isFailure(exit)
-          ? Effect.logDebug("A Search's Session could not be prepared ahead").pipe(
+  // it; or else waits in its backend's place, if that place still holds the
+  // preparation and the Session's time has not ended, as it can have while
+  // it was readied; and is closed if not.
+  const settle = Effect.fn("SearchSessions.settle")(
+    function*(backend: SearchBackendName, preparation: Preparation<S, E>, exit: Exit.Exit<Held<S>, E>) {
+      yield* locked(Effect.gen(function*() {
+        preparation.done = true
+        const place = placeOf(backend)
+        const holds = place._tag === "Preparing" && place.preparation === preparation
+        if (holds) places.set(backend, empty)
+        if (Exit.isFailure(exit)) {
+          yield* Effect.logDebug("A Search's Session could not be prepared ahead").pipe(
             Effect.annotateLogs({ backend, cause: exit.cause })
           )
-          : Effect.void
-      }
-      if (holds) {
-        ready(backend, exit.value)
-        return Effect.void
-      }
-      return close(exit.value)
-    }))
+          return
+        }
+        if (preparation.claimed) return
+        if (holds && !(yield* ended(exit.value))) places.set(backend, { _tag: "Ready", held: exit.value })
+        else yield* close(exit.value)
+      }))
+    }
+  )
 
-  // Starts making `held`, or a new Session when none is given, ready for
-  // `backend`'s next Search, in a fiber of the keeper's. Called with the lock held.
-  const start = (backend: SearchBackendName, country: CountryCode | undefined, from?: Held<S>) =>
-    Effect.gen(function*() {
+  // A Session whose time ended while it waited for a Search is closed, and
+  // nothing is prepared in its place until a Search asks.
+  const expire = Effect.fn("SearchSessions.expire")(function*(backend: SearchBackendName, held: Held<S>) {
+    yield* locked(Effect.gen(function*() {
+      const place = placeOf(backend)
+      if (place._tag !== "Ready" || place.held !== held) return
+      places.set(backend, empty)
+      yield* Effect.logDebug("A Search's Session reached its time while it waited, so it is closed").pipe(
+        Effect.annotateLogs({ backend })
+      )
+      yield* close(held)
+    }))
+  })
+
+  // Starts making `from`, or a new Session when none is given, ready for
+  // `backend`'s next Search, in a fiber of the keeper's, in `backend`'s
+  // place. Called with the lock held.
+  const start = Effect.fn("SearchSessions.start")(
+    function*(backend: SearchBackendName, country: CountryCode | undefined, from?: Held<S>) {
       const making: Effect.Effect<Held<S>, E> = from === undefined
         ? Effect.gen(function*() {
           const until = Monotonic.after(yield* Monotonic.now, keptForMs)
           const own = yield* Scope.fork(scope)
-          const session = yield* lender.prepare(country).pipe(
+          const session = yield* lender.prepare(country, backend).pipe(
             Scope.provide(own),
             Effect.onError(() => Scope.close(own, Exit.void))
           )
@@ -181,93 +199,78 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E>(lender: Len
       places.set(backend, { _tag: "Preparing", preparation })
       yield* Latch.open(recorded)
       return preparation
-    })
-
-  // A Session whose time ended while it waited for a Search is closed, and
-  // nothing is prepared in its place until a Search asks.
-  const expire = (backend: SearchBackendName, held: Held<S>) =>
-    locked(Effect.suspend(() => {
-      const place = placeOf(backend)
-      if (place._tag !== "Ready" || place.held !== held) return Effect.void
-      places.set(backend, empty)
-      return Effect.andThen(
-        Effect.logDebug("A Search's Session reached its time while it waited, so it is closed").pipe(
-          Effect.annotateLogs({ backend })
-        ),
-        close(held)
-      )
-    }))
+    }
+  )
 
   // After a Search that took `held`: kept, readied for the next, when the
   // Search kept it within its Searches and its time; otherwise closed, and
   // the next prepared at once.
-  const giveBack = (backend: SearchBackendName, held: Held<S>, kept: boolean) =>
-    locked(Effect.gen(function*() {
-      const now = yield* Monotonic.now
-      const keeps = kept && held.served < searchesPerSession && now < held.until
-      if (keeps && placeOf(backend)._tag === "Empty") {
-        yield* start(backend, held.country, held)
-        return
-      }
-      if (!keeps) {
-        yield* Effect.logDebug("A Search's Session is renewed").pipe(
-          Effect.annotateLogs({
-            backend,
-            reason: !kept ? "not kept" : held.served >= searchesPerSession ? "searches" : "time"
-          })
-        )
-      }
-      yield* close(held)
-      if (placeOf(backend)._tag === "Empty") yield* start(backend, held.country)
-    }))
+  const giveBack = Effect.fn("SearchSessions.giveBack")(
+    function*(backend: SearchBackendName, held: Held<S>, kept: boolean) {
+      yield* locked(Effect.gen(function*() {
+        const timeEnded = yield* ended(held)
+        const keeps = kept && held.served < searchesPerSession && !timeEnded
+        if (keeps && placeOf(backend)._tag === "Empty") {
+          yield* start(backend, held.country, held)
+          return
+        }
+        if (!keeps) {
+          yield* Effect.logDebug("A Search's Session is renewed").pipe(
+            Effect.annotateLogs({
+              backend,
+              reason: !kept ? "not kept" : held.served >= searchesPerSession ? "searches" : "time"
+            })
+          )
+        }
+        yield* close(held)
+        if (placeOf(backend)._tag === "Empty") yield* start(backend, held.country)
+      }))
+    }
+  )
 
   // Stops waiting for `preparation`, as a Search that gave up on it: once
   // done, its Session waits in its backend's place, unless that holds
-  // another, and is closed; else it is left to finish there, or stopped
-  // when that place holds another.
-  const unclaim = (backend: SearchBackendName, preparation: Preparation<S, E>) =>
-    locked(Effect.gen(function*() {
-      if (!preparation.claimed) return
-      preparation.claimed = false
-      const free = placeOf(backend)._tag === "Empty"
-      if (!preparation.done) {
-        if (free) places.set(backend, { _tag: "Preparing", preparation })
-        else yield* Effect.forkIn(Fiber.interrupt(preparation.fiber), scope)
-        return
-      }
-      const exit = yield* Fiber.await(preparation.fiber)
-      if (Exit.isFailure(exit)) return
-      if (free) ready(backend, exit.value)
-      else yield* close(exit.value)
-    }))
+  // another or its time has ended, and is closed; else it is left to finish
+  // there, or stopped when that place holds another.
+  const unclaim = Effect.fn("SearchSessions.unclaim")(
+    function*(backend: SearchBackendName, preparation: Preparation<S, E>) {
+      yield* locked(Effect.gen(function*() {
+        if (!preparation.claimed) return
+        preparation.claimed = false
+        const free = placeOf(backend)._tag === "Empty"
+        if (!preparation.done) {
+          if (free) places.set(backend, { _tag: "Preparing", preparation })
+          else yield* Effect.forkIn(Fiber.interrupt(preparation.fiber), scope)
+          return
+        }
+        const exit = yield* Fiber.await(preparation.fiber)
+        if (Exit.isFailure(exit)) return
+        if (free && !(yield* ended(exit.value))) places.set(backend, { _tag: "Ready", held: exit.value })
+        else yield* close(exit.value)
+      }))
+    }
+  )
 
-  /**
-   * Takes `backend`'s Session for a Search that leaves from `country`: the
-   * one waiting for it, when it leaves from there and its time has not
-   * ended; the one being made ready for it, once ready; or else a new one,
-   * any other closed. Waits at most `maxWaitMs`, and fails with
-   * `SearchSessionUnavailable` past it, or when it cannot be prepared: one
-   * still being prepared then is left to wait for the next Search.
-   */
-  const take = (backend: SearchBackendName, country: CountryCode | undefined, maxWaitMs: number) =>
-    Effect.gen(function*() {
-      const found = yield* locked(Effect.gen(function*() {
+  // Claims `backend`'s Session for `country`: the one waiting, when it
+  // leaves from there and its time has not ended; or the one being made
+  // ready for it; or else a new one, any other closed.
+  const claim = Effect.fn("SearchSessions.claim")(
+    function*(backend: SearchBackendName, country: CountryCode | undefined) {
+      return yield* locked(Effect.gen(function*() {
         const place = placeOf(backend)
-        const now = yield* Monotonic.now
         if (place._tag === "Ready") {
           places.set(backend, empty)
-          if (place.held.country === country && now < place.held.until) {
+          if (place.held.country === country && !(yield* ended(place.held))) {
             return { _tag: "Held" as const, held: place.held }
           }
           yield* close(place.held)
         }
         if (place._tag === "Preparing" && !place.preparation.claimed) {
+          places.set(backend, empty)
           if (place.preparation.country === country) {
             place.preparation.claimed = true
-            places.set(backend, empty)
             return { _tag: "Preparing" as const, preparation: place.preparation }
           }
-          places.set(backend, empty)
           yield* Effect.forkIn(Fiber.interrupt(place.preparation.fiber), scope)
         }
         const preparation = yield* start(backend, country)
@@ -275,29 +278,61 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E>(lender: Len
         places.set(backend, empty)
         return { _tag: "Preparing" as const, preparation }
       }))
-      const held = found._tag === "Held" ? found.held : yield* Fiber.join(found.preparation.fiber).pipe(
-        Effect.timeoutOption(Duration.millis(Math.max(0, maxWaitMs))),
-        Effect.mapError((error) =>
-          new SearchSessionUnavailable({ reason: `it could not be prepared: ${String(error)}` })
-        ),
-        Effect.flatMap(Option.match({
-          onNone: () => Effect.fail(new SearchSessionUnavailable({ reason: "it was not prepared in its time" })),
-          onSome: Effect.succeed
-        })),
-        Effect.onExit((exit) => Exit.isSuccess(exit) ? Effect.void : unclaim(backend, found.preparation))
-      )
-      held.served++
-      let kept = false
-      yield* Effect.addFinalizer(() => giveBack(backend, held, kept))
-      const taken: Taken<S> = {
-        session: held.session,
-        first: held.served === 1,
-        keep: Effect.sync(() => {
-          kept = true
+    }
+  )
+
+  /**
+   * Takes `backend`'s Session for a Search that leaves from `country`, as
+   * `claim` finds it, once ready. Waits at most `maxWaitMs`, and fails with
+   * `SearchSessionUnavailable` past it, or when it cannot be prepared: one
+   * still being prepared then is left to wait for the next Search. One
+   * whose time ended while it was readied is renewed, and the Search waits
+   * for the new one in what is left of its time. Each Session taken is given
+   * back as the scope it was taken in closes, however the Search ends: the
+   * Search holds it from the moment it leaves the keeper's place, since
+   * nothing between can be interrupted.
+   */
+  const take = Effect.fn("SearchSessions.take")(
+    function*(backend: SearchBackendName, country: CountryCode | undefined, maxWaitMs: number) {
+      const until = Monotonic.after(yield* Monotonic.now, maxWaitMs)
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function*() {
+          for (;;) {
+            const found = yield* claim(backend, country)
+            const held = found._tag === "Held" ? found.held : yield* restore(
+              Fiber.join(found.preparation.fiber).pipe(
+                Effect.timeoutOption(Duration.millis(Math.max(0, until - (yield* Monotonic.now))))
+              )
+            ).pipe(
+              Effect.mapError((error) =>
+                new SearchSessionUnavailable({ reason: `it could not be prepared: ${String(error)}` })
+              ),
+              Effect.flatMap(Option.match({
+                onNone: () => Effect.fail(new SearchSessionUnavailable({ reason: "it was not prepared in its time" })),
+                onSome: Effect.succeed
+              })),
+              Effect.onExit((exit) => Exit.isSuccess(exit) ? Effect.void : unclaim(backend, found.preparation))
+            )
+            if (yield* ended(held)) {
+              yield* giveBack(backend, held, false)
+              continue
+            }
+            held.served++
+            let kept = false
+            yield* Effect.addFinalizer(() => giveBack(backend, held, kept))
+            const taken: Taken<S> = {
+              session: held.session,
+              first: held.served === 1,
+              keep: Effect.sync(() => {
+                kept = true
+              })
+            }
+            return taken
+          }
         })
-      }
-      return taken
-    })
+      )
+    }
+  )
 
   return { take }
 })
@@ -334,9 +369,22 @@ type PoolError = Effect.Error<ReturnType<SessionPool["Service"]["fresh"]>> | Cdp
  * page held as `http` Mode holds it runs nothing, so what it can leave is
  * its responses' cookies and their place in the cache. The page opened
  * ahead goes to the Session's next `openPage`, whose scope then closes it.
+ *
+ * A Session is prepared and readied as a Fetch told that its URL is the
+ * caller's text is run (`FetchOptions.urlHoldsCallerText`): not traced, and
+ * under a naming that names its backend's results page's origin alone, which
+ * its route keeps for its whole life, so that what its connections log of a
+ * later page, as a host a redirect wrote the query into, names nothing a
+ * site chose.
  */
 export const poolLender = (pool: SessionPool["Service"], originOf: (backend: SearchBackendName) => string) => {
   const holders = new WeakMap<Session, { ahead: PageAhead | undefined }>()
+  // As a Fetch of the caller's text runs, for `backend`'s results page.
+  const asCallerText = (backend: SearchBackendName) => <A, E2, R>(effect: Effect.Effect<A, E2, R>) =>
+    effect.pipe(
+      Effect.withTracerEnabled(false),
+      Effect.provideService(UrlNaming.Current, UrlNaming.callerText(originOf(backend)))
+    )
   const openAhead = Effect.fn("SearchSessions.openAhead")(function*(session: Session, clearing?: SearchBackendName) {
     const holder = holders.get(session)
     if (holder === undefined) return
@@ -352,7 +400,7 @@ export const poolLender = (pool: SessionPool["Service"], originOf: (backend: Sea
     holder.ahead = { page, scope }
   })
   const lender: Lender<PooledSession, PoolError> = {
-    prepare: (country) =>
+    prepare: (country, backend) =>
       Effect.gen(function*() {
         const fresh = yield* pool.fresh(country === undefined ? {} : { country })
         const holder: { ahead: PageAhead | undefined } = { ahead: undefined }
@@ -369,8 +417,8 @@ export const poolLender = (pool: SessionPool["Service"], originOf: (backend: Sea
         holders.set(session, holder)
         yield* openAhead(session)
         return { session, prepared: { transferred: yield* fresh.transferred, browserMs: yield* fresh.browserMs } }
-      }),
-    refresh: ({ session }, backend) => openAhead(session, backend)
+      }).pipe(asCallerText(backend)),
+    refresh: ({ session }, backend) => openAhead(session, backend).pipe(asCallerText(backend))
   }
   return lender
 }

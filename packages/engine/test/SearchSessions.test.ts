@@ -21,10 +21,13 @@ interface Lent {
 
 /**
  * A keeper on a stand-in lender whose Sessions are numbered from 1 as it
- * prepares them, each preparation waiting for `gate` when given, or failing
- * while `failing` is set; it records what it did.
+ * prepares them, each preparation waiting for `gate` and each readying for
+ * `refreshGate` when given, or failing while `failing` is set; it records
+ * what it did.
  */
-const keeper = Effect.fn("test.keeper")(function*(options: { gate?: Latch.Latch; failing?: { on: boolean } } = {}) {
+const keeper = Effect.fn("test.keeper")(function*(
+  options: { gate?: Latch.Latch; refreshGate?: Latch.Latch; failing?: { on: boolean } } = {}
+) {
   const lent: Lent = { prepared: [], refreshed: [], closed: [] }
   const lender: SearchSessions.Lender<number, string> = {
     prepare: (country) =>
@@ -41,9 +44,12 @@ const keeper = Effect.fn("test.keeper")(function*(options: { gate?: Latch.Latch;
         return id
       }),
     refresh: (id) =>
-      Effect.sync(() => {
-        lent.refreshed.push(id)
-      })
+      Effect.andThen(
+        options.refreshGate === undefined ? Effect.void : options.refreshGate.await,
+        Effect.sync(() => {
+          lent.refreshed.push(id)
+        })
+      )
   }
   const made = yield* SearchSessions.make(lender)
   return { lent, take: made.take }
@@ -192,6 +198,53 @@ describe("SearchSessions", () => {
       if (Result.isFailure(ended)) assert.include(ended.failure.reason, "it could not be prepared")
       failing.on = false
       assert.strictEqual((yield* searchWith(take, { keep: true })).session, 1)
+    }))
+
+  it.effect("closes a Session whose time ends while it is readied, and prepares none until a Search asks", () =>
+    Effect.gen(function*() {
+      const refreshGate = Latch.makeUnsafe(true)
+      const { lent, take } = yield* keeper({ refreshGate })
+      yield* searchWith(take, { keep: true })
+      // Kept by a Search that ends just before its time does; readied across it.
+      yield* TestClock.adjust(SearchSessions.keptForMs - 10)
+      yield* Latch.close(refreshGate)
+      yield* searchWith(take, { keep: true })
+      yield* TestClock.adjust("1 second")
+      yield* Latch.open(refreshGate)
+      yield* settle
+      assert.deepStrictEqual(lent.closed, [1])
+      assert.strictEqual(lent.prepared.length, 1)
+    }))
+
+  it.effect("renews a Session whose time ended while it was readied for a Search waiting for it", () =>
+    Effect.gen(function*() {
+      const refreshGate = Latch.makeUnsafe(true)
+      const { lent, take } = yield* keeper({ refreshGate })
+      yield* searchWith(take, { keep: true })
+      yield* TestClock.adjust(SearchSessions.keptForMs - 10)
+      yield* Latch.close(refreshGate)
+      yield* searchWith(take, { keep: true })
+      const waiting = yield* Effect.scoped(take("bing", undefined, 5_000)).pipe(Effect.forkChild)
+      yield* TestClock.adjust("1 second")
+      yield* Latch.open(refreshGate)
+      const taken = yield* Fiber.join(waiting)
+      // Not the Session past its time, but the one prepared in its place.
+      assert.strictEqual(taken.session, 2)
+      assert.deepStrictEqual(lent.closed, [1])
+    }))
+
+  it.effect("leaves the Session a Search stopped waiting for to the next Search", () =>
+    Effect.gen(function*() {
+      const gate = Latch.makeUnsafe(false)
+      const { lent, take } = yield* keeper({ gate })
+      const waiting = yield* Effect.scoped(take("bing", undefined, 5_000)).pipe(Effect.forkChild)
+      yield* settle
+      yield* Fiber.interrupt(waiting)
+      yield* Latch.open(gate)
+      yield* settle
+      assert.strictEqual((yield* searchWith(take, { keep: true })).session, 1)
+      assert.strictEqual(lent.prepared.length, 1)
+      assert.deepStrictEqual(lent.closed, [])
     }))
 
   it.effect("closes every Session it holds as its scope closes", () =>
