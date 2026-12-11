@@ -517,11 +517,11 @@ describe("xrio's own text", () => {
       assert.strictEqual(stderr, `xrio: No Screenshot written for https://shop.example/p${cut}\n`)
     }))
 
-  it.effect("writes a drive-absolute path xrio holds on Windows whole and escaped, past the cut of a URL's secrets and the arguments' cut, and cleans the rest of its line", () =>
+  it.effect("writes a path xrio holds from a Windows drive's root whole and escaped, past the cut of a URL's secrets and the arguments' cut, and cleans the rest of its line", () =>
     Effect.gen(function*() {
-      // A Windows path's drive reads as a URL's scheme, so the line's cleaning would cut the path at its `#` and `?`;
-      // Windows lets no name hold a `:` or a `?`, so a drive-absolute path with no `:` after the drive's holds no URL.
-      for (const path of ["C:\\Keys#2026\\clients.key", "C:/Keys#2026/clients.key", "c:\\Keys\\a#b\\.xrio-0a1b\\key"]) {
+      // A Windows path's drive reads as a URL's scheme, so the line's cleaning would cut the path at its `#`; with
+      // backslashes alone and no `:`, `?`, `*` or `@` after the drive, it holds no other scheme, authority or query.
+      for (const path of ["C:\\Keys#2026\\clients.key", "c:\\Keys\\a#b\\.xrio-0a1b\\key"]) {
         const { stderr } = yield* written(
           warn(["a new key is in ", heldPath(path, "win32"), `, of mode 0600, and ${named} too`]).pipe(
             Effect.provideService(ArgumentsCut, argumentsCut(["key", "new", path]))
@@ -549,6 +549,11 @@ describe("xrio's own text", () => {
         // the first `user:` as a scheme with no authority, so it cuts the query alone, as for any line.
         ["user:pw@host/x?token=QUERYSECRET4821", "win32"],
         ["C:\\work\\user:pw@host\\x?token=QUERYSECRET4821", "win32"],
+        // An authority after the drive, a query, a forward slash, and user info in a folder's name.
+        ["C://reader@example.invalid/key?token=QUERYSECRET4821#frag", "win32"],
+        ["C:/keys/file?token=QUERYSECRET4821", "win32"],
+        ["C:/Keys#2026/clients.key", "win32"],
+        ["C:\\Keys\\a@b\\k", "win32"],
         // A relative URL-like target, resolved under a drive.
         ["C:\\work\\https:\\user:PASSWORDSECRET2207@host\\c?token=QUERYSECRET4821", "win32"],
         // A drive-absolute path off Windows, cleaned as before.

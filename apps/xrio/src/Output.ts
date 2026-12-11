@@ -831,15 +831,16 @@ export const endWith = (message: string, code: number) => failToStart(message, r
  * A path `xrio` holds, as a part of a line of its own ({@link OwnLine}): a
  * local file's name it made, or was given as the file to write, never a URL
  * it fetched. The cleaning of a URL's secrets reads any `word:` as a scheme,
- * so a Windows path's drive, as `C:`, would cut the path at its first `#` or
- * `?`, and the user could not find what was or was not written. So on
- * Windows a path that is drive-absolute, a letter, `:`, then `\` or `/`,
- * with no other `:` after the drive's, is written whole, escaped as
- * `printableLine` escapes it (`whole`): Windows does not let a file's or a
- * folder's name hold a `:`, a `?` or a `*`, so no such path holds a URL's
- * scheme, user info or query. Any other path, and every path off Windows,
- * a prefix the user gave included, as `https://user:pw@host/…`, is cleaned
- * with the rest of its line, as any text of `xrio`'s is.
+ * so a Windows path's drive, as `C:`, would cut the path at its first `#`,
+ * and the user could not find what was or was not written. So on Windows a
+ * path that is a letter, `:` and `\`, as Windows resolves a path, followed
+ * by no `:`, `?`, `*`, `@` or `/`, is written whole, escaped as
+ * `printableLine` escapes it (`whole`): with no second scheme, no slash to
+ * start an authority, no user info and no query, the cleaning would cut
+ * nothing from it but at a `#`, which a Windows name may hold. Any other
+ * path, and every path off Windows, a prefix the user gave included, as
+ * `https://user:pw@host/…` or `C://user@host/…`, is cleaned with the rest
+ * of its line, as any text of `xrio`'s is.
  */
 export interface HeldPath {
   readonly _tag: "HeldPath"
@@ -847,8 +848,8 @@ export interface HeldPath {
   readonly whole: boolean
 }
 
-/** A drive-absolute Windows path, with no `:` after the drive's. */
-const driveAbsolute = /^[a-z]:[\\/][^:]*$/iu
+/** A Windows path from a drive's root, with backslashes, and no `:`, `?`, `*`, `@` or `/` after its drive. */
+const driveAbsolute = /^[a-z]:\\[^:?*@/]*$/iu
 
 /** `path` as a path `xrio` holds ({@link HeldPath}), on `platform`, this process's by default. */
 export const heldPath = (path: string, platform: NodeJS.Platform = process.platform): HeldPath => ({
@@ -870,8 +871,8 @@ const onOneLineShown = (text: string) => printableMessage(text, false)
  * Writes `message` as a line of `xrio`'s on standard error, as a warning that
  * does not end the fetch: a text cleaned as {@link cleanedOwnText} cleans
  * one. A line in parts whose every path is written whole ({@link HeldPath})
- * has each text so cleaned by itself, and each path escaped by
- * `printableLine` alone, with neither the line's cleaning nor the
+ * has each text so cleaned by itself, a reason in it included, and each
+ * path escaped by `printableLine` alone, with neither the line's cleaning nor the
  * arguments' cut ({@link ArgumentsCut}) reaching it; any other is cleaned
  * as one text, its paths in their places. When standard error cannot take
  * it, it fails with `Exit` as for an internal failure, as `writeLine` does,
