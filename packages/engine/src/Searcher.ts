@@ -777,7 +777,13 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * it ends the Search. When the site refused the page as the server sent it
    * and its Site's limits, as the site's `Retry-After`, hold the page a
    * browser builds past the Search's time (`PageHeld`), the Search ends with
-   * that refusal.
+   * that refusal. A stated limit: a backend's page as sent on another host
+   * than its page a browser builds, as a page without scripts can be, is
+   * still of the same Site when the two share a registrable domain, so a
+   * refusal of it that the caller's politeness settings honor, as a 429 with
+   * `Retry-After`, holds the page a browser builds as well, which the Search
+   * would otherwise have asked for at once; asking that Site again within its
+   * `Retry-After` would not follow its limits.
    */
   const readPage = Effect.fn("Searcher.readPage")(function*(
     backend: SearchBackend,
@@ -810,8 +816,9 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // of the Search's, is asked for again as a browser builds it. A `Timeout`
     // the Search's own deadline gave leaves the page a browser builds no time,
     // so that the Search ends with `Timeout` all the same. Any other error
-    // ends the Search. It runs no actions: what the server sends runs no
-    // script, and holds no button to press.
+    // ends the Search. It runs no actions, which `http` Mode refuses: a page
+    // read as the server sent it runs no script, and a backend's page without
+    // scripts asks for its next results by a form the Search does not send.
     const asSent = (at: HttpUrl) =>
       fetchPage(backend, query, at, [], soFar, run, "sent").pipe(
         // Held by its Site's limits, it ran out of its own time as any other.

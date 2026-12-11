@@ -170,6 +170,9 @@ const regionAsked = (country: CountryCode | undefined, language: SearchLanguage 
  */
 const liteUrl = "https://lite.duckduckgo.com/lite/"
 
+/** Whether `query` holds a bang: a word led by `!`, alone or before the name of the site it sends the client to. */
+const holdsBang = (query: string) => /(?:^|\s)!/u.test(query.normalize("NFKC"))
+
 /** The most organic results the page without scripts holds, as measured: ten, beside its advertisements. */
 const litePageHolds = 10
 
@@ -178,12 +181,16 @@ const litePageHolds = 10
  * for (`kl`), which the page offers as the other does; `undefined` when that
  * asks for none. As measured, the page with scripts then takes the region
  * from the Session's Exit IP, and the one without names "all regions"
- * instead, so it would not answer as the other does. The page's language is
- * not asked for: it shows no part a language changes, as related searches.
+ * instead, so it would not answer as the other does. `undefined` too for a
+ * query that holds a bang, a word led by `!`, as `!w`, which the engine
+ * answers by sending the client on to another site rather than with its
+ * results, so that such a query takes the page with scripts, as before. The
+ * page's language is not asked for: it shows no part a language changes, as
+ * related searches.
  */
 const litePageUrl = ({ country, language, query }: PageQuery): URL | undefined => {
   const region = regionAsked(country, language)
-  if (region === undefined) return undefined
+  if (region === undefined || holdsBang(query)) return undefined
   const url = new URL(liteUrl)
   url.searchParams.set("q", query)
   url.searchParams.set("kl", region)

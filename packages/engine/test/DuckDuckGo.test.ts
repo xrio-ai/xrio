@@ -350,6 +350,9 @@ const liteUrlFor = (country?: string, language?: string) => {
   })
 }
 
+/** A row a page without scripts shows, drawn: an advertisement or a result, with or without each of its parts. */
+const LiteRow = Schema.Struct({ sponsored: Schema.Boolean, snippet: Schema.Boolean, displayedUrl: Schema.Boolean })
+
 describe("The DuckDuckGo backend's page without scripts", () => {
   it("holds ten results as the server sends it", () => {
     assert.isTrue(duckDuckGo.readsSentPage && duckDuckGo.sentPageHolds === 10)
@@ -368,6 +371,25 @@ describe("The DuckDuckGo backend's page without scripts", () => {
     assert.isUndefined(liteUrlFor())
     assert.isUndefined(liteUrlFor(undefined, "fr-US"))
     assert.isUndefined(liteUrlFor("SL"))
+  })
+
+  it("asks for no page for a query that holds a bang, which the engine answers by sending the client elsewhere", () => {
+    if (!duckDuckGo.readsSentPage) throw new Error("The backend reads its page without scripts as the server sent it")
+    const urlOf = (query: string) =>
+      duckDuckGo.sentPageUrl({ query, page: 0, country: Schema.decodeSync(CountryCode)("US") })
+    for (
+      const query of [
+        "!w night trains",
+        "night trains !w",
+        "! night trains",
+        "night trains\u3000!w",
+        "night trains ！w"
+      ]
+    ) {
+      assert.isUndefined(urlOf(query), query)
+    }
+    // A `!` within or after a word is no bang.
+    for (const query of ["night trains!", "night!trains", "yahoo! mail"]) assert.isDefined(urlOf(query), query)
   })
 
   it("reads each part of a result it shows, leaving advertisements out, and that no other page follows", () => {
@@ -430,6 +452,44 @@ describe("The DuckDuckGo backend's page without scripts", () => {
     })
     assert.deepStrictEqual(readingLite({}), { _tag: "Unrecognized" })
   })
+
+  it.prop(
+    "reads every organic row in order, each with its own snippet and displayed URL, whatever rows it shows",
+    [Schema.Array(LiteRow).check(Schema.isMaxLength(12))],
+    ([drawn]) => {
+      const rows = drawn.map(({ displayedUrl, snippet, sponsored }, index) => ({
+        sponsored,
+        result: {
+          title: `Result ${index}`,
+          url: `https://example.com/${index}?from=${sponsored ? "ad" : "search"}`,
+          ...(snippet ? { snippet: `About result ${index}.` } : {}),
+          ...(displayedUrl ? { displayedUrl: `example.com/${index}` } : {})
+        }
+      }))
+      const organic = rows.filter((row) => !row.sponsored).map((row) => row.result)
+      const read = readingLite({ rows })
+      if (organic.length === 0) {
+        assert.deepStrictEqual(read, { _tag: "Unrecognized" })
+        return
+      }
+      assert.strictEqual(read._tag, "Results")
+      const results = read._tag === "Results" ? read.results : []
+      assert.deepStrictEqual(
+        results.map((result) => ({
+          title: result.title,
+          url: duckDuckGo.unwrap(result.link, litePageUrl)?.href,
+          snippet: result.snippet,
+          displayedUrl: result.displayedUrl
+        })),
+        organic.map((result) => ({
+          title: result.title,
+          url: result.url,
+          snippet: result.snippet,
+          displayedUrl: result.displayedUrl
+        }))
+      )
+    }
+  )
 
   it("reads a page whose search box shows another query as degraded, but for a query that uses search syntax", () => {
     const shown = [{ title: "Lanterns", url: "https://example.com/lanterns" }]

@@ -147,6 +147,8 @@ export interface LitePage {
   readonly results?: ReadonlyArray<ShownResult>
   /** Advertisements, shown above the results in rows of their own, as the engine shows them. */
   readonly ads?: ReadonlyArray<ShownResult>
+  /** Results and advertisements in the order given, in place of `ads` and `results`. */
+  readonly rows?: ReadonlyArray<{ readonly result: ShownResult; readonly sponsored: boolean }>
   /** Shown in place of results, as the engine says it found nothing for the query its heading names. */
   readonly nothingFoundFor?: string
   /** The query its search box shows: "the query" if not given. */
@@ -178,11 +180,11 @@ const liteRowsHtml = (result: ShownResult, number: number, sponsored: boolean) =
 
 /** A page without scripts that shows `page`, in the markup the engine's page without scripts sends. */
 export const duckDuckGoLitePage = (page: LitePage): string => {
-  const ads = page.ads ?? []
-  const rows = [
-    ...ads.map((ad, index) => liteRowsHtml(ad, index + 1, true)),
-    ...(page.results ?? []).map((result, index) => liteRowsHtml(result, ads.length + index + 1, false))
-  ].join("")
+  const shown = page.rows ?? [
+    ...(page.ads ?? []).map((result) => ({ result, sponsored: true })),
+    ...(page.results ?? []).map((result) => ({ result, sponsored: false }))
+  ]
+  const rows = shown.map(({ result, sponsored }, index) => liteRowsHtml(result, index + 1, sponsored)).join("")
   const nothingFound = page.nothingFoundFor === undefined
     ? ""
     : "<tr><td colspan=\"2\"><div class='no-results__container'><span class='no-results'>"

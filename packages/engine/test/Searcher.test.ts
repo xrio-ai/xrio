@@ -2381,13 +2381,14 @@ describe("Searcher's DuckDuckGo page without scripts", () => {
       }
     }))
 
-  it.effect("is not asked for a Search that wants more than it holds, or that asks for no region", () =>
+  it.effect("is not asked for a Search that wants more than it holds, asks for no region, or whose query uses search syntax or a bang", () =>
     Effect.gen(function*() {
       for (
         const request of [
           search({ backend: "duckduckgo", country: unitedStates, limit: 11 }),
           search({ backend: "duckduckgo" }),
-          search({ backend: "duckduckgo", query: "\"night trains\" -sleeper", country: unitedStates })
+          search({ backend: "duckduckgo", query: "\"night trains\" -sleeper", country: unitedStates }),
+          search({ backend: "duckduckgo", query: "!w night trains", country: unitedStates })
         ]
       ) {
         const { requests, searcher } = searcherOnDuckDuckGo(duckDuckGoLitePage({ results: results(10) }))
