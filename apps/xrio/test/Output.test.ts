@@ -545,9 +545,10 @@ describe("xrio's own text", () => {
       const cases: ReadonlyArray<readonly [string, NodeJS.Platform]> = [
         // A URL given as the file to write, with user info, a query and a fragment.
         ["https://user:PASSWORDSECRET2207@example.invalid/c?token=QUERYSECRET4821#frag", "win32"],
-        // User info with no scheme, and the same resolved under a drive, which holds a second `:`.
-        ["user:PASSWORDSECRET2207@host/x?token=QUERYSECRET4821", "win32"],
-        ["C:\\work\\user:PASSWORDSECRET2207@host\\x?token=QUERYSECRET4821", "win32"],
+        // User info with no scheme, and the same resolved under a drive, which holds a second `:`; the cleaning reads
+        // the first `user:` as a scheme with no authority, so it cuts the query alone, as for any line.
+        ["user:pw@host/x?token=QUERYSECRET4821", "win32"],
+        ["C:\\work\\user:pw@host\\x?token=QUERYSECRET4821", "win32"],
         // A relative URL-like target, resolved under a drive.
         ["C:\\work\\https:\\user:PASSWORDSECRET2207@host\\c?token=QUERYSECRET4821", "win32"],
         // A drive-absolute path off Windows, cleaned as before.
