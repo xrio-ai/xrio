@@ -160,25 +160,33 @@ export interface LentSessionOptions {
   /**
    * A Session its caller lends the Fetch's first attempt, when that attempt
    * is in `http` Mode, in place of the Fresh Session it would prepare: the
-   * attempt opens its page in it, and closes that page and nothing more of
-   * it, so that its lender keeps or closes it once the Fetch has answered.
-   * Every later attempt prepares a Fresh Session as without it, and so does
-   * an escalation from the lent Session's attempt, which never keeps it.
-   * The Fetch's cost counts what the lender says the Session used while
-   * lent (`LentSession.usage`).
+   * attempt has it readied where it would prepare that one, in the same
+   * time, opens its page in it, and closes that page and nothing more of it,
+   * so that its lender keeps or closes it once the Fetch has answered. Every
+   * later attempt prepares a Fresh Session as without it, and so does an
+   * escalation from the lent Session's attempt, which never keeps it.
    */
   readonly session?: LentSession
 }
 
+/** How a lent Session's readying can fail: as a Fresh Session's preparation can. */
+export type LentSessionError = Effect.Error<ReturnType<SessionPool["Service"]["fresh"]>> | CdpError
+
 /**
- * A Session lent to a Fetch's first attempt (`LentSessionOptions.session`), with
- * what the Fetch counts of its use: its lender made it, and its lender
- * closes it.
+ * A Session lent to a Fetch's first attempt (`LentSessionOptions.session`):
+ * its lender makes or holds it, and closes it.
  */
 export interface LentSession {
-  readonly session: Session
-  /** What the Session has used while lent, which the Fetch's cost counts in place of all it ever used. */
-  readonly usage: SessionUsage
+  /**
+   * Readies the Session for the attempt: one its lender makes then, as a
+   * Fresh Session is prepared, or one it holds, its pages' state cleared.
+   * It gives `countUsage` what the Session uses from when it begins
+   * preparing, for one made then, or from now, for one held, as a Fresh
+   * Session's preparation gives it, so that the Fetch's cost counts that
+   * use whatever the attempt ends with. The attempt waits for it only until
+   * its page's time ends, as for a Fresh Session.
+   */
+  readonly ready: (countUsage: (usage: SessionUsage) => Effect.Effect<void>) => Effect.Effect<Session, LentSessionError>
 }
 
 /**
@@ -4186,7 +4194,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // ready, so that one never prepared is handed off rather than closed
         // in the Fetch's time; and its page's scope, forked once the Session
         // is ready, so that the page closes first.
-        let prepared: Session | undefined = kept?.session ?? borrowed?.session
+        let prepared: Session | undefined = kept?.session
         let attemptScope: Scope.Closeable | undefined
         // Within the page's time, so that a Session whose preparation stalls,
         // as with a browser that never finishes launching or does not answer
@@ -4195,26 +4203,26 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // own, waited for only until then, so that nothing of it that is
         // slow to stop holds the attempt. One given up is interrupted and
         // left to end on its own; what the browser makes for it afterwards
-        // is disposed of, or closed, as soon as it is made.
-        const prepare = borrowed !== undefined
-          ? Effect.sync(() => {
-            progress.used.add(borrowed.usage)
-            return borrowed.session
+        // is disposed of, or closed, as soon as it is made. A lent Session is
+        // readied by its lender the same way, in the same time, its use
+        // counted as a Fresh Session's.
+        const countUsage = (usage: SessionUsage) =>
+          Effect.sync(() => {
+            progress.used.add(usage)
           })
-          : kept === undefined
+        const prepare = kept === undefined
           ? Effect.gen(function*() {
             const preparing = yield* Effect.forkDetach(
-              pool.fresh({
-                ...(request.country === undefined ? {} : { country: request.country }),
-                ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
-                checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare),
-                headed: mode === "headed",
-                countUsage: (usage) =>
-                  Effect.sync(() => {
-                    progress.used.add(usage)
-                  }),
-                humanize: request.humanize
-              }).pipe(Scope.provide(sessionScope))
+              borrowed !== undefined
+                ? borrowed.ready(countUsage)
+                : pool.fresh({
+                  ...(request.country === undefined ? {} : { country: request.country }),
+                  ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
+                  checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare),
+                  headed: mode === "headed",
+                  countUsage,
+                  humanize: request.humanize
+                }).pipe(Scope.provide(sessionScope))
             )
             const giveUp = Effect.asVoid(Effect.forkDetach(Fiber.interrupt(preparing)))
             const fresh = yield* Fiber.join(preparing).pipe(
@@ -4305,7 +4313,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           handedOff = true
           return Effect.asVoid(Effect.forkDetach(close(false)))
         })
-        const noSession = kept === undefined && borrowed === undefined && preparedSession === undefined
+        const noSession = kept === undefined && preparedSession === undefined
         if (whyNotBegun !== undefined && before !== undefined) {
           if (whyNotBegun._tag === "NoSession") {
             yield* Effect.logWarning(

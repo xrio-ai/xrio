@@ -508,33 +508,34 @@ const searcherOn = (fetcher: Fetcher["Service"], origin: string, sessions?: Sear
   )
 
 /**
- * Time for a Searcher's keeper to prepare, or ready, its backend's Session
- * after a Search, its Exit IP checked and its page opened, which no Search
- * waits for: one that comes sooner takes none.
+ * A Searcher on the Engine's Fetcher whose results pages come from the local
+ * site (`searcherOn`), and the Sessions it lent its pages as sent, none.
  */
-const keeperReady = Effect.sleep(Duration.seconds(3 * timeScale))
-
-/** A Searcher on the Engine's Fetcher whose results pages come from the local site (`searcherOn`). */
 const localSearcher = Effect.gen(function*() {
-  return yield* searcherOn(yield* Fetcher, (yield* SearchSite).origin)
+  return { searcher: yield* searcherOn(yield* Fetcher, (yield* SearchSite).origin), lent: () => 0 }
 })
 
 /**
  * The same, taking each page as sent's Session from its backend's, kept
- * across Searches, as the Engine's does, once a first Search, whose answer
- * it ignores, has had its backend's Session prepared and the keeper its time
- * (`keeperReady`).
+ * across Searches, as the Engine's does, and the Sessions it lent its pages
+ * as sent that their Fetches readied.
  */
 const localKeepingSearcher = Effect.gen(function*() {
-  const searcher = yield* searcherOn(
-    yield* Fetcher,
-    (yield* SearchSite).origin,
-    // Limits of their own, which hold no Site, as the Fetcher's hold none of the local site's here.
-    yield* Searcher.poolSessions(yield* SessionPool, yield* Politeness.make({}))
-  )
-  yield* Effect.ignore(searcher.search(new SearchRequest({ query, backend: "bing" })))
-  yield* keeperReady
-  return searcher
+  // Limits of their own, which hold no Site, as the Fetcher's hold none of the local site's here.
+  const sessions = yield* Searcher.poolSessions(yield* SessionPool, yield* Politeness.make({}))
+  const taken: Array<Searcher.PageSession> = []
+  const counting: Searcher.PageSessions | undefined = sessions === undefined ? undefined : {
+    ...sessions,
+    take: (backend, country) =>
+      Effect.tap(sessions.take(backend, country), (session) =>
+        Effect.sync(() => {
+          if (session !== undefined) taken.push(session)
+        }))
+  }
+  return {
+    searcher: yield* searcherOn(yield* Fetcher, (yield* SearchSite).origin, counting),
+    lent: () => taken.filter((session) => session.readied() !== undefined).length
+  }
 })
 
 /** What a collector is sent of traces, as far as these tests read it: each span's trace and name. */
@@ -620,7 +621,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "reads the first results page as the server sent it for a Search it can fill, and every page as a browser built it for one that wants more, into results",
       () =>
         Effect.gen(function*() {
-          const searcher = yield* localSearcher
+          const { searcher } = yield* localSearcher
           const filled = yield* searcher.search(new SearchRequest({ query, limit: 10, backend: "bing" }))
           assert.deepStrictEqual(
             filled.data.results.map((result) => result.position),
@@ -657,7 +658,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "reads the results page a browser built when the page as the server sent it was about something else",
       () =>
         Effect.gen(function*() {
-          const searcher = yield* localSearcher
+          const { searcher } = yield* localSearcher
           // The Mode of each attempt the Fetcher began, from its own line for it.
           const modes: Array<unknown> = []
           const logger = Logger.make((options) => {
@@ -684,7 +685,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "shows more results on a page that shows them as its button is pressed, as many as the Search wants",
       () =>
         Effect.gen(function*() {
-          const searcher = yield* localSearcher
+          const { searcher } = yield* localSearcher
           const many = yield* searcher.search(
             new SearchRequest({ query: manyResults, limit: 30, backend: "duckduckgo" })
           )
@@ -704,7 +705,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "shows more results until the page holds as many as the Search can give, counting each destination once",
       () =>
         Effect.gen(function*() {
-          const searcher = yield* localSearcher
+          const { searcher } = yield* localSearcher
           const { data } = yield* searcher.search(
             new SearchRequest({ query: repeatedResults, limit: 10, backend: "duckduckgo" })
           )
@@ -746,7 +747,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "ends with the CAPTCHA's Verdict when the page draws one after its button is pressed",
       () =>
         Effect.gen(function*() {
-          const searcher = yield* localSearcher
+          const { searcher } = yield* localSearcher
           const error = yield* searcher.search(
             new SearchRequest({ query: challengedResults, limit: 20, backend: "duckduckgo" })
           ).pipe(Effect.flip)
@@ -772,7 +773,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "ends with UnreadableResultsPage, never with fewer results, when the page takes its results away as its button is pressed",
       () =>
         Effect.gen(function*() {
-          const searcher = yield* localSearcher
+          const { searcher } = yield* localSearcher
           const error = yield* searcher.search(
             new SearchRequest({ query: clearedResults, limit: 20, backend: "duckduckgo", timeoutMs: 10_000 })
           ).pipe(Effect.flip)
@@ -792,7 +793,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "waits on a page that hides a link of its own for a moment as it shows more results",
       () =>
         Effect.gen(function*() {
-          const searcher = yield* localSearcher
+          const { searcher } = yield* localSearcher
           const { data } = yield* searcher.search(
             new SearchRequest({ query: flickeringResults, limit: 20, backend: "duckduckgo" })
           )
@@ -808,7 +809,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "waits for results the page shows slowly after its button is pressed, within the Search's time",
       () =>
         Effect.gen(function*() {
-          const searcher = yield* localSearcher
+          const { searcher } = yield* localSearcher
           const { data } = yield* searcher.search(
             new SearchRequest({ query: slowResults, limit: 20, backend: "duckduckgo", timeoutMs: 60_000 })
           )
@@ -821,7 +822,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "ends with Blocked soon when the site refuses the results page as sent and as a browser builds it",
       () =>
         Effect.gen(function*() {
-          const searcher = yield* localSearcher
+          const { searcher } = yield* localSearcher
           const took = yield* Stopwatch.start
           const error = yield* searcher.search(new SearchRequest({ query: "refused", backend: "bing" })).pipe(
             Effect.flip
@@ -837,7 +838,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "ends with UnreadableResultsPage, not InvalidRequest, on a results page the Fetch was served and refuses to read",
       () =>
         Effect.gen(function*() {
-          const searcher = yield* localSearcher
+          const { searcher } = yield* localSearcher
           const { origin } = yield* SearchSite
           const refusals = [
             [nestedResults, "it holds more than 4,096 elements open inside one another, more than Xrio parses"],
@@ -880,7 +881,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "puts the query on no log line or span of the Search's, its Fetches' included, as they are written out",
       () =>
         Effect.gen(function*() {
-          const searcher = yield* localSearcher
+          const { searcher } = yield* localSearcher
           const { lines, recorded, spans, written } = recorder()
           yield* recorded(searcher.search(new SearchRequest({ query, limit: 15, backend: "bing" })))
           assert.isAbove(lines.length, 2)
@@ -894,7 +895,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "exports to a collector no span of a Search's page Fetches, each page's span standing for it, and a Fetch's own",
       () =>
         Effect.gen(function*() {
-          const searcher = yield* localSearcher
+          const { searcher } = yield* localSearcher
           const fetcher = yield* Fetcher
           const { origin } = yield* SearchSite
           const collector = yield* makeCollector()
@@ -970,7 +971,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
         `puts the query on no log line, span or error when its results page redirects onto a path holding it, in ${sessions} Sessions`,
         () =>
           Effect.gen(function*() {
-            const searcher = yield* made
+            const { searcher, lent } = yield* made
             const { recorded, spans, written } = recorder()
             const took = yield* Stopwatch.start
             const error = yield* recorded(
@@ -978,6 +979,9 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             ).pipe(Effect.flip)
             assert.isBelow(yield* took, refusedWithinMs)
             assert.strictEqual(error._tag, "Blocked")
+            // In kept Sessions, the redirected page as sent was read in one the Search made itself, its Relay opened
+            // within the recorded Search, as Xrio Browser's are kept alone.
+            assert.strictEqual(lent() > 0, sessions === "kept" && (yield* SessionPool).xrioBrowser)
             assertHoldsNoWordOf([...written(), error.message, ...attributesOf(spans)], pathRedirected)
             // Each page's Fetch, told that its URL is the caller's text, is not traced; the Searcher's spans are.
             assert.deepStrictEqual(notTheSearchers(spans), [])
@@ -990,12 +994,13 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
         `puts the query on no log line, span or error when its results page redirects onto a host holding it, in ${sessions} Sessions`,
         () =>
           Effect.gen(function*() {
-            const searcher = yield* made
+            const { searcher, lent } = yield* made
             const { recorded, spans, written } = recorder()
             const error = yield* recorded(
               searcher.search(new SearchRequest({ query: hostRedirected, backend: "bing" }))
             ).pipe(Effect.flip)
             assert.strictEqual(error._tag, "NavigationFailed")
+            assert.strictEqual(lent() > 0, sessions === "kept" && (yield* SessionPool).xrioBrowser)
             assertHoldsNoWordOf([...written(), error.message, ...attributesOf(spans)], hostRedirected)
             // Neither the page's Fetch nor its Session's connections, which the Guard refused, are traced.
             assert.deepStrictEqual(notTheSearchers(spans), [])
@@ -1128,13 +1133,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
       "asks each first page as sent in the Session the Search before kept, on its connection and without its cookies, and in a new one after a degraded page",
       () =>
         Effect.gen(function*() {
-          const queries = [
-            "kept trains one",
-            "kept trains two",
-            "kept trains three",
-            "kept trains four",
-            "kept trains first"
-          ] as const
+          const queries = ["kept trains one", "kept trains two", "kept trains three", "kept trains four"] as const
           const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" } })
           const site = yield* makeTlsTextSite({
             // The first page sets a cookie, which the browser keeps though it holds the page.
@@ -1146,8 +1145,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             // Redirected on its first load, as the engine marks such a page, so that it is degraded.
             [pathOf(0, queries[2])]: { status: 302, body: "", headers: { location: `${pathOf(0, queries[2])}&rdr=1` } },
             [`${pathOf(0, queries[2])}&rdr=1`]: pageAbout(queries[2]),
-            [pathOf(0, queries[3])]: pageAbout(queries[3]),
-            [pathOf(0, queries[4])]: pageAbout(queries[4])
+            [pathOf(0, queries[3])]: pageAbout(queries[3])
           }, { http2: true })
           const engine = yield* Layer.build(engineLayer({
             browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${site.pin}`]),
@@ -1171,18 +1169,16 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           // Only Xrio Browser's Sessions are kept: another browser, as stock Chrome, takes a Fresh Session for each
           // page.
           const keeps = Context.get(engine, SessionPool).xrioBrowser
-          // Each Search after the keeper has had its time to prepare or ready its Session, which none waits for.
+          // The first Search makes its Session in its own path, which the keeper keeps for the next.
           const searchFor = (searched: string) =>
-            Effect.andThen(keeperReady, searcher.search(new SearchRequest({ query: searched, backend: "bing" })))
-          // The first Search finds no Session ready, and has one prepared for the next.
-          yield* searchFor(queries[4])
+            searcher.search(new SearchRequest({ query: searched, backend: "bing" }))
           const one = yield* searchFor(queries[0])
           const two = yield* searchFor(queries[1])
           const [first] = one.meta.pages
           assert.deepStrictEqual([first.mode, two.meta.pages[0].mode], ["http", "http"])
           assert.strictEqual(two.meta.pages[0].session.id === first.session.id, keeps)
           // Asked with no country or language the Search did not name.
-          assert.deepStrictEqual([sent[1]?.get("cc"), sent[1]?.get("setlang")], [null, null])
+          assert.deepStrictEqual([sent[0]?.get("cc"), sent[0]?.get("setlang")], [null, null])
           // Both pages came on one connection, the site's over HTTP/2 as a search engine's is, when the Session was
           // kept, and the second without the cookie the first page set.
           const askedFor = (path: string) => site.received.find((received) => received.line.startsWith(`GET ${path} `))
@@ -1218,8 +1214,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             [`${pathOf(0, queries[0])}&hop=1`]: pageAbout(queries[0]),
             // The second asks for it on its final response, as a site may of every page it sends.
             [pathOf(0, queries[1])]: { ...pageAbout(queries[1]), headers: { "accept-ch": hint } },
-            [pathOf(0, queries[2])]: pageAbout(queries[2]),
-            [pathOf(0, "hinted trains first")]: pageAbout("hinted trains first")
+            [pathOf(0, queries[2])]: pageAbout(queries[2])
           }, { http2: true })
           const engine = yield* Layer.build(engineLayer({
             browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${site.pin}`]),
@@ -1231,15 +1226,13 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             site.origin,
             yield* Searcher.poolSessions(Context.get(engine, SessionPool), yield* Politeness.make({}))
           )
-          // Each Search after the keeper has had its time to prepare or ready its Session, which none waits for; the
-          // first, which finds none ready, has one prepared.
           const searched = yield* Effect.forEach(
-            ["hinted trains first", ...queries],
-            (each) => Effect.andThen(keeperReady, searcher.search(new SearchRequest({ query: each, backend: "bing" })))
+            queries,
+            (each) => searcher.search(new SearchRequest({ query: each, backend: "bing" }))
           )
           // Every page as sent; the first came by a redirect, so the second takes a new Session, which the third
           // takes again in Xrio Browser, whose Sessions alone are kept.
-          const [, one, two, three] = searched.map((each) => each.meta.pages[0])
+          const [one, two, three] = searched.map((each) => each.meta.pages[0])
           assert.deepStrictEqual([one?.mode, two?.mode, three?.mode], ["http", "http", "http"])
           assert.notStrictEqual(two?.session.id, one?.session.id)
           assert.strictEqual(three?.session.id === two?.session.id, Context.get(engine, SessionPool).xrioBrowser)

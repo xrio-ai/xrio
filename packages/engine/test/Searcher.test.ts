@@ -2349,7 +2349,8 @@ const standIn = (available = true, id = "taken session", takesMs = 0) => {
         })
       )
       const session: Searcher.PageSession = {
-        id,
+        // As a Session the page's Fetch readied.
+        readied: () => id,
         options: {},
         keep: Effect.sync(() => {
           counted.kept++
@@ -2704,15 +2705,19 @@ describe("Searcher with a Session taken for its page as sent", () => {
       const sessions = yield* Searcher.poolSessions(pool, yield* Politeness.make({}))
       const lent: Array<string> = []
       const searcher = searcherOver(
-        (request, options) => {
-          const id = options?.session?.session.id
-          if (id !== undefined) lent.push(id)
-          const response = answered(request, bingPage({ results: results(10) }))
-          return Effect.succeed({
-            ...response,
-            meta: { ...response.meta, session: { id: id ?? "fresh session", os: "windows" as const } }
-          })
-        },
+        (request, options) =>
+          Effect.gen(function*() {
+            // The lent Session readied, as the Fetch readies it in place of a Fresh Session.
+            const id = options?.session === undefined
+              ? undefined
+              : (yield* Effect.orDie(options.session.ready(() => Effect.void))).id
+            if (id !== undefined) lent.push(id)
+            const response = answered(request, bingPage({ results: results(10) }))
+            return {
+              ...response,
+              meta: { ...response.meta, session: { id: id ?? "fresh session", os: "windows" as const } }
+            }
+          }),
         undefined,
         sessions
       )
@@ -2721,7 +2726,7 @@ describe("Searcher with a Session taken for its page as sent", () => {
         yield* TestClock.adjust("1 millis")
       }
       // Each page read clean, and each Session lent to one Search, then renewed.
-      assert.isAtLeast(lent.length, 2)
+      assert.strictEqual(lent.length, 4)
       assert.strictEqual(new Set(lent).size, lent.length)
     }))
 

@@ -28,14 +28,14 @@ import {
   Timeout
 } from "xrio-contract"
 import * as Cost from "./Cost.ts"
-import { Fetcher, type FetchError, type LentSessionOptions, pageDeadlineBy } from "./Fetcher.ts"
+import { Fetcher, type FetchError, type LentSession, type LentSessionOptions, pageDeadlineBy } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { type NoTurnInTime, Politeness } from "./Politeness.ts"
 import { backends, backendsByDefault } from "./search/Backends.ts"
 import type { PageDegradation, PageExtras, PageQuery, PageResult, SearchBackend } from "./search/SearchBackend.ts"
 import * as Topic from "./search/Topic.ts"
 import * as SearchSessions from "./SearchSessions.ts"
-import { SessionPool } from "./SessionPool.ts"
+import { SessionPool, type SessionUsage } from "./SessionPool.ts"
 import * as Site from "./Site.ts"
 import * as TimeLimit from "./TimeLimit.ts"
 
@@ -298,8 +298,11 @@ export type FetchPage = Fetcher["Service"]["fetch"]
  * sends it, until the scope it was taken in closes (`SearchSessions`).
  */
 export interface PageSession {
-  /** Its id, as a page's `meta` names the Session it was read in. */
-  readonly id: string
+  /**
+   * Its id, as a page's `meta` names the Session it was read in, once the
+   * page's Fetch has readied it, and none before.
+   */
+  readonly readied: () => string | undefined
   /** What the page's Fetch is given to ask for it in this Session. */
   readonly options: LentSessionOptions
   /**
@@ -781,7 +784,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     // redirect asks for (`Accept-CH`) for its origin, as it does not one a
     // final response held as `http` Mode holds it asks for, and nothing that
     // readies the Session clears it.
-    const keep = sent?.session !== undefined && sent.session.id === session.id && !redirected
+    const keep = sent?.session !== undefined && sent.session.readied() === session.id && !redirected
       ? sent.session.keep
       : Effect.void
     // A page a browser built that is no results page ends the Search with
@@ -1123,9 +1126,9 @@ export const make = Effect.fn("Searcher.make")(function*(
 
 /**
  * Each backend's Session of `pool`'s for its pages as the server sends them,
- * prepared ahead and kept across Searches (`SearchSessions`), until the
- * scope closes them, and none for a page whose Site `politeness` holds, what
- * each used priced by `rates`. Only when `pool`'s browser is Xrio Browser:
+ * made by a Search's own page and kept across Searches (`SearchSessions`),
+ * until the scope closes them, and none for a page whose Site `politeness`
+ * holds, what each used priced by `rates`. Only when `pool`'s browser is Xrio Browser:
  * in another, as stock Chrome, a page held as `http` Mode holds it still
  * loads the subresources its Early Hints name, whose responses could leave
  * state a later Search would carry, so there it is none, and each page takes
@@ -1146,16 +1149,46 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
       Option.match({
         onNone: () => Effect.succeed(undefined),
         onSome: (taken) =>
-          Effect.map(SearchSessions.lent(taken), (lent): PageSession => ({
-            id: taken.session.session.id,
-            options: { session: lent },
-            keep: taken.keep,
-            unused: taken.unused,
-            cost: Effect.map(
-              Effect.all([lent.usage.transferred, lent.usage.browserMs]),
-              ([bytes, browserMs]) => Cost.priced({ bytes, browserMs }, rates, { direct: pool.direct })
-            )
-          }))
+          Effect.sync(() => {
+            // What the Session used for this page, each use its readying
+            // counted, kept for `cost` as well as given to the Fetch.
+            const usages: Array<SessionUsage> = []
+            let readiedId: string | undefined
+            const lent: LentSession = {
+              ready: (countUsage) =>
+                taken.ready((usage) =>
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      usages.push(usage)
+                    }),
+                    countUsage(usage)
+                  )
+                ).pipe(Effect.tap((session) =>
+                  Effect.sync(() => {
+                    readiedId = session.id
+                  })
+                ))
+            }
+            const session: PageSession = {
+              readied: () => readiedId,
+              options: { session: lent },
+              keep: taken.keep,
+              unused: taken.unused,
+              cost: Effect.map(
+                Effect.forEach(usages, (usage) => Effect.all([usage.transferred, usage.browserMs])),
+                (used) =>
+                  Cost.priced(
+                    {
+                      bytes: used.reduce((sum, [bytes]) => sum + bytes, 0),
+                      browserMs: used.reduce((sum, [, browserMs]) => sum + browserMs, 0)
+                    },
+                    rates,
+                    { direct: pool.direct }
+                  )
+              )
+            }
+            return session
+          })
       })
     )
   const sessions: PageSessions = {
