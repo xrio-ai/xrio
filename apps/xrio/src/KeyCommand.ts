@@ -141,6 +141,13 @@ const stays = (effect: () => Promise<void>) =>
 export interface Leftover {
   readonly folder: string
   readonly file: "the key" | "part of the key" | "none of the key" | undefined
+  /**
+   * On Windows, `folder` is a name the run tried to make its own folder at,
+   * where something is, or may be, after the making failed, though the run
+   * cannot tell it made it: another program could have put it there, or the
+   * look at it failed. Nothing is removed there.
+   */
+  readonly unconfirmed?: true
 }
 
 /** How the writing ended, and what it left beside the target, for the caller to tell. */
@@ -172,7 +179,13 @@ export const leftWords = (
   if (left === undefined) return undefined
   // The file in the folder, joined as the system joins a path, so that a Windows path keeps its backslashes alone.
   const file = heldPath(platform === "win32" ? win32.join(left.folder, "key") : `${left.folder}/key`, platform)
-  return left.file === undefined
+  return left.unconfirmed
+    ? [
+      "something is, or may be, at ",
+      heldPath(left.folder, platform),
+      ", where xrio key new tried to make a folder of its own: remove it if it is an empty folder you did not make"
+    ]
+    : left.file === undefined
     ? ["an empty folder is left in ", heldPath(left.folder, platform), ": remove it"]
     : left.file === "the key"
     ? ["a copy of the new key is left in ", file, ": remove it and its folder"]
@@ -560,8 +573,8 @@ const write = Effect.fn("KeyCommand.writeKeyToNewFile")(
       const own = yield* Effect.acquireRelease(
         onWindows
           ? ownFolderOnWindows(folder, files, (stayed) => {
-            // Told on a line of its own, as a folder that stays: whatever its making left there.
-            kept.left = { folder: stayed, file: undefined }
+            // Told on a line of its own: whatever is at the name now, which the run cannot tell it made.
+            kept.left = { folder: stayed, file: undefined, unconfirmed: true }
           })
           : attempt("open", () => files.mkdtemp(`${folder === "/" ? "" : folder}/.xrio-`)),
         (made) =>

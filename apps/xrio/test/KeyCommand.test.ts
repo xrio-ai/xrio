@@ -1454,7 +1454,10 @@ describe.runIf(onWindows)("xrio key new on Windows, by the folders' access lists
         )
       )
       assert.deepStrictEqual([leftLine, rest], [
-        printableLine(`xrio: an empty folder is left in ${made ?? ""}: remove it`),
+        printableLine(
+          `xrio: something is, or may be, at ${made ?? ""}, where xrio key new tried to make a folder of its own: `
+            + "remove it if it is an empty folder you did not make"
+        ),
         [""]
       ])
       // Nothing removed: the folder is there.
