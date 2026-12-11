@@ -27,6 +27,7 @@ import type { FetchError, FetchOptions, HeldPageOptions, RefusedPageOptions } fr
 import * as Monotonic from "../src/Monotonic.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
+import * as SearchSessions from "../src/SearchSessions.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
 import { duckDuckGoPage } from "./DuckDuckGoPages.ts"
 import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
@@ -2309,4 +2310,167 @@ describe("Searcher's second try", () => {
         assert.deepStrictEqual(ended, Result.fail(notBegun[cause]))
       }))
   }
+})
+
+/**
+ * A stand-in for the backend's Session, taken for the page as sent: it
+ * leaves from `exitCountry`, is named `id`, and counts the Searches that
+ * took it, kept it, and gave it back; or it fails to be had, when `exitCountry`
+ * is `unavailable`.
+ */
+const standIn = (exitCountry: CountryCode | undefined | "unavailable", id = "taken session") => {
+  const counted = { taken: 0, kept: 0, givenBack: 0, waits: [] as Array<number> }
+  const take: Searcher.TakeSession = (_backend, _country, maxWaitMs) =>
+    Effect.gen(function*() {
+      counted.waits.push(maxWaitMs)
+      if (exitCountry === "unavailable") {
+        return yield* new SearchSessions.SearchSessionUnavailable({ reason: "it was not prepared in its time" })
+      }
+      counted.taken++
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          counted.givenBack++
+        })
+      )
+      return {
+        exitCountry,
+        id,
+        options: {},
+        keep: Effect.sync(() => {
+          counted.kept++
+        })
+      }
+    })
+  return { counted, take }
+}
+
+/**
+ * A Searcher whose Fetch answers each results page with `answer` of the
+ * request, reading it in the Session `sessionOf` names, and takes the
+ * page's Session with `take`; it keeps the requests it was given.
+ */
+const searcherTaking = (
+  take: Searcher.TakeSession,
+  answer: (request: FetchRequest) => Answer,
+  sessionOf: (request: FetchRequest) => string = (request) =>
+    request.mode === "http" ? "taken session" : "fresh session"
+) => {
+  const requests: Array<FetchRequest> = []
+  const searcher = {
+    search: (request: SearchRequest) =>
+      Effect.flatMap(
+        Searcher.make(
+          (fetched) => {
+            requests.push(fetched)
+            const page = answer(fetched)
+            if ("_tag" in page) return Effect.fail(page)
+            const response = answered(
+              fetched,
+              bingPage(page),
+              page.redirected === true ? `${fetched.url}&rdr=1&rdrig=5D2F0A` : fetched.url
+            )
+            return Effect.succeed({
+              ...response,
+              meta: { ...response.meta, session: { id: sessionOf(fetched), os: "windows" as const } }
+            })
+          },
+          {},
+          take
+        ),
+        (made) => made.search(request)
+      )
+  }
+  return { requests, searcher }
+}
+
+const france = Schema.decodeSync(CountryCode)("FR")
+
+describe("Searcher with a Session taken for its page as sent", () => {
+  it.effect("sends the Session's exit country and its language when the Search names no country, and keeps the Session after a clean page", () =>
+    Effect.gen(function*() {
+      const { counted, take } = standIn(france)
+      const { requests, searcher } = searcherTaking(take, () => ({ results: results(10) }))
+      const { data, meta } = yield* searcher.search(search())
+      assert.strictEqual(data.results.length, 10)
+      assert.deepStrictEqual(meta.pages.map((page) => [page.mode, page.session.id]), [["http", "taken session"]])
+      const sent = new URL(requests[0]?.url ?? "").searchParams
+      assert.deepStrictEqual([sent.get("cc"), sent.get("setlang"), sent.get("mkt")], ["FR", "fr", null])
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 1, 1])
+    }))
+
+  it.effect("sends the country the Search names, not the Session's, with no language it did not name", () =>
+    Effect.gen(function*() {
+      const { take } = standIn(france)
+      const { requests, searcher } = searcherTaking(take, () => ({ results: results(10) }))
+      yield* searcher.search(search({ country: Schema.decodeSync(CountryCode)("DE") }))
+      const sent = new URL(requests[0]?.url ?? "").searchParams
+      assert.deepStrictEqual([sent.get("cc"), sent.get("setlang")], ["DE", null])
+    }))
+
+  it.effect("sends neither when the Session's exit is not known", () =>
+    Effect.gen(function*() {
+      const { counted, take } = standIn(undefined)
+      const { requests, searcher } = searcherTaking(take, () => ({ results: results(10) }))
+      yield* searcher.search(search())
+      const sent = new URL(requests[0]?.url ?? "").searchParams
+      assert.deepStrictEqual([sent.get("cc"), sent.get("setlang")], [null, null])
+      assert.strictEqual(counted.kept, 1)
+    }))
+
+  it.effect("gives the Session back unkept after a degraded page, which a browser then builds in a Fresh Session", () =>
+    Effect.gen(function*() {
+      const { counted, take } = standIn(france)
+      const { requests, searcher } = searcherTaking(
+        take,
+        (request) => request.mode === "http" ? { results: results(10), redirected: true } : { results: results(10) }
+      )
+      const { meta } = yield* searcher.search(search())
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "headless"])
+      assert.deepStrictEqual(meta.pages.map((page) => [page.mode, page.session.id]), [["headless", "fresh session"]])
+      // The page a browser builds is asked for as before, with no exit of the Session's.
+      assert.isNull(new URL(requests[1]?.url ?? "").searchParams.get("cc"))
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 0, 1])
+    }))
+
+  it.effect("gives the Session back unkept after a page the site refused", () =>
+    Effect.gen(function*() {
+      const { counted, take } = standIn(france)
+      const { searcher } = searcherTaking(
+        take,
+        (request) =>
+          request.mode === "http"
+            ? new Blocked({ message: "refused", verdict: "blocked", status: 403, attempts: 1 })
+            : { results: results(10) }
+      )
+      yield* searcher.search(search())
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 0, 1])
+    }))
+
+  it.effect("keeps no Session the page was not read in, as after its attempt was tried again in a Fresh Session", () =>
+    Effect.gen(function*() {
+      const { counted, take } = standIn(france)
+      const { searcher } = searcherTaking(take, () => ({ results: results(10) }), () => "another session")
+      yield* searcher.search(search())
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 0, 1])
+    }))
+
+  it.effect("asks a browser for the page when no Session could be had within the page's share of the Search's time", () =>
+    Effect.gen(function*() {
+      const { counted, take } = standIn("unavailable")
+      const { requests, searcher } = searcherTaking(take, () => ({ results: results(10) }))
+      const { data } = yield* searcher.search(search({ timeoutMs: 20_000 }))
+      assert.strictEqual(data.results.length, 10)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["headless"])
+      // A fifth of the Search's 20 seconds.
+      assert.deepStrictEqual(counted.waits, [4_000])
+    }))
+
+  it.effect("takes no Session for a page a browser builds from the first, as for a query that uses search syntax", () =>
+    Effect.gen(function*() {
+      const { counted, take } = standIn(france)
+      const { requests, searcher } = searcherTaking(take, () => ({ results: results(10) }))
+      yield* searcher.search(search({ query: "\"night trains\"" }))
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["headless"])
+      assert.strictEqual(counted.taken, 0)
+    }))
 })

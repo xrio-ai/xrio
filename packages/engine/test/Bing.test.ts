@@ -37,6 +37,9 @@ const readingOf = (
 /** `page` as the backend reads it once a browser has built it, from the results page's URL `url`. */
 const reading = (page: Page, url = pageUrl) => readingOf(page, { served: false, url })
 
+/** A results page URL's country, language and market. */
+const params = (url: URL) => ["cc", "setlang", "mkt"].map((name) => url.searchParams.get(name))
+
 describe("The Bing backend", () => {
   it("builds the results page's URL for a query, a page, a country and a language", () => {
     const first = bing.pageUrl({ query: "night trains & ferries", page: 0 })
@@ -60,6 +63,17 @@ describe("The Bing backend", () => {
       language: Schema.decodeSync(SearchLanguage)("pt-BR")
     })
     assert.strictEqual(regional.searchParams.get("mkt"), "pt-BR")
+  })
+
+  it("sends the exit's country and language, with no market, when the Search names no country", () => {
+    const exit = { country: Schema.decodeSync(CountryCode)("FR"), language: Schema.decodeSync(SearchLanguage)("fr") }
+    assert.deepStrictEqual(params(bing.pageUrl({ query: "q", page: 0, exit })), ["FR", "fr", null])
+    // A language the Search names is sent in place of the exit's, with the exit's country.
+    const named = Schema.decodeSync(SearchLanguage)("de")
+    assert.deepStrictEqual(params(bing.pageUrl({ query: "q", page: 0, language: named, exit })), ["FR", "de", null])
+    // A country the Search names is sent as without an exit, and no language it did not name.
+    const country = Schema.decodeSync(CountryCode)("DE")
+    assert.deepStrictEqual(params(bing.pageUrl({ query: "q", page: 0, country, exit })), ["DE", null, null])
   })
 
   it("reads each part of a result, and whether a next page follows", () => {

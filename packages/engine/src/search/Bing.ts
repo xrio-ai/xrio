@@ -21,13 +21,24 @@ const searchUrl = "https://www.bing.com/search"
  * matters at least where the language names a region other than the
  * country, as `pt-BR` with `PT`, since `setlang` then names another region
  * than `cc` and `mkt` do.
+ *
+ * A page whose Search names no country, asked in a Session whose exit is
+ * known (`PageQuery.exit`), is sent that exit's country as `cc`, and, when
+ * the Search names no language either, that country's language as
+ * `setlang`, with no market. As measured from a Direct exit, the engine
+ * redirected (`rdr=1`) 14 of 30 first pages a browser built for Searches
+ * that named neither, and none of 30 pages read as the server sent them
+ * with `cc` and `setlang` alone, while `mkt` alone made 8 of 30 pages say
+ * that queries with results had none.
  */
-const resultsPageUrl = ({ country, language, page, query }: PageQuery): URL => {
+const resultsPageUrl = ({ country, exit, language, page, query }: PageQuery): URL => {
   const url = new URL(searchUrl)
   url.searchParams.set("q", query)
   if (page > 0) url.searchParams.set("first", String(page * resultsPerPage + 1))
-  if (country !== undefined) url.searchParams.set("cc", country)
-  if (language !== undefined) url.searchParams.set("setlang", language)
+  const sentCountry = country ?? exit?.country
+  const sentLanguage = language ?? (country === undefined ? exit?.language : undefined)
+  if (sentCountry !== undefined) url.searchParams.set("cc", sentCountry)
+  if (sentLanguage !== undefined) url.searchParams.set("setlang", sentLanguage)
   if (country !== undefined && language !== undefined) {
     url.searchParams.set("mkt", `${language.split("-")[0] ?? language}-${country}`)
   }

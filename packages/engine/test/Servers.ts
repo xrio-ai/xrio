@@ -719,15 +719,21 @@ export const makeTextSite = (answers: Readonly<Record<string, PathAnswer>>, host
 
 /**
  * The same over HTTPS, at 127.0.0.1, with a certificate made for this run,
- * which a browser trusts by its `pin`.
+ * which a browser trusts by its `pin`; `handshakes` counts the TLS
+ * connections it has accepted.
  */
 export const makeTlsTextSite = (answers: Readonly<Record<string, PathAnswer>>) =>
   Effect.gen(function*() {
     const { key, cert, pin } = yield* makeCertificate("127.0.0.1")
     const received: Array<Received> = []
     const connections = new Set<Socket>()
-    const port = yield* listen(createHttpsServer({ key, cert }, textAnswers(answers, received)), connections)
-    return { origin: `https://127.0.0.1:${port}`, port, pin, received }
+    const server = createHttpsServer({ key, cert }, textAnswers(answers, received))
+    let handshakes = 0
+    server.on("secureConnection", () => {
+      handshakes++
+    })
+    const port = yield* listen(server, connections)
+    return { origin: `https://127.0.0.1:${port}`, port, pin, received, handshakes: () => handshakes }
   })
 
 /** The client hint the critical-hint sites ask for. */

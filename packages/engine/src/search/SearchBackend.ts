@@ -5,8 +5,9 @@ import type { Action, CountryCode, ResolvedMode, SearchBackendName, SearchLangua
 
 /**
  * One results page a Search asks a backend for: the query as the caller
- * wrote it, which page, from 0, and the country and language the results are
- * for, when the caller named them.
+ * wrote it, which page, from 0, the country and language the results are
+ * for, when the caller named them, and where the Session the page is asked
+ * in leaves from, when that is known before the page's URL is built.
  */
 export interface PageQuery {
   readonly query: string
@@ -14,6 +15,12 @@ export interface PageQuery {
   readonly country?: CountryCode | undefined
   /** A language, such as `en` or `pt-BR`, as the caller gave it. */
   readonly language?: SearchLanguage | undefined
+  /**
+   * Where the page's Session leaves from, as one prepared ahead of the
+   * page knows: its Exit IP's country, and the first language a Session
+   * there presents, as `en` for one in the United States.
+   */
+  readonly exit?: { readonly country: CountryCode; readonly language: SearchLanguage } | undefined
 }
 
 /** A link of a sitelink, as the results page shows it. */

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio-dev/content"
-import { Cause, Context, Effect, Exit, Layer, Option, Result, Schema } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Option, Result, Schema, type Scope } from "effect"
 import { randomUUID } from "node:crypto"
 import {
   type Action,
   ActionFailed,
   Blocked,
   type Cost as FetchCost,
+  type CountryCode,
   FailureMeta,
   FetchRequest,
   type FetchResponse,
@@ -18,6 +19,7 @@ import {
   RetryRules,
   SearchBackendName,
   type SearchData,
+  SearchLanguage,
   searchLimitByDefault,
   type SearchPageMeta,
   type SearchRequest,
@@ -27,11 +29,14 @@ import {
   Timeout
 } from "xrio-contract"
 import * as Cost from "./Cost.ts"
-import { Fetcher, type FetchError } from "./Fetcher.ts"
+import { Fetcher, type FetchError, type LentSessionOptions } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { backends, backendsByDefault } from "./search/Backends.ts"
 import type { PageDegradation, PageExtras, PageQuery, PageResult, SearchBackend } from "./search/SearchBackend.ts"
 import * as Topic from "./search/Topic.ts"
+import * as SearchSessions from "./SearchSessions.ts"
+import { sessionLanguages } from "./SessionLanguages.ts"
+import { SessionPool } from "./SessionPool.ts"
 import * as TimeLimit from "./TimeLimit.ts"
 
 /** The least time a page's Fetch can be given (`FetchRequest.timeoutMs`). */
@@ -88,8 +93,9 @@ const resultsPageRetryRules = new RetryRules({ challenge: [], blocked: [], captc
  * built may say (`unconfirmedNoResults`); it holds fewer results than the
  * Search wants, which a page a browser built answers on the ranking its later
  * pages continue (`unfilled`); the site refused it (`blocked`); it cannot be
- * read (`unreadable`); its Fetch could not load it (`navigationFailed`); or
- * its Fetch ran out of its own time, its share of the Search's (`overdue`).
+ * read (`unreadable`); its Fetch could not load it (`navigationFailed`); its
+ * Fetch ran out of its own time, its share of the Search's (`overdue`); or
+ * no Session could be had for it in that time (`unprepared`).
  */
 type Escalation =
   | PageDegradation
@@ -100,6 +106,7 @@ type Escalation =
   | "unreadable"
   | "navigationFailed"
   | "overdue"
+  | "unprepared"
 
 /** A Search's time: when it must end, on the monotonic clock, and the limit that gave it. */
 interface SearchTime {
@@ -275,6 +282,42 @@ export class Searcher extends Context.Service<Searcher, {
 
 /** Fetches a results page, as `Fetcher.fetch` does. */
 export type FetchPage = Fetcher["Service"]["fetch"]
+
+/**
+ * A backend's Session, taken for a results page asked for as the server
+ * sends it before that page's URL is built, until the scope it was taken in
+ * closes (`SearchSessions`).
+ */
+export interface PageSession {
+  /** Its Exit IP's country, when its check learned it. */
+  readonly exitCountry: CountryCode | undefined
+  /** Its id, as a page's `meta` names the Session it was read in. */
+  readonly id: string
+  /** What the page's Fetch is given to ask for it in this Session. */
+  readonly options: LentSessionOptions
+  /** Keeps it for its backend's next Search, for a page read clean in it; without it, it is renewed. */
+  readonly keep: Effect.Effect<void>
+}
+
+/**
+ * Takes `backend`'s Session for a page whose Search names `country`, within
+ * `maxWaitMs`, as `SearchSessions`'s `take` does.
+ */
+export type TakeSession = (
+  backend: SearchBackendName,
+  country: CountryCode | undefined,
+  maxWaitMs: number
+) => Effect.Effect<PageSession, SearchSessions.SearchSessionUnavailable, Scope.Scope>
+
+/**
+ * Where a Session that leaves from `country` sends a results page from: the
+ * country, and the first language a Session there presents, its primary
+ * subtag alone, as `en` for `en-US`.
+ */
+const exitOf = (country: CountryCode) => {
+  const language = (sessionLanguages(country)[0] ?? "en").split("-")[0] ?? "en"
+  return Option.map(Schema.decodeOption(SearchLanguage)(language), (decoded) => ({ country, language: decoded }))
+}
 
 const isResultUrl = Schema.is(SearchResult.fields.url)
 
@@ -526,6 +569,12 @@ const nextBackendMayAnswer = (
       (error._tag === "PageHeld" && now < time.deadline)
   )
 
+/** The URL of `backend`'s results page for `query`, which is http or https. */
+const pageUrlOf = (backend: SearchBackend, query: PageQuery) =>
+  Schema.decodeEffect(HttpUrl)(backend.pageUrl(query).href).pipe(
+    Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
+  )
+
 /** The error of a Search whose time ran out. */
 const timedOut = (time: SearchTime) =>
   new Timeout({ message: "The Search ran out of time before its results were read", timeoutMs: time.timeoutMs })
@@ -538,7 +587,11 @@ const timedOut = (time: SearchTime) =>
  * its pages and Sessions close, once the Search has answered, so that the
  * scope's close waits for them.
  */
-export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, settings: SearcherSettings = {}) {
+export const make = Effect.fn("Searcher.make")(function*(
+  fetch: FetchPage,
+  settings: SearcherSettings = {},
+  takeSession?: TakeSession
+) {
   const stoppedPages = yield* Effect.scope
 
   /** Records that a results page of `query` on `backend`, asked for as `ask` says, was degraded, and why. */
@@ -578,6 +631,13 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
    * that uses search syntax (`Topic.usesSyntax`). A page asked for as the
    * server sends it is given as degraded, too, when it is no results page,
    * so that a browser builds it in its place.
+   *
+   * A page asked for as the server sends it in a Session taken for it
+   * (`sent`) has its Fetch end by `sent.until`, its share of the Search's
+   * time counted from before the Session was taken, and is asked for in
+   * that Session, which is kept for the backend's next Search once the page
+   * read in it is clean: one read into results, or that holds fewer than
+   * the Search wants and is otherwise clean.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
@@ -586,13 +646,16 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     actions: ReadonlyArray<Action>,
     soFar: SoFar,
     { firstPageOnly, requestId, spent, time }: SearchRun,
-    ask: Ask
+    ask: Ask,
+    sent?: { readonly until: Monotonic.Moment; readonly session: PageSession }
   ) {
     const asked = yield* Monotonic.nowExact
     const left = time.deadline - asked
     if (left <= 0) return yield* timedOut(time)
     // The share rounded down, so that the Fetch is given no more than it.
-    const pageTimeMs = ask === "sent" ? Math.min(left, Math.floor(time.timeoutMs * sentPageShare)) : left
+    const pageTimeMs = ask === "sent"
+      ? Math.min(left, sent === undefined ? Math.floor(time.timeoutMs * sentPageShare) : Math.floor(sent.until - asked))
+      : left
     const unreadablePage = (reason: string, meta?: FailureMeta) => unreadable(backend.name, query.page, reason, meta)
     const escalated = (reason: Escalation, attempts: number, status: number) =>
       Effect.as(degraded(backend, query, ask, reason), { _tag: "Degraded" as const, reason, attempts, status })
@@ -638,7 +701,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
             pageHeld: (timeout) =>
               new PageHeld({
                 timeout: new Timeout({ message: withoutPageUrlIn(timeout.message), timeoutMs: timeout.timeoutMs })
-              })
+              }),
+            ...sent?.session.options
           }
         ).pipe(
           Effect.tap((answer) => Effect.sync(() => spent.push(answer.meta.cost))),
@@ -661,6 +725,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       )
     )
     const { attempts, mode, session, status, verdict } = response.meta
+    // The Session taken for the page, kept once the page read in it is clean.
+    const keep = sent !== undefined && sent.session.id === session.id ? sent.session.keep : Effect.void
     // A page a browser built that is no results page ends the Search with
     // `UnreadableResultsPage`; one read as the server sent it is asked for
     // again as a browser builds it.
@@ -730,8 +796,10 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // or end the Search short. A Search that reads its first page alone
     // returns what that page shows, as a request with no `limit` asks.
     if (ask === "sent" && !firstPageOnly && added.returned.length < soFar.wanted) {
+      yield* keep
       return yield* escalated("unfilled", attempts, status)
     }
+    yield* keep
     return { _tag: "Read" as const, reading, page, added }
   })
 
@@ -773,9 +841,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     soFar: SoFar,
     run: SearchRun
   ) {
-    const url = yield* Schema.decodeEffect(HttpUrl)(backend.pageUrl(query).href).pipe(
-      Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
-    )
+    const url = yield* pageUrlOf(backend, query)
     // A page's actions can ask the site for more results, as a press of a
     // page's button for its next ones does: a request of a later page's
     // results, which a Search that reads its first page alone never makes.
@@ -789,6 +855,40 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       fetchPage(backend, query, url, actions, soFar, run, "built").pipe(
         Effect.catchTag("Blocked", (refusal) => Effect.fail(afterEarlierPages(refusal, earlier)))
       )
+    // The page as the server sends it, in the backend's Session taken for
+    // it when the Searcher has them, its URL built for where that Session
+    // leaves from when the Search names no country (`PageQuery.exit`), both
+    // within the page's share of the Search's time. A Session not had in
+    // that time leaves the page unasked, as a Fetch that ended before an
+    // attempt began does, and the page a browser builds is asked for in its
+    // place.
+    const sentPage = takeSession === undefined
+      ? fetchPage(backend, query, url, actions, soFar, run, "sent")
+      : Effect.scoped(Effect.gen(function*() {
+        const now = yield* Monotonic.nowExact
+        const until = Monotonic.at(
+          Math.min(run.time.deadline, now + Math.floor(run.time.timeoutMs * sentPageShare))
+        )
+        const taken = yield* Effect.result(takeSession(backend.name, query.country, until - now))
+        if (Result.isFailure(taken)) {
+          yield* Effect.logDebug("A Search's Session could not be had for its page as sent").pipe(
+            Effect.annotateLogs({ backend: backend.name, reason: taken.failure.reason })
+          )
+          return yield* Effect.as(degraded(backend, query, "sent", "unprepared"), {
+            _tag: "Degraded" as const,
+            reason: "unprepared" as const,
+            attempts: 0,
+            status: 0
+          })
+        }
+        const session = taken.success
+        const exit = query.country === undefined && session.exitCountry !== undefined
+          ? Option.getOrUndefined(exitOf(session.exitCountry))
+          : undefined
+        const sentQuery = exit === undefined ? query : { ...query, exit }
+        const sentUrl = exit === undefined ? url : yield* pageUrlOf(backend, sentQuery)
+        return yield* fetchPage(backend, sentQuery, sentUrl, actions, soFar, run, "sent", { until, session })
+      }))
     // A page read as the server sent it that the site refused, that its
     // Fetch refused to read, that its Fetch could not load, as when the
     // connection was reset, or whose Fetch ran out of its own time, its share
@@ -796,7 +896,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // the Search's own deadline gave leaves the page a browser builds no time,
     // so that the Search ends with `Timeout` all the same. Any other error
     // ends the Search.
-    const asSent = fetchPage(backend, query, url, actions, soFar, run, "sent").pipe(
+    const asSent = sentPage.pipe(
       // Held by its Site's limits, it ran out of its own time as any other.
       Effect.catchTag("PageHeld", (held) => Effect.fail(held.timeout)),
       Effect.catchIf(
@@ -962,12 +1062,39 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
   return Searcher.of({ search })
 })
 
-/** The Searcher, as `settings` set it up, fetching through the Engine's Fetcher. */
+/**
+ * Each backend's Session of `pool`'s for its pages as the server sends them,
+ * prepared ahead and kept across Searches (`SearchSessions`), until the
+ * scope closes them.
+ */
+export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(pool: SessionPool["Service"]) {
+  const keeper = yield* SearchSessions.make(
+    SearchSessions.poolLender(pool, (backend) => backends[backend].pageUrl({ query: "", page: 0 }).origin)
+  )
+  const takeSession: TakeSession = (backend, country, maxWaitMs) =>
+    Effect.flatMap(
+      keeper.take(backend, country, maxWaitMs),
+      (taken) =>
+        Effect.map(SearchSessions.lent(taken), (lent) => ({
+          exitCountry: taken.session.session.exitCountry,
+          id: taken.session.session.id,
+          options: { session: lent },
+          keep: taken.keep
+        }))
+    )
+  return takeSession
+})
+
+/**
+ * The Searcher, as `settings` set it up, fetching through the Engine's
+ * Fetcher, each backend's page as the server sends it in that backend's
+ * Session of the Session Pool's (`poolSessions`).
+ */
 export const layer = (settings: SearcherSettings = {}) =>
   Layer.effect(
     Searcher,
     Effect.gen(function*() {
       const fetcher = yield* Fetcher
-      return yield* make(fetcher.fetch, settings)
+      return yield* make(fetcher.fetch, settings, yield* poolSessions(yield* SessionPool))
     })
   )

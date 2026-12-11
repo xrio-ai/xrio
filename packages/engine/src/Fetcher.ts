@@ -143,6 +143,32 @@ export interface FetchOptions {
   readonly urlHoldsCallerText?: boolean
 }
 
+/** How a Fetch of one page takes a Session its caller lends it. */
+export interface LentSessionOptions {
+  /**
+   * A Session its caller lends the Fetch's first attempt, when that attempt
+   * is in `http` Mode, in place of the Fresh Session it would prepare: the
+   * attempt opens its page in it, and closes that page and nothing more of
+   * it, so that its lender keeps or closes it once the Fetch has answered.
+   * Every later attempt prepares a Fresh Session as without it, and so does
+   * an escalation from the lent Session's attempt, which never keeps it.
+   * The Fetch's cost counts what the lender says the Session used while
+   * lent (`LentSession.usage`).
+   */
+  readonly session?: LentSession
+}
+
+/**
+ * A Session lent to a Fetch's first attempt (`FetchOptions.session`), with
+ * what the Fetch counts of its use: its lender made it, and its lender
+ * closes it.
+ */
+export interface LentSession {
+  readonly session: Session
+  /** What the Session has used while lent, which the Fetch's cost counts in place of all it ever used. */
+  readonly usage: SessionUsage
+}
+
 /**
  * What a redirect's judge fails with to refuse it in a Fetch of a page
  * (`PageRedirectOptions`): an error that can be made again with the `meta`
@@ -571,7 +597,7 @@ export class Fetcher extends Context.Service<Fetcher, {
     H extends { readonly _tag: string } = never
   >(
     request: FetchRequest,
-    options?: FetchOptions & PageRedirectOptions<E> & RefusedPageOptions<P> & HeldPageOptions<H>
+    options?: FetchOptions & PageRedirectOptions<E> & RefusedPageOptions<P> & HeldPageOptions<H> & LentSessionOptions
   ) => Effect.Effect<FetchResponse, FetchError | E | P | H>
   /**
    * Fetches as `fetch` does, for a caller that would rather have a page late
@@ -3905,7 +3931,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * the rules shape the attempt: when its `wait` ends, how long its page
    * may take to answer, and where it arrives from (`arrivalOf`). Each Fresh
    * Session's Exit IP check gets at most `checkShare` of the request's time
-   * left. `progress` holds what each
+   * left. The first attempt, in `http` Mode, takes the Session `lent`, when
+   * given, in place of a Fresh Session, and leaves it open for its lender
+   * (`LentSessionOptions`). `progress` holds what each
    * Session uses from when it begins preparing, and each attempt as it
    * begins, so that the Fetch's cost and the `meta` of an error it ends with
    * can be read whatever it ends with, the end of its time included.
@@ -3929,7 +3957,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
       browserFailureOfExit: (exit: Exit.Exit<A, NoInfer<E>>) => string | undefined,
       siteAnswer: (exit: Exit.Exit<A, NoInfer<E>>) => SiteAnswer,
       limit: TimeLimit.TimeLimit,
-      progress: Progress
+      progress: Progress,
+      lent?: LentSession
     ) {
       const scope = yield* Scope.Scope
       const rules = request.retryRules
@@ -4116,12 +4145,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
           yield* Scope.addFinalizer(scope, Effect.suspend(() => handedOff ? Effect.void : sessionClosing.last))
         }
         const turnScope = yield* Scope.fork(turns)
+        // The Session lent for the first attempt, when that attempt is in
+        // `http` Mode: its lender's, which the scopes above never hold, so
+        // that the attempt's close closes its page and turn alone.
+        const borrowed = attempts === 1 && mode === "http" ? lent : undefined
         // The attempt's Session, whose use counts from when it begins
         // preparing, even when its page then gets no turn, kept once it is
         // ready, so that one never prepared is handed off rather than closed
         // in the Fetch's time; and its page's scope, forked once the Session
         // is ready, so that the page closes first.
-        let prepared: Session | undefined = kept?.session
+        let prepared: Session | undefined = kept?.session ?? borrowed?.session
         let attemptScope: Scope.Closeable | undefined
         // Within the page's time, so that a Session whose preparation stalls,
         // as with a browser that never finishes launching or does not answer
@@ -4131,7 +4164,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // slow to stop holds the attempt. One given up is interrupted and
         // left to end on its own; what the browser makes for it afterwards
         // is disposed of, or closed, as soon as it is made.
-        const prepare = kept === undefined
+        const prepare = borrowed !== undefined
+          ? Effect.sync(() => {
+            progress.used.add(borrowed.usage)
+            return borrowed.session
+          })
+          : kept === undefined
           ? Effect.gen(function*() {
             const preparing = yield* Effect.forkDetach(
               pool.fresh({
@@ -4235,7 +4273,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           handedOff = true
           return Effect.asVoid(Effect.forkDetach(close(false)))
         })
-        const noSession = kept === undefined && preparedSession === undefined
+        const noSession = kept === undefined && borrowed === undefined && preparedSession === undefined
         if (whyNotBegun !== undefined && before !== undefined) {
           if (whyNotBegun._tag === "NoSession") {
             yield* Effect.logWarning(
@@ -4286,9 +4324,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // Early Hints, so such an escalation keeps it only once the browser
         // has cleared that in time; otherwise it takes a new Session. A clear
         // that used up the time left ends the request here, with the held
-        // attempt's outcome.
-        const escalatesInSession = verdict !== undefined && retryAction === "escalate" && !isBlock(verdict) &&
-          modes[rung + 1] !== "headed"
+        // attempt's outcome. A lent Session is never kept: its lender keeps
+        // it for pages held as `http` Mode holds them, which run nothing.
+        const escalatesInSession = borrowed === undefined && verdict !== undefined && retryAction === "escalate" &&
+          !isBlock(verdict) && modes[rung + 1] !== "headed"
         const cleared = escalatesInSession && mode === "http" ? yield* clearEarlyHints(session, deadline) : true
         if (endedWith === undefined || retryAction === undefined || (yield* Monotonic.now) >= deadline) {
           // The request's last attempt, beside the line for each attempt
@@ -5306,7 +5345,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     requestId: string,
     whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>,
     mayFollow: AttemptPlan["mayFollow"],
-    pageRefused: RefusedPageOptions<P>["pageRefused"]
+    pageRefused: RefusedPageOptions<P>["pageRefused"],
+    lent: LentSession | undefined
   ) {
     const elapsed = yield* Stopwatch.start
     const { timeoutMs, url } = request
@@ -5407,7 +5447,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           failedAttemptInTheBrowser,
           siteAnswerOf,
           limit,
-          progress
+          progress,
+          lent
         )
         const page = yield* outcome
         const { verdict } = page
@@ -5554,13 +5595,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
 
   const runWithId = <E extends { readonly _tag: string }, P extends { readonly _tag: string } = never>(
     request: FetchRequest,
-    options: FetchOptions & RefusedPageOptions<P>,
+    options: FetchOptions & RefusedPageOptions<P> & LentSessionOptions,
     whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>,
     mayFollow: AttemptPlan["mayFollow"]
   ) =>
     Effect.suspend(() => {
       const requestId = options.requestId ?? randomUUID()
-      const fetched = run(request, requestId, whenNoTurn, mayFollow, options.pageRefused).pipe(
+      const fetched = run(request, requestId, whenNoTurn, mayFollow, options.pageRefused, options.session).pipe(
         Telemetry.timeFetch(request.url),
         Effect.annotateLogs({ requestId })
       )
@@ -5587,7 +5628,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
     H extends { readonly _tag: string } = never
   >(
     request: FetchRequest,
-    options: FetchOptions & PageRedirectOptions<E> & RefusedPageOptions<P> & HeldPageOptions<H> = {}
+    options:
+      & FetchOptions
+      & PageRedirectOptions<E>
+      & RefusedPageOptions<P>
+      & HeldPageOptions<H>
+      & LentSessionOptions = {}
   ) =>
     withRedirectJudge(
       options.judgeRedirect,

@@ -23,6 +23,7 @@ import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import { bing } from "../src/search/Bing.ts"
 import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
 import * as Searcher from "../src/Searcher.ts"
+import { SessionPool } from "../src/SessionPool.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import { withoutUrlSecrets } from "../src/TelemetryExport.ts"
@@ -265,6 +266,9 @@ class SearchSite extends Context.Service<SearchSite, { readonly origin: string }
 
 /** A page of HTML the local site answers with. */
 const html = (body: string) => ({ status: 200, type: "text/html; charset=utf-8", body })
+
+/** A results page of 10 results about `searched`, as the server sends it. */
+const pageAbout = (searched: string) => html(bingPage({ results: resultsAbout(searched, 10) }))
 
 /** A page the site refuses, as a search engine refuses a client it does not trust. */
 const refusal = {
@@ -1075,6 +1079,76 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           // The Relay's line about the connection the Guard refused names its host, which tells a user which failed.
           const host = JSON.stringify(`${hyphenated(hostRedirected)}.localhost`)
           assert.isTrue(lines.some((line) => line.includes(host)))
+        }),
+      { timeout: 120_000 }
+    )
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true })("and its Sessions kept across Searches", (it) => {
+    it.effect(
+      "asks each first page as sent in the Session the Search before kept, on its connection and without its cookies, and in a new one after a degraded page",
+      () =>
+        Effect.gen(function*() {
+          const queries = ["kept trains one", "kept trains two", "kept trains three", "kept trains four"] as const
+          const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" } })
+          const site = yield* makeTlsTextSite({
+            // The first page sets a cookie as it redirects, which the browser keeps, as it keeps a redirect's.
+            [pathOf(0, queries[0])]: {
+              status: 302,
+              body: "",
+              headers: { location: `${pathOf(0, queries[0])}&hop=1`, "set-cookie": "visitor=kept; Path=/; Secure" }
+            },
+            [`${pathOf(0, queries[0])}&hop=1`]: pageAbout(queries[0]),
+            [pathOf(0, queries[1])]: pageAbout(queries[1]),
+            // Redirected on its first load, as the engine marks such a page, so that it is degraded.
+            [pathOf(0, queries[2])]: { status: 302, body: "", headers: { location: `${pathOf(0, queries[2])}&rdr=1` } },
+            [`${pathOf(0, queries[2])}&rdr=1`]: pageAbout(queries[2]),
+            [pathOf(0, queries[3])]: pageAbout(queries[3])
+          })
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${site.pin}`]),
+            echoEndpoint: `${echo.origin}/trace`
+          }))
+          const fetcher = Context.get(engine, Fetcher)
+          // The parameters each results page was asked with, before its URL is made the local site's, with its query.
+          const sent: Array<URLSearchParams> = []
+          const searcher = yield* Searcher.make(
+            (request, options) => {
+              const url = new URL(request.url)
+              sent.push(url.searchParams)
+              const local = new URL(`${site.origin}${url.pathname}`)
+              local.searchParams.set("q", url.searchParams.get("q") ?? "")
+              const fields = Schema.encodeSync(FetchRequest)(request)
+              return fetcher.fetch(Schema.decodeSync(FetchRequest)({ ...fields, url: local.href }), options)
+            },
+            {},
+            yield* Searcher.poolSessions(Context.get(engine, SessionPool))
+          )
+          const searchFor = (searched: string) =>
+            searcher.search(new SearchRequest({ query: searched, backend: "bing" }))
+          const one = yield* searchFor(queries[0])
+          const two = yield* searchFor(queries[1])
+          const [first] = one.meta.pages
+          assert.deepStrictEqual([first.mode, two.meta.pages[0].mode], ["http", "http"])
+          assert.strictEqual(two.meta.pages[0].session.id, first.session.id)
+          // Asked from where the Session leaves, which the Search did not name.
+          assert.isDefined(first.session.exitCountry)
+          assert.strictEqual(sent[0]?.get("cc"), first.session.exitCountry)
+          assert.strictEqual(sent[0]?.get("setlang"), "de")
+          // Both pages came over one connection, and the second without the cookie the first page's redirect set.
+          assert.strictEqual(site.handshakes(), 1)
+          const askedFor = (searched: string) =>
+            site.received.find((received) => received.line.startsWith(`GET ${pathOf(0, searched)} `))
+          assert.isTrue(askedFor(queries[0])?.headers.every((header) => !/^cookie:/iu.test(header)))
+          assert.isTrue(
+            site.received.some((received) => received.headers.some((header) => /^cookie: visitor=kept/iu.test(header)))
+          )
+          assert.isTrue(askedFor(queries[1])?.headers.every((header) => !/^cookie:/iu.test(header)))
+          // A page degraded as sent gives its Session back unkept: the next Search takes a new one.
+          yield* Effect.flip(searchFor(queries[2]))
+          const four = yield* searchFor(queries[3])
+          assert.strictEqual(four.meta.pages[0].mode, "http")
+          assert.notStrictEqual(four.meta.pages[0].session.id, first.session.id)
         }),
       { timeout: 120_000 }
     )
