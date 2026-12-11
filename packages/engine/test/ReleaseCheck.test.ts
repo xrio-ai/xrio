@@ -116,6 +116,18 @@ const warnings = () => {
   return { logged, versions, reasons, layer: Logger.layer([logger]) }
 }
 
+/**
+ * The warning Effect's test clock logs, on the live clock, when a test uses
+ * time without moving the test clock for a while, as a slow runner's can
+ * while a case waits on the live clock: no line of the check's own.
+ */
+const testClockWarning = "A test is using time, but is not advancing the test clock, which may result in the test "
+  + "hanging. Use TestClock.adjust to manually advance the time."
+
+/** The warnings of `logged` but the test clock's own (`testClockWarning`). */
+const withoutTestClockWarning = (logged: ReadonlyArray<string>) =>
+  logged.filter((message) => message !== testClockWarning)
+
 /** What the check reports while a test runs (`ReleaseCheck.run`'s `report`), in order, and the callback that gathers it. */
 const reports = () => {
   const reported: Array<ReleaseCheckState> = []
@@ -574,7 +586,9 @@ describe("ReleaseCheck", () => {
       // Its first turn reads the list and keeps it, and it waits a day for the next.
       yield* eventually(() => server.received.length === 1, "the first read")
       yield* settle
-      const before = [...logged]
+      // Its own warnings alone: on a slow runner the test clock's lands among them while the case waits on the live
+      // clock (`testClockWarning`).
+      const before = withoutTestClockWarning(logged)
       yield* migrateAsNewer(directory)
       // Another of the Engine's statements is the first Storage refuses: the check's wait ends with it.
       yield* Effect.flip(withStorage(storage, (sql) => sql`SELECT 1`))
@@ -583,7 +597,7 @@ describe("ReleaseCheck", () => {
       yield* TestClock.adjust(Duration.times(ReleaseCheck.interval, 2))
       yield* settle
       assert.lengthOf(server.received, 1)
-      assert.deepStrictEqual(logged, before)
+      assert.deepStrictEqual(withoutTestClockWarning(logged), before)
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layer, NodeServices.layer)))
   })
 
