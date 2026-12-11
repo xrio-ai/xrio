@@ -378,11 +378,19 @@ const dayOf = (seconds: number) => new Date(seconds * 1000).toISOString().slice(
 const stoppedLine = `autoUpdate was stopped once Xrio Browser ${library} was the default, before its location `
   + "database's step ended: xrio browser update fetches the database where the one there is not as new"
 
-/** The location database's default place in a folder of the test's own, with no file there yet. */
-const databaseFolder = Effect.map(
-  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  (folder) => `${folder}/dbip-city-lite.mmdb`
-)
+/**
+ * The location database's default place in a folder of the test's own, with
+ * no file there yet: on Windows a folder made private from the call that
+ * makes it, as `xrio` makes its own folders there, since the database's step
+ * refuses a folder that was already there and is not private.
+ */
+const databaseFolder = Effect.gen(function*() {
+  const folder = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+  if (!onWindows) return `${folder}/dbip-city-lite.mmdb`
+  const own = join(folder, "database")
+  assert.isTrue(yield* AccessList.makePrivateFolder(own))
+  return join(own, "dbip-city-lite.mmdb")
+})
 
 /** Waits, on the live clock, until `holds` gives true, looking every 50 ms for 30 s, naming `what` it waited for. */
 const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
