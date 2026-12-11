@@ -3962,7 +3962,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * the rules shape the attempt: when its `wait` ends, how long its page
    * may take to answer, and where it arrives from (`arrivalOf`). Each Fresh
    * Session's Exit IP check gets at most `checkShare` of the request's time
-   * left. The first attempt, in `http` Mode, takes the Session `lent`, when
+   * left. Each attempt's page, its Session's preparation and its turn are
+   * held to `deadline`, the page's. The first attempt, in `http` Mode, takes the Session `lent`, when
    * given, in place of a Fresh Session, and leaves it open for its lender
    * (`LentSessionOptions`). `progress` holds what each
    * Session uses from when it begins preparing, and each attempt as it
@@ -3980,6 +3981,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     function*<A extends { readonly verdict: VerdictName }, E>(
       request: FetchRequest,
       startedAt: Monotonic.Moment,
+      deadline: Monotonic.Moment,
       modes: ModeLadder,
       load: (
         mode: ResolvedMode
@@ -3993,7 +3995,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
     ) {
       const scope = yield* Scope.Scope
       const rules = request.retryRules
-      const deadline = pageDeadline(request, startedAt)
       // The operation's own time limit, read on its monotonic stopwatch, for a stop's time: an attempt stopped
       // when that limit runs out is timed to the moment it ran out, not to when its cleanup after was done.
       const retried: Array<Retried> = []
@@ -5411,6 +5412,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // into the cache, as `timeoutMs` does. `total` counts from the Fetch's
         // start to its result, but not the time the cache then takes to keep it.
         const loadStartedAt = yield* Monotonic.now
+        // The page's, by `endsBy` too when given (`pageDeadlineBy`), which
+        // every attempt's turn is checked against.
         const deadline = endsBy === undefined
           ? pageDeadline(request, loadStartedAt)
           : Monotonic.at(Math.min(pageDeadline(request, loadStartedAt), pageDeadlineBy(request, endsBy)))
@@ -5475,6 +5478,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const { outcome, session, mode, attempts } = yield* underRetryRules(
           request,
           loadStartedAt,
+          deadline,
           yield* modesOf(request),
           load,
           retryVerdictOf,
@@ -6194,6 +6198,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const { outcome, session, retried } = yield* underRetryRules(
             request,
             startedAt,
+            pageDeadline(request, startedAt),
             ["headless"],
             () => diagnoseIn,
             diagnosticRetryVerdictOf,
