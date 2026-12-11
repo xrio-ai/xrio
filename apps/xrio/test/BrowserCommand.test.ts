@@ -4477,6 +4477,29 @@ describe("the browser commands' lines", () => {
     }))
 })
 
+describe("the install's rename refused past the wait", () => {
+  it.effect("names the staging folder whole on Windows, with the wait and the reason, and as before off Windows", () =>
+    Effect.gen(function*() {
+      const folder = "C:\\builds#maps\\.installing-0a1b2c3d4e5f"
+      const reason = "PermissionDenied: FileSystem.rename"
+      const { stderr } = yield* writtenBy(warn(BrowserBuilds.renameRefused(folder, reason, "win32")))
+      assert.strictEqual(
+        stderr,
+        `xrio: Windows refused to rename ${printableLine(folder)} for 10s, as it does while another program, such as `
+          + `a scanner, holds a file in it: ${reason}\n`
+      )
+      // Off Windows the line is written exactly as the same text is.
+      const off = yield* writtenBy(warn(BrowserBuilds.renameRefused(folder, reason, "linux")))
+      const asText = yield* writtenBy(
+        warn(
+          `Windows refused to rename ${folder} for 10s, as it does while another program, such as a scanner, holds a `
+            + `file in it: ${reason}`
+        )
+      )
+      assert.strictEqual(off.stderr, asText.stderr)
+    }))
+})
+
 describe("sayDatabaseStep", () => {
   it.effect("names the database's file whole on Windows where its path holds a #, and off Windows as the same line as one text", () =>
     Effect.gen(function*() {

@@ -802,6 +802,19 @@ const firstPause = Duration.millis(50)
 const longestPause = Duration.seconds(1)
 
 /**
+ * Why the rename of `from`, the install's own `.installing-` folder, failed
+ * as Windows held it past the wait, with the system's `reason`: the folder,
+ * which `xrio` made, as a path it holds (`heldPath`), on `platform`, this
+ * process's by default, and the wait and the reason as texts, cleaned.
+ */
+export const renameRefused = (from: string, reason: string, platform: NodeJS.Platform = process.platform): OwnLine => [
+  "Windows refused to rename ",
+  heldPath(from, platform),
+  ` for ${Duration.format(heldLimit)}, as it does while another program, such as a scanner, holds a file in it: `
+  + reason
+]
+
+/**
  * Renames `from`, a folder of the install's own, to `to`. On Windows, a
  * rename fails `EPERM`, `EACCES` or `EBUSY` while another program has a file
  * in the folder open, as a scanner can for a moment after the build it just
@@ -832,10 +845,7 @@ export const renameWhenFree = Effect.fn("BrowserBuilds.renameWhenFree")(function
     const held = process.platform === "win32"
       && (failure.reason._tag === "PermissionDenied" || failure.reason._tag === "Busy")
     if (!held) return yield* failure
-    const timedOut = problem(
-      `Windows refused to rename ${from} for ${Duration.format(heldLimit)}, as it does while another program, such as `
-        + `a scanner, holds a file in it: ${failure.message}`
-    )
+    const timedOut = problemNaming(renameRefused(from, failure.message))
     const left = deadline - (yield* SteadyClock.now)
     if (left <= 0) return yield* timedOut
     yield* pause(Effect.sleep(Duration.millis(Math.min(next, left))))

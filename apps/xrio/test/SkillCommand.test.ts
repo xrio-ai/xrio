@@ -804,6 +804,23 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       assert.deepStrictEqual(entries(home), ["folder .claude"])
     }).pipe(Effect.scoped))
 
+  it.effect("names a refused folder below a home whose name holds a #, whole, with the access list's reason", () =>
+    Effect.gen(function*() {
+      // The base's name holds a `#`, which a line cleaned as one text would be cut at, its reason with it.
+      const home = join(yield* folder, "home#maps")
+      mkdirSync(join(home, ".claude"), { recursive: true })
+      icacls(join(home, ".claude"), "/grant", `${everyone}:(DC)`)
+      const ran = yield* install(home, ["--tool", "claude"])
+      assert.strictEqual(ran.code, exitCodes.invalid_request)
+      assert.include(
+        ran.stderr,
+        `${
+          printableLine(join(home, ".claude"))
+        }: its access list lets S-1-1-0 (Everyone) write in it or its attributes, rename or delete it or what it holds`
+      )
+      assert.deepStrictEqual(entries(home), ["folder .claude"])
+    }).pipe(Effect.scoped))
+
   it.effect("refuses a folder on the way that lets Everyone write its attributes, as a link is made in place", () =>
     Effect.gen(function*() {
       const home = yield* folder
