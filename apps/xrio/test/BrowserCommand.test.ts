@@ -4385,7 +4385,7 @@ describe("sayDatabaseStep", () => {
           )
           return out.stdout + out.stderr
         })
-      const file = "C:\\Users\\me\\AppData\\Local\\xrio#2026\\GeoLite2-City.mmdb"
+      const file = "C:\\Users\\me\\AppData\\Local\\xrio#maps\\GeoLite2-City.mmdb"
       const steps: ReadonlyArray<LocationDatabaseStep.Step> = [
         { _tag: "Fetched", file, version: "150.0.7800.1", buildEpoch: 0 },
         { _tag: "AsNew", file, version: "150.0.7800.1", buildEpoch: 0 },
@@ -4398,7 +4398,7 @@ describe("sayDatabaseStep", () => {
           if (system === "win32" && other === file) continue
           const failed = yield* said({ _tag: "Failed", file: other, why: "the list cannot be read" }, system)
           assert.notInclude(failed, "QUERYSECRET4821")
-          assert.notInclude(failed, "#2026\\GeoLite2")
+          assert.notInclude(failed, "#maps\\GeoLite2")
         }
       }
     }))
