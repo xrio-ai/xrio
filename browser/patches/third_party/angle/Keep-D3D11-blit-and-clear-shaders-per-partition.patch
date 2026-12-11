@@ -24,15 +24,15 @@ partition and whether it was forgotten then.
 
 Measured on WARP after the change, another BrowserContext's copy costs a
 page 0.96 of a new one's, and its resolve 0.77: about 1.3 ms of a
-resolve's 5.6 is still saved, as is about 2 ms of 9 for mipmaps, held
-below the maps kept here and not found. The sampler, rasterizer and
-depth-stencil states stay shared, as does what D3DCompile and the driver
-keep: no measure showed another BrowserContext's use saving a page
-anything there.
+resolve's 5.6 is still saved, as is about 2 ms of 9 for mipmaps, and
+neither's cause is found. The sampler, rasterizer and depth-stencil
+states stay shared, as does what D3DCompile and the driver keep: no
+measure showed another BrowserContext's use saving a page anything
+there.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
-Verified-By: none in CI, which builds no Windows browser; tests/parity/GpuRoutines.test.ts on Windows, "copies another Session's live context used on Direct3D 11 cost a Session what new ones do, and its renderers share them", "resolves another Session's live context used on Direct3D 11 cost a Session what new ones do, and its renderers share them", "lets a Session's Direct3D 11 cache partition go once the Session ends"; content_unittests --gtest_filter=ContextPartitionsTest.*, whose cases hold the partitions' holders but have no Direct3D 11 device
+Verified-By: none in CI, which builds no Windows browser; tests/parity/GpuRoutines.test.ts on Windows, "copies another Session's live context used on Direct3D 11 cost a Session over half of what new ones do, and its renderers share them", "resolves another Session's live context used on Direct3D 11 cost a Session over half of what new ones do, and its renderers share them", "each Session sets up a Direct3D 11 blitter and clearer of its own, which its other renderers share", "lets a Session's Direct3D 11 cache partition go once the Session ends"
 ---
  src/libANGLE/renderer/d3d/BUILD.gn            |   1 +
  src/libANGLE/renderer/d3d/DisplayD3D.cpp      |  10 +-
