@@ -41,6 +41,7 @@ import { basename, join } from "node:path"
 import { gzipSync } from "node:zlib"
 import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
+import { printableLine } from "../src/Output.ts"
 import { connection } from "../src/RunningEngine.ts"
 import type { Read, Reads, SettingNames, Source } from "../src/Settings.ts"
 import {
@@ -483,7 +484,9 @@ describe("autoUpdate", () => {
       assert.strictEqual(Option.getOrUndefined(now)?.version, library)
       const executablePath = Option.getOrUndefined(now)?.executablePath ?? ""
       assert.deepStrictEqual(logged, [
-        `autoUpdate installed Xrio Browser ${library}, which replaces ${older}, at ${executablePath}: xrio runs it `
+        `autoUpdate installed Xrio Browser ${library}, which replaces ${older}, at ${
+          printableLine(executablePath)
+        }: xrio runs it `
         + "from the next Engine that starts"
       ])
       assert.deepStrictEqual(annotations[0], { version: library, replacedVersion: older })
@@ -516,11 +519,13 @@ describe("autoUpdate", () => {
         const executablePath = Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))
           ?.executablePath ?? ""
         assert.deepStrictEqual(logged, [
-          `autoUpdate installed Xrio Browser ${library}, which replaces ${older}, at ${executablePath}: xrio runs it `
+          `autoUpdate installed Xrio Browser ${library}, which replaces ${older}, at ${
+            printableLine(executablePath)
+          }: xrio runs it `
           + "from the next Engine that starts",
           `autoUpdate installed the location database of Xrio Browser ${library}'s release, built ${
             dayOf(buildEpoch)
-          }, at ${file}`
+          }, at ${printableLine(file)}`
         ])
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
@@ -557,7 +562,10 @@ describe("autoUpdate", () => {
         assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, library)
         assert.deepStrictEqual(readFileSync(file), before.bytes)
         assert.strictEqual(logged.length, 2)
-        assert.strictEqual(logged[1], `autoUpdate fetched no location database, and ${file} is as it was`)
+        assert.strictEqual(
+          logged[1],
+          `autoUpdate fetched no location database, and ${printableLine(file)} is as it was`
+        )
         assert.strictEqual(annotations[1]?.["version"], library)
         assert.strictEqual(annotations[1]?.["reason"], "its SHA-256 is not the one the list gives")
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
@@ -585,7 +593,9 @@ describe("autoUpdate", () => {
         assert.notInclude(asked, "/dbip-city-lite.mmdb.gz")
         assert.strictEqual(
           logged[1],
-          `autoUpdate kept the location database at ${file}, built ${dayOf(builtLater)}, as new as the one of Xrio `
+          `autoUpdate kept the location database at ${printableLine(file)}, built ${
+            dayOf(builtLater)
+          }, as new as the one of Xrio `
             + `Browser ${library}'s release`
         )
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
@@ -879,7 +889,7 @@ describe("autoUpdate", () => {
       assert.deepStrictEqual(yield* filesOf(folder), kept)
       assert.deepStrictEqual(logged, [
         `autoUpdate installed Xrio Browser ${library}, its build ${rebuilt}, a rebuild of the one it replaces, at `
-        + `${executablePath}: xrio runs it from the next Engine that starts`
+        + `${printableLine(executablePath)}: xrio runs it from the next Engine that starts`
       ])
       // The build it replaces named by its identifier, as its version is the rebuild's.
       assert.deepStrictEqual(annotations[0], { version: library, build: rebuilt, replacedBuild: listedBuild })
