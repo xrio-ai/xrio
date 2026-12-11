@@ -9,7 +9,6 @@ import {
   Duration,
   Effect,
   Fiber,
-  FileSystem,
   Layer,
   Ref,
   Schema,
@@ -27,6 +26,7 @@ import { runInNewContext } from "node:vm"
 import * as JobQueue from "../src/JobQueue.ts"
 import { maxSiteBytes, Site } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
+import { newStateDirectory } from "./Paths.ts"
 import { floorFor, setRoom } from "./SmallDisk.ts"
 
 /** Storage in memory, open until the scope closes. */
@@ -1310,7 +1310,7 @@ describe("JobQueue, a job that grows", () => {
           const bytes = pages.reduce((sum, page) => sum + Buffer.byteLength(JSON.stringify(page)) + page.length, 0)
           const keyBytes = pages.reduce((sum, page) => sum + Storage.writtenBytesOfKey(page.length), 0)
           const allowed = Storage.writtenBytesOfRows(bytes, count) + keyBytes
-          const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          const directory = yield* newStateDirectory
           const { storage, measured, emptyLog, most, logBytes } = yield* measuredStorage(directory)
           const pageCount = storage.sql<{ readonly pages: number }>`SELECT page_count AS pages FROM pragma_page_count()`
             .pipe(Effect.map(([row]) => row?.pages ?? 0), Effect.orDie)
@@ -1360,7 +1360,7 @@ describe("JobQueue, a job that grows", () => {
     "writes no more to the log, for keys added among those of a job of many items, than it counts",
     () =>
       Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const { measured, emptyLog, most } = yield* measuredStorage(directory)
         // Keys of 301 bytes, as a long URL's: the job's 8,999 at even numbers,
         // and the 1,000 its first page adds at odd numbers spread among them,
@@ -1497,7 +1497,7 @@ describe("JobQueue, a job that grows", () => {
             [450, JobQueue.maxItemsOfJob, 20, "none"]
           ] as const
         ) {
-          const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          const directory = yield* newStateDirectory
           const LongKeyed = JobQueue.makeKind("long keyed", {
             item: Schema.String,
             result: Schema.Number,
@@ -1553,7 +1553,7 @@ describe("JobQueue, a job that grows", () => {
             [450, 1_800, 2_300, "kept"]
           ] as const
         ) {
-          const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          const directory = yield* newStateDirectory
           const pages = 120
           const pageOf = (index: number) => `${index}`.padEnd(pageBytes, "p")
           const outcome = "o".repeat(outcomeBytes)
@@ -1957,7 +1957,7 @@ describe("JobQueue, a job that grows", () => {
 layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, a job that grows on two Engines", (it) => {
   it.effect("adds an item of a key once between two Engines on one database on disk", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const nodes = Array.from({ length: 30 }, (_, index) => `n${index}`)
       const leaves = Array.from({ length: 30 }, (_, index) => `x${index}`)
       // Every page of the root's links links to every leaf, so that both
@@ -2000,7 +2000,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, a job that g
     "adds nothing for a start that ends after another Engine cancelled its job, before its own Engine has seen the cancel",
     () =>
       Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const added = yield* Deferred.make<void>()
         const release = yield* Deferred.make<void>()
         const returned = yield* Deferred.make<void>()

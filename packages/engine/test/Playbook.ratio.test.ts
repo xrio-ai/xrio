@@ -3,9 +3,10 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Logger } from "effect"
+import { Context, Deferred, Effect, Fiber, Layer, Logger } from "effect"
 import { TestClock } from "effect/testing"
 import * as Storage from "../src/Storage.ts"
+import { newStateDirectory } from "./Paths.ts"
 import { messageOf, openPlaybooks } from "./Playbooks.ts"
 import { middle, spentSince } from "./ProcessorTime.ts"
 import { hour } from "./WallClock.ts"
@@ -17,7 +18,7 @@ describe("Playbooks", () => {
     "keeps the middle processor time between a Fetch's turns below 12 times a plain removal of one Site while it forgets many Sites",
     () =>
       Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
         // 5,040 Sites with 60 attempts each, recorded one attempt at each
         // Site in turn, under names whose order has nothing to do with that

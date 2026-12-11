@@ -98,22 +98,6 @@ jobs:
             # that drive a Linux build.
             packages/engine/test/BrowserFilters.test.ts
             packages/engine/test/Signals.test.ts
-            # a folder made under the temporary folder named as the state
-            # directory, which the Engine refuses on Windows as one that was
-            # there before and is not private; and the hosted
-            # runner's size: past their own time limits, of two minutes, on
-            # its two processors.
-            packages/engine/test/JobQueueGrowth.test.ts
-            packages/engine/test/Playbook.ratio.test.ts
-            # a folder made under the temporary folder named as the state
-            # directory, which the Engine refuses on Windows as one that was
-            # there before and is not private; and a test clock
-            # moved a minute at a time, with 10 ms of real time between: a
-            # webhook's try whose request has not reached the stand-in
-            # receiver by then runs out of its time limit on the test clock,
-            # so the receiver can count fewer than the eight tries the test
-            # waits for, and it passes only sometimes.
-            packages/engine/test/EngineWebhooks.test.ts
             # The release scripts' tests, whose fixtures pack Linux builds with
             # tar -cJf and their modes: the scripts run on Linux runners alone
             # (release.yml, release-list.yml), and the tar of Git for Windows
