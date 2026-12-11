@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, FileSystem, Path } from "effect"
+import { afterAll } from "@effect/vitest"
+import { Deferred, Effect, Exit, FileSystem, Path, type PlatformError, Scope } from "effect"
 import { execFile } from "node:child_process"
-import { mkdtemp, rm } from "node:fs/promises"
+import { link, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -27,46 +28,43 @@ const programRemovalRetries = 10
 const shellQuoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
 
 /**
- * Writes a program that runs `source`, a Node script that finds the
- * browser's arguments in `process.argv`, from a file beside it: on Linux and
- * macOS a shell script that runs that file with `node`, by its path quoted for
- * the shell; on Windows, which starts no script by its `#!` line, a Node
- * single executable application made with `node --build-sea`. The source is
- * CommonJS, its file named so, so that a folder inside an ES module package
- * runs it the same. Its folder, made in `within`, the temporary directory by
- * default, has a name that holds an apostrophe, so that every case that runs
- * a stand-in runs that quoting. The folder is removed with the scope, trying
- * again while the program's file is still held, as on Windows. A build
- * interrupted is ended, and waited for, before that. `buildArguments`, where given,
- * names the arguments Node builds with in the folder, given the build's
- * configuration, in place of `--build-sea` and it.
+ * A new folder in `within`, removed with the scope, trying again while a
+ * program's file there is still held, as on Windows. Its name holds an
+ * apostrophe, so that every case that runs a stand-in runs that quoting.
  */
-export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
-  function*(
-    source: string,
-    within: string = tmpdir(),
-    buildArguments: (config: string) => ReadonlyArray<string> = (config) => ["--build-sea", config]
-  ) {
+const standInFolder = (within: string) =>
+  Effect.acquireRelease(
+    Effect.promise(() => mkdtemp(join(within, "xrio-stand-in's-"))),
+    (made) => Effect.promise(() => rm(made, { recursive: true, maxRetries: programRemovalRetries, retryDelay: 100 }))
+  )
+
+/**
+ * The script a Windows program runs: the file `main.cjs` beside the path the
+ * program was started by, which is each case's own link to the one program.
+ * Through a `require` of its own, since a single executable application's
+ * `require` loads only Node's built-in modules.
+ */
+const loader = [
+  "const { createRequire } = require(\"node:module\")",
+  "const { dirname, join } = require(\"node:path\")",
+  "const main = join(dirname(process.execPath), \"main.cjs\")",
+  "createRequire(main)(main)"
+].join("\n")
+
+/** Node built as a single executable application that runs `loader`, in a folder made in `within`. */
+const builtProgram = Effect.fn("StandInBrowser.builtProgram")(
+  function*(within: string, buildArguments: (config: string) => ReadonlyArray<string>) {
     const fileSystem = yield* FileSystem.FileSystem
-    const folder = yield* Effect.acquireRelease(
-      Effect.promise(() => mkdtemp(join(within, "xrio-stand-in's-"))),
-      (made) => Effect.promise(() => rm(made, { recursive: true, maxRetries: programRemovalRetries, retryDelay: 100 }))
-    )
-    const main = join(folder, "main.cjs")
-    yield* fileSystem.writeFileString(main, source)
-    if (process.platform !== "win32") {
-      const script = join(folder, "browser")
-      yield* fileSystem.writeFileString(script, `#!/bin/sh\nexec node ${shellQuoted(main)} "$@"\n`)
-      yield* fileSystem.chmod(script, 0o755)
-      return script
-    }
+    const folder = yield* standInFolder(within)
+    const script = join(folder, "loader.cjs")
     const program = join(folder, "browser.exe")
     const config = join(folder, "sea.json")
+    yield* fileSystem.writeFileString(script, loader)
     yield* fileSystem.writeFileString(
       config,
-      JSON.stringify({ main, output: program, disableExperimentalSEAWarning: true })
+      JSON.stringify({ main: script, output: program, disableExperimentalSEAWarning: true })
     )
-    // Ended, and waited for, should the setup be interrupted, so that the folder's removal never meets it writing there.
+    // Ended, and waited for, should the build be interrupted, so that the folder's removal never meets it writing there.
     yield* Effect.callback<void>((resume) => {
       const builder = execFile(
         process.execPath,
@@ -80,6 +78,89 @@ export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
         builder.kill()
       })
     })
+    return program
+  }
+)
+
+/** The Windows programs `windowsPrograms` builds. */
+export interface WindowsPrograms {
+  /**
+   * The program built in `within`, which runs the file `main.cjs` beside the
+   * path it is started by. The first ask builds it, and every later ask
+   * waits for that build and gets the same file. A case interrupted while it
+   * waits leaves the build running, for the next case.
+   */
+  readonly program: (within: string) => Effect.Effect<string, PlatformError.PlatformError, FileSystem.FileSystem>
+  /** Ends each build still running, waits for it, and removes each program's folder. */
+  readonly remove: Effect.Effect<void>
+}
+
+/**
+ * Windows programs built once each, with `buildArguments`, given the build's
+ * configuration, the arguments Node builds with, until they are removed.
+ */
+export const windowsPrograms = (
+  buildArguments: (config: string) => ReadonlyArray<string> = (config) => ["--build-sea", config]
+): WindowsPrograms => {
+  const programs = Scope.makeUnsafe()
+  const builds = new Map<string, Deferred.Deferred<string, PlatformError.PlatformError>>()
+  return {
+    program: (within) =>
+      Effect.suspend(() => {
+        const known = builds.get(within)
+        if (known !== undefined) return Deferred.await(known)
+        const built = Deferred.makeUnsafe<string, PlatformError.PlatformError>()
+        builds.set(within, built)
+        // Kept by a fiber of the programs' own, with its folder, until they are removed.
+        return builtProgram(within, buildArguments).pipe(
+          Effect.exit,
+          Effect.flatMap((exit) => Deferred.done(built, exit)),
+          Effect.andThen(Effect.never),
+          Effect.scoped,
+          Effect.forkIn(programs),
+          Effect.andThen(Deferred.await(built))
+        )
+      }),
+    remove: Scope.close(programs, Exit.void)
+  }
+}
+
+/**
+ * The programs this test file's stand-ins run on Windows: one, written once,
+ * where a program each would write a new copy of Node, about 100 MB, for
+ * every case, a step that has stalled past a case's whole limit on a CI
+ * runner. Removed once the file's cases have run, when none of its stand-ins
+ * runs: each case ends its own before its folder is removed, and the file's
+ * cases run one at a time, so no case's removal meets another's running.
+ */
+const programs = windowsPrograms()
+afterAll(() => Effect.runPromise(programs.remove))
+
+/**
+ * Writes a program that runs `source`, a Node script that finds the
+ * browser's arguments in `process.argv`, from a file beside it: on Linux and
+ * macOS a shell script that runs that file with `node`, by its path quoted for
+ * the shell; on Windows, which starts no script by its `#!` line, a hard link
+ * to the one program of `windowsPrograms` built in `within` for this test
+ * file. The source is CommonJS, its file named so, so that a folder inside an
+ * ES module package runs it the same. Its folder, made in `within`, the
+ * temporary directory by default, is `standInFolder`'s.
+ */
+export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
+  function*(source: string, within: string = tmpdir()) {
+    const fileSystem = yield* FileSystem.FileSystem
+    const folder = yield* standInFolder(within)
+    const main = join(folder, "main.cjs")
+    yield* fileSystem.writeFileString(main, source)
+    if (process.platform !== "win32") {
+      const script = join(folder, "browser")
+      yield* fileSystem.writeFileString(script, `#!/bin/sh\nexec node ${shellQuoted(main)} "$@"\n`)
+      yield* fileSystem.chmod(script, 0o755)
+      return script
+    }
+    const built = yield* programs.program(within)
+    const program = join(folder, "browser.exe")
+    yield* Effect.promise(() => link(built, program))
     return program
   }
 )
