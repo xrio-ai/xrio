@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { afterAll, beforeAll } from "@effect/vitest"
-import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Path, type PlatformError } from "effect"
+import { Cause, type Context, Deferred, Effect, Exit, Fiber, FileSystem, Path, type PlatformError } from "effect"
 import { execFile } from "node:child_process"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -90,17 +90,19 @@ export interface WindowsPrograms {
    * The program built in `within`, which runs the file `main.cjs` beside the
    * path it is started by. The first ask builds it, and every later ask
    * waits for that build and gets the same file. A case interrupted while it
-   * waits leaves the build running, for the next case.
+   * waits leaves the build running, for the next case. An ask still waiting
+   * when the programs are removed ends, interrupted.
    */
   readonly program: (within: string) => Effect.Effect<string, PlatformError.PlatformError, FileSystem.FileSystem>
   /** Whether the program in `within` has been built. */
   readonly built: (within: string) => boolean
   /**
    * Ends each build still running, waits for it, and removes each program's
-   * folder, failing, as a defect, when a folder could not be removed. Once
-   * it has run, it does nothing more.
+   * folder, failing, as a defect, when a folder could not be removed. The
+   * removal goes on to its end when the caller is interrupted, and a later
+   * call waits for it and ends as it did.
    */
-  readonly remove: Effect.Effect<void>
+  readonly remove: () => Effect.Effect<void>
 }
 
 /**
@@ -114,41 +116,54 @@ export const windowsPrograms = (
   const done = new Set<string>()
   // Each keeps its program, with its folder, until the programs are removed.
   const keepers: Array<Fiber.Fiber<never>> = []
-  return {
-    program: Effect.fn("StandInBrowser.windowsProgram")(function*(within: string) {
-      // The ask that builds records its build and starts it in one step, which
-      // no interruption splits, so that no later ask waits on a build never started.
-      const built = yield* Effect.uninterruptible(Effect.suspend(() => {
-        const known = builds.get(within)
-        if (known !== undefined) return Effect.succeed(known)
-        const made = Deferred.makeUnsafe<string, PlatformError.PlatformError>()
-        builds.set(within, made)
-        return builtProgram(within, buildArguments).pipe(
+  let removal: Fiber.Fiber<void> | undefined
+
+  /**
+   * Records the build of `within` and starts its keeper, in one synchronous
+   * step, so that no interruption can fall between them and leave a later ask
+   * waiting on a build never started.
+   */
+  const startBuild = (within: string, context: Context.Context<FileSystem.FileSystem>) => {
+    const made = Deferred.makeUnsafe<string, PlatformError.PlatformError>()
+    builds.set(within, made)
+    keepers.push(
+      Effect.runForkWith(context)(
+        builtProgram(within, buildArguments).pipe(
           Effect.tap(() => Effect.sync(() => done.add(within))),
           Effect.exit,
           Effect.flatMap((exit) => Deferred.done(made, exit)),
           Effect.andThen(Effect.never),
-          Effect.scoped,
-          Effect.forkDetach,
-          Effect.map((keeper) => {
-            keepers.push(keeper)
-            return made
-          })
+          // A build ended before it finished ends the asks that wait on it.
+          Effect.onInterrupt(() => Deferred.interrupt(made)),
+          Effect.scoped
         )
-      }))
-      return yield* Deferred.await(built)
+      )
+    )
+    return made
+  }
+
+  /** Ends `ending`, waits for each, and dies with the cause of any that failed but by its interruption. */
+  const ended = (ending: ReadonlyArray<Fiber.Fiber<never>>) =>
+    Effect.forEach(ending, (keeper) => Fiber.interrupt(keeper).pipe(Effect.andThen(Fiber.await(keeper)))).pipe(
+      Effect.flatMap((exits) => {
+        const failed = exits.find((exit) => Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
+        return failed === undefined || Exit.isSuccess(failed)
+          ? Effect.void
+          : Effect.failCause(failed.cause).pipe(Effect.orDie)
+      })
+    )
+
+  return {
+    program: Effect.fn("StandInBrowser.windowsProgram")(function*(within: string) {
+      const context = yield* Effect.context<FileSystem.FileSystem>()
+      return yield* Deferred.await(builds.get(within) ?? startBuild(within, context))
     }),
     built: (within) => done.has(within),
-    remove: Effect.suspend(() => {
-      const ending = keepers.splice(0)
-      return Effect.forEach(ending, (keeper) => Fiber.interrupt(keeper).pipe(Effect.andThen(Fiber.await(keeper)))).pipe(
-        Effect.flatMap((exits) => {
-          const failed = exits.find((exit) => Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
-          return failed === undefined || Exit.isSuccess(failed)
-            ? Effect.void
-            : Effect.failCause(failed.cause).pipe(Effect.orDie)
-        })
-      )
+    remove: Effect.fn("StandInBrowser.remove")(function*() {
+      // A fiber of its own, which the caller's interruption leaves running.
+      removal ??= Effect.runFork(ended(keepers.splice(0)))
+      const exit = yield* Fiber.await(removal)
+      if (Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause)
     })
   }
 }
@@ -199,7 +214,7 @@ export const buildStandInsFirst = (folders: ReadonlyArray<string> = [temporaryDi
       buildLimit
     )
   }
-  afterAll(() => Effect.runPromise(programs.remove))
+  afterAll(() => Effect.runPromise(programs.remove()))
 }
 
 /** Whether this test file's program in `within`, the temporary directory by default, has been built. */
@@ -210,8 +225,9 @@ export const standInProgramBuilt = (within: string = temporaryDirectory) => prog
  * browser's arguments in `process.argv`, from a file beside it: on Linux and
  * macOS a shell script that runs that file with `node`, by its path quoted for
  * the shell; on Windows, which starts no script by its `#!` line, a hard link
- * to the one program built in `within` for this test file, which
- * `buildStandInsFirst` builds before its cases. The source is CommonJS, its
+ * to the one program built in `within` for this test file: before its
+ * cases, by `buildStandInsFirst`, in each folder that names, and in any other
+ * folder when it is first asked for. The source is CommonJS, its
  * file named so, so that a folder inside an ES module package runs it the
  * same. Its folder, made in `within`, by default the temporary directory as
  * the test file started with it, is `standInFolder`'s.

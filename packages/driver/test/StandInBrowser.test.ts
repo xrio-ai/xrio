@@ -55,6 +55,19 @@ layer(NodeServices.layer, { excludeTestServices: true })("nodeProgram", (it) => 
   )
 })
 
+/** Once a builder of `runs`' kind runs in its folder in `within`: its first step writes the file `running`. */
+const builderRunning = (within: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    yield* fileSystem.readDirectory(within).pipe(
+      Effect.flatMap((names) =>
+        names.length === 0 ? Effect.succeed(false) : fileSystem.exists(join(within, names[0] ?? "", "running"))
+      ),
+      Effect.repeat({ until: (running) => running }),
+      Effect.timeout("30 seconds")
+    )
+  })
+
 layer(NodeServices.layer, { excludeTestServices: true })("windowsPrograms", (it) => {
   it.effect.skipIf(process.platform !== "win32")(
     "builds one program in a folder, which an ask interrupted leaves building for the next, and removes it",
@@ -63,7 +76,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("windowsPrograms", (it)
         const fileSystem = yield* FileSystem.FileSystem
         const within = yield* fileSystem.makeTempDirectoryScoped()
         const programs = windowsPrograms()
-        yield* Effect.addFinalizer(() => programs.remove)
+        yield* Effect.addFinalizer(() => programs.remove())
         const asking = yield* Effect.forkChild(programs.program(within))
         // Once the build has made its folder.
         yield* fileSystem.readDirectory(within).pipe(
@@ -74,7 +87,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("windowsPrograms", (it)
         const program = yield* programs.program(within)
         assert.strictEqual(yield* programs.program(within), program)
         assert.strictEqual((yield* fileSystem.readDirectory(within)).length, 1, "one folder")
-        yield* programs.remove
+        yield* programs.remove()
         assert.deepStrictEqual(yield* fileSystem.readDirectory(within), [], "removed")
       }),
     { timeout: 60_000 }
@@ -91,17 +104,46 @@ layer(NodeServices.layer, { excludeTestServices: true })("windowsPrograms", (it)
         const within = yield* fileSystem.makeTempDirectoryScoped()
         const programs = windowsPrograms(runs)
         // Removed however the case ends, so that its builder never outlives it.
-        yield* Effect.addFinalizer(() => programs.remove)
+        yield* Effect.addFinalizer(() => programs.remove())
         yield* Effect.forkChild(programs.program(within))
-        // Once the builder runs: its first step writes the file.
-        yield* fileSystem.readDirectory(within).pipe(
-          Effect.flatMap((names) =>
-            names.length === 0 ? Effect.succeed(false) : fileSystem.exists(join(within, names[0] ?? "", "running"))
-          ),
-          Effect.repeat({ until: (running) => running }),
-          Effect.timeout("30 seconds")
-        )
-        yield* programs.remove
+        yield* builderRunning(within)
+        yield* programs.remove()
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(within), [], "removed")
+      }),
+    { timeout: 60_000 }
+  )
+
+  it.effect("ends an ask still waiting on a build that the removal ends", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const within = yield* fileSystem.makeTempDirectoryScoped()
+      const programs = windowsPrograms(runs)
+      yield* Effect.addFinalizer(() => programs.remove())
+      const asking = yield* Effect.forkChild(programs.program(within))
+      yield* builderRunning(within)
+      yield* programs.remove()
+      assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(asking).pipe(Effect.timeout("5 seconds"))), "interrupted")
+    }), { timeout: 60_000 })
+
+  // A builder that takes half a second to end once it is asked to, as Windows
+  // does not let a process put off its end.
+  it.effect.skipIf(process.platform === "win32")(
+    "goes on with a removal whose caller is interrupted, and a later removal waits for its end",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const within = yield* fileSystem.makeTempDirectoryScoped()
+        const programs = windowsPrograms(() => [
+          "-e",
+          "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 500)); require('node:fs').writeFileSync('running', ''); setInterval(() => {}, 60000)"
+        ])
+        yield* Effect.addFinalizer(() => programs.remove())
+        yield* Effect.forkChild(programs.program(within))
+        yield* builderRunning(within)
+        const removing = yield* Effect.forkChild(programs.remove())
+        yield* Effect.sleep("100 millis")
+        yield* Fiber.interrupt(removing)
+        yield* programs.remove()
         assert.deepStrictEqual(yield* fileSystem.readDirectory(within), [], "removed")
       }),
     { timeout: 60_000 }
@@ -117,13 +159,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("windowsPrograms", (it)
         const fileSystem = yield* FileSystem.FileSystem
         const within = yield* fileSystem.makeTempDirectoryScoped()
         const programs = windowsPrograms(() => ["-e", "0"])
+        // However the case ends; its own removal's failure is the case's to read.
+        yield* Effect.addFinalizer(() => Effect.exit(programs.remove()))
         yield* programs.program(within)
-        // Writable again before the case's own folder is removed.
+        // Writable again before the programs' removal at the case's end, and the case's own folder's.
         yield* Effect.acquireRelease(
           fileSystem.chmod(within, 0o500),
           () => Effect.orDie(fileSystem.chmod(within, 0o700))
         )
-        assert.isTrue(Exit.hasDies(yield* Effect.exit(programs.remove)), "the removal failed")
+        assert.isTrue(Exit.hasDies(yield* Effect.exit(programs.remove())), "the removal failed")
       }),
     { timeout: 60_000 }
   )
