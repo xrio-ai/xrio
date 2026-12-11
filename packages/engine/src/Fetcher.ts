@@ -141,6 +141,15 @@ export interface FetchOptions {
    * not told so names a URL without its query, fragment and credentials.
    */
   readonly urlHoldsCallerText?: boolean
+  /**
+   * When the Fetch's live load ends, on the monotonic clock, if that is
+   * sooner than its `timeoutMs` allows: for a caller that gives the Fetch a
+   * share of its own time, counted from before the Fetch began, which
+   * `timeoutMs`, counted from the live load's start, after the Fetch's
+   * checks, cannot hold it to. The load ends then as it does at the end of
+   * its `timeoutMs`, with what it used in its error's `meta`.
+   */
+  readonly endsBy?: Monotonic.Moment
 }
 
 /** How a Fetch of one page takes a Session its caller lends it. */
@@ -5346,7 +5355,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>,
     mayFollow: AttemptPlan["mayFollow"],
     pageRefused: RefusedPageOptions<P>["pageRefused"],
-    lent: LentSession | undefined
+    lent: LentSession | undefined,
+    endsBy: Monotonic.Moment | undefined
   ) {
     const elapsed = yield* Stopwatch.start
     const { timeoutMs, url } = request
@@ -5493,8 +5503,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
 
     // The time limit is the page's: a result loaded in time is returned
     // whether or not the cache then keeps it. A result from the cache loads
-    // no page, so it takes no turn of its Site.
-    const live = withinTimeLimit(timeoutMs, stoppedLoads, fetched)
+    // no page, so it takes no turn of its Site. It is what is left until
+    // `endsBy` as the live load starts, when that is less.
+    const live = Effect.flatMap(
+      Monotonic.nowExact,
+      (now) =>
+        withinTimeLimit(
+          endsBy === undefined ? timeoutMs : Math.max(0, Math.min(timeoutMs, Math.floor(endsBy - now))),
+          stoppedLoads,
+          fetched
+        )
+    )
     return yield* cache.through(request, { requestId, elapsed }, live).pipe(
       // Priced as returned, whether loaded or cached, and never as kept.
       Effect.map((response): FetchResponse => ({
@@ -5601,7 +5620,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
   ) =>
     Effect.suspend(() => {
       const requestId = options.requestId ?? randomUUID()
-      const fetched = run(request, requestId, whenNoTurn, mayFollow, options.pageRefused, options.session).pipe(
+      const fetched = run(
+        request,
+        requestId,
+        whenNoTurn,
+        mayFollow,
+        options.pageRefused,
+        options.session,
+        options.endsBy
+      ).pipe(
         Telemetry.timeFetch(request.url),
         Effect.annotateLogs({ requestId })
       )

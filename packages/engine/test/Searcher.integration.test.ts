@@ -19,6 +19,7 @@ import {
 } from "effect"
 import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
+import * as Politeness from "../src/Politeness.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import { bing } from "../src/search/Bing.ts"
 import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
@@ -494,7 +495,7 @@ const searchLayer = Layer.unwrap(Effect.gen(function*() {
  * `origin`: each page's URL has its origin replaced by the site's. With
  * `takeSession`, it takes each page as sent's Session with it.
  */
-const searcherOn = (fetcher: Fetcher["Service"], origin: string, takeSession?: Searcher.TakeSession) =>
+const searcherOn = (fetcher: Fetcher["Service"], origin: string, sessions?: Searcher.PageSessions) =>
   Searcher.make(
     (request, options) => {
       const url = new URL(request.url)
@@ -503,7 +504,7 @@ const searcherOn = (fetcher: Fetcher["Service"], origin: string, takeSession?: S
       return fetcher.fetch(Schema.decodeSync(FetchRequest)({ ...fields, url: local }), options)
     },
     {},
-    takeSession
+    sessions
   )
 
 /** A Searcher on the Engine's Fetcher whose results pages come from the local site (`searcherOn`). */
@@ -516,7 +517,8 @@ const localKeepingSearcher = Effect.gen(function*() {
   return yield* searcherOn(
     yield* Fetcher,
     (yield* SearchSite).origin,
-    yield* Searcher.poolSessions(yield* SessionPool)
+    // Limits of their own, which hold no Site, as the Fetcher's hold none of the local site's here.
+    yield* Searcher.poolSessions(yield* SessionPool, yield* Politeness.make({}))
   )
 })
 
@@ -1144,7 +1146,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
               return fetcher.fetch(Schema.decodeSync(FetchRequest)({ ...fields, url: local.href }), options)
             },
             {},
-            yield* Searcher.poolSessions(Context.get(engine, SessionPool))
+            yield* Searcher.poolSessions(Context.get(engine, SessionPool), yield* Politeness.make({}))
           )
           const searchFor = (searched: string) =>
             searcher.search(new SearchRequest({ query: searched, backend: "bing" }))
@@ -1174,16 +1176,24 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     )
 
     it.effect(
-      "sends the next Search's page no client hint the page before asked for",
+      "sends the next Search's page no client hint a page before asked for, on its redirect or its final response",
       () =>
         Effect.gen(function*() {
-          const queries = ["hinted trains one", "hinted trains two"] as const
+          const queries = ["hinted trains one", "hinted trains two", "hinted trains three"] as const
           const hint = "Sec-CH-UA-Full-Version-List"
           const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" } })
           const site = yield* makeTlsTextSite({
-            // The first page asks for a client hint from then on, as a site may of every page it sends.
-            [pathOf(0, queries[0])]: { ...pageAbout(queries[0]), headers: { "accept-ch": hint } },
-            [pathOf(0, queries[1])]: pageAbout(queries[1])
+            // The first page asks for a client hint from then on as it redirects, which the browser sends on the
+            // redirect's next request, as it would a final response's on the next page.
+            [pathOf(0, queries[0])]: {
+              status: 302,
+              body: "",
+              headers: { location: `${pathOf(0, queries[0])}&hop=1`, "accept-ch": hint }
+            },
+            [`${pathOf(0, queries[0])}&hop=1`]: pageAbout(queries[0]),
+            // The second asks for it on its final response, as a site may of every page it sends.
+            [pathOf(0, queries[1])]: { ...pageAbout(queries[1]), headers: { "accept-ch": hint } },
+            [pathOf(0, queries[2])]: pageAbout(queries[2])
           }, { http2: true })
           const engine = yield* Layer.build(engineLayer({
             browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${site.pin}`]),
@@ -1193,14 +1203,26 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           const searcher = yield* searcherOn(
             fetcher,
             site.origin,
-            yield* Searcher.poolSessions(Context.get(engine, SessionPool))
+            yield* Searcher.poolSessions(Context.get(engine, SessionPool), yield* Politeness.make({}))
           )
-          const one = yield* searcher.search(new SearchRequest({ query: queries[0], backend: "bing" }))
-          const two = yield* searcher.search(new SearchRequest({ query: queries[1], backend: "bing" }))
-          assert.strictEqual(two.meta.pages[0].session.id, one.meta.pages[0].session.id)
-          const asked = site.received.find((received) => received.line.startsWith(`GET ${pathOf(0, queries[1])} `))
-          assert.isDefined(asked)
-          assert.isTrue(asked?.headers.every((header) => !header.toLowerCase().startsWith(`${hint.toLowerCase()}:`)))
+          const searched = yield* Effect.forEach(
+            queries,
+            (each) => searcher.search(new SearchRequest({ query: each, backend: "bing" }))
+          )
+          assert.deepStrictEqual(
+            searched.map((each) => each.meta.pages[0].session.id),
+            queries.map(() => searched[0]?.meta.pages[0].session.id)
+          )
+          const hinted = (path: string) => {
+            const asked = site.received.find((received) => received.line.startsWith(`GET ${path} `))
+            assert.isDefined(asked, path)
+            return asked?.headers.some((header) => header.toLowerCase().startsWith(`${hint.toLowerCase()}:`))
+          }
+          // Asked for on the redirect, the hint was sent on its next request in that Search, and on no later
+          // Search's page.
+          assert.isTrue(hinted(`${pathOf(0, queries[0])}&hop=1`))
+          assert.isFalse(hinted(pathOf(0, queries[1])))
+          assert.isFalse(hinted(pathOf(0, queries[2])))
         }),
       { timeout: 120_000 }
     )

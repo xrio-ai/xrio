@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Exit, Fiber, Latch, Result, Schema, Scope } from "effect"
+import { Clock, Effect, Exit, Fiber, Latch, Result, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { CountryCode } from "xrio-contract"
 import * as SearchSessions from "../src/SearchSessions.ts"
+import { withMonotonicTime } from "./WallClock.ts"
 
 // The keeper of Search's Sessions, on a stand-in lender whose Sessions are
 // numbers: when it prepares, readies, keeps and renews them. The path through
@@ -58,15 +59,19 @@ const keeper = Effect.fn("test.keeper")(function*(
 /** Lets the keeper's own fibers run, as its preparations and closes do once a Search is done. */
 const settle = TestClock.adjust("1 millis")
 
-/** One Search on `backend` from `country` that takes its Session, keeps it or not, and gives it back: its Session. */
+/**
+ * One Search on `backend` from `country` that takes its Session, keeps it,
+ * gives it back unused, or neither, and gives it back: its Session.
+ */
 const searchWith = (
   take: SearchSessions.Take<number>,
-  options: { readonly keep: boolean; readonly country?: CountryCode },
+  options: { readonly keep: boolean | "unused"; readonly country?: CountryCode },
   backend: "bing" | "duckduckgo" = "bing"
 ) =>
   Effect.scoped(Effect.gen(function*() {
     const taken = yield* take(backend, options.country, 5_000)
-    if (options.keep) yield* taken.keep
+    if (options.keep === "unused") yield* taken.unused
+    else if (options.keep) yield* taken.keep
     return taken
   })).pipe(Effect.tap(() => settle))
 
@@ -228,9 +233,101 @@ describe("SearchSessions", () => {
       yield* TestClock.adjust("1 second")
       yield* Latch.open(refreshGate)
       const taken = yield* Fiber.join(waiting)
-      // Not the Session past its time, but the one prepared in its place.
+      // Not the Session past its time, but the one prepared in its place,
+      // closed too once the Search that waited gave it back unkept.
       assert.strictEqual(taken.session, 2)
+      yield* settle
+      assert.deepStrictEqual(lent.closed, [1, 2])
+    }))
+
+  it.effect("closes a Session whose readying stalls past its time, and prepares none until a Search asks", () =>
+    Effect.gen(function*() {
+      const refreshGate = Latch.makeUnsafe(true)
+      const { lent, take } = yield* keeper({ refreshGate })
+      yield* searchWith(take, { keep: true })
+      yield* TestClock.adjust(SearchSessions.keptForMs - 10)
+      yield* Latch.close(refreshGate)
+      // Its readying never ends.
+      yield* searchWith(take, { keep: true })
+      yield* TestClock.adjust("10 millis")
+      yield* settle
       assert.deepStrictEqual(lent.closed, [1])
+      assert.strictEqual(lent.prepared.length, 1)
+      // The next Search takes a new one, which nothing readies.
+      assert.strictEqual((yield* searchWith(take, { keep: false })).session, 2)
+    }))
+
+  it.effect("gives a Search waiting on a readying that stalls past its Session's time a new Session within its wait", () =>
+    Effect.gen(function*() {
+      const refreshGate = Latch.makeUnsafe(true)
+      const { lent, take } = yield* keeper({ refreshGate })
+      yield* searchWith(take, { keep: true })
+      yield* TestClock.adjust(SearchSessions.keptForMs - 10)
+      yield* Latch.close(refreshGate)
+      yield* searchWith(take, { keep: true })
+      const waiting = yield* Effect.scoped(take("bing", undefined, 1_000)).pipe(Effect.forkChild)
+      yield* TestClock.adjust("10 millis")
+      yield* settle
+      const taken = yield* Fiber.join(waiting)
+      assert.deepStrictEqual([taken.session, taken.first], [2, true])
+      // The new one closed too, once the Search that waited gave it back unkept.
+      assert.deepStrictEqual(lent.closed, [1, 2])
+    }))
+
+  it.effect("gives a Session a Search never used back as it was: not readied, not counted, and still first for the next", () =>
+    Effect.gen(function*() {
+      const { lent, take } = yield* keeper()
+      // More Searches than a Session serves, none of which used it.
+      for (let search = 0; search <= SearchSessions.searchesPerSession; search++) {
+        const taken = yield* searchWith(take, { keep: "unused" })
+        assert.deepStrictEqual([taken.session, taken.first], [1, true])
+      }
+      assert.deepStrictEqual(lent.prepared.map((each) => each.id), [1])
+      assert.deepStrictEqual(lent.refreshed, [])
+      assert.deepStrictEqual(lent.closed, [])
+      // The first Search that uses it is its first, and it is kept as before.
+      const used = yield* searchWith(take, { keep: true })
+      assert.deepStrictEqual([used.session, used.first], [1, true])
+      assert.deepStrictEqual(lent.refreshed, [1])
+      assert.isFalse((yield* searchWith(take, { keep: true })).first)
+    }))
+
+  it.effect("closes a Session given back unused once its time ended, and prepares none until a Search asks", () =>
+    Effect.gen(function*() {
+      const { lent, take } = yield* keeper()
+      yield* searchWith(take, { keep: true })
+      yield* Effect.scoped(Effect.gen(function*() {
+        const taken = yield* take("bing", undefined, 5_000)
+        yield* TestClock.adjust(SearchSessions.keptForMs)
+        yield* taken.unused
+      }))
+      yield* settle
+      assert.deepStrictEqual(lent.closed, [1])
+      assert.strictEqual(lent.prepared.length, 1)
+    }))
+
+  it.effect("gives back a waiting Session a Search took, though the Search is stopped as it takes it", () =>
+    Effect.gen(function*() {
+      const { lent, take } = yield* keeper()
+      yield* searchWith(take, { keep: true })
+      // The Search is stopped at its first reading of the clock once it has
+      // claimed the Session, which then is no longer in its backend's place.
+      const base = yield* Clock.Clock
+      let readings = 0
+      const stopping = withMonotonicTime(base, () => {
+        readings++
+        if (readings === 2) Fiber.getCurrent()?.interruptUnsafe()
+        return base.monotonicTimeNanosUnsafe()
+      })
+      const stopped = yield* Effect.scoped(take("bing", undefined, 5_000)).pipe(
+        Effect.provideService(Clock.Clock, stopping),
+        Effect.forkChild
+      )
+      assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(stopped)))
+      yield* settle
+      // Given back as a Session no Search kept: closed, and the next prepared.
+      assert.deepStrictEqual(lent.closed, [1])
+      assert.deepStrictEqual(lent.prepared.map((each) => each.id), [1, 2])
     }))
 
   it.effect("leaves the Session a Search stopped waiting for to the next Search", () =>

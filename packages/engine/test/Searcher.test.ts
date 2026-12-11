@@ -25,9 +25,11 @@ import {
 } from "xrio-contract"
 import type { FetchError, FetchOptions, HeldPageOptions, RefusedPageOptions } from "../src/Fetcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
+import * as Politeness from "../src/Politeness.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
 import * as SearchSessions from "../src/SearchSessions.ts"
+import * as Site from "../src/Site.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
 import { duckDuckGoPage } from "./DuckDuckGoPages.ts"
 import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
@@ -40,10 +42,10 @@ import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
 const searcherOver = (
   fetch: Searcher.FetchPage,
   settings?: Searcher.SearcherSettings,
-  takeSession?: Searcher.TakeSession
+  sessions?: Searcher.PageSessions
 ) => ({
   search: (request: SearchRequest, options?: Searcher.SearchOptions) =>
-    Effect.flatMap(Searcher.make(fetch, settings, takeSession), (searcher) => searcher.search(request, options))
+    Effect.flatMap(Searcher.make(fetch, settings, sessions), (searcher) => searcher.search(request, options))
 })
 
 /**
@@ -2318,14 +2320,16 @@ describe("Searcher's second try", () => {
 
 /**
  * A stand-in for the backend's Session, taken for the page as sent: it is
- * named `id`, and counts the Searches that took it, kept it, and gave it
- * back, with the country and time each took it for, each take taking
- * `takesMs`; or it fails to be had, when it is not `available`.
+ * named `id`, and counts the Searches that took it, kept it, gave it back
+ * unused, and gave it back, with the country and time each took it for, each
+ * take taking `takesMs`; or it fails to be had, when it is not `available`.
+ * Its Sites are never held.
  */
 const standIn = (available = true, id = "taken session", takesMs = 0) => {
   const counted = {
     taken: 0,
     kept: 0,
+    unused: 0,
     givenBack: 0,
     waits: [] as Array<number>,
     countries: [] as Array<CountryCode | undefined>
@@ -2349,19 +2353,23 @@ const standIn = (available = true, id = "taken session", takesMs = 0) => {
         options: {},
         keep: Effect.sync(() => {
           counted.kept++
+        }),
+        unused: Effect.sync(() => {
+          counted.unused++
         })
       }
     })
-  return { counted, take }
+  const sessions: Searcher.PageSessions = { take, checkHold: () => Effect.void }
+  return { counted, sessions }
 }
 
 /**
  * A Searcher whose Fetch answers each results page with `answer` of the
  * request, reading it in the Session `sessionOf` names, and takes the
- * page's Session with `take`; it keeps the requests it was given.
+ * page's Session from `sessions`; it keeps the requests it was given.
  */
 const searcherTaking = (
-  take: Searcher.TakeSession,
+  sessions: Searcher.PageSessions,
   answer: (request: FetchRequest) => Answer,
   sessionOf: (request: FetchRequest) => string = (request) =>
     request.mode === "http" ? "taken session" : "fresh session"
@@ -2386,7 +2394,7 @@ const searcherTaking = (
             })
           },
           {},
-          take
+          sessions
         ),
         (made) => made.search(request)
       )
@@ -2397,8 +2405,8 @@ const searcherTaking = (
 describe("Searcher with a Session taken for its page as sent", () => {
   it.effect("asks the page as sent in the Session taken for it, at the URL a Fresh Session's would have, and keeps the Session after a clean page", () =>
     Effect.gen(function*() {
-      const { counted, take } = standIn()
-      const { requests, searcher } = searcherTaking(take, () => ({ results: results(10) }))
+      const { counted, sessions } = standIn()
+      const { requests, searcher } = searcherTaking(sessions, () => ({ results: results(10) }))
       const { data, meta } = yield* searcher.search(search())
       assert.strictEqual(data.results.length, 10)
       assert.deepStrictEqual(meta.pages.map((page) => [page.mode, page.session.id]), [["http", "taken session"]])
@@ -2410,8 +2418,8 @@ describe("Searcher with a Session taken for its page as sent", () => {
 
   it.effect("takes the Session for the country the Search names", () =>
     Effect.gen(function*() {
-      const { counted, take } = standIn()
-      const { requests, searcher } = searcherTaking(take, () => ({ results: results(10) }))
+      const { counted, sessions } = standIn()
+      const { requests, searcher } = searcherTaking(sessions, () => ({ results: results(10) }))
       const germany = Schema.decodeSync(CountryCode)("DE")
       yield* searcher.search(search({ country: germany }))
       assert.deepStrictEqual(counted.countries, [germany])
@@ -2420,9 +2428,9 @@ describe("Searcher with a Session taken for its page as sent", () => {
 
   it.effect("gives the Session back unkept after a degraded page, which a browser then builds in a Fresh Session", () =>
     Effect.gen(function*() {
-      const { counted, take } = standIn()
+      const { counted, sessions } = standIn()
       const { requests, searcher } = searcherTaking(
-        take,
+        sessions,
         (request) => request.mode === "http" ? { results: results(10), redirected: true } : { results: results(10) }
       )
       const { meta } = yield* searcher.search(search())
@@ -2433,9 +2441,9 @@ describe("Searcher with a Session taken for its page as sent", () => {
 
   it.effect("gives the Session back unkept after a page the site refused", () =>
     Effect.gen(function*() {
-      const { counted, take } = standIn()
+      const { counted, sessions } = standIn()
       const { searcher } = searcherTaking(
-        take,
+        sessions,
         (request) =>
           request.mode === "http"
             ? new Blocked({ message: "refused", verdict: "blocked", status: 403, attempts: 1 })
@@ -2447,16 +2455,16 @@ describe("Searcher with a Session taken for its page as sent", () => {
 
   it.effect("keeps no Session the page was not read in, as after its attempt was tried again in a Fresh Session", () =>
     Effect.gen(function*() {
-      const { counted, take } = standIn()
-      const { searcher } = searcherTaking(take, () => ({ results: results(10) }), () => "another session")
+      const { counted, sessions } = standIn()
+      const { searcher } = searcherTaking(sessions, () => ({ results: results(10) }), () => "another session")
       yield* searcher.search(search())
       assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 0, 1])
     }))
 
   it.effect("asks a browser for the page when no Session could be had within the page's share of the Search's time", () =>
     Effect.gen(function*() {
-      const { counted, take } = standIn(false)
-      const { requests, searcher } = searcherTaking(take, () => ({ results: results(10) }))
+      const { counted, sessions } = standIn(false)
+      const { requests, searcher } = searcherTaking(sessions, () => ({ results: results(10) }))
       const { data } = yield* searcher.search(search({ timeoutMs: 20_000 }))
       assert.strictEqual(data.results.length, 10)
       assert.deepStrictEqual(requests.map((request) => request.mode), ["headless"])
@@ -2464,23 +2472,23 @@ describe("Searcher with a Session taken for its page as sent", () => {
       assert.deepStrictEqual(counted.waits, [3_000])
     }))
 
-  it.effect("asks a browser for the page, and keeps the Session unused, when taking it left the page less than a Fetch's least time", () =>
+  it.effect("asks a browser for the page, and gives the Session back unused, when taking it left the page less than a Fetch's least time", () =>
     Effect.gen(function*() {
       // Its whole wait and a millisecond more, of a 10-second Search's 2-second share.
-      const { counted, take } = standIn(true, "taken session", 1_001)
-      const { requests, searcher } = searcherTaking(take, () => ({ results: results(10) }))
+      const { counted, sessions } = standIn(true, "taken session", 1_001)
+      const { requests, searcher } = searcherTaking(sessions, () => ({ results: results(10) }))
       const searching = yield* searcher.search(search({ timeoutMs: 10_000 })).pipe(Effect.forkChild)
       yield* TestClock.adjust("2 seconds")
       const { meta } = yield* Fiber.join(searching)
       assert.deepStrictEqual(counted.waits, [1_000])
       assert.deepStrictEqual(requests.map((request) => request.mode), ["headless"])
       assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["headless"])
-      assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 1, 1])
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.unused, counted.givenBack], [1, 0, 1, 1])
     }))
 
-  it.effect("keeps the Session a page its Site's limits held never used", () =>
+  it.effect("gives back unused the Session a page its Site's limits held never used", () =>
     Effect.gen(function*() {
-      const { counted, take } = standIn()
+      const { counted, sessions } = standIn()
       const requests: Array<FetchRequest> = []
       const searcher = searcherOver(
         (request, options) => {
@@ -2490,17 +2498,89 @@ describe("Searcher with a Session taken for its page as sent", () => {
             : Effect.succeed(answered(request, bingPage({ results: results(10) })))
         },
         undefined,
-        take
+        sessions
       )
       yield* searcher.search(search())
       assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "headless"])
-      assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 1, 1])
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.unused, counted.givenBack], [1, 0, 1, 1])
+    }))
+
+  it.effect("takes no Session for a page whose Site its limits hold past the page's share, and asks for it without one", () =>
+    Effect.gen(function*() {
+      const { counted, sessions } = standIn()
+      const politeness = yield* Politeness.make({ honorRetryAfter: true })
+      // The results page's Site, held for ten minutes by a 429's Retry-After.
+      const site = Site.of(Schema.decodeSync(HttpUrl)(backends.bing.pageUrl({ query: "night trains", page: 0 }).href))
+      yield* Effect.scoped(Effect.gen(function*() {
+        const turn = yield* politeness.turn(site, Monotonic.at(Number.MAX_SAFE_INTEGER))
+        yield* turn.start
+        yield* turn.answered({ _tag: "Responded", status: 429, retryAfter: "600" })
+      }))
+      const requests: Array<FetchRequest> = []
+      const searcher = searcherOver(
+        (request, options) => {
+          requests.push(request)
+          return request.mode === "http"
+            ? heldBy(options, new Timeout({ message: "The page did not come in time", timeoutMs: request.timeoutMs }))
+            : Effect.succeed(answered(request, bingPage({ results: results(10) })))
+        },
+        undefined,
+        { ...sessions, checkHold: politeness.checkHold }
+      )
+      for (let held = 0; held < 3; held++) {
+        assert.strictEqual((yield* searcher.search(search())).data.results.length, 10)
+      }
+      assert.deepStrictEqual(requests.map((request) => request.mode), [
+        "http",
+        "headless",
+        "http",
+        "headless",
+        "http",
+        "headless"
+      ])
+      assert.deepStrictEqual([counted.taken, counted.givenBack], [0, 0])
+    }))
+
+  it.effect("ends the page as sent by its share's end, though its Fetch counts its time from after the checks before it", () =>
+    Effect.gen(function*() {
+      // Taking the Session takes 300 ms of the page's share.
+      const { counted, sessions } = standIn(true, "taken session", 300)
+      const builtAt: Array<number> = []
+      const searcher = searcherOver(
+        (request, options) =>
+          request.mode === "http"
+            // As the Fetcher does: the checks before its live load take 100 ms, and the load runs out of its time,
+            // `timeoutMs` from its start or `endsBy`, whichever comes first, with the meta of the attempt that began.
+            ? Effect.gen(function*() {
+              yield* Effect.sleep("100 millis")
+              const loadStartedAt = yield* Monotonic.now
+              const endsBy = Math.min(loadStartedAt + request.timeoutMs, options?.endsBy ?? Number.POSITIVE_INFINITY)
+              yield* Effect.sleep(endsBy - loadStartedAt)
+              return yield* outOfTime(request, overdueMeta)
+            })
+            : Effect.flatMap(Monotonic.now, (now) => {
+              builtAt.push(now)
+              return Effect.succeed(answered(request, bingPage({ results: results(10) })))
+            }),
+        undefined,
+        sessions
+      )
+      const startedAt = yield* Monotonic.now
+      const searching = yield* searcher.search(search({ timeoutMs: 10_000 })).pipe(Effect.forkChild)
+      yield* TestClock.adjust("3 seconds")
+      const { meta } = yield* Fiber.join(searching)
+      // A fifth of the Search's 10 seconds, counted from before the Session was taken.
+      assert.deepStrictEqual(builtAt.map((at) => at - startedAt), [2_000])
+      // The page as sent's cost is counted, as its Fetch gave it.
+      assert.strictEqual(meta.cost.bytes, overdueMeta.cost.bytes + 1_000)
+      // Stopped, it may have used its Session, which is renewed.
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.unused, counted.givenBack], [1, 0, 0, 1])
     }))
 
   it.effect("takes no Session for a page a browser builds from the first, as for a query that uses search syntax", () =>
     Effect.gen(function*() {
-      const { counted, take } = standIn()
-      const { requests, searcher } = searcherTaking(take, () => ({ results: results(10) }))
+      const { counted, sessions } = standIn()
+      const { requests, searcher } = searcherTaking(sessions, () => ({ results: results(10) }))
       yield* searcher.search(search({ query: "\"night trains\"" }))
       assert.deepStrictEqual(requests.map((request) => request.mode), ["headless"])
       assert.strictEqual(counted.taken, 0)

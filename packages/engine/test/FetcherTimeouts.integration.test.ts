@@ -9,6 +9,7 @@ import { createServer } from "node:http"
 import { syncBuiltinESMExports } from "node:module"
 import { vi } from "vitest"
 import * as Fetcher from "../src/Fetcher.ts"
+import * as Monotonic from "../src/Monotonic.ts"
 import { ArticleSite, engineLayer as articleEngineLayer } from "./ArticleSite.ts"
 import { page } from "./BlockSite.ts"
 import {
@@ -21,7 +22,7 @@ import {
   paragraph,
   request
 } from "./Fetchers.ts"
-import { listen } from "./Servers.ts"
+import { listen, makeStalledSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // These cases cover the deadlines of a Fetch whose page is still running an
@@ -313,6 +314,23 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               assert.isAtMost(tookMs, timeoutMs + answerLatenessMs, label)
               assert.strictEqual(received.filter((url) => url === path).length, 1, label)
             }), { concurrency: "unbounded" })
+        }))
+
+      it.effect("ends its live load by the moment its caller gives, with what it used, when that comes before its own time", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, requests } = yield* makeStalledSite("Never more than this")
+          const endsByMs = 5_000 * timeScale
+          const endsBy = Monotonic.after(yield* Monotonic.now, endsByMs)
+          const error = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: origin, mode: "http", timeoutMs: 4 * endsByMs }), { endsBy })
+          )
+          const ended = yield* Monotonic.now
+          assert.strictEqual(error._tag, "Timeout")
+          assert.isAtMost(ended - endsBy, answerLatenessMs)
+          // Its attempt began, and the error counts it, with the Session it used.
+          assert.strictEqual(requests(), 1)
+          assert.isTrue(error._tag === "Timeout" && error.meta !== undefined && error.meta.attempts >= 1)
         }))
 
       it.effect("ends within the request's time when a script leaves a loop behind that holds the renderer", () =>
