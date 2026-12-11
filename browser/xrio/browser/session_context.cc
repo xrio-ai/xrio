@@ -95,15 +95,16 @@ void PostRetry(base::OnceClosure task, base::TimeDelta delay) {
 // and says whether it is gone. It first checks that the Sessions' directory
 // is not a link, or a junction on Windows, and deletes nothing when it is:
 // such a directory leads somewhere that is not the browser's, and one can be
-// put in the directory's place between two tries. An entry that is itself
-// a link is deleted as a link, since the deletion follows no link inside the
-// entry. The check and the deletion are two calls on `path`, and nothing
-// holds the directory between them: the deletion resolves it again. A
-// stated limit: a process of the user's own that puts a link in place of
-// `Xrio Sessions` can lead a deletion's empty file and rename into the
-// link's target, and, between `DeleteEntry`'s check and its deletion, the
-// deletion of the entry there with the name of the one being deleted: a
-// Session's directory, one renamed aside, or an earlier run's entry.
+// put in the directory's place between two tries. For an entry that is
+// itself a link, it tries to delete the link itself, since the deletion
+// follows no link inside the entry. The check reads `path`'s directory and
+// the deletion takes `path`: two calls, with nothing holding the directory
+// between them, which the deletion resolves again. A stated limit: a
+// process of the user's own that puts a link in place of `Xrio Sessions` can
+// lead a deletion's empty file and rename into the link's target, and,
+// between `DeleteEntry`'s check and its deletion, the deletion of the entry
+// there with the name of the one being deleted: a Session's directory, one
+// renamed aside, or an earlier run's entry.
 bool DeleteEntry(const base::FilePath& path) {
   return !base::IsLink(path.DirName()) && base::DeletePathRecursively(path);
 }
