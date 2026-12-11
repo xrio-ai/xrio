@@ -573,7 +573,7 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
         version: later,
         build: listedBuild,
         sha256: sha256(archive),
-        executable: "chrome"
+        executable: executableName
       })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -1039,8 +1039,9 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
   it.live("refuses, downloading nothing, to update when its state directory cannot keep the lists it read", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      // A file where the state directory would be.
-      const stateFile = join(yield* fileSystem.makeTempDirectoryScoped(), "state")
+      // A file where the state directory would be, in a folder as the system resolves it, as xrio names it: on Windows
+      // its long name, not the short one, as `RUNNER~1`, the temporary folder's path may hold.
+      const stateFile = join(yield* systemPath(yield* fileSystem.makeTempDirectoryScoped()), "state")
       yield* fileSystem.writeFileString(stateFile, "")
       const { asked, list } = yield* releasesHere([{ version: library, archive: yield* buildOf(library) }])
       const { contents, update } = yield* setUp
@@ -1128,7 +1129,11 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
         const { browser, contents, update } = yield* setUp
         const ran = yield* update(list, "--browser", browser)
         assert.strictEqual(ran.code, notUpdated, ran.stderr)
-        assert.include(ran.stderr, `Xrio Browser ${library} was not installed, and the build xrio ran is kept: ${why}`)
+        assert.include(
+          ran.stderr,
+          `Xrio Browser ${library} was not installed, and the build xrio ran is kept: ${why}`,
+          ran.stderr
+        )
         assert.deepStrictEqual(yield* contents(), [])
         close()
       }
@@ -1359,7 +1364,7 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
-  it.live("installs through a browser directory given by a link, into the folder it leads to", () =>
+  it.live("installs through a browser directory given by a link, into the folder it leads to, and on Windows refuses one", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { browser, contents, directory, update } = yield* setUp
@@ -1370,6 +1375,13 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
       else yield* fileSystem.symlink(real, directory)
       const { list } = yield* releasesHere([{ version: library, archive: yield* buildOf(library) }])
       const ran = yield* update(list, "--browser", browser)
+      if (onWindows) {
+        // Refused there, as every path setting's door refuses a link or a junction where a folder of xrio's own is.
+        assert.strictEqual(ran.code, usageError, ran.stderr)
+        assert.include(ran.stderr, "--browser-directory cannot be used: it is a link or a junction")
+        assert.deepStrictEqual(readdirSync(real), [])
+        return
+      }
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.include(ran.stdout, `at ${printableLine(installedAt(real, library))}`)
       assert.deepStrictEqual(yield* contents(), [library, defaultFile])
