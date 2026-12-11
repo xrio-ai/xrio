@@ -57,19 +57,21 @@ const realPause = Effect.promise(() => new Promise((resolve) => setTimeout(resol
  * The Engine's webhook sender as a tracer sees it: `busy` while a span of
  * its look at the outbox (`WebhookSender.look`) or of a delivery
  * (`WebhookSender.deliver`, which holds the try's begin, its request and its
- * settling) is open, counted from when each opens, and how many deliveries
- * it began. Read in the test's own process, so that nothing opens the
- * database beside the Engine, whose wait for a lock runs on the test clock.
+ * settling) is open, counted from when each opens; and how many
+ * `WebhookSender.deliver` spans have opened, one for each time the sender
+ * took a delivery to try, whether or not the try then began. Read in the
+ * test's own process, so that nothing opens the database beside the Engine,
+ * whose wait for a lock runs on the test clock.
  */
 const watchSender = () => {
   let open = 0
-  let delivered = 0
+  let deliverSpans = 0
   const tracer = Tracer.make({
     span: (options) => {
       const span = Tracer.nativeTracer.span(options)
       if (options.name !== "WebhookSender.look" && options.name !== "WebhookSender.deliver") return span
       open += 1
-      if (options.name === "WebhookSender.deliver") delivered += 1
+      if (options.name === "WebhookSender.deliver") deliverSpans += 1
       const end = span.end.bind(span)
       Object.assign(span, {
         end: (endTime: bigint, exit: Exit.Exit<unknown, unknown>) => {
@@ -80,7 +82,7 @@ const watchSender = () => {
       return span
     }
   })
-  return { tracer, busy: () => open > 0, delivered: () => delivered }
+  return { tracer, busy: () => open > 0, deliverSpans: () => deliverSpans }
 }
 
 type Sender = ReturnType<typeof watchSender>
@@ -98,11 +100,12 @@ const longestStep = Duration.seconds(15)
 
 /**
  * Moves the test clock on by `by`, at most `longestStep`, once the sender is
- * neither looking at the outbox nor sending, waiting in real time for that
- * for up to 30 seconds. The wait is a condition for starting the step, not a
- * hold on it: a try may begin within the step, and has more than 15 seconds
- * left as the step ends; the wait lets it end before the next step moves the
- * clock again, however slow the machine.
+ * neither looking at the outbox nor sending, polling for that every 10 ms of
+ * real time, 3,000 times at most, which a slow machine's late timers make
+ * longer than 30 seconds. The wait is a condition for starting the step,
+ * not a hold on it: a try may begin within the step, and has more than 15
+ * seconds left as the step ends; the wait lets it end before the next step
+ * moves the clock again.
  */
 const step = Effect.fn("EngineWebhooks.step")(
   function*(sender: Sender, by: Duration.Input) {
@@ -110,7 +113,7 @@ const step = Effect.fn("EngineWebhooks.step")(
       return yield* Effect.die(new Error("a step of the test clock longer than 15 seconds"))
     }
     for (let waited = 0; sender.busy(); waited++) {
-      if (waited === 3_000) return yield* Effect.die(new Error("the webhook sender still busy after 30 s"))
+      if (waited === 3_000) return yield* Effect.die(new Error("the webhook sender still busy after 3,000 polls"))
       yield* realPause
     }
     yield* TestClock.adjust(by)
@@ -139,8 +142,8 @@ const until = Effect.fn("EngineWebhooks.until")(
  * its ended jobs kept for `keepEndedForMs`, and its sender watched by
  * `sender`.
  */
-const engineOn = (stateDirectory: string, keepEndedForMs: number, sender: Sender) =>
-  Effect.gen(function*() {
+const engineOn = Effect.fn("EngineWebhooks.engineOn")(
+  function*(stateDirectory: string, keepEndedForMs: number, sender: Sender) {
     const browser = yield* makeStandInBrowser()
     return yield* Layer.build(Engine.layer({
       browser: { executablePath: "/nonexistent/stand-in", screen: { width: 1920, height: 1080 }, environment: {} },
@@ -151,7 +154,8 @@ const engineOn = (stateDirectory: string, keepEndedForMs: number, sender: Sender
       jobs: { concurrency: 0, keepEndedForMs },
       webhooks: { allow: ["127.0.0.1"] }
     })).pipe(Effect.withTracer(sender.tracer))
-  })
+  }
+)
 
 /** A Crawl of a site the Engine never fetches, here, with a webhook to `url`. */
 const crawlWithWebhookTo = (url: string) =>
@@ -220,8 +224,8 @@ describe("Engine, a Crawl's webhook", () => {
         // waits after the first; looked at 15 seconds at a time.
         yield* crawler.cancel(crawl)
         yield* until(sender, () => received.length === maxWebhookTries, 1_200, longestStep)
-        // The tracer saw each try, so that the steps waited for them.
-        assert.isAtLeast(sender.delivered(), maxWebhookTries)
+        // The tracer saw a delivery span for each try, so that the steps waited for them.
+        assert.isAtLeast(sender.deliverSpans(), maxWebhookTries)
         // Given up once its last try is settled, which the Crawl's summary, as the job routes read it, then says.
         const summaryOf = Effect.map(jobs.get(crawl), (job) => job.kind === "crawl" ? job.webhook : undefined)
         let summary = yield* summaryOf
