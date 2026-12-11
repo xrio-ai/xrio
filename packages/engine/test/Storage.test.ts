@@ -1639,6 +1639,25 @@ describe("Storage, removing", () => {
       assert.strictEqual(logBytes(), 0)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("tries no checkpoint within a transaction a statement opened, and empties the log after its commit", () =>
+    Effect.gen(function*() {
+      const { storage, logBytes } = yield* logOnDisk
+      // A transaction opened by a statement of its own, as Storage lets one be: within it, the log passes the size as
+      // SQLite writes out the pages its cache cannot hold, and the statements after that run in the same transaction.
+      yield* storage.sql`BEGIN`
+      for (let row = 0; row < 12_000 && logBytes() <= Storage.checkpointAtBytes; row++) {
+        yield* storage.sql`INSERT INTO notes (value) VALUES (randomblob(3072))`
+      }
+      assert.isAbove(logBytes(), Storage.checkpointAtBytes)
+      yield* storage.sql`INSERT INTO late (value) VALUES ('within')`
+      yield* storage.sql`COMMIT`
+      assert.isAbove(logBytes(), Storage.checkpointAtBytes)
+      // The statement after the commit empties it, as after any write that took it past the size.
+      yield* storage.sql`SELECT 1`
+      assert.strictEqual(logBytes(), 0)
+      assert.deepStrictEqual(yield* storage.sql`SELECT value FROM late`, [{ value: "within" }])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("starts no write past its cutoff once a checkpoint before it has taken it there, on its own or as a transaction's start", () =>
     Effect.gen(function*() {
       const { storage, pastSize } = yield* logOnDisk

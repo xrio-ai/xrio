@@ -1103,7 +1103,14 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
   const borrower: Connection.Borrower = <A, E, R>(run: (connection: Connection.Connection) => Effect.Effect<A, E, R>) =>
     retryingOnLock<A, E | SqlError, R>(
       (inTime) =>
-        acquirers.borrower(() => Effect.andThen(beforeWrite(connection), Effect.andThen(inTime, run(checked)))),
+        acquirers.borrower(() =>
+          Effect.andThen(
+            // Not within a transaction a statement opened, which SQLite
+            // cannot checkpoint in: the statement after its commit does.
+            Effect.suspend(() => isTransaction() ? Effect.void : beforeWrite(connection)),
+            Effect.andThen(inTime, run(checked))
+          )
+        ),
       failedLocked,
       asItIs,
       beforeCutoff
@@ -1329,15 +1336,17 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
         : Effect.void
     )
   )
-  const checkpointWriteAheadLog = Effect.suspend(() => {
+  const checkpointWriteAheadLog = Effect.fn("Storage.checkpointWriteAheadLog")(function*() {
     const saltsBefore = logSalts()
-    return checkpoint("PASSIVE").pipe(
+    yield* checkpoint("PASSIVE").pipe(
       Effect.flatMap(([{ log }]) => log > 0 ? truncate : Effect.void),
-      Effect.catch((error) => Effect.logWarning("Storage could not checkpoint its write-ahead log", error)),
-      Effect.andThen(rearm(saltsBefore))
+      Effect.catch((error) => Effect.logWarning("Storage could not checkpoint its write-ahead log", error))
     )
-  }).pipe(Effect.withSpan("Storage.checkpointWriteAheadLog"))
-  yield* Effect.forkScoped(checkpointWriteAheadLog.pipe(Effect.andThen(Effect.sleep(checkpointEvery)), Effect.forever))
+    yield* rearm(saltsBefore)
+  })
+  yield* Effect.forkScoped(
+    Effect.suspend(checkpointWriteAheadLog).pipe(Effect.andThen(Effect.sleep(checkpointEvery)), Effect.forever)
+  )
   return Storage.of({ sql, newer })
 })
 
@@ -1484,9 +1493,10 @@ export const checkpointAfter = (
  * `checkpointAtBytes`, a quarter of `fileSystemFloorBytes`: the log then holds
  * at most that and the one write that took it past, and one more of each
  * other Engine writing at that moment, unless another connection keeps it
- * from being emptied, and the rest of this part keeps the room for them. Each check of the room also counts the log
- * as it is (`Room.checkpointBytes`). A removal the file system could not hold
- * waits.
+ * from being emptied: a quarter of this part and a few writes, which leaves
+ * the rest of it beside them. This part is fixed, whatever the log holds;
+ * each check of the room counts the log as it is besides
+ * (`Room.checkpointBytes`). A removal the file system could not hold waits.
  */
 export const keptOnFileSystem = (floorBytes: number, removalWrittenBytes: number): number =>
   Math.min(floorBytes, fileSystemFloorBytes + removalWrittenBytes)
