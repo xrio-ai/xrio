@@ -85,15 +85,16 @@ const builtProgram = Effect.fn("StandInBrowser.builtProgram")(
 )
 
 /** Ends `ending`, waits for each, and dies with the cause of any that failed but by its interruption. */
-const ended = (ending: ReadonlyArray<Fiber.Fiber<never>>) =>
-  Effect.forEach(ending, (keeper) => Fiber.interrupt(keeper).pipe(Effect.andThen(Fiber.await(keeper)))).pipe(
-    Effect.flatMap((exits) => {
-      const failed = exits.find((exit) => Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
-      return failed === undefined || Exit.isSuccess(failed)
-        ? Effect.void
-        : Effect.failCause(failed.cause).pipe(Effect.orDie)
-    })
+const ended = Effect.fn("StandInBrowser.endKeepers")(function*(ending: ReadonlyArray<Fiber.Fiber<never>>) {
+  const exits = yield* Effect.forEach(
+    ending,
+    (keeper) => Fiber.interrupt(keeper).pipe(Effect.andThen(Fiber.await(keeper)))
   )
+  const failed = exits.find((exit) => Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
+  return yield* failed === undefined || Exit.isSuccess(failed)
+    ? Effect.void
+    : Effect.failCause(failed.cause).pipe(Effect.orDie)
+})
 
 /** The Windows programs `windowsPrograms` builds. */
 export interface WindowsPrograms {
@@ -102,7 +103,9 @@ export interface WindowsPrograms {
    * path it is started by. The first ask builds it, and every later ask
    * waits for that build and gets the same file. A case interrupted while it
    * waits leaves the build running, for the next case. An ask still waiting
-   * when the programs are removed ends, interrupted.
+   * when the programs are removed ends, interrupted, and an ask made once
+   * their removal has started fails, as a defect, since no removal would
+   * then end its build or remove its folder.
    */
   readonly program: (within: string) => Effect.Effect<string, PlatformError.PlatformError, FileSystem.FileSystem>
   /** Whether the program in `within` has been built. */
@@ -156,6 +159,10 @@ export const windowsPrograms = (
   return {
     program: Effect.fn("StandInBrowser.windowsProgram")(function*(within: string) {
       const context = yield* Effect.context<FileSystem.FileSystem>()
+      // Checked in the step that starts a build, so that none starts once the removal has taken its keepers.
+      if (removal !== undefined) {
+        return yield* Effect.die(new Error(`A program in ${within} was asked for after the programs were removed`))
+      }
       return yield* Deferred.await(builds.get(within) ?? startBuild(within, context))
     }),
     built: (within) => done.has(within),
@@ -176,18 +183,17 @@ export const windowsPrograms = (
 const temporaryDirectory = tmpdir()
 
 /**
- * The programs this test file's stand-ins run on Windows: one, written once,
- * where a program each would write a new copy of Node, about 100 MB, for
- * every case, a step that has stalled past a case's whole limit on a CI
- * runner. Removed once the file's cases have run, when none of its stand-ins
- * runs: each case ends its own before its folder is removed, and the file's
- * cases run one at a time. Windows refuses to remove only the link a running
- * process was started from, so no case's removal meets another's stand-in.
+ * The programs the stand-ins of the test file running run on Windows, from
+ * its first hook to its last, which `buildStandInsFirst` makes for it: one,
+ * written once, where a program each would write a new copy of Node, about
+ * 100 MB, for every case, a step that has stalled past a case's whole limit
+ * on a CI runner. Removed once the file's cases have run, when none of its
+ * stand-ins runs: each case ends its own before its folder is removed, and
+ * the file's cases run one at a time. Windows refuses to remove only the
+ * link a running process was started from, so no case's removal meets
+ * another's stand-in.
  */
-const programs = windowsPrograms()
-
-/** Whether this test file has called `buildStandInsFirst`. */
-let builtFirst = false
+let programs: WindowsPrograms | undefined
 
 /**
  * How long the build before a file's cases may take: far past its usual
@@ -207,18 +213,24 @@ const buildLimit = 120_000
  * since a hard link stays on one volume.
  */
 export const buildStandInsFirst = (folders: ReadonlyArray<string> = [temporaryDirectory]) => {
-  builtFirst = true
-  if (process.platform === "win32" && folders.length > 0) {
-    beforeAll(
-      () => Effect.runPromise(Effect.forEach(folders, programs.program).pipe(Effect.provide(NodeServices.layer))),
-      buildLimit
-    )
-  }
-  afterAll(() => Effect.runPromise(programs.remove()))
+  // The file's own, taken up as its cases start, not as it is collected: run
+  // without isolation, Vitest shares this module between files and collects
+  // each file it runs before the first one's cases.
+  const filePrograms = windowsPrograms()
+  beforeAll(() => {
+    programs = filePrograms
+    return process.platform === "win32"
+      ? Effect.runPromise(Effect.forEach(folders, filePrograms.program).pipe(Effect.provide(NodeServices.layer)))
+      : undefined
+  }, buildLimit)
+  afterAll(() => {
+    programs = undefined
+    return Effect.runPromise(filePrograms.remove())
+  })
 }
 
 /** Whether this test file's program in `within`, the temporary directory by default, has been built. */
-export const standInProgramBuilt = (within: string = temporaryDirectory) => programs.built(within)
+export const standInProgramBuilt = (within: string = temporaryDirectory) => programs?.built(within) ?? false
 
 /**
  * Writes a program that runs `source`, a Node script that finds the
@@ -234,7 +246,9 @@ export const standInProgramBuilt = (within: string = temporaryDirectory) => prog
  */
 export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
   function*(source: string, within: string = temporaryDirectory) {
-    if (!builtFirst) {
+    // The file's own, as the stand-in is asked for.
+    const filePrograms = programs
+    if (filePrograms === undefined) {
       return yield* Effect.die(new Error("A test file that makes a stand-in calls buildStandInsFirst() first"))
     }
     const fileSystem = yield* FileSystem.FileSystem
@@ -247,7 +261,7 @@ export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
       yield* fileSystem.chmod(script, 0o755)
       return script
     }
-    const built = yield* programs.program(within)
+    const built = yield* filePrograms.program(within)
     const program = join(folder, "browser.exe")
     yield* fileSystem.link(built, program)
     return program
