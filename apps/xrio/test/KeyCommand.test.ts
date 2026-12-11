@@ -19,6 +19,7 @@ import { dirname, isAbsolute } from "node:path"
 import { EngineKey, makeEngineKey } from "xrio-contract"
 import { Exit as XrioExit, exitCodes, usageError } from "../src/ExitCode.ts"
 import { type Files, KeyFiles, leftWords, newKeyIn, nodeFiles, reportOf, writeKeyToNewFile } from "../src/KeyCommand.ts"
+import { type OwnLine, printableLine, warn } from "../src/Output.ts"
 import { underUmask } from "./Umask.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -54,6 +55,17 @@ const asAnothers = (path: string): Files => ({
     const info = await nodeFiles.lstat(looked)
     return looked === path ? Object.assign(Object.create(info), { uid: 54_321n, mode: info.mode }) : info
   }
+})
+
+/** `line` as it reads before it is cleaned or escaped, each path in its place. */
+const ownLineText = (line: OwnLine): string =>
+  typeof line === "string" ? line : line.map((part) => typeof part === "string" ? part : part.path).join("")
+
+/** `report`'s lines as they read before they are written, each path in its place. */
+const asText = (report: ReturnType<typeof reportOf>) => ({
+  ...report,
+  message: ownLineText(report.message),
+  leftLine: report.leftLine === undefined ? undefined : ownLineText(report.leftLine)
 })
 
 /** A failure of a file system call, with its error code, as Node gives one. */
@@ -468,7 +480,7 @@ describe.skipIf(process.platform === "win32")("xrio key new", () => {
       writeFileSync(`${scratch}/k`, "a key kept\n")
       const { outcome: taken } = yield* writeKeyToNewFile(`${scratch}/k`, makeEngineKey())
       assert.strictEqual(reportOf({ outcome: done, left: undefined }, "k", "/home/me/k").code, 0)
-      assert.deepStrictEqual(reportOf({ outcome: done, left }, "k", "/home/me/k"), {
+      assert.deepStrictEqual(asText(reportOf({ outcome: done, left }, "k", "/home/me/k")), {
         message: "a new key is in /home/me/k, of mode 0600",
         leftLine: "a copy of the new key is left in /home/me/.xrio-Ab12Cd/key: remove it and its folder",
         code: exitCodes.internal
@@ -477,12 +489,15 @@ describe.skipIf(process.platform === "win32")("xrio key new", () => {
       assert.strictEqual(reportOf({ outcome: taken, left }, "k", "k").code, exitCodes.internal)
       // A file not written, and one linked that may not hold the key, each with its line.
       const notWritten = yield* writeKeyToNewFile(`${scratch}/full.key`, makeEngineKey(), refusing("write"))
-      assert.deepStrictEqual(reportOf({ outcome: notWritten.outcome, left: undefined }, "full.key", "full.key"), {
-        message:
-          "no key written to full.key: its file system, or this user's share of it, is full; nothing is put there",
-        leftLine: undefined,
-        code: exitCodes.internal
-      })
+      assert.deepStrictEqual(
+        asText(reportOf({ outcome: notWritten.outcome, left: undefined }, "full.key", "full.key")),
+        {
+          message:
+            "no key written to full.key: its file system, or this user's share of it, is full; nothing is put there",
+          leftLine: undefined,
+          code: exitCodes.internal
+        }
+      )
       let reads = 0
       const notChecked = yield* writeKeyToNewFile(`${scratch}/unread.key`, makeEngineKey(), {
         ...nodeFiles,
@@ -492,12 +507,15 @@ describe.skipIf(process.platform === "win32")("xrio key new", () => {
           return reads === 1 ? nodeFiles.lstat(path) : Promise.reject(failure("EIO"))
         }
       })
-      assert.deepStrictEqual(reportOf({ outcome: notChecked.outcome, left: undefined }, "unread.key", "unread.key"), {
-        message: "unread.key may not hold the new key: it could not be read back (EIO); remove it, and run xrio key "
-          + "new again",
-        leftLine: undefined,
-        code: exitCodes.internal
-      })
+      assert.deepStrictEqual(
+        asText(reportOf({ outcome: notChecked.outcome, left: undefined }, "unread.key", "unread.key")),
+        {
+          message: "unread.key may not hold the new key: it could not be read back (EIO); remove it, and run xrio key "
+            + "new again",
+          leftLine: undefined,
+          code: exitCodes.internal
+        }
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("starts each run of one writing with nothing left of the run before it", () =>
@@ -613,6 +631,19 @@ describe.skipIf(process.platform === "win32")("xrio key new", () => {
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("names a leftover file on Windows by its folder joined with a backslash, so that a path with a # stays whole", () =>
+    Effect.gen(function*() {
+      const own = "C:\\Keys#2026\\.xrio-0a1b"
+      for (const file of ["the key", "part of the key", "none of the key"] as const) {
+        const stderr = collectingStderr()
+        yield* warn(leftWords({ folder: own, file }, "win32") ?? "").pipe(Effect.provide(stderr.layer))
+        assert.include(stderr.told(), ` ${printableLine(`${own}\\key`)}: remove it and its folder\n`, file)
+      }
+      const stderr = collectingStderr()
+      yield* warn(leftWords({ folder: own, file: undefined }, "win32") ?? "").pipe(Effect.provide(stderr.layer))
+      assert.strictEqual(stderr.told(), `xrio: an empty folder is left in ${printableLine(own)}: remove it\n`)
+    }))
+
   it.effect("gives what it could not remove, the file with its folder and how much of the key it holds", () =>
     Effect.gen(function*() {
       const scratch = yield* folder
@@ -621,7 +652,7 @@ describe.skipIf(process.platform === "win32")("xrio key new", () => {
       assert.strictEqual(written.left?.file, "the key")
       assert.isTrue(isEngineKey(yield* keyIn(`${written.left?.folder}/key`)))
       assert.strictEqual(
-        leftWords(written.left),
+        ownLineText(leftWords(written.left) ?? ""),
         `a copy of the new key is left in ${written.left?.folder}/key: remove it and its folder`
       )
       const cut = yield* writeKeyToNewFile(`${scratch}/cut.key`, makeEngineKey(), refusing("write"))
@@ -632,7 +663,7 @@ describe.skipIf(process.platform === "win32")("xrio key new", () => {
       assert.strictEqual(cut.left?.file, "part of the key")
       // A folder that stays with its file removed is empty, and told so.
       assert.strictEqual(
-        leftWords({ folder: `${scratch}/.xrio-x`, file: undefined }),
+        ownLineText(leftWords({ folder: `${scratch}/.xrio-x`, file: undefined }) ?? ""),
         `an empty folder is left in ${scratch}/.xrio-x: remove it`
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -953,7 +984,10 @@ describe.skipIf(process.platform === "win32")("xrio key new", () => {
       assert.strictEqual(readFileSync(`${scratch}/other/clients.key`, "utf8"), "a key kept\n")
       // As `reportOf` names them: a place taken and a file that may not hold the key by where it was linked.
       const taken = yield* writeKeyToNewFile(`${scratch}/other/clients.key`, makeEngineKey())
-      assert.include(reportOf(taken, "via/clients.key", "/there/clients.key").message, "/there/clients.key is taken")
+      assert.include(
+        ownLineText(reportOf(taken, "via/clients.key", "/there/clients.key").message),
+        "/there/clients.key is taken"
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses a relative path where the working directory's name leads elsewhere, as one not UTF-8 does once decoded", () =>

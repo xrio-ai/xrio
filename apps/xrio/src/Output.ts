@@ -828,13 +828,67 @@ export const failToStart = Effect.fn("Output.failToStart")(
 export const endWith = (message: string, code: number) => failToStart(message, randomUUID(), false, code)
 
 /**
- * Writes `message` as a line of `xrio`'s on standard error, as a warning that
- * does not end the fetch. When standard error cannot take it, it fails with
- * `Exit` as for an internal failure, as `writeLine` does, for a caller that
- * must go on regardless to let go of.
+ * A path `xrio` holds, as a part of a line of its own ({@link OwnLine}): a
+ * local file's name it made, or was given as the file to write, never a URL
+ * it fetched. The cleaning of a URL's secrets reads any `word:` as a scheme,
+ * so a Windows path's drive, as `C:`, would cut the path at its first `#`,
+ * and the user could not find what was or was not written. So on Windows a
+ * path that is a letter, `:` and `\`, as Windows resolves a path, followed
+ * by no `:`, `?`, `*`, `@` or `/`, is written whole, escaped as
+ * `printableLine` escapes it (`whole`): with no second scheme, no slash to
+ * start an authority, no user info and no query, the cleaning would cut
+ * nothing from it but at a `#`, which a Windows name may hold. Any other
+ * path, and every path off Windows, a prefix the user gave included, as
+ * `https://user:pw@host/…` or `C://user@host/…`, is cleaned with the rest
+ * of its line, as any text of `xrio`'s is.
  */
-export const warn = Effect.fn("Output.warn")(function*(message: string) {
-  yield* writeLine("stderr", `xrio: ${yield* cleanedOwnText(message, (text) => printableMessage(text, false))}`)
+export interface HeldPath {
+  readonly _tag: "HeldPath"
+  readonly path: string
+  readonly whole: boolean
+}
+
+/** A Windows path from a drive's root, with backslashes, and no `:`, `?`, `*`, `@` or `/` after its drive. */
+const driveAbsolute = /^[A-Za-z]:\\[^:?*@/]*$/u
+
+/** `path` as a path `xrio` holds ({@link HeldPath}), on `platform`, this process's by default. */
+export const heldPath = (path: string, platform: NodeJS.Platform = process.platform): HeldPath => ({
+  _tag: "HeldPath",
+  path,
+  whole: platform === "win32" && driveAbsolute.test(path)
+})
+
+/**
+ * A line of `xrio`'s own: a text, or parts, each a text or a path it holds
+ * ({@link HeldPath}).
+ */
+export type OwnLine = string | ReadonlyArray<string | HeldPath>
+
+/** A text of `xrio`'s own as it reaches the terminal on one line (`printableMessage`). */
+const onOneLineShown = (text: string) => printableMessage(text, false)
+
+/**
+ * Writes `message` as a line of `xrio`'s on standard error, as a warning that
+ * does not end the fetch: a text cleaned as {@link cleanedOwnText} cleans
+ * one. A line in parts whose every path is written whole ({@link HeldPath})
+ * has each text so cleaned by itself, a reason in it included, and each
+ * path escaped by `printableLine` alone, with neither the line's cleaning nor the
+ * arguments' cut ({@link ArgumentsCut}) reaching it; any other is cleaned
+ * as one text, its paths in their places. When standard error cannot take
+ * it, it fails with `Exit` as for an internal failure, as `writeLine` does,
+ * for a caller that must go on regardless to let go of.
+ */
+export const warn = Effect.fn("Output.warn")(function*(message: OwnLine) {
+  const parts = typeof message === "string"
+    ? [message]
+    : message.every((part) => typeof part === "string" || part.whole)
+    ? message
+    : [message.map((part) => typeof part === "string" ? part : part.path).join("")]
+  const written = yield* Effect.forEach(
+    parts,
+    (part) => typeof part === "string" ? cleanedOwnText(part, onOneLineShown) : Effect.succeed(printableLine(part.path))
+  )
+  yield* writeLine("stderr", `xrio: ${written.join("")}`)
 })
 
 /**
