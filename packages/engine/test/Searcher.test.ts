@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import type { Page as DriverPage } from "@xrio-dev/driver"
 import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import {
@@ -28,7 +29,7 @@ import * as Monotonic from "../src/Monotonic.ts"
 import * as Politeness from "../src/Politeness.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
-import * as SearchSessions from "../src/SearchSessions.ts"
+import type { Session } from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
 import { duckDuckGoPage } from "./DuckDuckGoPages.ts"
@@ -2324,9 +2325,9 @@ const lentCost = { bytes: 2_048, browserMs: 30, price: 0.05 }
 /**
  * A stand-in for the backend's Session, taken for the page as sent: it is
  * named `id`, and counts the Searches that took it, kept it, gave it back
- * unused, and gave it back, with the country and time each took it for, each
- * take taking `takesMs`; or it fails to be had, when it is not `available`.
- * It used `lentCost` while lent. Its Sites are never held.
+ * unused, and gave it back, with the country each took it for, each take
+ * taking `takesMs`; or none is ready, when it is not `available`. It used
+ * `lentCost` while lent. Its Sites are never held.
  */
 const standIn = (available = true, id = "taken session", takesMs = 0) => {
   const counted = {
@@ -2334,24 +2335,20 @@ const standIn = (available = true, id = "taken session", takesMs = 0) => {
     kept: 0,
     unused: 0,
     givenBack: 0,
-    waits: [] as Array<number>,
     countries: [] as Array<CountryCode | undefined>
   }
-  const take: Searcher.TakeSession = (_backend, country, maxWaitMs) =>
+  const take: Searcher.TakeSession = (_backend, country) =>
     Effect.gen(function*() {
-      counted.waits.push(maxWaitMs)
       counted.countries.push(country)
       if (takesMs > 0) yield* Effect.sleep(takesMs)
-      if (!available) {
-        return yield* new SearchSessions.SearchSessionUnavailable({ reason: "it was not prepared in its time" })
-      }
+      if (!available) return undefined
       counted.taken++
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           counted.givenBack++
         })
       )
-      return {
+      const session: Searcher.PageSession = {
         id,
         options: {},
         keep: Effect.sync(() => {
@@ -2362,6 +2359,7 @@ const standIn = (available = true, id = "taken session", takesMs = 0) => {
         }),
         cost: Effect.succeed(lentCost)
       }
+      return session
     })
   const sessions: Searcher.PageSessions = { take, checkHold: () => Effect.void }
   return { counted, sessions }
@@ -2487,29 +2485,24 @@ describe("Searcher with a Session taken for its page as sent", () => {
       assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 0, 1])
     }))
 
-  it.effect("asks a browser for the page when no Session could be had within the page's share of the Search's time", () =>
+  it.effect("asks the page as sent at once in a Fresh Session when its backend has no Session ready, as one lent to another Search", () =>
     Effect.gen(function*() {
       const { counted, sessions } = standIn(false)
-      const { requests, searcher } = searcherTaking(sessions, () => ({ results: results(10) }))
-      const { data } = yield* searcher.search(search({ timeoutMs: 20_000 }))
+      const lent: Array<unknown> = []
+      const searcher = searcherOver(
+        (request, options) => {
+          lent.push(options?.session)
+          return Effect.succeed(answered(request, bingPage({ results: results(10) })))
+        },
+        undefined,
+        sessions
+      )
+      const { data, meta } = yield* searcher.search(search({ timeoutMs: 20_000 }))
       assert.strictEqual(data.results.length, 10)
-      assert.deepStrictEqual(requests.map((request) => request.mode), ["headless"])
-      // A fifth of the Search's 20 seconds, less the least time the page's Fetch can be given.
-      assert.deepStrictEqual(counted.waits, [3_000])
-    }))
-
-  it.effect("asks a browser for the page, and gives the Session back unused, when taking it left the page less than a Fetch's least time", () =>
-    Effect.gen(function*() {
-      // Its whole wait and a millisecond more, of a 10-second Search's 2-second share.
-      const { counted, sessions } = standIn(true, "taken session", 1_001)
-      const { requests, searcher } = searcherTaking(sessions, () => ({ results: results(10) }))
-      const searching = yield* searcher.search(search({ timeoutMs: 10_000 })).pipe(Effect.forkChild)
-      yield* TestClock.adjust("2 seconds")
-      const { meta } = yield* Fiber.join(searching)
-      assert.deepStrictEqual(counted.waits, [1_000])
-      assert.deepStrictEqual(requests.map((request) => request.mode), ["headless"])
-      assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["headless"])
-      assert.deepStrictEqual([counted.taken, counted.kept, counted.unused, counted.givenBack], [1, 0, 1, 1])
+      assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http"])
+      // Asked with no Session lent, as in a Searcher that keeps none.
+      assert.deepStrictEqual(lent, [undefined])
+      assert.deepStrictEqual([counted.countries.length, counted.taken, counted.givenBack], [1, 0, 0])
     }))
 
   it.effect("gives back unused the Session a page its Site's limits held never used", () =>
@@ -2654,6 +2647,82 @@ describe("Searcher with a Session taken for its page as sent", () => {
       yield* searcher.search(search({ timeoutMs: 10_000 }))
       assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "headless"])
       assert.deepStrictEqual([counted.taken, counted.givenBack], [0, 0])
+    }))
+
+  it.effect("checks its Site's hold against the moment the page's Fetch checks its turn against, though the Search starts part way through a millisecond", () =>
+    Effect.gen(function*() {
+      const { counted, sessions } = standIn()
+      // Three quarters of a millisecond past a whole one, on the Search's clock and its Site's limits'. A 10-second
+      // Search's page as sent is given 2 seconds from now, which its Fetch, reading its own start rounded down,
+      // counts to a turn by 1.8 seconds in, whole; the Site is held until then.
+      const base = yield* Clock.Clock
+      const clock = withMonotonicTime(base, () => base.monotonicTimeNanosUnsafe() + 750_000n)
+      const politeness = yield* Politeness.make({ backoffMs: 1_800, maxBackoffMs: 1_800, intervalMs: 0 })
+      const site = Site.of(Schema.decodeSync(HttpUrl)(backends.bing.pageUrl({ query: "night trains", page: 0 }).href))
+      yield* Effect.scoped(Effect.gen(function*() {
+        const turn = yield* politeness.turn(site, Monotonic.at(Number.MAX_SAFE_INTEGER))
+        yield* turn.start
+        yield* turn.answered({ _tag: "NoResponse" })
+      })).pipe(Effect.provideService(Clock.Clock, clock))
+      const searcher = searcherOver(
+        (request, options) =>
+          request.mode === "http"
+            ? heldBy(options, new Timeout({ message: "The page did not come in time", timeoutMs: request.timeoutMs }))
+            : Effect.succeed(answered(request, bingPage({ results: results(10) }))),
+        undefined,
+        { ...sessions, checkHold: politeness.checkHold }
+      )
+      yield* searcher.search(search({ timeoutMs: 10_000 })).pipe(Effect.provideService(Clock.Clock, clock))
+      assert.deepStrictEqual([counted.taken, counted.givenBack], [0, 0])
+    }))
+
+  it.effect("lends a Session of a browser other than Xrio Browser to one Search alone, though the Session Pool started Xrio Browser first", () =>
+    Effect.gen(function*() {
+      // A pool whose first browser was Xrio Browser, and whose Sessions now run in another, as after the browser
+      // was replaced: each Session says so of itself.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const page = { send: () => Effect.void } as unknown as DriverPage.Page
+      let made = 0
+      const pool = {
+        xrioBrowser: true,
+        direct: false,
+        fresh: () =>
+          Effect.sync(() => {
+            made++
+            // What the keeper's lender reads of a Session.
+            const session = {
+              id: `replaced ${made}`,
+              xrioBrowser: false,
+              transferred: Effect.succeed(0),
+              browserMs: Effect.succeed(0),
+              openPage: Effect.succeed(page)
+            }
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+            return session as unknown as Session
+          })
+      }
+      const sessions = yield* Searcher.poolSessions(pool, yield* Politeness.make({}))
+      const lent: Array<string> = []
+      const searcher = searcherOver(
+        (request, options) => {
+          const id = options?.session?.session.id
+          if (id !== undefined) lent.push(id)
+          const response = answered(request, bingPage({ results: results(10) }))
+          return Effect.succeed({
+            ...response,
+            meta: { ...response.meta, session: { id: id ?? "fresh session", os: "windows" as const } }
+          })
+        },
+        undefined,
+        sessions
+      )
+      for (let searches = 0; searches < 4; searches++) {
+        yield* searcher.search(search())
+        yield* TestClock.adjust("1 millis")
+      }
+      // Each page read clean, and each Session lent to one Search, then renewed.
+      assert.isAtLeast(lent.length, 2)
+      assert.strictEqual(new Set(lent).size, lent.length)
     }))
 
   it.effect("keeps no Session in a browser other than Xrio Browser, as stock Chrome, and asks each page as sent in a Fresh Session", () =>

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, Effect, Exit, Fiber, Latch, Result, Schema, Scope } from "effect"
+import { Clock, Effect, Exit, Fiber, Latch, Option, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { CountryCode } from "xrio-contract"
 import * as SearchSessions from "../src/SearchSessions.ts"
 import { withMonotonicTime } from "./WallClock.ts"
 
 // The keeper of Search's Sessions, on a stand-in lender whose Sessions are
-// numbers: when it prepares, readies, keeps and renews them. The path through
-// the Session Pool and a browser is in `Searcher.integration.test.ts`.
+// numbers: when it prepares, readies, lends, keeps and renews them. The path
+// through the Session Pool and a browser is in `Searcher.integration.test.ts`.
 
 const france = Schema.decodeSync(CountryCode)("FR")
 const germany = Schema.decodeSync(CountryCode)("DE")
@@ -28,8 +28,9 @@ interface Lent {
  * A keeper on a stand-in lender whose Sessions are numbered from 1 as it
  * prepares them, each preparation waiting for `gate` and each readying for
  * `refreshGate` when given, or failing while `failing` is set; its first
- * preparation never ends when `stallsFirst` is set, and closing Session 1
- * takes `closeMs`, as a browser slow to close it does. It records what it
+ * preparation never ends when `stallsFirst` is set; `keepable` says which
+ * Sessions may be kept, every one unless given; and `once` runs as a
+ * preparation has its Session, before it hands it over. It records what it
  * did.
  */
 const keeper = Effect.fn("test.keeper")(function*(
@@ -38,7 +39,8 @@ const keeper = Effect.fn("test.keeper")(function*(
     refreshGate?: Latch.Latch
     failing?: { on: boolean }
     stallsFirst?: boolean
-    closeMs?: number
+    keepable?: (id: number) => boolean
+    once?: () => void
   } = {}
 ) {
   const lent: Lent = { prepared: [], refreshed: [], closed: [], stalledStopped: 0 }
@@ -58,13 +60,11 @@ const keeper = Effect.fn("test.keeper")(function*(
         const id = lent.prepared.length + 1
         lent.prepared.push({ id, country })
         yield* Effect.addFinalizer(() =>
-          Effect.andThen(
-            Effect.sleep(id === 1 ? options.closeMs ?? 0 : 0),
-            Effect.sync(() => {
-              lent.closed.push(id)
-            })
-          )
+          Effect.sync(() => {
+            lent.closed.push(id)
+          })
         )
+        options.once?.()
         return id
       }),
     refresh: (id) =>
@@ -73,7 +73,8 @@ const keeper = Effect.fn("test.keeper")(function*(
         Effect.sync(() => {
           lent.refreshed.push(id)
         })
-      )
+      ),
+    keepable: (id) => options.keepable?.(id) ?? true
   }
   const made = yield* SearchSessions.make(lender)
   return { lent, take: made.take }
@@ -83,8 +84,9 @@ const keeper = Effect.fn("test.keeper")(function*(
 const settle = TestClock.adjust("1 millis")
 
 /**
- * One Search on `backend` from `country` that takes its Session, keeps it,
- * gives it back unused, or neither, and gives it back: its Session.
+ * One Search on `backend` from `country` that takes its Session, when one is
+ * ready, keeps it, gives it back unused, or neither, and gives it back: its
+ * Session, or none.
  */
 const searchWith = (
   take: SearchSessions.Take<number>,
@@ -92,21 +94,27 @@ const searchWith = (
   backend: "bing" | "duckduckgo" = "bing"
 ) =>
   Effect.scoped(Effect.gen(function*() {
-    const taken = yield* take(backend, options.country, 5_000)
-    if (options.keep === "unused") yield* taken.unused
-    else if (options.keep) yield* taken.keep
-    return taken
+    const found = yield* take(backend, options.country)
+    if (Option.isSome(found)) {
+      if (options.keep === "unused") yield* found.value.unused
+      else if (options.keep) yield* found.value.keep
+    }
+    return Option.getOrUndefined(found)
   })).pipe(Effect.tap(() => settle))
 
+/** The Session a Search took, by its number, and whether it was its first, or none. */
+const tookOf = (taken: SearchSessions.Taken<number> | undefined) =>
+  taken === undefined ? "none" : [taken.session, taken.first]
+
 describe("SearchSessions", () => {
-  it.effect("prepares a Session for the first Search, and readies the same one, cleared, for the next after a Search keeps it", () =>
+  it.effect("takes none for the first Search, preparing one ahead, which the next takes, and readies the same one after a Search keeps it", () =>
     Effect.gen(function*() {
       const { lent, take } = yield* keeper()
-      const first = yield* searchWith(take, { keep: true })
-      const second = yield* searchWith(take, { keep: true })
-      assert.deepStrictEqual([first.session, first.first], [1, true])
-      assert.deepStrictEqual([second.session, second.first], [1, false])
+      assert.strictEqual(tookOf(yield* searchWith(take, { keep: true })), "none")
       assert.deepStrictEqual(lent.prepared, [{ id: 1, country: undefined }])
+      assert.deepStrictEqual(tookOf(yield* searchWith(take, { keep: true })), [1, true])
+      assert.deepStrictEqual(tookOf(yield* searchWith(take, { keep: true })), [1, false])
+      assert.deepStrictEqual(lent.prepared.map((each) => each.id), [1])
       // Readied after each Search that kept it, before the next took it.
       assert.deepStrictEqual(lent.refreshed, [1, 1])
       assert.deepStrictEqual(lent.closed, [])
@@ -115,23 +123,34 @@ describe("SearchSessions", () => {
   it.effect("renews a Session a Search does not keep: it is closed, and the next is prepared at once", () =>
     Effect.gen(function*() {
       const { lent, take } = yield* keeper()
+      yield* searchWith(take, { keep: true })
       yield* searchWith(take, { keep: false })
       assert.deepStrictEqual(lent.closed, [1])
       // Prepared ahead, before any Search asks for it.
       assert.deepStrictEqual(lent.prepared.map((each) => each.id), [1, 2])
-      const next = yield* searchWith(take, { keep: true })
-      assert.deepStrictEqual([next.session, next.first], [2, true])
-      assert.deepStrictEqual(lent.prepared.map((each) => each.id), [1, 2])
+      assert.deepStrictEqual(tookOf(yield* searchWith(take, { keep: true })), [2, true])
     }))
 
   it.effect("renews a Session once it has served its Searches", () =>
     Effect.gen(function*() {
       const { lent, take } = yield* keeper()
+      yield* searchWith(take, { keep: true })
       for (let search = 1; search <= SearchSessions.searchesPerSession; search++) {
-        assert.strictEqual((yield* searchWith(take, { keep: true })).session, 1)
+        assert.strictEqual((yield* searchWith(take, { keep: true }))?.session, 1)
       }
       assert.deepStrictEqual(lent.closed, [1])
-      assert.strictEqual((yield* searchWith(take, { keep: true })).session, 2)
+      assert.strictEqual((yield* searchWith(take, { keep: true }))?.session, 2)
+    }))
+
+  it.effect("renews after each Search a Session that may not be kept, as one of a browser other than Xrio Browser, though the Search keeps it", () =>
+    Effect.gen(function*() {
+      const { lent, take } = yield* keeper({ keepable: () => false })
+      yield* searchWith(take, { keep: true })
+      assert.deepStrictEqual(tookOf(yield* searchWith(take, { keep: true })), [1, true])
+      assert.deepStrictEqual(tookOf(yield* searchWith(take, { keep: true })), [2, true])
+      // Lent once each, never readied for another Search.
+      assert.deepStrictEqual(lent.closed, [1, 2])
+      assert.deepStrictEqual(lent.refreshed, [])
     }))
 
   it.effect("closes a Session whose time ends while it waits, and prepares none until a Search asks", () =>
@@ -141,7 +160,9 @@ describe("SearchSessions", () => {
       yield* TestClock.adjust(SearchSessions.keptForMs)
       assert.deepStrictEqual(lent.closed, [1])
       assert.strictEqual(lent.prepared.length, 1)
-      assert.strictEqual((yield* searchWith(take, { keep: true })).session, 2)
+      // The Search that asks takes none, and has one prepared for the next.
+      assert.strictEqual(tookOf(yield* searchWith(take, { keep: true })), "none")
+      assert.strictEqual((yield* searchWith(take, { keep: true }))?.session, 2)
     }))
 
   it.effect("renews a Session whose time ends while a Search uses it, once that Search is done", () =>
@@ -149,25 +170,26 @@ describe("SearchSessions", () => {
       const { lent, take } = yield* keeper()
       yield* searchWith(take, { keep: true })
       yield* Effect.scoped(Effect.gen(function*() {
-        const taken = yield* take("bing", undefined, 5_000)
+        const taken = yield* take("bing", undefined)
         yield* TestClock.adjust(SearchSessions.keptForMs)
         // In use, it is not closed under its Search.
         assert.deepStrictEqual(lent.closed, [])
-        yield* taken.keep
+        if (Option.isSome(taken)) yield* taken.value.keep
       }))
       yield* settle
       assert.deepStrictEqual(lent.closed, [1])
       assert.deepStrictEqual(lent.prepared.map((each) => each.id), [1, 2])
     }))
 
-  it.effect("closes the Session waiting for another country, and prepares one for the country asked", () =>
+  it.effect("closes the Session waiting for another country, and prepares one for the country asked, which that Search does not wait for", () =>
     Effect.gen(function*() {
       const { lent, take } = yield* keeper()
       yield* searchWith(take, { keep: true, country: france })
-      const taken = yield* searchWith(take, { keep: true, country: germany })
-      assert.strictEqual(taken.session, 2)
+      yield* searchWith(take, { keep: true, country: france })
+      assert.strictEqual(tookOf(yield* searchWith(take, { keep: true, country: germany })), "none")
       assert.deepStrictEqual(lent.prepared, [{ id: 1, country: france }, { id: 2, country: germany }])
       assert.deepStrictEqual(lent.closed, [1])
+      assert.strictEqual((yield* searchWith(take, { keep: true, country: germany }))?.session, 2)
     }))
 
   it.effect("keeps a Session for each backend apart", () =>
@@ -175,92 +197,49 @@ describe("SearchSessions", () => {
       const { lent, take } = yield* keeper()
       yield* searchWith(take, { keep: true }, "bing")
       yield* searchWith(take, { keep: true }, "duckduckgo")
-      assert.strictEqual((yield* searchWith(take, { keep: true }, "bing")).session, 1)
-      assert.strictEqual((yield* searchWith(take, { keep: true }, "duckduckgo")).session, 2)
+      assert.strictEqual((yield* searchWith(take, { keep: true }, "bing"))?.session, 1)
+      assert.strictEqual((yield* searchWith(take, { keep: true }, "duckduckgo"))?.session, 2)
       assert.strictEqual(lent.prepared.length, 2)
     }))
 
-  it.effect("gives a second Search at once a Session of its own, and keeps one of the two after", () =>
+  it.effect("gives a second Search at once no Session while the first holds it, and prepares no other", () =>
     Effect.gen(function*() {
       const { lent, take } = yield* keeper()
+      yield* searchWith(take, { keep: true })
       yield* Effect.scoped(Effect.gen(function*() {
-        const one = yield* take("bing", undefined, 5_000)
-        const two = yield* Effect.scoped(Effect.gen(function*() {
-          const taken = yield* take("bing", undefined, 5_000)
-          yield* taken.keep
-          return taken
-        }))
-        yield* settle
-        assert.notStrictEqual(one.session, two.session)
-        yield* one.keep
+        const one = yield* take("bing", undefined)
+        assert.deepStrictEqual(tookOf(Option.getOrUndefined(one)), [1, true])
+        assert.strictEqual(tookOf(yield* searchWith(take, { keep: true })), "none")
+        if (Option.isSome(one)) yield* one.value.keep
       }))
       yield* settle
-      // The one given back second finds the other waiting, and is closed.
-      assert.deepStrictEqual(lent.closed, [1])
-      assert.strictEqual((yield* searchWith(take, { keep: true })).session, 2)
+      assert.deepStrictEqual(lent.prepared.map((each) => each.id), [1])
+      assert.deepStrictEqual(lent.closed, [])
+      assert.deepStrictEqual(tookOf(yield* searchWith(take, { keep: true })), [1, false])
     }))
 
-  it.effect("fails a Search whose Session is not prepared in its time, and leaves that Session for the next", () =>
+  it.effect("gives a Search no Session while one is still being prepared, without waiting, and the next Search takes it once ready", () =>
     Effect.gen(function*() {
       const gate = Latch.makeUnsafe(false)
       const { lent, take } = yield* keeper({ gate })
-      const waiting = yield* Effect.scoped(take("bing", undefined, 1_000)).pipe(Effect.result, Effect.forkChild)
-      yield* TestClock.adjust("1 second")
-      const ended = yield* Fiber.await(waiting)
-      assert.isTrue(Exit.isSuccess(ended) && Result.isFailure(ended.value))
-      if (Exit.isSuccess(ended) && Result.isFailure(ended.value)) {
-        assert.deepStrictEqual(ended.value.failure.reason, "it was not prepared in its time")
-      }
+      assert.strictEqual(tookOf(yield* searchWith(take, { keep: true })), "none")
+      // Still being prepared: none, at once, and no other prepared.
+      assert.strictEqual(tookOf(yield* searchWith(take, { keep: true })), "none")
       yield* Latch.open(gate)
       yield* settle
-      assert.strictEqual((yield* searchWith(take, { keep: true })).session, 1)
+      assert.deepStrictEqual(tookOf(yield* searchWith(take, { keep: true })), [1, true])
       assert.strictEqual(lent.prepared.length, 1)
     }))
 
-  it.effect("fails a Search whose Session cannot be prepared", () =>
+  it.effect("prepares again for the Search after one whose Session could not be prepared", () =>
     Effect.gen(function*() {
       const failing = { on: true }
-      const { take } = yield* keeper({ failing })
-      const ended = yield* Effect.result(Effect.scoped(take("bing", undefined, 5_000)))
-      assert.isTrue(Result.isFailure(ended))
-      if (Result.isFailure(ended)) assert.include(ended.failure.reason, "it could not be prepared")
+      const { lent, take } = yield* keeper({ failing })
+      yield* searchWith(take, { keep: true })
       failing.on = false
-      assert.strictEqual((yield* searchWith(take, { keep: true })).session, 1)
-    }))
-
-  it.effect("closes a Session whose time ends while it is readied, and prepares none until a Search asks", () =>
-    Effect.gen(function*() {
-      const refreshGate = Latch.makeUnsafe(true)
-      const { lent, take } = yield* keeper({ refreshGate })
-      yield* searchWith(take, { keep: true })
-      // Kept by a Search that ends just before its time does; readied across it.
-      yield* TestClock.adjust(SearchSessions.keptForMs - 10)
-      yield* Latch.close(refreshGate)
-      yield* searchWith(take, { keep: true })
-      yield* TestClock.adjust("1 second")
-      yield* Latch.open(refreshGate)
-      yield* settle
-      assert.deepStrictEqual(lent.closed, [1])
+      assert.strictEqual(tookOf(yield* searchWith(take, { keep: true })), "none")
+      assert.strictEqual((yield* searchWith(take, { keep: true }))?.session, 1)
       assert.strictEqual(lent.prepared.length, 1)
-    }))
-
-  it.effect("renews a Session whose time ended while it was readied for a Search waiting for it", () =>
-    Effect.gen(function*() {
-      const refreshGate = Latch.makeUnsafe(true)
-      const { lent, take } = yield* keeper({ refreshGate })
-      yield* searchWith(take, { keep: true })
-      yield* TestClock.adjust(SearchSessions.keptForMs - 10)
-      yield* Latch.close(refreshGate)
-      yield* searchWith(take, { keep: true })
-      const waiting = yield* Effect.scoped(take("bing", undefined, 5_000)).pipe(Effect.forkChild)
-      yield* TestClock.adjust("1 second")
-      yield* Latch.open(refreshGate)
-      const taken = yield* Fiber.join(waiting)
-      // Not the Session past its time, but the one prepared in its place,
-      // closed too once the Search that waited gave it back unkept.
-      assert.strictEqual(taken.session, 2)
-      yield* settle
-      assert.deepStrictEqual(lent.closed, [1, 2])
     }))
 
   it.effect("closes a Session whose readying stalls past its time, and prepares none until a Search asks", () =>
@@ -270,93 +249,72 @@ describe("SearchSessions", () => {
       yield* searchWith(take, { keep: true })
       yield* TestClock.adjust(SearchSessions.keptForMs - 10)
       yield* Latch.close(refreshGate)
-      // Its readying never ends.
+      // Kept just before its time ends; its readying never ends.
       yield* searchWith(take, { keep: true })
+      assert.strictEqual(tookOf(yield* searchWith(take, { keep: true })), "none")
       yield* TestClock.adjust("10 millis")
       yield* settle
       assert.deepStrictEqual(lent.closed, [1])
       assert.strictEqual(lent.prepared.length, 1)
-      // The next Search takes a new one, which nothing readies.
-      assert.strictEqual((yield* searchWith(take, { keep: false })).session, 2)
+      // The next Search has a new one prepared, which the one after takes.
+      yield* Latch.open(refreshGate)
+      assert.strictEqual(tookOf(yield* searchWith(take, { keep: false })), "none")
+      assert.strictEqual((yield* searchWith(take, { keep: false }))?.session, 2)
     }))
 
-  it.effect("gives a Search waiting on a readying that stalls past its Session's time a new Session within its wait", () =>
-    Effect.gen(function*() {
-      const refreshGate = Latch.makeUnsafe(true)
-      const { lent, take } = yield* keeper({ refreshGate })
-      yield* searchWith(take, { keep: true })
-      yield* TestClock.adjust(SearchSessions.keptForMs - 10)
-      yield* Latch.close(refreshGate)
-      yield* searchWith(take, { keep: true })
-      const waiting = yield* Effect.scoped(take("bing", undefined, 1_000)).pipe(Effect.forkChild)
-      yield* TestClock.adjust("10 millis")
-      yield* settle
-      const taken = yield* Fiber.join(waiting)
-      assert.deepStrictEqual([taken.session, taken.first], [2, true])
-      // The new one closed too, once the Search that waited gave it back unkept.
-      assert.deepStrictEqual(lent.closed, [1, 2])
-    }))
-
-  it.effect("wakes a Search waiting on a readying its Session's time stops at once, though the browser is slow to close that Session, and keeps the readying out of its place", () =>
-    Effect.gen(function*() {
-      const refreshGate = Latch.makeUnsafe(true)
-      const { lent, take } = yield* keeper({ refreshGate, closeMs: 5_000 })
-      yield* searchWith(take, { keep: true })
-      yield* TestClock.adjust(SearchSessions.keptForMs - 10)
-      yield* Latch.close(refreshGate)
-      // Kept just before its time ends; its readying never ends.
-      yield* searchWith(take, { keep: true })
-      // Two Searches, one after the other, each waiting at most a second, while Session 1 takes 5 seconds to close.
-      for (const expected of [2, 3]) {
-        const waiting = yield* Effect.scoped(take("bing", undefined, 1_000)).pipe(Effect.result, Effect.forkChild)
-        yield* TestClock.adjust("1 second")
-        const ended = yield* Fiber.await(waiting)
-        assert.isTrue(Exit.isSuccess(ended) && Result.isSuccess(ended.value), String(expected))
-        if (Exit.isSuccess(ended) && Result.isSuccess(ended.value)) {
-          assert.deepStrictEqual([ended.value.success.session, ended.value.success.first], [expected, true])
-        }
-      }
-      yield* TestClock.adjust("5 seconds")
-      assert.include(lent.closed, 1)
-    }))
-
-  it.effect("stops a first preparation that stalls past its Session's time, and gives the next Search a new one", () =>
+  it.effect("stops a first preparation that stalls past its Session's time, and prepares another for the Search after", () =>
     Effect.gen(function*() {
       const { lent, take } = yield* keeper({ stallsFirst: true })
-      const first = yield* Effect.scoped(take("bing", undefined, 1_000)).pipe(Effect.result, Effect.forkChild)
-      yield* TestClock.adjust("1 second")
-      const firstEnded = yield* Fiber.await(first)
-      assert.isTrue(Exit.isSuccess(firstEnded) && Result.isFailure(firstEnded.value))
-      // Left to the next Search, it stalls until its Session's time ends, which stops it.
+      yield* searchWith(take, { keep: true })
+      assert.strictEqual(tookOf(yield* searchWith(take, { keep: true })), "none")
       assert.strictEqual(lent.stalledStopped, 0)
       yield* TestClock.adjust(SearchSessions.keptForMs)
       yield* settle
       assert.strictEqual(lent.stalledStopped, 1)
-      const next = yield* Effect.scoped(take("bing", undefined, 1_000)).pipe(Effect.result, Effect.forkChild)
-      yield* TestClock.adjust("1 second")
-      const nextEnded = yield* Fiber.await(next)
-      assert.isTrue(Exit.isSuccess(nextEnded) && Result.isSuccess(nextEnded.value))
-      if (Exit.isSuccess(nextEnded) && Result.isSuccess(nextEnded.value)) {
-        assert.deepStrictEqual([nextEnded.value.success.session, nextEnded.value.success.first], [1, true])
-      }
+      assert.strictEqual(tookOf(yield* searchWith(take, { keep: true })), "none")
+      assert.deepStrictEqual(tookOf(yield* searchWith(take, { keep: true })), [1, true])
+    }))
+
+  it.effect("closes a Session its time stops once it is prepared and before the keeper holds it", () =>
+    Effect.gen(function*() {
+      // The Search's clock: once the stand-in has its Session, the next reading, the keeper's as it sets the
+      // Session's own timer, stops the preparation there, as its time's end can.
+      const base = yield* Clock.Clock
+      let stopping = false
+      const clock = withMonotonicTime(base, () => {
+        if (stopping) {
+          stopping = false
+          Fiber.getCurrent()?.interruptUnsafe()
+        }
+        return base.monotonicTimeNanosUnsafe()
+      })
+      const { lent, take } = yield* keeper({
+        once: () => {
+          stopping = true
+        }
+      })
+      // The first Search, which takes none and starts the preparation, in that clock.
+      yield* Effect.scoped(take("bing", undefined)).pipe(Effect.provideService(Clock.Clock, clock))
+      yield* settle
+      assert.deepStrictEqual(lent.prepared.map((each) => each.id), [1])
+      assert.deepStrictEqual(lent.closed, [1])
     }))
 
   it.effect("gives a Session a Search never used back as it was: not readied, not counted, and still first for the next", () =>
     Effect.gen(function*() {
       const { lent, take } = yield* keeper()
+      yield* searchWith(take, { keep: true })
       // More Searches than a Session serves, none of which used it.
       for (let search = 0; search <= SearchSessions.searchesPerSession; search++) {
-        const taken = yield* searchWith(take, { keep: "unused" })
-        assert.deepStrictEqual([taken.session, taken.first], [1, true])
+        assert.deepStrictEqual(tookOf(yield* searchWith(take, { keep: "unused" })), [1, true])
       }
       assert.deepStrictEqual(lent.prepared.map((each) => each.id), [1])
       assert.deepStrictEqual(lent.refreshed, [])
       assert.deepStrictEqual(lent.closed, [])
       // The first Search that uses it is its first, and it is kept as before.
-      const used = yield* searchWith(take, { keep: true })
-      assert.deepStrictEqual([used.session, used.first], [1, true])
+      assert.deepStrictEqual(tookOf(yield* searchWith(take, { keep: true })), [1, true])
       assert.deepStrictEqual(lent.refreshed, [1])
-      assert.isFalse((yield* searchWith(take, { keep: true })).first)
+      assert.isFalse((yield* searchWith(take, { keep: true }))?.first)
     }))
 
   it.effect("closes a Session given back unused once its time ended, and prepares none until a Search asks", () =>
@@ -364,9 +322,9 @@ describe("SearchSessions", () => {
       const { lent, take } = yield* keeper()
       yield* searchWith(take, { keep: true })
       yield* Effect.scoped(Effect.gen(function*() {
-        const taken = yield* take("bing", undefined, 5_000)
+        const taken = yield* take("bing", undefined)
         yield* TestClock.adjust(SearchSessions.keptForMs)
-        yield* taken.unused
+        if (Option.isSome(taken)) yield* taken.value.unused
       }))
       yield* settle
       assert.deepStrictEqual(lent.closed, [1])
@@ -377,16 +335,16 @@ describe("SearchSessions", () => {
     Effect.gen(function*() {
       const { lent, take } = yield* keeper()
       yield* searchWith(take, { keep: true })
-      // The Search is stopped at its first reading of the clock once it has
-      // claimed the Session, which then is no longer in its backend's place.
+      // The Search is stopped at its first reading of the clock, as it takes
+      // the Session, which then is no longer in its backend's place.
       const base = yield* Clock.Clock
       let readings = 0
       const stopping = withMonotonicTime(base, () => {
         readings++
-        if (readings === 2) Fiber.getCurrent()?.interruptUnsafe()
+        if (readings === 1) Fiber.getCurrent()?.interruptUnsafe()
         return base.monotonicTimeNanosUnsafe()
       })
-      const stopped = yield* Effect.scoped(take("bing", undefined, 5_000)).pipe(
+      const stopped = yield* Effect.scoped(take("bing", undefined)).pipe(
         Effect.provideService(Clock.Clock, stopping),
         Effect.forkChild
       )
@@ -395,20 +353,6 @@ describe("SearchSessions", () => {
       // Given back as a Session no Search kept: closed, and the next prepared.
       assert.deepStrictEqual(lent.closed, [1])
       assert.deepStrictEqual(lent.prepared.map((each) => each.id), [1, 2])
-    }))
-
-  it.effect("leaves the Session a Search stopped waiting for to the next Search", () =>
-    Effect.gen(function*() {
-      const gate = Latch.makeUnsafe(false)
-      const { lent, take } = yield* keeper({ gate })
-      const waiting = yield* Effect.scoped(take("bing", undefined, 5_000)).pipe(Effect.forkChild)
-      yield* settle
-      yield* Fiber.interrupt(waiting)
-      yield* Latch.open(gate)
-      yield* settle
-      assert.strictEqual((yield* searchWith(take, { keep: true })).session, 1)
-      assert.strictEqual(lent.prepared.length, 1)
-      assert.deepStrictEqual(lent.closed, [])
     }))
 
   it.effect("closes every Session it holds as its scope closes", () =>

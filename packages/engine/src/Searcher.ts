@@ -102,9 +102,8 @@ const resultsPageRetryRules = new RetryRules({ challenge: [], blocked: [], captc
  * built may say (`unconfirmedNoResults`); it holds fewer results than the
  * Search wants, which a page a browser built answers on the ranking its later
  * pages continue (`unfilled`); the site refused it (`blocked`); it cannot be
- * read (`unreadable`); its Fetch could not load it (`navigationFailed`); its
- * Fetch ran out of its own time, its share of the Search's (`overdue`); or
- * no Session could be had for it in that time (`unprepared`).
+ * read (`unreadable`); its Fetch could not load it (`navigationFailed`); or
+ * its Fetch ran out of its own time, its share of the Search's (`overdue`).
  */
 type Escalation =
   | PageDegradation
@@ -115,7 +114,6 @@ type Escalation =
   | "unreadable"
   | "navigationFailed"
   | "overdue"
-  | "unprepared"
 
 /** A Search's time: when it must end, on the monotonic clock, and the limit that gave it. */
 interface SearchTime {
@@ -320,14 +318,14 @@ export interface PageSession {
 }
 
 /**
- * Takes `backend`'s Session for a page whose Search names `country`, within
- * `maxWaitMs`, as `SearchSessions`'s `take` does.
+ * Takes `backend`'s Session for a page whose Search names `country`, when
+ * one is ready for it, and none otherwise, at once, as `SearchSessions`'s
+ * `take` does.
  */
 export type TakeSession = (
   backend: SearchBackendName,
-  country: CountryCode | undefined,
-  maxWaitMs: number
-) => Effect.Effect<PageSession, SearchSessions.SearchSessionUnavailable, Scope.Scope>
+  country: CountryCode | undefined
+) => Effect.Effect<PageSession | undefined, never, Scope.Scope>
 
 /** Where a Searcher takes the Sessions of its pages as the server sends them (`poolSessions`). */
 export interface PageSessions {
@@ -916,52 +914,33 @@ export const make = Effect.fn("Searcher.make")(function*(
       fetchPage(backend, query, url, actions, soFar, run, "built").pipe(
         Effect.catchTag("Blocked", (refusal) => Effect.fail(afterEarlierPages(refusal, earlier)))
       )
-    // The page as the server sends it, in the backend's Session taken for
-    // it when the Searcher has them, both within the page's share of the
-    // Search's time. A Session not had in that time leaves the page unasked,
-    // as a Fetch that ended before an attempt began does, and the page a
-    // browser builds is asked for in its place. A page whose Site its limits
-    // hold past the moment its Fetch checks its turn against, by that share
-    // (`pageDeadlineBy`), takes none, and is asked for without one, so that
-    // its Fetch ends as such a page's does, having prepared no Session. The
-    // page's URL is the one a Fresh Session's would be: as measured, a
-    // Search that named no country, sent the country and language of its
-    // Session's exit, came back with results in that country's language, off
-    // topic for queries in another.
+    // The page as the server sends it, within its share of the Search's
+    // time, in its backend's Session when the Searcher keeps them and one is
+    // ready for it at once, and otherwise in a Fresh Session: it never waits
+    // for one lent to another Search or still being prepared. A page whose
+    // Site its limits hold past the moment its Fetch checks its turn against,
+    // by that share (`pageDeadlineBy`), takes none, so that its Fetch ends as
+    // such a page's does, having prepared no Session. The share is read from
+    // now rounded down, and ends in whole milliseconds, as the Fetch reads its
+    // own load's start, so that the moment checked here is never later than
+    // the Fetch's. The page's URL is
+    // the one a Fresh Session's would be: as measured, a Search that named no
+    // country, sent the country and language of its Session's exit, came back
+    // with results in that country's language, off topic for queries in
+    // another.
     const sentPage = sessions === undefined
       ? fetchPage(backend, query, url, actions, soFar, run, "sent")
       : Effect.scoped(Effect.gen(function*() {
-        const now = yield* Monotonic.nowExact
+        const now = yield* Monotonic.now
         const until = Monotonic.at(
-          Math.min(run.time.deadline, now + Math.floor(run.time.timeoutMs * sentPageShare))
+          Math.floor(Math.min(run.time.deadline, now + Math.floor(run.time.timeoutMs * sentPageShare)))
         )
         const timeoutMs = sentTimeoutMs(until, now)
         const turnBy = pageDeadlineBy({ timeoutMs }, until)
-        if (Result.isFailure(yield* Effect.result(sessions.checkHold(Site.of(url), turnBy)))) {
+        const held = Result.isFailure(yield* Effect.result(sessions.checkHold(Site.of(url), turnBy)))
+        const session = held ? undefined : yield* sessions.take(backend.name, query.country)
+        if (session === undefined) {
           return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs })
-        }
-        const unprepared = (reason: string) =>
-          Effect.andThen(
-            Effect.logDebug("A Search's Session could not be had for its page as sent").pipe(
-              Effect.annotateLogs({ backend: backend.name, reason })
-            ),
-            Effect.as(degraded(backend, query, "sent", "unprepared"), {
-              _tag: "Degraded" as const,
-              reason: "unprepared" as const,
-              attempts: 0,
-              status: 0
-            })
-          )
-        // Waited for only as long as leaves the page's Fetch the least time a
-        // Fetch can be given, within the page's share, so that the pages a
-        // browser builds after it keep the rest of the Search's time.
-        const taken = yield* Effect.result(sessions.take(backend.name, query.country, until - now - minPageTimeMs))
-        if (Result.isFailure(taken)) return yield* unprepared(taken.failure.reason)
-        const session = taken.success
-        if (until - (yield* Monotonic.nowExact) < minPageTimeMs) {
-          // Unused, it waits for the next Search as it was.
-          yield* session.unused
-          return yield* unprepared("its page's share of the Search's time was spent")
         }
         return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs, session }).pipe(
           // A Fetch that made no attempt, as one its Site's limits held or the
@@ -1161,20 +1140,23 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
   const keeper = yield* SearchSessions.make(
     SearchSessions.poolLender(pool, (backend) => backends[backend].pageUrl({ query: "", page: 0 }).origin)
   )
-  const takeSession: TakeSession = (backend, country, maxWaitMs) =>
+  const takeSession: TakeSession = (backend, country) =>
     Effect.flatMap(
-      keeper.take(backend, country, maxWaitMs),
-      (taken) =>
-        Effect.map(SearchSessions.lent(taken), (lent): PageSession => ({
-          id: taken.session.session.id,
-          options: { session: lent },
-          keep: taken.keep,
-          unused: taken.unused,
-          cost: Effect.map(
-            Effect.all([lent.usage.transferred, lent.usage.browserMs]),
-            ([bytes, browserMs]) => Cost.priced({ bytes, browserMs }, rates, { direct: pool.direct })
-          )
-        }))
+      keeper.take(backend, country),
+      Option.match({
+        onNone: () => Effect.succeed(undefined),
+        onSome: (taken) =>
+          Effect.map(SearchSessions.lent(taken), (lent): PageSession => ({
+            id: taken.session.session.id,
+            options: { session: lent },
+            keep: taken.keep,
+            unused: taken.unused,
+            cost: Effect.map(
+              Effect.all([lent.usage.transferred, lent.usage.browserMs]),
+              ([bytes, browserMs]) => Cost.priced({ bytes, browserMs }, rates, { direct: pool.direct })
+            )
+          }))
+      })
     )
   const sessions: PageSessions = {
     take: takeSession,
