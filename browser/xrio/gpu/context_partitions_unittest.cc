@@ -2,8 +2,10 @@
 // Built into content_unittests.
 #include "xrio/gpu/context_partitions.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -166,6 +168,94 @@ TEST_F(ContextPartitionsTest, LeavesOtherNumbersAlone) {
   partitions.ReleaseHeld(3);
   EXPECT_EQ(partitions.Acquire(2), second);
   partitions.Release(2);
+  partitions.Release(2);
+  partitions.ReleaseHeld(2);
+}
+
+TEST_F(ContextPartitionsTest, VisitsTheDevicesOwnAndEachNumberedPartition) {
+  ContextPartitions<Partition> partitions;
+  const std::shared_ptr<Partition> own = partitions.Acquire(0);
+  const std::shared_ptr<Partition> first = partitions.Acquire(1);
+  const std::shared_ptr<Partition> second = partitions.Acquire(2);
+  // Held by work alone: forgotten, so not visited.
+  const std::shared_ptr<Partition> forgotten = partitions.Acquire(3);
+  partitions.Release(3);
+  partitions.ReleaseHeld(3);
+  std::vector<const Partition*> visited;
+  partitions.ForEach(
+      [&](Partition& partition) { visited.push_back(&partition); });
+  EXPECT_EQ(visited.size(), 3u);
+  EXPECT_EQ(visited.front(), own.get());
+  EXPECT_EQ(std::count(visited.begin(), visited.end(), first.get()), 1);
+  EXPECT_EQ(std::count(visited.begin(), visited.end(), second.get()), 1);
+  EXPECT_EQ(std::count(visited.begin(), visited.end(), forgotten.get()), 0);
+  partitions.Release(1);
+  partitions.ReleaseHeld(1);
+  partitions.Release(2);
+  partitions.ReleaseHeld(2);
+}
+
+// What ANGLE's Direct3D 11 backend keeps in a partition, which no test here
+// can make, since content_unittests has no Direct3D 11 device: shaders, each
+// made at its first use, and let go with the device they were made on.
+struct Shaders {
+  // The shader of `type`, made now if the partition has none.
+  int Get(int type) {
+    auto [shader, made] = shaders.try_emplace(type, next_shader);
+    if (made) {
+      ++next_shader;
+    }
+    return shader->second;
+  }
+  void ReleaseDeviceResources() { shaders.clear(); }
+
+  static int next_shader;
+  std::map<int, int> shaders;
+};
+
+int Shaders::next_shader = 1;
+
+TEST(ContextPartitionsShadersTest, KeepsEachPartitionsShadersFromAnother) {
+  ContextPartitions<Shaders> partitions;
+  // Two contexts of one BrowserContext, one of another, and two of the
+  // browser's own, which name none.
+  const std::shared_ptr<Shaders> a = partitions.Acquire(1);
+  const std::shared_ptr<Shaders> a_sibling = partitions.Acquire(1);
+  const std::shared_ptr<Shaders> b = partitions.Acquire(2);
+  const std::shared_ptr<Shaders> own = partitions.Acquire(0);
+  const std::shared_ptr<Shaders> own_sibling = partitions.Acquire(0);
+
+  const int copy = a->Get(7);
+  // The partition's other context finds the shader its first made.
+  EXPECT_EQ(a_sibling->Get(7), copy);
+  // Another partition's context makes its own, as do contexts that name none.
+  EXPECT_NE(b->Get(7), copy);
+  EXPECT_NE(own->Get(7), copy);
+  EXPECT_NE(own->Get(7), b->Get(7));
+  // Contexts that name none share theirs, as every context did before
+  // partitions.
+  EXPECT_EQ(own_sibling->Get(7), own->Get(7));
+
+  // A device reset lets every partition's shaders go: each partition makes
+  // its own again at the next use.
+  partitions.ForEach([](Shaders& shaders) { shaders.ReleaseDeviceResources(); });
+  EXPECT_TRUE(a->shaders.empty());
+  EXPECT_TRUE(b->shaders.empty());
+  EXPECT_TRUE(own->shaders.empty());
+  EXPECT_NE(a->Get(7), copy);
+
+  // Once the BrowserContext and its contexts end, a later context of the
+  // number finds none of its shaders.
+  std::weak_ptr<Shaders> ended = a;
+  partitions.Release(1);
+  partitions.Release(1);
+  EXPECT_TRUE(partitions.ReleaseHeld(1));
+  EXPECT_FALSE(ended.expired());
+  const std::shared_ptr<Shaders> later = partitions.Acquire(1);
+  EXPECT_NE(later, a);
+  EXPECT_TRUE(later->shaders.empty());
+  partitions.Release(1);
+  partitions.ReleaseHeld(1);
   partitions.Release(2);
   partitions.ReleaseHeld(2);
 }

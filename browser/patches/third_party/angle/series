@@ -4,3 +4,4 @@
 Name-each-context-s-cache-partition-to-Vulkan.patch
 Keep-Metal-libraries-per-cache-partition.patch
 Keep-Metal-pipelines-per-cache-partition.patch
+Keep-D3D11-blit-and-clear-shaders-per-partition.patch

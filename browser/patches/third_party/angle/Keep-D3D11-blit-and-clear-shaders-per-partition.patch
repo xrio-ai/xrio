@@ -1,0 +1,576 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:57:08 +0000
+Subject: Keep D3D11 blit and clear shaders per partition
+
+The Direct3D 11 backend made the shaders it copies, resolves, generates
+mipmaps and clears with at their first use, and kept them for every
+context of the display. So a page could tell from the cost of its own
+work which of them another BrowserContext's live context had used:
+measured on WARP, a copy another BrowserContext had made first cost a
+page 0.22 of a new one's, about 2 ms less, and a resolve 0.19.
+
+A cache partition now keeps a blitter and a clearer of its own, made at
+their first use, which the contexts that name it share. None of their
+shaders, nor the textures they resolve into, is reachable from another
+partition. A context that names no partition uses the display's own, as
+every context did before. A client holds each partition it names until
+it releases it with the mode EGL_PROGRAM_CACHE_RELEASE_PARTITION_XRIO of
+eglProgramCacheResizeANGLE, as on Metal; the partition then goes once no
+context names it. A device reset lets every partition's blitter and
+clearer go with the device. The release is traced in gpu.angle, with the
+partition and whether it was forgotten then.
+
+The sampler, rasterizer and depth-stencil states stay shared, as does
+what D3DCompile and the driver keep: no measure showed another
+BrowserContext's use saving a page anything there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no Windows browser; content_unittests --gtest_filter=ContextPartitions*, which holds the partitions' map logic but has no Direct3D 11 device; a probe of first copies, resolves, mipmaps and clears across Sessions on Direct3D 11, run before and after on a hosted Windows runner
+---
+ src/libANGLE/renderer/d3d/BUILD.gn            |   1 +
+ src/libANGLE/renderer/d3d/DisplayD3D.cpp      |  10 +-
+ src/libANGLE/renderer/d3d/DisplayD3D.h        |   4 +
+ src/libANGLE/renderer/d3d/RendererD3D.h       |   9 +-
+ src/libANGLE/renderer/d3d/d3d11/Context11.cpp |  15 ++-
+ src/libANGLE/renderer/d3d/d3d11/Context11.h   |  16 ++-
+ .../renderer/d3d/d3d11/Framebuffer11.cpp      |   2 +-
+ .../renderer/d3d/d3d11/Renderer11.cpp         | 119 ++++++++++++------
+ src/libANGLE/renderer/d3d/d3d11/Renderer11.h  |  55 ++++++--
+ .../renderer/d3d/d3d11/TextureStorage11.cpp   |  10 +-
+ 10 files changed, 183 insertions(+), 58 deletions(-)
+
+diff --git a/src/libANGLE/renderer/d3d/BUILD.gn b/src/libANGLE/renderer/d3d/BUILD.gn
+index 8351cbf2991f19b03e876c3244e7223b88bf003e..f8a566e7179c983ef2ead9c6528fa1f0dbaf1c64 100644
+--- a/src/libANGLE/renderer/d3d/BUILD.gn
++++ b/src/libANGLE/renderer/d3d/BUILD.gn
+@@ -37,6 +37,7 @@ if (angle_enable_d3d11) {
+ 
+     libs = [ "dxguid.lib" ]
+ 
++    deps = [ "//xrio/gpu:cache_partition" ]
+     public_deps = [ ":angle_d3d_shared" ]
+     public_configs = [ ":angle_d3d11_backend_config" ]
+   }
+diff --git a/src/libANGLE/renderer/d3d/DisplayD3D.cpp b/src/libANGLE/renderer/d3d/DisplayD3D.cpp
+index 03fa2b93e275d3d7be7e97f06415c66e5e03e26b..bdc72c94d13ea05b584b0565280228ccd60bcf5a 100644
+--- a/src/libANGLE/renderer/d3d/DisplayD3D.cpp
++++ b/src/libANGLE/renderer/d3d/DisplayD3D.cpp
+@@ -160,7 +160,15 @@ rx::ContextImpl *DisplayD3D::createContext(const gl::State &state,
+                                            const egl::AttributeMap &attribs)
+ {
+     ASSERT(mRenderer != nullptr);
+-    return mRenderer->createContext(state, errorSet);
++    return mRenderer->createContext(state, errorSet, attribs);
++}
++
++void DisplayD3D::releaseHeldCachePartition(uint32_t partition)
++{
++    if (mRenderer != nullptr)
++    {
++        mRenderer->releaseHeldCachePartition(partition);
++    }
+ }
+ 
+ StreamProducerImpl *DisplayD3D::createStreamProducerD3DTexture(
+diff --git a/src/libANGLE/renderer/d3d/DisplayD3D.h b/src/libANGLE/renderer/d3d/DisplayD3D.h
+index 922046f79bbd4a51c96545aa07669ee8f27dcda3..dc56cd1bf0074e347f006a824303b6afa34190ed 100644
+--- a/src/libANGLE/renderer/d3d/DisplayD3D.h
++++ b/src/libANGLE/renderer/d3d/DisplayD3D.h
+@@ -96,6 +96,10 @@ class DisplayD3D : public DisplayImpl, public d3d::Context, public ThreadSafeDis
+ 
+     DeviceImpl *createDevice() override;
+ 
++    // The client has ended what cache partition `partition` (xrio/gpu/cache_partition.h) was
++    // numbered for, so the renderer lets the partition go with its last context.
++    void releaseHeldCachePartition(uint32_t partition) override;
++
+     std::string getRendererDescription() override;
+     std::string getVendorString() override;
+     std::string getVersionString(bool includeFullVersion) override;
+diff --git a/src/libANGLE/renderer/d3d/RendererD3D.h b/src/libANGLE/renderer/d3d/RendererD3D.h
+index 3c51ae84f80495ac3c03a96aa04b780f6cc64191..9fbf4676069a6d0388c3df6c0577b2d3badf9b9a 100644
+--- a/src/libANGLE/renderer/d3d/RendererD3D.h
++++ b/src/libANGLE/renderer/d3d/RendererD3D.h
+@@ -176,7 +176,14 @@ class RendererD3D : public BufferFactoryD3D
+     virtual egl::ConfigSet generateConfigs()                                            = 0;
+     virtual void generateDisplayExtensions(egl::DisplayExtensions *outExtensions) const = 0;
+ 
+-    virtual ContextImpl *createContext(const gl::State &state, gl::ErrorSet *errorSet) = 0;
++    // `attribs` are eglCreateContext's, which may name the context's cache partition
++    // (xrio/gpu/cache_partition.h).
++    virtual ContextImpl *createContext(const gl::State &state,
++                                       gl::ErrorSet *errorSet,
++                                       const egl::AttributeMap &attribs) = 0;
++
++    // The client has ended what cache partition `partition` was numbered for.
++    virtual void releaseHeldCachePartition(uint32_t partition) {}
+ 
+     virtual std::string getRendererDescription() const                  = 0;
+     virtual std::string getVendorString() const                         = 0;
+diff --git a/src/libANGLE/renderer/d3d/d3d11/Context11.cpp b/src/libANGLE/renderer/d3d/d3d11/Context11.cpp
+index 74e98da0668f32d41fd31c41186658940eeea73e..6c899f9bdf1e6dabb6fd3cdb0051c43e61e70172 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/Context11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/Context11.cpp
+@@ -120,15 +120,24 @@ bool IsSameExecutable(const gl::ProgramExecutable *a, const gl::ProgramExecutabl
+ }
+ }  // anonymous namespace
+ 
+-Context11::Context11(const gl::State &state, gl::ErrorSet *errorSet, Renderer11 *renderer)
++Context11::Context11(const gl::State &state,
++                     gl::ErrorSet *errorSet,
++                     Renderer11 *renderer,
++                     uint32_t cachePartition)
+     : ContextD3D(state, errorSet),
+       mRenderer(renderer),
+       mDisjointQueryStarted(false),
+       mDisjoint(false),
+-      mFrequency(0)
++      mFrequency(0),
++      mCachePartitionNumber(cachePartition),
++      mCachePartition(renderer->acquireCachePartition(cachePartition))
+ {}
+ 
+-Context11::~Context11() {}
++Context11::~Context11()
++{
++    mCachePartition.reset();
++    mRenderer->releaseCachePartition(mCachePartitionNumber);
++}
+ 
+ angle::Result Context11::initialize(const angle::ImageLoadContext &imageLoadContext)
+ {
+diff --git a/src/libANGLE/renderer/d3d/d3d11/Context11.h b/src/libANGLE/renderer/d3d/d3d11/Context11.h
+index 57a593b6d9a4e9fb508064c2078adb3434614ebe..f8eefe05f25543621eda5da428867d652ba84413 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/Context11.h
++++ b/src/libANGLE/renderer/d3d/d3d11/Context11.h
+@@ -10,6 +10,7 @@
+ #ifndef LIBANGLE_RENDERER_D3D_D3D11_CONTEXT11_H_
+ #define LIBANGLE_RENDERER_D3D_D3D11_CONTEXT11_H_
+ 
++#include <memory>
+ #include <stack>
+ #include "image_util/loadimage.h"
+ #include "libANGLE/renderer/ContextImpl.h"
+@@ -18,12 +19,18 @@
+ 
+ namespace rx
+ {
++class CachePartition11;
+ class Renderer11;
+ 
+ class Context11 : public ContextD3D, public MultisampleTextureInitializer
+ {
+   public:
+-    Context11(const gl::State &state, gl::ErrorSet *errorSet, Renderer11 *renderer);
++    // `cachePartition` is the number of the context's cache partition (xrio/gpu/cache_partition.h),
++    // 0 for none.
++    Context11(const gl::State &state,
++              gl::ErrorSet *errorSet,
++              Renderer11 *renderer,
++              uint32_t cachePartition);
+     ~Context11() override;
+ 
+     angle::Result initialize(const angle::ImageLoadContext &imageLoadContext) override;
+@@ -239,6 +246,9 @@ class Context11 : public ContextD3D, public MultisampleTextureInitializer
+     const ShPixelLocalStorageOptions &getNativePixelLocalStorageOptions() const override;
+ 
+     Renderer11 *getRenderer() const { return mRenderer; }
++    // Where the blitter and clearer the context uses are kept: its cache partition's, which the
++    // partition's other contexts share, or the device's own, for a context that names none.
++    const std::shared_ptr<CachePartition11> &getCachePartition() const { return mCachePartition; }
+     const angle::ImageLoadContext &getImageLoadContext() const { return mImageLoadContext; }
+ 
+     angle::Result dispatchCompute(const gl::Context *context,
+@@ -291,6 +301,10 @@ class Context11 : public ContextD3D, public MultisampleTextureInitializer
+     bool mDisjointQueryStarted;
+     bool mDisjoint;
+     UINT64 mFrequency;
++
++    // The number of the cache partition the context holds until it ends, 0 for none.
++    const uint32_t mCachePartitionNumber;
++    std::shared_ptr<CachePartition11> mCachePartition;
+ };
+ }  // namespace rx
+ 
+diff --git a/src/libANGLE/renderer/d3d/d3d11/Framebuffer11.cpp b/src/libANGLE/renderer/d3d/d3d11/Framebuffer11.cpp
+index 347b4e48aab99d19dc884c9bfef82d913591051f..2cfb010284545e6ef6e7d977988caebe614238bb 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/Framebuffer11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/Framebuffer11.cpp
+@@ -98,7 +98,7 @@ angle::Result Framebuffer11::markAttachmentsDirty(const gl::Context *context) co
+ angle::Result Framebuffer11::clearImpl(const gl::Context *context,
+                                        const ClearParameters &clearParams)
+ {
+-    Clear11 *clearer = mRenderer->getClearer();
++    Clear11 *clearer = mRenderer->getClearer(context);
+ 
+     const gl::FramebufferAttachment *colorAttachment = mState.getFirstColorAttachment();
+     if (clearParams.scissorEnabled == true && colorAttachment != nullptr &&
+diff --git a/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp b/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
+index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..622939c35543c776044af720cda0aa42ffbca56f 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
+@@ -69,6 +69,7 @@
+ #include "libANGLE/renderer/dxgi_support_table.h"
+ #include "libANGLE/renderer/renderer_utils.h"
+ #include "libANGLE/trace.h"
++#include "xrio/gpu/cache_partition.h"
+ 
+ #ifdef ANGLE_ENABLE_WINDOWS_UWP
+ #    include "libANGLE/renderer/d3d/d3d11/winrt/NativeWindow11WinRT.h"
+@@ -406,11 +407,8 @@ Renderer11::Renderer11(egl::Display *display)
+     mLineLoopIB    = nullptr;
+     mTriangleFanIB = nullptr;
+ 
+-    mBlit          = nullptr;
+     mPixelTransfer = nullptr;
+ 
+-    mClear = nullptr;
+-
+     mTrim = nullptr;
+ 
+     mRenderer11DeviceCaps.supportsClearView                      = false;
+@@ -1039,12 +1037,6 @@ egl::Error Renderer11::initializeDevice()
+ 
+     mStateCache.clear();
+ 
+-    ASSERT(!mBlit);
+-    mBlit = new Blit11(this);
+-
+-    ASSERT(!mClear);
+-    mClear = new Clear11(this);
+-
+     const auto &attributes = mDisplay->getAttributeMap();
+     // If automatic trim is enabled, DXGIDevice3::Trim( ) is called for the application
+     // automatically when an application is suspended by the OS. This feature is currently
+@@ -2179,8 +2171,8 @@ void Renderer11::releaseDeviceResources()
+ 
+     SafeDelete(mLineLoopIB);
+     SafeDelete(mTriangleFanIB);
+-    SafeDelete(mBlit);
+-    SafeDelete(mClear);
++    mCachePartitions.ForEach(
++        [](CachePartition11 &partition) { partition.releaseDeviceResources(); });
+     SafeDelete(mTrim);
+     SafeDelete(mPixelTransfer);
+ 
+@@ -2527,9 +2519,9 @@ angle::Result Renderer11::copyImageInternal(const gl::Context *context,
+         ANGLE_TRY(allocateResource(GetImplAs<Context11>(context), viewDesc, tex.get(), &readSRV));
+         ASSERT(readSRV.valid());
+ 
+-        ANGLE_TRY(mBlit->copyTexture(context, readSRV, sourceArea, sourceSize, sourceFormat, dest,
+-                                     destArea, destSize, nullptr, gl::GetUnsizedFormat(destFormat),
+-                                     GL_NONE, GL_NEAREST, false, false, false));
++        ANGLE_TRY(getBlitter(context)->copyTexture(
++            context, readSRV, sourceArea, sourceSize, sourceFormat, dest, destArea, destSize,
++            nullptr, gl::GetUnsizedFormat(destFormat), GL_NONE, GL_NEAREST, false, false, false));
+ 
+         return angle::Result::Continue;
+     }
+@@ -2540,9 +2532,9 @@ angle::Result Renderer11::copyImageInternal(const gl::Context *context,
+     ANGLE_TRY(sourceRenderTarget->getBlitShaderResourceView(context, &source));
+     ASSERT(source->valid());
+ 
+-    ANGLE_TRY(mBlit->copyTexture(context, *source, sourceArea, sourceSize, sourceFormat, dest,
+-                                 destArea, destSize, nullptr, gl::GetUnsizedFormat(destFormat),
+-                                 GL_NONE, GL_NEAREST, false, false, false));
++    ANGLE_TRY(getBlitter(context)->copyTexture(
++        context, *source, sourceArea, sourceSize, sourceFormat, dest, destArea, destSize, nullptr,
++        gl::GetUnsizedFormat(destFormat), GL_NONE, GL_NEAREST, false, false, false));
+ 
+     return angle::Result::Continue;
+ }
+@@ -2783,10 +2775,10 @@ angle::Result Renderer11::copyTexture(const gl::Context *context,
+         // Use nearest filtering because source and destination are the same size for the direct
+         // copy
+         GLenum sourceFormat = source->getFormat(srcTarget, sourceLevel).info->format;
+-        ANGLE_TRY(mBlit->copyTexture(context, *sourceSRV, sourceArea, sourceImageDesc.size,
+-                                     sourceFormat, destRTV, destArea, destSize, nullptr, destFormat,
+-                                     destType, GL_NEAREST, false, unpackPremultiplyAlpha,
+-                                     unpackUnmultiplyAlpha));
++        ANGLE_TRY(getBlitter(context)->copyTexture(
++            context, *sourceSRV, sourceArea, sourceImageDesc.size, sourceFormat, destRTV, destArea,
++            destSize, nullptr, destFormat, destType, GL_NEAREST, false, unpackPremultiplyAlpha,
++            unpackUnmultiplyAlpha));
+     }
+ 
+     destStorage11->markLevelDirty(destLevel);
+@@ -3506,7 +3498,7 @@ angle::Result Renderer11::readFromAttachment(const gl::Context *context,
+             gl::Box destGlBox(0, 0, 0, safeSize.width, safeSize.height, 1);
+ 
+             // Perform a copy to planeTexture as we cannot read directly from NV12 d3d11 textures.
+-            ANGLE_TRY(mBlit->copyTexture(
++            ANGLE_TRY(getBlitter(context)->copyTexture(
+                 context, srv, srcGlBox, safeSize, internalFormat, rtv, destGlBox, safeSize, nullptr,
+                 gl::GetUnsizedFormat(internalFormat), GL_NONE, GL_NEAREST, false, false, false));
+ 
+@@ -3876,22 +3868,22 @@ angle::Result Renderer11::blitRenderbufferRect(const gl::Context *context,
+ 
+         if (depthBlit && stencilBlit)
+         {
+-            ANGLE_TRY(mBlit->copyDepthStencil(context, readTexture, readSubresource, readArea,
+-                                              readSize, drawTexture, drawSubresource, drawArea,
+-                                              drawSize, scissor));
++            ANGLE_TRY(getBlitter(context)->copyDepthStencil(
++                context, readTexture, readSubresource, readArea, readSize, drawTexture,
++                drawSubresource, drawArea, drawSize, scissor));
+         }
+         else if (depthBlit)
+         {
+             const d3d11::DepthStencilView &drawDSV = drawRenderTarget11->getDepthStencilView();
+             ASSERT(readSRV.valid());
+-            ANGLE_TRY(mBlit->copyDepth(context, readSRV, readArea, readSize, drawDSV, drawArea,
+-                                       drawSize, scissor));
++            ANGLE_TRY(getBlitter(context)->copyDepth(context, readSRV, readArea, readSize, drawDSV,
++                                                     drawArea, drawSize, scissor));
+         }
+         else if (stencilBlit)
+         {
+-            ANGLE_TRY(mBlit->copyStencil(context, readTexture, readSubresource, readArea, readSize,
+-                                         drawTexture, drawSubresource, drawArea, drawSize,
+-                                         scissor));
++            ANGLE_TRY(getBlitter(context)->copyStencil(
++                context, readTexture, readSubresource, readArea, readSize, drawTexture,
++                drawSubresource, drawArea, drawSize, scissor));
+         }
+         else
+         {
+@@ -3900,10 +3892,10 @@ angle::Result Renderer11::blitRenderbufferRect(const gl::Context *context,
+             // We don't currently support masking off any other channel than alpha
+             bool maskOffAlpha = colorMaskingNeeded && colorMask.alpha;
+             ASSERT(readSRV.valid());
+-            ANGLE_TRY(mBlit->copyTexture(context, readSRV, readArea, readSize, srcFormatInfo.format,
+-                                         drawRTV, drawArea, drawSize, scissor,
+-                                         destFormatInfo.format, GL_NONE, filter, maskOffAlpha,
+-                                         false, false));
++            ANGLE_TRY(getBlitter(context)->copyTexture(
++                context, readSRV, readArea, readSize, srcFormatInfo.format, drawRTV, drawArea,
++                drawSize, scissor, destFormatInfo.format, GL_NONE, filter, maskOffAlpha, false,
++                false));
+         }
+     }
+ 
+@@ -3938,12 +3930,12 @@ angle::Result Renderer11::resolveMultisampledTexture(const gl::Context *context,
+ {
+     if (depth && !stencil)
+     {
+-        return mBlit->resolveDepth(context, renderTarget, textureOut);
++        return getBlitter(context)->resolveDepth(context, renderTarget, textureOut);
+     }
+ 
+     if (stencil)
+     {
+-        return mBlit->resolveStencil(context, renderTarget, depth, textureOut);
++        return getBlitter(context)->resolveStencil(context, renderTarget, depth, textureOut);
+     }
+ 
+     const auto &formatSet = renderTarget->getFormatSet();
+@@ -4088,9 +4080,60 @@ DeviceImpl *Renderer11::createEGLDevice()
+     return new Device11(mDevice.Get());
+ }
+ 
+-ContextImpl *Renderer11::createContext(const gl::State &state, gl::ErrorSet *errorSet)
++ContextImpl *Renderer11::createContext(const gl::State &state,
++                                       gl::ErrorSet *errorSet,
++                                       const egl::AttributeMap &attribs)
++{
++    return new Context11(
++        state, errorSet, this,
++        static_cast<uint32_t>(attribs.getAsInt(EGL_CONTEXT_CACHE_PARTITION_XRIO, 0)));
++}
++
++void Renderer11::releaseHeldCachePartition(uint32_t partition)
++{
++    const bool forgotten = mCachePartitions.ReleaseHeld(partition);
++    // Lets a trace show that the client's release reached the partition, and whether the partition
++    // was forgotten then, as it is once no context names it.
++    ANGLE_TRACE_EVENT_INSTANT("gpu.angle", "Renderer11::releaseHeldCachePartition", "partition",
++                              partition, "forgotten", forgotten);
++}
++
++Blit11 *Renderer11::getBlitter(const gl::Context *context)
++{
++    return GetImplAs<Context11>(context)->getCachePartition()->getBlitter(this);
++}
++
++Clear11 *Renderer11::getClearer(const gl::Context *context)
++{
++    return GetImplAs<Context11>(context)->getCachePartition()->getClearer(this);
++}
++
++CachePartition11::CachePartition11() = default;
++
++CachePartition11::~CachePartition11() = default;
++
++Blit11 *CachePartition11::getBlitter(Renderer11 *renderer)
++{
++    if (!mBlit)
++    {
++        mBlit = std::make_unique<Blit11>(renderer);
++    }
++    return mBlit.get();
++}
++
++Clear11 *CachePartition11::getClearer(Renderer11 *renderer)
++{
++    if (!mClear)
++    {
++        mClear = std::make_unique<Clear11>(renderer);
++    }
++    return mClear.get();
++}
++
++void CachePartition11::releaseDeviceResources()
+ {
+-    return new Context11(state, errorSet, this);
++    mBlit.reset();
++    mClear.reset();
+ }
+ 
+ FramebufferImpl *Renderer11::createDefaultFramebuffer(const gl::FramebufferState &state)
+diff --git a/src/libANGLE/renderer/d3d/d3d11/Renderer11.h b/src/libANGLE/renderer/d3d/d3d11/Renderer11.h
+index 00a10fcbe42b35a6341929d3113e4a348f299b8a..b088147a37c93ce6a99c52fe4e5a08dad4b27621 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/Renderer11.h
++++ b/src/libANGLE/renderer/d3d/d3d11/Renderer11.h
+@@ -23,6 +23,7 @@
+ #include "libANGLE/renderer/d3d/d3d11/ResourceManager11.h"
+ #include "libANGLE/renderer/d3d/d3d11/StateManager11.h"
+ #include "libANGLE/renderer/d3d/d3d11/renderer11_utils.h"
++#include "xrio/gpu/context_partitions.h"
+ 
+ namespace gl
+ {
+@@ -71,6 +72,30 @@ struct Renderer11DeviceCaps
+     Optional<LARGE_INTEGER> driverVersion;  // Four-part driver version number.
+ };
+ 
++// What a cache partition (xrio/gpu/cache_partition.h) keeps on Direct3D 11: the blitter and
++// clearer, whose shaders, made at their first use, its contexts share, none of them reachable from
++// another partition. A shader another BrowserContext had made would otherwise cost a page less, by
++// which the page could tell which copies, resolves and clears the other had done. The device's own
++// partition, for contexts that name none, keeps the blitter and clearer every context shared
++// before partitions.
++class CachePartition11 : angle::NonCopyable
++{
++  public:
++    CachePartition11();
++    ~CachePartition11();
++
++    // The partition's blitter and clearer, made for `renderer` at their first use.
++    Blit11 *getBlitter(Renderer11 *renderer);
++    Clear11 *getClearer(Renderer11 *renderer);
++
++    // Lets the blitter and clearer go with the device they were made on.
++    void releaseDeviceResources();
++
++  private:
++    std::unique_ptr<Blit11> mBlit;
++    std::unique_ptr<Clear11> mClear;
++};
++
+ enum
+ {
+     MAX_VERTEX_UNIFORM_VECTORS_D3D11   = 1024,
+@@ -89,7 +114,21 @@ class Renderer11 : public RendererD3D
+     egl::ConfigSet generateConfigs() override;
+     void generateDisplayExtensions(egl::DisplayExtensions *outExtensions) const override;
+ 
+-    ContextImpl *createContext(const gl::State &state, gl::ErrorSet *errorSet) override;
++    ContextImpl *createContext(const gl::State &state,
++                               gl::ErrorSet *errorSet,
++                               const egl::AttributeMap &attribs) override;
++
++    // Cache partition `partition` for a context that names it, or the device's own for 0. Each
++    // call is paired with one releaseCachePartition() of the same partition when the context
++    // ends.
++    std::shared_ptr<CachePartition11> acquireCachePartition(uint32_t partition)
++    {
++        return mCachePartitions.Acquire(partition);
++    }
++    void releaseCachePartition(uint32_t partition) { mCachePartitions.Release(partition); }
++    // The client has ended what `partition` was numbered for, a BrowserContext in Chromium, so the
++    // partition goes with its last context.
++    void releaseHeldCachePartition(uint32_t partition) override;
+ 
+     angle::Result flush(Context11 *context11);
+     angle::Result finish(Context11 *context11);
+@@ -320,8 +359,9 @@ class Renderer11 : public RendererD3D
+                                   ID3D11SamplerState **outSamplerState);
+     UINT getSampleDescQuality(GLuint supportedSamples) const;
+ 
+-    Blit11 *getBlitter() { return mBlit; }
+-    Clear11 *getClearer() { return mClear; }
++    // The blitter and clearer of `context`'s cache partition.
++    Blit11 *getBlitter(const gl::Context *context);
++    Clear11 *getClearer(const gl::Context *context);
+     DebugAnnotatorContext11 *getDebugAnnotatorContext();
+ 
+     // Buffer-to-texture and Texture-to-buffer copies
+@@ -573,13 +613,12 @@ class Renderer11 : public RendererD3D
+     StreamingIndexBufferInterface *mLineLoopIB;
+     StreamingIndexBufferInterface *mTriangleFanIB;
+ 
+-    // Texture copy resources
+-    Blit11 *mBlit;
++    // Texture copy and masked clear resources, the blitter and clearer, kept by cache partition,
++    // so that no context finds, or evicts, another partition's shaders. A partition lives while its
++    // client holds it or a context names it.
++    xrio::ContextPartitions<CachePartition11> mCachePartitions;
+     PixelTransfer11 *mPixelTransfer;
+ 
+-    // Masked clear resources
+-    Clear11 *mClear;
+-
+     // Perform trim for D3D resources
+     Trim11 *mTrim;
+ 
+diff --git a/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.cpp b/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.cpp
+index 680ee21fc49beef3229ca049d91fa93c5aa3789a..4c32d2c02c112428a58b56df858bdd8a2ed9e29e 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.cpp
+@@ -495,7 +495,7 @@ angle::Result TextureStorage11::generateSwizzles(const gl::Context *context,
+ 
+             gl::Extents size(getLevelWidth(level), getLevelHeight(level), getLevelDepth(level));
+ 
+-            Blit11 *blitter = mRenderer->getBlitter();
++            Blit11 *blitter = mRenderer->getBlitter(context);
+ 
+             ANGLE_TRY(blitter->swizzleTexture(context, *sourceSRV, *destRTV, size, swizzleTarget));
+ 
+@@ -562,7 +562,7 @@ angle::Result TextureStorage11::updateSubresourceLevel(const gl::Context *contex
+     if (!fullCopy && mFormatInfo.dsvFormat != DXGI_FORMAT_UNKNOWN)
+     {
+         // CopySubresourceRegion cannot copy partial depth stencils, use the blitter instead
+-        Blit11 *blitter = mRenderer->getBlitter();
++        Blit11 *blitter = mRenderer->getBlitter(context);
+         return blitter->copyDepthStencil(context, srcTexture, sourceSubresource, copyArea, texSize,
+                                          *dstTexture, dstSubresource, copyArea, texSize, nullptr);
+     }
+@@ -647,7 +647,7 @@ angle::Result TextureStorage11::updateSubresourceLevel(const gl::Context *contex
+ 
+         // Perform a copy to dstTexture from intermediate as we cannot copy directly to NV12 d3d11
+         // textures.
+-        Blit11 *blitter = mRenderer->getBlitter();
++        Blit11 *blitter = mRenderer->getBlitter(context);
+         ANGLE_TRY(blitter->copyTexture(context, srv, intermediateGlBox, srcSize, internalFormat,
+                                        rtv, destGlBox, dstSize, nullptr,
+                                        gl::GetUnsizedFormat(internalFormat), GL_NONE, GL_NEAREST,
+@@ -724,7 +724,7 @@ angle::Result TextureStorage11::generateMipmap(const gl::Context *context,
+     gl::Box destArea(0, 0, 0, dest->getWidth(), dest->getHeight(), dest->getDepth());
+     gl::Extents destSize(dest->getWidth(), dest->getHeight(), dest->getDepth());
+ 
+-    Blit11 *blitter = mRenderer->getBlitter();
++    Blit11 *blitter = mRenderer->getBlitter(context);
+     const gl::InternalFormat &sourceInternalFormat =
+         gl::GetSizedInternalFormatInfo(source->getInternalFormat());
+     GLenum format = sourceInternalFormat.format;
+@@ -924,7 +924,7 @@ angle::Result TextureStorage11::initDropStencilTexture(const gl::Context *contex
+         UINT subresource = 0;
+         ANGLE_TRY(getSubresourceIndex(context, index, &subresource));
+ 
+-        ANGLE_TRY(mRenderer->getBlitter()->copyDepthStencil(
++        ANGLE_TRY(mRenderer->getBlitter(context)->copyDepthStencil(
+             context, *sourceTexture, subresource, wholeArea, wholeSize, mDropStencilTexture,
+             subresource, wholeArea, wholeSize, nullptr));
+     }

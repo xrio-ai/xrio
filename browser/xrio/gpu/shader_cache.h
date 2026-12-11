@@ -164,9 +164,10 @@ class BrowserContextShaders {
 
 // The cache partition a WebGL context of `browser_context` names when it is
 // created, or 0 where nothing under ANGLE keeps partitions: SwiftShader does,
-// under ANGLE's Vulkan backend, and ANGLE's Metal backend keeps its shader
-// libraries, functions and pipeline states by them, each held until the
-// BrowserContext's entries go and then released with its last context.
+// under ANGLE's Vulkan backend; ANGLE's Metal backend keeps its shader
+// libraries, functions and pipeline states by them, and its Direct3D 11
+// backend the shaders it copies, resolves and clears with, each held until
+// the BrowserContext's entries go and then released with its last context.
 uint32_t WebGLCachePartition(const base::UnguessableToken& browser_context);
 
 // The pipeline partition (pipeline_partitions.h) in which the Graphite work of

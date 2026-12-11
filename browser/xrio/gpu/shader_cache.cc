@@ -32,14 +32,14 @@ void GL_APIENTRY EmptyBlobCacheSet(const void*,
                                    GLsizeiptr,
                                    const void*) {}
 
-// Ends the BrowserContext's hold on `partition` in ANGLE's Metal backend, on
-// the display ANGLE made every WebGL context on, through the mode of
-// eglProgramCacheResizeANGLE that cache_partition.h defines. Looked up at
-// each release, which comes once per BrowserContext. The call goes through a
-// pointer resolved at run time into ANGLE's EGL library, which control-flow
+// Ends the BrowserContext's hold on `partition` in ANGLE's Metal or Direct3D
+// 11 backend, on the display ANGLE made every WebGL context on, through the
+// mode of eglProgramCacheResizeANGLE that cache_partition.h defines. Looked up
+// at each release, which comes once per BrowserContext. The call goes through
+// a pointer resolved at run time into ANGLE's EGL library, which control-flow
 // integrity's check cannot pass, as below.
 NO_SANITIZE("cfi-icall")
-void ReleaseMetalCachePartition(uint32_t partition) {
+void ReleaseAngleCachePartition(uint32_t partition) {
   gl::GLDisplayEGL* display = gl::GetDefaultDisplayEGL();
   const auto resize = reinterpret_cast<PFNEGLPROGRAMCACHERESIZEANGLEPROC>(
       gl::GetGLProcAddress("eglProgramCacheResizeANGLE"));
@@ -52,8 +52,8 @@ void ReleaseMetalCachePartition(uint32_t partition) {
 
 // Releases `partition` through the device function SwiftShader adds, which
 // the device under ANGLE gives only when it is SwiftShader, or, under ANGLE's
-// Metal backend, through ReleaseMetalCachePartition(). Looked up at each
-// release, which comes once per BrowserContext.
+// Metal or Direct3D 11 backend, through ReleaseAngleCachePartition(). Looked
+// up at each release, which comes once per BrowserContext.
 //
 // Each of the three Vulkan calls goes through a pointer resolved at run time
 // into the Vulkan libraries ANGLE loads, so control-flow integrity's check of
@@ -63,8 +63,10 @@ void ReleaseMetalCachePartition(uint32_t partition) {
 // way.
 NO_SANITIZE("cfi-icall")
 void ReleaseDeviceCachePartition(uint32_t partition) {
-  if (gl::GetANGLEImplementation() == gl::ANGLEImplementation::kMetal) {
-    ReleaseMetalCachePartition(partition);
+  const gl::ANGLEImplementation angle = gl::GetANGLEImplementation();
+  if (angle == gl::ANGLEImplementation::kMetal ||
+      angle == gl::ANGLEImplementation::kD3D11) {
+    ReleaseAngleCachePartition(partition);
     return;
   }
 #if BUILDFLAG(ENABLE_VULKAN)
@@ -275,7 +277,8 @@ uint32_t WebGLCachePartition(const base::UnguessableToken& browser_context) {
   const gl::ANGLEImplementation angle = gl::GetANGLEImplementation();
   if (browser_context.is_empty() ||
       (angle != gl::ANGLEImplementation::kSwiftShader &&
-       angle != gl::ANGLEImplementation::kMetal)) {
+       angle != gl::ANGLEImplementation::kMetal &&
+       angle != gl::ANGLEImplementation::kD3D11)) {
     return 0;
   }
   return BrowserContextShaders::Get().CachePartition(browser_context);
