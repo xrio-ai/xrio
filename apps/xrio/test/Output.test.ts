@@ -540,6 +540,13 @@ describe("xrio's own text", () => {
       assert.strictEqual(stderr.split("\n").length, 2)
     }))
 
+  it("takes a drive's letter from A to Z alone, not a character that folds to one", () => {
+    assert.isTrue(heldPath("C:\\Keys#2026\\clients.key", "win32").whole)
+    assert.isTrue(heldPath("z:\\Keys#2026\\clients.key", "win32").whole)
+    // The Kelvin sign and the long s fold to `k` and `s` in a case-insensitive Unicode match.
+    for (const drive of ["\u212A", "\u017F"]) assert.isFalse(heldPath(`${drive}:\\Keys#2026\\k`, "win32").whole, drive)
+  })
+
   it.effect("cleans a line with any other path xrio holds as one text, as it cleans any of its lines, and every such line off Windows", () =>
     Effect.gen(function*() {
       const cases: ReadonlyArray<readonly [string, NodeJS.Platform]> = [
@@ -560,7 +567,8 @@ describe("xrio's own text", () => {
         ["C:\\Keys#2026\\clients.key", "linux"],
         ["/home/me/https:/user:PASSWORDSECRET2207@host/c?token=QUERYSECRET4821", "linux"]
       ]
-      // Every case that is not written as its line as one text, or that holds a secret, so that each one is told.
+      // Every case that is not written as its line as one text, or that holds a secret, a password with a scheme
+      // before it or a query, so that each one is told; `user:pw@host` keeps its `pw` as any line does.
       const unlike: Array<string> = []
       for (const [path, platform] of cases) {
         const parts = yield* written(warn(["no key written to ", heldPath(path, platform), ": it is full"]))

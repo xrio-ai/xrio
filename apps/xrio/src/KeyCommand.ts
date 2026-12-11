@@ -4,7 +4,7 @@ import { Context, Effect, Exit, Redacted, Result, Schema } from "effect"
 import { Argument, Command } from "effect/cli"
 import { type BigIntStats, constants } from "node:fs"
 import { chmod, link, lstat, mkdtemp, open, readlink, rmdir, unlink } from "node:fs/promises"
-import { basename, dirname, isAbsolute } from "node:path"
+import { basename, dirname, isAbsolute, win32 } from "node:path"
 import { makeEngineKey } from "xrio-contract"
 import { Exit as XrioExit, exitCodes, usageError } from "./ExitCode.ts"
 import {
@@ -145,22 +145,24 @@ export interface Written {
  * of how the writing ended, or alone, for a run interrupted, or ended by a
  * defect, before its link's step ended. The folder, which the writing made,
  * is a path `xrio` holds (`heldPath`), written whole on Windows as
- * `heldPath` says. `undefined` when nothing is left.
+ * `heldPath` says, on `platform`, this process's by default. `undefined`
+ * when nothing is left.
  */
-export const leftWords = (left: Leftover | undefined): OwnLine | undefined =>
-  left === undefined
-    ? undefined
-    : left.file === undefined
-    ? ["an empty folder is left in ", heldPath(left.folder), ": remove it"]
+export const leftWords = (
+  left: Leftover | undefined,
+  platform: NodeJS.Platform = process.platform
+): OwnLine | undefined => {
+  if (left === undefined) return undefined
+  // The file in the folder, joined as the system joins a path, so that a Windows path keeps its backslashes alone.
+  const file = heldPath(platform === "win32" ? win32.join(left.folder, "key") : `${left.folder}/key`, platform)
+  return left.file === undefined
+    ? ["an empty folder is left in ", heldPath(left.folder, platform), ": remove it"]
     : left.file === "the key"
-    ? ["a copy of the new key is left in ", heldPath(`${left.folder}/key`), ": remove it and its folder"]
+    ? ["a copy of the new key is left in ", file, ": remove it and its folder"]
     : left.file === "part of the key"
-    ? [
-      "a file that may hold part of the new key is left in ",
-      heldPath(`${left.folder}/key`),
-      ": remove it and its folder"
-    ]
-    : ["an empty file is left in ", heldPath(`${left.folder}/key`), ": remove it and its folder"]
+    ? ["a file that may hold part of the new key is left in ", file, ": remove it and its folder"]
+    : ["an empty file is left in ", file, ": remove it and its folder"]
+}
 
 /** `message` as a line of `xrio`'s on standard error, told when it can be: standard error refusing it changes nothing. */
 const tell = (message: OwnLine) => warn(message).pipe(Effect.catchTag("Exit", () => Effect.void))

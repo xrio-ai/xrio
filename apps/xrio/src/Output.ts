@@ -849,7 +849,7 @@ export interface HeldPath {
 }
 
 /** A Windows path from a drive's root, with backslashes, and no `:`, `?`, `*`, `@` or `/` after its drive. */
-const driveAbsolute = /^[a-z]:\\[^:?*@/]*$/iu
+const driveAbsolute = /^[A-Za-z]:\\[^:?*@/]*$/u
 
 /** `path` as a path `xrio` holds ({@link HeldPath}), on `platform`, this process's by default. */
 export const heldPath = (path: string, platform: NodeJS.Platform = process.platform): HeldPath => ({

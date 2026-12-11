@@ -19,7 +19,7 @@ import { dirname, isAbsolute } from "node:path"
 import { EngineKey, makeEngineKey } from "xrio-contract"
 import { Exit as XrioExit, exitCodes, usageError } from "../src/ExitCode.ts"
 import { type Files, KeyFiles, leftWords, newKeyIn, nodeFiles, reportOf, writeKeyToNewFile } from "../src/KeyCommand.ts"
-import type { OwnLine } from "../src/Output.ts"
+import { type OwnLine, printableLine, warn } from "../src/Output.ts"
 import { underUmask } from "./Umask.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -630,6 +630,19 @@ describe.skipIf(process.platform === "win32")("xrio key new", () => {
         )
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("names a leftover file on Windows by its folder joined with a backslash, so that a path with a # stays whole", () =>
+    Effect.gen(function*() {
+      const own = "C:\\Keys#2026\\.xrio-0a1b"
+      for (const file of ["the key", "part of the key", "none of the key"] as const) {
+        const stderr = collectingStderr()
+        yield* warn(leftWords({ folder: own, file }, "win32") ?? "").pipe(Effect.provide(stderr.layer))
+        assert.include(stderr.told(), ` ${printableLine(`${own}\\key`)}: remove it and its folder\n`, file)
+      }
+      const stderr = collectingStderr()
+      yield* warn(leftWords({ folder: own, file: undefined }, "win32") ?? "").pipe(Effect.provide(stderr.layer))
+      assert.strictEqual(stderr.told(), `xrio: an empty folder is left in ${printableLine(own)}: remove it\n`)
+    }))
 
   it.effect("gives what it could not remove, the file with its folder and how much of the key it holds", () =>
     Effect.gen(function*() {
