@@ -112,7 +112,7 @@ const step = (sender: Sender, by: Duration.Input) =>
       yield* realPause
     }
     yield* TestClock.adjust(by)
-    yield* realPause
+    return yield* realPause
   })
 
 /**
