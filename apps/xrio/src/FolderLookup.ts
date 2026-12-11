@@ -2,7 +2,7 @@
 import { SystemErrors } from "@xrio-dev/engine"
 import { Effect, Schema } from "effect"
 import type { BigIntStats } from "node:fs"
-import { dirname, isAbsolute } from "node:path"
+import { dirname, isAbsolute, win32 } from "node:path"
 import { sameEntry } from "./PrivateFile.ts"
 
 // The rule a command that writes a file holds the path to it to: the path
@@ -225,3 +225,40 @@ export const workingDirectory = Effect.fn("FolderLookup.workingDirectory")(funct
   const here = yield* looking(() => files.lstat("."))
   return (yield* reaches(named, here, files)) ? named : yield* new WorkingDirectoryNotNamed()
 })
+
+// On Windows, where a path starts at a drive's or a share's root, and a
+// writer judges each folder from there down by its access list.
+
+/**
+ * The root of a share named as a device path, `\\?\UNC\server\share` or
+ * `\\.\UNC\server\share`, which Node's `win32.parse` gives as `\\?\UNC\`
+ * alone, the name of no share.
+ */
+const deviceShareRoot = /^\\\\[?.]\\UNC\\[^\\]+\\[^\\]+\\?/iu
+
+/** `path` without the separators that end it, as two spellings of a root are compared. */
+const withoutEndingSeparator = (path: string) => path.replace(/\\+$/u, "")
+
+/** The root of `path`'s drive or share, `path` a full path as Node resolves it: a share's as a device path too. */
+export const rootOf = (path: string) => deviceShareRoot.exec(path)?.[0] ?? win32.parse(path).root
+
+/**
+ * The drive or share `root`, a root as `rootOf` gives it, names, so that two
+ * spellings of one root compare equal: without a device path's prefix, a
+ * share's `\\?\UNC\` read as `\\`, without the separators that end it,
+ * and in upper case, as Windows reads a drive's letter and a share's name.
+ */
+export const rootKey = (root: string) =>
+  withoutEndingSeparator(root).replace(/^\\\\[?.]\\UNC\\/iu, "\\\\").replace(/^\\\\[?.]\\(?=[A-Za-z]:)/u, "")
+    .toUpperCase()
+
+/** Every folder from the root of `path`'s drive or share (`rootOf`) down to `path`, the root first. */
+export const foldersDownTo = (path: string) => {
+  const root = rootOf(path)
+  const folders: Array<string> = []
+  for (let folder = path; withoutEndingSeparator(folder).length > withoutEndingSeparator(root).length;) {
+    folders.unshift(folder)
+    folder = win32.dirname(folder)
+  }
+  return [root, ...folders]
+}

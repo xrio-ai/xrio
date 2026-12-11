@@ -754,9 +754,34 @@ export const requirePrivate = Effect.fn("AccessList.requirePrivate")(function*(
   own?: AccessList,
   readAt: EntryRead = readEntry
 ) {
-  const list = own ?? (yield* read(folder, readAt))
-  const problem = refusalOf(list, yield* user) ?? (yield* problemWithin(folder, list, readAt))
+  const found = yield* privateFolderProblem(folder, own, readAt)
+  const problem = found === undefined
+    ? undefined
+    : found._tag === "OwnList"
+    ? `${found.problem}, and ${waysOn}`
+    : found.problem
   return problem === undefined ? undefined : yield* new AccessListUnavailable({ path: folder, reason: problem })
+})
+
+/**
+ * Why the folder at `folder` is not private to this account with all it
+ * holds, without the words a caller adds, or `undefined` where it is: the
+ * one judgment `requirePrivate` makes, and a caller that words its refusal
+ * otherwise makes too. `OwnList` where its own list is not in the one
+ * private form (`folderListProblem`); `Within` where an entry within it is
+ * not one a private folder may hold (`problemWithin`). `own` and `readAt` are
+ * as `requirePrivate` takes them.
+ */
+export const privateFolderProblem = Effect.fn("AccessList.privateFolderProblem")(function*(
+  folder: string,
+  own?: AccessList,
+  readAt: EntryRead = readEntry
+) {
+  const list = own ?? (yield* read(folder, readAt))
+  const ownProblem = folderListProblem(list, yield* user)
+  if (ownProblem !== undefined) return { _tag: "OwnList", problem: ownProblem } as const
+  const within = yield* problemWithin(folder, list, readAt)
+  return within === undefined ? undefined : { _tag: "Within", problem: within } as const
 })
 
 /**
