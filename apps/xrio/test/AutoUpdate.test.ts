@@ -3,7 +3,16 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, beforeAll, beforeEach, describe, it } from "@effect/vitest"
-import { Engine, ReleaseCheck, ReleaseList, SessionPool, Storage, Telemetry, VerifiedLists } from "@xrio-dev/engine"
+import {
+  AccessList,
+  Engine,
+  ReleaseCheck,
+  ReleaseList,
+  SessionPool,
+  Storage,
+  Telemetry,
+  VerifiedLists
+} from "@xrio-dev/engine"
 import { type EntryJson, unknownKey, unreadableOwnLibrary } from "@xrio-dev/engine/test/BuildFolder"
 import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { buildEpoch, maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
@@ -274,11 +283,16 @@ const failingWhere = (
 const autoUpdateOf = (options: Engine.EngineOptions) =>
   options.releaseCheck?.autoUpdate ?? assert.fail("no autoUpdate was given to the release check")
 
-/** A state directory of the test's own, private, as the Engine's Storage opens one. */
+/**
+ * A state directory of the test's own, private, as the Engine's Storage opens
+ * one: of mode `0700`, or on Windows private by its access list from the call
+ * that makes it, as Storage makes one there (`AccessList.makePrivateFolder`).
+ */
 const stateFolder = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
-  const folder = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
-  yield* fileSystem.makeDirectory(folder, { mode: 0o700 })
+  const folder = join(yield* fileSystem.makeTempDirectoryScoped(), "state")
+  if (onWindows) assert.isTrue(yield* AccessList.makePrivateFolder(folder))
+  else yield* fileSystem.makeDirectory(folder, { mode: 0o700 })
   return folder
 })
 
@@ -1132,7 +1146,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         Effect.provideService(
           FileSystem.FileSystem,
           failingWhere(yield* FileSystem.FileSystem, {
-            writeFileString: (path) => path.startsWith(`${state}/.auto-update-attempt-`)
+            writeFileString: (path) => path.startsWith(join(state, ".auto-update-attempt-"))
           })
         )
       )
@@ -1263,7 +1277,9 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
           ...optionsOf(list, executablePath),
           launch: browser.launch,
           locationDatabase: yield* temporaryFile(maxMindDb([])),
-          stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+          // A folder not there yet, which the Engine makes private, as on Windows it refuses one that was there and
+          // is not.
+          stateDirectory: join(yield* fileSystem.makeTempDirectoryScoped(), "state"),
           allow: [],
           jobs: { concurrency: 0 },
           echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
@@ -1415,10 +1431,13 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
           String(logged)
         )
         assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, later)
-        // The build made the default carries a library for its own version, which an Engine of this release loads.
-        const now = Option.getOrThrow(yield* BrowserBuilds.current(directory, releaseRuns))
-        const entries = yield* SessionPool.buildLibrary(now.executablePath, later)
-        assert.isAbove(entries.length, 0)
+        // The build made the default carries a library for its own version, which an Engine of this release loads;
+        // a Windows build carries none, as Sessions present none there.
+        if (!onWindows) {
+          const now = Option.getOrThrow(yield* BrowserBuilds.current(directory, releaseRuns))
+          const entries = yield* SessionPool.buildLibrary(now.executablePath, later)
+          assert.isAbove(entries.length, 0)
+        }
         yield* Fiber.interrupt(checked)
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
