@@ -11,6 +11,7 @@
 
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/task_environment.h"
@@ -23,6 +24,9 @@
 #include "net/base/schemeful_site.h"
 #include "net/log/net_log_source.h"
 #include "net/proxy_resolution/configured_proxy_resolution_service.h"
+#include "net/socket/client_socket_factory.h"
+#include "net/socket/datagram_client_socket.h"
+#include "net/socket/ssl_client_socket.h"
 #include "net/socket/stream_socket.h"
 #include "net/socket/tcp_server_socket.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
@@ -65,23 +69,40 @@ net::IPEndPoint Peer() {
 // context it is assigned, answers each datagram of it with `echo:` and its
 // payload from the same peer, and records the request's head and the
 // capsules' types. With `close_context`, it closes the context once it has
-// acknowledged it.
+// acknowledged it. Without `accept`, it listens and accepts nothing, as a
+// relay whose accept completes only after the test has looked: a connection
+// stays in the listen queue, unseen on the relay's side.
 class FakeRelay {
  public:
-  explicit FakeRelay(int status = 101, bool close_context = false)
+  explicit FakeRelay(int status = 101,
+                     bool close_context = false,
+                     bool accept = true)
       : status_(status), close_context_(close_context) {
     server_ = std::make_unique<net::TCPServerSocket>(nullptr, net::NetLogSource());
     CHECK_EQ(server_->Listen(net::IPEndPoint(net::IPAddress::IPv4Localhost(), 0),
                              1, std::nullopt),
              net::OK);
     CHECK_EQ(server_->GetLocalAddress(&address_), net::OK);
-    Accept();
+    if (accept) {
+      Accept();
+    }
   }
 
   const net::IPEndPoint& address() const { return address_; }
-  bool accepted() const { return connection_ != nullptr; }
   const std::string& request() const { return request_; }
   const std::vector<uint64_t>& capsules() const { return capsules_; }
+
+  // Runs the loop until the request's head has arrived, or fails the test at
+  // the run loop's timeout. The accept and the reads wait for the system's
+  // I/O, which can complete after the loop has run out of posted tasks.
+  void WaitForRequest() {
+    if (!request_.empty()) {
+      return;
+    }
+    base::RunLoop run_loop;
+    request_read_ = run_loop.QuitClosure();
+    run_loop.Run();
+  }
 
  private:
   void Accept() {
@@ -129,6 +150,9 @@ class FakeRelay {
       }
       request_ = received_.substr(0, end + 4);
       received_.erase(0, end + 4);
+      if (request_read_) {
+        std::move(request_read_).Run();
+      }
       if (status_ == 0) {
         return true;
       }
@@ -176,14 +200,68 @@ class FakeRelay {
   net::IPEndPoint address_;
   std::string received_;
   std::string request_;
+  base::OnceClosure request_read_;
   std::vector<uint64_t> capsules_;
+};
+
+// The machine's own socket factory, counting the connections asked of it.
+// A socket asks for its connection in a task it posts, so a test that has
+// run the posted tasks reads here whether one was asked for, where the
+// proxy's accept of it waits for I/O that can complete later.
+class CountingSocketFactory : public net::ClientSocketFactory {
+ public:
+  int connections() const { return connections_; }
+
+  std::unique_ptr<net::DatagramClientSocket> CreateDatagramClientSocket(
+      net::DatagramSocket::BindType bind_type,
+      net::handles::NetworkHandle target_network,
+      net::NetLog* net_log,
+      const net::NetLogSource& source) override {
+    return Default().CreateDatagramClientSocket(bind_type, target_network,
+                                                net_log, source);
+  }
+
+  std::unique_ptr<net::TransportClientSocket> CreateTransportClientSocket(
+      const net::AddressList& addresses,
+      net::handles::NetworkHandle target_network,
+      std::unique_ptr<net::SocketPerformanceWatcher> socket_performance_watcher,
+      net::NetworkQualityEstimator* network_quality_estimator,
+      net::NetLog* net_log,
+      const net::NetLogSource& source) override {
+    ++connections_;
+    return Default().CreateTransportClientSocket(
+        addresses, target_network, std::move(socket_performance_watcher),
+        network_quality_estimator, net_log, source);
+  }
+
+  std::unique_ptr<net::SSLClientSocket> CreateSSLClientSocket(
+      net::SSLClientContext* context,
+      std::unique_ptr<net::StreamSocket> stream_socket,
+      const net::HostPortPair& host_and_port,
+      const net::SSLConfig& ssl_config) override {
+    return Default().CreateSSLClientSocket(context, std::move(stream_socket),
+                                           host_and_port, ssl_config);
+  }
+
+ private:
+  static net::ClientSocketFactory& Default() {
+    return *net::ClientSocketFactory::GetDefaultFactory();
+  }
+
+  int connections_ = 0;
 };
 
 class ProxiedDatagramSocketTest : public testing::Test {
  protected:
-  // A network context whose proxy is `relay`, or without one.
-  std::unique_ptr<net::URLRequestContext> Context(const FakeRelay* relay) {
+  // A network context whose proxy is `relay`, or without one, that makes its
+  // sockets with `factory` where one is given.
+  std::unique_ptr<net::URLRequestContext> Context(
+      const FakeRelay* relay,
+      net::ClientSocketFactory* factory = nullptr) {
     auto builder = net::CreateTestURLRequestContextBuilder();
+    if (factory) {
+      builder->set_client_socket_factory_for_testing(factory);
+    }
     if (relay) {
       builder->set_proxy_resolution_service(
           net::ConfiguredProxyResolutionService::CreateFixedForTest(
@@ -303,17 +381,30 @@ TEST_F(ProxiedDatagramSocketTest, EndsWhenTheProxyClosesTheContext) {
 }
 
 TEST_F(ProxiedDatagramSocketTest, OpensNothingOnceClosed) {
-  FakeRelay relay;
-  auto context = Context(&relay);
+  // A relay that accepts nothing, so that the test holds where an accept
+  // completes after the loop is idle: what the relay sees cannot tell a
+  // socket that opened nothing from one whose connection waits to be
+  // accepted, so the test reads the factory the socket asks.
+  FakeRelay relay(/*status=*/101, /*close_context=*/false, /*accept=*/false);
+  CountingSocketFactory factory;
+  auto context = Context(&relay, &factory);
   auto socket = Socket(*context);
   ASSERT_EQ(socket->Listen(net::IPEndPoint(net::IPAddress::IPv4AllZeros(), 0)),
             net::OK);
   EXPECT_EQ(Send(*socket, "ping"), 4);
   socket->Close();
   base::RunLoop().RunUntilIdle();
-  EXPECT_FALSE(relay.accepted());
-  EXPECT_TRUE(relay.request().empty());
+  EXPECT_EQ(factory.connections(), 0);
   EXPECT_EQ(Send(*socket, "ping"), net::ERR_SOCKET_NOT_CONNECTED);
+
+  // A socket left open asks the same factory for its connection, in the
+  // tasks the loop has run.
+  auto open = Socket(*context);
+  ASSERT_EQ(open->Listen(net::IPEndPoint(net::IPAddress::IPv4AllZeros(), 0)),
+            net::OK);
+  EXPECT_EQ(Send(*open, "ping"), 4);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(factory.connections(), 1);
 }
 
 TEST_F(ProxiedDatagramSocketTest, RunsNoCallbackOnceDestroyed) {
@@ -334,8 +425,7 @@ TEST_F(ProxiedDatagramSocketTest, RunsNoCallbackOnceDestroyed) {
                                               &called)),
               net::ERR_IO_PENDING);
     if (connected) {
-      base::RunLoop().RunUntilIdle();
-      ASSERT_FALSE(relay.request().empty());
+      relay.WaitForRequest();
     }
     socket.reset();
     base::RunLoop().RunUntilIdle();
