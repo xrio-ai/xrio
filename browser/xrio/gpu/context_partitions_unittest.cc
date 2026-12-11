@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "base/memory/raw_ptr.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "xrio/gpu/lazy_device_objects.h"
 
@@ -207,7 +208,7 @@ struct DeviceObject {
   explicit DeviceObject(Renderer* made_for) : renderer(made_for) { ++living; }
   ~DeviceObject() { --living; }
 
-  Renderer* const renderer;
+  const raw_ptr<Renderer> renderer;
 };
 
 template <int kKind>
@@ -235,7 +236,7 @@ TEST_F(ContextPartitionsTest, KeepsEachPartitionsShadersFromAnother) {
     EXPECT_EQ(Blitter::living, 0);
 
     Blitter* const blitter = a->Get<Blitter>(&renderer);
-    EXPECT_EQ(blitter->renderer, &renderer);
+    EXPECT_EQ(blitter->renderer.get(), &renderer);
     // The partition's other context finds the blitter its first made, and
     // its shaders with it.
     EXPECT_EQ(a_sibling->Get<Blitter>(&renderer), blitter);
