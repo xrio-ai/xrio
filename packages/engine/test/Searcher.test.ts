@@ -2316,30 +2316,30 @@ describe("Searcher's second try", () => {
   }
 })
 
+/**
+ * A Searcher whose Fetch answers DuckDuckGo's page without scripts with
+ * `lite`, a page of it or an error of its Fetch, and its page with scripts
+ * with 10 results, and keeps the requests it was given.
+ */
+const searcherOnDuckDuckGo = (lite: string | FetchError) => {
+  const requests: Array<FetchRequest> = []
+  const searcher = searcherOver((request) => {
+    requests.push(request)
+    if (request.mode !== "http") return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
+    return typeof lite === "string" ? Effect.succeed(answered(request, lite)) : Effect.fail(lite)
+  })
+  return { requests, searcher }
+}
+
+/** Where each Fetch went, in which Mode, with which actions, and from which page. */
+const asked = (requests: ReadonlyArray<FetchRequest>) =>
+  requests.map((request) => {
+    const url = new URL(request.url)
+    return [`${url.host}${url.pathname}`, request.mode, request.actions?.length ?? 0, request.referer]
+  })
+
 describe("Searcher's DuckDuckGo page without scripts", () => {
   const unitedStates = Schema.decodeSync(CountryCode)("US")
-
-  /**
-   * A Searcher whose Fetch answers DuckDuckGo's page without scripts with
-   * `lite`, a page of it or an error of its Fetch, and its page with scripts
-   * with 10 results, and keeps the requests it was given.
-   */
-  const searcherOnDuckDuckGo = (lite: string | FetchError) => {
-    const requests: Array<FetchRequest> = []
-    const searcher = searcherOver((request) => {
-      requests.push(request)
-      if (request.mode !== "http") return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
-      return typeof lite === "string" ? Effect.succeed(answered(request, lite)) : Effect.fail(lite)
-    })
-    return { requests, searcher }
-  }
-
-  /** Where each Fetch went, in which Mode, with which actions, and from which page. */
-  const asked = (requests: ReadonlyArray<FetchRequest>) =>
-    requests.map((request) => {
-      const url = new URL(request.url)
-      return [`${url.host}${url.pathname}`, request.mode, request.actions?.length ?? 0, request.referer]
-    })
 
   it.effect("asks for it first, in http Mode, from no page and with no action, and answers from it alone", () =>
     Effect.gen(function*() {

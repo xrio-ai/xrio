@@ -17,7 +17,15 @@ import {
   Schema,
   Tracer
 } from "effect"
-import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "xrio-contract"
+import {
+  CountryCode,
+  FetchRequest,
+  HttpUrl,
+  maxPageDepth,
+  type SearchBackendName,
+  SearchLanguage,
+  SearchRequest
+} from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import { bing } from "../src/search/Bing.ts"
@@ -32,7 +40,7 @@ import { failedPage, page } from "./BlockSite.ts"
 import { browserWith } from "./Browsers.ts"
 import { folderForWrapper } from "./BuildFolder.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
-import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
+import { duckDuckGoLitePage, duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
 import { makeFakeProxy, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
@@ -164,9 +172,27 @@ const damagedResults = "ferries in a damaged ledger"
 /** A query whose results page keeps its results when its button is pressed, but takes every link off them. */
 const unlinkedAfterPress = "trams that lead nowhere"
 
-/** The path and query of the DuckDuckGo backend's results page for `searched`. */
-const duckDuckGoPathOf = (searched: string) => {
-  const url = duckDuckGo.pageUrl({ query: searched, page: 0 })
+/** The path and query of the DuckDuckGo backend's results page for `searched`, in `language` if given. */
+const duckDuckGoPathOf = (searched: string, language?: SearchLanguage) => {
+  const url = duckDuckGo.pageUrl({ query: searched, page: 0, language })
+  return url.pathname + url.search
+}
+
+/** A language whose region, the United Kingdom's, the DuckDuckGo backend's pages ask for. */
+const british = Schema.decodeSync(SearchLanguage)("en-GB")
+
+/** A query whose DuckDuckGo page without scripts shows 10 results about it, in `british`'s region. */
+const liteResults = "night ferries across the lakes"
+
+/** A query whose DuckDuckGo page without scripts the site does not have, and whose page with scripts it does. */
+const liteMissing = "ferries the lakes keep to themselves"
+
+/** The path and query of the DuckDuckGo backend's page without scripts for `searched`, in `british`'s region. */
+const litePathOf = (searched: string) => {
+  const url = duckDuckGo.readsSentPage
+    ? duckDuckGo.sentPageUrl({ query: searched, page: 0, language: british })
+    : undefined
+  if (url === undefined) throw new Error("The DuckDuckGo backend has a page without scripts for a region")
   return url.pathname + url.search
 }
 
@@ -383,6 +409,10 @@ const searchLayer = Layer.unwrap(Effect.gen(function*() {
           + `title.textContent = "${servedOffTopic}, " + title.textContent</script></body>`
       )
     ),
+    [litePathOf(liteResults)]: html(
+      duckDuckGoLitePage({ results: resultsAbout(liteResults, 10), echoed: liteResults })
+    ),
+    [duckDuckGoPathOf(liteMissing, british)]: html(pressedForMore(25)),
     [duckDuckGoPathOf(manyResults)]: html(pressedForMore(70)),
     [duckDuckGoPathOf(fewResults)]: html(pressedForMore(25)),
     [duckDuckGoPathOf(repeatedResults)]: html(pressedForMore(25, { repeated: true })),
@@ -655,6 +685,32 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           // A page whose results end before the Search's limit gives what it has, its button gone.
           const few = yield* searcher.search(new SearchRequest({ query: fewResults, limit: 50, backend: "duckduckgo" }))
           assert.strictEqual(few.data.results.length, 25)
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "reads DuckDuckGo's page without scripts in http Mode for a Search from a region, and its page with scripts when that cannot be read",
+      () =>
+        Effect.gen(function*() {
+          const searcher = yield* localSearcher
+          const lite = yield* searcher.search(
+            new SearchRequest({ query: liteResults, language: british, backend: "duckduckgo" })
+          )
+          assert.deepStrictEqual(
+            lite.data.results.map((result) => result.url),
+            results(10).map((result) => Schema.decodeSync(HttpUrl)(result.url))
+          )
+          assert.deepStrictEqual(lite.meta.pages.map((pageRead) => pageRead.mode), ["http"])
+          // The site has no such page for this query, so the page with scripts answers, pressed for nothing.
+          const missing = yield* searcher.search(
+            new SearchRequest({ query: liteMissing, language: british, backend: "duckduckgo" })
+          )
+          assert.deepStrictEqual(
+            missing.data.results.map((result) => result.url),
+            results(10).map((result) => Schema.decodeSync(HttpUrl)(result.url))
+          )
+          assert.deepStrictEqual(missing.meta.pages.map((pageRead) => pageRead.mode), ["headless"])
         }),
       { timeout: 120_000 }
     )

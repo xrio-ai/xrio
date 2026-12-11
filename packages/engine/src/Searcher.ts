@@ -528,6 +528,12 @@ const nextBackendMayAnswer = (
       (error._tag === "PageHeld" && now < time.deadline)
   )
 
+/** A results page's URL as a backend built it, as a Fetch takes one: `Internal` when it is not `http` or `https`. */
+const asHttpUrl = (built: URL) =>
+  Schema.decodeEffect(HttpUrl)(built.href).pipe(
+    Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
+  )
+
 /** The error of a Search whose time ran out. */
 const timedOut = (time: SearchTime) =>
   new Timeout({ message: "The Search ran out of time before its results were read", timeoutMs: time.timeoutMs })
@@ -779,12 +785,6 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     soFar: SoFar,
     run: SearchRun
   ) {
-    const asHttpUrl = (built: URL) =>
-      Schema.decodeEffect(HttpUrl)(built.href).pipe(
-        Effect.mapError(() =>
-          new Internal({ message: "The backend built a results page URL that is not http or https" })
-        )
-      )
     const url = yield* asHttpUrl(backend.pageUrl(query))
     // A page's actions can ask the site for more results, as a press of a
     // page's button for its next ones does: a request of a later page's
@@ -812,8 +812,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // so that the Search ends with `Timeout` all the same. Any other error
     // ends the Search. It runs no actions: what the server sends runs no
     // script, and holds no button to press.
-    const asSent = (sentUrl: HttpUrl) =>
-      fetchPage(backend, query, sentUrl, [], soFar, run, "sent").pipe(
+    const asSent = (at: HttpUrl) =>
+      fetchPage(backend, query, at, [], soFar, run, "sent").pipe(
         // Held by its Site's limits, it ran out of its own time as any other.
         Effect.catchTag("PageHeld", (held) => Effect.fail(held.timeout)),
         Effect.catchIf(

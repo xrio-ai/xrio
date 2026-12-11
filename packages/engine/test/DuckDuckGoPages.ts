@@ -154,7 +154,7 @@ export interface LitePage {
 }
 
 /** `url` in the engine's redirect link, as its page without scripts writes a result's link. */
-export const throughEngine = (url: string) => `//duckduckgo.com/l/?uddg=${encodeURIComponent(url)}&amp;rut=2f40`
+const throughEngine = (url: string) => `//duckduckgo.com/l/?uddg=${encodeURIComponent(url)}&amp;rut=2f40`
 
 /** `result`'s rows as the page without scripts shows them, numbered `number`, as an advertisement when `sponsored`. */
 const liteRowsHtml = (result: ShownResult, number: number, sponsored: boolean) => {
