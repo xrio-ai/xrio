@@ -4,11 +4,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect, Exit, Fiber, FileSystem } from "effect"
-import { spawn, spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process"
 import { statSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { buildStandInsFirst, nodeProgram, standInProgramBuilt, windowsPrograms } from "./StandInBrowser.ts"
 
@@ -108,30 +107,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("windowsPrograms", (it)
     { timeout: 60_000 }
   )
 
-  // A process started from the program's own file keeps Windows from removing
-  // it, past the removal's retries.
-  it.effect.skipIf(process.platform !== "win32")(
+  // Where a folder's permissions keep what is in it from being removed, which
+  // neither Windows nor the root account holds to. The builder makes nothing,
+  // since only the removal is under test.
+  it.effect.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "fails its removal where a program's folder cannot be removed",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        // Removed, once the process has ended, trying again while Windows still holds the program's file.
-        const within = yield* Effect.acquireRelease(
-          Effect.promise(() => mkdtemp(join(tmpdir(), "xrio-programs-"))),
-          (made) => Effect.promise(() => rm(made, { recursive: true, maxRetries: 10, retryDelay: 100 }))
-        )
-        const programs = windowsPrograms()
-        const program = yield* programs.program(within)
-        yield* fileSystem.writeFileString(join(dirname(program), "main.cjs"), "setInterval(() => {}, 60000)")
-        // Ended, and waited for, before the case's folder is removed.
+        const within = yield* fileSystem.makeTempDirectoryScoped()
+        const programs = windowsPrograms(() => ["-e", "0"])
+        yield* programs.program(within)
+        // Writable again before the case's own folder is removed.
         yield* Effect.acquireRelease(
-          Effect.sync(() => spawn(program, [], { stdio: "ignore" })),
-          (running) =>
-            Effect.callback<void>((resume) => {
-              if (running.exitCode !== null || running.signalCode !== null) return resume(Effect.void)
-              running.once("exit", () => resume(Effect.void))
-              running.kill()
-            })
+          fileSystem.chmod(within, 0o500),
+          () => Effect.orDie(fileSystem.chmod(within, 0o700))
         )
         assert.isTrue(Exit.hasDies(yield* Effect.exit(programs.remove)), "the removal failed")
       }),
