@@ -331,11 +331,11 @@ const filesOf = (folder: string) =>
     ])
   })
 
-/** A browser directory whose default is `version`, installed from a list on 127.0.0.1, with its folder. */
-const withDefault = (version: string) =>
+/** A browser directory named `name`, whose default is `version`, installed from a list on 127.0.0.1, with its folder. */
+const withDefault = (version: string, name: string = "browsers") =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    const directory = `${yield* fileSystem.makeTempDirectoryScoped()}/browsers`
+    const directory = `${yield* fileSystem.makeTempDirectoryScoped()}/${name}`
     const served = yield* releases([{ version, archive: yield* archiveOf(version) }])
     const listUrl = new URL(served.list)
     const { list } = yield* ReleaseList.read(urlOf(served.list)).pipe(trusting())
@@ -498,6 +498,40 @@ describe("autoUpdate", () => {
       assert.deepStrictEqual(yield* filesOf(folder), before)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
+
+  // Windows alone reads a rename refused so as held by another program, which it waits out. On the live clock, as each
+  // case that installs runs: on the test clock `it.effect` gives, the wait's first pause never ends.
+  it.live.skipIf(!onWindows)(
+    "waits out the first rename of the build's folder refused, as Windows refuses one another program holds, and installs it",
+    () => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+        const state = yield* stateFolder()
+        let renames = 0
+        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)).pipe(
+          Effect.provideService(
+            FileSystem.FileSystem,
+            failingWhere(yield* FileSystem.FileSystem, {
+              // The rename of the install's folder into place, refused the first time, as a scanner's hold refuses it.
+              rename: (to) => basename(to).startsWith(library) && ++renames === 1
+            })
+          )
+        )
+        assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)), library)
+        // Refused once, then tried again and done.
+        assert.strictEqual(renames, 2)
+        assert.strictEqual(
+          Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
+          library
+        )
+        assert.strictEqual(logged.length, 1, String(logged))
+        assert.isTrue(logged[0]?.startsWith(`autoUpdate installed Xrio Browser ${library}`), String(logged))
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: caseLimit }
+  )
 
   it.live(
     "fetches the location database the list gives the build it installed, and logs it after the install",
@@ -1473,11 +1507,13 @@ describe("autoUpdate", () => {
           ),
           "the install"
         )
-        assert.include(asked, `/${later}.tar.gz`)
-        assert.isTrue(
-          logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`)),
-          String(logged)
+        // Told once the install has returned, which is after it makes the build the default: waited for, as the
+        // install's last step can still be running when the default is read.
+        yield* until(
+          Effect.sync(() => logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`))),
+          "the install's warning"
         )
+        assert.include(asked, `/${later}.tar.gz`)
         assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, later)
         // The build made the default carries a library for its own version, which an Engine of this release loads on
         // Linux, and the test reads on Linux and macOS; the tests' Windows stand-in builds carry none.
@@ -1515,7 +1551,9 @@ describe("autoUpdate", () => {
     "keeps a command using the running Engine once another build is the default, which the next Engine runs",
     () =>
       Effect.gen(function*() {
-        const { directory } = yield* withDefault(library)
+        // A browser directory whose name starts with a `u`, so that on Windows its path holds a backslash before a
+        // `u`, which `xrio browser path` writes doubled.
+        const { directory } = yield* withDefault(library, "updates")
         const run = yield* serving(directory, (yield* releases([])).list)
         const engine = yield* Effect.forkChild(run(["serve", "--port", "0"]))
         yield* until(Effect.map(run(["status"]), ({ code }) => code === 0), "the Engine's start")
@@ -1531,8 +1569,7 @@ describe("autoUpdate", () => {
         assert.include(shown.stderr, "not_found", shown.stderr)
         // The next Engine that starts runs the new build.
         const path = yield* run(["browser", "path"])
-        // As `xrio browser path` writes it (`printableLine`): on Windows a backslash before a `u`, as a temporary
-        // folder's random name can start with, is doubled.
+        // As `xrio browser path` writes it (`printableLine`): on Windows the backslash before `updates` is doubled.
         assert.strictEqual(path.stdout.trim(), printableLine(made.executablePath))
         // Stopped as the process stops it: `xrio stop` would wait for this process, the Engine's, to end.
         yield* Fiber.interrupt(engine)
