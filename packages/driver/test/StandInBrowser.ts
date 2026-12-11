@@ -84,6 +84,17 @@ const builtProgram = Effect.fn("StandInBrowser.builtProgram")(
   }
 )
 
+/** Ends `ending`, waits for each, and dies with the cause of any that failed but by its interruption. */
+const ended = (ending: ReadonlyArray<Fiber.Fiber<never>>) =>
+  Effect.forEach(ending, (keeper) => Fiber.interrupt(keeper).pipe(Effect.andThen(Fiber.await(keeper)))).pipe(
+    Effect.flatMap((exits) => {
+      const failed = exits.find((exit) => Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
+      return failed === undefined || Exit.isSuccess(failed)
+        ? Effect.void
+        : Effect.failCause(failed.cause).pipe(Effect.orDie)
+    })
+  )
+
 /** The Windows programs `windowsPrograms` builds. */
 export interface WindowsPrograms {
   /**
@@ -142,17 +153,6 @@ export const windowsPrograms = (
     return made
   }
 
-  /** Ends `ending`, waits for each, and dies with the cause of any that failed but by its interruption. */
-  const ended = (ending: ReadonlyArray<Fiber.Fiber<never>>) =>
-    Effect.forEach(ending, (keeper) => Fiber.interrupt(keeper).pipe(Effect.andThen(Fiber.await(keeper)))).pipe(
-      Effect.flatMap((exits) => {
-        const failed = exits.find((exit) => Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
-        return failed === undefined || Exit.isSuccess(failed)
-          ? Effect.void
-          : Effect.failCause(failed.cause).pipe(Effect.orDie)
-      })
-    )
-
   return {
     program: Effect.fn("StandInBrowser.windowsProgram")(function*(within: string) {
       const context = yield* Effect.context<FileSystem.FileSystem>()
@@ -162,8 +162,8 @@ export const windowsPrograms = (
     remove: Effect.fn("StandInBrowser.remove")(function*() {
       // A fiber of its own, which the caller's interruption leaves running.
       removal ??= Effect.runFork(ended(keepers.splice(0)))
-      const exit = yield* Fiber.await(removal)
-      if (Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause)
+      // Ends as the removal did.
+      return yield* yield* Fiber.await(removal)
     })
   }
 }
