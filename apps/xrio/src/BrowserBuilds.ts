@@ -19,19 +19,38 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { open, realpath } from "node:fs/promises"
 import { basename, sep, win32 } from "node:path"
-import type { AutoUpdateInstall } from "xrio-contract"
+import { type AutoUpdateInstall, joinedAsWrittenOn } from "xrio-contract"
 import { joinedAsWritten } from "./Folders.ts"
+import { heldPath, type OwnLine, ownLineParts, OwnLineSchema, ownLineText } from "./Output.ts"
 import * as OwnFiles from "./OwnFiles.ts"
 import * as SteadyClock from "./SteadyClock.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
 import * as WindowsSystem from "./WindowsSystem.ts"
 
-/** A build cannot be found, read, downloaded, verified or installed, and why. */
+/**
+ * A build cannot be found, read, downloaded, verified or installed, and why:
+ * `message`, as every reader takes it, and, where it names a path `xrio`
+ * holds, `line`, the same in parts, for `xrio`'s own output to write the
+ * path as `heldPath` says.
+ */
 class BrowserBuildProblem extends Schema.TaggedError<BrowserBuildProblem>()("BrowserBuildProblem", {
-  message: Schema.String
+  message: Schema.String,
+  line: Schema.optional(OwnLineSchema)
 }) {}
 
 const problem = (message: string) => new BrowserBuildProblem({ message })
+
+/** A problem whose words, `line`, name a path `xrio` holds. */
+const problemNaming = (line: OwnLine) => new BrowserBuildProblem({ message: ownLineText(line), line })
+
+/**
+ * A problem that says `before`, then what `error` says, its paths kept as
+ * parts where it names one `xrio` holds ({@link saidOf}).
+ */
+const problemAfter = (before: string, error: { readonly message: string; readonly line?: OwnLine | undefined }) =>
+  error.line === undefined
+    ? problem(`${before}${error.message}`)
+    : problemNaming([before, ...ownLineParts(error.line)])
 
 /** What `install` says of every failure: the build of `version` not installed, the one `xrio` ran kept, and `why`. */
 const notInstalled = (version: string, why: string) =>
@@ -220,8 +239,8 @@ type BuildFolder =
   | { readonly _tag: "Alone" }
   | { readonly _tag: "Missing" }
   | { readonly _tag: "NotFolder" }
-  | { readonly _tag: "Shared"; readonly why: string }
-  | { readonly _tag: "Unread"; readonly why: string }
+  | { readonly _tag: "Shared"; readonly why: OwnLine }
+  | { readonly _tag: "Unread"; readonly why: OwnLine }
 
 /**
  * Whether the build folder `build` is this user's alone, as an install
@@ -248,7 +267,7 @@ const buildFolder = Effect.fn("BrowserBuilds.buildFolder")(function*(build: stri
     Effect.map((info): BuildFolder | FileSystem.File.Info => info),
     Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed<BuildFolder>({ _tag: "Missing" })),
     Effect.catch((error) =>
-      Effect.succeed<BuildFolder>({ _tag: "Unread", why: `${build} cannot be read: ${error.message}` })
+      Effect.succeed<BuildFolder>({ _tag: "Unread", why: [heldPath(build), ` cannot be read: ${error.message}`] })
     )
   )
   if ("_tag" in found) return found
@@ -269,9 +288,11 @@ const buildFolder = Effect.fn("BrowserBuilds.buildFolder")(function*(build: stri
     : "other users may read, enter or change it"
   return others === undefined ? { _tag: "Alone" } satisfies BuildFolder : {
     _tag: "Shared",
-    why: `${build}, the build's folder, is not this user's alone: ${others}, so what it holds may not be this user's: `
-      + "make it this user's, readable, writable and searchable by this user alone (mode 0700), or remove it, and run "
-      + "again"
+    why: [
+      heldPath(build),
+      `, the build's folder, is not this user's alone: ${others}, so what it holds may not be this user's: make it `
+      + "this user's, readable, writable and searchable by this user alone (mode 0700), or remove it, and run again"
+    ]
   } satisfies BuildFolder
 })
 
@@ -281,12 +302,23 @@ const isOwnPrivateFolder = Effect.fn("BrowserBuilds.isOwnPrivateFolder")(functio
 })
 
 /**
+ * `executable`, a path a release list gives inside a build's archive, with
+ * `/` between its names (`ReleaseList.Executable`), in `folder`, joined as
+ * written with `platform`'s separator, this process's by default: so that on
+ * Windows a nested executable, as `bin/chrome.exe`, is named with
+ * backslashes alone, as Windows names a path, and a line naming it can write
+ * it whole (`heldPath`).
+ */
+export const executableIn = (folder: string, executable: string, platform: string = process.platform): string =>
+  joinedAsWrittenOn(platform, folder, ...executable.split("/"))
+
+/**
  * `executable`'s path in the build folder `folder`, as the system resolves
  * it, where it is a file inside the folder this user may run, as an install
  * checks it, or why not.
  */
 const runnableIn = Effect.fn("BrowserBuilds.runnableIn")(function*(folder: string, executable: string) {
-  const path = yield* insideFolder(joinedAsWritten(folder, executable), folder, "its executable is missing")
+  const path = yield* insideFolder(executableIn(folder, executable), folder, "its executable is missing")
   yield* runnableFile(path, "its executable is not a file")
   return path
 })
@@ -345,7 +377,7 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
   const file = joinedAsWritten(folder.value, name)
   const repair = "remove it, or name the browser xrio runs with --browser, XRIO_BROWSER_PATH or browser in xrio.yaml"
   const own = yield* OwnFiles.readOwnFile(file).pipe(
-    Effect.mapError((error) => problem(`${file} cannot be read: ${error.message}; ${repair}`))
+    Effect.mapError((error) => problemNaming([heldPath(file), ` cannot be read: ${error.message}; ${repair}`]))
   )
   if (Option.isNone(own)) return Option.none()
   const entry = own.value.entry
@@ -353,28 +385,41 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
     // On Windows, the list that came with the text, judged as the walk judges an entry within the private browser
     // directory, before anything of the text is used.
     const held = yield* AccessList.heldEntryJudgment(file, entry, WindowsEntryCalls.readEntry).pipe(
-      Effect.mapError((error) => problem(`${file} cannot be read: ${error.reason}; ${repair}`))
+      Effect.mapError((error) => problemNaming([heldPath(file), ` cannot be read: ${error.reason}; ${repair}`]))
     )
     if (held !== undefined) return yield* problem(`The browser directory ${folder.value} cannot be used: ${held}`)
   }
   const found = yield* decodeCurrent(own.value.text).pipe(
-    Effect.mapError(() => problem(`${file} does not name a build xrio installed: ${repair}`))
+    Effect.mapError(() => problemNaming([heldPath(file), ` does not name a build xrio installed: ${repair}`]))
   )
   const build = joinedAsWritten(folder.value, found.folder ?? found.version)
   // Refused, on every system, unless it is this user's alone, before anything of it is resolved or run; one not there,
   // or no folder, at this look is refused too, so that nothing put there after it is used.
   const judged = yield* buildFolder(build)
   if (judged._tag === "Missing") {
-    return yield* problem(`${file} names a build that cannot be run, as its folder ${build} is not there: ${repair}`)
+    return yield* problemNaming([
+      heldPath(file),
+      " names a build that cannot be run, as its folder ",
+      heldPath(build),
+      ` is not there: ${repair}`
+    ])
   }
   if (judged._tag === "NotFolder") {
-    return yield* problem(`${file} names a build that cannot be run, as ${build} is not a folder: ${repair}`)
+    return yield* problemNaming([
+      heldPath(file),
+      " names a build that cannot be run, as ",
+      heldPath(build),
+      ` is not a folder: ${repair}`
+    ])
   }
   if (judged._tag !== "Alone") {
-    return yield* problem(`The browser directory ${folder.value} cannot be used: ${judged.why}`)
+    // The browser directory a setting can name is a text of the line's, cleaned as one; the build's folder is held.
+    return yield* problemNaming([`The browser directory ${folder.value} cannot be used: `, ...ownLineParts(judged.why)])
   }
   const executablePath = yield* runnableIn(build, found.executable).pipe(
-    Effect.mapError((error) => problem(`${file} names a build that cannot be run, as ${error.message}: ${repair}`))
+    Effect.mapError((error) =>
+      problemNaming([heldPath(file), ` names a build that cannot be run, as ${error.message}: ${repair}`])
+    )
   )
   if (!(yield* libraryUsable(executablePath, found.version))) return Option.none()
   const record = yield* readRecord(build)
@@ -757,6 +802,19 @@ const firstPause = Duration.millis(50)
 const longestPause = Duration.seconds(1)
 
 /**
+ * Why the rename of `from`, the install's own `.installing-` folder, failed
+ * as Windows held it past the wait, with the system's `reason`: the folder,
+ * which `xrio` made, as a path it holds (`heldPath`), on `platform`, this
+ * process's by default, and the wait and the reason as texts, cleaned.
+ */
+export const renameRefused = (from: string, reason: string, platform: NodeJS.Platform = process.platform): OwnLine => [
+  "Windows refused to rename ",
+  heldPath(from, platform),
+  ` for ${Duration.format(heldLimit)}, as it does while another program, such as a scanner, holds a file in it: `
+  + reason
+]
+
+/**
  * Renames `from`, a folder of the install's own, to `to`. On Windows, a
  * rename fails `EPERM`, `EACCES` or `EBUSY` while another program has a file
  * in the folder open, as a scanner can for a moment after the build it just
@@ -787,10 +845,7 @@ export const renameWhenFree = Effect.fn("BrowserBuilds.renameWhenFree")(function
     const held = process.platform === "win32"
       && (failure.reason._tag === "PermissionDenied" || failure.reason._tag === "Busy")
     if (!held) return yield* failure
-    const timedOut = problem(
-      `Windows refused to rename ${from} for ${Duration.format(heldLimit)}, as it does while another program, such as `
-        + `a scanner, holds a file in it: ${failure.message}`
-    )
+    const timedOut = problemNaming(renameRefused(from, failure.message))
     const left = deadline - (yield* SteadyClock.now)
     if (left <= 0) return yield* timedOut
     yield* pause(Effect.sleep(Duration.millis(Math.min(next, left))))
@@ -999,9 +1054,7 @@ export const select = Effect.fn("BrowserBuilds.select")(function*(
   ).pipe(
     Effect.catchTag("PlatformError", (error) => Effect.fail(problem(error.message))),
     Effect.mapError((error) =>
-      problem(
-        `Xrio Browser ${record.version} was not made the default, and the build xrio ran is kept: ${error.message}`
-      )
+      problemAfter(`Xrio Browser ${record.version} was not made the default, and the build xrio ran is kept: `, error)
     )
   )
 })
@@ -1111,7 +1164,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
       catch: (error) => problem(`it could not be unpacked: ${error instanceof Error ? error.message : String(error)}`)
     })
     const executable = yield* insideFolder(
-      joinedAsWritten(unpacked, listed.executable),
+      executableIn(unpacked, listed.executable),
       top,
       "its archive holds no executable where the list says"
     )
@@ -1176,7 +1229,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
             published = true
             yield* options.whenSwitched ?? Effect.void
             return {
-              executablePath: joinedAsWritten(folder, listed.executable),
+              executablePath: executableIn(folder, listed.executable),
               current: version,
               madeCurrentByAnother: false
             }
@@ -1191,7 +1244,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
   }).pipe(
     Effect.catchTag("PlatformError", (error) => Effect.fail(problem(error.message))),
     Effect.mapError((error) =>
-      error._tag === "BuildLibraryRefused" ? error : problem(notInstalled(version, error.message))
+      error._tag === "BuildLibraryRefused" ? error : problemAfter(notInstalled(version, ""), error)
     ),
     Effect.ensuring(Effect.gen(function*() {
       const scratch = [archive, unpacked]

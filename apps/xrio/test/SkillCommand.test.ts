@@ -131,6 +131,19 @@ describe("xrio skill install", () => {
       }
     }).pipe(Effect.scoped))
 
+  it.effect.runIf(process.platform === "win32")(
+    "names the skill file it wrote whole on Windows, in a folder whose name holds a #",
+    () =>
+      Effect.gen(function*() {
+        // A drive's path reads as a URL's scheme, so a line cleaned as one text would cut it at its `#`.
+        const home = join(yield* folder, "home#maps")
+        mkdirSync(home)
+        const ran = yield* install(home, ["--tool", "claude"])
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.strictEqual(ran.stdout, `Claude Code: wrote ${printableLine(join(home, claude))}\n`)
+      }).pipe(Effect.scoped)
+  )
+
   it.effect("says a file it wrote is up to date, and writes nothing", () =>
     Effect.gen(function*() {
       const home = yield* folder
@@ -791,6 +804,23 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
       assert.deepStrictEqual(entries(home), ["folder .claude"])
     }).pipe(Effect.scoped))
 
+  it.effect("names a refused folder below a home whose name holds a #, whole, with the access list's reason", () =>
+    Effect.gen(function*() {
+      // The base's name holds a `#`, which a line cleaned as one text would be cut at, its reason with it.
+      const home = join(yield* folder, "home#maps")
+      mkdirSync(join(home, ".claude"), { recursive: true })
+      icacls(join(home, ".claude"), "/grant", `${everyone}:(DC)`)
+      const ran = yield* install(home, ["--tool", "claude"])
+      assert.strictEqual(ran.code, exitCodes.invalid_request)
+      assert.include(
+        ran.stderr,
+        `${
+          printableLine(join(home, ".claude"))
+        }: its access list lets S-1-1-0 (Everyone) write in it or its attributes, rename or delete it or what it holds`
+      )
+      assert.deepStrictEqual(entries(home), ["folder .claude"])
+    }).pipe(Effect.scoped))
+
   it.effect("refuses a folder on the way that lets Everyone write its attributes, as a link is made in place", () =>
     Effect.gen(function*() {
       const home = yield* folder
@@ -1061,6 +1091,25 @@ describe.runIf(process.platform === "win32")("xrio skill install on Windows, by 
         `${
           printableLine(join(home, ".claude"))
         } is a link or a junction, which xrio skill install does not follow on Windows`
+      )
+      assert.deepStrictEqual(entries(elsewhere), [])
+    }).pipe(Effect.scoped))
+
+  it.effect("names a junction it refuses below a folder whose name holds a #, whole, with its reason", () =>
+    Effect.gen(function*() {
+      // The folder the tool's skills go in, `.claude`, is one xrio chose below the user's: a path it holds.
+      const home = join(yield* folder, "home#maps")
+      mkdirSync(home)
+      const elsewhere = yield* folder
+      symlinkSync(elsewhere, join(home, ".claude"), "junction")
+      const ran = yield* install(home, ["--tool", "claude"])
+      assert.strictEqual(ran.code, exitCodes.invalid_request)
+      assert.include(
+        ran.stderr,
+        `${
+          printableLine(join(home, ".claude"))
+        } is a link or a junction, which xrio skill install does not follow on Windows: install the skill by a path `
+          + "without links or junctions"
       )
       assert.deepStrictEqual(entries(elsewhere), [])
     }).pipe(Effect.scoped))

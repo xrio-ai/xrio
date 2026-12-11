@@ -24,7 +24,10 @@ import {
   heldPath,
   jsonLogger,
   jsonText,
+  type OwnLine,
+  ownLineText,
   printableLine,
+  saidOf,
   sayNoScreenshot,
   screenshotNotWritten,
   valueCut,
@@ -32,6 +35,7 @@ import {
   writeFetched,
   writeJobPart,
   writeOutput,
+  writeOwnOutput,
   writePages,
   writeScreenshotOf
 } from "../src/Output.ts"
@@ -545,6 +549,59 @@ describe("xrio's own text", () => {
     assert.isTrue(heldPath("z:\\Keys#2026\\clients.key", "win32").whole)
     // The Kelvin sign and the long s fold to `k` and `s` in a case-insensitive Unicode match.
     for (const drive of ["\u212A", "\u017F"]) assert.isFalse(heldPath(`${drive}:\\Keys#2026\\k`, "win32").whole, drive)
+  })
+
+  it.effect("writes a path held on Windows whole on standard output, escaped once, and the rest of its line cleaned", () =>
+    Effect.gen(function*() {
+      const path = "C:\\users\\Keys#2026\\browser\\current-x64.json"
+      const out = yield* written(writeOwnOutput(["Installed it at ", heldPath(path, "win32"), `, and ${named}`]))
+      assert.strictEqual(out.stdout, `Installed it at ${printableLine(path)}, and https://shop.example/p${cut}\n`)
+      // A format character a folder's name holds, as a direction's override, is escaped, not sent to the terminal.
+      const turned = "C:\\work#1\u202Eabc\\.claude\\skills\\xrio\\SKILL.md"
+      const skill = yield* written(writeOwnOutput(["claude: wrote ", heldPath(turned, "win32")]))
+      assert.strictEqual(skill.stdout, `claude: wrote ${printableLine(turned)}\n`)
+      assert.notInclude(skill.stdout, "\u202E")
+      // A path the line's text names escaped is written whole escaped once, and as that text where it is not whole.
+      const named2 = "C:\\users\\xrio#maps\\GeoLite2-City.mmdb"
+      const once = yield* written(warn(["at ", heldPath(named2, "win32", printableLine(named2))]))
+      assert.strictEqual(once.stderr, `xrio: at ${printableLine(named2)}\n`)
+      // A text cut before a path keeps a space before it.
+      const spaced = yield* written(warn([`${named} `, heldPath("C:\\Keys\\a.lock", "win32")]))
+      assert.strictEqual(spaced.stderr, `xrio: https://shop.example/p${cut} ${printableLine("C:\\Keys\\a.lock")}\n`)
+    }))
+
+  it.effect("writes a line in parts on standard output and standard error as the same line as one text, but for a path held on Windows", () =>
+    Effect.gen(function*() {
+      const lines: ReadonlyArray<OwnLine> = [
+        // No path held: its parts are cleaned as one text, so that a URL split across them is still read whole.
+        ["Opening https://reader:PASSWORDSECRET2207@shop.example", "/p?token=QUERYSECRET4821"],
+        // A path a URL's cleaning would cut more of, or off Windows.
+        ["At ", heldPath("C://reader@example.invalid/key?token=QUERYSECRET4821", "win32"), ", made"],
+        ["At ", heldPath("C:/Keys#2026/clients.key", "win32"), ", made"],
+        ["At ", heldPath("C:\\Keys#2026\\clients.key", "linux"), ", made"],
+        ["At ", heldPath("/home/me/https:/reader:PASSWORDSECRET2207@host/c?token=QUERYSECRET4821", "linux"), ", made"]
+      ]
+      const unlike: Array<string> = []
+      for (const line of lines) {
+        const text = ownLineText(line)
+        const pairs = [
+          [yield* written(writeOwnOutput(line)), yield* written(writeOwnOutput(text))],
+          [yield* written(warn(line)), yield* written(warn(text))]
+        ] as const
+        for (const [parts, asText] of pairs) {
+          const held = ["PASSWORDSECRET2207", "QUERYSECRET4821"].filter((secret) =>
+            (parts.stdout + parts.stderr).includes(secret)
+          )
+          if (parts.stdout !== asText.stdout || parts.stderr !== asText.stderr || held.length > 0) unlike.push(text)
+        }
+      }
+      assert.deepStrictEqual(unlike, [])
+    }))
+
+  it("says an error's line where its words name a path held, and its message otherwise", () => {
+    const line: OwnLine = [heldPath("C:\\Keys#2026\\k", "win32"), " is gone"]
+    assert.strictEqual(saidOf({ message: ownLineText(line), line }), line)
+    assert.strictEqual(saidOf({ message: "is gone" }), "is gone")
   })
 
   it.effect("cleans a line with any other path xrio holds as one text, as it cleans any of its lines, and every such line off Windows", () =>
