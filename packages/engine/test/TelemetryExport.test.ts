@@ -88,9 +88,11 @@ describe("withoutUrlSecrets", () => {
       ["C:\\Keys#2026\\clients.key", "C:\\Keys#2026\\clients.key"],
       ["C:/Keys?x", "C:/Keys?x"],
       [
-        "xrio: an empty folder is left in C:\\Users\\me\\Keys#2026\\.xrio-0a1b: remove it",
-        "xrio: an empty folder is left in C:\\Users\\me\\Keys#2026\\.xrio-0a1b: remove it"
+        "an empty folder is left in C:\\Users\\me\\Keys#2026\\.xrio-0a1b: remove it",
+        "an empty folder is left in C:\\Users\\me\\Keys#2026\\.xrio-0a1b: remove it"
       ],
+      // A URL of a scheme of one letter has its authority's `//`, and is cleaned.
+      ["a://user:pass@host/?q#f", "a://host/"],
       ["{\"path\":\"C:\\\\Keys#2026\"}", "{\"path\":\"C:\\\\Keys#2026\"}"],
       ["C:\\Keys then https://user:pass@host/#frag", "C:\\Keys then https://host/"],
       ["https://user:pass@host/#frag", "https://host/"],
