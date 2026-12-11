@@ -802,27 +802,20 @@ export const failWithBody = Effect.fn("Output.failWithBody")(
  * an escape's text would otherwise follow it (`printable`), as a script's
  * error is; each cleaned of a URL's secrets as
  * {@link cleanedOwnText} cleans `xrio`'s own text, with the mark on each
- * line it cut. A message in parts writes a path `xrio` holds as
- * {@link HeldPath} says on standard error, and as a text in the body.
+ * line it cut.
  */
 export const failToStart = Effect.fn("Output.failToStart")(
   function*(
-    message: OwnLine,
+    message: string,
     requestId: string | undefined,
     json: boolean,
     code: number,
     output: ReadonlyArray<string> = []
   ) {
     if (json) {
-      // The error body's message is a text, cleaned as every error body's is.
-      return yield* failWith(
-        new Internal({ message: [ownLineText(message), ...output].join("\n") }),
-        requestId,
-        true,
-        code
-      )
+      return yield* failWith(new Internal({ message: [message, ...output].join("\n") }), requestId, true, code)
     }
-    const own = yield* cleanedOwnLine(message, onOneLineShown)
+    const own = yield* cleanedOwnText(message, (text) => printableMessage(text, false))
     const theirs = yield* Effect.forEach(output, (line) => cleanedOwnText(line, printable))
     yield* writeLine("stderr", [`xrio: ${own}`, ...theirs].join("\n"))
     return yield* new Exit({ code })
@@ -833,7 +826,7 @@ export const failToStart = Effect.fn("Output.failToStart")(
  * Ends a command that has no `--json` with `message` on standard error, as
  * `failToStart` writes it, and `code`.
  */
-export const endWith = (message: OwnLine, code: number) => failToStart(message, randomUUID(), false, code)
+export const endWith = (message: string, code: number) => failToStart(message, randomUUID(), false, code)
 
 /**
  * A path `xrio` holds, as a part of a line of its own ({@link OwnLine}): a
@@ -852,19 +845,27 @@ export const endWith = (message: OwnLine, code: number) => failToStart(message, 
  */
 export interface HeldPath {
   readonly _tag: "HeldPath"
+  /** The path as the system names it, written whole, escaped once by `printableLine`. */
   readonly path: string
+  /** The path as the line's text names it where the line is cleaned as one text, as `xrio` wrote it before. */
+  readonly text: string
   readonly whole: boolean
 }
 
 /** A Windows path from a drive's root, with backslashes, and no `:`, `?`, `*`, `@` or `/` after its drive. */
 const driveAbsolute = /^[A-Za-z]:\\[^:?*@/]*$/u
 
-/** `path` as a path `xrio` holds ({@link HeldPath}), on `platform`, this process's by default. */
-export const heldPath = (path: string, platform: NodeJS.Platform = process.platform): HeldPath => ({
-  _tag: "HeldPath",
-  path,
-  whole: platform === "win32" && driveAbsolute.test(path)
-})
+/**
+ * `path` as a path `xrio` holds ({@link HeldPath}), on `platform`, this
+ * process's by default, named by `text` where its line is cleaned as one
+ * text: the path itself, or, where `xrio` wrote it escaped, as
+ * `printableLine` escapes it, that, so that such a line reads as before.
+ */
+export const heldPath = (
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+  text: string = path
+): HeldPath => ({ _tag: "HeldPath", path, text, whole: platform === "win32" && driveAbsolute.test(path) })
 
 /**
  * A line of `xrio`'s own: a text, or parts, each a text or a path it holds
@@ -883,13 +884,13 @@ export const OwnLineSchema = Schema.Union([
   Schema.String,
   Schema.Array(Schema.Union([
     Schema.String,
-    Schema.Struct({ _tag: Schema.Literal("HeldPath"), path: Schema.String, whole: Schema.Boolean })
+    Schema.Struct({ _tag: Schema.Literal("HeldPath"), path: Schema.String, text: Schema.String, whole: Schema.Boolean })
   ]))
 ])
 
 /** `line` as a text, each path it holds in its place as it was given. */
 export const ownLineText = (line: OwnLine): string =>
-  typeof line === "string" ? line : line.map((part) => typeof part === "string" ? part : part.path).join("")
+  typeof line === "string" ? line : line.map((part) => typeof part === "string" ? part : part.text).join("")
 
 /**
  * What `error` says as a line of `xrio`'s own: its `line`, where its words
@@ -908,12 +909,14 @@ const onOneLineShown = (text: string) => printableMessage(text, false)
 
 /**
  * `line`, a line of `xrio`'s own, cleaned as {@link cleanedOwnText} cleans a
- * text, after `shown`. A line in parts that holds a path, and whose every path is written whole
- * ({@link HeldPath}) has each text so cleaned by itself, and each path
- * written through `shown` alone, with neither the line's cleaning nor the
- * arguments' cut ({@link ArgumentsCut}) reaching it; any other is cleaned
- * as one text, each path in its place as it was given, so that off Windows
- * the line is written exactly as the same text is.
+ * text, after `shown`. A line in parts that holds a path, and whose every
+ * path is written whole ({@link HeldPath}), has each text so cleaned by
+ * itself, and each path escaped once by `printableLine`, on every writer,
+ * so that no control or format character it holds reaches the terminal,
+ * with neither the line's cleaning nor the arguments' cut
+ * ({@link ArgumentsCut}) reaching it; any other is cleaned as one text,
+ * each path in its place as its line's text names it, so that off Windows
+ * the line is written exactly as `xrio` wrote it before.
  */
 const cleanedOwnLine = Effect.fnUntraced(function*(line: OwnLine, shown: (written: string) => string) {
   if (
@@ -924,9 +927,12 @@ const cleanedOwnLine = Effect.fnUntraced(function*(line: OwnLine, shown: (writte
   }
   const written = yield* Effect.forEach(
     line,
-    (part) => typeof part === "string" ? cleanedOwnText(part, shown) : Effect.succeed(shown(part.path))
+    (part) => typeof part === "string" ? cleanedOwnText(part, shown) : Effect.succeed(printableLine(part.path))
   )
-  return written.join("")
+  // A text cut to its end ends with the mark, which a space keeps apart from a path after it.
+  return written.map((part, at) =>
+    part.endsWith(urlSecretsLeftOut) && typeof line[at + 1] === "object" ? `${part} ` : part
+  ).join("")
 })
 
 /**

@@ -37,10 +37,11 @@ import { widevineShips } from "./WidevineRelease.ts"
 
 /**
  * A path `xrio` holds, a build's or the location database's in its default
- * place, as a part of a line ({@link heldPath}), escaped as `printableLine`
- * escapes it, as the line names it.
+ * place, as a part of a line ({@link heldPath}): where its line is cleaned
+ * as one text, escaped as `printableLine` escapes it, as `xrio` wrote it
+ * before; where it is written whole, escaped once, by the writer.
  */
-const held = (path: string, platform?: NodeJS.Platform) => heldPath(printableLine(path), platform)
+const held = (path: string, platform?: NodeJS.Platform) => heldPath(path, platform, printableLine(path))
 
 /** Says `message` on standard error and exits with `code`. */
 const stop = (message: OwnLine, code: number) => Effect.andThen(warn(message), Effect.fail(new Exit({ code })))
@@ -354,11 +355,11 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value, next, order)) {
       // Installed already: no build to download.
       return yield* thenDatabase(
-        [
+        atExecutable(
           `Xrio Browser ${installed.value.version} is installed already, at `,
-          held(installed.value.executablePath),
+          installed.value.executablePath,
           wins
-        ],
+        ),
         false
       )
     }
@@ -389,11 +390,11 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     const done = outcome.value
     if (done.madeCurrentByAnother) {
       return yield* thenDatabase(
-        [
+        atExecutable(
           `Xrio Browser ${done.current}, which another install installed meanwhile, is as new, at `,
-          held(done.executablePath),
+          done.executablePath,
           wins
-        ],
+        ),
         true
       )
     }
@@ -404,11 +405,11 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       ? ""
       : `, which replaces ${runningBuild.version},`
     return yield* thenDatabase(
-      [
+      atExecutable(
         `Installed Xrio Browser ${next.version}${replaces} at `,
-        held(done.executablePath),
+        done.executablePath,
         wins === "" ? "; xrio runs it from the next Engine that starts" : wins
-      ],
+      ),
       true,
       { version: next.version, build: usable.success.download.build }
     )
@@ -537,11 +538,11 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   const installed = yield* BrowserBuilds.current(directory, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
   if (Option.isSome(installed) && isPinned(installed.value)) {
     return yield* thenDatabase(
-      [
+      atExecutable(
         `Xrio Browser ${version}, the build this release pins, is installed already, at `,
-        held(installed.value.executablePath),
+        installed.value.executablePath,
         wins
-      ],
+      ),
       listForDatabase
     )
   }
@@ -559,11 +560,11 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     return yield* thenDatabase(
       made.madeCurrentByAnother
         ? meanwhile(version, made.executablePath, wins)
-        : [
+        : atExecutable(
           `Made Xrio Browser ${version}, the build this release pins, installed already at `,
-          held(made.executablePath),
+          made.executablePath,
           `, the default${replacing}${ending}`
-        ],
+        ),
       listForDatabase
     )
   }
@@ -584,11 +585,11 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   return yield* thenDatabase(
     done.madeCurrentByAnother
       ? meanwhile(version, done.executablePath, wins)
-      : [
+      : atExecutable(
         `Installed Xrio Browser ${version}, the build this release pins, at `,
-        held(done.executablePath),
+        done.executablePath,
         `${replacing}${ending}`
-      ],
+      ),
     Effect.succeed({ list, listUrl })
   )
 })
@@ -596,12 +597,25 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
 /** Fails the database's read of the release list (`LocationDatabaseStep.take`), saying why. */
 const unavailable = (message: string) => Effect.fail(new LocationDatabaseStep.ReleaseListNotRead({ message }))
 
+/**
+ * A line that names a build's executable `xrio` installed or made the
+ * default, `before` it and `after` it, the executable a path it holds
+ * ({@link held}), on `platform`, this process's by default.
+ */
+export const atExecutable = (
+  before: string,
+  executablePath: string,
+  after: string,
+  platform?: NodeJS.Platform
+): OwnLine => [before, held(executablePath, platform), after]
+
 /** What `xrio browser install` says where another install made the pinned build the default meanwhile. */
-const meanwhile = (version: string, executablePath: string, wins: string): OwnLine => [
-  `Xrio Browser ${version}, the build this release pins, which another install made the default meanwhile, is at `,
-  held(executablePath),
-  wins
-]
+const meanwhile = (version: string, executablePath: string, wins: string): OwnLine =>
+  atExecutable(
+    `Xrio Browser ${version}, the build this release pins, which another install made the default meanwhile, is at `,
+    executablePath,
+    wins
+  )
 
 const install = Command.make("install", { config: configFlag, settings: settingsFlags }, runInstall).pipe(
   Command.withDescription(

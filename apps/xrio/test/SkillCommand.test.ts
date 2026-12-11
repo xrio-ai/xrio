@@ -131,6 +131,19 @@ describe("xrio skill install", () => {
       }
     }).pipe(Effect.scoped))
 
+  it.effect.runIf(process.platform === "win32")(
+    "names the skill file it wrote whole on Windows, in a folder whose name holds a #",
+    () =>
+      Effect.gen(function*() {
+        // A drive's path reads as a URL's scheme, so a line cleaned as one text would cut it at its `#`.
+        const home = join(yield* folder, "home#maps")
+        mkdirSync(home)
+        const ran = yield* install(home, ["--tool", "claude"])
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.strictEqual(ran.stdout, `Claude Code: wrote ${printableLine(join(home, claude))}\n`)
+      }).pipe(Effect.scoped)
+  )
+
   it.effect("says a file it wrote is up to date, and writes nothing", () =>
     Effect.gen(function*() {
       const home = yield* folder

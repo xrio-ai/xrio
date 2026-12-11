@@ -19,7 +19,6 @@ import {
   ArgumentsCut,
   argumentsCut,
   cleanedJsonLine,
-  endWith,
   failToStart,
   failWith,
   heldPath,
@@ -552,21 +551,26 @@ describe("xrio's own text", () => {
     for (const drive of ["\u212A", "\u017F"]) assert.isFalse(heldPath(`${drive}:\\Keys#2026\\k`, "win32").whole, drive)
   })
 
-  it.effect("writes a path held on Windows whole on standard output and in an ending line, and the body of an ending line cleaned as a text", () =>
+  it.effect("writes a path held on Windows whole on standard output, escaped once, and the rest of its line cleaned", () =>
     Effect.gen(function*() {
-      const path = "C:\\Keys#2026\\browser\\current-x64.json"
+      const path = "C:\\users\\Keys#2026\\browser\\current-x64.json"
       const out = yield* written(writeOwnOutput(["Installed it at ", heldPath(path, "win32"), `, and ${named}`]))
-      assert.strictEqual(out.stdout, `Installed it at ${path}, and https://shop.example/p${cut}\n`)
-      const line: OwnLine = [heldPath(path, "win32"), " could not be made: EIO"]
-      const ended = yield* written(endWith(line, 3))
-      assert.strictEqual(ended.stderr, `xrio: ${printableLine(path)} could not be made: EIO\n`)
-      // With --json the body's message is a text, cleaned as every error body's is, as the same text alone is.
-      const json = yield* written(failToStart(line, "j", true, 3))
-      const asText = yield* written(failToStart(ownLineText(line), "j", true, 3))
-      assert.strictEqual(json.stdout, asText.stdout)
+      assert.strictEqual(out.stdout, `Installed it at ${printableLine(path)}, and https://shop.example/p${cut}\n`)
+      // A format character a folder's name holds, as a direction's override, is escaped, not sent to the terminal.
+      const turned = "C:\\work#1\u202Eabc\\.claude\\skills\\xrio\\SKILL.md"
+      const skill = yield* written(writeOwnOutput(["claude: wrote ", heldPath(turned, "win32")]))
+      assert.strictEqual(skill.stdout, `claude: wrote ${printableLine(turned)}\n`)
+      assert.notInclude(skill.stdout, "\u202E")
+      // A path the line's text names escaped is written whole escaped once, and as that text where it is not whole.
+      const named2 = "C:\\users\\xrio#maps\\GeoLite2-City.mmdb"
+      const once = yield* written(warn(["at ", heldPath(named2, "win32", printableLine(named2))]))
+      assert.strictEqual(once.stderr, `xrio: at ${printableLine(named2)}\n`)
+      // A text cut before a path keeps a space before it.
+      const spaced = yield* written(warn([`${named} `, heldPath("C:\\Keys\\a.lock", "win32")]))
+      assert.strictEqual(spaced.stderr, `xrio: https://shop.example/p${cut} ${printableLine("C:\\Keys\\a.lock")}\n`)
     }))
 
-  it.effect("writes a line in parts on standard output and in an ending line as the same line as one text, but for a path held on Windows", () =>
+  it.effect("writes a line in parts on standard output and standard error as the same line as one text, but for a path held on Windows", () =>
     Effect.gen(function*() {
       const lines: ReadonlyArray<OwnLine> = [
         // No path held: its parts are cleaned as one text, so that a URL split across them is still read whole.
@@ -582,7 +586,7 @@ describe("xrio's own text", () => {
         const text = ownLineText(line)
         const pairs = [
           [yield* written(writeOwnOutput(line)), yield* written(writeOwnOutput(text))],
-          [yield* written(endWith(line, 3)), yield* written(endWith(text, 3))]
+          [yield* written(warn(line)), yield* written(warn(text))]
         ] as const
         for (const [parts, asText] of pairs) {
           const held = ["PASSWORDSECRET2207", "QUERYSECRET4821"].filter((secret) =>

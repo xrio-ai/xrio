@@ -90,6 +90,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("OwnFiles", (it) => {
       assert.strictEqual(lock, joinedAsWritten(folder, ".lock"))
       assert.isTrue(takeover?.startsWith(folder), takeover)
       assert.include(busy.message, `another holder is busy in ${folder}: wait for it, or remove `)
+      // The folder, which a setting can name, a text of its own, apart from the advice after it, so that its cleaning
+      // cannot take the advice or the lock's paths with it.
+      assert.deepStrictEqual(
+        typeof busy.line === "object" ? busy.line.slice(0, 3) : busy.line,
+        ["another holder is busy in ", folder, ": wait for it, or remove "]
+      )
     }))
 
   it.effect("writes the bytes to a new file, of mode 0600 where the system keeps modes, and refuses a file already there", () =>

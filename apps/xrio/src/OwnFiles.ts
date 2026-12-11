@@ -330,8 +330,11 @@ export const whileLocked = <A, E, R>(
             continue
           }
           if ((yield* Clock.currentTimeMillis) >= deadline) {
+            // The folder, which a setting can name, a text of its own, so that its cleaning keeps the advice after it.
             return yield* problemNaming([
-              `${busy} in ${directory}: wait for it, or remove `,
+              `${busy} in `,
+              directory,
+              ": wait for it, or remove ",
               heldPath(lock),
               " and ",
               heldPath(takeover),

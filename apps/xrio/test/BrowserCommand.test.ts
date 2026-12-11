@@ -54,12 +54,13 @@ import { basename, dirname, join, win32 } from "node:path"
 import { gzipSync } from "node:zlib"
 import { ErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
-import { sayDatabaseStep } from "../src/BrowserCommand.ts"
+import { atExecutable, sayDatabaseStep } from "../src/BrowserCommand.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
 import { storageLine } from "../src/EngineLines.ts"
 import { databaseNotFetched, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
 import * as LocationDatabaseFetch from "../src/LocationDatabaseFetch.ts"
 import * as LocationDatabaseStep from "../src/LocationDatabaseStep.ts"
+import { printableLine } from "../src/Output.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
 import type * as PinnedBuild from "../src/PinnedBuild.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
@@ -4362,6 +4363,19 @@ describe.runIf(process.platform === "win32")("the browser directory's setting on
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
+describe("atExecutable", () => {
+  it("names a build's executable as a path xrio holds, whole on Windows from a drive's root, as the line's text otherwise", () => {
+    const executable = "C:\\users\\me\\xrio#maps\\browser\\xrio.exe"
+    const line = atExecutable("Installed Xrio Browser 150 at ", executable, "", "win32")
+    assert.deepStrictEqual(line, [
+      "Installed Xrio Browser 150 at ",
+      { _tag: "HeldPath", path: executable, text: printableLine(executable), whole: true },
+      ""
+    ])
+    assert.isFalse(typeof atExecutable("at ", executable, "", "linux")[1] === "string")
+  })
+})
+
 describe("sayDatabaseStep", () => {
   it.effect("names the database's file whole on Windows where its path holds a #, and off Windows as the same line as one text", () =>
     Effect.gen(function*() {
@@ -4392,6 +4406,13 @@ describe("sayDatabaseStep", () => {
         { _tag: "Failed", file, why: "the list cannot be read" }
       ]
       for (const step of steps) assert.include(yield* said(step, "win32"), file, step._tag)
+      // A folder whose name starts with `u` after a backslash, which `printableLine` escapes, is escaped once.
+      const users = "C:\\users\\me\\xrio#maps\\GeoLite2-City.mmdb"
+      assert.strictEqual(
+        yield* said({ _tag: "Failed", file: users, why: "the list cannot be read" }, "win32"),
+        `xrio: The location database was not fetched, and ${printableLine(users)} is as it was: the list cannot be `
+          + "read\n"
+      )
       // Off Windows, and for a path a URL's cleaning would cut more of, as `main` wrote the line, the path in it.
       for (const other of [file, "C://reader@example.invalid/key?token=QUERYSECRET4821"]) {
         for (const system of ["linux", "win32"] as const) {
