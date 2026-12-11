@@ -132,6 +132,34 @@ const delivering = (around: <A, E>(read: Effect.Effect<A, E>) => Effect.Effect<A
 const memoryStorage = Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
 
 /**
+ * `memoryStorage`, returned once the checkpoint Storage runs in a fiber of its
+ * own as it opens has ended, told by the end of its span: for a case whose
+ * starts are read against the test clock, so that the queue's first claim
+ * does not race that checkpoint for the connection, which one more statement
+ * of Storage's opening could let either win. The span is found by its name
+ * in Storage: should Storage rename it, the case waits here until its limit.
+ */
+const openedMemoryStorage = Effect.gen(function*() {
+  const checkpointed = yield* Deferred.make<void>()
+  const tracer = Tracer.make({
+    span(options) {
+      const span = Tracer.nativeTracer.span(options)
+      if (options.name === "Storage.checkpointWriteAheadLog") {
+        const end = span.end.bind(span)
+        span.end = (endTime, exit) => {
+          end(endTime, exit)
+          Deferred.doneUnsafe(checkpointed, Effect.void)
+        }
+      }
+      return span
+    }
+  })
+  const storage = yield* memoryStorage.pipe(Effect.provideService(Tracer.Tracer, tracer))
+  yield* Deferred.await(checkpointed)
+  return storage
+})
+
+/**
  * A job of 25 echo items, more than one read of events takes, on a queue on
  * `storage` that keeps an ended job for no time, ended a second in, while a
  * follower holds at its first event until `gate`, and then runs `eachEvent`
@@ -4581,8 +4609,9 @@ describe("JobQueue", () => {
         // Storage's first checkpoint, which it runs in a fiber of its own as
         // it opens, ends before anything is measured: told by the end of its
         // span. Its next comes each minute of the test's clock, which does not
-        // move, and SQLite's own checkpoint is off, so nothing empties the log
-        // while the case measures.
+        // move, or once the log passes `Storage.checkpointAtBytes`, which a
+        // few of the submits below do: a submit after which the log was
+        // emptied is not measured, since what it added is gone with the rest.
         // The span is found by its name in Storage: should Storage rename it,
         // the case waits here until its limit, and that is where to look.
         const checkpointed = yield* Deferred.make<void>()
@@ -4601,7 +4630,6 @@ describe("JobQueue", () => {
         })
         const storage = yield* diskStorage(directory).pipe(Effect.provideService(Tracer.Tracer, tracer))
         const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0 })
-        yield* storage.sql.unsafe("PRAGMA wal_autocheckpoint = 0")
         yield* Deferred.await(checkpointed)
         const logFile = join(directory, `${Storage.databaseFile}-wal`)
         // A request of 380 bytes, with its Site, submitted 1,500 times, each
@@ -4613,13 +4641,17 @@ describe("JobQueue", () => {
         const word = "x".repeat(378)
         const allowed = Storage.writtenBytesOfRows(Buffer.byteLength(JSON.stringify(word)) + maxSiteBytes, 1)
         let most = 0
+        let measured = 0
         for (let job = 0; job < 1_500; job++) {
           const before = statSync(logFile, { throwIfNoEntry: false })?.size ?? 0
           yield* queue.submit(Sited, [word])
-          const after = statSync(logFile).size
-          assert.isAtLeast(after, before, "nothing empties the log while the case measures")
+          const after = statSync(logFile, { throwIfNoEntry: false })?.size ?? 0
+          if (after < before) continue
+          measured++
           most = Math.max(most, after - Math.max(before, 32))
         }
+        // All but the few after which the log was emptied.
+        assert.isAtLeast(measured, 1_490)
         assert.isAtMost(most, allowed)
         // Past what a fresh database's first job writes: some submits split.
         assert.isAbove(most, 17 * 4_120)
@@ -4699,13 +4731,13 @@ describe("JobQueue", () => {
       // Every one of its rows gone, not only past its time.
       assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 0, inputs: 0, events: 0, jobs: 0 })
       // `secure_delete` overwrote each result's pages through the log, one
-      // result a transaction, the log folded back between by SQLite's own
-      // checkpoint: at its largest it held one result's removal, not six.
+      // result a transaction, the log folded back by Storage's own checkpoint
+      // once it passed `Storage.checkpointAtBytes`: at its largest it held
+      // that and one result's removal, not six results' removals.
+      const removal = Storage.writtenBytesOfValue(Buffer.byteLength(JSON.stringify({ _tag: "Succeeded", result })))
       assert.isAbove(most, result.length)
-      assert.isAtMost(
-        most,
-        Storage.writtenBytesOfValue(Buffer.byteLength(JSON.stringify({ _tag: "Succeeded", result })))
-      )
+      assert.isAtMost(most, Storage.checkpointAtBytes + removal)
+      assert.isBelow(Storage.checkpointAtBytes + removal, 6 * result.length)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("waits to remove a job past its time while the file system could not hold the removal's log, and removes it at the margin", () =>
@@ -5417,7 +5449,7 @@ const visitQueue = (options: {
           const heldUntil = error.heldUntil ?? Infinity
           return yield* heldUntil - now <= maxWaitMs ? new JobQueue.HandBack() : Effect.fail(error.reason)
         }))))
-    const storage = options.storage ?? (yield* memoryStorage)
+    const storage = options.storage ?? (yield* openedMemoryStorage)
     const queue = yield* openQueue(storage, {
       handlers: [handler],
       concurrency: options.concurrency,
