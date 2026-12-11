@@ -90,14 +90,24 @@ void PostRetry(base::OnceClosure task, base::TimeDelta delay) {
       std::move(task), delay);
 }
 
-// Deletes each of `paths`, and tries again for those it could not, until
-// `give_up`, after `delay`, which doubles each time.
+// Deletes `path`, an entry of the Sessions' directory, with all it holds,
+// and says whether it is gone. Through a Sessions' directory that is a link,
+// or a junction on Windows, it deletes nothing: such a directory leads
+// somewhere that is not the browser's, and one can be put in the directory's
+// place between two tries. Its own entries are deleted as themselves, since
+// the deletion follows no link.
+bool DeleteEntry(const base::FilePath& path) {
+  return !base::IsLink(path.DirName()) && base::DeletePathRecursively(path);
+}
+
+// Deletes each of `paths`, entries of the Sessions' directory, and tries
+// again for those it could not, until `give_up`, after `delay`, which
+// doubles each time. A try made before `give_up` can schedule one more, so
+// the last comes up to kLongestRetryDelay after it.
 void DeleteUntilGone(std::vector<base::FilePath> paths,
                      base::TimeTicks give_up,
                      base::TimeDelta delay) {
-  std::erase_if(paths, [](const base::FilePath& path) {
-    return base::DeletePathRecursively(path);
-  });
+  std::erase_if(paths, &DeleteEntry);
   if (!paths.empty() && base::TimeTicks::Now() < give_up) {
     PostRetry(base::BindOnce(&DeleteUntilGone, std::move(paths), give_up,
                              NextRetryDelay(delay)),
@@ -152,13 +162,11 @@ void DeleteSessionStorage(SessionDeletion deletion) {
       deletion.moved_aside.push_back(aside);
       continue;
     }
-    base::DeletePathRecursively(directory);
+    DeleteEntry(directory);
     ended = PutFile(directory);
     break;
   }
-  std::erase_if(deletion.moved_aside, [](const base::FilePath& path) {
-    return base::DeletePathRecursively(path);
-  });
+  std::erase_if(deletion.moved_aside, &DeleteEntry);
   if (base::TimeTicks::Now() >= deletion.give_up) {
     return;
   }
@@ -175,10 +183,11 @@ void DeleteSessionStorage(SessionDeletion deletion) {
 }
 
 // The names of the directories of the Sessions marked while the storage
-// earlier runs left is deleted (DeleteStorageOfEarlierRuns), which that
-// deletion leaves alone. A Session is marked before anything of its storage
-// exists, so a directory of this browser's is named here before the deletion
-// can find it. Nothing is kept outside that time.
+// earlier runs left is deleted (DeleteStorageOfEarlierRuns), in the minute
+// after the browser starts, which that deletion leaves alone. A Session is
+// marked before anything of its storage exists, so a directory of this
+// browser's is named here before the deletion can find it. Nothing is kept
+// outside that minute, nor if the browser closes in it.
 class SessionsMarkedWhileDeleting {
  public:
   static SessionsMarkedWhileDeleting& Get() {
@@ -217,14 +226,16 @@ class SessionsMarkedWhileDeleting {
 
 // Deletes every entry in `sessions` but the directories of this browser's
 // Sessions, and those moved aside to be deleted (DeleteSessionStorage), which
-// are named by their Session with an extension. An entry that cannot be
-// deleted yet, as one whose file a process of the earlier run still holds on
-// Windows, is tried again (kRetriesFor). A `sessions` that is a link, or a
-// junction on Windows, leads somewhere that is not the browser's, so nothing
-// is deleted through it; an entry that is one is deleted as itself, since
-// the deletion follows no link.
-void DeleteEntriesOfEarlierRuns(const base::FilePath& sessions) {
-  std::vector<base::FilePath> left;
+// are named by their Session with an extension. It does so again after
+// `delay`, which doubles each time, until `give_up` (kRetriesFor): an entry
+// that cannot be deleted yet, as one whose file a process of the earlier run
+// still holds on Windows, goes once it is let go, and so does one such a
+// process writes again, as the network service saving its state as it ends.
+// The Sessions marked meanwhile stay named until then. Through a `sessions`
+// that is a link, or a junction on Windows, it deletes nothing (DeleteEntry).
+void DeleteEntriesOfEarlierRuns(const base::FilePath& sessions,
+                                base::TimeTicks give_up,
+                                base::TimeDelta delay) {
   if (!base::IsLink(sessions)) {
     base::FileEnumerator entries(
         sessions, /*recursive=*/false,
@@ -232,19 +243,18 @@ void DeleteEntriesOfEarlierRuns(const base::FilePath& sessions) {
     for (base::FilePath entry = entries.Next(); !entry.empty();
          entry = entries.Next()) {
       if (!SessionsMarkedWhileDeleting::Get().Contains(
-              entry.BaseName().RemoveFinalExtension().value()) &&
-          !base::DeletePathRecursively(entry)) {
-        left.push_back(entry);
+              entry.BaseName().RemoveFinalExtension().value())) {
+        DeleteEntry(entry);
       }
     }
   }
-  SessionsMarkedWhileDeleting::Get().Stop();
-  if (!left.empty()) {
-    PostRetry(base::BindOnce(&DeleteUntilGone, std::move(left),
-                             base::TimeTicks::Now() + kRetriesFor,
-                             NextRetryDelay(kFirstRetryDelay)),
-              kFirstRetryDelay);
+  if (base::TimeTicks::Now() >= give_up) {
+    SessionsMarkedWhileDeleting::Get().Stop();
+    return;
   }
+  PostRetry(base::BindOnce(&DeleteEntriesOfEarlierRuns, sessions, give_up,
+                           NextRetryDelay(delay)),
+            delay);
 }
 
 // The mark, which owns the Session's storage directory. A BrowserContext's
@@ -301,7 +311,8 @@ void DeleteStorageOfEarlierRuns(const base::FilePath& user_data_directory) {
       {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
        base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
       base::BindOnce(&DeleteEntriesOfEarlierRuns,
-                     user_data_directory.Append(kSessionsDirectory)));
+                     user_data_directory.Append(kSessionsDirectory),
+                     base::TimeTicks::Now() + kRetriesFor, kFirstRetryDelay));
 }
 
 bool IsSessionContext(const content::BrowserContext& context) {

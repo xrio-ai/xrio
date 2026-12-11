@@ -455,6 +455,66 @@ TEST_F(SessionStorageDeletionTest, TriesAgainForWhatEarlierRunsLeft) {
   EXPECT_FALSE(base::PathExists(left));
 }
 
+// The Sessions' directory replaced by a link between two tries, which the
+// retry must not delete through: its entry's path, kept from the first try,
+// would lead into the link's target.
+TEST_F(SessionStorageDeletionTest,
+       DeletesNothingThroughASessionsDirectoryLinkedBetweenTries) {
+  const base::FilePath left = Sessions().AppendASCII("LEFT");
+  ASSERT_TRUE(base::CreateDirectory(left.AppendASCII("Network")));
+  ASSERT_TRUE(base::WriteFile(
+      left.AppendASCII("Network").AppendASCII("Cookies"), "cookie"));
+  UnremovableEntries unremovable(left.AppendASCII("Network"));
+  xrio::DeleteStorageOfEarlierRuns(user_data_directory_.GetPath());
+  task_environment_.RunUntilIdle();
+  ASSERT_TRUE(base::PathExists(left));
+
+  base::ScopedTempDir elsewhere;
+  ASSERT_TRUE(elsewhere.CreateUniqueTempDir());
+  const base::FilePath kept =
+      elsewhere.GetPath().AppendASCII("LEFT").AppendASCII("kept");
+  ASSERT_TRUE(base::CreateDirectory(kept.DirName()));
+  ASSERT_TRUE(base::WriteFile(kept, "not the browser's"));
+  const base::FilePath moved =
+      user_data_directory_.GetPath().AppendASCII("moved away");
+  ASSERT_TRUE(base::Move(Sessions(), moved));
+  unremovable.MoveTo(moved.AppendASCII("LEFT").AppendASCII("Network"));
+  unremovable.Release();
+  ASSERT_TRUE(base::CreateSymbolicLink(elsewhere.GetPath(), Sessions()));
+  task_environment_.FastForwardBy(base::Seconds(5));
+  EXPECT_TRUE(base::PathExists(kept));
+}
+
+// So too for a Session's directory moved aside, whose deletion is tried
+// again by its path.
+TEST_F(SessionStorageDeletionTest,
+       DeletesNothingThroughASessionsDirectoryLinkedBeforeARetry) {
+  auto context = MakeSession();
+  const base::FilePath directory = SessionDirectory(*context);
+  Store(*context);
+  const base::FilePath aside = directory.AddExtensionASCII("0");
+  UnremovableEntries unremovable(directory.AppendASCII("Network"));
+  unremovable.MoveTo(aside.AppendASCII("Network"));
+  context.reset();
+  task_environment_.RunUntilIdle();
+  ASSERT_TRUE(base::PathExists(aside));
+
+  base::ScopedTempDir elsewhere;
+  ASSERT_TRUE(elsewhere.CreateUniqueTempDir());
+  const base::FilePath kept =
+      elsewhere.GetPath().Append(aside.BaseName()).AppendASCII("kept");
+  ASSERT_TRUE(base::CreateDirectory(kept.DirName()));
+  ASSERT_TRUE(base::WriteFile(kept, "not the browser's"));
+  const base::FilePath moved =
+      user_data_directory_.GetPath().AppendASCII("moved away");
+  ASSERT_TRUE(base::Move(Sessions(), moved));
+  unremovable.MoveTo(moved.Append(aside.BaseName()).AppendASCII("Network"));
+  unremovable.Release();
+  ASSERT_TRUE(base::CreateSymbolicLink(elsewhere.GetPath(), Sessions()));
+  task_environment_.FastForwardBy(base::Seconds(5));
+  EXPECT_TRUE(base::PathExists(kept));
+}
+
 // A link leading elsewhere, through which the deletion of what earlier runs
 // left would reach what is not the browser's.
 TEST_F(SessionStorageDeletionTest,
@@ -469,6 +529,40 @@ TEST_F(SessionStorageDeletionTest,
   EXPECT_TRUE(base::PathExists(kept));
 }
 #endif  // BUILDFLAG(IS_POSIX)
+
+// What a process of an earlier run writes again after the start has deleted
+// it, as its network service saving its state as it ends, goes too, while
+// the Sessions made meanwhile keep theirs.
+TEST_F(SessionStorageDeletionTest, DeletesWhatAnEarlierRunWritesAgain) {
+  const base::FilePath left = Sessions().AppendASCII("LEFT");
+  ASSERT_TRUE(base::CreateDirectory(left));
+  xrio::DeleteStorageOfEarlierRuns(user_data_directory_.GetPath());
+  task_environment_.RunUntilIdle();
+  ASSERT_FALSE(base::PathExists(left));
+  auto context = MakeSession();
+  Store(*context);
+  ASSERT_TRUE(base::CreateDirectory(left.AppendASCII("Network")));
+  ASSERT_TRUE(base::WriteFile(
+      left.AppendASCII("Network").AppendASCII("Network Persistent State"),
+      "state"));
+  task_environment_.FastForwardBy(base::Seconds(5));
+  EXPECT_FALSE(base::PathExists(left));
+  EXPECT_TRUE(base::PathExists(
+      SessionDirectory(*context).AppendASCII("Network").AppendASCII(
+          "Cookies")));
+}
+
+// The start's deletion stops a minute after it began: what an earlier run
+// writes later stays until the next start, and Sessions are no longer named.
+TEST_F(SessionStorageDeletionTest,
+       StopsDeletingWhatEarlierRunsLeftAfterAMinute) {
+  xrio::DeleteStorageOfEarlierRuns(user_data_directory_.GetPath());
+  task_environment_.FastForwardBy(base::Seconds(65));
+  const base::FilePath left = Sessions().AppendASCII("LEFT");
+  ASSERT_TRUE(base::CreateDirectory(left));
+  task_environment_.FastForwardBy(base::Minutes(1));
+  EXPECT_TRUE(base::PathExists(left));
+}
 
 // What an earlier run left goes as the browser starts: an open Session's
 // directory, one moved aside to be deleted, and an ended Session's file. A

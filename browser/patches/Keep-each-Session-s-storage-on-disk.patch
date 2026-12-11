@@ -58,7 +58,7 @@ index e1444347f40914f309b8fac2b946e90b5b275fbc..936de742be675b8924fb7d89b5fdd5a5
    ]
  
 diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
-index b2619baa8f61dfc4699a27f17e44fc4a94dd94f7..82834a3f83f3de414356a49059de2c6857b77452 100644
+index b2619baa8f61dfc4699a27f17e44fc4a94dd94f7..bc24be76462d7266b82a894154773f284438a53d 100644
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
 @@ -145,6 +145,7 @@
@@ -74,8 +74,8 @@ index b2619baa8f61dfc4699a27f17e44fc4a94dd94f7..82834a3f83f3de414356a49059de2c68
    browser_process_->profile_manager()->UnblockAsyncLoading();
  
 +  // Xrio Browser: earlier runs' Sessions' storage is deleted from here, on a
-+  // task that starts before DevTools can make a Session of this run, and that
-+  // leaves the storage of a Session made meanwhile.
++  // task queued before DevTools can make a Session of this run, which leaves
++  // the storage of the Sessions made while it runs.
 +  xrio::DeleteStorageOfEarlierRuns(user_data_dir_);
 +
    PostBrowserStart();

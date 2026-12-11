@@ -37,11 +37,12 @@ CONTENT_EXPORT void MarkSessionContext(
 // browser crashed or was killed, and, on Windows, of those open when it
 // closed, which it could not delete while its own processes held their
 // files; and the empty files ended Sessions leave. Called once as the browser
-// starts, before any Session exists. It deletes on a task of its own, and
-// leaves the directories of the Sessions marked meanwhile. What it cannot
-// delete yet, as a file a process of the earlier run still holds on
-// Windows, it tries again for a minute. Through a Sessions' directory that
-// is a link, or a junction on Windows, it deletes nothing.
+// starts, before any Session exists. It deletes on a task of its own,
+// queued now, and does so again for a minute, so that what a process of the
+// earlier run still holds on Windows, or writes again as it ends, goes too;
+// it leaves the directories of the Sessions marked meanwhile. Through a
+// Sessions' directory that is a link, or a junction on Windows, it deletes
+// nothing.
 CONTENT_EXPORT void DeleteStorageOfEarlierRuns(
     const base::FilePath& user_data_directory);
 
