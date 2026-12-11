@@ -645,7 +645,7 @@ export const make = Effect.fn("Searcher.make")(function*(
    * for in a Session taken for it (`sent.session`) is asked for in that
    * Session, which is kept for the backend's next Search once the page read
    * in it is clean: one read into results, or that holds fewer than the
-   * Search wants and is otherwise clean.
+   * Search wants and is otherwise clean, and that came by no redirect.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
@@ -670,6 +670,9 @@ export const make = Effect.fn("Searcher.make")(function*(
     // At least the least time a Fetch takes, which the Search's own time
     // cuts short, in the whole milliseconds a Fetch takes.
     const fetchTimeMs = Math.max(Math.ceil(pageTimeMs), minPageTimeMs)
+    // Whether the page came by a redirect, in any attempt of its Fetch, told
+    // by a judge that lets every redirect through, as without one.
+    let redirected = false
     const unreadablePage = (reason: string, meta?: FailureMeta) => unreadable(backend.name, query.page, reason, meta)
     const escalated = (reason: Escalation, attempts: number, status: number) =>
       Effect.as(degraded(backend, query, ask, reason), { _tag: "Degraded" as const, reason, attempts, status })
@@ -719,7 +722,13 @@ export const make = Effect.fn("Searcher.make")(function*(
             // it, so that the pages a browser builds after it keep the rest of
             // the Search's time.
             ...(ask === "sent" ? { endsBy: pageUntil } : {}),
-            ...sent?.session?.options
+            ...(sent?.session === undefined ? {} : {
+              ...sent.session.options,
+              judgeRedirect: () =>
+                Effect.sync(() => {
+                  redirected = true
+                })
+            })
           }
         ).pipe(
           Effect.tap((answer) => Effect.sync(() => spent.push(answer.meta.cost))),
@@ -742,8 +751,14 @@ export const make = Effect.fn("Searcher.make")(function*(
       )
     )
     const { attempts, mode, session, status, verdict } = response.meta
-    // The Session taken for the page, kept once the page read in it is clean.
-    const keep = sent?.session !== undefined && sent.session.id === session.id ? sent.session.keep : Effect.void
+    // The Session taken for the page, kept once the page read in it is clean,
+    // unless the page came by a redirect: the browser keeps a client hint a
+    // redirect asks for (`Accept-CH`) for its origin, as it does not one a
+    // final response held as `http` Mode holds it asks for, and nothing that
+    // readies the Session clears it.
+    const keep = sent?.session !== undefined && sent.session.id === session.id && !redirected
+      ? sent.session.keep
+      : Effect.void
     // A page a browser built that is no results page ends the Search with
     // `UnreadableResultsPage`; one read as the server sent it is asked for
     // again as a browser builds it.
@@ -1120,7 +1135,12 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
           unused: taken.unused
         }))
     )
-  const sessions: PageSessions = { take: takeSession, checkHold: politeness.checkHold }
+  const sessions: PageSessions = {
+    take: takeSession,
+    // Not traced, as the page's Fetch, told that its URL is the caller's
+    // text, checks the same hold untraced.
+    checkHold: (site, until) => politeness.checkHold(site, until).pipe(Effect.withTracerEnabled(false))
+  }
   return sessions
 })
 

@@ -1116,13 +1116,11 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           const queries = ["kept trains one", "kept trains two", "kept trains three", "kept trains four"] as const
           const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" } })
           const site = yield* makeTlsTextSite({
-            // The first page sets a cookie as it redirects, which the browser keeps, as it keeps a redirect's.
+            // The first page sets a cookie, which the browser keeps though it holds the page.
             [pathOf(0, queries[0])]: {
-              status: 302,
-              body: "",
-              headers: { location: `${pathOf(0, queries[0])}&hop=1`, "set-cookie": "visitor=kept; Path=/; Secure" }
+              ...pageAbout(queries[0]),
+              headers: { "set-cookie": "visitor=kept; Path=/; Secure" }
             },
-            [`${pathOf(0, queries[0])}&hop=1`]: pageAbout(queries[0]),
             [pathOf(0, queries[1])]: pageAbout(queries[1]),
             // Redirected on its first load, as the engine marks such a page, so that it is degraded.
             [pathOf(0, queries[2])]: { status: 302, body: "", headers: { location: `${pathOf(0, queries[2])}&rdr=1` } },
@@ -1158,13 +1156,12 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           // Asked with no country or language the Search did not name.
           assert.deepStrictEqual([sent[0]?.get("cc"), sent[0]?.get("setlang")], [null, null])
           // Both pages came on one connection, the site's over HTTP/2 as a search engine's is, and the second
-          // without the cookie the first page's redirect set.
+          // without the cookie the first page set.
           const askedFor = (path: string) => site.received.find((received) => received.line.startsWith(`GET ${path} `))
-          const hop = askedFor(`${pathOf(0, queries[0])}&hop=1`)
+          const before = askedFor(pathOf(0, queries[0]))
           const next = askedFor(pathOf(0, queries[1]))
-          assert.isDefined(hop?.connection)
-          assert.strictEqual(next?.connection, hop?.connection)
-          assert.isTrue(hop?.headers.some((header) => /^cookie: visitor=kept/iu.test(header)))
+          assert.isDefined(before?.connection)
+          assert.strictEqual(next?.connection, before?.connection)
           assert.isTrue(next?.headers.every((header) => !/^cookie:/iu.test(header)))
           // A page degraded as sent gives its Session back unkept: the next Search takes a new one.
           yield* Effect.flip(searchFor(queries[2]))
@@ -1176,15 +1173,15 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     )
 
     it.effect(
-      "sends the next Search's page no client hint a page before asked for, on its redirect or its final response",
+      "renews the Session after a page whose redirect asked for a client hint, and sends no Search's page a hint a page before asked for",
       () =>
         Effect.gen(function*() {
           const queries = ["hinted trains one", "hinted trains two", "hinted trains three"] as const
           const hint = "Sec-CH-UA-Full-Version-List"
           const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" } })
           const site = yield* makeTlsTextSite({
-            // The first page asks for a client hint from then on as it redirects, which the browser sends on the
-            // redirect's next request, as it would a final response's on the next page.
+            // The first page asks for a client hint from then on as it redirects, which the browser keeps for the
+            // origin and sends on the redirect's next request, and nothing that readies a Session clears.
             [pathOf(0, queries[0])]: {
               status: 302,
               body: "",
@@ -1209,17 +1206,19 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             queries,
             (each) => searcher.search(new SearchRequest({ query: each, backend: "bing" }))
           )
-          assert.deepStrictEqual(
-            searched.map((each) => each.meta.pages[0].session.id),
-            queries.map(() => searched[0]?.meta.pages[0].session.id)
-          )
+          // Every page as sent; the first came by a redirect, so the second takes a new Session, which the third
+          // takes again.
+          const [one, two, three] = searched.map((each) => each.meta.pages[0])
+          assert.deepStrictEqual([one?.mode, two?.mode, three?.mode], ["http", "http", "http"])
+          assert.notStrictEqual(two?.session.id, one?.session.id)
+          assert.strictEqual(three?.session.id, two?.session.id)
           const hinted = (path: string) => {
             const asked = site.received.find((received) => received.line.startsWith(`GET ${path} `))
             assert.isDefined(asked, path)
             return asked?.headers.some((header) => header.toLowerCase().startsWith(`${hint.toLowerCase()}:`))
           }
           // Asked for on the redirect, the hint was sent on its next request in that Search, and on no later
-          // Search's page.
+          // Search's page; asked for on the second page's final response, it was not sent on the third.
           assert.isTrue(hinted(`${pathOf(0, queries[0])}&hop=1`))
           assert.isFalse(hinted(pathOf(0, queries[1])))
           assert.isFalse(hinted(pathOf(0, queries[2])))

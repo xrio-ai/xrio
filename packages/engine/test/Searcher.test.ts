@@ -2453,6 +2453,28 @@ describe("Searcher with a Session taken for its page as sent", () => {
       assert.deepStrictEqual([counted.taken, counted.kept, counted.givenBack], [1, 0, 1])
     }))
 
+  it.effect("keeps no Session after a clean page that came by a redirect, whose client hints it would carry", () =>
+    Effect.gen(function*() {
+      const { counted, sessions } = standIn()
+      const searcher = searcherOver(
+        (request, options) =>
+          Effect.gen(function*() {
+            // A redirect within the site, which the page's judge lets through, as the browser follows it.
+            if (request.mode === "http") {
+              yield* options?.judgeRedirect?.(Schema.decodeSync(HttpUrl)(`${request.url}&hop=1`), request.url) ??
+                Effect.void
+            }
+            const response = answered(request, bingPage({ results: results(10) }))
+            return { ...response, meta: { ...response.meta, session: { id: "taken session", os: "windows" as const } } }
+          }),
+        undefined,
+        sessions
+      )
+      const { meta } = yield* searcher.search(search())
+      assert.deepStrictEqual(meta.pages.map((page) => [page.mode, page.session.id]), [["http", "taken session"]])
+      assert.deepStrictEqual([counted.taken, counted.kept, counted.unused, counted.givenBack], [1, 0, 0, 1])
+    }))
+
   it.effect("keeps no Session the page was not read in, as after its attempt was tried again in a Fresh Session", () =>
     Effect.gen(function*() {
       const { counted, sessions } = standIn()
