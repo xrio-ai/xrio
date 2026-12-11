@@ -1532,10 +1532,8 @@ describe("JobQueue, a job that grows", () => {
     60_000
   )
 
-  // Skipped on Windows, where its truncating checkpoints, one before each removal it measures, took it past its limit of
-  // 120 s alone on a hosted runner, where it takes 17 s on Linux: what it checks is SQLite's page arithmetic, the same on
-  // every system, and the Engine's Storage waits a minute between checkpoint cycles, never checkpointing before each
-  // removal.
+  // Skipped on Windows, where it ran past its limit of 120 s alone on a hosted runner; it takes 17 s on Linux. Why it
+  // takes that long there is not yet known.
   it.effect.skipIf(process.platform === "win32")(
     "removes the items a job's handlers added among other jobs' rows, with their keys, keeping each transaction within its row and WAL limits",
     () =>
