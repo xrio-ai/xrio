@@ -423,6 +423,50 @@ describe("Targets", () => {
       assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
     }))
 
+  it.effect("closes the page of a target whose set-up fails at once, though another set-up's cleanup stalls", () =>
+    Effect.gen(function*() {
+      const { browser, follow } = yield* setUp((command) =>
+        command.method === "Target.setAutoAttach" && command.sessionId === "S2"
+          ? { error: { code: -32000, message: "Refused" } }
+          : { result: {} }
+      )
+      const gate = yield* Deferred.make<void>()
+      // A set-up that never ends, whose cleanup, which its interruption runs, waits for the test.
+      const followed = yield* follow("C1", {
+        setUp: (target) =>
+          target.type === "iframe" ? Effect.never.pipe(Effect.ensuring(Deferred.await(gate))) : Effect.void
+      })
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
+      assert.deepStrictEqual(yield* nextCommands(browser, 2), [
+        ["S2", "Target.setAutoAttach", childFollowing],
+        [undefined, "Target.closeTarget", { targetId: "P1" }]
+      ])
+      assert.strictEqual((yield* Effect.flip(followed.failed)).targetId, "F1")
+      yield* Deferred.succeed(gate, undefined)
+    }))
+
+  it.effect("lets a target whose set-up was held run once it ends, though the line saying it was held fails", () =>
+    Effect.gen(function*() {
+      // A logger that throws on that line alone.
+      const logger = Logger.make((options) => {
+        if (String(options.message).includes("is still held")) throw new Error("The log is full")
+      })
+      yield* Effect.gen(function*() {
+        const { browser, follow } = yield* setUp()
+        const gate = yield* Deferred.make<void>()
+        yield* follow("C1", { setUp: () => Deferred.await(gate) })
+        yield* nextCommands(browser, 2)
+        yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+        yield* nextCommands(browser, 1)
+        yield* TestClock.adjust(Duration.sum(Targets.setUpHeldAfter, Duration.minutes(1)))
+        yield* Deferred.succeed(gate, undefined)
+        assert.deepStrictEqual(yield* nextCommands(browser, 1), [["S1", "Runtime.runIfWaitingForDebugger", {}]])
+      }).pipe(Effect.provide(Logger.layer([logger])))
+    }))
+
   it.effect("logs what the browser said of a set-up it refused, unless a follower asks for none of the browser's text", () =>
     Effect.gen(function*() {
       const browserSaid = "a text the page could have chosen"

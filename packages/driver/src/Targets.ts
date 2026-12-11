@@ -508,23 +508,31 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
    * level, by the target's id and type and never its URL, so that a slow
    * frame shows where a failed set-up does: the log, since a caller may run
    * this module untraced, as the Engine does to keep the browser's words out
-   * of its traces.
+   * of its traces. A part of the set-up that fails, `failed` says at once,
+   * before the parts beside it, cut short, have ended, so that a part whose
+   * cleanup stalls holds up no page's close.
    */
-  const supervise = Effect.fn("Targets.supervise")(function*(attached: Attached, setting: Fiber.Fiber<void, CdpError>) {
+  const supervise = Effect.fn("Targets.supervise")(function*(
+    attached: Attached,
+    setting: Fiber.Fiber<void, CdpError>,
+    failed: Deferred.Deferred<never, CdpError>
+  ) {
     const stop = cutShort(setting)
     const gone = Effect.as(
       Effect.raceFirst(Deferred.await(attached.gone), connection.closed),
       Option.none<Exit.Exit<void, CdpError>>()
     )
+    // The line may fail, as with a logger that throws, which ends neither the wait nor the set-up.
     const heldStill = Effect.sleep(setUpHeldAfter).pipe(
-      Effect.andThen(
+      Effect.andThen(Effect.exit(
         Effect.logInfo(`Setting up ${what[attached.target.type]} is still held, and is waited for`).pipe(
           Effect.annotateLogs({ ...described(attached.target), heldFor: Duration.format(setUpHeldAfter) })
         )
-      ),
+      )),
       Effect.andThen(Effect.never)
     )
     const outcome = yield* Effect.map(Fiber.await(setting), Option.some).pipe(
+      Effect.raceFirst(Effect.map(Effect.exit(Deferred.await(failed)), Option.some)),
       Effect.raceFirst(gone),
       Effect.raceFirst(heldStill),
       Effect.onInterrupt(() => stop)
@@ -555,15 +563,20 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
       filter: childTargets
     }, setUpCommand)
     const setUps = attached.followers.map((follower) => follower.setUp?.(target) ?? Effect.void)
+    // The first part to fail, told as it fails, while the others are still being cut short.
+    const failed = yield* Deferred.make<never, CdpError>()
     // In a fiber of its own, cut short without waiting for it to end.
     const setting = yield* Effect.forkDetach(
-      Effect.all([followChildren, ...setUps], { concurrency: "unbounded", discard: true })
+      Effect.all(
+        [followChildren, ...setUps].map((part) => Effect.onError(part, (cause) => Deferred.failCause(failed, cause))),
+        { concurrency: "unbounded", discard: true }
+      )
     )
     // The target's first notice waits for this to end, and for the set-up
     // too, cut short or not, so that no follower hears of the target before
     // its set-up has ended; neither this nor the scope's close waits for it.
     const ready = Effect.forkDetach(Effect.andThen(Fiber.await(setting), Deferred.done(attached.ready, Exit.void)))
-    yield* Effect.ensuring(supervise(attached, setting), Effect.asVoid(ready))
+    yield* Effect.ensuring(supervise(attached, setting, failed), Effect.asVoid(ready))
   })
 
   /**

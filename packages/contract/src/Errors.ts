@@ -216,9 +216,9 @@ export class NavigationFailed extends Schema.TaggedError<NavigationFailed>()("Na
   /**
    * The browser's network error name, such as `ERR_NAME_NOT_RESOLVED`;
    * `PAGE_CRASHED` when the page's renderer crashed; or `TARGET_NOT_SET_UP`
-   * when the browser failed to set up the page, one of its frames or one of
-   * its workers, and the page is closed rather than run without its set-up;
-   * or
+   * when setting up the page, one of its frames or one of its workers failed,
+   * as when the browser refused one of the driver's commands, and the page is
+   * closed rather than run without its set-up; or
    * `ROBOTS_TXT_UNREACHABLE` (`robotsTxtUnreachable`) when a robots.txt the
    * request had to read could not be, as when its server answers with a 5xx
    * status: for a Map, its start URL's origin's, and the Map loaded nothing;
