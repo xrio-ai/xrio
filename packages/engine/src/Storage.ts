@@ -23,7 +23,7 @@ import * as SqlClient from "effect/sql/SqlClient"
 import type * as Connection from "effect/sql/SqlConnection"
 import { LockTimeoutError, SqlError, UnknownError } from "effect/sql/SqlError"
 import * as Statement from "effect/sql/Statement"
-import { statfsSync, statSync } from "node:fs"
+import { closeSync, openSync, readSync, statfsSync, statSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { join, win32 } from "node:path"
 import { folderNameOf, nameOf, type NameToOpen, type WindowsReading } from "xrio-contract/windows"
@@ -1225,13 +1225,35 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
   // only once it has grown by `checkpointAtBytes` again, not before each
   // statement.
   let checkpointAt = checkpointAtBytes
+  // The log's salts, which SQLite writes anew in its header each time the log
+  // starts again, by any connection: so a log another Engine emptied and
+  // filled again since this one's checkpoint was kept from it is told apart
+  // from the log it was kept from, whatever their sizes.
+  const logSalts = () => {
+    if (logFile === undefined) return undefined
+    let file: number | undefined
+    try {
+      file = openSync(logFile, "r")
+      const salts = Buffer.alloc(8)
+      return readSync(file, salts, 0, 8, 16) === 8 ? salts.toString("hex") : undefined
+    } catch {
+      return undefined
+    } finally {
+      if (file !== undefined) closeSync(file)
+    }
+  }
+  // The salts of the log a checkpoint was kept from emptying, while the
+  // size is raised past it.
+  let keptSalts: string | undefined
   const rearm = Effect.sync(() => {
     const left = logBytes()
-    checkpointAt = left > checkpointAtBytes ? left + checkpointAtBytes : checkpointAtBytes
+    if (left > checkpointAtBytes) {
+      checkpointAt = left + checkpointAtBytes
+      keptSalts = logSalts()
+    } else {
+      checkpointAt = checkpointAtBytes
+    }
   })
-  // While Storage's minute checkpoint runs, its own statements are not
-  // checkpointed before, so that it starts passive as it always has.
-  let checkpointing = false
   // The checkpoint of a log past `checkpointAt`, on `connection`, outside any
   // transaction: copied into the database and emptied, so that the log holds
   // at most the size and the one write that took it past, unless another
@@ -1249,13 +1271,14 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
   // Before a statement outside a transaction, or a transaction, begins on
   // `connection`: the commit that passed the size does not wait for its
   // checkpoint, the statement after it does. A log another connection has
-  // emptied since a checkpoint here was kept from it is held to the size
-  // again.
+  // emptied since a checkpoint here was kept from it, seen by its size or by
+  // its salts, is held to the size again.
   const beforeWrite = (connection: Connection.Connection) =>
     Effect.suspend(() => {
-      if (checkpointing) return Effect.void
       const size = logBytes()
-      if (size <= checkpointAtBytes) checkpointAt = checkpointAtBytes
+      if (size <= checkpointAtBytes || (checkpointAt > checkpointAtBytes && logSalts() !== keptSalts)) {
+        checkpointAt = checkpointAtBytes
+      }
       return size <= checkpointAt ? Effect.void : checkpointPastSize(connection)
     })
   const { sql, unchecked, opened, newer } = yield* open(make, filename).pipe(
@@ -1283,8 +1306,14 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
   // on the database reads as a commit of another's. One another connection
   // keeps from finishing tries again as a statement that meets a lock does,
   // and past `lockWait` the next minute's tries again.
+  // On the connection as it is, not through the statements' check of the
+  // log's size, so that the minute's checkpoint runs as it is written,
+  // passive first, and leaves that check to every other statement.
   const checkpoint = (mode: "PASSIVE" | "TRUNCATE") =>
-    sql.unsafe(`PRAGMA wal_checkpoint(${mode})`).pipe(Effect.flatMap(Schema.decodeUnknownEffect(CheckpointRows)))
+    unchecked((connection) => connection.executeUnprepared(`PRAGMA wal_checkpoint(${mode})`, [], undefined)).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(CheckpointRows)),
+      Effect.withSpan("Storage.checkpoint", { attributes: { mode } })
+    )
   const truncate = retryingOnLock(
     () => checkpoint("TRUNCATE"),
     (exit) => Exit.isSuccess(exit) && checkpointBlocked(exit.value)
@@ -1295,16 +1324,10 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
         : Effect.void
     )
   )
-  const checkpointWriteAheadLog = Effect.sync(() => {
-    checkpointing = true
-  }).pipe(
-    Effect.andThen(checkpoint("PASSIVE")),
+  const checkpointWriteAheadLog = checkpoint("PASSIVE").pipe(
     Effect.flatMap(([{ log }]) => log > 0 ? truncate : Effect.void),
     Effect.catch((error) => Effect.logWarning("Storage could not checkpoint its write-ahead log", error)),
     Effect.andThen(rearm),
-    Effect.ensuring(Effect.sync(() => {
-      checkpointing = false
-    })),
     Effect.withSpan("Storage.checkpointWriteAheadLog")
   )
   yield* Effect.forkScoped(checkpointWriteAheadLog.pipe(Effect.andThen(Effect.sleep(checkpointEvery)), Effect.forever))
@@ -1431,8 +1454,9 @@ export const checkpointAtBytes = fileSystemFloorBytes / 4
  * the job queue's removal writes no more than `removalWrittenBytes` a
  * transaction, and Storage's own checkpoint folds the log back once it passes
  * `checkpointAtBytes`, a quarter of `fileSystemFloorBytes`: the log then holds
- * at most that and the one write that took it past, and the rest of this
- * part keeps the room for them. Each check of the room also counts the log
+ * at most that and the one write that took it past, unless another
+ * connection keeps it from being emptied, and the rest of this part keeps
+ * the room for them. Each check of the room also counts the log
  * as it is (`Room.checkpointBytes`). A removal the file system could not hold
  * waits.
  */

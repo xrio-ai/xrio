@@ -694,10 +694,6 @@ const filesHolding = (directory: string, text: string, { sharedMemory = true } =
   })
 
 /**
- * A logger that counts the warnings logged with `message`, and a way to read
- * the count.
- */
-/**
  * Storage on disk with two tables, `notes` and `late`, and its log's size as
  * its file holds it. `transaction` writes 64 rows of 3 KiB to `notes`, a page
  * each, about a quarter of a MiB of log; `pastSize` writes such transactions
@@ -735,6 +731,10 @@ const logOnDiskTraced = (tracer?: Tracer.Tracer) =>
 
 const logOnDisk = logOnDiskTraced()
 
+/**
+ * A logger that counts the warnings logged with `message`, and a way to read
+ * the count.
+ */
 const warningsOf = (message: string) => {
   let count = 0
   const logger = Logger.make(({ logLevel, message: logged }) => {
@@ -1529,24 +1529,33 @@ describe("Storage, removing", () => {
       yield* pastSize
       yield* storage.sql`SELECT 1`
       assert.isAbove(logBytes(), Storage.checkpointAtBytes)
-      // The other connection, as another Engine, empties it once its read ends.
+      // The other connection, as another Engine, empties it once its read ends, and fills it past the size again
+      // itself, its own checkpoint off as Storage's is, before this Engine runs another statement.
       other.exec("COMMIT")
       other.exec("PRAGMA wal_checkpoint(TRUNCATE)")
       assert.strictEqual(logBytes(), 0)
-      // Past the size again, the next statement empties it, without the minute's checkpoint.
-      yield* pastSize
+      other.exec("PRAGMA wal_autocheckpoint = 0")
+      const insert = other.prepare("INSERT INTO notes (value) VALUES (randomblob(3072))")
+      for (let count = 0; count < 80 && logBytes() <= Storage.checkpointAtBytes; count++) {
+        other.exec("BEGIN")
+        for (let row = 0; row < 64; row++) insert.run()
+        other.exec("COMMIT")
+      }
+      assert.isAbove(logBytes(), Storage.checkpointAtBytes)
+      // This Engine's next statement empties it, without the minute's checkpoint.
       yield* storage.sql`SELECT 1`
       assert.strictEqual(logBytes(), 0)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("starts the minute's checkpoint passive though the log is past its size", () =>
     Effect.gen(function*() {
-      // Storage's statements named as they run, from its opening: its fibers take its tracer then.
-      const spans: Array<string> = []
+      // Storage's spans as they open, from its opening: its fibers take its tracer then.
+      const opened: Array<Tracer.Span> = []
       const tracer = Tracer.make({
         span: (options) => {
-          spans.push(options.name)
-          return Tracer.nativeTracer.span(options)
+          const span = Tracer.nativeTracer.span(options)
+          opened.push(span)
+          return span
         }
       })
       const { logBytes, pastSize } = yield* logOnDiskTraced(tracer)
@@ -1554,11 +1563,35 @@ describe("Storage, removing", () => {
       assert.isAbove(logBytes(), Storage.checkpointAtBytes)
       // No statement follows, and the minute's checkpoint empties the log: passive first, as always, with no
       // checkpoint past the size run before it.
-      const from = spans.length
+      const from = opened.length
       yield* TestClock.adjust("1 minute")
       assert.strictEqual(logBytes(), 0)
-      assert.include(spans.slice(from), "Storage.checkpointWriteAheadLog")
-      assert.notInclude(spans.slice(from), "Storage.checkpointPastSize")
+      const names = opened.slice(from).map((span) => span.name)
+      assert.include(names, "Storage.checkpointWriteAheadLog")
+      assert.notInclude(names, "Storage.checkpointPastSize")
+      const modes = opened.slice(from).filter((span) => span.name === "Storage.checkpoint").map((span) =>
+        span.attributes.get("mode")
+      )
+      assert.deepStrictEqual(modes, ["PASSIVE", "TRUNCATE"])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("checkpoints a log past its size before a write that comes while the minute's checkpoint waits to try again", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const { storage, directory, logBytes, pastSize } = yield* logOnDisk
+      // Another connection reads, keeping the log, while it passes the size with no statement after.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN")
+      other.prepare("SELECT COUNT(*) FROM notes").get()
+      yield* pastSize
+      // The minute's checkpoint cannot empty it, and waits to try again; meanwhile the read ends.
+      yield* TestClock.adjust("1 minute")
+      assert.isAbove(logBytes(), Storage.checkpointAtBytes)
+      other.exec("COMMIT")
+      // A write now checkpoints the log first, as any statement does, before it adds to it.
+      yield* storage.sql`INSERT INTO late (value) VALUES ('after')`
+      assert.isBelow(logBytes(), 2 ** 20)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("starts no write past its cutoff once a checkpoint before it has taken it there, on its own or as a transaction's start", () =>
