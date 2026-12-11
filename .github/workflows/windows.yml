@@ -98,10 +98,12 @@ jobs:
             # that drive a Linux build.
             packages/engine/test/BrowserFilters.test.ts
             packages/engine/test/Signals.test.ts
-            # The release scripts' tests, whose fixtures pack Linux builds with
-            # tar -cJf and their modes: the scripts run on Linux runners alone
-            # (release.yml, release-list.yml), and the tar of Git for Windows
-            # reads C:\ in an archive's path as a remote host.
+            # The release scripts' tests, left out for good: the scripts are run
+            # at a release, on Linux runners alone (release.yml,
+            # release-list.yml), and never by xrio or the Engine, so a run
+            # here would test nothing a Windows user runs. Their fixtures pack
+            # Linux builds with tar -cJf and their modes, and the tar of Git
+            # for Windows reads C:\ in an archive's path as a remote host.
             packages/engine/test/DraftListCheck.test.ts
             packages/engine/test/ReleaseListWriter.test.ts
           )
