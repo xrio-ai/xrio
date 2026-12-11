@@ -491,9 +491,12 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
       message: `Setting up ${what[target.type]} failed, so the page is closed rather than run`
     })
     const withoutBrowserText = [...attached.context.followers].some((follower) => follower.withoutBrowserText === true)
-    yield* (withoutBrowserText
-      ? Effect.logWarning(error.message).pipe(Effect.annotateLogs({ failedWith: tagsOf(cause) }))
-      : Effect.logWarning(error.message, cause)).pipe(Effect.annotateLogs(described(target)))
+    // The line may fail, as with a logger that throws, which leaves the page to close and `failed` to fail all the same.
+    yield* Effect.exit(
+      (withoutBrowserText
+        ? Effect.logWarning(error.message).pipe(Effect.annotateLogs({ failedWith: tagsOf(cause) }))
+        : Effect.logWarning(error.message, cause)).pipe(Effect.annotateLogs(described(target)))
+    )
     yield* Deferred.fail(attached.context.failed, error)
     yield* closePage(page).pipe(Effect.timeoutOption(closeBound))
   })
