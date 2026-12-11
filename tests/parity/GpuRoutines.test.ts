@@ -164,6 +164,31 @@ const kinds = {
       gl.copyTexImage2D(gl.TEXTURE_2D, 0, formats[state], 0, 0, 8, 8, 0);
     });
   },
+  // A masked clear of 1 to 8 RGBA8 targets at once, which ANGLE's Direct3D 11
+  // backend draws with its clearer's shader for that count. State 0 is an
+  // unmasked clear of one target, which Direct3D clears itself.
+  clear() {
+    return list => {
+      list.forEach(state => {
+        const count = Math.max(state, 1);
+        const framebuffer = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        const buffers = Array.from({ length: count }, (_, index) => {
+          const texture = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, texture);
+          gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 4, 4);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + index, gl.TEXTURE_2D, texture, 0);
+          return gl.COLOR_ATTACHMENT0 + index;
+        });
+        gl.drawBuffers(buffers);
+        gl.colorMask(true, true, true, state === 0);
+        gl.clearColor(0.2, 0.4, 0.6, 0.8);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.colorMask(true, true, true, true);
+      });
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    };
+  },
   // Blits between framebuffers: 0 resolves a multisampled color buffer,
   // which Direct3D resolves itself; 1 a multisampled depth buffer, 2 a
   // multisampled stencil buffer and 4 both, which ANGLE's Direct3D 11 backend
@@ -753,6 +778,21 @@ const Direct3D11PartitionRelease = Schema.Struct({
   args: Schema.Struct({ partition: Schema.Int, forgotten: Schema.Boolean })
 })
 
+/** An event ANGLE traces in `gpu.angle`, by its name alone. */
+const AngleEvent = Schema.Struct({ cat: Schema.Literal("gpu.angle"), name: Schema.String })
+
+/** The names of `events` that ANGLE traced in `gpu.angle`. */
+const angleEventNames = (events: ReadonlyArray<unknown>): ReadonlyArray<string> =>
+  events.flatMap((event) => {
+    const decoded = Schema.decodeUnknownOption(AngleEvent)(event)
+    return Option.isSome(decoded) ? [decoded.value.name] : []
+  })
+
+// What ANGLE's Direct3D 11 backend traces the first time a blitter or a
+// clearer is used, as it makes the states and buffers its shaders draw with.
+const blitterSetUp = "Blit11::initResources"
+const clearerSetUp = "Clear11::ensureResourcesInitialized"
+
 /** The arguments of each of `events` that `schema` decodes. */
 const decodedEvents = <A extends { readonly args: unknown }>(
   schema: Schema.Codec<A, unknown>,
@@ -862,7 +902,11 @@ const unsharedAcrossSessions = Effect.fn("GpuRoutines.unsharedAcrossSessions")(
     const sibling = fastest(results.map((result) => result.sibling.chosen / result.unused.chosen))
     const times = timesOf(results)
     assert.isBelow(warm, share, `new ${work} compile, and are warm the second time: ${times}`)
-    assert.isAbove(shared, share, `another Session's live context leaves a Session nothing to save: ${times}`)
+    assert.isAbove(
+      shared,
+      share,
+      `another Session's live context leaves a Session more than ${share.toFixed(2)} of new work to do: ${times}`
+    )
     assert.isBelow(sibling, share, `another renderer of the Session finds its ${work}: ${times}`)
   }
 )
@@ -911,7 +955,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) =>
 
   for (const { kind, work, held, fresh } of direct3D11Cases) {
     it.effect(
-      `${work} another Session's live context used on Direct3D 11 cost a Session what new ones do, and its renderers share them`,
+      `${work} another Session's live context used on Direct3D 11 cost a Session over half of what new ones do, and its renderers share them`,
       (test) =>
         Effect.gen(function*() {
           test.skip(!(yield* onDirect3D11), withoutDirect3D11)
@@ -928,6 +972,52 @@ layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) =>
       300_000
     )
   }
+
+  it.effect(
+    "each Session sets up a Direct3D 11 blitter and clearer of its own, which its other renderers share",
+    (test) =>
+      Effect.gen(function*() {
+        test.skip(!(yield* onDirect3D11), withoutDirect3D11)
+        const base = yield* serve()
+        const connection = yield* launch()
+        const gpu = yield* gpuProcess(connection)
+        // What ANGLE traced while a page of `session` at `origin` did `kind`'s
+        // work, in a page left open, so that its context lives on.
+        const setUp = (session: BrowserContext.BrowserContext, origin: string, kind: string, states: Array<number>) =>
+          Effect.gen(function*() {
+            const reading = yield* measure(connection, yield* Page.open(session), pageUrl(origin, kind, states), [
+              "gpu.angle"
+            ])
+            return angleEventNames(reading.events)
+          })
+        const holder = yield* BrowserContext.make(connection)
+        const held = [
+          ...(yield* setUp(holder, base, "copy", [1, 2, 3])),
+          ...(yield* setUp(holder, base, "clear", [2, 3]))
+        ]
+        const second = yield* BrowserContext.make(connection)
+        const other = [
+          ...(yield* setUp(second, base, "copy", [1, 2, 3])),
+          ...(yield* setUp(second, base, "clear", [2, 3]))
+        ]
+        // Another renderer of the holder's Session: its pages are on another
+        // site.
+        const sibling = [
+          ...(yield* setUp(holder, crossSite(base), "copy", [1, 2, 3])),
+          ...(yield* setUp(holder, crossSite(base), "clear", [2, 3]))
+        ]
+        assert.strictEqual(yield* gpuProcess(connection), gpu, "one GPU process ran the whole case")
+        yield* closeBrowser(connection)
+        const traced = JSON.stringify({ held, other, sibling })
+        assert.include(held, blitterSetUp, `the first Session's copies set up a blitter: ${traced}`)
+        assert.include(held, clearerSetUp, `the first Session's clears set up a clearer: ${traced}`)
+        assert.include(other, blitterSetUp, `another Session's copies set up a blitter of its own: ${traced}`)
+        assert.include(other, clearerSetUp, `another Session's clears set up a clearer of its own: ${traced}`)
+        assert.notInclude(sibling, blitterSetUp, `another renderer of the first Session finds its blitter: ${traced}`)
+        assert.notInclude(sibling, clearerSetUp, `another renderer of the first Session finds its clearer: ${traced}`)
+      }),
+    120_000
+  )
 
   it.effect(
     "lets a Session's Direct3D 11 cache partition go once the Session ends",
