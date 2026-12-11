@@ -353,9 +353,9 @@ const privateFolder = Effect.fn("BrowserCommand.test.privateFolder")(function*(f
   else mkdirSync(folder, { mode: 0o700 })
 })
 
-// On the live clock: `xrio()` runs its command on the live clock already, but a case's own steps read the test's clock,
-// which `it.effect` gives and nothing moves: `BrowserBuilds.install` called directly, which on Windows pauses after a
-// refused rename (`BrowserBuilds.renameWhenFree`), and the time limits of the Windows programs a case makes.
+// On the live clock: `xrio()` runs its command on the live clock already, but the Windows programs and archives a case
+// makes (`windowsProgram`, `windowsArchiveOf`) have time limits read on the test's clock, which `it.effect` gives and
+// nothing moves.
 describe("xrio browser update", { timeout: caseLimit }, () => {
   beforeEach(ownLocalAppData)
 
@@ -1008,7 +1008,9 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
   it.live("asks for the release list, and installs this release's first build when none is installed or named", () =>
     Effect.gen(function*() {
       const { contents, currentFile, directory, update } = yield* setUp
-      const noList = yield* xrio(["browser", "update", "--browser-directory", directory], { env: ownDatabase })
+      const noList = yield* xrio(["browser", "update", "--browser-directory", directory], {
+        env: { XRIO_BROWSER_PATH: undefined, ...ownDatabase }
+      })
       assert.strictEqual(noList.code, usageError)
       assert.include(noList.stderr, "Name the release list to update from: --release-list, XRIO_RELEASE_LIST")
       const archive = yield* buildOf(library)
@@ -1462,7 +1464,8 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
   it.live("gives the browser it asks and tar none of xrio's own environment", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      // Made before the variables are set, with the test's own tar.
+      // Made before the variables are set, with the test's own tar. On Windows the system's own `tar.exe`, libarchive's,
+      // reads no `TAR_OPTIONS`, so there the case shows only the browser's environment.
       const { list } = yield* releasesHere([{ version: library, archive: yield* buildOf(library) }])
       // Set in this process's own environment, which a child inherits unless it is given one of its own.
       const before = { proxy: process.env["XRIO_PROXY"], tar: process.env["TAR_OPTIONS"] }
@@ -1690,6 +1693,9 @@ describe.runIf(onWindows)("a browser directory holding a `#` on Windows", { time
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const scratch = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      // A line names a path whole only where it holds nothing else a URL could read, as an `@`, so the temporary
+      // folder's own path must hold none for the case to show it.
+      assert.notMatch(scratch, /[@?]/u, "the temporary folder's path holds an `@` or a `?`: run with another TEMP")
       // The executable in a folder of the archive, as the list gives it.
       const archive = yield* Effect.scoped(
         windowsArchiveOf(library, "answers", undefined, undefined, { folder: "bin" })
