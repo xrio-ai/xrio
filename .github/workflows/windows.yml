@@ -101,14 +101,18 @@ jobs:
             # A ratio of processor times, left out for good: Windows advances a
             # process's processor time in clock ticks of about 15.6 ms, longer
             # than both a fiber's turn and one Site's removal, which the case
-            # compares, so each reads 0 and the ratio is no figure.
+            # compares, and on a hosted runner the middle reading of each was 0,
+            # so the ratio was no figure.
             packages/engine/test/Playbook.ratio.test.ts
-            # The release scripts' tests, left out for good: the scripts are run
-            # at a release, on Linux runners alone (release.yml,
-            # release-list.yml), and never by xrio or the Engine, so a run
-            # here would test nothing a Windows user runs. Their fixtures pack
-            # Linux builds with tar -cJf and their modes, and the tar of Git
-            # for Windows reads C:\ in an archive's path as a remote host.
+            # The release tooling's tests, left out for good: neither script is
+            # part of xrio or the Engine. ReleaseListWriter tests
+            # write-release-list.ts, which release.yml runs on a Linux runner;
+            # DraftListCheck tests check-draft-list.ts, which
+            # infra/release/check-draft.sh runs, a maintainer's check of a
+            # release's draft before it is published. Their fixtures pack
+            # Linux builds and macOS bundles with tar -cJf and Unix modes, and
+            # the tar of Git for Windows reads C:\ in an archive's path as a
+            # remote host.
             packages/engine/test/DraftListCheck.test.ts
             packages/engine/test/ReleaseListWriter.test.ts
           )

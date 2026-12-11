@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Context, Duration, Effect, type Exit, Layer, Schema, Tracer } from "effect"
+import { Clock, Context, Duration, Effect, type Exit, Fiber, Layer, Schema, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -54,11 +54,12 @@ const columnsHolding = (file: string, text: string): ReadonlyArray<string> => {
 const realPause = Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 10)))
 
 /**
- * The Engine's webhook sender as a tracer sees it: `busy` while it looks at
- * the outbox (`WebhookSender.look`) or a delivery is being sent, from its try
- * begun to its settling (`WebhookSender.deliver`); and how many it sent.
- * Read in the test's own process, so that nothing opens the database beside
- * the Engine, whose wait for a lock runs on the test clock.
+ * The Engine's webhook sender as a tracer sees it: `busy` while a span of
+ * its look at the outbox (`WebhookSender.look`) or of a delivery
+ * (`WebhookSender.deliver`, which holds the try's begin, its request and its
+ * settling) is open, counted from when each opens, and how many deliveries
+ * it began. Read in the test's own process, so that nothing opens the
+ * database beside the Engine, whose wait for a lock runs on the test clock.
  */
 const watchSender = () => {
   let open = 0
@@ -98,12 +99,13 @@ const longestStep = Duration.seconds(15)
 /**
  * Moves the test clock on by `by`, at most `longestStep`, once the sender is
  * neither looking at the outbox nor sending, waiting in real time for that
- * for up to 30 seconds: so that a try begun in the step before, which has
- * more than 15 seconds left as that step ends, has ended before this one
- * moves the clock again, however slow the machine.
+ * for up to 30 seconds. The wait is a condition for starting the step, not a
+ * hold on it: a try may begin within the step, and has more than 15 seconds
+ * left as the step ends; the wait lets it end before the next step moves the
+ * clock again, however slow the machine.
  */
-const step = (sender: Sender, by: Duration.Input) =>
-  Effect.gen(function*() {
+const step = Effect.fn("EngineWebhooks.step")(
+  function*(sender: Sender, by: Duration.Input) {
     if (Duration.isGreaterThan(Duration.fromInputUnsafe(by), longestStep)) {
       return yield* Effect.die(new Error("a step of the test clock longer than 15 seconds"))
     }
@@ -113,21 +115,23 @@ const step = (sender: Sender, by: Duration.Input) =>
     }
     yield* TestClock.adjust(by)
     return yield* realPause
-  })
+  }
+)
 
 /**
  * Moves the test clock on `by` at a time, a second unless given, each step
  * once the sender is neither looking nor sending, until `done` holds, for at
  * most `most` steps.
  */
-const until = (sender: Sender, done: () => boolean, most: number, by: Duration.Input = "1 second") =>
-  Effect.gen(function*() {
+const until = Effect.fn("EngineWebhooks.until")(
+  function*(sender: Sender, done: () => boolean, most: number, by: Duration.Input = "1 second") {
     for (let count = 0; !done(); count++) {
       if (count === most) return yield* Effect.die(new Error(`not done within ${most} steps`))
       yield* step(sender, by)
     }
     return undefined
-  })
+  }
+)
 
 /**
  * A whole Engine on the stand-in browser, on a state directory of its own,
@@ -227,6 +231,32 @@ describe("Engine, a Crawl's webhook", () => {
         }
         assert.deepStrictEqual(summary, { settledThrough: 1, givenUp: 1, pending: false })
         assert.strictEqual(received.length, maxWebhookTries)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 60_000 }
+  )
+
+  it.effect(
+    "moves the test clock on only once the sender has settled a try held open at the receiver",
+    () =>
+      Effect.gen(function*() {
+        yield* TestClock.setTime(Date.parse("2026-12-02T12:00:00Z"))
+        const held = Promise.withResolvers<number>()
+        const { port, received } = yield* makeReceiver(() => ({ release: held.promise }))
+        const sender = watchSender()
+        const built = yield* engineOn(yield* newStateDirectory, 0, sender)
+        const crawler = Context.get(built, Crawler.Crawler)
+        yield* crawler.cancel(yield* crawler.submit(crawlWithWebhookTo(`http://127.0.0.1:${port}/hook`)))
+        // The end's first try reaches the receiver, which holds its answer.
+        yield* until(sender, () => received.length === 1, 60)
+        const before = yield* Clock.currentTimeMillis
+        const stepping = yield* Effect.forkChild(step(sender, longestStep))
+        // For a second of real time, while the try is open, the step waits, and the clock stays.
+        for (let pause = 0; pause < 100; pause++) yield* realPause
+        assert.strictEqual(yield* Clock.currentTimeMillis, before)
+        // Answered, the try is settled, and the step moves the clock on.
+        held.resolve(204)
+        yield* Fiber.join(stepping)
+        assert.strictEqual(yield* Clock.currentTimeMillis, before + Duration.toMillis(longestStep))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 60_000 }
   )
