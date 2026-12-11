@@ -5,6 +5,7 @@ import {
   acquireMade,
   type CdpSessionId,
   channelGone,
+  defaultTimeout,
   type ForwardedAnswer,
   type ForwardedEvent,
   type ForwardedRefusal,
@@ -12,7 +13,7 @@ import {
 } from "./Connection.ts"
 import type { CdpError } from "./Errors.ts"
 import type { Browser } from "./generated/protocol.ts"
-import { type Follower, setUpBound, type Target } from "./Targets.ts"
+import type { Follower, Target } from "./Targets.ts"
 
 /** A DevTools client as `serve` reaches it: the messages it writes, and how a message reaches it. */
 export interface Client {
@@ -842,11 +843,14 @@ const reachesPast = (method: string) =>
  * `serve`'s: on the browser's channel it attaches the client to the
  * BrowserContext's pages, each as `follow` sets it up, before it runs where
  * the browser holds it, and when `waitForDebuggerOnStart` asks, holds it
- * until the client sends it `Runtime.runIfWaitingForDebugger`, though within
- * `Targets.setUpBound`, past which the page is closed rather than run. The
- * answer to the `Target.createTarget` that opened such a page comes after
- * the client is told of its attachment, as the browser's own auto-attach
- * orders them, and a client such as Playwright counts on. The browser holds
+ * until the client sends it `Runtime.runIfWaitingForDebugger`, which, as the
+ * browser's own auto-attach does, waits as long as the client takes, until
+ * the page or its BrowserContext closes. The answer to the
+ * `Target.createTarget` that opened such a page comes after the client is
+ * told of its attachment, as the browser's own auto-attach orders them, and
+ * a client such as Playwright counts on: for as long as the page's set-up
+ * takes, once it has begun, and otherwise within a command's usual time for
+ * the browser to begin it, which no page can hold. The browser holds
  * a pop-up before it loads, but not a page that `Target.createTarget` opens
  * at a URL, which loads meanwhile, as with the browser's own auto-attach: a
  * client that sets such a page up before its first script runs opens it at
@@ -1020,7 +1024,11 @@ export const serve = Effect.fn("ConfinedClient.serve")(
      * attached before it answers, which a client such as Playwright counts on,
      * while `serve` attaches the page for the client only as it is set up,
      * after. Each is sent once the attachment is told or has ended, once the
-     * client turns auto-attach off, or past the bound of a page's set-up.
+     * client turns auto-attach off, once `serve`'s set-up of the page has
+     * ended however it ended, as when the page went while it waited, or once
+     * the page has gone; and, should the browser not begin that set-up within
+     * a command's usual time to answer, which only the browser and no page
+     * can keep it from, then, as for a page the browser never attaches.
      */
     const heldAnswers = new Map<string, { readonly send: () => void; readonly sent: Deferred.Deferred<void> }>()
     const sendHeldAnswer = (targetId: string) => {
@@ -1518,6 +1526,7 @@ export const serve = Effect.fn("ConfinedClient.serve")(
     })
 
     yield* follow({
+      // The answer that opened the page, should it wait still once its set-up has ended, however it ended.
       setUp: Effect.fn("ConfinedClient.setUp")(function*(target: Target) {
         // As the browser described it as it attached it, which for a frame in a process of its own is before it
         // names the frame's URL: such a frame is given to the client only on its own channels (`unnamed`), or
@@ -1567,10 +1576,11 @@ export const serve = Effect.fn("ConfinedClient.serve")(
         if (!ownTargets.has(targetId) && !judge(described)) return
         const settings = autoAttach
         if (type === "page" && settings !== undefined) yield* attachClient(targetId, settings.waits)
-      }),
+      }, (effect, target) => Effect.ensuring(effect, Effect.sync(() => sendHeldAnswer(target.targetId)))),
       detached: (target) =>
         Effect.sync(() => {
           followedPages.delete(target.targetId)
+          sendHeldAnswer(target.targetId)
         })
     })
 
@@ -1684,13 +1694,15 @@ export const serve = Effect.fn("ConfinedClient.serve")(
                 ? Option.getOrUndefined(Option.map(decodeTargetId(given.result), ({ targetId }) => targetId))
                 : undefined
               // A page `serve`'s auto-attach is to attach, which the client has not been told of yet: its answer
-              // waits for that, within the bound of a page's set-up, past which the driver closes the page.
+              // waits for that, for as long as the page's set-up takes once it has begun (`heldAnswers`).
               if (made !== undefined && autoAttach !== undefined && !autoAttached.has(made)) {
                 const sent = Deferred.makeUnsafe<void>()
                 heldAnswers.set(made, { send: () => answer(given), sent })
                 run(
-                  Effect.sleep(setUpBound).pipe(
-                    Effect.andThen(Effect.sync(() => sendHeldAnswer(made))),
+                  Effect.sleep(defaultTimeout).pipe(
+                    Effect.andThen(Effect.sync(() => {
+                      if (!followedPages.has(made)) sendHeldAnswer(made)
+                    })),
                     // Its timer ends with it, however it was sent.
                     Effect.raceFirst(Deferred.await(sent))
                   )
