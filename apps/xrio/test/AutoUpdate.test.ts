@@ -1531,7 +1531,9 @@ describe("autoUpdate", () => {
         assert.include(shown.stderr, "not_found", shown.stderr)
         // The next Engine that starts runs the new build.
         const path = yield* run(["browser", "path"])
-        assert.strictEqual(path.stdout.trim(), made.executablePath)
+        // As `xrio browser path` writes it (`printableLine`): on Windows a backslash before a `u`, as a temporary
+        // folder's random name can start with, is doubled.
+        assert.strictEqual(path.stdout.trim(), printableLine(made.executablePath))
         // Stopped as the process stops it: `xrio stop` would wait for this process, the Engine's, to end.
         yield* Fiber.interrupt(engine)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
