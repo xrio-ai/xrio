@@ -2,9 +2,18 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { assert, beforeEach, describe, it } from "@effect/vitest"
-import { Engine, ReleaseCheck, ReleaseList, SessionPool, Storage, Telemetry, VerifiedLists } from "@xrio-dev/engine"
-import { unknownKey, unreadableOwnLibrary } from "@xrio-dev/engine/test/BuildFolder"
+import { assert, beforeAll, beforeEach, describe, it } from "@effect/vitest"
+import {
+  AccessList,
+  Engine,
+  ReleaseCheck,
+  ReleaseList,
+  SessionPool,
+  Storage,
+  Telemetry,
+  VerifiedLists
+} from "@xrio-dev/engine"
+import { type EntryJson, unknownKey, unreadableOwnLibrary } from "@xrio-dev/engine/test/BuildFolder"
 import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { buildEpoch, maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import { makeTestKey, signedList, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
@@ -26,13 +35,23 @@ import {
   Schema
 } from "effect"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdtempDisposableSync, readFileSync, statSync } from "node:fs"
+import { mkdirSync, mkdtempDisposableSync, readFileSync, statSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, join } from "node:path"
 import { gzipSync } from "node:zlib"
 import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
+import { printableLine } from "../src/Output.ts"
 import { connection } from "../src/RunningEngine.ts"
 import type { Read, Reads, SettingNames, Source } from "../src/Settings.ts"
-import { archiveOf, browserScript, listedBuild, platform, releases } from "./ServedBuilds.ts"
+import {
+  archiveOf as archiveForLinuxOrMac,
+  browserScript,
+  listedBuild,
+  platform,
+  releases as releasesOf,
+  windowsArchiveOf
+} from "./ServedBuilds.ts"
 import { defaultDatabaseIn, xrio } from "./Xrio.ts"
 
 /** A span as OTLP/HTTP exports it, with what these tests read of it. */
@@ -84,6 +103,55 @@ const releaseRuns = await Effect.runPromise(
   SessionPool.runnableBuilds().pipe(Effect.provide(NodeServices.layer))
 )
 
+/** Whether this is Windows, whose builds hold `chrome.exe`, a program, where Linux's hold `chrome`, a script. */
+const onWindows = process.platform === "win32"
+
+/** The executable at the top of a build's archive, as this system's builds name it, and a list gives it. */
+const executable = onWindows ? "chrome.exe" : "chrome"
+
+/** What a test's archive differs by: a rebuild of its version, or, on Linux and macOS, the Persona library it carries. */
+type Variant = { readonly rebuilt?: true; readonly library?: (entry: EntryJson) => EntryJson }
+
+/**
+ * The Windows builds' archives the tests serve, by version, and the library's
+ * rebuilt, made once before them (`beforeAll` below): each stand-in is a Node
+ * program, about 100 MB, which takes seconds to make and pack.
+ */
+const windowsBuilds = new Map<string, Buffer>()
+
+/** The key of a Windows build's archive in `windowsBuilds`. */
+const windowsKey = (version: string, variant: Variant) => variant.rebuilt === true ? `${version} rebuilt` : version
+
+/**
+ * A build's archive of `version` for this system: on Linux and macOS as
+ * `ServedBuilds.archiveOf` makes it, a rebuild's stand-in with a line of its
+ * own; on Windows a stand-in Windows build (`ServedBuilds.windowsArchiveOf`),
+ * made before the tests, which carries no Persona library, as Sessions
+ * present none there, though a Windows release's archive carries one.
+ */
+const archiveOf = Effect.fn("AutoUpdate.test.archiveOf")(function*(version: string, variant: Variant = {}) {
+  if (onWindows) {
+    return windowsBuilds.get(windowsKey(version, variant)) ?? assert.fail(`no Windows build of ${version} was made`)
+  }
+  return yield* archiveForLinuxOrMac(version, {
+    ...(variant.rebuilt === true ? { script: `${browserScript(version)}// rebuilt\n` } : {}),
+    ...(variant.library === undefined ? {} : { library: variant.library })
+  })
+})
+
+/**
+ * The time a case that installs a build has: 60 s, or 120 s on Windows, where
+ * each install unpacks a build of about 100 MB.
+ */
+const caseLimit = onWindows ? 120_000 : 60_000
+
+/** The list's builds served on 127.0.0.1, as `ServedBuilds.releases` serves them, each with this system's executable. */
+const releases = Effect.fn("AutoUpdate.test.releases")(
+  function*(builds: Parameters<typeof releasesOf>[0], signed?: Parameters<typeof releasesOf>[1]) {
+    return yield* releasesOf(builds.map((each) => ({ executable, ...each })), signed)
+  }
+)
+
 /** The file in a browser directory that names the build this release runs by default. */
 const defaultName = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this release is made for no version")
 
@@ -132,7 +200,7 @@ const readsOf = (
     browser: named
       ? readOf(names, Option.some("/opt/xrio/chrome"), { _tag: "Flag" })
       : {
-        ...readOf(names, Option.some(`${directory}/${library}/chrome`)),
+        ...readOf(names, Option.some(`${directory}/${library}/${executable}`)),
         defaultFile: `${directory}/${defaultName}`
       }
   }
@@ -225,11 +293,16 @@ const failingWhere = (
 const autoUpdateOf = (options: Engine.EngineOptions) =>
   options.releaseCheck?.autoUpdate ?? assert.fail("no autoUpdate was given to the release check")
 
-/** A state directory of the test's own, private, as the Engine's Storage opens one. */
-const stateFolder = Effect.gen(function*() {
+/**
+ * A state directory of the test's own, private, as the Engine's Storage opens
+ * one: of mode `0700`, or on Windows private by its access list from the call
+ * that makes it, as Storage makes one there (`AccessList.makePrivateFolder`).
+ */
+const stateFolder = Effect.fn("AutoUpdate.test.stateFolder")(function*() {
   const fileSystem = yield* FileSystem.FileSystem
-  const folder = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
-  yield* fileSystem.makeDirectory(folder, { mode: 0o700 })
+  const folder = join(yield* fileSystem.makeTempDirectoryScoped(), "state")
+  if (onWindows) assert.isTrue(yield* AccessList.makePrivateFolder(folder))
+  else yield* fileSystem.makeDirectory(folder, { mode: 0o700 })
   return folder
 })
 
@@ -315,11 +388,19 @@ const dayOf = (seconds: number) => new Date(seconds * 1000).toISOString().slice(
 const stoppedLine = `autoUpdate was stopped once Xrio Browser ${library} was the default, before its location `
   + "database's step ended: xrio browser update fetches the database where the one there is not as new"
 
-/** The location database's default place in a folder of the test's own, with no file there yet. */
-const databaseFolder = Effect.map(
-  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  (folder) => `${folder}/dbip-city-lite.mmdb`
-)
+/**
+ * The location database's default place in a folder of the test's own, with
+ * no file there yet: on Windows a folder made private from the call that
+ * makes it, as `xrio` makes its own folders there, since the database's step
+ * refuses a folder that was already there and is not private.
+ */
+const databaseFolder = Effect.fn("AutoUpdate.test.databaseFolder")(function*() {
+  const folder = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+  if (!onWindows) return `${folder}/dbip-city-lite.mmdb`
+  const own = join(folder, "database")
+  assert.isTrue(yield* AccessList.makePrivateFolder(own))
+  return join(own, "dbip-city-lite.mmdb")
+})
 
 /** Waits, on the live clock, until `holds` gives true, looking every 50 ms for 30 s, naming `what` it waited for. */
 const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
@@ -328,19 +409,48 @@ const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
     Effect.catch((error) => Effect.sync(() => assert.fail(String(error))))
   )
 
-describe.skipIf(process.platform === "win32")("autoUpdate", () => {
+describe("autoUpdate", () => {
+  // Windows' builds, made once: the library's, the older and the later build's, and the library's rebuilt, whose
+  // archive must differ from the library's, as a rebuild's does.
+  beforeAll(async () => {
+    if (!onWindows) return
+    for (const [version, variant] of [[library, {}], [older, {}], [later, {}], [library, { rebuilt: true }]] as const) {
+      windowsBuilds.set(
+        windowsKey(version, variant),
+        await Effect.runPromise(
+          // A rebuild holds other resources than its build, as a rebuild's bytes differ.
+          windowsArchiveOf(version, "answers", undefined, "rebuilt" in variant ? "y".repeat(4_096) : undefined)
+            .pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+        )
+      )
+    }
+    const rebuilt = windowsBuilds.get(windowsKey(library, { rebuilt: true }))
+    assert.isFalse(
+      rebuilt === undefined || windowsBuilds.get(library)?.equals(rebuilt),
+      "the rebuild's archive is the build's"
+    )
+  }, 600_000)
+
   beforeEach(({ onTestFinished }) => {
     // A shared root can make launch cleanup wait for another test's launcher.
-    // Keep the root short enough for browser sockets.
-    const previous = process.env["TMPDIR"]
-    const temporaryRoot = mkdtempDisposableSync("/tmp/xrio-")
+    // Keep the root short enough for browser sockets. Windows has no /tmp, and reads its temporary folder from
+    // TEMP and TMP; there LOCALAPPDATA is the root too, whose Temp folder is the temporary folder, as a launch makes
+    // its directory, and sweeps abandoned ones, in LOCALAPPDATA's Temp folder, never then in the user's own.
+    const names = onWindows ? ["TMPDIR", "TEMP", "TMP", "LOCALAPPDATA"] : ["TMPDIR"]
+    const previous = names.map((name) => process.env[name])
+    const temporaryRoot = mkdtempDisposableSync(onWindows ? join(tmpdir(), "xrio-") : "/tmp/xrio-")
     // Vitest discards a setup hook's return value when the hook times out.
     onTestFinished(() => {
-      if (previous === undefined) delete process.env["TMPDIR"]
-      else process.env["TMPDIR"] = previous
+      names.forEach((name, index) => {
+        const value = previous[index]
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      })
       temporaryRoot.remove()
     })
-    process.env["TMPDIR"] = temporaryRoot.path
+    const temporary = onWindows ? join(temporaryRoot.path, "Temp") : temporaryRoot.path
+    if (onWindows) mkdirSync(temporary)
+    for (const name of names) process.env[name] = name === "LOCALAPPDATA" ? temporaryRoot.path : temporary
   })
 
   // On the live clock, so that the time the default file says is compared with when the archive was asked for.
@@ -359,7 +469,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         }
       }])
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       // The attempt of this build under an earlier claim, as an Engine killed while it installed leaves: the next
       // claim installs all the same, and its begin removes that file.
       yield* (yield* FileSystem.FileSystem).writeFileString(`${state}/${attemptOf(list, 0, library)}`, "")
@@ -374,7 +484,9 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       assert.strictEqual(Option.getOrUndefined(now)?.version, library)
       const executablePath = Option.getOrUndefined(now)?.executablePath ?? ""
       assert.deepStrictEqual(logged, [
-        `autoUpdate installed Xrio Browser ${library}, which replaces ${older}, at ${executablePath}: xrio runs it `
+        `autoUpdate installed Xrio Browser ${library}, which replaces ${older}, at ${
+          printableLine(executablePath)
+        }: xrio runs it `
         + "from the next Engine that starts"
       ])
       assert.deepStrictEqual(annotations[0], { version: library, replacedVersion: older })
@@ -382,7 +494,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       // The build xrio ran, which an Engine may still run, is as it was.
       assert.deepStrictEqual(yield* filesOf(folder), before)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect(
     "fetches the location database the list gives the build it installed, and logs it after the install",
@@ -399,23 +511,25 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
           asked: () => order.push("archive"),
           database: { packed: database.packed, asked: () => order.push("database") }
         }])
-        const file = yield* databaseFolder
+        const file = yield* databaseFolder()
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
-        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder())(yield* updateOf(list, library)), library)
         assert.deepStrictEqual(order, ["archive", "database"])
         assert.deepStrictEqual(readFileSync(file), database.bytes)
         const executablePath = Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))
           ?.executablePath ?? ""
         assert.deepStrictEqual(logged, [
-          `autoUpdate installed Xrio Browser ${library}, which replaces ${older}, at ${executablePath}: xrio runs it `
+          `autoUpdate installed Xrio Browser ${library}, which replaces ${older}, at ${
+            printableLine(executablePath)
+          }: xrio runs it `
           + "from the next Engine that starts",
           `autoUpdate installed the location database of Xrio Browser ${library}'s release, built ${
             dayOf(buildEpoch)
-          }, at ${file}`
+          }, at ${printableLine(file)}`
         ])
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.effect(
@@ -435,10 +549,10 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         }])
         // A database of a day before, there already.
         const before = databaseOf(buildEpoch - 24 * 60 * 60)
-        const file = yield* databaseFolder
+        const file = yield* databaseFolder()
         yield* (yield* FileSystem.FileSystem).writeFile(file, before.bytes)
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
-        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder())(yield* updateOf(list, library)), library)
         assert.include(asked, "/dbip-city-lite.mmdb.gz")
         // The build is installed and the default, as autoUpdate made it, whatever the database's step did.
         assert.strictEqual(
@@ -448,12 +562,15 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, library)
         assert.deepStrictEqual(readFileSync(file), before.bytes)
         assert.strictEqual(logged.length, 2)
-        assert.strictEqual(logged[1], `autoUpdate fetched no location database, and ${file} is as it was`)
+        assert.strictEqual(
+          logged[1],
+          `autoUpdate fetched no location database, and ${printableLine(file)} is as it was`
+        )
         assert.strictEqual(annotations[1]?.["version"], library)
         assert.strictEqual(annotations[1]?.["reason"], "its SHA-256 is not the one the list gives")
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.effect(
@@ -467,21 +584,23 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
           archive: yield* archiveOf(library),
           database: { packed: databaseOf().packed }
         }])
-        const file = yield* databaseFolder
+        const file = yield* databaseFolder()
         // A file no fetch put there, as one the user put in the default place, is kept where it is built later.
         const builtLater = buildEpoch + 24 * 60 * 60
         yield* (yield* FileSystem.FileSystem).writeFile(file, databaseOf(builtLater).bytes)
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
-        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder())(yield* updateOf(list, library)), library)
         assert.notInclude(asked, "/dbip-city-lite.mmdb.gz")
         assert.strictEqual(
           logged[1],
-          `autoUpdate kept the location database at ${file}, built ${dayOf(builtLater)}, as new as the one of Xrio `
+          `autoUpdate kept the location database at ${printableLine(file)}, built ${
+            dayOf(builtLater)
+          }, as new as the one of Xrio `
             + `Browser ${library}'s release`
         )
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.effect("fetches no location database where a setting names one, a file of the user's own", () => {
@@ -494,12 +613,12 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         database: { packed: databaseOf().packed }
       }])
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
-      assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+      assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder())(yield* updateOf(list, library)), library)
       assert.include(asked, `/${library}.tar.gz`)
       assert.notInclude(asked, "/dbip-city-lite.mmdb.gz")
       assert.strictEqual(logged.length, 1)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect("fetches no location database where another install made another build the default meanwhile", () => {
     const { layer, logged } = warnings()
@@ -526,15 +645,15 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const meanwhile: FileSystem.FileSystem = {
         ...fileSystem,
         rename: (from, to) =>
-          to.endsWith(`/${defaultName}`)
+          basename(to) === defaultName
             ? Effect.andThen(fileSystem.rename(from, to), fileSystem.writeFileString(to, olderDefault))
             : fileSystem.rename(from, to)
       }
-      const file = yield* databaseFolder
+      const file = yield* databaseFolder()
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file)).pipe(
         Effect.provideService(FileSystem.FileSystem, meanwhile)
       )
-      assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+      assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder())(yield* updateOf(list, library)), library)
       assert.include(asked, `/${library}.tar.gz`)
       // Neither build's database: the older build's is that other install's to fetch.
       assert.deepStrictEqual(asked.filter((path) => path.endsWith(".mmdb.gz")), [])
@@ -545,7 +664,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
           + "in place of the build this update installed"
       )
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.live(
     "says so where a close stops the database's step, naming the command that fetches it, the build installed",
@@ -565,9 +684,9 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
             asked: () => Effect.runSync(Deferred.succeed(databaseAsked, undefined))
           }
         }])
-        const file = yield* databaseFolder
+        const file = yield* databaseFolder()
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
-        const state = yield* stateFolder
+        const state = yield* stateFolder()
         const installing = yield* Effect.forkChild(
           Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state))
         )
@@ -585,7 +704,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         assert.strictEqual(annotations[1]?.["version"], library)
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.live("says so where a close stops the install once its switch is made, though it never logged the install", () => {
@@ -605,18 +724,18 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const holding: FileSystem.FileSystem = {
         ...fileSystem,
         rename: (from, to) =>
-          to.endsWith(`/${defaultName}`)
+          basename(to) === defaultName
             ? Effect.andThen(
               fileSystem.rename(from, to),
               Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(release))
             )
             : fileSystem.rename(from, to)
       }
-      const file = yield* databaseFolder
+      const file = yield* databaseFolder()
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file)).pipe(
         Effect.provideService(FileSystem.FileSystem, holding)
       )
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       const installing = yield* Effect.forkChild(Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state)))
       yield* Deferred.await(reached)
       // As the release check's close interrupts the install it handed, which ends once the switch is made.
@@ -628,7 +747,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       assert.deepStrictEqual(logged, [stoppedLine])
       assert.strictEqual(annotations[0]?.["version"], library)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.live(
     "says nothing where a close stops it before its switch, though xrio browser update made the build the default",
@@ -654,9 +773,11 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
           database: { packed: databaseOf().packed }
         }])
         const home = yield* fileSystem.makeTempDirectoryScoped()
-        const file = defaultDatabaseIn(home)
+        // On Windows the default is in LOCALAPPDATA, given below as the profile's own AppData\Local in `home`.
+        const local = join(home, "AppData", "Local")
+        const file = onWindows ? join(local, "xrio", "Cache", "dbip-city-lite.mmdb") : defaultDatabaseIn(home)
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
-        const state = yield* stateFolder
+        const state = yield* stateFolder()
         const installing = yield* Effect.forkChild(
           Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state))
         )
@@ -664,7 +785,12 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const ran = yield* xrio(
           ["browser", "update", "--release-list", byHand.list, "--browser-directory", directory],
           {
-            env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: undefined },
+            env: {
+              XRIO_BROWSER_PATH: undefined,
+              XRIO_LOCATION_DATABASE: undefined,
+              XDG_CACHE_HOME: undefined,
+              LOCALAPPDATA: onWindows ? local : undefined
+            },
             place: { workingDirectory: home, platform: process.platform, home }
           }
         )
@@ -679,7 +805,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         assert.deepStrictEqual(logged, [])
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.live("says nothing of the database where a close stops the install before its switch", () => {
@@ -695,16 +821,16 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         asked: () => Effect.runSync(Deferred.succeed(archiveAsked, undefined)),
         database: { packed: databaseOf().packed }
       }])
-      const file = yield* databaseFolder
+      const file = yield* databaseFolder()
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       const installing = yield* Effect.forkChild(Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state)))
       yield* Deferred.await(archiveAsked)
       yield* Fiber.interrupt(installing)
       assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, older)
       assert.deepStrictEqual(logged, [])
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect("downloads nothing where the default stands for the build already, as another install made it", () => {
     const { layer, logged } = warnings()
@@ -712,7 +838,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       // The default stands for the build handed: the library's own, as another install made it.
       const { directory } = yield* withDefault(library)
       const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       // The default stands for it, which the next Engine that starts runs.
       assert.strictEqual(
         yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), state)(
@@ -725,19 +851,20 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       // autoUpdate installed nothing, so nothing records it: the build there was installed by another.
       assert.isTrue(Option.isNone(yield* lastInstall(directory)))
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect("installs a rebuild of the default's version, which the default does not stand for, beside it", () => {
     const { annotations, layer, logged } = warnings()
     return Effect.gen(function*() {
       // The default, the build of `library` the list gives second, installed before.
-      const { directory, folder } = yield* withDefault(library)
+      const { directory, executablePath: before, folder } = yield* withDefault(library)
+      const kept = yield* filesOf(folder)
       const rebuilt = "2".repeat(16)
       // The list's writer puts a rebuild of a version before the build it replaces; its bytes differ.
       const { asked, list } = yield* releases([
         {
           version: library,
-          archive: yield* archiveOf(library, { script: `${browserScript(library)}// rebuilt\n` }),
+          archive: yield* archiveOf(library, { rebuilt: true }),
           build: rebuilt,
           file: "rebuilt.tar.gz"
         },
@@ -746,7 +873,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       // As the check hands a rebuild of the build the Engine runs, the default.
       const update = { ...(yield* updateOf(list, library, library)), replacesBuild: listedBuild }
       assert.strictEqual(update.build, rebuilt)
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       assert.strictEqual(
         yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), state)(update),
         library
@@ -755,16 +882,19 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.build, rebuilt)
       const executablePath = Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))
         ?.executablePath
-      // In a folder of its own beside the default's, which an Engine may still run.
-      assert.notStrictEqual(executablePath, `${folder}/chrome`)
+      // In a folder of its own beside the default's, which an Engine may still run, and which is as it was: both
+      // paths as the install resolves them.
+      assert.isDefined(executablePath)
+      assert.notStrictEqual(executablePath, before)
+      assert.deepStrictEqual(yield* filesOf(folder), kept)
       assert.deepStrictEqual(logged, [
         `autoUpdate installed Xrio Browser ${library}, its build ${rebuilt}, a rebuild of the one it replaces, at `
-        + `${executablePath}: xrio runs it from the next Engine that starts`
+        + `${printableLine(executablePath)}: xrio runs it from the next Engine that starts`
       ])
       // The build it replaces named by its identifier, as its version is the rebuild's.
       assert.deepStrictEqual(annotations[0], { version: library, build: rebuilt, replacedBuild: listedBuild })
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect("tries a rebuild of a version under a claim it tried another build of that version under already", () => {
     const { layer } = warnings()
@@ -775,7 +905,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const failing = yield* releases([
         { version: library, archive: yield* archiveOf(library), build: first, sent: yield* archiveOf(older) }
       ])
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       const autoUpdate = autoUpdateIn(yield* withAutoUpdate(optionsOf(failing.list), readsOf(true, directory)), state)
       const tried = yield* updateOf(failing.list, library)
       assert.strictEqual(tried.build, first)
@@ -784,7 +914,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const fresh = yield* releases([
         {
           version: library,
-          archive: yield* archiveOf(library, { script: `${browserScript(library)}// rebuilt\n` }),
+          archive: yield* archiveOf(library, { rebuilt: true }),
           build: second,
           file: "second.tar.gz"
         }
@@ -800,7 +930,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       )
       assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.build, second)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect(
     "keeps a later rebuild made the default meanwhile in place of an earlier one, and installs a later over an earlier",
@@ -812,7 +942,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const served = yield* releases([
           {
             version: library,
-            archive: yield* archiveOf(library, { script: `${browserScript(library)}// rebuilt\n` }),
+            archive: yield* archiveOf(library, { rebuilt: true }),
             build: laterBuild,
             file: "rebuilt.tar.gz"
           },
@@ -844,7 +974,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
           )
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.effect("installs nothing, and keeps the default, where the download fails its check, and says why", () => {
@@ -854,7 +984,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const archive = yield* archiveOf(library)
       // The list's SHA-256 is the archive's; what the server sends is another build's.
       const { list } = yield* releases([{ version: library, archive, sent: yield* archiveOf(older) }])
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       assert.isUndefined(
         yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), state)(
           yield* updateOf(list, library)
@@ -878,7 +1008,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       )
       assert.isTrue(yield* (yield* FileSystem.FileSystem).exists(folder))
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   // Where Sessions present Personas, as the Engine needs the build's library only there.
   it.effect.skipIf(!SessionPool.presentsPersonasOn(process.platform))(
@@ -891,7 +1021,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const archive = yield* archiveOf(library, { library: (entry) => ({ ...entry, laterField: "laterValue" }) })
         const { list } = yield* releases([{ version: library, archive }])
         assert.isUndefined(
-          yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), yield* stateFolder)(
+          yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), yield* stateFolder())(
             yield* updateOf(list, library)
           )
         )
@@ -903,7 +1033,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         assert.notInclude(reason, "laterValue")
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   // Where Sessions present Personas, as the Engine needs the build's library only there.
@@ -917,7 +1047,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const { list } = yield* releases([{ version: library, archive }])
         const autoUpdate = autoUpdateIn(
           yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)),
-          yield* stateFolder
+          yield* stateFolder()
         )
         const update = yield* updateOf(list, library)
         // Inside the Engine's telemetry, closed before the export is read, which sends what is left.
@@ -947,7 +1077,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         assert.notInclude(everything, unknownKey)
         assert.notInclude(everything, "laterValue")
       }).pipe(Effect.scoped, isolated, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.effect(
@@ -959,7 +1089,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
         const autoUpdate = autoUpdateIn(
           yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)),
-          yield* stateFolder
+          yield* stateFolder()
         )
         const update = yield* updateOf(list, library)
         const { folder, refused: entry } = yield* unreadableOwnLibrary
@@ -972,7 +1102,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, older)
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.live("reports no install while its switch is pending, and leaves no folder and no record where it fails", () => {
@@ -980,7 +1110,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
       const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       const fileSystem = yield* FileSystem.FileSystem
       // The default file's rename is held once the build's folder is placed, then fails, as a scanner holding the
       // file fails one.
@@ -1021,7 +1151,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
       assert.match(String(annotations[0]?.["reason"]), /was not installed/u)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect("keeps each list's attempts apart, so that another list's claim between asks for no archive again", () => {
     const { layer } = warnings()
@@ -1031,7 +1161,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const sent = yield* archiveOf(older)
       const first = yield* releases([{ version: library, archive: yield* archiveOf(library), sent }])
       const second = yield* releases([{ version: library, archive: yield* archiveOf(library), sent }])
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       const install = (list: string, claim: number) =>
         Effect.flatMap(
           withAutoUpdate(optionsOf(list), readsOf(true, directory)),
@@ -1048,19 +1178,19 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         [attemptOf(first.list, 7, library), attemptOf(second.list, 9, library)].toSorted()
       )
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect("downloads nothing, and says why, where the state directory cannot record the attempt", () => {
     const { annotations, layer, logged } = warnings()
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
       const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
-      const state = yield* stateFolder
+      const state = yield* stateFolder()
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)).pipe(
         Effect.provideService(
           FileSystem.FileSystem,
           failingWhere(yield* FileSystem.FileSystem, {
-            writeFileString: (path) => path.startsWith(`${state}/.auto-update-attempt-`)
+            writeFileString: (path) => path.startsWith(join(state, ".auto-update-attempt-"))
           })
         )
       )
@@ -1070,7 +1200,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
       assert.match(String(annotations[0]?.["reason"]), /the state directory cannot record its attempt/u)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect(
     "tries each build once under one claim, whichever builds are tried between, and two begins at once once",
@@ -1085,7 +1215,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
           { version: later, archive: yield* archiveOf(later), sent }
         ])
         const archivesOf = (version: string) => asked.filter((path) => path === `/${version}.tar.gz`).length
-        const state = yield* stateFolder
+        const state = yield* stateFolder()
         // A, then B, then A under one claim, each by an installer of its own, as three Engines one after the other.
         for (const version of [library, later, library]) {
           const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
@@ -1110,7 +1240,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         assert.deepStrictEqual(yield* attemptsIn(state), [attemptOf(list, 8, library)])
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   // On the live clock, two release checks one after the other on one state directory, as two Engines run them.
@@ -1125,7 +1255,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
           { version: library, archive: yield* archiveOf(library), sent: yield* archiveOf(older) }
         ])
         const archives = () => asked.filter((path) => path.endsWith(".tar.gz")).length
-        const state = yield* stateFolder
+        const state = yield* stateFolder()
         const storage = Storage.layer(state)
         const handed: Array<number> = []
         const ended: Array<string | undefined> = []
@@ -1164,7 +1294,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         assert.strictEqual(archives(), 2)
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   // On the live clock, with a whole Engine whose browser is a stand-in for the default build. The build installed
@@ -1191,7 +1321,9 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
           ...optionsOf(list, executablePath),
           launch: browser.launch,
           locationDatabase: yield* temporaryFile(maxMindDb([])),
-          stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+          // A folder not there yet, which the Engine makes private, as on Windows it refuses one that was there and
+          // is not.
+          stateDirectory: join(yield* fileSystem.makeTempDirectoryScoped(), "state"),
           allow: [],
           jobs: { concurrency: 0 },
           echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
@@ -1223,7 +1355,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         assert.deepStrictEqual(yield* filesOf(folder), before)
       }).pipe(Effect.scoped, trusting(), Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   // On the live clock, the release check of a browser older than the build this release is made for, as an Engine
@@ -1247,7 +1379,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
             signing
           )
           const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
-          const state = yield* stateFolder
+          const state = yield* stateFolder()
           const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, state) }
           const checked = yield* Effect.forkChild(
             ReleaseCheck.run(releaseCheck, {
@@ -1305,11 +1437,12 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         }
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   // On the live clock, as the release check runs in an Engine. A build newer than this release's own library is
-  // for, which it runs with the library that build carries, on Linux as on the other systems.
+  // for, whose own library the Engine loads on Linux; the test reads the stand-in build's library on Linux and
+  // macOS, whose stand-ins carry one.
   it.live(
     "installs a newer build of its major version than its own library is for, which its release check hands",
     () => {
@@ -1318,7 +1451,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const { directory } = yield* withDefault(library)
         const { asked, list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
-        const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, yield* stateFolder) }
+        const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, yield* stateFolder()) }
         const checked = yield* Effect.forkChild(
           ReleaseCheck.run(releaseCheck, {
             xrioBrowser: true,
@@ -1343,14 +1476,17 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
           String(logged)
         )
         assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, later)
-        // The build made the default carries a library for its own version, which an Engine of this release loads.
-        const now = Option.getOrThrow(yield* BrowserBuilds.current(directory, releaseRuns))
-        const entries = yield* SessionPool.buildLibrary(now.executablePath, later)
-        assert.isAbove(entries.length, 0)
+        // The build made the default carries a library for its own version, which an Engine of this release loads on
+        // Linux, and the test reads on Linux and macOS; the tests' Windows stand-in builds carry none.
+        if (!onWindows) {
+          const now = Option.getOrThrow(yield* BrowserBuilds.current(directory, releaseRuns))
+          const entries = yield* SessionPool.buildLibrary(now.executablePath, later)
+          assert.isAbove(entries.length, 0)
+        }
         yield* Fiber.interrupt(checked)
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   // On the live clock, as `xrio` runs: `xrio serve` in this process, on a stand-in browser.
@@ -1369,7 +1505,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         )
         assert.include(Option.getOrUndefined(served)?.stderr ?? "it said nothing within 30 seconds", said)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.live(
@@ -1396,7 +1532,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         // Stopped as the process stops it: `xrio stop` would wait for this process, the Engine's, to end.
         yield* Fiber.interrupt(engine)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.live(
@@ -1404,7 +1540,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     () =>
       Effect.gen(function*() {
         const { directory } = yield* withDefault(older)
-        const state = yield* stateFolder
+        const state = yield* stateFolder()
         const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
         assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)), library)
@@ -1423,7 +1559,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         )
         yield* Fiber.interrupt(engine)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.live(
@@ -1431,7 +1567,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     () =>
       Effect.gen(function*() {
         const { directory } = yield* withDefault(older)
-        const state = yield* stateFolder
+        const state = yield* stateFolder()
         const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
         assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)), library)
@@ -1447,7 +1583,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         assert.notInclude(stdout, "autoUpdate", stdout)
         yield* Fiber.interrupt(engine)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.effect("is given only with the setting on, the release check on, and no setting naming the browser", () => {
