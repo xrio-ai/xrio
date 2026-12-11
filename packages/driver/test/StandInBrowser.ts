@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { afterAll } from "@effect/vitest"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { afterAll, beforeAll } from "@effect/vitest"
 import { Deferred, Effect, Exit, FileSystem, Path, type PlatformError, Scope } from "effect"
 import { execFile } from "node:child_process"
 import { link, mkdtemp, rm } from "node:fs/promises"
@@ -131,23 +132,54 @@ export const windowsPrograms = (
  * every case, a step that has stalled past a case's whole limit on a CI
  * runner. Removed once the file's cases have run, when none of its stand-ins
  * runs: each case ends its own before its folder is removed, and the file's
- * cases run one at a time, so no case's removal meets another's running.
+ * cases run one at a time. Windows refuses to remove only the link a running
+ * process was started from, so no case's removal meets another's stand-in.
  */
 const programs = windowsPrograms()
-afterAll(() => Effect.runPromise(programs.remove))
+
+/** Whether this test file has called `buildStandInsFirst`. */
+let builtFirst = false
+
+/**
+ * How long the build before a file's cases may take: far past its usual
+ * 1.2 s, since a CI runner's disk or scanner has held it past a case's whole
+ * limit.
+ */
+const buildLimit = 120_000
+
+/**
+ * Builds the program this test file's stand-ins run on Windows before its
+ * cases, in the temporary directory, so that no case's limit holds the build,
+ * and removes it once they have run. Every test file that makes a stand-in
+ * calls it once, at its top: `nodeProgram` refuses a file that has not, on
+ * every system, so that a file without it fails where it is written, not
+ * only on Windows. A stand-in made in another folder still builds that
+ * folder's program when it is first asked for, since a hard link stays on one
+ * volume.
+ */
+export const buildStandInsFirst = () => {
+  builtFirst = true
+  if (process.platform === "win32") {
+    beforeAll(() => Effect.runPromise(programs.program(tmpdir()).pipe(Effect.provide(NodeServices.layer))), buildLimit)
+  }
+  afterAll(() => Effect.runPromise(programs.remove))
+}
 
 /**
  * Writes a program that runs `source`, a Node script that finds the
  * browser's arguments in `process.argv`, from a file beside it: on Linux and
  * macOS a shell script that runs that file with `node`, by its path quoted for
  * the shell; on Windows, which starts no script by its `#!` line, a hard link
- * to the one program of `windowsPrograms` built in `within` for this test
- * file. The source is CommonJS, its file named so, so that a folder inside an
+ * to the one program built in `within` for this test file, which
+ * `buildStandInsFirst` builds before its cases in the temporary directory. The source is CommonJS, its file named so, so that a folder inside an
  * ES module package runs it the same. Its folder, made in `within`, the
  * temporary directory by default, is `standInFolder`'s.
  */
 export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
   function*(source: string, within: string = tmpdir()) {
+    if (!builtFirst) {
+      return yield* Effect.die(new Error("A test file that makes a stand-in calls buildStandInsFirst() first"))
+    }
     const fileSystem = yield* FileSystem.FileSystem
     const folder = yield* standInFolder(within)
     const main = join(folder, "main.cjs")

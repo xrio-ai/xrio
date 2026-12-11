@@ -5,7 +5,9 @@ import { Effect, FileSystem, Result } from "effect"
 import { spawnSync } from "node:child_process"
 import * as Launcher from "./Launcher.ts"
 import { endsWithin, idleProcess, startOf } from "./Processes.ts"
-import { standInBrowser } from "./StandInBrowser.ts"
+import { buildStandInsFirst, standInBrowser } from "./StandInBrowser.ts"
+
+buildStandInsFirst()
 
 /**
  * A launch as `Launcher.start` gives one, with its processes as given, each

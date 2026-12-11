@@ -11,9 +11,11 @@ import * as Page from "../src/Page.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
 import { killChild, recordedKills, stillStarted } from "./Processes.ts"
-import { standInBrowser } from "./StandInBrowser.ts"
+import { buildStandInsFirst, standInBrowser } from "./StandInBrowser.ts"
 import { makeTestServer } from "./TestServer.ts"
 import { isXrioBrowser } from "./XrioBrowser.ts"
+
+buildStandInsFirst()
 
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 const screen = { width: 1920, height: 1080 }

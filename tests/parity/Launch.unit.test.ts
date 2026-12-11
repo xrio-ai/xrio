@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Browser, Connection } from "@xrio-dev/driver"
 import { makeFakeBrowser } from "@xrio-dev/driver/test/FakeBrowser"
-import { standInBrowser } from "@xrio-dev/driver/test/StandInBrowser"
+import { buildStandInsFirst, standInBrowser } from "@xrio-dev/driver/test/StandInBrowser"
 import {
   Cause,
   Clock,
@@ -37,6 +37,8 @@ import {
   removeProfile,
   running
 } from "./Launch.ts"
+
+buildStandInsFirst()
 
 /** A process of the test's own that ends after `lifetime` milliseconds. */
 const sleeper = Effect.fn("sleeper")(function*(lifetime: number) {

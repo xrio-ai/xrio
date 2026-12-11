@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { standInBrowser } from "@xrio-dev/driver/test/StandInBrowser"
+import { buildStandInsFirst, standInBrowser } from "@xrio-dev/driver/test/StandInBrowser"
 import { Effect } from "effect"
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -10,6 +10,8 @@ import type { ProvidedContext } from "vitest"
 import { askBuild, noPersonaAnswer, skipReason } from "./NoPersona.ts"
 import { provideBuildAnswer, setup } from "./NoPersonaSetup.ts"
 import { skipAllBy } from "./PersonaSkips.ts"
+
+buildStandInsFirst()
 
 // The refusal carried from the setup to a block's skip, as on a build that
 // applies no Persona where Personas are not expected: the setup asks a stand-in

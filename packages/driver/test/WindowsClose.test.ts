@@ -12,7 +12,9 @@ import { dirname } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
-import { standInBrowser } from "./StandInBrowser.ts"
+import { buildStandInsFirst, standInBrowser } from "./StandInBrowser.ts"
+
+buildStandInsFirst()
 
 const options: Browser.LaunchOptions = {
   executablePath: "",

@@ -8,7 +8,9 @@ import { spawnSync } from "node:child_process"
 import { statSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { nodeProgram, windowsPrograms } from "./StandInBrowser.ts"
+import { buildStandInsFirst, nodeProgram, windowsPrograms } from "./StandInBrowser.ts"
+
+buildStandInsFirst()
 
 /** A builder that writes the file `running` in its folder once it runs, then runs in it until it is ended. */
 const runs = () => ["-e", "require('node:fs').writeFileSync('running', ''); setInterval(() => {}, 60000)"]

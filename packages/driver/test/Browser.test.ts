@@ -37,7 +37,9 @@ import {
   statusWithSeccomp,
   unrestrictedHost
 } from "./RestrictedHost.ts"
-import { browserScript, nodeProgram, standInBrowser } from "./StandInBrowser.ts"
+import { browserScript, buildStandInsFirst, nodeProgram, standInBrowser } from "./StandInBrowser.ts"
+
+buildStandInsFirst()
 
 /**
  * Whether this system starts no shell script by its `#!` line, as Windows
