@@ -21,6 +21,7 @@ import {
   cleanedJsonLine,
   failToStart,
   failWith,
+  heldPath,
   jsonLogger,
   jsonText,
   printableLine,
@@ -514,6 +515,28 @@ describe("xrio's own text", () => {
     Effect.gen(function*() {
       const { stderr } = yield* written(warn(`No Screenshot written for ${named}`))
       assert.strictEqual(stderr, `xrio: No Screenshot written for https://shop.example/p${cut}\n`)
+    }))
+
+  it.effect("writes a path xrio holds whole and escaped, past the cut of a URL's secrets and the arguments' cut, and cleans the rest of its line", () =>
+    Effect.gen(function*() {
+      // A Windows path's drive reads as a URL's scheme, so the line's cleaning would cut the path at its `#` and `?`.
+      for (const path of ["C:\\Keys#2026\\clients?old.key", "C:/Keys#2026/clients.key"]) {
+        const { stderr } = yield* written(
+          warn(["a new key is in ", heldPath(path), `, of mode 0600, and ${named} too`]).pipe(
+            Effect.provideService(ArgumentsCut, argumentsCut(["key", "new", path]))
+          )
+        )
+        assert.strictEqual(
+          stderr,
+          `xrio: a new key is in ${printableLine(path)}, of mode 0600, and https://shop.example/p${cut}\n`,
+          path
+        )
+      }
+      // A control character in the path is escaped, as in any line of xrio's.
+      const { stderr } = yield* written(warn([heldPath("/keys/a\nb\u001b[2J"), " is taken"]))
+      assert.strictEqual(stderr, `xrio: ${printableLine("/keys/a\nb\u001b[2J")} is taken\n`)
+      assert.notInclude(stderr, "\u001b")
+      assert.strictEqual(stderr.split("\n").length, 2)
     }))
 
   it.effect("cuts an argument the command line gave in a raw form, a tab after its scheme, where a message quotes it", () =>

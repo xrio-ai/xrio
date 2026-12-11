@@ -828,13 +828,51 @@ export const failToStart = Effect.fn("Output.failToStart")(
 export const endWith = (message: string, code: number) => failToStart(message, randomUUID(), false, code)
 
 /**
- * Writes `message` as a line of `xrio`'s on standard error, as a warning that
- * does not end the fetch. When standard error cannot take it, it fails with
- * `Exit` as for an internal failure, as `writeLine` does, for a caller that
- * must go on regardless to let go of.
+ * A path `xrio` holds, as a part of a line of its own ({@link OwnLine}): a
+ * local file's name it made, or was given as the file to write, never a URL
+ * it fetched. It is written whole, escaped as `printableLine` escapes it, and
+ * not cleaned of what reads as a URL's secrets: the cleaning reads any
+ * `word:` as a scheme, so a Windows path's drive, as `C:`, would otherwise
+ * cut the path at its first `#` or `?`, and the user could not find what was
+ * or was not written. The rest of the line is cleaned as before.
  */
-export const warn = Effect.fn("Output.warn")(function*(message: string) {
-  yield* writeLine("stderr", `xrio: ${yield* cleanedOwnText(message, (text) => printableMessage(text, false))}`)
+export interface HeldPath {
+  readonly _tag: "HeldPath"
+  readonly path: string
+}
+
+/** `path` as a path `xrio` holds ({@link HeldPath}). */
+export const heldPath = (path: string): HeldPath => ({ _tag: "HeldPath", path })
+
+/**
+ * A line of `xrio`'s own: a text, cleaned as a whole, or parts, each text
+ * cleaned by itself and each path it holds ({@link HeldPath}) written whole.
+ */
+export type OwnLine = string | ReadonlyArray<string | HeldPath>
+
+/** `line` as it reads before it is cleaned or escaped, each path in its place. */
+export const ownLineText = (line: OwnLine): string =>
+  typeof line === "string" ? line : line.map((part) => typeof part === "string" ? part : part.path).join("")
+
+/** A text of `xrio`'s own as it reaches the terminal on one line (`printableMessage`). */
+const onOneLineShown = (text: string) => printableMessage(text, false)
+
+/**
+ * Writes `message` as a line of `xrio`'s on standard error, as a warning that
+ * does not end the fetch: a text cleaned as {@link cleanedOwnText} cleans
+ * one, or, for a line in parts, each text so, and each path it holds escaped
+ * by `printableLine` alone, with neither the line's cleaning nor the
+ * arguments' cut ({@link ArgumentsCut}) reaching it. When standard error
+ * cannot take it, it fails with `Exit` as for an internal failure, as
+ * `writeLine` does, for a caller that must go on regardless to let go of.
+ */
+export const warn = Effect.fn("Output.warn")(function*(message: OwnLine) {
+  const parts = typeof message === "string" ? [message] : message
+  const written = yield* Effect.forEach(
+    parts,
+    (part) => typeof part === "string" ? cleanedOwnText(part, onOneLineShown) : Effect.succeed(printableLine(part.path))
+  )
+  yield* writeLine("stderr", `xrio: ${written.join("")}`)
 })
 
 /**

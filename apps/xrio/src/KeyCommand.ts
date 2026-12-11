@@ -16,7 +16,7 @@ import {
   sharedReason,
   workingDirectory
 } from "./FolderLookup.ts"
-import { warn } from "./Output.ts"
+import { heldPath, type OwnLine, warn } from "./Output.ts"
 import { sameEntry } from "./PrivateFile.ts"
 
 /** Something is at the path named already, a symbolic link included: `xrio key new` writes a new file only. */
@@ -140,25 +140,30 @@ export interface Written {
 
 /**
  * What `left` holds, in words for a line of its own, so that what `xrio`'s
- * output cuts from a line that names the target, as from a `?` after what
- * reads as a URL's scheme to the line's end, never takes it: told after the
- * line of how the writing ended, or alone, for a run interrupted, or ended
- * by a defect, before its link's step ended. `undefined` when nothing is
- * left.
+ * output cuts from the line before it, as a system's reason cut from a `?`
+ * after what reads as a URL's scheme, never takes it: told after the line
+ * of how the writing ended, or alone, for a run interrupted, or ended by a
+ * defect, before its link's step ended. The folder, which the writing made,
+ * is a path `xrio` holds (`heldPath`), written whole. `undefined` when
+ * nothing is left.
  */
-export const leftWords = (left: Leftover | undefined): string | undefined =>
+export const leftWords = (left: Leftover | undefined): OwnLine | undefined =>
   left === undefined
     ? undefined
     : left.file === undefined
-    ? `an empty folder is left in ${left.folder}: remove it`
+    ? ["an empty folder is left in ", heldPath(left.folder), ": remove it"]
     : left.file === "the key"
-    ? `a copy of the new key is left in ${left.folder}/key: remove it and its folder`
+    ? ["a copy of the new key is left in ", heldPath(`${left.folder}/key`), ": remove it and its folder"]
     : left.file === "part of the key"
-    ? `a file that may hold part of the new key is left in ${left.folder}/key: remove it and its folder`
-    : `an empty file is left in ${left.folder}/key: remove it and its folder`
+    ? [
+      "a file that may hold part of the new key is left in ",
+      heldPath(`${left.folder}/key`),
+      ": remove it and its folder"
+    ]
+    : ["an empty file is left in ", heldPath(`${left.folder}/key`), ": remove it and its folder"]
 
 /** `message` as a line of `xrio`'s on standard error, told when it can be: standard error refusing it changes nothing. */
-const tell = (message: string) => warn(message).pipe(Effect.catchTag("Exit", () => Effect.void))
+const tell = (message: OwnLine) => warn(message).pipe(Effect.catchTag("Exit", () => Effect.void))
 
 /**
  * A step of the path's rule that could not be taken (`FolderLookup`), as
@@ -405,37 +410,46 @@ const write = Effect.fn("KeyCommand.writeKeyToNewFile")(
  * as `shown`, where the file is linked once the lookup reached its folder;
  * a key not written named as given, since nothing was put anywhere; and
  * what the writing left beside it, as a line of its own (`leftWords`), none
- * when nothing stays.
+ * when nothing stays. The file, as given or as linked, is a path `xrio`
+ * holds (`heldPath`): written whole, past both the cleaning of a URL's
+ * secrets and the arguments' cut, though the user gave it on the command
+ * line, since it is the file they asked to write, a path and not a secret,
+ * and they need it whole to find what was or was not written. A system's
+ * reason is cleaned as before, so a path inside it may still be cut.
  */
 export const reportOf = (
   written: Written,
   file: string,
   shown: string
-): { readonly message: string; readonly leftLine: string | undefined; readonly code: number } => {
+): { readonly message: OwnLine; readonly leftLine: OwnLine | undefined; readonly code: number } => {
   const leftLine = leftWords(written.left)
   const { outcome } = written
   if (Result.isSuccess(outcome)) {
     return leftLine === undefined
-      ? { message: `a new key is in ${shown}, of mode 0600; it is written nowhere else`, leftLine, code: 0 }
-      : { message: `a new key is in ${shown}, of mode 0600`, leftLine, code: exitCodes.internal }
+      ? {
+        message: ["a new key is in ", heldPath(shown), ", of mode 0600; it is written nowhere else"],
+        leftLine,
+        code: 0
+      }
+      : { message: ["a new key is in ", heldPath(shown), ", of mode 0600"], leftLine, code: exitCodes.internal }
   }
   const error = outcome.failure
   switch (error._tag) {
     case "PathTaken":
       return {
-        message: `${shown} is taken: xrio key new writes a new file only, and changed nothing there`,
+        message: [heldPath(shown), " is taken: xrio key new writes a new file only, and changed nothing there"],
         leftLine,
         code: leftLine === undefined ? usageError : exitCodes.internal
       }
     case "KeyNotWritten":
       return {
-        message: `no key written to ${file}: ${error.reason}; nothing is put there`,
+        message: ["no key written to ", heldPath(file), `: ${error.reason}; nothing is put there`],
         leftLine,
         code: exitCodes.internal
       }
     default:
       return {
-        message: `${shown} may not hold the new key: ${error.reason}; remove it, and run xrio key new again`,
+        message: [heldPath(shown), ` may not hold the new key: ${error.reason}; remove it, and run xrio key new again`],
         leftLine,
         code: exitCodes.internal
       }
