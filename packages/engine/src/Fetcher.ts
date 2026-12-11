@@ -669,7 +669,7 @@ export class Fetcher extends Context.Service<Fetcher, {
 // Shares of a request's time: at most this much for checking the Session's
 // Exit IP, which the Session can do without; and this much kept, once the
 // wait for the page ends, for reading and rendering it, beside the time a
-// Screenshot keeps (see `pageDeadline`); a refused page's Formats must be
+// Screenshot keeps (see `pageTimeMs`); a refused page's Formats must be
 // made before its last half (see `refusedPageDeadline`).
 const checkShare = 0.3
 const renderShare = 0.1
@@ -2352,15 +2352,22 @@ export const failedOnItsExit = (error: Page.NavigationError): boolean =>
 const toldNothingOfItsSite = (error: Page.NavigationError): boolean => error.download || failedOnItsExit(error)
 
 /**
+ * How long, in milliseconds from its start, the request's time for its page
+ * lasts: `timeoutMs`, less what reading and rendering keep, and less what
+ * drawing its Screenshot keeps when it asks for one (`screenshotTimeMs`, at
+ * most half of `timeoutMs`), so that every wait of the page, a block's
+ * included, ends with time left to draw it.
+ */
+export const pageTimeMs = (request: Pick<FetchRequest, "screenshot" | "timeoutMs">): number =>
+  request.timeoutMs * (1 - renderShare) - Screenshot.timeKept(request)
+
+/**
  * When the request's time for its page ends, in milliseconds on the
- * monotonic clock (`Monotonic`), as `startedAt` is: `timeoutMs` past `startedAt`,
- * less what reading and rendering keep, and less what drawing its Screenshot
- * keeps when it asks for one (`screenshotTimeMs`, at most half of
- * `timeoutMs`), so that every wait of the page, a block's included, ends with
- * time left to draw it.
+ * monotonic clock (`Monotonic`), as `startedAt` is: its `pageTimeMs` past
+ * `startedAt`.
  */
 const pageDeadline = (request: FetchRequest, startedAt: Monotonic.Moment) =>
-  Monotonic.after(startedAt, request.timeoutMs * (1 - renderShare) - Screenshot.timeKept(request))
+  Monotonic.after(startedAt, pageTimeMs(request))
 
 /**
  * When a refused page's Formats must be made by, for `Blocked`: `timeoutMs`

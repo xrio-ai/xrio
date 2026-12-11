@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert } from "@effect/vitest"
 import { type Block, inflatingPdfOf, layOut, pdfOf } from "@xrio-dev/content/test/Pdfs"
 import { Browser, Png } from "@xrio-dev/driver"
-import { Context, Effect, FileSystem, Layer, Logger, References, Schema, Scope } from "effect"
+import { Context, Duration, Effect, FileSystem, Layer, Logger, References, Schema, Scope } from "effect"
 import { createServer } from "node:http"
 import { FetchRequest, type FetchResponse, maxFormatsLength, Screenshot } from "xrio-contract"
 import type { BrowserLimitsSettings } from "../src/BrowserHealth.ts"
@@ -619,7 +619,9 @@ export const berlinDatabase = temporaryFile(maxMindDb([["93.184.216.0/24", {
  * else this process's, its location database `locationDatabase`, or else
  * a new `berlinDatabase`, keeping its state in `stateDirectory`, or else
  * a new directory, and taking cached results only when a request asks. Its
- * Guard opens loopback, where local sites stand in for the web.
+ * browser's launch waits `startTimeout` for it to answer, or else the
+ * driver's own limit. Its Guard opens loopback, where local sites stand in
+ * for the web.
  */
 export const engineLayer = (options: {
   readonly echoEndpoint: string
@@ -633,13 +635,15 @@ export const engineLayer = (options: {
   readonly environment?: Readonly<Record<string, string>>
   readonly locationDatabase?: string
   readonly browserLimits?: BrowserLimitsSettings
+  readonly startTimeout?: Duration.Input
 }) =>
   Layer.unwrap(Effect.gen(function*() {
     return Engine.layer({
       browser: {
         executablePath: options.browser ?? executablePath ?? "",
         screen: { width: 1920, height: 1080 },
-        environment: options.environment ?? Browser.environmentFrom(process.env)
+        environment: options.environment ?? Browser.environmentFrom(process.env),
+        ...(options.startTimeout === undefined ? {} : { startTimeout: options.startTimeout })
       },
       locationDatabase: options.locationDatabase ?? (yield* berlinDatabase),
       stateDirectory: options.stateDirectory ?? (yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()),

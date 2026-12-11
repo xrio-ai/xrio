@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
+import { Connection } from "@xrio-dev/driver"
 import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer } from "effect"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
@@ -309,30 +310,35 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             response.writeHead(200, { "content-type": "text/plain" }).end("ip=93.184.216.34\nloc=de\n")
           })
           const trace = `http://127.0.0.1:${yield* listen(tracing, new Set())}/trace`
-          // The Fetch's page is opened only after 9 s, as a browser slow to answer would open it: past the page's
-          // deadline, 8 s in, and within the Fetch's time, so that its turn among its Site's requests finds no time
-          // left, which no limit of the Site's made.
+          // 20 s, scaled for a slower build up to the time the browser is given to answer one command, which the
+          // page's opening is held for: held past it, the opening would end the Fetch as the Engine's own failure.
+          const fetchRequest = yield* request({
+            url: `${origin}/article`,
+            mode: "headless",
+            timeoutMs: Math.min(20_000 * timeScale, Duration.toMillis(Connection.defaultTimeout)),
+            screenshot: { area: "page" }
+          })
+          // The page's deadline, as the Fetcher sets it: the Fetch's time less what reading and rendering keep,
+          // and less what a Screenshot of the whole page keeps, half the time up to a whole page's own time, which
+          // no time scale changes: 8 s in at 20 s, and 15 s in at 30 s.
+          const deadlineMs = Fetcher.pageTimeMs(fetchRequest)
+          // The Fetch's page is opened only past that deadline, as a browser slow to answer would open it, and
+          // within the Fetch's time, so that its turn among its Site's requests finds no time left, which no limit
+          // of the Site's made.
           const wrapper = yield* browserReadingThrough(directory, [
             "my $slowed = 0;",
             "while (my $message = <STDIN>) {",
             String.raw`  if (!$slowed && -e $ARGV[0] && $message =~ /"method":"Target\.createTarget"/) {`,
             "    $slowed = 1;",
-            `    sleep ${9 * timeScale};`,
+            `    sleep ${Math.ceil(deadlineMs / 1_000) + timeScale};`,
             "  }",
             "  print $message;",
             "}"
           ], checked)
           const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: trace }))
-          // 20 s, of which a Screenshot of the whole page keeps half, and reading and rendering a tenth: the page's
-          // deadline is 8 s in.
           const error = yield* Effect.flip(
             Context.get(engine, Fetcher.Fetcher).fetch(
-              yield* request({
-                url: `${origin}/article`,
-                mode: "headless",
-                timeoutMs: 20_000 * timeScale,
-                screenshot: { area: "page" }
-              }),
+              fetchRequest,
               { pageHeld: (timeout) => ({ _tag: "HeldBySite" as const, timeout }) }
             )
           )

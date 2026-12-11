@@ -26,7 +26,7 @@ describe.runIf(process.platform === "win32")("a browser's stop on Windows withou
           `${decoys};${process.env["PATH"] ?? ""}`,
           withFfi(undefined, Effect.flip(Effect.scoped(Browser.launch(launchOptions(browser, "5 seconds")))))
         )
-        assert.include(error.message, "did not answer after starting")
+        assert.include(error.message, "did not answer within 5s of starting")
         const id = started()
         assert.isDefined(id, "the browser did not write its id")
         assert.isFalse(running(id), "the browser still runs")
