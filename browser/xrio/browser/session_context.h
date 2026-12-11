@@ -32,6 +32,20 @@ CONTENT_EXPORT void MarkSessionContext(
     content::BrowserContext& context,
     const base::FilePath& user_data_directory);
 
+// Deletes what earlier runs of the browser left of their Sessions' storage
+// in `user_data_directory`: the directories of Sessions still open when a
+// browser crashed or was killed, and, on Windows, of those open when it
+// closed, which it could not delete while its own processes held their
+// files; and the empty files ended Sessions leave. Called once as the browser
+// starts, before any Session exists. It deletes on a task of its own,
+// queued now, and does so again for about a minute, so that what a process
+// of the earlier run still holds on Windows, or writes again as it ends,
+// goes too; it leaves the directories of the Sessions marked meanwhile.
+// Through a Sessions' directory that is a link, or a junction on Windows, it
+// deletes nothing.
+CONTENT_EXPORT void DeleteStorageOfEarlierRuns(
+    const base::FilePath& user_data_directory);
+
 // Whether a BrowserContext is a Session's. It is off the record and keeps
 // nothing once the Session ends, as incognito does, but must look like a
 // regular profile to its pages, so the incognito branches a page can observe
