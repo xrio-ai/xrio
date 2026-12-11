@@ -85,18 +85,28 @@ const watchSender = () => {
 type Sender = ReturnType<typeof watchSender>
 
 /**
- * Moves the test clock on by `by` once the sender is neither looking at the
- * outbox nor sending, waiting in real time for that for up to 30 seconds. A
- * try under way as the clock moves past its longest time, 30 seconds, ends
- * as failed, whether or not its request has reached the receiver, and the
- * receiver then counts one try fewer than the case waits for: so a step of a
- * minute is taken only between tries, however slow the machine. A delivery
- * the look gave out whose try has not begun by the step begins none, as its
- * lease has too little left, and is given out again once that runs out, with
- * no try counted.
+ * The longest step of the test clock: less than a try's longest time, 30
+ * seconds, by as much again. `TestClock.adjust` moves the clock to each
+ * sleep it passes in turn, and lets the fibers that sleep wakes run before
+ * it goes on: so the sender's look, every second, can begin a try within a
+ * step, which the rest of the step must not carry past the try's end, or
+ * the try ends as failed without its request, and the receiver counts one
+ * try fewer than the outbox.
+ */
+const longestStep = Duration.seconds(15)
+
+/**
+ * Moves the test clock on by `by`, at most `longestStep`, once the sender is
+ * neither looking at the outbox nor sending, waiting in real time for that
+ * for up to 30 seconds: so that a try begun in the step before, which has
+ * more than 15 seconds left as that step ends, has ended before this one
+ * moves the clock again, however slow the machine.
  */
 const step = (sender: Sender, by: Duration.Input) =>
   Effect.gen(function*() {
+    if (Duration.isGreaterThan(Duration.fromInputUnsafe(by), longestStep)) {
+      return yield* Effect.die(new Error("a step of the test clock longer than 15 seconds"))
+    }
     for (let waited = 0; sender.busy(); waited++) {
       if (waited === 3_000) return yield* Effect.die(new Error("the webhook sender still busy after 30 s"))
       yield* realPause
@@ -166,7 +176,7 @@ describe("Engine, a Crawl's webhook", () => {
         yield* crawler.cancel(crawl)
         yield* until(sender, () => received.length === 3, 60)
         // A removal's pass a minute past the Crawl's time leaves it, its delivery pending.
-        yield* step(sender, "1 minute")
+        for (let quarter = 0; quarter < 4; quarter++) yield* step(sender, longestStep)
         assert.deepStrictEqual(columnsHolding(database, secretText), ["crawl_webhooks.secret"])
 
         // Taken at its next try, two minutes after the third; then the next pass removes the Crawl and its secret.
@@ -203,9 +213,9 @@ describe("Engine, a Crawl's webhook", () => {
         const jobs = Context.get(built, Jobs.Jobs)
         const crawl = yield* crawler.submit(crawlWithWebhookTo(`http://127.0.0.1:${port}/hook`))
         // Its end, the one delivery, refused at each of its 8 tries, the last 3 hours, 42 minutes and 35 seconds of
-        // waits after the first; looked at a minute at a time.
+        // waits after the first; looked at 15 seconds at a time.
         yield* crawler.cancel(crawl)
-        yield* until(sender, () => received.length === maxWebhookTries, 300, "1 minute")
+        yield* until(sender, () => received.length === maxWebhookTries, 1_200, longestStep)
         // The tracer saw each try, so that the steps waited for them.
         assert.isAtLeast(sender.delivered(), maxWebhookTries)
         // Given up once its last try is settled, which the Crawl's summary, as the job routes read it, then says.
