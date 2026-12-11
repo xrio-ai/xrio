@@ -520,8 +520,8 @@ describe("autoUpdate", () => {
           )
         )
         assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)), library)
-        // Refused once, then tried again and done.
-        assert.strictEqual(renames, 2)
+        // Refused once, then tried again until done: Windows may refuse the next tries too, as a scanner's hold does.
+        assert.isAtLeast(renames, 2)
         assert.strictEqual(
           Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
           library
@@ -1487,7 +1487,24 @@ describe("autoUpdate", () => {
       return Effect.gen(function*() {
         const { directory } = yield* withDefault(library)
         const { asked, list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
-        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
+        // The install held once the default file names the new build, until the test lets it go: the default is read
+        // then, before the install returns and its warning is told.
+        const fileSystem = yield* FileSystem.FileSystem
+        const reached = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const holding: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            basename(to) === defaultName
+              ? Effect.andThen(
+                fileSystem.rename(from, to),
+                Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(release))
+              )
+              : fileSystem.rename(from, to)
+        }
+        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)).pipe(
+          Effect.provideService(FileSystem.FileSystem, holding)
+        )
         const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, yield* stateFolder()) }
         const checked = yield* Effect.forkChild(
           ReleaseCheck.run(releaseCheck, {
@@ -1500,17 +1517,15 @@ describe("autoUpdate", () => {
             trusting()
           )
         )
+        yield* Deferred.await(reached)
+        assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, later)
+        // The build is the default, and the install has not returned: nothing is told of it yet.
+        const installed = (line: string) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`)
+        assert.isFalse(logged.some(installed), String(logged))
+        yield* Deferred.succeed(release, undefined)
+        // Told once the install has returned, which is after it makes the build the default: waited for.
         yield* until(
-          Effect.map(
-            BrowserBuilds.current(directory, releaseRuns),
-            (now) => Option.getOrUndefined(now)?.version === later
-          ),
-          "the install"
-        )
-        // Told once the install has returned, which is after it makes the build the default: waited for, as the
-        // install's last step can still be running when the default is read.
-        yield* until(
-          Effect.sync(() => logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`))),
+          Effect.sync(() => logged.some(installed)),
           "the install's warning"
         )
         assert.include(asked, `/${later}.tar.gz`)
