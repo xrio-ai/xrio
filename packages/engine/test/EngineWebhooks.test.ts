@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Context, Duration, Effect, Layer, Schema } from "effect"
+import { Context, Duration, Effect, type Exit, Layer, Schema, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -54,32 +54,51 @@ const columnsHolding = (file: string, text: string): ReadonlyArray<string> => {
 const realPause = Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 10)))
 
 /**
- * Whether the database at `file` holds a delivery given out for a try that
- * has not been settled: one under a lease.
+ * The Engine's webhook sender as a tracer sees it: `busy` while it looks at
+ * the outbox (`WebhookSender.look`) or a delivery is being sent, from its try
+ * begun to its settling (`WebhookSender.deliver`); and how many it sent.
+ * Read in the test's own process, so that nothing opens the database beside
+ * the Engine, whose wait for a lock runs on the test clock.
  */
-const tryUnderWay = (file: string) => {
-  const database = new DatabaseSync(file, { readOnly: true })
-  try {
-    const leased = database.prepare("SELECT COUNT(*) AS rows FROM webhook_deliveries WHERE lease IS NOT NULL").get()
-    return Number(leased?.["rows"]) > 0
-  } finally {
-    database.close()
-  }
+const watchSender = () => {
+  let open = 0
+  let delivered = 0
+  const tracer = Tracer.make({
+    span: (options) => {
+      const span = Tracer.nativeTracer.span(options)
+      if (options.name !== "WebhookSender.look" && options.name !== "WebhookSender.deliver") return span
+      open += 1
+      if (options.name === "WebhookSender.deliver") delivered += 1
+      const end = span.end.bind(span)
+      Object.assign(span, {
+        end: (endTime: bigint, exit: Exit.Exit<unknown, unknown>) => {
+          open -= 1
+          end(endTime, exit)
+        }
+      })
+      return span
+    }
+  })
+  return { tracer, busy: () => open > 0, delivered: () => delivered }
 }
 
+type Sender = ReturnType<typeof watchSender>
+
 /**
- * Moves the test clock on by `by` once no delivery's try is under way, as
- * the database at `file` holds them, waiting in real time for that for up to
- * 30 seconds. A try under way as the clock moves past its longest time, 30
- * seconds, ends as failed, whether or not its request has reached the
- * receiver, and the receiver then counts one try fewer than the case waits
- * for: so a step of a minute is taken only between tries, however slow the
- * machine. A try due is begun by the sender's look, which the step wakes.
+ * Moves the test clock on by `by` once the sender is neither looking at the
+ * outbox nor sending, waiting in real time for that for up to 30 seconds. A
+ * try under way as the clock moves past its longest time, 30 seconds, ends
+ * as failed, whether or not its request has reached the receiver, and the
+ * receiver then counts one try fewer than the case waits for: so a step of a
+ * minute is taken only between tries, however slow the machine. A delivery
+ * the look gave out whose try has not begun by the step begins none, as its
+ * lease has too little left, and is given out again once that runs out, with
+ * no try counted.
  */
-const step = (file: string, by: Duration.Input) =>
+const step = (sender: Sender, by: Duration.Input) =>
   Effect.gen(function*() {
-    for (let waited = 0; tryUnderWay(file); waited++) {
-      if (waited === 3_000) return yield* Effect.die(new Error("a delivery's try still under way after 30 s"))
+    for (let waited = 0; sender.busy(); waited++) {
+      if (waited === 3_000) return yield* Effect.die(new Error("the webhook sender still busy after 30 s"))
       yield* realPause
     }
     yield* TestClock.adjust(by)
@@ -88,14 +107,14 @@ const step = (file: string, by: Duration.Input) =>
 
 /**
  * Moves the test clock on `by` at a time, a second unless given, each step
- * once the database at `file` holds no try under way or due, until `done`
- * holds, for at most `most` steps.
+ * once the sender is neither looking nor sending, until `done` holds, for at
+ * most `most` steps.
  */
-const until = (file: string, done: () => boolean, most: number, by: Duration.Input = "1 second") =>
+const until = (sender: Sender, done: () => boolean, most: number, by: Duration.Input = "1 second") =>
   Effect.gen(function*() {
     for (let count = 0; !done(); count++) {
       if (count === most) return yield* Effect.die(new Error(`not done within ${most} steps`))
-      yield* step(file, by)
+      yield* step(sender, by)
     }
     return undefined
   })
@@ -103,9 +122,10 @@ const until = (file: string, done: () => boolean, most: number, by: Duration.Inp
 /**
  * A whole Engine on the stand-in browser, on a state directory of its own,
  * whose job queue runs no page, and whose webhooks' list opens 127.0.0.1;
- * its ended jobs kept for `keepEndedForMs`.
+ * its ended jobs kept for `keepEndedForMs`, and its sender watched by
+ * `sender`.
  */
-const engineOn = (stateDirectory: string, keepEndedForMs: number) =>
+const engineOn = (stateDirectory: string, keepEndedForMs: number, sender: Sender) =>
   Effect.gen(function*() {
     const browser = yield* makeStandInBrowser()
     return yield* Layer.build(Engine.layer({
@@ -116,7 +136,7 @@ const engineOn = (stateDirectory: string, keepEndedForMs: number) =>
       allow: [],
       jobs: { concurrency: 0, keepEndedForMs },
       webhooks: { allow: ["127.0.0.1"] }
-    }))
+    })).pipe(Effect.withTracer(sender.tracer))
   })
 
 /** A Crawl of a site the Engine never fetches, here, with a webhook to `url`. */
@@ -135,7 +155,8 @@ describe("Engine, a Crawl's webhook", () => {
         const stateDirectory = yield* newStateDirectory
         const database = join(stateDirectory, Storage.databaseFile)
         // An ended Crawl is past its time at once.
-        const built = yield* engineOn(stateDirectory, 0)
+        const sender = watchSender()
+        const built = yield* engineOn(stateDirectory, 0, sender)
         const crawler = Context.get(built, Crawler.Crawler)
         const crawl = yield* crawler.submit(crawlWithWebhookTo(`http://127.0.0.1:${port}/hook?token=t`))
         // Kept once, beside the Crawl, and nowhere else in the database.
@@ -143,15 +164,15 @@ describe("Engine, a Crawl's webhook", () => {
 
         // Its end, which the receiver refuses: tried at once, then 5 and 30 seconds after.
         yield* crawler.cancel(crawl)
-        yield* until(database, () => received.length === 3, 60)
+        yield* until(sender, () => received.length === 3, 60)
         // A removal's pass a minute past the Crawl's time leaves it, its delivery pending.
-        yield* step(database, "1 minute")
+        yield* step(sender, "1 minute")
         assert.deepStrictEqual(columnsHolding(database, secretText), ["crawl_webhooks.secret"])
 
         // Taken at its next try, two minutes after the third; then the next pass removes the Crawl and its secret.
         takes = true
-        yield* until(database, () => received.length === 4, 180)
-        yield* until(database, () => columnsHolding(database, secretText).length === 0, 120)
+        yield* until(sender, () => received.length === 4, 180)
+        yield* until(sender, () => columnsHolding(database, secretText).length === 0, 120)
         assert.deepStrictEqual(columnsHolding(database, crawl), [])
 
         // Each try the same delivery, to the URL's path and query, signed, of the Crawl's end.
@@ -176,21 +197,22 @@ describe("Engine, a Crawl's webhook", () => {
         yield* TestClock.setTime(Date.parse("2026-12-02T12:00:00Z"))
         const { port, received } = yield* makeReceiver(() => 503)
         // Kept for the default 7 days once ended, so that its summary is read after its delivery is given up.
-        const stateDirectory = yield* newStateDirectory
-        const database = join(stateDirectory, Storage.databaseFile)
-        const built = yield* engineOn(stateDirectory, defaultJobRetentionMs)
+        const sender = watchSender()
+        const built = yield* engineOn(yield* newStateDirectory, defaultJobRetentionMs, sender)
         const crawler = Context.get(built, Crawler.Crawler)
         const jobs = Context.get(built, Jobs.Jobs)
         const crawl = yield* crawler.submit(crawlWithWebhookTo(`http://127.0.0.1:${port}/hook`))
         // Its end, the one delivery, refused at each of its 8 tries, the last 3 hours, 42 minutes and 35 seconds of
         // waits after the first; looked at a minute at a time.
         yield* crawler.cancel(crawl)
-        yield* until(database, () => received.length === maxWebhookTries, 300, "1 minute")
+        yield* until(sender, () => received.length === maxWebhookTries, 300, "1 minute")
+        // The tracer saw each try, so that the steps waited for them.
+        assert.isAtLeast(sender.delivered(), maxWebhookTries)
         // Given up once its last try is settled, which the Crawl's summary, as the job routes read it, then says.
         const summaryOf = Effect.map(jobs.get(crawl), (job) => job.kind === "crawl" ? job.webhook : undefined)
         let summary = yield* summaryOf
         for (let second = 0; summary?.givenUp !== 1 && second < 30; second++) {
-          yield* step(database, "1 second")
+          yield* step(sender, "1 second")
           summary = yield* summaryOf
         }
         assert.deepStrictEqual(summary, { settledThrough: 1, givenUp: 1, pending: false })
