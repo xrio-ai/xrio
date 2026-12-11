@@ -410,6 +410,9 @@ const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
   )
 
 describe("autoUpdate", () => {
+  // Each case that installs a build runs on the live clock. On Windows, an install waits out a rename the system
+  // refuses while another program holds a file in the build's folder (`BrowserBuilds.renameWhenFree`), as a scanner
+  // can just after the build has run, and its pauses would never end on the test clock `it.effect` gives.
   // Windows' builds, made once: the library's, the older and the later build's, and the library's rebuilt, whose
   // archive must differ from the library's, as a rebuild's does.
   beforeAll(async () => {
@@ -496,7 +499,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect(
+  it.live(
     "fetches the location database the list gives the build it installed, and logs it after the install",
     () => {
       const { layer, logged } = warnings()
@@ -532,7 +535,7 @@ describe("autoUpdate", () => {
     { timeout: caseLimit }
   )
 
-  it.effect(
+  it.live(
     "keeps the build it installed, and the database there, where the database fails its check, and says why",
     () => {
       const { annotations, layer, logged } = warnings()
@@ -573,7 +576,7 @@ describe("autoUpdate", () => {
     { timeout: caseLimit }
   )
 
-  it.effect(
+  it.live(
     "downloads no location database where the one there is newer than the build's, and logs that it kept it",
     () => {
       const { layer, logged } = warnings()
@@ -603,7 +606,7 @@ describe("autoUpdate", () => {
     { timeout: caseLimit }
   )
 
-  it.effect("fetches no location database where a setting names one, a file of the user's own", () => {
+  it.live("fetches no location database where a setting names one, a file of the user's own", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
@@ -620,7 +623,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect("fetches no location database where another install made another build the default meanwhile", () => {
+  it.live("fetches no location database where another install made another build the default meanwhile", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
@@ -832,7 +835,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect("downloads nothing where the default stands for the build already, as another install made it", () => {
+  it.live("downloads nothing where the default stands for the build already, as another install made it", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
       // The default stands for the build handed: the library's own, as another install made it.
@@ -853,7 +856,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect("installs a rebuild of the default's version, which the default does not stand for, beside it", () => {
+  it.live("installs a rebuild of the default's version, which the default does not stand for, beside it", () => {
     const { annotations, layer, logged } = warnings()
     return Effect.gen(function*() {
       // The default, the build of `library` the list gives second, installed before.
@@ -896,7 +899,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect("tries a rebuild of a version under a claim it tried another build of that version under already", () => {
+  it.live("tries a rebuild of a version under a claim it tried another build of that version under already", () => {
     const { layer } = warnings()
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
@@ -932,7 +935,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect(
+  it.live(
     "keeps a later rebuild made the default meanwhile in place of an earlier one, and installs a later over an earlier",
     () =>
       Effect.gen(function*() {
@@ -977,7 +980,7 @@ describe("autoUpdate", () => {
     { timeout: caseLimit }
   )
 
-  it.effect("installs nothing, and keeps the default, where the download fails its check, and says why", () => {
+  it.live("installs nothing, and keeps the default, where the download fails its check, and says why", () => {
     const { annotations, layer, logged } = warnings()
     return Effect.gen(function*() {
       const { directory, folder } = yield* withDefault(older)
@@ -1011,7 +1014,7 @@ describe("autoUpdate", () => {
   }, { timeout: caseLimit })
 
   // Where Sessions present Personas, as the Engine needs the build's library only there.
-  it.effect.skipIf(!SessionPool.presentsPersonasOn(process.platform))(
+  it.live.skipIf(!SessionPool.presentsPersonasOn(process.platform))(
     "logs why a build's Persona library was refused without what the decoder quoted of the file",
     () => {
       const { annotations, layer, logged } = warnings()
@@ -1080,7 +1083,7 @@ describe("autoUpdate", () => {
     { timeout: caseLimit }
   )
 
-  it.effect(
+  it.live(
     "logs which entry of this release's own Persona library it cannot read, and why, without the decoder's words",
     () => {
       const { annotations, layer, logged } = warnings()
@@ -1153,7 +1156,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect("keeps each list's attempts apart, so that another list's claim between asks for no archive again", () => {
+  it.live("keeps each list's attempts apart, so that another list's claim between asks for no archive again", () => {
     const { layer } = warnings()
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
@@ -1180,7 +1183,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect("downloads nothing, and says why, where the state directory cannot record the attempt", () => {
+  it.live("downloads nothing, and says why, where the state directory cannot record the attempt", () => {
     const { annotations, layer, logged } = warnings()
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
@@ -1202,7 +1205,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect(
+  it.live(
     "tries each build once under one claim, whichever builds are tried between, and two begins at once once",
     () => {
       const { layer } = warnings()
