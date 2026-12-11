@@ -12,11 +12,16 @@ import {
   lookUp,
   type LookupFailed,
   type Lookups,
+  partReadAsAnother,
+  partReadAsAnotherReason,
   type PathRefused,
   reaches,
   rootKey,
   rootOf,
   sharedReason,
+  standsElsewhere,
+  standsElsewhereReason,
+  wayRefusalOf,
   workingDirectory
 } from "./FolderLookup.ts"
 import { heldPath, type OwnLine, warn } from "./Output.ts"
@@ -290,7 +295,7 @@ const extendedForm = /^[\\/]{2}[?.][\\/]/u
  *   opens it, and so is a file's name that ends in a period or a space,
  *   which Windows drops and Node keeps;
  * - a folder on the way whose name ends in a period or a space is refused
- *   (`AccessList.readAsAnotherName`): within a longer path Windows keeps
+ *   (`partReadAsAnother`): within a longer path Windows keeps
  *   that end, and where the folder's own path ends there it drops it, so
  *   that the walk would judge another folder than the one written in;
  * - and its folder, with each folder above it, is judged (`folderOnWindows`).
@@ -312,13 +317,8 @@ const placeOnWindows = Effect.fn("KeyCommand.placeOnWindows")(function*(target: 
   if (problem !== undefined) return yield* refused(`${resolved}: ${problem}`)
   // A folder on the way whose name ends in a period or a space: Windows keeps that end within a longer path and drops
   // it where the folder's own path ends there, so the walk below would judge another folder than the one written in.
-  const dropped = resolved.slice(rootOf(resolved).length).split(win32.sep).find(AccessList.readAsAnotherName)
-  if (dropped !== undefined) {
-    return yield* refused(
-      `its part ${JSON.stringify(dropped)} ends in a period or a space, which Windows drops where the part ends a `
-        + "path, so that a folder on the way could not be read as itself: name it without that end"
-    )
-  }
+  const dropped = partReadAsAnother(resolved)
+  if (dropped !== undefined) return yield* refused(partReadAsAnotherReason(dropped))
   const folder = yield* folderOnWindows(win32.dirname(resolved))
   return { folder, placedAt: win32.join(folder, win32.basename(resolved)) }
 })
@@ -349,26 +349,28 @@ const folderOnWindows = Effect.fn("KeyCommand.folderOnWindows")(function*(folder
   const calls = yield* WindowsEntryCalls.Calls
   for (const each of foldersDownTo(folder)) {
     const read = yield* calls.read(each).pipe(Effect.mapError(unreadAt(each)))
-    if (read === undefined) return yield* refused(reasonOf("ENOENT", "look"))
-    if (read.reparsePoint) {
-      return yield* refused(
-        `${each} is a link or a junction, which xrio key new does not follow on Windows: give the path without links `
-          + "or junctions"
-      )
+    const refusal = wayRefusalOf(read, user, (list) => AccessList.changeListProblem(list, user, "Above"))
+    switch (refusal?._tag) {
+      case undefined:
+        break
+      case "Missing":
+        return yield* refused(reasonOf("ENOENT", "look"))
+      case "Link":
+        return yield* refused(
+          `${each} is a link or a junction, which xrio key new does not follow on Windows: give the path without `
+            + "links or junctions"
+        )
+      case "NotFolder":
+        return yield* refused(reasonOf("ENOTDIR", "look"))
+      case "Changeable":
+        return yield* refused(`${each}: ${refusal.why}: ${ownFolderAdvice}`)
+      default:
+        return refusal satisfies never
     }
-    if (read.kind !== "Folder") return yield* refused(reasonOf("ENOTDIR", "look"))
-    const why = AccessList.changeListProblem(read.list, user, "Above") ?? AccessList.wayOwnerProblemOf(read.owner, user)
-    if (why !== undefined) return yield* refused(`${each}: ${why}: ${ownFolderAdvice}`)
   }
   // A drive letter that stands for a folder, or names a share, resolves on another drive or share.
   const real = yield* attempt("look", () => realpath(folder))
-  if (rootKey(rootOf(real)) !== rootKey(rootOf(folder))) {
-    return yield* refused(
-      `its drive stands for ${real}, as a drive subst gives a folder or one that names a share does, and whoever may `
-        + "change a folder or a junction on the way to that one may change where it leads: name the folder by its own "
-        + "path"
-    )
-  }
+  if (standsElsewhere(folder, real)) return yield* refused(standsElsewhereReason(real))
   return folder
 })
 
