@@ -2,7 +2,7 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { afterAll, assert, describe, it } from "@effect/vitest"
+import { afterAll, assert, beforeEach, describe, it } from "@effect/vitest"
 import { AccessList, ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import {
   type EntryJson,
@@ -279,7 +279,9 @@ interface Variant {
  * `archiveOf` makes it, or a rebuild's (`rebuildOf`); on Windows a Windows
  * build (`windowsArchiveOf`), made once for each version and variant, whose
  * rebuild holds other resources than its build, as a rebuild's bytes differ.
- * A Windows build carries no Persona library, as Sessions present none there.
+ * The Windows stand-in build carries no Persona library, though a release's
+ * Windows archive carries one: the update checks a build's library only
+ * where Sessions present Personas, which they do not on Windows.
  */
 const buildOf = Effect.fn("BrowserCommand.test.buildOf")(function*(version: string, variant: Variant = {}) {
   if (!onWindows) {
@@ -310,6 +312,26 @@ const releasesHere = (builds: Parameters<typeof releases>[0], signed?: Parameter
 const installedAt = (directory: string, folder: string, executable: string = executableName) =>
   join(realpathSync.native(directory), folder, executable)
 
+/**
+ * On Windows, gives the case a `LOCALAPPDATA` of its own, with its `Temp`
+ * folder, and puts the one there before back once it has finished, as
+ * `autoUpdate`'s cases do: each browser launch makes its directory in
+ * `LOCALAPPDATA`'s `Temp` folder and sweeps the ones abandoned there, which
+ * on a developer's machine could be a real Session's. Elsewhere, nothing.
+ */
+const ownLocalAppData = ({ onTestFinished }: { readonly onTestFinished: (end: () => void) => void }) => {
+  if (!onWindows) return
+  const previous = process.env["LOCALAPPDATA"]
+  const own = mkdtempSync(join(tmpdir(), "xrio-local-"))
+  mkdirSync(join(own, "Temp"))
+  process.env["LOCALAPPDATA"] = own
+  onTestFinished(() => {
+    if (previous === undefined) delete process.env["LOCALAPPDATA"]
+    else process.env["LOCALAPPDATA"] = previous
+    rmSync(own, { recursive: true, force: true })
+  })
+}
+
 /** `text` as a regular expression matches it, each character the syntax reads escaped. */
 const asPattern = (text: string) => text.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&")
 
@@ -331,9 +353,12 @@ const privateFolder = Effect.fn("BrowserCommand.test.privateFolder")(function*(f
   else mkdirSync(folder, { mode: 0o700 })
 })
 
-// On the live clock, as each install waits on it for its build's start and, on Windows, for the pause after a refused
-// rename (`BrowserBuilds.renameWhenFree`), which the test clock `it.effect` gives holds forever.
+// On the live clock: `xrio()` runs its command on the live clock already, but a case's own steps read the test's clock,
+// which `it.effect` gives and nothing moves: `BrowserBuilds.install` called directly, which on Windows pauses after a
+// refused rename (`BrowserBuilds.renameWhenFree`), and the time limits of the Windows programs a case makes.
 describe("xrio browser update", { timeout: caseLimit }, () => {
+  beforeEach(ownLocalAppData)
+
   it.live("says which entry of this release's own Persona library it cannot read, and why, in the decoder's words", () =>
     Effect.gen(function*() {
       const { folder, refused } = yield* unreadableOwnLibrary
@@ -352,7 +377,8 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
       assert.deepStrictEqual(yield* contents(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  // Not on Windows, where a file has no execute bit to refuse it by, and the lookup goes by PATHEXT's extensions.
+  // Not on Windows: its first file is one that cannot run by its mode, which Windows does not keep. A Windows form of
+  // the case, a file there that is no program, is a change of its own.
   it.live.skipIf(onWindows)(
     "reads the version of the first file PATH holds of a browser named alone, as the Engine launches it",
     () =>
@@ -416,7 +442,7 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
       if (!onWindows) assert.strictEqual((yield* fileSystem.stat(directory)).mode & 0o777, 0o700)
       // With no setting naming a browser, xrio runs the one installed, and a second update finds it current.
       const shown = yield* xrio(["config", "show", "--browser-directory", directory], {
-        env: { XRIO_BROWSER_PATH: undefined }
+        env: { XRIO_BROWSER_PATH: undefined, ...ownDatabase }
       })
       assert.match(shown.stdout, defaultBrowserRow(installed))
       const again = yield* update(list)
@@ -428,8 +454,8 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  // Where Sessions present Personas, as only there does a build carry a library: Windows' builds here carry none.
-  it.live.skipIf(!presentsPersonas)(
+  // Not on Windows, whose stand-in build here carries no Persona library, though a release's Windows archive does.
+  it.live.skipIf(onWindows)(
     "installs a newer build of its major version than its own library is for, with the library it carries",
     () =>
       Effect.gen(function*() {
@@ -817,7 +843,8 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
         const changed = onWindows
           ? yield* buildOf(library, { rebuilt: true })
           : yield* archiveOf(library, { script: "#!/bin/sh\necho changed\n" })
-        const original = listText([{ version: library, archive }])
+        // Signed with the executable it is served with, so that only the archive differs from what was signed.
+        const original = listText([{ version: library, archive, executable: executableName }])
         for (
           const [served, signed, why] of [
             [archive, (text: string) => text, "it is no signed release list: "],
@@ -972,7 +999,7 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
         })
         // The browser xrio then starts, with no setting naming one.
         const shown = yield* xrio(["config", "show", "--browser-directory", directory], {
-          env: { XRIO_BROWSER_PATH: undefined }
+          env: { XRIO_BROWSER_PATH: undefined, ...ownDatabase }
         })
         assert.match(shown.stdout, new RegExp(`^browser +default +"${installed}"$`, "mu"))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -981,7 +1008,7 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
   it.live("asks for the release list, and installs this release's first build when none is installed or named", () =>
     Effect.gen(function*() {
       const { contents, currentFile, directory, update } = yield* setUp
-      const noList = yield* xrio(["browser", "update", "--browser-directory", directory])
+      const noList = yield* xrio(["browser", "update", "--browser-directory", directory], { env: ownDatabase })
       assert.strictEqual(noList.code, usageError)
       assert.include(noList.stderr, "Name the release list to update from: --release-list, XRIO_RELEASE_LIST")
       const archive = yield* buildOf(library)
@@ -1102,14 +1129,16 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
   it.live("installs a build from its record for this platform where the list gives one for each platform", () =>
     Effect.gen(function*() {
       const archive = yield* buildOf(library)
-      const { list } = yield* releasesHere([
-        { version: library, archive, platform: "elsewhere-x64" },
+      // Each record at a file of its own, so that the one asked for tells which record the update took.
+      const { asked, list } = yield* releasesHere([
+        { version: library, archive, platform: "elsewhere-x64", file: "elsewhere.tar.gz" },
         { version: library, archive }
       ])
       const { browser, update } = yield* setUp
       const ran = yield* update(list, "--browser", browser)
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.include(ran.stdout, `Installed Xrio Browser ${library}`)
+      assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("refuses a build whose browser says another version, may not be run, or leads outside its folder", () =>
@@ -1408,7 +1437,7 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
         )
         yield* fileSystem.chmod(directory, 0o777)
         const shown = yield* xrio(["config", "show", "--browser-directory", directory], {
-          env: { XRIO_BROWSER_PATH: undefined }
+          env: { XRIO_BROWSER_PATH: undefined, ...ownDatabase }
         })
         assert.strictEqual(shown.code, usageError)
         assert.include(shown.stderr, "cannot be used: other users may write in it")
@@ -1652,8 +1681,11 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
 })
 
 // On Windows alone, where a line names a path whole though it reads as a URL, as a `#` in it would end the URL's path
-// (`heldPath`); off Windows the line is cleaned as one text. On the live clock, as each install waits on it.
+// (`heldPath`); off Windows the line is cleaned as one text. On the live clock, as the Windows programs the case makes
+// have time limits.
 describe.runIf(onWindows)("a browser directory holding a `#` on Windows", { timeout: caseLimit }, () => {
+  beforeEach(ownLocalAppData)
+
   it.live("installs the pinned build and updates to a build, its executable in a folder, naming each path whole", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -1673,7 +1705,11 @@ describe.runIf(onWindows)("a browser directory holding a `#` on Windows", { time
       const installs = join(scratch, "pinned#1", "browsers")
       mkdirSync(dirname(installs))
       const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
-      const installed = yield* install(installs, list, pin)
+      // With the cases' own location database, so that one the environment names is not read.
+      const installed = yield* xrio(["browser", "install", "--release-list", list, "--browser-directory", installs], {
+        env: { XRIO_BROWSER_PATH: undefined, ...ownDatabase },
+        pinFile: pin
+      })
       assert.strictEqual(installed.code, 0, installed.stderr)
       assert.strictEqual(
         installed.stdout,
