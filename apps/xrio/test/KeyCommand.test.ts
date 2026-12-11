@@ -211,6 +211,16 @@ describe("xrio key new", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
+  it.effect("refuses a path that reads as a URL with a user and a query, and writes none of them on standard error", () =>
+    Effect.gen(function*() {
+      // Starts as a drive's path does on Windows, where a path `xrio` holds may be written whole: this one is not.
+      const ran = yield* xrio(["key", "new", "C://reader@example.invalid/key?token=fake#sample"])
+      assert.notStrictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(ran.stdout, "")
+      assert.include(ran.stderr, "xrio: ")
+      for (const secret of ["reader", "token", "fake", "sample"]) assert.notInclude(ran.stderr, secret)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("refuses a path that is taken, by a file or a symbolic link, even one to nothing, and changes nothing", () =>
     Effect.gen(function*() {
       const scratch = yield* folder
@@ -1297,6 +1307,20 @@ describe.runIf(onWindows)("xrio key new on Windows, by the folders' access lists
       assert.deepStrictEqual(readdirSync(join(open, "mine")), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("names a target whose folder holds a # whole, as the path it wrote the key to", () =>
+    Effect.gen(function*() {
+      const keys = join(yield* folder, "Keys#2026")
+      mkdirSync(keys)
+      const path = join(keys, "clients.key")
+      const ran = yield* xrio(["key", "new", path])
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(
+        ran.stderr,
+        printableLine(`xrio: a new key is in ${path}, ${keptPrivate}; it is written nowhere else`) + "\n"
+      )
+      assert.isTrue(isEngineKey(yield* keyIn(path)))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("refuses a junction on the way, which it does not follow nor looks through, and a path that ends with a backslash", () =>
     Effect.gen(function*() {
       const scratch = yield* folder
@@ -1420,9 +1444,15 @@ describe.runIf(onWindows)("xrio key new on Windows, by the folders' access lists
       )
       assert.isDefined(made)
       const [line, leftLine, ...rest] = stderr.told().split("\n")
-      // The line names the target, whose path holds the `#`, and is cut there as a URL's fragment would be: what
-      // stays is told on a line of its own, which names no target.
-      assert.match(line ?? "", /^xrio: no key written to /u)
+      // The line names the target, a path `xrio` holds, whole, its `#` included; what stays is told on a line of its
+      // own.
+      assert.strictEqual(
+        line,
+        printableLine(
+          `xrio: no key written to ${join(keys, "clients.key")}: a folder of its own could not be made private beside `
+            + "it: marking its list failed; nothing is put there"
+        )
+      )
       assert.deepStrictEqual([leftLine, rest], [
         printableLine(`xrio: an empty folder is left in ${made ?? ""}: remove it`),
         [""]
