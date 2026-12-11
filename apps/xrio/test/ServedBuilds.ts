@@ -266,7 +266,12 @@ ${hold === undefined ? "serve()" : holding(hold)}`
  * browser of `version` as a Windows program (`windowsBrowserScript`),
  * beside a file of its resources, packed by the system's own `tar`, which,
  * started, takes `hold` on that file where one is given. It carries no
- * Persona library, as Sessions present none on Windows.
+ * Persona library, as Sessions present none on Windows. Compressed at xz's
+ * lowest preset: the stand-in is a copy of Node, about 100 MB, which xz's
+ * default preset took 25 to 35 s to compress on a hosted runner with nothing
+ * beside it, against under 5 s at the lowest, and once ran past `windowsStep`
+ * beside other tests. The cases test what the install does with the archive,
+ * not its size.
  */
 export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
   function*(version: string, probe: Probe = "answers", hold?: Hold) {
@@ -278,7 +283,18 @@ export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
     yield* fileSystem.writeFileString(win32.join(build, "resources.pak"), "x".repeat(4_096))
     const archive = win32.join(folder, "build.tar.xz")
     const systemTar = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe")
-    yield* runStep(systemTar, ["-cJf", archive, "--format", "pax", "-C", build, "chrome.exe", "resources.pak"])
+    yield* runStep(systemTar, [
+      "-cJf",
+      archive,
+      "--format",
+      "pax",
+      "--options",
+      "xz:compression-level=0",
+      "-C",
+      build,
+      "chrome.exe",
+      "resources.pak"
+    ])
     return Buffer.from(yield* fileSystem.readFile(archive))
   }
 )
