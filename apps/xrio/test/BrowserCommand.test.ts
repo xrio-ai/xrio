@@ -175,7 +175,12 @@ const passedOverBuild = "3".repeat(16)
  * the database alone, as for a user's own file: the tests of its database's
  * step name none.
  */
-const ownDatabase = { XRIO_LOCATION_DATABASE: "/nonexistent/xrio/own.mmdb" }
+const ownDatabase = {
+  // In full on Windows, where a path without a drive is refused as one Windows reads from the current folder.
+  XRIO_LOCATION_DATABASE: process.platform === "win32"
+    ? "C:\\nonexistent\\xrio\\own.mmdb"
+    : "/nonexistent/xrio/own.mmdb"
+}
 
 /**
  * A browser directory and a stand-in browser of `older` for a test, and
