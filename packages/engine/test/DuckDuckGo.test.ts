@@ -339,11 +339,11 @@ const readingLite = (page: LitePage, query = "the query") => {
   return read.success
 }
 
-/** The URL of the page without scripts for "q", from the country and in the language given, if it has one. */
-const liteUrlFor = (country?: string, language?: string) => {
+/** The URL of the page without scripts for `query`, from the country and in the language given, if it has one. */
+const liteUrlFor = (country?: string, language?: string, query = "q") => {
   if (!duckDuckGo.readsSentPage) throw new Error("The backend reads its page without scripts as the server sent it")
   return duckDuckGo.sentPageUrl({
-    query: "q",
+    query,
     page: 0,
     ...(country === undefined ? {} : { country: Schema.decodeSync(CountryCode)(country) }),
     ...(language === undefined ? {} : { language: Schema.decodeSync(SearchLanguage)(language) })
@@ -374,9 +374,6 @@ describe("The DuckDuckGo backend's page without scripts", () => {
   })
 
   it("asks for no page for a query that holds a bang, which the engine answers by sending the client elsewhere", () => {
-    if (!duckDuckGo.readsSentPage) throw new Error("The backend reads its page without scripts as the server sent it")
-    const urlOf = (query: string) =>
-      duckDuckGo.sentPageUrl({ query, page: 0, country: Schema.decodeSync(CountryCode)("US") })
     for (
       const query of [
         "!w night trains",
@@ -386,10 +383,12 @@ describe("The DuckDuckGo backend's page without scripts", () => {
         "night trains ！w"
       ]
     ) {
-      assert.isUndefined(urlOf(query), query)
+      assert.isUndefined(liteUrlFor("US", undefined, query), query)
     }
     // A `!` within or after a word is no bang.
-    for (const query of ["night trains!", "night!trains", "yahoo! mail"]) assert.isDefined(urlOf(query), query)
+    for (const query of ["night trains!", "night!trains", "yahoo! mail"]) {
+      assert.isDefined(liteUrlFor("US", undefined, query), query)
+    }
   })
 
   it("reads each part of a result it shows, leaving advertisements out, and that no other page follows", () => {
