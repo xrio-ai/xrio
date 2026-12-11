@@ -13,7 +13,8 @@ import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
 import { buildStandInsFirst, standInBrowser } from "./StandInBrowser.ts"
 
-buildStandInsFirst()
+// Its stand-ins run only on other systems than Windows, so it builds no Windows program.
+buildStandInsFirst([])
 
 // The record of who uses a directory, as `UserDataDir` writes it.
 const DirectoryRecord = Schema.fromJsonString(Schema.Struct({

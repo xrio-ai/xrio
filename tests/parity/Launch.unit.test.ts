@@ -38,7 +38,8 @@ import {
   running
 } from "./Launch.ts"
 
-buildStandInsFirst()
+// Its stand-ins run only on other systems than Windows, so it builds no Windows program.
+buildStandInsFirst([])
 
 /** A process of the test's own that ends after `lifetime` milliseconds. */
 const sleeper = Effect.fn("sleeper")(function*(lifetime: number) {

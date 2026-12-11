@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { afterAll, beforeAll } from "@effect/vitest"
-import { Deferred, Effect, Exit, FileSystem, Path, type PlatformError, Scope } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Path, type PlatformError } from "effect"
 import { execFile } from "node:child_process"
-import { link, mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -33,11 +33,12 @@ const shellQuoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
  * program's file there is still held, as on Windows. Its name holds an
  * apostrophe, so that every case that runs a stand-in runs that quoting.
  */
-const standInFolder = (within: string) =>
-  Effect.acquireRelease(
+const standInFolder = Effect.fn("StandInBrowser.standInFolder")(function*(within: string) {
+  return yield* Effect.acquireRelease(
     Effect.promise(() => mkdtemp(join(within, "xrio-stand-in's-"))),
     (made) => Effect.promise(() => rm(made, { recursive: true, maxRetries: programRemovalRetries, retryDelay: 100 }))
   )
+})
 
 /**
  * The script a Windows program runs: the file `main.cjs` beside the path the
@@ -92,7 +93,13 @@ export interface WindowsPrograms {
    * waits leaves the build running, for the next case.
    */
   readonly program: (within: string) => Effect.Effect<string, PlatformError.PlatformError, FileSystem.FileSystem>
-  /** Ends each build still running, waits for it, and removes each program's folder. */
+  /** Whether the program in `within` has been built. */
+  readonly built: (within: string) => boolean
+  /**
+   * Ends each build still running, waits for it, and removes each program's
+   * folder, failing, as a defect, when a folder could not be removed. Once
+   * it has run, it does nothing more.
+   */
   readonly remove: Effect.Effect<void>
 }
 
@@ -103,28 +110,55 @@ export interface WindowsPrograms {
 export const windowsPrograms = (
   buildArguments: (config: string) => ReadonlyArray<string> = (config) => ["--build-sea", config]
 ): WindowsPrograms => {
-  const programs = Scope.makeUnsafe()
   const builds = new Map<string, Deferred.Deferred<string, PlatformError.PlatformError>>()
+  const done = new Set<string>()
+  // Each keeps its program, with its folder, until the programs are removed.
+  const keepers: Array<Fiber.Fiber<never>> = []
   return {
-    program: (within) =>
-      Effect.suspend(() => {
+    program: Effect.fn("StandInBrowser.windowsProgram")(function*(within: string) {
+      // The ask that builds records its build and starts it in one step, which
+      // no interruption splits, so that no later ask waits on a build never started.
+      const built = yield* Effect.uninterruptible(Effect.suspend(() => {
         const known = builds.get(within)
-        if (known !== undefined) return Deferred.await(known)
-        const built = Deferred.makeUnsafe<string, PlatformError.PlatformError>()
-        builds.set(within, built)
-        // Kept by a fiber of the programs' own, with its folder, until they are removed.
+        if (known !== undefined) return Effect.succeed(known)
+        const made = Deferred.makeUnsafe<string, PlatformError.PlatformError>()
+        builds.set(within, made)
         return builtProgram(within, buildArguments).pipe(
+          Effect.tap(() => Effect.sync(() => done.add(within))),
           Effect.exit,
-          Effect.flatMap((exit) => Deferred.done(built, exit)),
+          Effect.flatMap((exit) => Deferred.done(made, exit)),
           Effect.andThen(Effect.never),
           Effect.scoped,
-          Effect.forkIn(programs),
-          Effect.andThen(Deferred.await(built))
+          Effect.forkDetach,
+          Effect.map((keeper) => {
+            keepers.push(keeper)
+            return made
+          })
         )
-      }),
-    remove: Scope.close(programs, Exit.void)
+      }))
+      return yield* Deferred.await(built)
+    }),
+    built: (within) => done.has(within),
+    remove: Effect.suspend(() => {
+      const ending = keepers.splice(0)
+      return Effect.forEach(ending, (keeper) => Fiber.interrupt(keeper).pipe(Effect.andThen(Fiber.await(keeper)))).pipe(
+        Effect.flatMap((exits) => {
+          const failed = exits.find((exit) => Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
+          return failed === undefined || Exit.isSuccess(failed)
+            ? Effect.void
+            : Effect.failCause(failed.cause).pipe(Effect.orDie)
+        })
+      )
+    })
   }
 }
+
+/**
+ * The temporary directory as this test file started with it, where its
+ * stand-ins are made by default, so that a case that points the process's
+ * temporary folder elsewhere still finds the program built before it.
+ */
+const temporaryDirectory = tmpdir()
 
 /**
  * The programs this test file's stand-ins run on Windows: one, written once,
@@ -142,28 +176,34 @@ let builtFirst = false
 
 /**
  * How long the build before a file's cases may take: far past its usual
- * 1.2 s, since a CI runner's disk or scanner has held it past a case's whole
- * limit.
+ * 1.4 s, since on a CI runner it has taken past a case's whole limit.
  */
 const buildLimit = 120_000
 
 /**
- * Builds the program this test file's stand-ins run on Windows before its
- * cases, in the temporary directory, so that no case's limit holds the build,
- * and removes it once they have run. Every test file that makes a stand-in
- * calls it once, at its top: `nodeProgram` refuses a file that has not, on
- * every system, so that a file without it fails where it is written, not
- * only on Windows. A stand-in made in another folder still builds that
- * folder's program when it is first asked for, since a hard link stays on one
- * volume.
+ * Builds the programs this test file's stand-ins run on Windows before its
+ * cases, one in each of `folders`, the temporary directory by default, so
+ * that no case's limit holds a build, and removes them once the cases have
+ * run. Every test file that makes a stand-in calls it once, at its top:
+ * `nodeProgram` refuses a file that has not, on every system, so that a file
+ * without it fails where it is written, not only on Windows. A file whose
+ * stand-ins run only on other systems names no folder. A stand-in made in a
+ * folder not named builds that folder's program when it is first asked for,
+ * since a hard link stays on one volume.
  */
-export const buildStandInsFirst = () => {
+export const buildStandInsFirst = (folders: ReadonlyArray<string> = [temporaryDirectory]) => {
   builtFirst = true
-  if (process.platform === "win32") {
-    beforeAll(() => Effect.runPromise(programs.program(tmpdir()).pipe(Effect.provide(NodeServices.layer))), buildLimit)
+  if (process.platform === "win32" && folders.length > 0) {
+    beforeAll(
+      () => Effect.runPromise(Effect.forEach(folders, programs.program).pipe(Effect.provide(NodeServices.layer))),
+      buildLimit
+    )
   }
   afterAll(() => Effect.runPromise(programs.remove))
 }
+
+/** Whether this test file's program in `within`, the temporary directory by default, has been built. */
+export const standInProgramBuilt = (within: string = temporaryDirectory) => programs.built(within)
 
 /**
  * Writes a program that runs `source`, a Node script that finds the
@@ -171,12 +211,13 @@ export const buildStandInsFirst = () => {
  * macOS a shell script that runs that file with `node`, by its path quoted for
  * the shell; on Windows, which starts no script by its `#!` line, a hard link
  * to the one program built in `within` for this test file, which
- * `buildStandInsFirst` builds before its cases in the temporary directory. The source is CommonJS, its file named so, so that a folder inside an
- * ES module package runs it the same. Its folder, made in `within`, the
- * temporary directory by default, is `standInFolder`'s.
+ * `buildStandInsFirst` builds before its cases. The source is CommonJS, its
+ * file named so, so that a folder inside an ES module package runs it the
+ * same. Its folder, made in `within`, by default the temporary directory as
+ * the test file started with it, is `standInFolder`'s.
  */
 export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
-  function*(source: string, within: string = tmpdir()) {
+  function*(source: string, within: string = temporaryDirectory) {
     if (!builtFirst) {
       return yield* Effect.die(new Error("A test file that makes a stand-in calls buildStandInsFirst() first"))
     }
@@ -192,7 +233,7 @@ export const nodeProgram = Effect.fn("StandInBrowser.nodeProgram")(
     }
     const built = yield* programs.program(within)
     const program = join(folder, "browser.exe")
-    yield* Effect.promise(() => link(built, program))
+    yield* fileSystem.link(built, program)
     return program
   }
 )
