@@ -98,6 +98,11 @@ jobs:
             # that drive a Linux build.
             packages/engine/test/BrowserFilters.test.ts
             packages/engine/test/Signals.test.ts
+            # A ratio of processor times, left out for good: Windows advances a
+            # process's processor time in clock ticks of about 15.6 ms, longer
+            # than both a fiber's turn and one Site's removal, which the case
+            # compares, so each reads 0 and the ratio is no figure.
+            packages/engine/test/Playbook.ratio.test.ts
             # The release scripts' tests, left out for good: the scripts are run
             # at a release, on Linux runners alone (release.yml,
             # release-list.yml), and never by xrio or the Engine, so a run
