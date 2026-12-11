@@ -215,7 +215,7 @@ struct Shaders {
 
 int Shaders::next_shader = 1;
 
-TEST(ContextPartitionsShadersTest, KeepsEachPartitionsShadersFromAnother) {
+TEST_F(ContextPartitionsTest, KeepsEachPartitionsShadersFromAnother) {
   ContextPartitions<Shaders> partitions;
   // Two contexts of one BrowserContext, one of another, and two of the
   // browser's own, which name none.
