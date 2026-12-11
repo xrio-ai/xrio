@@ -1493,10 +1493,11 @@ export const checkpointAfter = (
  * `checkpointAtBytes`, a quarter of `fileSystemFloorBytes`: the log then holds
  * at most that and the one write that took it past, and one more of each
  * other Engine writing at that moment, unless another connection keeps it
- * from being emptied: a quarter of this part and a few writes, which leaves
- * the rest of it beside them. This part is fixed, whatever the log holds;
- * each check of the room counts the log as it is besides
- * (`Room.checkpointBytes`). A removal the file system could not hold waits.
+ * from being emptied: a quarter of the 64 MiB of `fileSystemFloorBytes` and
+ * a few writes. This part is fixed by the floor, whatever the log holds, and
+ * all of a floor smaller than it; each check of the room counts the log as it
+ * is besides (`Room.checkpointBytes`). A removal the file system could not
+ * hold waits.
  */
 export const keptOnFileSystem = (floorBytes: number, removalWrittenBytes: number): number =>
   Math.min(floorBytes, fileSystemFloorBytes + removalWrittenBytes)
