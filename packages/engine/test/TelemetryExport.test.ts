@@ -84,6 +84,16 @@ describe("withoutUrlSecrets", () => {
       ["web+notes:/entry?token=QUERY#part", "web+notes:/entry"],
       ["chrome:settings?token=QUERY", "chrome:settings"],
       ["about: blank?token=QUERY#part", "about: blank"],
+      // A Windows drive is no scheme: a path from one keeps its `?` and `#`, and a URL after it is still cleaned.
+      ["C:\\Keys#2026\\clients.key", "C:\\Keys#2026\\clients.key"],
+      ["C:/Keys?x", "C:/Keys?x"],
+      [
+        "xrio: an empty folder is left in C:\\Users\\me\\Keys#2026\\.xrio-0a1b: remove it",
+        "xrio: an empty folder is left in C:\\Users\\me\\Keys#2026\\.xrio-0a1b: remove it"
+      ],
+      ["{\"path\":\"C:\\\\Keys#2026\"}", "{\"path\":\"C:\\\\Keys#2026\"}"],
+      ["C:\\Keys then https://user:pass@host/#frag", "C:\\Keys then https://host/"],
+      ["https://user:pass@host/#frag", "https://host/"],
       // `/` escaped as `\/`, as a JSON text may write it.
       [
         "{\"url\":\"https:\\/\\/reader:sample@shop.example\\/p?token=QUERY\"}",

@@ -67,7 +67,9 @@ interface UrlStart {
  * starts one, prose's `Error: none` too, which then loses only what follows a
  * `?` or `#` after it. Found from each colon, by walking back over the
  * characters a scheme holds no further than the last colon read, so that no
- * character is walked back over twice.
+ * character is walked back over twice. A scheme of one letter followed by
+ * `\` or `/` is a Windows drive, as in `C:\Keys#2026` or `C:/Keys?x`, a
+ * path, and starts no URL: a path there keeps its `?` and `#`.
  */
 const nextUrlStart = (line: string, from: number): UrlStart | undefined => {
   let floor = from
@@ -76,10 +78,17 @@ const nextUrlStart = (line: string, from: number): UrlStart | undefined => {
     while (runStart > floor && isSchemeCharacter(line.charAt(runStart - 1))) runStart -= 1
     floor = colon + 1
     const start = colon + 1 < line.length ? firstLetter(line, runStart, colon) : undefined
-    if (start !== undefined) return { start, colon }
+    if (start !== undefined && !isDrive(line, start, colon)) return { start, colon }
   }
   return undefined
 }
+
+/**
+ * Whether the scheme in `line` from `start` to the colon at `colon` is a
+ * Windows drive's letter: one letter, followed by `\` or `/`.
+ */
+const isDrive = (line: string, start: number, colon: number) =>
+  colon - start === 1 && (line.charAt(colon + 1) === "\\" || line.charAt(colon + 1) === "/")
 
 /**
  * Where the authority from `authorityStart`, just after a `//` or one
@@ -151,7 +160,9 @@ const lineWithoutSecrets = (line: string) => {
  * next line whole; a URL whose `://` or delimiters are percent-encoded, such
  * as `https%3A%2F%2F`, or written in a JSON text as `\u` escapes, such as
  * `\u003f` for `?`, which `JSON.stringify` never writes for them and no text
- * the Engine sends holds; and a token that is not in a URL at all.
+ * the Engine sends holds; a URL whose scheme is one letter followed by `\`
+ * or `/`, which is read as a Windows drive and kept whole; and a token that
+ * is not in a URL at all.
  */
 export const withoutUrlSecrets = (text: string): string =>
   text.includes(":") ? text.split("\n").map(lineWithoutSecrets).join("\n") : text
