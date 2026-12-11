@@ -267,7 +267,9 @@ ${hold === undefined ? "serve()" : holding(hold)}`
  * beside a file of its resources, `resources` (4,096 `x` by default), so
  * that a rebuild of a version can differ from its build by what it holds,
  * packed by the system's own `tar`, which, started, takes `hold` on that
- * file where one is given. It carries no
+ * file where one is given, and, as `layout` gives, files at its top, by
+ * name and contents, as the license files a release carries, and the
+ * executable in a folder within it in place of its top. It carries no
  * Persona library, as Sessions present none on Windows. Compressed at xz's
  * lowest preset: the stand-in is a copy of Node, about 100 MB, which xz's
  * default preset took 25 to 35 s to compress on a hosted runner with nothing
@@ -276,13 +278,23 @@ ${hold === undefined ? "serve()" : holding(hold)}`
  * not its size.
  */
 export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
-  function*(version: string, probe: Probe = "answers", hold?: Hold, resources: string = "x".repeat(4_096)) {
+  function*(
+    version: string,
+    probe: Probe = "answers",
+    hold?: Hold,
+    resources: string = "x".repeat(4_096),
+    layout: WindowsLayout = {}
+  ) {
+    const { files = {}, folder: within } = layout
     const fileSystem = yield* FileSystem.FileSystem
     const folder = yield* fileSystem.makeTempDirectoryScoped()
     const build = win32.join(folder, "build")
     yield* fileSystem.makeDirectory(build)
-    yield* windowsProgram(win32.join(build, "chrome.exe"), windowsBrowserScript(version, probe, {}, hold))
+    const executable = within === undefined ? "chrome.exe" : win32.join(within, "chrome.exe")
+    if (within !== undefined) yield* fileSystem.makeDirectory(win32.join(build, within), { recursive: true })
+    yield* windowsProgram(win32.join(build, executable), windowsBrowserScript(version, probe, {}, hold))
     yield* fileSystem.writeFileString(win32.join(build, "resources.pak"), resources)
+    for (const [name, text] of Object.entries(files)) yield* fileSystem.writeFileString(win32.join(build, name), text)
     const archive = win32.join(folder, "build.tar.xz")
     const systemTar = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe")
     yield* runStep(systemTar, [
@@ -294,12 +306,25 @@ export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
       "xz:compression-level=0",
       "-C",
       build,
-      "chrome.exe",
-      "resources.pak"
+      within === undefined ? "chrome.exe" : (within.split(/[\\/]/u)[0] ?? within),
+      "resources.pak",
+      ...Object.keys(files)
     ])
     return Buffer.from(yield* fileSystem.readFile(archive))
   }
 )
+
+/** What a Windows build's archive holds beside its executable and resources, and where its executable is. */
+export interface WindowsLayout {
+  /** Files at the archive's top, by name and contents, as the license files a release carries. */
+  readonly files?: Readonly<Record<string, string>>
+  /**
+   * The folder within the archive that holds `chrome.exe`, in place of its
+   * top, as a list's executable may lead into one. A hold's file is looked
+   * for beside the executable, so a build with a hold keeps it at the top.
+   */
+  readonly folder?: string
+}
 
 /** How a test's archive differs from a build's. */
 interface ArchiveOptions {
