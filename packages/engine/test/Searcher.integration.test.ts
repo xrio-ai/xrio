@@ -1131,10 +1131,8 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           const [first] = one.meta.pages
           assert.deepStrictEqual([first.mode, two.meta.pages[0].mode], ["http", "http"])
           assert.strictEqual(two.meta.pages[0].session.id, first.session.id)
-          // Asked from where the Session leaves, which the Search did not name.
-          assert.isDefined(first.session.exitCountry)
-          assert.strictEqual(sent[0]?.get("cc"), first.session.exitCountry)
-          assert.strictEqual(sent[0]?.get("setlang"), "de")
+          // Asked with no country or language the Search did not name.
+          assert.deepStrictEqual([sent[0]?.get("cc"), sent[0]?.get("setlang")], [null, null])
           // Both pages came on one connection, the site's over HTTP/2 as a search engine's is, and the second
           // without the cookie the first page's redirect set.
           const askedFor = (path: string) => site.received.find((received) => received.line.startsWith(`GET ${path} `))

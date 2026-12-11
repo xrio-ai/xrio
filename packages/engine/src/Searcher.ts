@@ -19,7 +19,6 @@ import {
   RetryRules,
   SearchBackendName,
   type SearchData,
-  SearchLanguage,
   searchLimitByDefault,
   type SearchPageMeta,
   type SearchRequest,
@@ -35,7 +34,6 @@ import { backends, backendsByDefault } from "./search/Backends.ts"
 import type { PageDegradation, PageExtras, PageQuery, PageResult, SearchBackend } from "./search/SearchBackend.ts"
 import * as Topic from "./search/Topic.ts"
 import * as SearchSessions from "./SearchSessions.ts"
-import { sessionLanguages } from "./SessionLanguages.ts"
 import { SessionPool } from "./SessionPool.ts"
 import * as TimeLimit from "./TimeLimit.ts"
 
@@ -187,7 +185,9 @@ export class Searcher extends Context.Service<Searcher, {
    * backend's Site and the Verdict of any Fetch, and the Retry Rules with no
    * action for a block of any kind, so that a page the site refused goes on
    * at once to the Search's next step below, rather than waiting in its own
-   * Fetch. It runs in a Fresh Session from `request.country`, read live,
+   * Fetch. It runs in a Fresh Session from `request.country` (a page asked
+   * for as the server sends it runs instead in its backend's Session from
+   * there, in a Searcher that keeps them, as `layer`'s does), read live,
    * never from the cache, with the actions its backend asks for, given how
    * many results the Search still wants, as a page that shows more results
    * as a button is pressed needs, and none for a request with no `limit`,
@@ -285,12 +285,9 @@ export type FetchPage = Fetcher["Service"]["fetch"]
 
 /**
  * A backend's Session, taken for a results page asked for as the server
- * sends it before that page's URL is built, until the scope it was taken in
- * closes (`SearchSessions`).
+ * sends it, until the scope it was taken in closes (`SearchSessions`).
  */
 export interface PageSession {
-  /** Its Exit IP's country, when its check learned it. */
-  readonly exitCountry: CountryCode | undefined
   /** Its id, as a page's `meta` names the Session it was read in. */
   readonly id: string
   /** What the page's Fetch is given to ask for it in this Session. */
@@ -308,16 +305,6 @@ export type TakeSession = (
   country: CountryCode | undefined,
   maxWaitMs: number
 ) => Effect.Effect<PageSession, SearchSessions.SearchSessionUnavailable, Scope.Scope>
-
-/**
- * Where a Session that leaves from `country` sends a results page from: the
- * country, and the first language a Session there presents, its primary
- * subtag alone, as `en` for `en-US`.
- */
-const exitOf = (country: CountryCode) => {
-  const language = (sessionLanguages(country)[0] ?? "en").split("-")[0] ?? "en"
-  return Option.map(Schema.decodeOption(SearchLanguage)(language), (decoded) => ({ country, language: decoded }))
-}
 
 const isResultUrl = Schema.is(SearchResult.fields.url)
 
@@ -567,12 +554,6 @@ const nextBackendMayAnswer = (
     (error) =>
       error._tag === "Blocked" || error._tag === "UnreadableResultsPage" ||
       (error._tag === "PageHeld" && now < time.deadline)
-  )
-
-/** The URL of `backend`'s results page for `query`, which is http or https. */
-const pageUrlOf = (backend: SearchBackend, query: PageQuery) =>
-  Schema.decodeEffect(HttpUrl)(backend.pageUrl(query).href).pipe(
-    Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
   )
 
 /** The error of a Search whose time ran out. */
@@ -841,7 +822,9 @@ export const make = Effect.fn("Searcher.make")(function*(
     soFar: SoFar,
     run: SearchRun
   ) {
-    const url = yield* pageUrlOf(backend, query)
+    const url = yield* Schema.decodeEffect(HttpUrl)(backend.pageUrl(query).href).pipe(
+      Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
+    )
     // A page's actions can ask the site for more results, as a press of a
     // page's button for its next ones does: a request of a later page's
     // results, which a Search that reads its first page alone never makes.
@@ -856,12 +839,13 @@ export const make = Effect.fn("Searcher.make")(function*(
         Effect.catchTag("Blocked", (refusal) => Effect.fail(afterEarlierPages(refusal, earlier)))
       )
     // The page as the server sends it, in the backend's Session taken for
-    // it when the Searcher has them, its URL built for where that Session
-    // leaves from when the Search names no country (`PageQuery.exit`), both
-    // within the page's share of the Search's time. A Session not had in
-    // that time leaves the page unasked, as a Fetch that ended before an
-    // attempt began does, and the page a browser builds is asked for in its
-    // place.
+    // it when the Searcher has them, both within the page's share of the
+    // Search's time. A Session not had in that time leaves the page unasked,
+    // as a Fetch that ended before an attempt began does, and the page a
+    // browser builds is asked for in its place. The page's URL is the one a
+    // Fresh Session's would be: as measured, a Search that named no country,
+    // sent the country and language of its Session's exit, came back with
+    // results in that country's language, off topic for queries in another.
     const sentPage = takeSession === undefined
       ? fetchPage(backend, query, url, actions, soFar, run, "sent")
       : Effect.scoped(Effect.gen(function*() {
@@ -881,13 +865,7 @@ export const make = Effect.fn("Searcher.make")(function*(
             status: 0
           })
         }
-        const session = taken.success
-        const exit = query.country === undefined && session.exitCountry !== undefined
-          ? Option.getOrUndefined(exitOf(session.exitCountry))
-          : undefined
-        const sentQuery = exit === undefined ? query : { ...query, exit }
-        const sentUrl = exit === undefined ? url : yield* pageUrlOf(backend, sentQuery)
-        return yield* fetchPage(backend, sentQuery, sentUrl, actions, soFar, run, "sent", { until, session })
+        return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, session: taken.success })
       }))
     // A page read as the server sent it that the site refused, that its
     // Fetch refused to read, that its Fetch could not load, as when the
@@ -1076,7 +1054,6 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(pool: S
       keeper.take(backend, country, maxWaitMs),
       (taken) =>
         Effect.map(SearchSessions.lent(taken), (lent) => ({
-          exitCountry: taken.session.session.exitCountry,
           id: taken.session.session.id,
           options: { session: lent },
           keep: taken.keep
