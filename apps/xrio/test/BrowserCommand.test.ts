@@ -1114,7 +1114,11 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
 
   it.live("refuses a build whose browser says another version, may not be run, or leads outside its folder", () =>
     Effect.gen(function*() {
-      const says = [yield* buildOf(older), `its browser says it is ${older}, where the list gives ${library}`] as const
+      // On Windows the version is the one the browser says as it starts, which the line says.
+      const says = [
+        yield* buildOf(older),
+        `its browser${onWindows ? ", started," : ""} says it is ${older}, where the list gives ${library}`
+      ] as const
       for (
         const [archive, why] of onWindows
           // On Windows, which has no execute bit to take away, and where no archive here holds a link.
