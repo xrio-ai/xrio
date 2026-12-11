@@ -128,19 +128,28 @@ const windowsKey = (version: string, variant: Variant) => variant.rebuilt === tr
  * before the tests, which carries no Persona library, as Sessions present
  * none there.
  */
-const archiveOf = (version: string, variant: Variant = {}) =>
-  onWindows
-    ? Effect.sync(() =>
-      windowsBuilds.get(windowsKey(version, variant)) ?? assert.fail(`no Windows build of ${version} was made`)
-    )
-    : archiveForLinuxOrMac(version, {
-      ...(variant.rebuilt === true ? { script: `${browserScript(version)}// rebuilt\n` } : {}),
-      ...(variant.library === undefined ? {} : { library: variant.library })
-    })
+const archiveOf = Effect.fn("AutoUpdate.test.archiveOf")(function*(version: string, variant: Variant = {}) {
+  if (onWindows) {
+    return windowsBuilds.get(windowsKey(version, variant)) ?? assert.fail(`no Windows build of ${version} was made`)
+  }
+  return yield* archiveForLinuxOrMac(version, {
+    ...(variant.rebuilt === true ? { script: `${browserScript(version)}// rebuilt\n` } : {}),
+    ...(variant.library === undefined ? {} : { library: variant.library })
+  })
+})
+
+/**
+ * The time a case that installs a build has: 60 s, or 120 s on Windows, where
+ * each install unpacks a build of about 100 MB.
+ */
+const caseLimit = onWindows ? 120_000 : 60_000
 
 /** The list's builds served on 127.0.0.1, as `ServedBuilds.releases` serves them, each with this system's executable. */
-const releases = (builds: Parameters<typeof releasesOf>[0], signed?: Parameters<typeof releasesOf>[1]) =>
-  releasesOf(builds.map((each) => ({ executable, ...each })), signed)
+const releases = Effect.fn("AutoUpdate.test.releases")(
+  function*(builds: Parameters<typeof releasesOf>[0], signed?: Parameters<typeof releasesOf>[1]) {
+    return yield* releasesOf(builds.map((each) => ({ executable, ...each })), signed)
+  }
+)
 
 /** The file in a browser directory that names the build this release runs by default. */
 const defaultName = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this release is made for no version")
@@ -399,8 +408,7 @@ const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
     Effect.catch((error) => Effect.sync(() => assert.fail(String(error))))
   )
 
-// On Windows a case installs a build of about 100 MB, which takes seconds there: it is given longer.
-describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
+describe("autoUpdate", () => {
   // Windows' builds, made once: the library's, the older and the later build's, and the library's rebuilt, whose
   // archive must differ from the library's, as a rebuild's does.
   beforeAll(async () => {
@@ -476,7 +484,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       // The build xrio ran, which an Engine may still run, is as it was.
       assert.deepStrictEqual(yield* filesOf(folder), before)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect(
     "fetches the location database the list gives the build it installed, and logs it after the install",
@@ -509,7 +517,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         ])
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.effect(
@@ -547,7 +555,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         assert.strictEqual(annotations[1]?.["reason"], "its SHA-256 is not the one the list gives")
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.effect(
@@ -575,7 +583,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         )
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.effect("fetches no location database where a setting names one, a file of the user's own", () => {
@@ -593,7 +601,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       assert.notInclude(asked, "/dbip-city-lite.mmdb.gz")
       assert.strictEqual(logged.length, 1)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect("fetches no location database where another install made another build the default meanwhile", () => {
     const { layer, logged } = warnings()
@@ -639,7 +647,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
           + "in place of the build this update installed"
       )
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.live(
     "says so where a close stops the database's step, naming the command that fetches it, the build installed",
@@ -679,7 +687,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         assert.strictEqual(annotations[1]?.["version"], library)
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.live("says so where a close stops the install once its switch is made, though it never logged the install", () => {
@@ -722,7 +730,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       assert.deepStrictEqual(logged, [stoppedLine])
       assert.strictEqual(annotations[0]?.["version"], library)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.live(
     "says nothing where a close stops it before its switch, though xrio browser update made the build the default",
@@ -780,7 +788,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         assert.deepStrictEqual(logged, [])
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.live("says nothing of the database where a close stops the install before its switch", () => {
@@ -805,7 +813,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, older)
       assert.deepStrictEqual(logged, [])
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect("downloads nothing where the default stands for the build already, as another install made it", () => {
     const { layer, logged } = warnings()
@@ -826,13 +834,14 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       // autoUpdate installed nothing, so nothing records it: the build there was installed by another.
       assert.isTrue(Option.isNone(yield* lastInstall(directory)))
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect("installs a rebuild of the default's version, which the default does not stand for, beside it", () => {
     const { annotations, layer, logged } = warnings()
     return Effect.gen(function*() {
       // The default, the build of `library` the list gives second, installed before.
-      const { directory, folder } = yield* withDefault(library)
+      const { directory, executablePath: before, folder } = yield* withDefault(library)
+      const kept = yield* filesOf(folder)
       const rebuilt = "2".repeat(16)
       // The list's writer puts a rebuild of a version before the build it replaces; its bytes differ.
       const { asked, list } = yield* releases([
@@ -856,8 +865,11 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.build, rebuilt)
       const executablePath = Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))
         ?.executablePath
-      // In a folder of its own beside the default's, which an Engine may still run.
-      assert.notStrictEqual(executablePath, `${folder}/${executable}`)
+      // In a folder of its own beside the default's, which an Engine may still run, and which is as it was: both
+      // paths as the install resolves them.
+      assert.isDefined(executablePath)
+      assert.notStrictEqual(executablePath, before)
+      assert.deepStrictEqual(yield* filesOf(folder), kept)
       assert.deepStrictEqual(logged, [
         `autoUpdate installed Xrio Browser ${library}, its build ${rebuilt}, a rebuild of the one it replaces, at `
         + `${executablePath}: xrio runs it from the next Engine that starts`
@@ -865,7 +877,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       // The build it replaces named by its identifier, as its version is the rebuild's.
       assert.deepStrictEqual(annotations[0], { version: library, build: rebuilt, replacedBuild: listedBuild })
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect("tries a rebuild of a version under a claim it tried another build of that version under already", () => {
     const { layer } = warnings()
@@ -901,7 +913,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       )
       assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.build, second)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect(
     "keeps a later rebuild made the default meanwhile in place of an earlier one, and installs a later over an earlier",
@@ -945,7 +957,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
           )
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.effect("installs nothing, and keeps the default, where the download fails its check, and says why", () => {
@@ -979,7 +991,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       )
       assert.isTrue(yield* (yield* FileSystem.FileSystem).exists(folder))
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   // Where Sessions present Personas, as the Engine needs the build's library only there.
   it.effect.skipIf(!SessionPool.presentsPersonasOn(process.platform))(
@@ -1004,7 +1016,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         assert.notInclude(reason, "laterValue")
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   // Where Sessions present Personas, as the Engine needs the build's library only there.
@@ -1048,7 +1060,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         assert.notInclude(everything, unknownKey)
         assert.notInclude(everything, "laterValue")
       }).pipe(Effect.scoped, isolated, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.effect(
@@ -1073,7 +1085,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, older)
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.live("reports no install while its switch is pending, and leaves no folder and no record where it fails", () => {
@@ -1122,7 +1134,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
       assert.match(String(annotations[0]?.["reason"]), /was not installed/u)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect("keeps each list's attempts apart, so that another list's claim between asks for no archive again", () => {
     const { layer } = warnings()
@@ -1149,7 +1161,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         [attemptOf(first.list, 7, library), attemptOf(second.list, 9, library)].toSorted()
       )
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect("downloads nothing, and says why, where the state directory cannot record the attempt", () => {
     const { annotations, layer, logged } = warnings()
@@ -1171,7 +1183,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
       assert.match(String(annotations[0]?.["reason"]), /the state directory cannot record its attempt/u)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: 60_000 })
+  }, { timeout: caseLimit })
 
   it.effect(
     "tries each build once under one claim, whichever builds are tried between, and two begins at once once",
@@ -1211,7 +1223,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         assert.deepStrictEqual(yield* attemptsIn(state), [attemptOf(list, 8, library)])
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   // On the live clock, two release checks one after the other on one state directory, as two Engines run them.
@@ -1265,7 +1277,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         assert.strictEqual(archives(), 2)
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   // On the live clock, with a whole Engine whose browser is a stand-in for the default build. The build installed
@@ -1326,7 +1338,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         assert.deepStrictEqual(yield* filesOf(folder), before)
       }).pipe(Effect.scoped, trusting(), Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   // On the live clock, the release check of a browser older than the build this release is made for, as an Engine
@@ -1408,7 +1420,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         }
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   // On the live clock, as the release check runs in an Engine. A build newer than this release's own library is
@@ -1456,7 +1468,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         yield* Fiber.interrupt(checked)
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   // On the live clock, as `xrio` runs: `xrio serve` in this process, on a stand-in browser.
@@ -1475,7 +1487,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         )
         assert.include(Option.getOrUndefined(served)?.stderr ?? "it said nothing within 30 seconds", said)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.live(
@@ -1502,7 +1514,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         // Stopped as the process stops it: `xrio stop` would wait for this process, the Engine's, to end.
         yield* Fiber.interrupt(engine)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.live(
@@ -1529,7 +1541,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         )
         yield* Fiber.interrupt(engine)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.live(
@@ -1553,7 +1565,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         assert.notInclude(stdout, "autoUpdate", stdout)
         yield* Fiber.interrupt(engine)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 
   it.effect("is given only with the setting on, the release check on, and no setting naming the browser", () => {
