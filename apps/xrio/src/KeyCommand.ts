@@ -766,7 +766,8 @@ export const newKeyIn = Effect.fn("xrio.key.new")(function*(file: string) {
  * - 0 once the key is written, and nothing is left beside it;
  * - 2 for a path that is taken, a symbolic link included, with nothing
  *   changed there, so that no key is replaced unread, and for an empty
- *   path, which names no file;
+ *   path, which names no file, though on Windows a path whose folders are
+ *   refused ends with 1 before the path is looked up;
  * - 1 when the file cannot be written, or kept to its owner, with nothing
  *   put at the path; when what was linked into place cannot be found to be
  *   the new key; or whenever anything the writing made is left beside it, a
