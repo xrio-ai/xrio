@@ -19,7 +19,7 @@ import { dirname, isAbsolute } from "node:path"
 import { EngineKey, makeEngineKey } from "xrio-contract"
 import { Exit as XrioExit, exitCodes, usageError } from "../src/ExitCode.ts"
 import { type Files, KeyFiles, leftWords, newKeyIn, nodeFiles, reportOf, writeKeyToNewFile } from "../src/KeyCommand.ts"
-import { ArgumentsCut, argumentsCut, ownLineText } from "../src/Output.ts"
+import type { OwnLine } from "../src/Output.ts"
 import { underUmask } from "./Umask.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -56,6 +56,10 @@ const asAnothers = (path: string): Files => ({
     return looked === path ? Object.assign(Object.create(info), { uid: 54_321n, mode: info.mode }) : info
   }
 })
+
+/** `line` as it reads before it is cleaned or escaped, each path in its place. */
+const ownLineText = (line: OwnLine): string =>
+  typeof line === "string" ? line : line.map((part) => typeof part === "string" ? part : part.path).join("")
 
 /** `report`'s lines as they read before they are written, each path in its place. */
 const asText = (report: ReturnType<typeof reportOf>) => ({
@@ -651,33 +655,30 @@ describe.skipIf(process.platform === "win32")("xrio key new", () => {
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("names the target and what it left beside it whole, a path that reads as a URL with a query and a fragment included", () =>
+  it.effect("tells what it left beside the target on a line of its own, which the cut of a URL's query in the path's line keeps", () =>
     Effect.gen(function*() {
-      // A folder named as a Windows path's drive, `C:`, reads as a URL's scheme, so the cleaning of a URL's secrets
-      // would cut a line from the path's `#` or `?` to its end; the removal after the link fails, so that a copy of
-      // the key stays.
       const scratch = yield* folder
-      ownFolder(`${scratch}/C:`)
-      ownFolder(`${scratch}/C:/Keys#2026`)
-      const target = `${scratch}/C:/Keys#2026/clients?old.key`
+      // A path that reads as a URL with a query, `http:/local/clients?old.key`, whose line `xrio`'s output cuts from
+      // the `?` to its end; the removal after the link fails, so that a copy of the key stays.
+      ownFolder(`${scratch}/http:`)
+      ownFolder(`${scratch}/http:/local`)
+      const target = `${scratch}/http:/local/clients?old.key`
       const stderr = collectingStderr()
       const ended = yield* Effect.exit(
-        newKeyIn(target).pipe(
-          Effect.provideService(KeyFiles, refusing("none")),
-          Effect.provideService(ArgumentsCut, argumentsCut(["key", "new", target])),
-          Effect.provide(stderr.layer)
-        )
+        newKeyIn(target).pipe(Effect.provideService(KeyFiles, refusing("none")), Effect.provide(stderr.layer))
       )
       assert.deepStrictEqual(
         Exit.isFailure(ended) ? Cause.squash(ended.cause) : undefined,
         new XrioExit({ code: exitCodes.internal })
       )
-      const made = readdirSync(`${scratch}/C:/Keys#2026`).find((name) => name.startsWith(".xrio-"))
-      assert.strictEqual(
-        stderr.told(),
-        `xrio: a new key is in ${target}, of mode 0600\n`
-          + `xrio: a copy of the new key is left in ${scratch}/C:/Keys#2026/${made}/key: remove it and its folder\n`
-      )
+      const made = readdirSync(`${scratch}/http:/local`).find((name) => name.startsWith(".xrio-"))
+      const [pathLine, leftLine, ...rest] = stderr.told().split("\n")
+      assert.match(pathLine ?? "", /^xrio: a new key is in /)
+      assert.notInclude(pathLine ?? "", "old.key")
+      assert.deepStrictEqual([leftLine, rest], [
+        `xrio: a copy of the new key is left in ${scratch}/http:/local/${made}/key: remove it and its folder`,
+        [""]
+      ])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("follows a path as the file system looks it up, a link followed by .. included, and checks every folder on the way", () =>

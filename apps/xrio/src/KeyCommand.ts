@@ -144,8 +144,8 @@ export interface Written {
  * after what reads as a URL's scheme, never takes it: told after the line
  * of how the writing ended, or alone, for a run interrupted, or ended by a
  * defect, before its link's step ended. The folder, which the writing made,
- * is a path `xrio` holds (`heldPath`), written whole. `undefined` when
- * nothing is left.
+ * is a path `xrio` holds (`heldPath`), written whole on Windows when it is
+ * drive-absolute. `undefined` when nothing is left.
  */
 export const leftWords = (left: Leftover | undefined): OwnLine | undefined =>
   left === undefined
@@ -411,11 +411,12 @@ const write = Effect.fn("KeyCommand.writeKeyToNewFile")(
  * a key not written named as given, since nothing was put anywhere; and
  * what the writing left beside it, as a line of its own (`leftWords`), none
  * when nothing stays. The file, as given or as linked, is a path `xrio`
- * holds (`heldPath`): written whole, past both the cleaning of a URL's
- * secrets and the arguments' cut, though the user gave it on the command
- * line, since it is the file they asked to write, a path and not a secret,
- * and they need it whole to find what was or was not written. A system's
- * reason is cleaned as before, so a path inside it may still be cut.
+ * holds (`heldPath`): on Windows, a drive-absolute one is written whole,
+ * past both the cleaning of a URL's secrets and the arguments' cut, though
+ * the user gave it on the command line, since it is the file they asked to
+ * write, and they need it whole to find what was or was not written; any
+ * other is cleaned with its line, as before. A reason is cleaned as before,
+ * so a path inside it may still be cut.
  */
 export const reportOf = (
   written: Written,

@@ -517,12 +517,13 @@ describe("xrio's own text", () => {
       assert.strictEqual(stderr, `xrio: No Screenshot written for https://shop.example/p${cut}\n`)
     }))
 
-  it.effect("writes a path xrio holds whole and escaped, past the cut of a URL's secrets and the arguments' cut, and cleans the rest of its line", () =>
+  it.effect("writes a drive-absolute path xrio holds on Windows whole and escaped, past the cut of a URL's secrets and the arguments' cut, and cleans the rest of its line", () =>
     Effect.gen(function*() {
-      // A Windows path's drive reads as a URL's scheme, so the line's cleaning would cut the path at its `#` and `?`.
-      for (const path of ["C:\\Keys#2026\\clients?old.key", "C:/Keys#2026/clients.key"]) {
+      // A Windows path's drive reads as a URL's scheme, so the line's cleaning would cut the path at its `#` and `?`;
+      // Windows lets no name hold a `:` or a `?`, so a drive-absolute path with no `:` after the drive's holds no URL.
+      for (const path of ["C:\\Keys#2026\\clients.key", "C:/Keys#2026/clients.key", "c:\\Keys\\a#b\\.xrio-0a1b\\key"]) {
         const { stderr } = yield* written(
-          warn(["a new key is in ", heldPath(path), `, of mode 0600, and ${named} too`]).pipe(
+          warn(["a new key is in ", heldPath(path, "win32"), `, of mode 0600, and ${named} too`]).pipe(
             Effect.provideService(ArgumentsCut, argumentsCut(["key", "new", path]))
           )
         )
@@ -533,10 +534,32 @@ describe("xrio's own text", () => {
         )
       }
       // A control character in the path is escaped, as in any line of xrio's.
-      const { stderr } = yield* written(warn([heldPath("/keys/a\nb\u001b[2J"), " is taken"]))
-      assert.strictEqual(stderr, `xrio: ${printableLine("/keys/a\nb\u001b[2J")} is taken\n`)
+      const { stderr } = yield* written(warn([heldPath("C:\\keys\\a\nb\u001b[2J", "win32"), " is taken"]))
+      assert.strictEqual(stderr, `xrio: ${printableLine("C:\\keys\\a\nb\u001b[2J")} is taken\n`)
       assert.notInclude(stderr, "\u001b")
       assert.strictEqual(stderr.split("\n").length, 2)
+    }))
+
+  it.effect("cleans a line with any other path xrio holds as one text, as it cleans any of its lines, and every such line off Windows", () =>
+    Effect.gen(function*() {
+      const cases: ReadonlyArray<readonly [string, NodeJS.Platform]> = [
+        // A URL given as the file to write, with user info, a query and a fragment.
+        ["https://user:PASSWORDSECRET2207@example.invalid/c?token=QUERYSECRET4821#frag", "win32"],
+        // User info with no scheme, and the same resolved under a drive, which holds a second `:`.
+        ["user:PASSWORDSECRET2207@host/x?token=QUERYSECRET4821", "win32"],
+        ["C:\\work\\user:PASSWORDSECRET2207@host\\x?token=QUERYSECRET4821", "win32"],
+        // A relative URL-like target, resolved under a drive.
+        ["C:\\work\\https:\\user:PASSWORDSECRET2207@host\\c?token=QUERYSECRET4821", "win32"],
+        // A drive-absolute path off Windows, cleaned as before.
+        ["C:\\Keys#2026\\clients.key", "linux"],
+        ["/home/me/https:/user:PASSWORDSECRET2207@host/c?token=QUERYSECRET4821", "linux"]
+      ]
+      for (const [path, platform] of cases) {
+        const parts = yield* written(warn(["no key written to ", heldPath(path, platform), ": it is full"]))
+        const asText = yield* written(warn(`no key written to ${path}: it is full`))
+        assert.strictEqual(parts.stderr, asText.stderr, `${platform} ${path}`)
+        for (const secret of ["PASSWORDSECRET2207", "QUERYSECRET4821"]) assert.notInclude(parts.stderr, secret, path)
+      }
     }))
 
   it.effect("cuts an argument the command line gave in a raw form, a tab after its scheme, where a message quotes it", () =>
