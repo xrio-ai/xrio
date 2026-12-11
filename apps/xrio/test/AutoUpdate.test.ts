@@ -331,11 +331,11 @@ const filesOf = (folder: string) =>
     ])
   })
 
-/** A browser directory whose default is `version`, installed from a list on 127.0.0.1, with its folder. */
-const withDefault = (version: string) =>
+/** A browser directory named `name`, whose default is `version`, installed from a list on 127.0.0.1, with its folder. */
+const withDefault = (version: string, name: string = "browsers") =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    const directory = `${yield* fileSystem.makeTempDirectoryScoped()}/browsers`
+    const directory = `${yield* fileSystem.makeTempDirectoryScoped()}/${name}`
     const served = yield* releases([{ version, archive: yield* archiveOf(version) }])
     const listUrl = new URL(served.list)
     const { list } = yield* ReleaseList.read(urlOf(served.list)).pipe(trusting())
@@ -410,6 +410,9 @@ const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
   )
 
 describe("autoUpdate", () => {
+  // Each case that installs a build runs on the live clock. On Windows, an install waits out a rename the system
+  // refuses while another program holds a file in the build's folder (`BrowserBuilds.renameWhenFree`), as a scanner
+  // can just after the build has run, and its pauses would never end on the test clock `it.effect` gives.
   // Windows' builds, made once: the library's, the older and the later build's, and the library's rebuilt, whose
   // archive must differ from the library's, as a rebuild's does.
   beforeAll(async () => {
@@ -496,7 +499,45 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect(
+  // Windows alone reads a rename refused so as held by another program, which it waits out. On the live clock, as each
+  // case that installs runs: on the test clock `it.effect` gives, the wait's first pause never ends.
+  it.live.skipIf(!onWindows)(
+    "waits out the first rename of the build's folder refused, as Windows refuses one another program holds, and installs it",
+    () => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+        const state = yield* stateFolder()
+        let renames = 0
+        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)).pipe(
+          Effect.provideService(
+            FileSystem.FileSystem,
+            failingWhere(yield* FileSystem.FileSystem, {
+              // The rename of the install's folder into place, refused the first time, as a scanner's hold refuses it.
+              rename: (to) => basename(to).startsWith(library) && ++renames === 1
+            })
+          )
+        )
+        assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)), library)
+        // Refused once, then tried again until done: Windows may refuse the next tries too, as a scanner's hold does.
+        assert.isAtLeast(renames, 2)
+        assert.strictEqual(
+          Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
+          library
+        )
+        // The install's own warning, once: another, as of an archive a scanner kept from being removed, may come too.
+        assert.strictEqual(
+          logged.filter((line) => line.startsWith(`autoUpdate installed Xrio Browser ${library}`)).length,
+          1,
+          String(logged)
+        )
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: caseLimit }
+  )
+
+  it.live(
     "fetches the location database the list gives the build it installed, and logs it after the install",
     () => {
       const { layer, logged } = warnings()
@@ -532,7 +573,7 @@ describe("autoUpdate", () => {
     { timeout: caseLimit }
   )
 
-  it.effect(
+  it.live(
     "keeps the build it installed, and the database there, where the database fails its check, and says why",
     () => {
       const { annotations, layer, logged } = warnings()
@@ -573,7 +614,7 @@ describe("autoUpdate", () => {
     { timeout: caseLimit }
   )
 
-  it.effect(
+  it.live(
     "downloads no location database where the one there is newer than the build's, and logs that it kept it",
     () => {
       const { layer, logged } = warnings()
@@ -603,7 +644,7 @@ describe("autoUpdate", () => {
     { timeout: caseLimit }
   )
 
-  it.effect("fetches no location database where a setting names one, a file of the user's own", () => {
+  it.live("fetches no location database where a setting names one, a file of the user's own", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
@@ -620,7 +661,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect("fetches no location database where another install made another build the default meanwhile", () => {
+  it.live("fetches no location database where another install made another build the default meanwhile", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
@@ -832,7 +873,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect("downloads nothing where the default stands for the build already, as another install made it", () => {
+  it.live("downloads nothing where the default stands for the build already, as another install made it", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
       // The default stands for the build handed: the library's own, as another install made it.
@@ -853,7 +894,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect("installs a rebuild of the default's version, which the default does not stand for, beside it", () => {
+  it.live("installs a rebuild of the default's version, which the default does not stand for, beside it", () => {
     const { annotations, layer, logged } = warnings()
     return Effect.gen(function*() {
       // The default, the build of `library` the list gives second, installed before.
@@ -896,7 +937,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect("tries a rebuild of a version under a claim it tried another build of that version under already", () => {
+  it.live("tries a rebuild of a version under a claim it tried another build of that version under already", () => {
     const { layer } = warnings()
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
@@ -932,7 +973,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect(
+  it.live(
     "keeps a later rebuild made the default meanwhile in place of an earlier one, and installs a later over an earlier",
     () =>
       Effect.gen(function*() {
@@ -977,7 +1018,7 @@ describe("autoUpdate", () => {
     { timeout: caseLimit }
   )
 
-  it.effect("installs nothing, and keeps the default, where the download fails its check, and says why", () => {
+  it.live("installs nothing, and keeps the default, where the download fails its check, and says why", () => {
     const { annotations, layer, logged } = warnings()
     return Effect.gen(function*() {
       const { directory, folder } = yield* withDefault(older)
@@ -1011,7 +1052,7 @@ describe("autoUpdate", () => {
   }, { timeout: caseLimit })
 
   // Where Sessions present Personas, as the Engine needs the build's library only there.
-  it.effect.skipIf(!SessionPool.presentsPersonasOn(process.platform))(
+  it.live.skipIf(!SessionPool.presentsPersonasOn(process.platform))(
     "logs why a build's Persona library was refused without what the decoder quoted of the file",
     () => {
       const { annotations, layer, logged } = warnings()
@@ -1080,7 +1121,7 @@ describe("autoUpdate", () => {
     { timeout: caseLimit }
   )
 
-  it.effect(
+  it.live(
     "logs which entry of this release's own Persona library it cannot read, and why, without the decoder's words",
     () => {
       const { annotations, layer, logged } = warnings()
@@ -1153,7 +1194,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect("keeps each list's attempts apart, so that another list's claim between asks for no archive again", () => {
+  it.live("keeps each list's attempts apart, so that another list's claim between asks for no archive again", () => {
     const { layer } = warnings()
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
@@ -1180,7 +1221,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect("downloads nothing, and says why, where the state directory cannot record the attempt", () => {
+  it.live("downloads nothing, and says why, where the state directory cannot record the attempt", () => {
     const { annotations, layer, logged } = warnings()
     return Effect.gen(function*() {
       const { directory } = yield* withDefault(older)
@@ -1202,7 +1243,7 @@ describe("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: caseLimit })
 
-  it.effect(
+  it.live(
     "tries each build once under one claim, whichever builds are tried between, and two begins at once once",
     () => {
       const { layer } = warnings()
@@ -1450,7 +1491,24 @@ describe("autoUpdate", () => {
       return Effect.gen(function*() {
         const { directory } = yield* withDefault(library)
         const { asked, list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
-        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
+        // The install held once the default file names the new build, until the test lets it go: the default is read
+        // then, before the install returns and its warning is told.
+        const fileSystem = yield* FileSystem.FileSystem
+        const reached = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const holding: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            basename(to) === defaultName
+              ? Effect.andThen(
+                fileSystem.rename(from, to),
+                Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(release))
+              )
+              : fileSystem.rename(from, to)
+        }
+        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)).pipe(
+          Effect.provideService(FileSystem.FileSystem, holding)
+        )
         const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, yield* stateFolder()) }
         const checked = yield* Effect.forkChild(
           ReleaseCheck.run(releaseCheck, {
@@ -1463,18 +1521,24 @@ describe("autoUpdate", () => {
             trusting()
           )
         )
+        const installed = (line: string) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`)
+        // The install let go however this ends, a failed read or check among it, so that it can finish its switch,
+        // which a stop does not cut, and let the browser directory go.
+        yield* Effect.gen(function*() {
+          yield* Deferred.await(reached)
+          assert.strictEqual(
+            Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
+            later
+          )
+          // The build is the default, and the install has not returned: nothing is told of it yet.
+          assert.isFalse(logged.some(installed), String(logged))
+        }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
+        // Told once the install has returned, which is after it makes the build the default: waited for.
         yield* until(
-          Effect.map(
-            BrowserBuilds.current(directory, releaseRuns),
-            (now) => Option.getOrUndefined(now)?.version === later
-          ),
-          "the install"
+          Effect.sync(() => logged.some(installed)),
+          "the install's warning"
         )
         assert.include(asked, `/${later}.tar.gz`)
-        assert.isTrue(
-          logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`)),
-          String(logged)
-        )
         assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, later)
         // The build made the default carries a library for its own version, which an Engine of this release loads on
         // Linux, and the test reads on Linux and macOS; the tests' Windows stand-in builds carry none.
@@ -1512,7 +1576,9 @@ describe("autoUpdate", () => {
     "keeps a command using the running Engine once another build is the default, which the next Engine runs",
     () =>
       Effect.gen(function*() {
-        const { directory } = yield* withDefault(library)
+        // A browser directory whose name starts with a `u`, so that on Windows its path holds a backslash before a
+        // `u`, which `xrio browser path` writes doubled.
+        const { directory } = yield* withDefault(library, "updates")
         const run = yield* serving(directory, (yield* releases([])).list)
         const engine = yield* Effect.forkChild(run(["serve", "--port", "0"]))
         yield* until(Effect.map(run(["status"]), ({ code }) => code === 0), "the Engine's start")
@@ -1528,7 +1594,8 @@ describe("autoUpdate", () => {
         assert.include(shown.stderr, "not_found", shown.stderr)
         // The next Engine that starts runs the new build.
         const path = yield* run(["browser", "path"])
-        assert.strictEqual(path.stdout.trim(), made.executablePath)
+        // As `xrio browser path` writes it (`printableLine`): on Windows the backslash before `updates` is doubled.
+        assert.strictEqual(path.stdout.trim(), printableLine(made.executablePath))
         // Stopped as the process stops it: `xrio stop` would wait for this process, the Engine's, to end.
         yield* Fiber.interrupt(engine)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
