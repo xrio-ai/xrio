@@ -1135,16 +1135,15 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           assert.isDefined(first.session.exitCountry)
           assert.strictEqual(sent[0]?.get("cc"), first.session.exitCountry)
           assert.strictEqual(sent[0]?.get("setlang"), "de")
-          // Both pages came over one connection, the site's over HTTP/2 as a search engine's is, and the second
+          // Both pages came on one connection, the site's over HTTP/2 as a search engine's is, and the second
           // without the cookie the first page's redirect set.
-          assert.strictEqual(site.handshakes(), 1)
-          const askedFor = (searched: string) =>
-            site.received.find((received) => received.line.startsWith(`GET ${pathOf(0, searched)} `))
-          assert.isTrue(askedFor(queries[0])?.headers.every((header) => !/^cookie:/iu.test(header)))
-          assert.isTrue(
-            site.received.some((received) => received.headers.some((header) => /^cookie: visitor=kept/iu.test(header)))
-          )
-          assert.isTrue(askedFor(queries[1])?.headers.every((header) => !/^cookie:/iu.test(header)))
+          const askedFor = (path: string) => site.received.find((received) => received.line.startsWith(`GET ${path} `))
+          const hop = askedFor(`${pathOf(0, queries[0])}&hop=1`)
+          const next = askedFor(pathOf(0, queries[1]))
+          assert.isDefined(hop?.connection)
+          assert.strictEqual(next?.connection, hop?.connection)
+          assert.isTrue(hop?.headers.some((header) => /^cookie: visitor=kept/iu.test(header)))
+          assert.isTrue(next?.headers.every((header) => !/^cookie:/iu.test(header)))
           // A page degraded as sent gives its Session back unkept: the next Search takes a new one.
           yield* Effect.flip(searchFor(queries[2]))
           const four = yield* searchFor(queries[3])

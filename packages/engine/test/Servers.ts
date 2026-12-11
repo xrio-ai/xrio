@@ -61,6 +61,8 @@ export const listen = (server: Server, connections: Set<Socket>, host = "127.0.0
 export interface Received {
   readonly line: string
   readonly headers: ReadonlyArray<string>
+  /** The connection it came on, numbered from 1 as the site accepted them, where the site tells. */
+  readonly connection?: number
 }
 
 /** A request as a site received it: its request line, and its headers in order. */
@@ -689,6 +691,9 @@ export type PathAnswer = TextAnswer | readonly [TextAnswer, ...Array<TextAnswer>
 /** A request a site answers, over HTTP/1.1 or HTTP/2. */
 type Asked = Pick<IncomingMessage, "method" | "url" | "httpVersion" | "rawHeaders">
 
+/** A request over HTTP/2, whose stream names the session, and so the connection, it came on. */
+type AskedOverHttp2 = Asked & { readonly stream: { readonly session: object | undefined } }
+
 /** What a site answers a request with, over HTTP/1.1 or HTTP/2. */
 interface Answering {
   readonly writeHead: (status: number, headers: Record<string, string | Array<string>>) => unknown
@@ -699,19 +704,24 @@ interface Answering {
  * Answers each path as `answers` gives it, and 404 for any other, recording
  * each request in `received`.
  */
-const textAnswers =
-  (answers: Readonly<Record<string, PathAnswer>>, received: Array<Received>) => (req: Asked, res: Answering) => {
-    const asking = receivedOf(req)
-    const asked = received.filter((earlier) => earlier.line === asking.line).length
-    received.push(asking)
-    const given = answers[req.url ?? ""] ?? { status: 404, body: "not found" }
-    const answer = "status" in given ? given : given[Math.min(asked, given.length - 1)] ?? given[0]
-    res.writeHead(answer.status, {
-      ...(answer.type === null ? {} : { "content-type": answer.type ?? "text/plain" }),
-      ...answer.headers
-    })
-    res.end(answer.body)
-  }
+const textAnswers = <R extends Asked>(
+  answers: Readonly<Record<string, PathAnswer>>,
+  received: Array<Received>,
+  connectionOf: (req: R) => number | undefined = () => undefined
+) =>
+(req: R, res: Answering) => {
+  const connection = connectionOf(req)
+  const asking = { ...receivedOf(req), ...(connection === undefined ? {} : { connection }) }
+  const asked = received.filter((earlier) => earlier.line === asking.line).length
+  received.push(asking)
+  const given = answers[req.url ?? ""] ?? { status: 404, body: "not found" }
+  const answer = "status" in given ? given : given[Math.min(asked, given.length - 1)] ?? given[0]
+  res.writeHead(answer.status, {
+    ...(answer.type === null ? {} : { "content-type": answer.type ?? "text/plain" }),
+    ...answer.headers
+  })
+  res.end(answer.body)
+}
 
 /**
  * A site answering each path as `answers` gives it, and 404 for any other,
@@ -728,24 +738,37 @@ export const makeTextSite = (answers: Readonly<Record<string, PathAnswer>>, host
 /**
  * The same over HTTPS, at 127.0.0.1, with a certificate made for this run,
  * which a browser trusts by its `pin`, over HTTP/1.1, or HTTP/2 when
- * `http2` is set, as a browser then asks for it; `handshakes` counts the
- * TLS connections it has accepted.
+ * `http2` is set, as a browser then asks for it; each request received
+ * names the connection it came on. A browser may open a connection it
+ * never sends on, beside the one it uses, so the connections a request came
+ * on, not those accepted, tell whether one was used again.
  */
 export const makeTlsTextSite = (answers: Readonly<Record<string, PathAnswer>>, options: { http2?: boolean } = {}) =>
   Effect.gen(function*() {
     const { key, cert, pin } = yield* makeCertificate("127.0.0.1")
     const received: Array<Received> = []
     const connections = new Set<Socket>()
-    const answering = textAnswers(answers, received)
+    // Each connection's number, by its socket over HTTP/1.1 and by its session over HTTP/2.
+    const numbers = new WeakMap<object, number>()
+    let accepted = 0
+    const numbered = (connection: object) => {
+      numbers.set(connection, ++accepted)
+    }
     const server = options.http2 === true
-      ? createSecureServer({ key, cert }, answering)
-      : createHttpsServer({ key, cert }, answering)
-    let handshakes = 0
-    server.on("secureConnection", () => {
-      handshakes++
-    })
+      ? createSecureServer(
+        { key, cert },
+        textAnswers<AskedOverHttp2>(
+          answers,
+          received,
+          (req) => req.stream.session === undefined ? undefined : numbers.get(req.stream.session)
+        )
+      ).on("session", numbered)
+      : createHttpsServer(
+        { key, cert },
+        textAnswers<IncomingMessage>(answers, received, (req) => numbers.get(req.socket))
+      ).on("secureConnection", numbered)
     const port = yield* listen(server, connections)
-    return { origin: `https://127.0.0.1:${port}`, port, pin, received, handshakes: () => handshakes }
+    return { origin: `https://127.0.0.1:${port}`, port, pin, received }
   })
 
 /** The client hint the critical-hint sites ask for. */
