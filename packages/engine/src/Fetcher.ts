@@ -147,7 +147,10 @@ export interface FetchOptions {
    * share of its own time, counted from before the Fetch began, which
    * `timeoutMs`, counted from the live load's start, after the Fetch's
    * checks, cannot hold it to. The load ends then as it does at the end of
-   * its `timeoutMs`, with what it used in its error's `meta`.
+   * its `timeoutMs`, with what it used in its error's `meta`. Its page is
+   * held to that end too, less what `timeoutMs` keeps after the page
+   * (`pageDeadlineBy`), and its turn among its Site's requests checked
+   * against that moment, which its caller can work out beforehand.
    */
   readonly endsBy?: Monotonic.Moment
 }
@@ -2405,6 +2408,19 @@ const pageDeadline = (request: FetchRequest, startedAt: Monotonic.Moment) =>
   Monotonic.after(startedAt, pageTimeMs(request))
 
 /**
+ * When the page of a request whose live load ends by `endsBy`
+ * (`FetchOptions.endsBy`) must be read: `endsBy`, less what the request's
+ * `timeoutMs` keeps after its page, as `pageDeadline` keeps it before the end
+ * of `timeoutMs`. The Fetch's page is held to it when it comes before its own
+ * `pageDeadline`, and its turn among its Site's requests checked against it,
+ * so that a caller that checks the Site's hold before the Fetch, as a Search
+ * does before it takes a Session for its page, can check it against the same
+ * moment.
+ */
+export const pageDeadlineBy = (request: Pick<FetchRequest, "screenshot" | "timeoutMs">, endsBy: Monotonic.Moment) =>
+  Monotonic.at(endsBy - (request.timeoutMs - pageTimeMs(request)))
+
+/**
  * When a refused page's Formats must be made by, for `Blocked`: `timeoutMs`
  * past `startedAt`, less half of what reading and rendering keep, so that the
  * rest is left for the Sessions to close. A page whose Formats take longer is
@@ -2421,8 +2437,9 @@ const asSettled = (refusal: Blocked, reason: string) =>
   )
 
 /**
- * Runs a Fetch's live load within `timeoutMs`, and is the one place that
- * keeps a refused page refused. The load settles on the `Blocked` it would
+ * Runs a Fetch's live load within `timeoutMs`, and no later than `endsBy`
+ * when given, read as the timer is armed (`TimeLimit.withinUntil`), and is
+ * the one place that keeps a refused page refused. The load settles on the `Blocked` it would
  * end with as soon as it knows the page is refused: as its capture judges a
  * refusal, and again once the Retry Rules end on one; an attempt whose turn
  * starts unsettles it. Once it has settled, whatever the load goes on to do
@@ -2460,7 +2477,8 @@ export const withinTimeLimit = <A, E, R>(
     refuseAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>,
     refuse: (refusal: Refused) => void,
     stoppingAtLimit: (stopping: () => Refused | undefined) => Effect.Effect<void>
-  ) => Effect.Effect<A, E, R>
+  ) => Effect.Effect<A, E, R>,
+  endsBy?: Monotonic.Moment
 ): Effect.Effect<A, E | Blocked | Timeout | InvalidRequest | Refused, R> =>
   Effect.suspend(() => {
     let settled: Blocked | undefined
@@ -2474,8 +2492,9 @@ export const withinTimeLimit = <A, E, R>(
     let stoppingNow: (() => Refused | undefined) | undefined
     // The refusal still being stopped on when the timer fired.
     let stoppingAsItRanOut: Refused | undefined
-    return TimeLimit.within(
+    return TimeLimit.withinUntil(
       timeoutMs,
+      endsBy ?? Monotonic.at(Number.POSITIVE_INFINITY),
       owner,
       (limit) =>
         load(
@@ -2496,12 +2515,15 @@ export const withinTimeLimit = <A, E, R>(
               if (!limit.isOver()) stoppingNow = stopping
             })
         ),
-      (): Effect.Effect<never, Blocked | Timeout | InvalidRequest | Refused> => {
+      (limitMs): Effect.Effect<never, Blocked | Timeout | InvalidRequest | Refused> => {
+        // In whole milliseconds, never below 0: what was left until `endsBy`
+        // as the timer was armed is a fraction, or less than none.
+        const ms = Math.max(0, Math.floor(limitMs))
         const refusal = refusedWith ?? stoppingAsItRanOut
         if (refusal !== undefined) return Effect.fail(refusal)
-        if (settled !== undefined) return asSettled(settled, `the request's time of ${timeoutMs} ms ran out`)
+        if (settled !== undefined) return asSettled(settled, `the request's time of ${ms} ms ran out`)
         return refusedAsItRanOut === undefined
-          ? Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
+          ? Effect.fail(new Timeout({ message: `The fetch took longer than ${ms} ms`, timeoutMs: ms }))
           : Effect.fail(refusedAsItRanOut)
       },
       () => {
@@ -5389,7 +5411,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // into the cache, as `timeoutMs` does. `total` counts from the Fetch's
         // start to its result, but not the time the cache then takes to keep it.
         const loadStartedAt = yield* Monotonic.now
-        const deadline = pageDeadline(request, loadStartedAt)
+        const deadline = endsBy === undefined
+          ? pageDeadline(request, loadStartedAt)
+          : Monotonic.at(Math.min(pageDeadline(request, loadStartedAt), pageDeadlineBy(request, endsBy)))
         const keep = latestReadIn(yield* Scope.Scope)
         const load = (mode: ResolvedMode): (
           session: Session,
@@ -5503,17 +5527,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
 
     // The time limit is the page's: a result loaded in time is returned
     // whether or not the cache then keeps it. A result from the cache loads
-    // no page, so it takes no turn of its Site. It is what is left until
-    // `endsBy` as the live load starts, when that is less.
-    const live = Effect.flatMap(
-      Monotonic.nowExact,
-      (now) =>
-        withinTimeLimit(
-          endsBy === undefined ? timeoutMs : Math.max(0, Math.min(timeoutMs, Math.floor(endsBy - now))),
-          stoppedLoads,
-          fetched
-        )
-    )
+    // no page, so it takes no turn of its Site. It ends by `endsBy` too, when
+    // that comes first.
+    const live = withinTimeLimit(timeoutMs, stoppedLoads, fetched, endsBy)
     return yield* cache.through(request, { requestId, elapsed }, live).pipe(
       // Priced as returned, whether loaded or cached, and never as kept.
       Effect.map((response): FetchResponse => ({

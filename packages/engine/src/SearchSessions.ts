@@ -500,7 +500,10 @@ type PoolError = Effect.Error<ReturnType<SessionPool["Service"]["fresh"]>> | Cdp
  * later page, as a host a redirect wrote the query into, names nothing a
  * site chose.
  */
-export const poolLender = (pool: SessionPool["Service"], originOf: (backend: SearchBackendName) => string) => {
+export const poolLender = (
+  pool: Pick<SessionPool["Service"], "fresh">,
+  originOf: (backend: SearchBackendName) => string
+) => {
   const holders = new WeakMap<Session, { ahead: PageAhead | undefined }>()
   // As a Fetch of the caller's text runs, for `backend`'s results page.
   const asCallerText = (backend: SearchBackendName) => <A, E2, R>(effect: Effect.Effect<A, E2, R>) =>
