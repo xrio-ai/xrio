@@ -224,7 +224,8 @@ describe("Engine, a Crawl's webhook", () => {
         // waits after the first; looked at 15 seconds at a time.
         yield* crawler.cancel(crawl)
         yield* until(sender, () => received.length === maxWebhookTries, 1_200, longestStep)
-        // The tracer saw a delivery span for each try, so that the steps waited for them.
+        // The tracer the steps wait on watches this Engine's sender: it saw a delivery span for each try. The held-try
+        // case below checks the wait itself.
         assert.isAtLeast(sender.deliverSpans(), maxWebhookTries)
         // Given up once its last try is settled, which the Crawl's summary, as the job routes read it, then says.
         const summaryOf = Effect.map(jobs.get(crawl), (job) => job.kind === "crawl" ? job.webhook : undefined)
