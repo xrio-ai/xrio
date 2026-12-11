@@ -13,34 +13,57 @@ import { withMonotonicTime } from "./WallClock.ts"
 const france = Schema.decodeSync(CountryCode)("FR")
 const germany = Schema.decodeSync(CountryCode)("DE")
 
-/** What the stand-in lender did: each Session it prepared, with its country, readied and closed. */
+/**
+ * What the stand-in lender did: each Session it prepared, with its country,
+ * readied and closed, and how many preparations that never end were stopped.
+ */
 interface Lent {
   readonly prepared: Array<{ readonly id: number; readonly country: string | undefined }>
   readonly refreshed: Array<number>
   readonly closed: Array<number>
+  stalledStopped: number
 }
 
 /**
  * A keeper on a stand-in lender whose Sessions are numbered from 1 as it
  * prepares them, each preparation waiting for `gate` and each readying for
- * `refreshGate` when given, or failing while `failing` is set; it records
- * what it did.
+ * `refreshGate` when given, or failing while `failing` is set; its first
+ * preparation never ends when `stallsFirst` is set, and closing Session 1
+ * takes `closeMs`, as a browser slow to close it does. It records what it
+ * did.
  */
 const keeper = Effect.fn("test.keeper")(function*(
-  options: { gate?: Latch.Latch; refreshGate?: Latch.Latch; failing?: { on: boolean } } = {}
+  options: {
+    gate?: Latch.Latch
+    refreshGate?: Latch.Latch
+    failing?: { on: boolean }
+    stallsFirst?: boolean
+    closeMs?: number
+  } = {}
 ) {
-  const lent: Lent = { prepared: [], refreshed: [], closed: [] }
+  const lent: Lent = { prepared: [], refreshed: [], closed: [], stalledStopped: 0 }
+  let preparations = 0
   const lender: SearchSessions.Lender<number, string> = {
     prepare: (country) =>
       Effect.gen(function*() {
+        if (options.stallsFirst === true && preparations++ === 0) {
+          return yield* Effect.never.pipe(Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              lent.stalledStopped++
+            })
+          ))
+        }
         if (options.gate !== undefined) yield* options.gate.await
         if (options.failing?.on === true) return yield* Effect.fail("the browser did not start")
         const id = lent.prepared.length + 1
         lent.prepared.push({ id, country })
         yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            lent.closed.push(id)
-          })
+          Effect.andThen(
+            Effect.sleep(id === 1 ? options.closeMs ?? 0 : 0),
+            Effect.sync(() => {
+              lent.closed.push(id)
+            })
+          )
         )
         return id
       }),
@@ -272,6 +295,50 @@ describe("SearchSessions", () => {
       assert.deepStrictEqual([taken.session, taken.first], [2, true])
       // The new one closed too, once the Search that waited gave it back unkept.
       assert.deepStrictEqual(lent.closed, [1, 2])
+    }))
+
+  it.effect("wakes a Search waiting on a readying its Session's time stops at once, though the browser is slow to close that Session, and keeps the readying out of its place", () =>
+    Effect.gen(function*() {
+      const refreshGate = Latch.makeUnsafe(true)
+      const { lent, take } = yield* keeper({ refreshGate, closeMs: 5_000 })
+      yield* searchWith(take, { keep: true })
+      yield* TestClock.adjust(SearchSessions.keptForMs - 10)
+      yield* Latch.close(refreshGate)
+      // Kept just before its time ends; its readying never ends.
+      yield* searchWith(take, { keep: true })
+      // Two Searches, one after the other, each waiting at most a second, while Session 1 takes 5 seconds to close.
+      for (const expected of [2, 3]) {
+        const waiting = yield* Effect.scoped(take("bing", undefined, 1_000)).pipe(Effect.result, Effect.forkChild)
+        yield* TestClock.adjust("1 second")
+        const ended = yield* Fiber.await(waiting)
+        assert.isTrue(Exit.isSuccess(ended) && Result.isSuccess(ended.value), String(expected))
+        if (Exit.isSuccess(ended) && Result.isSuccess(ended.value)) {
+          assert.deepStrictEqual([ended.value.success.session, ended.value.success.first], [expected, true])
+        }
+      }
+      yield* TestClock.adjust("5 seconds")
+      assert.include(lent.closed, 1)
+    }))
+
+  it.effect("stops a first preparation that stalls past its Session's time, and gives the next Search a new one", () =>
+    Effect.gen(function*() {
+      const { lent, take } = yield* keeper({ stallsFirst: true })
+      const first = yield* Effect.scoped(take("bing", undefined, 1_000)).pipe(Effect.result, Effect.forkChild)
+      yield* TestClock.adjust("1 second")
+      const firstEnded = yield* Fiber.await(first)
+      assert.isTrue(Exit.isSuccess(firstEnded) && Result.isFailure(firstEnded.value))
+      // Left to the next Search, it stalls until its Session's time ends, which stops it.
+      assert.strictEqual(lent.stalledStopped, 0)
+      yield* TestClock.adjust(SearchSessions.keptForMs)
+      yield* settle
+      assert.strictEqual(lent.stalledStopped, 1)
+      const next = yield* Effect.scoped(take("bing", undefined, 1_000)).pipe(Effect.result, Effect.forkChild)
+      yield* TestClock.adjust("1 second")
+      const nextEnded = yield* Fiber.await(next)
+      assert.isTrue(Exit.isSuccess(nextEnded) && Result.isSuccess(nextEnded.value))
+      if (Exit.isSuccess(nextEnded) && Result.isSuccess(nextEnded.value)) {
+        assert.deepStrictEqual([nextEnded.value.success.session, nextEnded.value.success.first], [1, true])
+      }
     }))
 
   it.effect("gives a Session a Search never used back as it was: not readied, not counted, and still first for the next", () =>
