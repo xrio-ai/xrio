@@ -98,12 +98,12 @@ const waitMsByDefault = 15_000
  * sent a response to was a block, the Fetch ends `Blocked` as that attempt
  * read it, its attempts counted to the last that began.
  *
- * An attempt the browser failed, its renderer crashed, a target of its
- * Session was not set up in time, its page went away or the browser's
- * connection closed, has no Verdict: whatever the rules say, the Fetch loads
- * the page again in a new Session, within the same limits, and only until
- * the request's first input action, a click, typing, a scroll or a script,
- * has begun, since another attempt would send its input again. With
+ * An attempt the browser failed, its renderer crashed, its page went away
+ * or the browser's connection closed, has no Verdict: whatever the rules
+ * say, the Fetch loads the page again in a new Session, within the same
+ * limits, and only until the request's first input action, a click,
+ * typing, a scroll or a script, has begun, since another attempt would send
+ * its input again. With
  * `maxAttempts` at 1 it does not. A refused page a request asks for
  * (`blockedPage`), whose drawing the browser fails once the attempt has
  * judged it, stays that refusal, with no Screenshot: the rule for its block

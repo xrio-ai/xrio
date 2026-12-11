@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect } from "effect"
 import type { BrowserContext } from "./BrowserContext.ts"
-import type { Channel } from "./Connection.ts"
+import type { Channel, SendOptions } from "./Connection.ts"
 import type { Page } from "./Page.ts"
-import type { Target, Targets } from "./Targets.ts"
+import { setUpCommand, type Target, type Targets } from "./Targets.ts"
 
 // JSON-RPC's code for invalid parameters: the browser's answer to a timezone its ICU does not know.
 const invalidParams = -32602
@@ -62,7 +62,8 @@ export const give = Effect.fn("Timezones.give")(function*(
   const given = new Set<Target>()
   let refusedOnce = false
 
-  const setTimezone = (target: Target) => target.send("Emulation.setTimezoneOverride", { timezoneId: timezone })
+  const setTimezone = (target: Target, options?: SendOptions) =>
+    target.send("Emulation.setTimezoneOverride", { timezoneId: timezone }, options)
 
   // Gives the timezone again to every page and frame given it: to any
   // process whose holder has gone, it is new.
@@ -80,7 +81,7 @@ export const give = Effect.fn("Timezones.give")(function*(
    */
   const setUp = Effect.fn("Timezones.setUp")(function*(target: Target) {
     if (target.type === "worker" || refusedOnce) return
-    yield* setTimezone(target).pipe(
+    yield* setTimezone(target, setUpCommand).pipe(
       Effect.andThen(Effect.sync(() => given.add(target))),
       Effect.catchIf(
         (error) => error._tag === "CdpProtocolError" && error.code === invalidParams,

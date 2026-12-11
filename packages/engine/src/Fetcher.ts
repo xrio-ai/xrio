@@ -379,9 +379,8 @@ export class Fetcher extends Context.Service<Fetcher, {
    * its time ran out, with the latest attempt the site answered, if that one
    * was a block, as `Blocked` says.
    *
-   * An attempt the browser failed, its renderer crashed, a target of its
-   * Session was not set up in time, its page went away or the browser's
-   * connection closed, is tried again in a new Session whatever the rules
+   * An attempt the browser failed, its renderer crashed, its page went away
+   * or the browser's connection closed, is tried again in a new Session whatever the rules
    * say, within `maxAttempts` and `timeoutMs`, and until the first action
    * that sends input has begun, as an action of the rules is; it teaches the
    * Site's Playbook nothing ({@link browserFailureOf}).
@@ -1417,8 +1416,9 @@ const targetNotSetUp = "TARGET_NOT_SET_UP"
 
 /**
  * The error for a page closed because one of its targets was not set up, its
- * set-up having failed or taken too long: the browser's failure, which a new
- * Session may not meet.
+ * set-up having failed: a command the browser refused, or a defect of the
+ * Engine's, as when a follower's set-up throws, which a new Session would
+ * meet too, so it is not the browser's failure (`browserFailureIn`).
  */
 export const notSetUp = (error: Targets.TargetNotSetUp) =>
   new NavigationFailed({ message: error.message, reason: targetNotSetUp })
@@ -3226,11 +3226,7 @@ type AttemptExit<A> = Exit.Exit<A & { readonly verdict: VerdictName }, { readonl
 const browserFailureIn = (error: unknown): string | undefined =>
   error instanceof Page.PageCrashed
     ? "its renderer crashed"
-    // A set-up that failed, rather than took too long, is a command the
-    // browser refused or a defect of the Engine's, as when a follower's
-    // set-up throws: the Engine's own.
-    : error instanceof Targets.TargetNotSetUp
-    ? error.reason === "timedOut" ? "a target of its Session was not set up in time" : undefined
+    // A target not set up is no failure of the browser's (`notSetUp`).
     : error instanceof CdpTargetGone
     ? "its page went away"
     // A connection that closed on a defect in reading the browser's
@@ -3262,10 +3258,9 @@ export const captureNote = (error: unknown, browserFailed: boolean): string =>
 
 /**
  * How the browser failed an attempt, if it did, rather than the page's site
- * or the Engine: the page's renderer crashed, a target of its Session was not
- * set up in time, as when the browser stops answering, the page's target went
- * away under a command, or the browser's connection closed, as when it
- * crashed or the Session Pool replaced it for not answering. Undefined for
+ * or the Engine: the page's renderer crashed, the page's target went away
+ * under a command, or the browser's connection closed, as when it crashed
+ * or the Session Pool replaced it for not answering. Undefined for
  * any other failure: one of the Engine's own, such as a command the browser
  * refused, a target's set-up that failed, or a connection closed on a defect
  * in reading the browser's messages, is not the browser's to fail again

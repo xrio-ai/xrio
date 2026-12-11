@@ -232,9 +232,9 @@ export interface Session extends SessionUsage {
   readonly targets: Effect.Effect<ReadonlyArray<Targets.Target>>
   /**
    * Fails once one of the Session's targets was not set up, its set-up having
-   * failed or taken longer than its bound, as when its browser has stopped
-   * answering, and its page is closed rather than run without its set-up
-   * (see `Targets`); it never succeeds.
+   * failed, and its page is closed rather than run without its set-up (see
+   * `Targets`); it never succeeds. A set-up that is slow, however slow, is
+   * waited for, the target held meanwhile.
    */
   readonly failed: Effect.Effect<never, Targets.TargetNotSetUp>
   /**

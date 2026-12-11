@@ -857,13 +857,12 @@ describe("failedOnItsExit", () => {
   })
 })
 
-/** A page closed because its frame's set-up took longer than its bound. */
+/** A page closed because its frame's set-up failed. */
 const notSetUpFrame = new Targets.TargetNotSetUp({
   targetId: "F1",
   targetType: "iframe",
   pageId: "P1",
-  reason: "timedOut",
-  message: "Setting up the page's frame took longer than 30s, so the page is closed rather than run"
+  message: "Setting up the page's frame failed, so the page is closed rather than run"
 })
 
 /** The browser's own closed connection. */
@@ -878,7 +877,6 @@ const closedOnDefect = new CdpConnectionClosed({
 /** One of each of the browser's failures, as an attempt can end with them. */
 const browserFailed = [
   new Page.PageCrashed({ url: "https://a.test/" }),
-  notSetUpFrame,
   new CdpTargetGone({ method: "DOM.getDocument" }),
   browserClosed
 ]
@@ -994,10 +992,9 @@ describe("retryVerdictOf", () => {
 })
 
 describe("browserFailureOf", () => {
-  it("says how the browser failed an attempt: a crashed renderer, a target not set up or gone, a lost connection", () => {
+  it("says how the browser failed an attempt: a crashed renderer, a page gone, a lost connection", () => {
     assert.deepStrictEqual(browserFailed.map((failed) => browserFailureOf(Cause.fail(failed))), [
       "its renderer crashed",
-      "a target of its Session was not set up in time",
       "its page went away",
       "the browser's connection closed"
     ])
@@ -1005,14 +1002,7 @@ describe("browserFailureOf", () => {
 
   it("is none for a failure of the site's, of the Engine's own, or of a page that took its time", () => {
     // The Engine's own, though the browser's connection or a target's set-up is where it showed: a set-up that
-    // failed rather than took too long, and a connection that closed on a defect in reading the browser's messages.
-    const notSetUpFailed = new Targets.TargetNotSetUp({
-      targetId: "F1",
-      targetType: "iframe",
-      pageId: "P1",
-      reason: "failed",
-      message: "Setting up the page's frame failed, so the page is closed rather than run"
-    })
+    // failed, and a connection that closed on a defect in reading the browser's messages.
     for (
       const failed of [
         failure("net::ERR_CONNECTION_RESET"),
@@ -1022,7 +1012,7 @@ describe("browserFailureOf", () => {
         new CdpTimeout({ method: "DOM.getDocument", timeoutMs: 30_000 }),
         new Page.DocumentKeptChanging({ message: "The document kept changing while it was read" }),
         new Internal({ message: "The browser did not answer in time" }),
-        notSetUpFailed,
+        notSetUpFrame,
         closedOnDefect
       ]
     ) {
@@ -2395,7 +2385,7 @@ describe("diagnosticRetryVerdictOf", () => {
     for (
       const error of [
         { type: "InvalidRequest" as const, message: "ERR_ABORTED" },
-        // A target whose set-up failed, rather than took too long, which is not the browser's failure.
+        // A target whose set-up failed, which is not the browser's failure.
         { type: "NavigationFailed" as const, message: notSetUp(notSetUpFrame).reason },
         { type: "Internal" as const, message: "The browser did not answer in time" }
       ]

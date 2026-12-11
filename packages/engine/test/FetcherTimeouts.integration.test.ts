@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Clock, Effect, Exit, FileSystem, Option } from "effect"
+import { Connection } from "@xrio-dev/driver"
+import { Clock, Duration, Effect, Exit, FileSystem, Option } from "effect"
 import { TestClock } from "effect/testing"
 import ChildProcess from "node:child_process"
+import { createServer } from "node:http"
 import { syncBuiltinESMExports } from "node:module"
 import { vi } from "vitest"
 import * as Fetcher from "../src/Fetcher.ts"
 import { ArticleSite, engineLayer as articleEngineLayer } from "./ArticleSite.ts"
+import { page } from "./BlockSite.ts"
 import {
   executablePath,
   fetcherLayer,
@@ -15,8 +18,10 @@ import {
   loggedIn,
   makeActingSite,
   makeScriptingSite,
+  paragraph,
   request
 } from "./Fetchers.ts"
+import { listen } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // These cases cover the deadlines of a Fetch whose page is still running an
@@ -208,6 +213,78 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             ], { concurrency: "unbounded", discard: true })
           }),
         { timeout: 120_000 * timeScale }
+      )
+
+      it.effect(
+        "reads a page past a command's usual 30 seconds, by the page's time, when the page holds its read or a frame's set-up, or its site its answer",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            // Past the time the browser is given to answer one command, which no time scale changes.
+            const holdMs = Duration.toMillis(Connection.defaultTimeout) + 5_000
+            const timeoutMs = 60_000 * timeScale
+            const article = `<h1>Held</h1><p>${paragraph}</p>`
+            const server = createServer((incoming, response) => {
+              const { pathname } = new URL(incoming.url ?? "/", "http://127.0.0.1")
+              const answer = (body: string) =>
+                response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page(body))
+              if (pathname === "/long-task") {
+                // A long task that begins as the page loads, which holds every read of the page until it ends.
+                answer(
+                  `${article}<script>addEventListener("load", () => setTimeout(() => { const end = Date.now() + ${holdMs}; while (Date.now() < end) {} }, 0))</script>`
+                )
+              } else if (pathname === "/framed") {
+                // A frame of another site that runs a long task as it loads, and, once it has begun, a second frame
+                // of that site, which shares its renderer and so waits on the task to be set up.
+                const other = `http://localhost:${new URL(`http://${incoming.headers.host}`).port}`
+                answer(
+                  `${article}<iframe src="${other}/busy-frame"></iframe><script>addEventListener("load", () => setTimeout(() => document.body.append(Object.assign(document.createElement("iframe"), { src: "${other}/frame" })), 2000))</script>`
+                )
+              } else if (pathname === "/busy-frame") {
+                answer(
+                  `<p>Busy</p><script>addEventListener("load", () => setTimeout(() => { const end = Date.now() + ${holdMs}; while (Date.now() < end) {} }, 0))</script>`
+                )
+              } else if (pathname === "/frame") {
+                answer("<p>Frame</p>")
+              } else if (pathname === "/slow-answer") {
+                // A site that holds its answer, headers and all.
+                setTimeout(() => answer(article), holdMs)
+              } else response.writeHead(404).end()
+            })
+            const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+            const cases = [
+              ["/long-task", "headless"],
+              ["/slow-answer", "headless"],
+              ["/slow-answer", "http"],
+              ["/framed", "headless"]
+            ] as const
+            const outcomes = yield* Effect.forEach(cases, ([path, mode]) =>
+              Effect.gen(function*() {
+                const startedAt = yield* Clock.currentTimeMillis
+                const outcome = yield* Effect.result(
+                  fetcher.fetch(
+                    yield* request({
+                      url: `${origin}${path}`,
+                      mode,
+                      timeoutMs,
+                      formats: ["rawHtml"],
+                      // On the page past the second frame's set-up.
+                      ...(path === "/framed"
+                        ? { actions: [{ type: "wait", for: { type: "time", ms: holdMs + 5_000 } }] }
+                        : {})
+                    })
+                  )
+                )
+                const tookMs = (yield* Clock.currentTimeMillis) - startedAt
+                return outcome._tag === "Success"
+                  ? `${path} in ${mode}: ${outcome.success.meta.verdict}, ${
+                    outcome.success.data.rawHtml?.includes(paragraph) === true ? "read" : "not read"
+                  }`
+                  : `${path} in ${mode}: ${outcome.failure._tag} after ${tookMs} ms, ${outcome.failure.message}`
+              }), { concurrency: "unbounded" })
+            assert.deepStrictEqual(outcomes, cases.map(([path, mode]) => `${path} in ${mode}: ok, read`))
+          }),
+        { timeout: 90_000 * timeScale }
       )
 
       it.effect("fails with Timeout within the request's time when a script never settles, or never ends", () =>

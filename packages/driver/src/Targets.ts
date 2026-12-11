@@ -21,7 +21,8 @@ import {
   type Channel,
   type ChannelEventMessage,
   type Connection,
-  defaultTimeout
+  defaultTimeout,
+  type SendOptions
 } from "./Connection.ts"
 import { CdpConnectionClosed, type CdpError } from "./Errors.ts"
 import type { Browser, Page as PageDomain, Target as TargetDomain } from "./generated/protocol.ts"
@@ -66,16 +67,36 @@ export interface Target extends Channel {
 }
 
 /**
- * How long a target's set-up may take: a command's usual time to answer, since
- * a set-up is a few commands. A set-up that takes longer means the browser has
- * stopped answering, not that a frame is slow.
+ * How long closing pages may take: a command's usual time to answer, since a
+ * close is a command, and only the browser, not a page, can keep it from
+ * answering. A page that has not gone by then is left to go when it will.
  */
-export const setUpBound: Duration.Duration = defaultTimeout
+export const closeBound: Duration.Duration = defaultTimeout
+
+/**
+ * How long a target's set-up waits before it is logged as held still, by the
+ * target's id and type: a command's usual time to answer. It still waits, and
+ * the target is still held: a set-up goes to the target's renderer, which a
+ * page can keep busy, as a frame of its site that runs a long task in the
+ * same process does, so a set-up that takes longer may be the page taking its
+ * time, not the browser failing.
+ */
+export const setUpHeldAfter: Duration.Duration = defaultTimeout
+
+/**
+ * How a follower's `setUp` sends a command to the target it sets up, or reads
+ * another of the page's targets, as a pop-up's opener: with no time of its
+ * own, since the command goes to a renderer that the page can keep busy. It
+ * waits as the set-up waits, until it is answered, its target goes, which
+ * fails it with `CdpTargetGone`, or the connection closes; the set-up itself
+ * is cut short when its own target goes.
+ */
+export const setUpCommand: SendOptions = { timeout: Duration.infinity }
 
 /**
  * A target was not set up, so the page it belongs to is closed rather than
- * let it run without its set-up: its set-up took longer than `setUpBound`, or
- * failed while the target was still there.
+ * let it run without its set-up: its set-up failed while the target was still
+ * there.
  */
 export class TargetNotSetUp extends Schema.TaggedError<TargetNotSetUp>()("TargetNotSetUp", {
   targetId: Schema.String,
@@ -83,8 +104,6 @@ export class TargetNotSetUp extends Schema.TaggedError<TargetNotSetUp>()("Target
   targetType: Schema.Literals(["page", "iframe", "worker"]),
   /** The page closed for it: its own, or the page it belongs to. */
   pageId: Schema.String,
-  /** Whether its set-up took longer than `setUpBound`, or failed. */
-  reason: Schema.Literals(["timedOut", "failed"]),
   message: Schema.String
 }) {}
 
@@ -110,13 +129,13 @@ export interface Follower {
   readonly withoutBrowserText?: boolean
   /**
    * Prepares a target the browser holds, before any of its scripts run: the
-   * target runs once every follower's `setUp` has ended. Those of different
-   * followers run at the same time. Should one fail or die while the target
-   * is still there, or the target's set-ups not all end within `setUpBound`,
-   * the target never runs: the page it belongs to is closed, and
-   * `Followed.failed` fails. A set-up past the bound is interrupted, and
-   * neither the bound nor the scope's close waits for it to end: the
-   * target's `detached` does.
+   * target runs once every follower's `setUp` has ended, however long that
+   * takes. Those of different followers run at the same time. Should one fail
+   * or die while the target is still there, the target never runs: the page
+   * it belongs to is closed, and `Followed.failed` fails. Should the target,
+   * or the connection, go first, the set-up is interrupted, and neither this
+   * module nor the scope's close waits for it to end: the target's
+   * `detached` does.
    */
   readonly setUp?: (target: Target) => Effect.Effect<void, CdpError>
   /** Runs when a page or frame goes to another URL: it may have left its process for another. */
@@ -157,13 +176,16 @@ export interface Followed {
  * followers' set-ups and the following of its own frames and workers run at
  * the same time, so it waits as long as the slowest of them, at least one
  * round trip, and then for the one message that lets it run. A target never
- * runs without its set-up: past `setUpBound`, its page is closed instead.
+ * runs without its set-up: it waits for it as long as the set-up takes, and
+ * is logged as held still past `setUpHeldAfter`. Only its own going, its
+ * page's included, or the connection's ends that wait otherwise, so a page
+ * whose frame is held is ended by closing the page.
  *
  * A target's set-up lasts only as long as the attachment that made it, so no
  * attachment ends while a page that holds it is open: when the last `follow`
  * of a BrowserContext ends, its pages are closed first, and so are every
  * BrowserContext's when the scope of `make` closes. Should a page not go
- * within `setUpBound`, as when the browser has stopped answering, its
+ * within `closeBound`, as when the browser has stopped answering, its
  * attachments stay until it goes, or until the browser closes.
  */
 export interface Targets {
@@ -193,7 +215,7 @@ export interface Targets {
    *
    * When the scope of the last `follow` of `browserContext` closes, the
    * BrowserContext's pages are closed, those that open meanwhile included,
-   * and the close waits at most `setUpBound` for them to go. A target that
+   * and the close waits at most `closeBound` for them to go. A target that
    * attaches meanwhile has its page closed rather than set up. Should a page
    * not go within the bound, the BrowserContext stays in that state, its
    * pages attached and its new targets' pages closed, until its last page
@@ -368,7 +390,7 @@ const events = [
  * not go, as when the browser has stopped answering, or a BrowserContext
  * still be followed, it turns nothing off: every attachment stays, and the
  * browser holds every new page, of any BrowserContext, until it closes. The
- * whole close takes at most `setUpBound`, and waits for no follower's part
+ * whole close takes at most `closeBound`, and waits for no follower's part
  * still running, which it interrupts. The scope should last as long as the
  * browser, as the BrowserContexts followed do.
  */
@@ -458,11 +480,7 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
    * without its set-up, and fails its BrowserContext's `failed`. Nothing,
    * for a target that has gone already.
    */
-  const notSetUp = Effect.fn("Targets.notSetUp")(function*(
-    attached: Attached,
-    reason: TargetNotSetUp["reason"],
-    cause: Cause.Cause<unknown>
-  ) {
+  const notSetUp = Effect.fn("Targets.notSetUp")(function*(attached: Attached, cause: Cause.Cause<unknown>) {
     if (byCdpSessionId.get(attached.target.cdpSessionId) !== attached) return
     const page = pageOf(attached)
     const { target } = attached
@@ -470,48 +488,71 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
       targetId: target.targetId,
       targetType: target.type,
       pageId: page.target.targetId,
-      reason,
-      message: `Setting up ${what[target.type]} ${
-        reason === "timedOut" ? `took longer than ${Duration.format(setUpBound)}` : "failed"
-      }, so the page is closed rather than run`
+      message: `Setting up ${what[target.type]} failed, so the page is closed rather than run`
     })
     const withoutBrowserText = [...attached.context.followers].some((follower) => follower.withoutBrowserText === true)
     yield* (withoutBrowserText
       ? Effect.logWarning(error.message).pipe(Effect.annotateLogs({ failedWith: tagsOf(cause) }))
       : Effect.logWarning(error.message, cause)).pipe(Effect.annotateLogs(described(target)))
     yield* Deferred.fail(attached.context.failed, error)
-    yield* closePage(page).pipe(Effect.timeoutOption(setUpBound))
+    yield* closePage(page).pipe(Effect.timeoutOption(closeBound))
   })
 
   /**
-   * Waits for a target's set-up, within `setUpBound`, and then lets the target
-   * run; or, should the set-up fail while the target is still there, or not
-   * end within the bound, closes its page. A set-up cut short, past the bound
-   * or as this is interrupted, is not waited for.
+   * Waits for a target's set-up, for as long as it takes, and then lets the
+   * target run; or, should the set-up fail while the target is still there,
+   * closes its page. Should the target go first, its page's going or the
+   * connection's included, nothing is left to let run or close: the set-up
+   * is cut short, and not waited for, as it is when this is interrupted. A
+   * set-up still held past `setUpHeldAfter` is logged once, at the info
+   * level, by the target's id and type and never its URL, so that a slow
+   * frame shows where a failed set-up does: the log, since a caller may run
+   * this module untraced, as the Engine does to keep the browser's words out
+   * of its traces. A part of the set-up that fails, `failed` says at once,
+   * before the parts beside it, cut short, have ended, so that a part whose
+   * cleanup stalls holds up no page's close.
    */
-  const supervise = Effect.fn("Targets.supervise")(function*(attached: Attached, setting: Fiber.Fiber<void, CdpError>) {
+  const supervise = Effect.fn("Targets.supervise")(function*(
+    attached: Attached,
+    setting: Fiber.Fiber<void, CdpError>,
+    failed: Deferred.Deferred<never, CdpError>
+  ) {
     const stop = cutShort(setting)
-    const outcome = yield* Fiber.await(setting).pipe(
-      Effect.timeoutOption(setUpBound),
+    const gone = Effect.as(
+      Effect.raceFirst(Deferred.await(attached.gone), connection.closed),
+      Option.none<Exit.Exit<void, CdpError>>()
+    )
+    // The line may fail, as with a logger that throws, which ends neither the wait nor the set-up.
+    const heldStill = Effect.sleep(setUpHeldAfter).pipe(
+      Effect.andThen(Effect.exit(
+        Effect.logInfo(`Setting up ${what[attached.target.type]} is still held, and is waited for`).pipe(
+          Effect.annotateLogs({ ...described(attached.target), heldFor: Duration.format(setUpHeldAfter) })
+        )
+      )),
+      Effect.andThen(Effect.never)
+    )
+    const outcome = yield* Effect.map(Fiber.await(setting), Option.some).pipe(
+      Effect.raceFirst(Effect.map(Effect.exit(Deferred.await(failed)), Option.some)),
+      Effect.raceFirst(gone),
+      Effect.raceFirst(heldStill),
       Effect.onInterrupt(() => stop)
     )
     if (Option.isNone(outcome)) {
       yield* stop
-      yield* notSetUp(attached, "timedOut", Cause.empty)
     } else if (Exit.isSuccess(outcome.value)) {
       attached.runs = true
       yield* resume(attached.target)
     } else if (!saysGone(outcome.value.cause)) {
       // Not told that the target or the connection has gone.
-      yield* notSetUp(attached, "failed", outcome.value.cause)
+      yield* notSetUp(attached, outcome.value.cause)
     }
   })
 
   /**
    * Follows the frames and workers a held target starts, and runs its
-   * followers' set-ups, all at once, within `setUpBound`, then lets it run.
-   * Should any fail while the target is still there, or they not all end
-   * within the bound, its page is closed instead.
+   * followers' set-ups, all at once, then lets it run, however long they
+   * take. Should any fail while the target is still there, its page is
+   * closed instead.
    */
   const setUp = Effect.fn("Targets.setUp")(function*(attached: Attached) {
     const { target } = attached
@@ -520,17 +561,22 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
       waitForDebuggerOnStart: true,
       flatten: true,
       filter: childTargets
-    })
+    }, setUpCommand)
     const setUps = attached.followers.map((follower) => follower.setUp?.(target) ?? Effect.void)
+    // The first part to fail, told as it fails, while the others are still being cut short.
+    const failed = yield* Deferred.make<never, CdpError>()
     // In a fiber of its own, cut short without waiting for it to end.
     const setting = yield* Effect.forkDetach(
-      Effect.all([followChildren, ...setUps], { concurrency: "unbounded", discard: true })
+      Effect.all(
+        [followChildren, ...setUps].map((part) => Effect.onError(part, (cause) => Deferred.failCause(failed, cause))),
+        { concurrency: "unbounded", discard: true }
+      )
     )
     // The target's first notice waits for this to end, and for the set-up
     // too, cut short or not, so that no follower hears of the target before
     // its set-up has ended; neither this nor the scope's close waits for it.
     const ready = Effect.forkDetach(Effect.andThen(Fiber.await(setting), Deferred.done(attached.ready, Exit.void)))
-    yield* Effect.ensuring(supervise(attached, setting), Effect.asVoid(ready))
+    yield* Effect.ensuring(supervise(attached, setting, failed), Effect.asVoid(ready))
   })
 
   /**
@@ -626,7 +672,7 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
     const attached = keep(sessionId, targetInfo, type, browserContextId, context, parent, !pageCloses)
     if (pageCloses) {
       Deferred.doneUnsafe(attached.ready, Exit.void)
-      return closePage(pageOf(attached)).pipe(Effect.timeoutOption(setUpBound))
+      return closePage(pageOf(attached)).pipe(Effect.timeoutOption(closeBound))
     }
     return setUp(attached)
   }
@@ -696,7 +742,7 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
   yield* Effect.addFinalizer(() =>
     Effect.gen(function*() {
       closing = true
-      const deadline = yield* deadlineIn(setUpBound)
+      const deadline = yield* deadlineIn(closeBound)
       if (!(yield* closeEvery(pagesOf(), deadline))) {
         yield* Effect.logWarning(
           "Pages did not close in time, so their attachments stay until the browser closes, and nothing runs unset"
@@ -761,7 +807,7 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
       if (context.followers.size === 1) {
         context.closing = true
         if (pagesOf(context)().length > 0) {
-          const deadline = yield* deadlineIn(setUpBound)
+          const deadline = yield* deadlineIn(closeBound)
           forgettable = !closing && (yield* closeEvery(pagesOf(context), deadline))
         }
       }

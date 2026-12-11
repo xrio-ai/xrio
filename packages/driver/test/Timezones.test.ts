@@ -184,7 +184,7 @@ describe("Timezones", () => {
         const command = yield* browser.nextSent
         if (command.method === "Emulation.setTimezoneOverride") givenAgain.add(command.sessionId ?? "browser")
       }
-      yield* TestClock.adjust(Targets.setUpBound)
+      yield* TestClock.adjust(Targets.closeBound)
       yield* Fiber.join(closing)
       // Every page gone, so that the module's own close at the end waits for none.
       yield* browser.emit("Target.detachedFromTarget", { sessionId: "S2" })

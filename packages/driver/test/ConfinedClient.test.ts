@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Fiber, Schema } from "effect"
+import { Deferred, Duration, Effect, Fiber, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import * as ConfinedClient from "../src/ConfinedClient.ts"
 import * as Connection from "../src/Connection.ts"
@@ -25,6 +25,8 @@ interface Serving {
   readonly client?: (client: ConfinedClient.Client) => ConfinedClient.Client
   /** The pages `serve` gives the client as it starts: `P1`, open before it connected, unless the test says. */
   readonly pages?: ReadonlyArray<string>
+  /** The Session's own following of `C1`, which sets nothing up unless the test says. */
+  readonly follower?: Targets.Follower
 }
 
 /**
@@ -38,7 +40,7 @@ const served = (answer?: Answer, options: Serving = {}) =>
     const connection = yield* Connection.make(browser.transport, options.connectionOptions)
     const targets = yield* Targets.make(connection)
     const browserContext = { id: "C1", connection }
-    yield* targets.follow(browserContext)
+    yield* targets.follow(browserContext, options.follower)
     const client = yield* makeDevToolsClient
     const serving = yield* Effect.forkScoped(
       ConfinedClient.serve(
@@ -384,7 +386,7 @@ describe("ConfinedClient.serve", () => {
       assert.lengthOf(client.events("Target.attachedToTarget"), 0)
     }))
 
-  it.effect("answers the command that opened a page once the bound of a page's set-up has passed", () =>
+  it.effect("answers the command that opened a page the browser never attaches once a command's usual time has passed", () =>
     Effect.gen(function*() {
       // A page the browser never reports attached, whose set-up never begins.
       const { client } = yield* served((command) =>
@@ -394,8 +396,41 @@ describe("ConfinedClient.serve", () => {
       const opening = yield* Effect.forkChild(client.call("Target.createTarget", { url: "about:blank" }))
       yield* settled
       assert.isUndefined(opening.pollUnsafe(), "held for the page's attachment")
-      yield* TestClock.adjust(Targets.setUpBound)
+      yield* TestClock.adjust(Connection.defaultTimeout)
       assert.strictEqual(resultOf(yield* Fiber.join(opening))["targetId"], "N99")
+    }))
+
+  it.effect("answers the command that opened a page once it has told the client of the attachment, though another set-up of the page holds it past a command's usual time", () =>
+    Effect.gen(function*() {
+      const gate = yield* Deferred.make<void>()
+      // The Session's own set-up of each page the client opens, held as a page's renderer can hold it.
+      const { browser, client } = yield* served(undefined, {
+        follower: { setUp: (target) => target.targetId.startsWith("N") ? Deferred.await(gate) : Effect.void }
+      })
+      yield* client.call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })
+      const made = yield* client.call("Target.createTarget", { url: "about:blank" })
+      const targetId = resultOf(made)["targetId"]
+      const order = client.seen().filter((message) =>
+        message.id === made.id
+        || (message.method === "Target.attachedToTarget" && attachedOf(message).targetInfo.targetId === targetId)
+      ).map((message) => message.method ?? "answer")
+      assert.deepStrictEqual(order, ["Target.attachedToTarget", "answer"])
+      const attached = attachedOf(client.events("Target.attachedToTarget").at(-1))
+      // The driver's own channel to the page, which lets it run once every set-up has ended.
+      const driverChannel = [...browser.channels()].find(([, channel]) =>
+        channel.targetId === targetId && channel.parent === undefined
+      )?.[0]
+      assert.isDefined(driverChannel)
+      const resumed = (command: Received) =>
+        command.method === "Runtime.runIfWaitingForDebugger" && command.sessionId === driverChannel
+      yield* client.call("Runtime.runIfWaitingForDebugger", undefined, attached.sessionId)
+      yield* TestClock.adjust(Duration.sum(Connection.defaultTimeout, Duration.minutes(10)))
+      yield* client.call("Browser.getVersion")
+      // Neither closed nor let run while the Session's set-up holds it.
+      assert.lengthOf(browser.receivedWhere(resumed), 0)
+      assert.lengthOf(browser.receivedWhere((command) => command.method === "Target.closeTarget"), 0)
+      yield* Deferred.succeed(gate, undefined)
+      yield* browser.waitFor(resumed)
     }))
 
   it.effect("refuses to open a tab, which holds a page, since it is served pages", () =>
@@ -1270,6 +1305,53 @@ describe("ConfinedClient.serve", () => {
       yield* client.call("Browser.getVersion")
       const attached = client.events("Target.attachedToTarget").map((event) => attachedOf(event).targetInfo.targetId)
       assert.deepStrictEqual(attached, ["P1", opened, "Q12"])
+    }))
+
+  it.effect("lets a pop-up run once the client disconnects, though the read of its opener's frame tree is held still", () =>
+    Effect.gen(function*() {
+      const { browser, client, serving } = yield* served()
+      yield* client.call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
+      const opened = String(
+        resultOf(yield* client.call("Target.createTarget", { url: "https://one.test/" }))["targetId"]
+      )
+      // The opener's renderer, busy, holds the read that decides whether the pop-up is the client's.
+      const release = yield* browser.hold("Page.getFrameTree")
+      const popUp = yield* browser.attach("Q12", undefined, true, blankPage(opened, "SF1"))
+      yield* browser.waitFor((command) => command.method === "Page.getFrameTree")
+      const runs = (command: Received) =>
+        command.method === "Runtime.runIfWaitingForDebugger" && command.sessionId === popUp
+      yield* TestClock.adjust(Duration.sum(Connection.defaultTimeout, Duration.minutes(10)))
+      yield* client.call("Browser.getVersion")
+      assert.lengthOf(browser.receivedWhere(runs), 0, "held while the read waits")
+      yield* client.disconnect
+      yield* Fiber.join(serving)
+      yield* browser.waitFor(runs)
+      yield* release
+    }))
+
+  it.effect("holds a page for the client past a command's usual time, until the client lets it run", () =>
+    Effect.gen(function*() {
+      const { browser, client } = yield* served()
+      yield* client.call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })
+      const made = yield* client.call("Target.createTarget", { url: "about:blank" })
+      const targetId = resultOf(made)["targetId"]
+      const attached = attachedOf(
+        yield* client.until((message) =>
+          message.method === "Target.attachedToTarget" && attachedOf(message).targetInfo.targetId === targetId
+        )
+      )
+      const driverChannel = [...browser.channels()].find(([, channel]) =>
+        channel.targetId === targetId && channel.parent === undefined
+      )?.[0]
+      assert.isDefined(driverChannel)
+      const resumed = (command: Received) =>
+        command.method === "Runtime.runIfWaitingForDebugger" && command.sessionId === driverChannel
+      yield* TestClock.adjust(Duration.sum(Connection.defaultTimeout, Duration.minutes(10)))
+      yield* client.call("Browser.getVersion")
+      assert.lengthOf(browser.receivedWhere(resumed), 0, "held while the client sets the page up")
+      assert.lengthOf(browser.receivedWhere((command) => command.method === "Target.closeTarget"), 0)
+      yield* client.call("Runtime.runIfWaitingForDebugger", undefined, attached.sessionId)
+      yield* browser.waitFor(resumed)
     }))
 
   it.effect("keeps a channel taken from the client observed until the browser closes it, so a long event ends nothing", () =>
