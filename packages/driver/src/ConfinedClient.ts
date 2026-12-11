@@ -13,7 +13,7 @@ import {
 } from "./Connection.ts"
 import type { CdpError } from "./Errors.ts"
 import type { Browser } from "./generated/protocol.ts"
-import type { Follower, Target } from "./Targets.ts"
+import { type Follower, setUpCommand, type Target } from "./Targets.ts"
 
 /** A DevTools client as `serve` reaches it: the messages it writes, and how a message reaches it. */
 export interface Client {
@@ -919,7 +919,12 @@ export const serve = Effect.fn("ConfinedClient.serve")(
     const openersShown = new Set<string>()
     /** The ids of the frames in `target`'s frame tree, as the driver's own channel reads it: none should it give none. */
     const frameIdsOf = Effect.fn("ConfinedClient.frameIdsOf")(function*(target: Target) {
-      const read = yield* readDeciding(target, "Page.getFrameTree", target.send("Page.getFrameTree"), decodeFrameTree)
+      const read = yield* readDeciding(
+        target,
+        "Page.getFrameTree",
+        target.send("Page.getFrameTree", {}, setUpCommand),
+        decodeFrameTree
+      )
       const ids = new Set<string>()
       const walk = (tree: FrameTree) => {
         ids.add(tree.frame.id)
@@ -937,7 +942,7 @@ export const serve = Effect.fn("ConfinedClient.serve")(
       const read = yield* readDeciding(
         target,
         "Storage.getStorageKey",
-        target.send("Storage.getStorageKey", { frameId }),
+        target.send("Storage.getStorageKey", { frameId }, setUpCommand),
         decodeStorageKey
       )
       return Option.map(read, ({ storageKey }) => storageKey)

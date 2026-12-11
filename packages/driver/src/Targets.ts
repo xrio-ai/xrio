@@ -21,7 +21,8 @@ import {
   type Channel,
   type ChannelEventMessage,
   type Connection,
-  defaultTimeout
+  defaultTimeout,
+  type SendOptions
 } from "./Connection.ts"
 import { CdpConnectionClosed, type CdpError } from "./Errors.ts"
 import type { Browser, Page as PageDomain, Target as TargetDomain } from "./generated/protocol.ts"
@@ -81,6 +82,16 @@ export const closeBound: Duration.Duration = defaultTimeout
  * time, not the browser failing.
  */
 export const setUpHeldAfter: Duration.Duration = defaultTimeout
+
+/**
+ * How a follower's `setUp` sends a command to the target it sets up, or reads
+ * another of the page's targets, as a pop-up's opener: with no time of its
+ * own, since the command goes to a renderer that the page can keep busy. It
+ * waits as the set-up waits, until it is answered, its target goes, which
+ * fails it with `CdpTargetGone`, or the connection closes; the set-up itself
+ * is cut short when its own target goes.
+ */
+export const setUpCommand: SendOptions = { timeout: Duration.infinity }
 
 /**
  * A target was not set up, so the page it belongs to is closed rather than
@@ -545,7 +556,7 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
       waitForDebuggerOnStart: true,
       flatten: true,
       filter: childTargets
-    })
+    }, setUpCommand)
     const setUps = attached.followers.map((follower) => follower.setUp?.(target) ?? Effect.void)
     // In a fiber of its own, cut short without waiting for it to end.
     const setting = yield* Effect.forkDetach(

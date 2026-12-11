@@ -25,7 +25,7 @@ import type { DOM, Fetch, IO, Network, Page as PageDomain, Target } from "./gene
 import { nowMs, sleepUntil } from "./HandClock.ts"
 import * as Png from "./Png.ts"
 import { releaseOnFailure } from "./Scopes.ts"
-import type { Targets } from "./Targets.ts"
+import { setUpCommand, type Targets } from "./Targets.ts"
 import * as WholePage from "./WholePage.ts"
 
 /** A page: a browser tab in a BrowserContext, attached for control. Its channel reaches the page. */
@@ -432,7 +432,7 @@ export const answerPopUpDialogs = Effect.fn("Page.answerPopUpDialogs")(
         const popUpScope = yield* Scope.fork(answererScope)
         popUps.set(target.cdpSessionId, popUpScope)
         yield* Scope.provide(answerer.add(target.cdpSessionId), popUpScope)
-        yield* target.send("Page.enable")
+        yield* target.send("Page.enable", {}, setUpCommand)
       }),
       detached: Effect.fn("Page.removePopUp")(function*(target) {
         const popUpScope = popUps.get(target.cdpSessionId)
