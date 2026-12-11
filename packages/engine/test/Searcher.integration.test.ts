@@ -1146,22 +1146,25 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             {},
             yield* Searcher.poolSessions(Context.get(engine, SessionPool), yield* Politeness.make({}))
           )
+          // Only Xrio Browser's Sessions are kept: another browser, as stock Chrome, takes a Fresh Session for each
+          // page.
+          const keeps = Context.get(engine, SessionPool).xrioBrowser
           const searchFor = (searched: string) =>
             searcher.search(new SearchRequest({ query: searched, backend: "bing" }))
           const one = yield* searchFor(queries[0])
           const two = yield* searchFor(queries[1])
           const [first] = one.meta.pages
           assert.deepStrictEqual([first.mode, two.meta.pages[0].mode], ["http", "http"])
-          assert.strictEqual(two.meta.pages[0].session.id, first.session.id)
+          assert.strictEqual(two.meta.pages[0].session.id === first.session.id, keeps)
           // Asked with no country or language the Search did not name.
           assert.deepStrictEqual([sent[0]?.get("cc"), sent[0]?.get("setlang")], [null, null])
-          // Both pages came on one connection, the site's over HTTP/2 as a search engine's is, and the second
-          // without the cookie the first page set.
+          // Both pages came on one connection, the site's over HTTP/2 as a search engine's is, when the Session was
+          // kept, and the second without the cookie the first page set.
           const askedFor = (path: string) => site.received.find((received) => received.line.startsWith(`GET ${path} `))
           const before = askedFor(pathOf(0, queries[0]))
           const next = askedFor(pathOf(0, queries[1]))
           assert.isDefined(before?.connection)
-          assert.strictEqual(next?.connection, before?.connection)
+          assert.strictEqual(next?.connection === before?.connection, keeps)
           assert.isTrue(next?.headers.every((header) => !/^cookie:/iu.test(header)))
           // A page degraded as sent gives its Session back unkept: the next Search takes a new one.
           yield* Effect.flip(searchFor(queries[2]))
@@ -1207,11 +1210,11 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             (each) => searcher.search(new SearchRequest({ query: each, backend: "bing" }))
           )
           // Every page as sent; the first came by a redirect, so the second takes a new Session, which the third
-          // takes again.
+          // takes again in Xrio Browser, whose Sessions alone are kept.
           const [one, two, three] = searched.map((each) => each.meta.pages[0])
           assert.deepStrictEqual([one?.mode, two?.mode, three?.mode], ["http", "http", "http"])
           assert.notStrictEqual(two?.session.id, one?.session.id)
-          assert.strictEqual(three?.session.id, two?.session.id)
+          assert.strictEqual(three?.session.id === two?.session.id, Context.get(engine, SessionPool).xrioBrowser)
           const hinted = (path: string) => {
             const asked = site.received.find((received) => received.line.startsWith(`GET ${path} `))
             assert.isDefined(asked, path)

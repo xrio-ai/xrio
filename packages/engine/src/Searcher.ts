@@ -198,7 +198,8 @@ export class Searcher extends Context.Service<Searcher, {
    * at once to the Search's next step below, rather than waiting in its own
    * Fetch. It runs in a Fresh Session from `request.country` (a page asked
    * for as the server sends it runs instead in its backend's Session from
-   * there, in a Searcher that keeps them, as `layer`'s does), read live,
+   * there, in a Searcher that keeps them, as `layer`'s does when its browser
+   * is Xrio Browser), read live,
    * never from the cache, with the actions its backend asks for, given how
    * many results the Search still wants, as a page that shows more results
    * as a button is pressed needs, and none for a request with no `limit`,

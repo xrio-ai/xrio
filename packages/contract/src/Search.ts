@@ -87,15 +87,15 @@ const SearchQuery = Schema.String.check(
  * pages they link to, which is a Fetch's. Each results page is fetched as a
  * Fetch is, under the politeness limits of the backend's Site, in a Fresh
  * Session, or, for a first page read as the server sends it, in a Session
- * the backend keeps across Searches, its cookies, cache and storage cleared
- * before each page. Its Fetch takes no action of the Retry Rules for a block
- * of any kind, so that a refused page is never asked for again in the same
- * Session or Mode. A page the site refused is never a result. One read
- * first as the server sent it, in `http` Mode, is fetched once more as a
- * browser builds it, in a new Session. One a browser built that the site
- * refused ends the Search with `Blocked`, unless it is tried once more on
- * another backend, as `backend` says, in which case the Search ends as that
- * backend's does.
+ * the backend keeps across Searches, when the Engine runs Xrio Browser, its
+ * cookies, cache and storage cleared before each page. Its Fetch takes no
+ * action of the Retry Rules for a block of any kind, so that a refused page
+ * is never asked for again in the same Session or Mode. A page the site
+ * refused is never a result. One read first as the server sent it, in
+ * `http` Mode, is fetched once more as a browser builds it, in a new
+ * Session. One a browser built that the site refused ends the Search with
+ * `Blocked`, unless it is tried once more on another backend, as `backend`
+ * says, in which case the Search ends as that backend's does.
  *
  * Decoding this schema leaves out any other field a request names, so an
  * interface decodes a request with `decodeSearchRequest`, which refuses it.
