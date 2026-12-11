@@ -1263,9 +1263,9 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
     Effect.flatMap((client) => lockWaitsOffTheThread(filename, client, steps.length, beforeWrite)),
     Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)
   )
-  // SQLite's own checkpoint, once the log passes 1,000 pages, would copy it
-  // into the database within the commit that passed them, holding the write
-  // lock: 2 to 3 seconds a time on Windows, measured on a hosted runner.
+  // SQLite's own checkpoint, a passive one, once the log passes 1,000 pages,
+  // would copy it into the database before the commit that passed them
+  // returns: 1 to 3 seconds a time on Windows, measured on a hosted runner.
   // Storage checkpoints it itself instead: once a minute, and once it passes
   // `checkpointAtBytes`.
   yield* unchecked((connection) =>

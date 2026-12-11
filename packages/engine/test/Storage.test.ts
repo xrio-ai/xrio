@@ -1466,8 +1466,8 @@ describe("Storage, removing", () => {
       assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  // SQLite's own checkpoint, once the log passes 1,000 pages, copies it into the database within the commit that
-  // passed them, holding the write lock: on Windows that took seconds a time. Storage turns it off, and checkpoints
+  // SQLite's own checkpoint, a passive one, once the log passes 1,000 pages, copies it into the database before the
+  // commit that passed them returns: on Windows that took seconds a time. Storage turns it off, and checkpoints
   // the log itself, outside any transaction, before the next statement or transaction once the log is past
   // `checkpointAtBytes`.
   it.effect("runs no checkpoint within a commit, and keeps the log to its size and one write through a long write", () =>
