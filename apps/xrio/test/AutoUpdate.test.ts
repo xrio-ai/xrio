@@ -37,7 +37,7 @@ import {
 import { createHash, randomUUID } from "node:crypto"
 import { mkdtempDisposableSync, readFileSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { gzipSync } from "node:zlib"
 import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
@@ -620,7 +620,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       const meanwhile: FileSystem.FileSystem = {
         ...fileSystem,
         rename: (from, to) =>
-          to.endsWith(`/${defaultName}`)
+          basename(to) === defaultName
             ? Effect.andThen(fileSystem.rename(from, to), fileSystem.writeFileString(to, olderDefault))
             : fileSystem.rename(from, to)
       }
@@ -699,7 +699,7 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
       const holding: FileSystem.FileSystem = {
         ...fileSystem,
         rename: (from, to) =>
-          to.endsWith(`/${defaultName}`)
+          basename(to) === defaultName
             ? Effect.andThen(
               fileSystem.rename(from, to),
               Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(release))
@@ -748,7 +748,9 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
           database: { packed: databaseOf().packed }
         }])
         const home = yield* fileSystem.makeTempDirectoryScoped()
-        const file = defaultDatabaseIn(home)
+        // On Windows the default is in LOCALAPPDATA, given below as the profile's own AppData\Local in `home`.
+        const local = join(home, "AppData", "Local")
+        const file = onWindows ? join(local, "xrio", "Cache", "dbip-city-lite.mmdb") : defaultDatabaseIn(home)
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
         const state = yield* stateFolder
         const installing = yield* Effect.forkChild(
@@ -758,7 +760,12 @@ describe("autoUpdate", onWindows ? { timeout: 120_000 } : {}, () => {
         const ran = yield* xrio(
           ["browser", "update", "--release-list", byHand.list, "--browser-directory", directory],
           {
-            env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: undefined },
+            env: {
+              XRIO_BROWSER_PATH: undefined,
+              XRIO_LOCATION_DATABASE: undefined,
+              XDG_CACHE_HOME: undefined,
+              LOCALAPPDATA: onWindows ? local : undefined
+            },
             place: { workingDirectory: home, platform: process.platform, home }
           }
         )
