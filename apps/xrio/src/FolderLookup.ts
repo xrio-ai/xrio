@@ -255,9 +255,11 @@ export const rootKey = (root: string) =>
 /**
  * The first part of `path`, a full path as Windows resolves it, below its
  * root, whose name ends in a period or a space (`AccessList.readAsAnotherName`),
- * if one does: Windows keeps that end within a longer path and drops it where
- * a prefix of the path ends there, so that a walk down to it would read
- * another folder than the one written.
+ * if one does: in an ordinary path Windows keeps that end within a longer
+ * path and drops it where a prefix of the path ends there, so that a walk
+ * down to it would read another folder than the one written. A path in the
+ * extended form `\\?\`, which Windows reads as written, is refused for it
+ * too, as a care: the refusal's words are the ordinary path's.
  */
 export const partReadAsAnother = (path: string) =>
   path.slice(rootOf(path).length).split(win32.sep).find(AccessList.readAsAnotherName)

@@ -364,6 +364,8 @@ const folderOnWindows = Effect.fn("KeyCommand.folderOnWindows")(function*(folder
         return yield* refused(reasonOf("ENOTDIR", "look"))
       case "Changeable":
         return yield* refused(`${each}: ${refusal.why}: ${ownFolderAdvice}`)
+      default:
+        return refusal satisfies never
     }
   }
   // A drive letter that stands for a folder, or names a share, resolves on another drive or share.
