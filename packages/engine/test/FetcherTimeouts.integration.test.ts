@@ -233,18 +233,47 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
                 answer(
                   `${article}<script>addEventListener("load", () => setTimeout(() => { const end = Date.now() + ${holdMs}; while (Date.now() < end) {} }, 0))</script>`
                 )
+              } else if (pathname === "/framed") {
+                // A frame of another site that runs a long task as it loads, and, once it has begun, a second frame
+                // of that site, which shares its renderer and so waits on the task to be set up.
+                const other = `http://localhost:${new URL(`http://${incoming.headers.host}`).port}`
+                answer(
+                  `${article}<iframe src="${other}/busy-frame"></iframe><script>addEventListener("load", () => setTimeout(() => document.body.append(Object.assign(document.createElement("iframe"), { src: "${other}/frame" })), 2000))</script>`
+                )
+              } else if (pathname === "/busy-frame") {
+                answer(
+                  `<p>Busy</p><script>addEventListener("load", () => setTimeout(() => { const end = Date.now() + ${holdMs}; while (Date.now() < end) {} }, 0))</script>`
+                )
+              } else if (pathname === "/frame") {
+                answer("<p>Frame</p>")
               } else if (pathname === "/slow-answer") {
                 // A site that holds its answer, headers and all.
                 setTimeout(() => answer(article), holdMs)
               } else response.writeHead(404).end()
             })
             const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
-            const cases = [["/long-task", "headless"], ["/slow-answer", "headless"], ["/slow-answer", "http"]] as const
+            const cases = [
+              ["/long-task", "headless"],
+              ["/slow-answer", "headless"],
+              ["/slow-answer", "http"],
+              ["/framed", "headless"]
+            ] as const
             const outcomes = yield* Effect.forEach(cases, ([path, mode]) =>
               Effect.gen(function*() {
                 const startedAt = yield* Clock.currentTimeMillis
                 const outcome = yield* Effect.result(
-                  fetcher.fetch(yield* request({ url: `${origin}${path}`, mode, timeoutMs, formats: ["rawHtml"] }))
+                  fetcher.fetch(
+                    yield* request({
+                      url: `${origin}${path}`,
+                      mode,
+                      timeoutMs,
+                      formats: ["rawHtml"],
+                      // On the page past the second frame's set-up.
+                      ...(path === "/framed"
+                        ? { actions: [{ type: "wait", for: { type: "time", ms: holdMs + 5_000 } }] }
+                        : {})
+                    })
+                  )
                 )
                 const tookMs = (yield* Clock.currentTimeMillis) - startedAt
                 return outcome._tag === "Success"
