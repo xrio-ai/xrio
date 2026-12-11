@@ -315,7 +315,7 @@ export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(
 )
 
 /** What a Windows build's archive holds beside its executable and resources, and where its executable is. */
-export interface WindowsLayout {
+interface WindowsLayout {
   /** Files at the archive's top, by name and contents, as the license files a release carries. */
   readonly files?: Readonly<Record<string, string>>
   /**
