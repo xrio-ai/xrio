@@ -1103,7 +1103,7 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
   const borrower: Connection.Borrower = <A, E, R>(run: (connection: Connection.Connection) => Effect.Effect<A, E, R>) =>
     retryingOnLock<A, E | SqlError, R>(
       (inTime) =>
-        acquirers.borrower(() => Effect.andThen(inTime, Effect.andThen(beforeWrite(connection), run(checked)))),
+        acquirers.borrower(() => Effect.andThen(beforeWrite(connection), Effect.andThen(inTime, run(checked)))),
       failedLocked,
       asItIs,
       beforeCutoff
@@ -1114,7 +1114,10 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
     // is: the client reserves one, as the release check's claim takes it,
     // with `transactionAcquirer`, whose transactions `withTransaction` below
     // replaces.
-    acquirer: Effect.as(acquirers.acquirer, checked),
+    // A reserved connection, as the release check's claim takes, checkpoints
+    // a log past its size as it is reserved, before the claim's own cutoff
+    // and cancellation are read.
+    acquirer: Effect.as(Effect.tap(acquirers.acquirer, () => beforeWrite(connection)), checked),
     borrower,
     transactionAcquirer: Effect.as(acquirers.transactionAcquirer, checked),
     compiler: Statement.makeCompilerSqlite(),
@@ -1139,8 +1142,10 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
     inScopeOfItsOwn(Effect.gen(function*() {
       const statement = (yield* SqlClient.BeginTransaction) ?? beginImmediate
       const leased = yield* restore(acquirers.transactionAcquirer)
-      yield* inTime
+      // The checkpoint first, then the cutoff: a checkpoint that took the
+      // write past its cutoff leaves it refused, not begun late.
       yield* beforeWrite(leased)
+      yield* inTime
       yield* unprepared(leased, statement)
       yield* check(leased).pipe(Effect.tapError(() => ifTransactionOpen(leased, "ROLLBACK")))
       // The client's one connection, as each statement of the transaction
@@ -1224,21 +1229,35 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
     const left = logBytes()
     checkpointAt = left > checkpointAtBytes ? left + checkpointAtBytes : checkpointAtBytes
   })
-  // Before a statement outside a transaction or a transaction begins, on its
-  // connection: a log past `checkpointAt` is copied into the database and
-  // emptied, outside any transaction, so that it holds at most the size and
-  // the one write that took it past. The commit that passed the size does
-  // not wait for it; the next statement does. A checkpoint that another
-  // connection keeps from emptying the log does not wait (`busy_timeout` 0),
-  // and the minute's checkpoint tries again.
-  const beforeWrite = (connection: Connection.Connection) =>
-    Effect.suspend(() =>
-      logBytes() <= checkpointAt ? Effect.void : unprepared(connection, "PRAGMA wal_checkpoint(TRUNCATE)").pipe(
-        Effect.catch((error) => Effect.logWarning("Storage could not checkpoint its write-ahead log", error)),
-        Effect.andThen(rearm),
-        Effect.withSpan("Storage.checkpointPastSize")
-      )
+  // While Storage's minute checkpoint runs, its own statements are not
+  // checkpointed before, so that it starts passive as it always has.
+  let checkpointing = false
+  // The checkpoint of a log past `checkpointAt`, on `connection`, outside any
+  // transaction: copied into the database and emptied, so that the log holds
+  // at most the size and the one write that took it past, unless another
+  // connection keeps it from being emptied, which it does not wait for
+  // (`busy_timeout` 0); the log is then checkpointed again once it has grown
+  // by the size again, or by the minute's checkpoint. `node:sqlite` runs it
+  // on the Engine's thread, so the Engine's timers and requests wait for it
+  // as its statements do.
+  const checkpointPastSize = Effect.fn("Storage.checkpointPastSize")(function*(connection: Connection.Connection) {
+    yield* unprepared(connection, "PRAGMA wal_checkpoint(TRUNCATE)").pipe(
+      Effect.catch((error) => Effect.logWarning("Storage could not checkpoint its write-ahead log", error))
     )
+    yield* rearm
+  })
+  // Before a statement outside a transaction, or a transaction, begins on
+  // `connection`: the commit that passed the size does not wait for its
+  // checkpoint, the statement after it does. A log another connection has
+  // emptied since a checkpoint here was kept from it is held to the size
+  // again.
+  const beforeWrite = (connection: Connection.Connection) =>
+    Effect.suspend(() => {
+      if (checkpointing) return Effect.void
+      const size = logBytes()
+      if (size <= checkpointAtBytes) checkpointAt = checkpointAtBytes
+      return size <= checkpointAt ? Effect.void : checkpointPastSize(connection)
+    })
   const { sql, unchecked, opened, newer } = yield* open(make, filename).pipe(
     Effect.mapError(unavailable(filename)),
     Effect.flatMap((client) => lockWaitsOffTheThread(filename, client, steps.length, beforeWrite)),
@@ -1276,10 +1295,16 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
         : Effect.void
     )
   )
-  const checkpointWriteAheadLog = checkpoint("PASSIVE").pipe(
+  const checkpointWriteAheadLog = Effect.sync(() => {
+    checkpointing = true
+  }).pipe(
+    Effect.andThen(checkpoint("PASSIVE")),
     Effect.flatMap(([{ log }]) => log > 0 ? truncate : Effect.void),
     Effect.catch((error) => Effect.logWarning("Storage could not checkpoint its write-ahead log", error)),
     Effect.andThen(rearm),
+    Effect.ensuring(Effect.sync(() => {
+      checkpointing = false
+    })),
     Effect.withSpan("Storage.checkpointWriteAheadLog")
   )
   yield* Effect.forkScoped(checkpointWriteAheadLog.pipe(Effect.andThen(Effect.sleep(checkpointEvery)), Effect.forever))
@@ -1383,12 +1408,14 @@ export const fileSystemFloorBytes = 64 * 2 ** 20
  * beside its checkpoint once a minute. A quarter of `fileSystemFloorBytes`,
  * which keeps the room for the log beside a removal's transaction
  * (`keptOnFileSystem`), so that the log holds at most this and the one write
- * that took it past. SQLite's own checkpoint, which copied the log back
- * within the commit that passed 1,000 pages, is off: on a hosted Windows
- * runner each took 2 to 3 seconds. Storage's take as long there, up to about
- * 5 seconds, a sixteenth as often, and between transactions rather than
- * within one, though the statement that runs it waits for it, and the
- * Engine's other statements wait for the connection meanwhile.
+ * that took it past, unless another connection keeps it from being emptied.
+ * SQLite's own checkpoint, which copied the log back within the commit that
+ * passed 1,000 pages, about 4 MiB, is off: on a hosted Windows runner most
+ * took 1 to 3 seconds. Storage's took 2.3 seconds on average there, the
+ * longest seen 7.3 seconds, about a quarter as often, between transactions
+ * rather than within one; the statement that runs one waits for it, and,
+ * since `node:sqlite` runs it on the Engine's thread, so does the rest of
+ * the Engine.
  */
 export const checkpointAtBytes = fileSystemFloorBytes / 4
 
