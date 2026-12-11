@@ -12,7 +12,7 @@ import { gpuAttributes } from "./GpuProcess.ts"
 import { browserEventBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { crossSite } from "./Server.ts"
-import { withoutMetal, withoutSwiftShader } from "./Skips.ts"
+import { withoutDirect3D11, withoutMetal, withoutSwiftShader } from "./Skips.ts"
 import { markProcesses, traceDuring } from "./Trace.ts"
 
 class GpuRoutinesTestError extends Schema.TaggedError<GpuRoutinesTestError>()("GpuRoutinesTestError", {
@@ -151,6 +151,57 @@ const kinds = {
         gl.generateMipmap(target);
       });
       gl.finish();
+    };
+  },
+  // copyTexImage2D from the RGBA8 default framebuffer into a format that
+  // CopySubresourceRegion cannot take, which ANGLE's Direct3D 11 backend
+  // draws with a shader of its blitter for that pair of formats. State 0,
+  // RGBA8 into RGBA8, is a plain copy.
+  copy() {
+    const formats = [gl.RGBA8, gl.R8, gl.RG8, gl.ALPHA, gl.RGB8, gl.LUMINANCE, gl.LUMINANCE_ALPHA];
+    return list => list.forEach(state => {
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      gl.copyTexImage2D(gl.TEXTURE_2D, 0, formats[state], 0, 0, 8, 8, 0);
+    });
+  },
+  // Blits between framebuffers: 0 resolves a multisampled color buffer,
+  // which Direct3D resolves itself; 1 a multisampled depth buffer, 2 a
+  // multisampled stencil buffer and 4 both, which ANGLE's Direct3D 11 backend
+  // resolves with its blitter's shaders; 3 stretches color with a linear
+  // filter.
+  resolve() {
+    const buffer = (format, samples, size) => {
+      const made = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, made);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, size, size);
+      return made;
+    };
+    const framebuffer = (attachment, renderbuffer) => {
+      const made = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, made);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachment, gl.RENDERBUFFER, renderbuffer);
+      return made;
+    };
+    const shapes = [
+      [gl.COLOR_ATTACHMENT0, gl.RGBA8, gl.COLOR_BUFFER_BIT, 4, 4],
+      [gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24, gl.DEPTH_BUFFER_BIT, 4, 4],
+      [gl.DEPTH_STENCIL_ATTACHMENT, gl.DEPTH24_STENCIL8, gl.STENCIL_BUFFER_BIT, 4, 4],
+      [gl.COLOR_ATTACHMENT0, gl.RGBA8, gl.COLOR_BUFFER_BIT, 0, 8],
+      [gl.DEPTH_STENCIL_ATTACHMENT, gl.DEPTH24_STENCIL8, gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT, 4, 4]
+    ];
+    return list => {
+      list.forEach(state => {
+        const [attachment, format, bits, samples, size] = shapes[state];
+        const read = framebuffer(attachment, buffer(format, samples, 4));
+        gl.clearDepth(0.5);
+        gl.clearStencil(3);
+        gl.clear(bits);
+        const draw = framebuffer(attachment, buffer(format, 0, size));
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
+        gl.blitFramebuffer(0, 0, 4, 4, 0, 0, size, size, bits, state === 3 ? gl.LINEAR : gl.NEAREST);
+      });
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     };
   }
 };
@@ -414,11 +465,11 @@ const fastest = (values: ReadonlyArray<number>): number => Math.min(...values)
 // the other in 13 of about 10,000 trials.
 const trials = 3
 
-/** `trial`'s results in `trials` browsers, each started for it and closed after it. */
+/** `trial`'s results in `count` browsers, each started for it and closed after it. */
 const inTrials = Effect.fn("GpuRoutines.inTrials")(
-  function*<A, E, R>(trial: (connection: Launched, index: number) => Effect.Effect<A, E, R>) {
+  function*<A, E, R>(trial: (connection: Launched, index: number) => Effect.Effect<A, E, R>, count: number = trials) {
     return yield* Effect.forEach(
-      Array.from({ length: trials }, (_, index) => index),
+      Array.from({ length: count }, (_, index) => index),
       (index) =>
         Effect.gen(function*() {
           const connection = yield* launch()
@@ -446,6 +497,8 @@ const glRenderer = Effect.runSync(Effect.cached(Effect.scoped(Effect.gen(functio
 const onSwiftShader = Effect.map(glRenderer, (renderer) => renderer.includes("SwiftShader"))
 
 const onMetal = Effect.map(glRenderer, (renderer) => renderer.includes("Metal"))
+
+const onDirect3D11 = Effect.map(glRenderer, (renderer) => renderer.includes("Direct3D11"))
 
 /** The fixture page at `origin`, doing `kind`'s work with `states`. */
 const pageUrl = (origin: string, kind: string, states: ReadonlyArray<number>) =>
@@ -524,6 +577,19 @@ interface TrialPages {
 // compile on the CI runners, against a few tenths of one for warm work; a
 // third of the cold time tells the two apart with room for a loaded runner.
 const warmShare = 1 / 3
+
+// ANGLE's Direct3D 11 backend over WARP, the hosted Windows runner's only
+// device, makes a copy or resolve shader in about 2 to 6 ms, against about 1
+// for the same work warm, so a third of the cold time cannot tell them apart
+// there: a warm copy read up to 0.33 of a new one. Half does. Before each
+// Session's cache partition kept these shaders, another Session's copies
+// read 0.22 of new work and its resolves 0.19, the medians of five trials;
+// with partitions they read 0.96 and 0.77, while a warm copy read at most
+// 0.33, and another renderer of the same Session 0.30 for copies and 0.09
+// for resolves. A single trial's resolves scatter, from 0.05 to 0.78 before
+// partitions, so these cases take the median of five trials.
+const direct3D11Share = 1 / 2
+const direct3D11Trials = 5
 
 // On Metal the system's shader cache is denied, and a Session's cache
 // partition keeps the libraries, functions and pipeline states its contexts
@@ -680,6 +746,13 @@ const MetalPartitionRelease = Schema.Struct({
   args: Schema.Struct({ partition: Schema.Int, forgotten: Schema.Boolean })
 })
 
+/** ANGLE's Direct3D 11 backend's release of a cache partition, and whether that forgot the partition. */
+const Direct3D11PartitionRelease = Schema.Struct({
+  cat: Schema.Literal("gpu.angle"),
+  name: Schema.Literal("Renderer11::releaseHeldCachePartition"),
+  args: Schema.Struct({ partition: Schema.Int, forgotten: Schema.Boolean })
+})
+
 /** The arguments of each of `events` that `schema` decodes. */
 const decodedEvents = <A extends { readonly args: unknown }>(
   schema: Schema.Codec<A, unknown>,
@@ -752,10 +825,11 @@ const sessionsTrial = Effect.fn("GpuRoutines.sessionsTrial")(
 
 /** The readings of `trials` browsers, each running `sessionsTrial` with its pages from `pagesOf`. */
 const acrossSessions = Effect.fn("GpuRoutines.acrossSessions")(
-  function*(pagesOf: Effect.Effect<TrialPages>) {
+  function*(pagesOf: Effect.Effect<TrialPages>, count: number = trials) {
     const base = yield* serve()
-    return yield* inTrials((connection, trial) =>
-      Effect.flatMap(pagesOf, (pages) => sessionsTrial(connection, base, trial, pages))
+    return yield* inTrials(
+      (connection, trial) => Effect.flatMap(pagesOf, (pages) => sessionsTrial(connection, base, trial, pages)),
+      count
     )
   }
 )
@@ -777,18 +851,19 @@ const timesOf = (results: SessionsReadings) =>
 /**
  * Holds that `work` another Session's live context used costs a Session what
  * new work does, and that another renderer of the holder's Session finds it,
- * by each trial's share of its new work.
+ * by each trial's share of its new work, held against `share` over `count`
+ * trials.
  */
 const unsharedAcrossSessions = Effect.fn("GpuRoutines.unsharedAcrossSessions")(
-  function*(work: string, pagesOf: Effect.Effect<TrialPages>) {
-    const results = yield* acrossSessions(pagesOf)
+  function*(work: string, pagesOf: Effect.Effect<TrialPages>, share: number = warmShare, count: number = trials) {
+    const results = yield* acrossSessions(pagesOf, count)
     const warm = fastest(results.map((result) => result.unused.again / result.unused.chosen))
     const shared = median(results.map((result) => result.shared.chosen / result.unused.chosen))
     const sibling = fastest(results.map((result) => result.sibling.chosen / result.unused.chosen))
     const times = timesOf(results)
-    assert.isBelow(warm, warmShare, `new ${work} compile, and are warm the second time: ${times}`)
-    assert.isAbove(shared, warmShare, `another Session's live context leaves a Session nothing to save: ${times}`)
-    assert.isBelow(sibling, warmShare, `another renderer of the Session finds its ${work}: ${times}`)
+    assert.isBelow(warm, share, `new ${work} compile, and are warm the second time: ${times}`)
+    assert.isAbove(shared, share, `another Session's live context leaves a Session nothing to save: ${times}`)
+    assert.isBelow(sibling, share, `another renderer of the Session finds its ${work}: ${times}`)
   }
 )
 
@@ -806,6 +881,13 @@ const cases = [
     fresh: [9, 10, 11, 13, 14, 15, 21]
   },
   { kind: "blit", work: "mipmap blits", held: [1, 2, 11, 14, 27, 40], fresh: [5, 9, 12, 18, 31, 44] }
+] as const
+
+// The work ANGLE's Direct3D 11 backend does with its blitter's shaders, which
+// a Session's cache partition keeps.
+const direct3D11Cases = [
+  { kind: "copy", work: "copies", held: [1, 2, 3], fresh: [4, 5, 6] },
+  { kind: "resolve", work: "resolves", held: [1, 3], fresh: [2, 4] }
 ] as const
 
 layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) => {
@@ -826,6 +908,64 @@ layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) =>
       120_000
     )
   }
+
+  for (const { kind, work, held, fresh } of direct3D11Cases) {
+    it.effect(
+      `${work} another Session's live context used on Direct3D 11 cost a Session what new ones do, and its renderers share them`,
+      (test) =>
+        Effect.gen(function*() {
+          test.skip(!(yield* onDirect3D11), withoutDirect3D11)
+          yield* unsharedAcrossSessions(
+            work,
+            Effect.succeed({
+              held: (origin) => pageUrl(origin, kind, held),
+              fresh: (origin) => pageUrl(origin, kind, fresh)
+            }),
+            direct3D11Share,
+            direct3D11Trials
+          )
+        }),
+      300_000
+    )
+  }
+
+  it.effect(
+    "lets a Session's Direct3D 11 cache partition go once the Session ends",
+    (test) =>
+      Effect.gen(function*() {
+        test.skip(!(yield* onDirect3D11), withoutDirect3D11)
+        const base = yield* serve()
+        const connection = yield* launch()
+        const gpu = yield* gpuProcess(connection)
+        const session = yield* BrowserContext.make(connection)
+        const copied = yield* measure(connection, yield* Page.open(session), pageUrl(base, "copy", [1, 2, 3]))
+        const { events } = yield* traceDuring(
+          connection,
+          ["gpu", "gpu.angle"],
+          Effect.gen(function*() {
+            yield* connection.send("Target.disposeBrowserContext", { browserContextId: session.id })
+            yield* untilRenderersEnd(connection, copied.rendererPids)
+            // The GPU process releases the partition on its main thread once
+            // both the Session's channel and the Session have ended there.
+            yield* Effect.sleep("2 seconds")
+          })
+        )
+        assert.strictEqual(yield* gpuProcess(connection), gpu, "the GPU process lives on")
+        yield* closeBrowser(connection)
+        const released = decodedEvents(PartitionRelease, events).filter((args) => args.partition > 0)
+        assert.lengthOf(
+          released,
+          1,
+          `the GPU process releases the ended Session's partition: ${JSON.stringify(events)}`
+        )
+        assert.deepInclude(
+          decodedEvents(Direct3D11PartitionRelease, events),
+          { partition: released[0]?.partition ?? 0, forgotten: true },
+          `ANGLE forgets the partition, which no context names by then: ${JSON.stringify(events)}`
+        )
+      }),
+    60_000
+  )
 
   it.effect(
     "shader libraries another Session's live context compiled on Metal cost a Session what new ones do, and its renderers share them",

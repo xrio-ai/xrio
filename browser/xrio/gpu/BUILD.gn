@@ -19,14 +19,16 @@ source_set("shader_cache") {
 # How the GPU process, ANGLE and SwiftShader name a BrowserContext's cache
 # partition, the registry SwiftShader keeps partitions in, and the holds by
 # which ANGLE's Metal and Direct3D 11 backends keep them, with the bounded
-# cache Metal keeps a partition's specialized functions in. The Vulkan
-# header's includers bring their own Vulkan headers.
+# cache Metal keeps a partition's specialized functions in and the objects
+# Direct3D 11 makes for a partition at their first use. The Vulkan header's
+# includers bring their own Vulkan headers.
 source_set("cache_partition") {
   sources = [
     "bounded_cache.h",
     "cache_partition.h",
     "cache_partition_vulkan.h",
     "context_partitions.h",
+    "lazy_device_objects.h",
     "swiftshader/partition_registry.h",
   ]
   public_configs = [ ":cache_partition_includes" ]

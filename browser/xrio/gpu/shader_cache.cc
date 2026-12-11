@@ -22,6 +22,28 @@
 
 namespace xrio {
 namespace {
+
+// Whether ANGLE's backend `angle` keeps cache partitions itself and lets one go
+// through eglProgramCacheResizeANGLE's release mode: Metal, and Direct3D 11 on
+// a GPU or on WARP, Windows's software device.
+bool ReleasesThroughAngle(gl::ANGLEImplementation angle) {
+  return angle == gl::ANGLEImplementation::kMetal ||
+         angle == gl::ANGLEImplementation::kD3D11 ||
+         angle == gl::ANGLEImplementation::kD3D11Warp;
+}
+
+// Whether `angle` keeps cache partitions and lets each go when its
+// BrowserContext ends: the backends above, and SwiftShader, which keeps them
+// under ANGLE's Vulkan backend and is reached for the release only where the
+// build has Vulkan.
+bool KeepsCachePartitions(gl::ANGLEImplementation angle) {
+#if BUILDFLAG(ENABLE_VULKAN)
+  if (angle == gl::ANGLEImplementation::kSwiftShader) {
+    return true;
+  }
+#endif
+  return ReleasesThroughAngle(angle);
+}
 GLsizeiptr GL_APIENTRY
 EmptyBlobCacheGet(const void*, GLsizeiptr, void*, GLsizeiptr, const void*) {
   return 0;
@@ -64,10 +86,7 @@ void ReleaseAngleCachePartition(uint32_t partition) {
 // way.
 NO_SANITIZE("cfi-icall")
 void ReleaseDeviceCachePartition(uint32_t partition) {
-  const gl::ANGLEImplementation angle = gl::GetANGLEImplementation();
-  if (angle == gl::ANGLEImplementation::kMetal ||
-      angle == gl::ANGLEImplementation::kD3D11 ||
-      angle == gl::ANGLEImplementation::kD3D11Warp) {
+  if (ReleasesThroughAngle(gl::GetANGLEImplementation())) {
     ReleaseAngleCachePartition(partition);
     return;
   }
@@ -276,12 +295,8 @@ uint32_t BrowserContextShaders::ReleaseLocked(
 }
 
 uint32_t WebGLCachePartition(const base::UnguessableToken& browser_context) {
-  const gl::ANGLEImplementation angle = gl::GetANGLEImplementation();
   if (browser_context.is_empty() ||
-      (angle != gl::ANGLEImplementation::kSwiftShader &&
-       angle != gl::ANGLEImplementation::kMetal &&
-       angle != gl::ANGLEImplementation::kD3D11 &&
-       angle != gl::ANGLEImplementation::kD3D11Warp)) {
+      !KeepsCachePartitions(gl::GetANGLEImplementation())) {
     return 0;
   }
   return BrowserContextShaders::Get().CachePartition(browser_context);
