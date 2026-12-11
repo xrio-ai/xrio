@@ -1315,7 +1315,7 @@ describe("ConfinedClient.serve", () => {
         resultOf(yield* client.call("Target.createTarget", { url: "https://one.test/" }))["targetId"]
       )
       // The opener's renderer, busy, holds the read that decides whether the pop-up is the client's.
-      yield* browser.hold("Page.getFrameTree")
+      const release = yield* browser.hold("Page.getFrameTree")
       const popUp = yield* browser.attach("Q12", undefined, true, blankPage(opened, "SF1"))
       yield* browser.waitFor((command) => command.method === "Page.getFrameTree")
       const runs = (command: Received) =>
@@ -1326,6 +1326,7 @@ describe("ConfinedClient.serve", () => {
       yield* client.disconnect
       yield* Fiber.join(serving)
       yield* browser.waitFor(runs)
+      yield* release
     }))
 
   it.effect("holds a page for the client past a command's usual time, until the client lets it run", () =>
