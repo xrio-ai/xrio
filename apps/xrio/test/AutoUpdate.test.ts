@@ -1466,8 +1466,8 @@ describe("autoUpdate", () => {
           String(logged)
         )
         assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, later)
-        // The build made the default carries a library for its own version, which an Engine of this release loads;
-        // the tests' Windows stand-in builds carry none.
+        // The build made the default carries a library for its own version, which an Engine of this release loads on
+        // Linux, and the test reads on Linux and macOS; the tests' Windows stand-in builds carry none.
         if (!onWindows) {
           const now = Option.getOrThrow(yield* BrowserBuilds.current(directory, releaseRuns))
           const entries = yield* SessionPool.buildLibrary(now.executablePath, later)
