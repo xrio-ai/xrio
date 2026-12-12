@@ -386,8 +386,11 @@ describe("Action", () => {
         )
         const closing = yield* Clock.currentTimeMillis
         yield* Scope.close(scope, Exit.void)
-        // The browser answers neither stop command, so the close takes the wait the Fetch has left.
-        assert.isBelow((yield* Clock.currentTimeMillis) - closing, leftMs + 30, `${leftMs} ms left`)
+        // The browser answers neither stop command, so the close takes the wait the Fetch has left. On Windows,
+        // whose timers tick about every 15.6 ms, a hosted two-core runner took 40 ms with 10 left, so there the
+        // bound is 39 ms over what is left: still under the commands' own 50 ms, which a wrong close waits.
+        const slackMs = process.platform === "win32" ? 39 : 30
+        assert.isBelow((yield* Clock.currentTimeMillis) - closing, leftMs + slackMs, `${leftMs} ms left`)
         assert.deepStrictEqual(
           stops(sent),
           ["Emulation.setScriptExecutionDisabled", "Runtime.terminateExecution"],
