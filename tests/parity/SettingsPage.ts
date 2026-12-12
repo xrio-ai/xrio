@@ -38,7 +38,7 @@ export const callSettings = Effect.fn("SettingsPage.callSettings")(
         expression: call,
         awaitPromise: true,
         returnByValue: true
-      })
+      }, { timeout: bound })
       assert.isUndefined(exceptionDetails, exceptionDetails?.exception?.description)
       return result.value
     }).pipe(Effect.timeout(bound))
