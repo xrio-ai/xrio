@@ -177,8 +177,11 @@ function Stop-IfStarted($Process, [datetime]$Started) {
 }
 
 # The sockets off loopback that the baseline does not hold, each with its
-# process's name and whether it is the job's, as lines for the record; with
-# -Stop, each process of the job's among them is stopped.
+# process's name, its program's path and whether it is the job's, as lines for
+# the record; with -Stop, each process of the job's among them is stopped. The
+# path tells apart processes of one name, as two browsers' "chrome"; where the
+# process ended before the table was read, or its path could not be read, the
+# line says so.
 function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [switch]$Stop) {
   $new = @(Get-Sockets | Where-Object { (Test-OffLoopback $_) -and $_ -notin $Baseline })
   if ($new.Count -eq 0) { return }
@@ -186,11 +189,16 @@ function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [sw
   foreach ($socket in $new) {
     $id = [int](($socket -split " ")[3])
     $name = (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName
+    $program = if ($processes.ContainsKey($id) -and $processes[$id].Program) {
+      $processes[$id].Program
+    } else {
+      "(program not read)"
+    }
     if (Test-Job $id $Worker $processes $Since) {
-      "job $socket $name"
+      "job $socket $name $program"
       if ($Stop -and $processes.ContainsKey($id)) { Stop-SameProcess $id $processes[$id].Started | Out-Null }
     } else {
-      "other $socket $name"
+      "other $socket $name $program"
     }
   }
 }
