@@ -436,8 +436,8 @@ const readPdf = Effect.fn("ComponentUpdate.readPdf")(function*(page: FixturePage
  * Opens the page that asks for the on-device model in `browser`, which names
  * the fixture as its update server, and checks that the browser asks for the
  * missing manifest and still exits cleanly after it. Off Windows, it also
- * checks that the page's check waits for the manifest, so that the browser
- * exits with that check pending.
+ * reads the page's `window.completed` as false once, just before the close is
+ * asked for.
  */
 const demandsManifest = Effect.fn("ComponentUpdate.demandsManifest")(function*(
   browser: Launched,

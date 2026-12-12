@@ -11,8 +11,8 @@ export const concurrentTestsForVariant = (variant: string | undefined) => varian
 export const concurrentTests = concurrentTestsForVariant(process.env["XRIO_BROWSER_VARIANT"])
 
 /**
- * A GitHub-hosted Windows runner: two threads and WARP, Microsoft's software
- * GPU, where the cases that time or count the browser's own work read noise.
- * Each case skipped here says what it read there.
+ * A GitHub-hosted Windows runner. The one measured had two threads and WARP,
+ * Microsoft's software GPU, and there the cases that time or count the
+ * browser's own work read noise. Each case skipped here says what it read.
  */
 export const hostedWindows = process.platform === "win32" && process.env["RUNNER_ENVIRONMENT"] === "github-hosted"
