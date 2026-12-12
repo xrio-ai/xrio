@@ -1272,8 +1272,8 @@ describe("Storage's room", () => {
 // synced commits, each after a truncating checkpoint, and the batch case
 // 250,000 rows and two indexes built over them. On GitHub-hosted Windows
 // runners, in seven runs of main, the row case took 119 to 233 seconds and,
-// on one runner whose disk was slower across the job, more than 300; the
-// batch case took 37 to 111 seconds, and 140 on that runner.
+// on one runner where both cases ran slower, more than 300; the batch case
+// took 37 to 111 seconds, and 140 on that runner.
 const figureLimit = process.platform === "win32" ? 600_000 : 300_000
 
 describe("Storage's figure for a row of the cache's index", () => {
