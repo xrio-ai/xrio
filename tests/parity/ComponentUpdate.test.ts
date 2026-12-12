@@ -446,8 +446,9 @@ const demandsManifest = Effect.fn("ComponentUpdate.demandsManifest")(function*(
   const reading = yield* page.send("Runtime.evaluate", { expression: "window.started", returnByValue: true })
   assert.strictEqual(reading.result.value, true, "both page AI interfaces are exposed")
   yield* fixture.firstManifestRequest()
-  // On hosted Windows runners the page's check had answered by the time the
-  // manifest was asked for. The request is what this control needs.
+  // On hosted Windows runners the page's check read as answered once the
+  // manifest request had come, whose 503 the fixture sends at once. The
+  // request is what this control needs.
   if (process.platform !== "win32") {
     const completion = yield* page.send("Runtime.evaluate", { expression: "window.completed", returnByValue: true })
     assert.strictEqual(completion.result.value, false, "without a manifest, availability is still pending")

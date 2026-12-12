@@ -105,10 +105,8 @@ const load = Effect.fn("SessionPreconnect.load")(function*(
 }, Effect.scoped)
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session preconnect", (it) => {
-  // On a hosted Windows runner this case and the two others skipped here
-  // failed by turns: a Session's or the regular profile's preconnects counted
-  // short or long, or no handshake was caught in time. None counted another
-  // profile's origins.
+  // On a hosted Windows runner the regular profile counted 4 connections
+  // where 2 were expected, the Session's 2 as expected.
   it.effect.skipIf(hostedWindows)(
     "a Session preconnects to the origin it navigates to, as a regular profile does",
     () =>
@@ -154,6 +152,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session preconnect", (
       )
     }))
 
+  // On a hosted Windows runner the Session's preconnects to its learned
+  // origin counted [0, 0, 0] where [0, 0, 1] was expected: fewer of its own,
+  // none of another profile's.
   it.effect.skipIf(hostedWindows)(
     "a Session preconnects to the origins it learned a page uses, and only it does, as a regular profile does",
     () =>
@@ -286,6 +287,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session preconnect", (
       )
     }))
 
+  // On a hosted Windows runner no socket of a preconnect to the page's origin
+  // was in its handshake when the Session's disposal began.
   it.effect.skipIf(hostedWindows)(
     "a Session ends cleanly while its predictor's preconnect is still being set up",
     () =>

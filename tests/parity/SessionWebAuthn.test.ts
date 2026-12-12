@@ -202,8 +202,10 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       })
   )
 
-  // On a hosted Windows runner the first call took 511 to 1746 ms and the
-  // second 1774 ms, and once the page had not loaded when it was asked.
+  // On Windows the 500 ms bound does not hold for Chrome itself, whose first
+  // call took 0.4 to 2.2 seconds on the device the patch measured. On a hosted
+  // Windows runner the first call took 511 to 1746 ms and the second
+  // 1774 ms, and once the page had not loaded when it was asked.
   it.effect.skipIf(hostedWindows)(
     "a BrowserContext without a Persona answers getClientCapabilities at once",
     () =>

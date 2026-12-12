@@ -117,9 +117,12 @@ const fetchControl = Effect.fn("SafeBrowsing.fetchControl")(
  * its downloads, then for `afterDownload`. Elsewhere it is saved as
  * `setup.exe`. On Windows, Chrome holds a `.exe` clicked on a site not visited
  * before today, as every site is to a new profile, in a file of another name
- * until the user keeps it (download_target_determiner.cc). Safe Browsing's
- * check is sent before the download completes, so a download received whole
- * under that name is as far as the case needs it.
+ * until the user keeps it. With Safe Browsing on, an .exe's danger type is
+ * MAYBE_DANGEROUS_CONTENT until the download check (CheckDownloadUrlDone in
+ * chrome_download_manager_delegate.cc), which starts once all its data is
+ * saved (IsDownloadReadyForCompletion there), and the hold comes only after
+ * it. So a download received whole under that name has passed the point at
+ * which the check would be sent.
  */
 const download = Effect.fn("SafeBrowsing.download")(function*(page: Page.Page, userDataDir: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -182,7 +185,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
   // every switch and setting the Engine uses. A Session's download never
   // reaches the check, since headless Chrome cancels an off-the-record
   // profile's save prompt; the no-phone-home check downloads in both.
-  it.effect("a download in the regular profile completes and asks Safe Browsing's servers nothing", () =>
+  it.effect("a download in the regular profile, received whole, asks Safe Browsing's servers nothing", () =>
     Effect.gen(function*() {
       const fixture = yield* serve()
       const fileSystem = yield* FileSystem.FileSystem

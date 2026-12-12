@@ -15,4 +15,4 @@ export const concurrentTests = concurrentTestsForVariant(process.env["XRIO_BROWS
  * GPU, where the cases that time or count the browser's own work read noise.
  * Each case skipped here says what it read there.
  */
-export const hostedWindows = process.platform === "win32" && process.env["GITHUB_ACTIONS"] === "true"
+export const hostedWindows = process.platform === "win32" && process.env["RUNNER_ENVIRONMENT"] === "github-hosted"
