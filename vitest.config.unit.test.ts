@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "vitest"
 import type { TestSpecification, Vitest } from "vitest/node"
-import { configFor, testFilesAtOnce, withStartedFirst } from "./vitest.config.ts"
+import { configFor, parityFilesAtOnce, testFilesAtOnce, withStartedFirst } from "./vitest.config.ts"
 
 /**
  * How many files the unit project runs at once by the configuration for
@@ -19,6 +19,14 @@ const unitFilesAtOnce = (threads: number, startedWith: ReadonlyArray<string>) =>
   assert.notStrictEqual(unit?.fileParallelism, false)
   return unit?.maxWorkers ?? test?.maxWorkers
 }
+
+/** How many files the parity project runs at once by the configuration for `threads`, in a run. */
+const parityFiles = (threads: number) =>
+  configFor(threads, ["run"]).test?.projects?.flatMap((project) =>
+    typeof project === "object" && "test" in project && project.test?.name === "parity"
+      ? [project.test.maxWorkers]
+      : []
+  )
 
 describe("testFilesAtOnce", () => {
   it("runs at most 32 files at once on a CI runner's 96 threads, where Vitest's default is 95", () => {
@@ -117,6 +125,14 @@ describe("the configuration", () => {
     assert.strictEqual(unitFilesAtOnce(16, ["run", "--project", "unit"]), 15)
     assert.isUndefined(unitFilesAtOnce(16, ["--project", "unit", "--project", "ratios", "-t", "run"]))
     assert.isUndefined(unitFilesAtOnce(16, ["run", "--project", "unit", "--project", "ratios", "--watch"]))
+  })
+
+  it("gives the parity project one file a thread, but at most twelve", () => {
+    assert.deepStrictEqual(parityFiles(2), [2])
+    assert.deepStrictEqual(parityFiles(8), [8])
+    assert.deepStrictEqual(parityFiles(96), [12])
+    assert.strictEqual(parityFilesAtOnce(1), 1)
+    assert.strictEqual(parityFilesAtOnce(0), 1)
   })
 
   it("asks the build whether it applies Personas before the parity and Persona projects, and before no other", () => {

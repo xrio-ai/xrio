@@ -37,6 +37,16 @@ export const testFilesAtOnce = (threads: number, startedWith: ReadonlyArray<stri
     : undefined
 
 /**
+ * How many parity files run at once on a machine of `threads` threads: one a
+ * thread, but at most twelve, the count measured below on eight CPUs. Each
+ * file starts browsers of its own, and their navigations wait on the CPU. On
+ * a GitHub-hosted Windows runner of 2 threads and 8 GiB, twelve files at once
+ * failed 36 cases, many of them because a fixture had not loaded within its
+ * 10 to 15 s navigation; two files at once failed 18, none of them so.
+ */
+export const parityFilesAtOnce = (threads: number): number => Math.min(12, Math.max(threads, 1))
+
+/**
  * The test files that start before every other file of their group, each by
  * its whole path from the repository's root. Each waits a fixed time, longer than most
  * of the group's files take, and runs no browser. Without the results of an
@@ -208,7 +218,8 @@ export const configFor = (threads: number, startedWith: ReadonlyArray<string>) =
             globalSetup: ["tests/NoPersonaSetup.ts"],
             include: ["tests/parity/**/*.test.ts"],
             exclude: ["tests/parity/**/*.unit.test.ts", "**/node_modules/**"],
-            // Twelve files at once: the tests mostly wait on their browsers'
+            // Twelve files at once, or one a thread on a smaller machine
+            // (parityFilesAtOnce): the tests mostly wait on their browsers'
             // timers. Measured on 2026-10-10 in containers of CI's runner image
             // with eight CPUs each, as CI's runners then had, and concurrent
             // waits in six files: five consecutive passing release runs, each
@@ -225,7 +236,7 @@ export const configFor = (threads: number, startedWith: ReadonlyArray<string>) =
             // unit project, then Persona's group, the ratios project's and the
             // integration project's, each of its own, and last the reference and
             // leak projects, whose files run one at a time.
-            maxWorkers: 12,
+            maxWorkers: parityFilesAtOnce(threads),
             sequence: { groupOrder: 1 },
             testTimeout: 120_000,
             hookTimeout: 120_000
