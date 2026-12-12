@@ -446,6 +446,24 @@ $functions = & {
     $printed -notmatch "threw: The sampler, process 4242, did not sample") {
     $found += "a sampler that ended: the start's wait did not throw printing its error:`n$printed"
   }
+
+  # 14. A sighting's program, from its process's entry in the table: named
+  # only for a process that started before the socket was made and has a
+  # program. The table is read after the sockets, so an entry that started
+  # later is a process given the id since, as Windows may.
+  $made = [datetime]"2026-12-12T12:00:00"
+  $programs = @(
+    @{ What = "its own process"; Process = @{ Started = $made.AddSeconds(-1); Program = "C:\Tools\server.exe" }; Expected = "C:\Tools\server.exe" },
+    @{ What = "a process given the id after the socket was made"; Process = @{ Started = $made.AddSeconds(1); Program = "C:\Tools\other.exe" }; Expected = "(program not read)" },
+    @{ What = "no process of the id"; Process = $null; Expected = "(program not read)" },
+    @{ What = "a process whose program was not read"; Process = @{ Started = $made.AddSeconds(-1); Program = $null }; Expected = "(program not read)" }
+  )
+  foreach ($case in $programs) {
+    $named = Get-SocketProgram $case.Process $made
+    if ($named -ne $case.Expected) { $found += "a sighting's program, $($case.What): $named" }
+  }
+  $named = Get-SocketProgram @{ Started = $made; Program = "C:\Tools\server.exe" } $null
+  if ($named -ne "(program not read)") { $found += "a sighting's program, a socket with no creation time: $named" }
   $found
 }
 $failures += @($functions)
@@ -454,7 +472,7 @@ if ($failures.Count -gt 0) {
   foreach ($failure in $failures) { "::error::$failure" }
   exit 1
 }
-"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading or the check's and the stop's query of the processes failed, kept the error of a sampler with no baseline, threw from the start's wait for a sampler that ended printing its error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, and read the made-up chains of parents"
+"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading or the check's and the stop's query of the processes failed, kept the error of a sampler with no baseline, threw from the start's wait for a sampler that ended printing its error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, read the made-up chains of parents, and named a sighting's program only for a process older than its socket"
 # The cases' stops that failed, as they should, leave their exit code in
 # LASTEXITCODE, which the runner's shell would give as the step's.
 exit 0
