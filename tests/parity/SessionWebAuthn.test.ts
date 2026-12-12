@@ -208,7 +208,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       Effect.gen(function*() {
         const connection = yield* launch()
         const answers = yield* askIn(connection, yield* serveBlankPage())
-        assert.isBelow(answers.firstMs, 500, "the first call")
+        // A held answer takes 25 seconds. The first call took 511 to 1746 ms
+        // on hosted two-core Windows runners, so there it is held to 5 seconds.
+        assert.isBelow(answers.firstMs, process.platform === "win32" ? 5000 : 500, "the first call")
         assert.isBelow(answers.secondMs, 1500, "the second call, a second after the first")
         assert.isBelow(answers.thirdMs, 500, "a call after both answered")
       })

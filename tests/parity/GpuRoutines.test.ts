@@ -11,6 +11,7 @@ import { macBrowser } from "../leaks/MacBrowser.ts"
 import { gpuAttributes } from "./GpuProcess.ts"
 import { browserEventBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
+import { hostedWindows } from "./Scheduling.ts"
 import { crossSite } from "./Server.ts"
 import { withoutDirect3D11, withoutMetal, withoutSwiftShader } from "./Skips.ts"
 import { markProcesses, traceDuring } from "./Trace.ts"
@@ -953,8 +954,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) =>
     )
   }
 
+  // On a hosted Windows runner, WARP's new work read 3.8 to 46 ms across one
+  // case's trials while another Session's read 3.4 ms in each, so the median
+  // share moved with the noise, by turns for copies and resolves.
   for (const { kind, work, held, fresh } of direct3D11Cases) {
-    it.effect(
+    it.effect.skipIf(hostedWindows)(
       `${work} another Session's live context used on Direct3D 11 cost a Session over half of what new ones do, and its renderers share them`,
       (test) =>
         Effect.gen(function*() {

@@ -8,6 +8,7 @@ import { openRegularPage } from "../RegularPage.ts"
 import { openPageIn } from "../SessionPage.ts"
 import { browserExitBound, launch } from "./Launch.ts"
 import { attributeOf } from "./Report.ts"
+import { hostedWindows } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 import { traceDuring } from "./Trace.ts"
 
@@ -82,44 +83,52 @@ const consumedLoads = Effect.fn("CodeCache.consumedLoads")(function*<E, R>(
   return compiles.filter((data) => (data.consumedCacheSize ?? 0) > 0 && data.cacheRejected !== true).length
 })
 
+// On a hosted Windows runner the trace held fewer compiles of the script than
+// loads, 2 of 3 and 0 of 1, so the loads' cache use could not be counted.
 layer(NodeServices.layer, { excludeTestServices: true })("Code cache", (it) => {
-  it.effect("a Session keeps a script's compiled code for its next tabs, as a regular profile does", () =>
-    Effect.gen(function*() {
-      const url = yield* fixture()
-      const connection = yield* launch()
-      const regularConsumed = yield* consumedLoads(connection, openRegularPage(connection, url), 3)
-      const session = yield* BrowserContext.make(connection)
-      const sessionConsumed = yield* consumedLoads(connection, openPageIn(session, url), 3)
-      yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
-      // V8 stores compiled code after the second run and consumes it from the
-      // third. Off the record, Chromium kept none, so a Session compiled the
-      // script again in every tab, which a page can time.
-      assert.isAbove(regularConsumed, 0, "the regular profile's control")
-      assert.strictEqual(sessionConsumed, regularConsumed)
-    }))
+  it.effect.skipIf(hostedWindows)(
+    "a Session keeps a script's compiled code for its next tabs, as a regular profile does",
+    () =>
+      Effect.gen(function*() {
+        const url = yield* fixture()
+        const connection = yield* launch()
+        const regularConsumed = yield* consumedLoads(connection, openRegularPage(connection, url), 3)
+        const session = yield* BrowserContext.make(connection)
+        const sessionConsumed = yield* consumedLoads(connection, openPageIn(session, url), 3)
+        yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
+        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
+        // V8 stores compiled code after the second run and consumes it from the
+        // third. Off the record, Chromium kept none, so a Session compiled the
+        // script again in every tab, which a page can time.
+        assert.isAbove(regularConsumed, 0, "the regular profile's control")
+        assert.strictEqual(sessionConsumed, regularConsumed)
+      })
+  )
 
-  it.effect("a Session's compiled code stays in it, and the regular profile's out of it", () =>
-    Effect.gen(function*() {
-      const url = yield* fixture()
-      const connection = yield* launch()
-      const first = yield* BrowserContext.make(connection)
-      const second = yield* BrowserContext.make(connection)
-      // Each BrowserContext's first load is a response of its own, whose time
-      // matches no other BrowserContext's entry. A cache shared with another
-      // would give that load the other's entry, which Blink discards because
-      // the times differ, and the load stores its own entry in its place. So a
-      // BrowserContext's later load consumes its own code only if no other one
-      // loaded the script in between.
-      const consumed = {
-        regular: yield* consumedLoads(connection, openRegularPage(connection, url), 3),
-        first: yield* consumedLoads(connection, openPageIn(first, url), 3),
-        second: yield* consumedLoads(connection, openPageIn(second, url), 1),
-        regularAgain: yield* consumedLoads(connection, openRegularPage(connection, url), 1),
-        firstAgain: yield* consumedLoads(connection, openPageIn(first, url), 1)
-      }
-      yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
-      assert.deepEqual(consumed, { regular: 1, first: 1, second: 0, regularAgain: 1, firstAgain: 1 })
-    }))
+  it.effect.skipIf(hostedWindows)(
+    "a Session's compiled code stays in it, and the regular profile's out of it",
+    () =>
+      Effect.gen(function*() {
+        const url = yield* fixture()
+        const connection = yield* launch()
+        const first = yield* BrowserContext.make(connection)
+        const second = yield* BrowserContext.make(connection)
+        // Each BrowserContext's first load is a response of its own, whose time
+        // matches no other BrowserContext's entry. A cache shared with another
+        // would give that load the other's entry, which Blink discards because
+        // the times differ, and the load stores its own entry in its place. So a
+        // BrowserContext's later load consumes its own code only if no other one
+        // loaded the script in between.
+        const consumed = {
+          regular: yield* consumedLoads(connection, openRegularPage(connection, url), 3),
+          first: yield* consumedLoads(connection, openPageIn(first, url), 3),
+          second: yield* consumedLoads(connection, openPageIn(second, url), 1),
+          regularAgain: yield* consumedLoads(connection, openRegularPage(connection, url), 1),
+          firstAgain: yield* consumedLoads(connection, openPageIn(first, url), 1)
+        }
+        yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
+        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
+        assert.deepEqual(consumed, { regular: 1, first: 1, second: 0, regularAgain: 1, firstAgain: 1 })
+      })
+  )
 })

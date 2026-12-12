@@ -46,14 +46,13 @@ interface Received {
   readonly path: string
 }
 
-/** The site: a page that links to `executable`, which it serves as a file to save. */
+/** The site: a page, and `executable` at `/setup.exe`, served as a file to save. */
 const site = (request: IncomingMessage, response: ServerResponse) => {
   if (request.url === "/setup.exe") {
     sendExecutable(response)
     return
   }
-  response.writeHead(200, { "content-type": "text/html" })
-    .end(`<!doctype html><title>Download</title><a id="get" href="/setup.exe">Get</a>`)
+  response.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>Download</title>`)
 }
 
 /**
@@ -112,13 +111,16 @@ const fetchControl = Effect.fn("SafeBrowsing.fetchControl")(
 )
 
 /**
- * Clicks `page`'s link to `executable` and waits until the regular profile
- * has saved it whole in `userDataDir`, where the driver's preferences put its
- * downloads, then for `afterDownload`.
+ * Has `page` open `executable` at `origin`, as a user who types its address
+ * does, and waits until the regular profile has saved it whole in
+ * `userDataDir`, where the driver's preferences put its downloads, then for
+ * `afterDownload`. On Windows, Chrome holds a `.exe` for the user to keep
+ * unless it was typed, or clicked on a site visited before today, which a
+ * new profile has none of.
  */
-const download = Effect.fn("SafeBrowsing.download")(function*(page: Page.Page, userDataDir: string) {
+const download = Effect.fn("SafeBrowsing.download")(function*(page: Page.Page, origin: string, userDataDir: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  yield* page.send("Runtime.evaluate", { expression: `document.getElementById("get").click()` })
+  yield* page.send("Page.navigate", { url: `${origin}setup.exe`, transitionType: "address_bar" })
   const downloaded = `${userDataDir}/Downloads/setup.exe`
   yield* until(
     fileSystem.stat(downloaded).pipe(
@@ -182,7 +184,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const connection = yield* launch(fixture.switches, userDataDir)
       const page = yield* openRegularPage(connection, fixture.url)
       yield* fetchControl(page, fixture.received, "sb-ssl.google.com")
-      yield* download(page, userDataDir)
+      yield* download(page, fixture.url, userDataDir)
       yield* closeBrowser(connection)
       assert.deepStrictEqual(browserRequests(fixture.received), [], "Requests to Safe Browsing's servers")
     }))
@@ -234,7 +236,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const page = yield* openRegularPage(connection, fixture.publicUrl)
       yield* Page.navigate(page, `${fixture.publicUrl}again`, { until: "load", maxWait: browserEventBound })
       yield* fetchControl(page, fixture.received, "safebrowsing.google.com")
-      yield* download(page, userDataDir)
+      yield* download(page, fixture.publicUrl, userDataDir)
       yield* closeBrowser(connection)
       assert.deepStrictEqual(browserRequests(fixture.received), [], "Requests to Safe Browsing's servers")
     }))

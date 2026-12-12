@@ -9,7 +9,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { createServer as createHttpsServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
 import { openSessionPage } from "../SessionPage.ts"
-import { closeBrowser, launchWithPreferences } from "./Launch.ts"
+import { browserEventBound, closeBrowser, launchWithPreferences } from "./Launch.ts"
 import { listen } from "./Server.ts"
 import { callSettings } from "./SettingsPage.ts"
 import { click, clickAndType, type ListCounts, listCounts, type Offering, openList, press } from "./SuggestionLists.ts"
@@ -146,6 +146,13 @@ const inputInSessionPage = Effect.fn("SessionAutofill.inputInSessionPage")(
   }
 )
 
+/**
+ * How long each of `seedAutofill`'s saves may take. On hosted two-core
+ * Windows runners the address save ran past 30 seconds in some runs, while
+ * the whole case passed in others in 43 to 47 seconds.
+ */
+const seedBound = process.platform === "win32" ? "90 seconds" : browserEventBound
+
 /** Saves an address, a card and two typed values in the regular profile, as a person does. */
 const seedAutofill = Effect.fn("SessionAutofill.seedAutofill")(
   function*(connection: Connection.Connection, site: string) {
@@ -166,7 +173,8 @@ const seedAutofill = Effect.fn("SessionAutofill.seedAutofill")(
       while ((await chrome.autofillPrivate.getAddressList()).length === 0) {
         await new Promise(resolve => setTimeout(resolve, 50));
       }
-    })()`
+    })()`,
+      seedBound
     )
     yield* callSettings(
       connection,
@@ -179,7 +187,8 @@ const seedAutofill = Effect.fn("SessionAutofill.seedAutofill")(
       while ((await chrome.autofillPrivate.getCreditCardList()).length === 0) {
         await new Promise(resolve => setTimeout(resolve, 50));
       }
-    })()`
+    })()`,
+      seedBound
     )
     // Values submitted in a form of the regular profile.
     const typing = yield* openRegularPage(connection, `${site}/typed`)
@@ -232,67 +241,71 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session autofill", (it
       yield* closeBrowser(connection)
     }).pipe(Effect.scoped))
 
-  it.effect("a regular profile's saved address, card and typed values reach no Session page, even through input", () =>
-    Effect.gen(function*() {
-      const site = yield* secureForms()
-      const connection = yield* launchWithPreferences({}, [
-        `--ignore-certificate-errors-spki-list=${publicKeyHash}`
-      ])
-      yield* seedAutofill(connection, site)
-      // In the regular profile, each is listed under its field and previewed
-      // in the form when input moves to it: the fields it would fill match
-      // `:autofill`, with their values hidden from the page's scripts until it
-      // is chosen. A Session lists none of it, so its page reads what a blank
-      // profile's would: the typed prefix, and nothing previewed.
-      const cases: ReadonlyArray<{
-        path: string
-        prefix: string
-        offering: Offering
-        preview: FieldReadings
-        blank: FieldReadings
-      }> = [
-        { path: "/address", prefix: "", offering: "Address", preview: previewing(5), blank: untouched(5) },
-        { path: "/card", prefix: "", offering: "CreditCard", preview: previewing(3), blank: untouched(3) },
-        {
-          path: "/typed",
-          prefix: "z",
-          offering: "Autocomplete",
-          preview: [{ value: "z", autofill: true }, { value: "", autofill: false }],
-          blank: [{ value: "z", autofill: false }, { value: "", autofill: false }]
-        }
-      ]
-      const readings = yield* Effect.forEach(cases, ({ path, prefix, offering }) =>
-        Effect.gen(function*() {
-          const regular = yield* previewInRegularPage(
-            connection,
-            yield* openRegularPage(connection, `${site}${path}`),
-            prefix,
-            offering
-          )
-          // The Session's page waits, before the key and after it, three times
-          // as long as the regular page's list took to show and preview, and
-          // at least two seconds, so that a list the Session's page showed
-          // would be counted by the time it is read.
-          const session = yield* inputInSessionPage(
-            connection,
-            yield* openSessionPage(connection, `${site}${path}`),
-            prefix,
-            Math.max(2000, 3 * regular.took)
-          )
-          return { path, regular: { shown: regular.shown, fields: regular.fields }, session }
-        }))
-      // Every kind is read before any is checked, so a run without the change
-      // shows each kind that reached the Session.
-      assert.deepEqual(
-        readings,
-        cases.map(({ path, offering, preview, blank }) => ({
-          path,
-          regular: { shown: [offering], fields: preview },
-          session: { shown: [], fields: blank }
-        }))
-      )
-      yield* closeBrowser(connection)
-    }).pipe(Effect.scoped))
+  it.effect(
+    "a regular profile's saved address, card and typed values reach no Session page, even through input",
+    () =>
+      Effect.gen(function*() {
+        const site = yield* secureForms()
+        const connection = yield* launchWithPreferences({}, [
+          `--ignore-certificate-errors-spki-list=${publicKeyHash}`
+        ])
+        yield* seedAutofill(connection, site)
+        // In the regular profile, each is listed under its field and previewed
+        // in the form when input moves to it: the fields it would fill match
+        // `:autofill`, with their values hidden from the page's scripts until it
+        // is chosen. A Session lists none of it, so its page reads what a blank
+        // profile's would: the typed prefix, and nothing previewed.
+        const cases: ReadonlyArray<{
+          path: string
+          prefix: string
+          offering: Offering
+          preview: FieldReadings
+          blank: FieldReadings
+        }> = [
+          { path: "/address", prefix: "", offering: "Address", preview: previewing(5), blank: untouched(5) },
+          { path: "/card", prefix: "", offering: "CreditCard", preview: previewing(3), blank: untouched(3) },
+          {
+            path: "/typed",
+            prefix: "z",
+            offering: "Autocomplete",
+            preview: [{ value: "z", autofill: true }, { value: "", autofill: false }],
+            blank: [{ value: "z", autofill: false }, { value: "", autofill: false }]
+          }
+        ]
+        const readings = yield* Effect.forEach(cases, ({ path, prefix, offering }) =>
+          Effect.gen(function*() {
+            const regular = yield* previewInRegularPage(
+              connection,
+              yield* openRegularPage(connection, `${site}${path}`),
+              prefix,
+              offering
+            )
+            // The Session's page waits, before the key and after it, three times
+            // as long as the regular page's list took to show and preview, and
+            // at least two seconds, so that a list the Session's page showed
+            // would be counted by the time it is read.
+            const session = yield* inputInSessionPage(
+              connection,
+              yield* openSessionPage(connection, `${site}${path}`),
+              prefix,
+              Math.max(2000, 3 * regular.took)
+            )
+            return { path, regular: { shown: regular.shown, fields: regular.fields }, session }
+          }))
+        // Every kind is read before any is checked, so a run without the change
+        // shows each kind that reached the Session.
+        assert.deepEqual(
+          readings,
+          cases.map(({ path, offering, preview, blank }) => ({
+            path,
+            regular: { shown: [offering], fields: preview },
+            session: { shown: [], fields: blank }
+          }))
+        )
+        yield* closeBrowser(connection)
+      }).pipe(Effect.scoped),
+    { timeout: 240_000 }
+  )
 
   it.effect("a page's datalist lists its options in a Session as in a regular page", () =>
     Effect.gen(function*() {

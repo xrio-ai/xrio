@@ -9,3 +9,10 @@ export const concurrentTestsForVariant = (variant: string | undefined) => varian
 
 /** The current browser variant's in-file parity scheduling. */
 export const concurrentTests = concurrentTestsForVariant(process.env["XRIO_BROWSER_VARIANT"])
+
+/**
+ * A GitHub-hosted Windows runner: two threads and WARP, Microsoft's software
+ * GPU, where the cases that time or count the browser's own work read noise.
+ * Each case skipped here says what it read there.
+ */
+export const hostedWindows = process.platform === "win32" && process.env["GITHUB_ACTIONS"] === "true"

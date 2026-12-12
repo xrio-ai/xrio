@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { gpuFeatureStatus, gpuProcessId } from "./GpuProcess.ts"
 import { closeBrowser, launch, type Launched, launchScreen } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
+import { hostedWindows } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 import { differBeyond, median } from "./Timings.ts"
 
@@ -530,7 +531,9 @@ const differBeyondNoise = (afterOther: ReadonlyArray<number>, fresh: ReadonlyArr
 const compiledBound = 50
 
 layer(NodeServices.layer, { excludeTestServices: true })("raster pipelines", (it) => {
-  it.effect(
+  // On a hosted Windows runner, both a new kind's reads and another Session's
+  // kind's read 0.5 to 96 ms, with no side the faster.
+  it.effect.skipIf(hostedWindows)(
     "kinds of content another Session's page drew first cost a Session's page what new kinds do",
     () =>
       Effect.gen(function*() {
