@@ -8,10 +8,13 @@
 #include <utility>
 #include <vector>
 
+#include "base/files/scoped_temp_dir.h"
 #include "base/run_loop.h"
 #include "net/base/mock_network_change_notifier.h"
 #include "net/base/network_change_notifier.h"
+#include "xrio/browser/session_context.h"
 #include "xrio/browser/session_settings.h"
+#include "xrio/browser/session_voices.h"
 #include "xrio/common/persona.h"
 
 namespace content {
@@ -36,6 +39,16 @@ std::unique_ptr<TestBrowserContext> CreateSpeakingSession(
                     xrio::AdmittedPersona{std::move(persona),
                                           xrio::SessionWindowGeometry()},
                     std::nullopt, std::nullopt));
+  return context;
+}
+
+// A Session without a Persona, marked as Chrome marks one: on a build that
+// applies no Persona, it presents the machine.
+std::unique_ptr<TestBrowserContext> CreateMachineSession(
+    const base::FilePath& user_data_directory) {
+  auto context = std::make_unique<TestBrowserContext>();
+  context->set_is_off_the_record(true);
+  xrio::MarkSessionContext(*context, user_data_directory);
   return context;
 }
 
@@ -200,6 +213,57 @@ TEST_F(TtsControllerTest, XrioSessionStartedOfflineListsNoNetworkVoices) {
   std::vector<VoiceData> online;
   started_offline.GetVoices(session.get(), GURL(), &online);
   ExpectNetworkVoicesAfter(online, 1);
+}
+
+// A Session that presents the machine lists the machine's voices, as Chrome
+// on it does, then Google Chrome's network voices, as a Persona's Session
+// does; never an extension engine's. The tests give the platform on every
+// system, as a build that applies no Persona finds it.
+TEST_F(TtsControllerTest, XrioSessionPresentingTheMachineListsItsVoices) {
+  GiveTheHostVoices(*platform_impl(), *engine_delegate());
+  xrio::ScopedMachineSpeechForTesting machine(platform_impl());
+  base::ScopedTempDir user_data;
+  ASSERT_TRUE(user_data.CreateUniqueTempDir());
+  auto session = CreateMachineSession(user_data.GetPath());
+
+  std::vector<VoiceData> voices;
+  controller()->GetVoices(session.get(), GURL(), &voices);
+  EXPECT_EQ(Listed(voices, 1),
+            (std::vector<ListedVoice>{{"eSpeak English", "en", false}}));
+  ASSERT_NO_FATAL_FAILURE(ExpectNetworkVoicesAfter(voices, 1));
+  EXPECT_EQ(voices[1].name, "Google Deutsch");
+
+  // Until the platform has read the machine's voices, it lists the network
+  // voices alone, as Chrome does.
+  platform_impl()->SetPlatformImplInitialized(false);
+  std::vector<VoiceData> before;
+  controller()->GetVoices(session.get(), GURL(), &before);
+  ExpectNetworkVoicesAfter(before, 0);
+
+  // The regular profile lists the host's, as before.
+  platform_impl()->SetPlatformImplInitialized(true);
+  std::vector<VoiceData> regular;
+  controller()->GetVoices(browser_context(), GURL(), &regular);
+  EXPECT_EQ(Listed(regular),
+            (std::vector<ListedVoice>{{"eSpeak English", "en", false},
+                                      {"Extension Voice", "en-US", true}}));
+}
+
+TEST_F(TtsControllerTest,
+       XrioSessionPresentingTheMachineDropsTheNetworkVoicesWhileOffline) {
+  net::test::ScopedMockNetworkChangeNotifier notifier;
+  GiveTheHostVoices(*platform_impl(), *engine_delegate());
+  xrio::ScopedMachineSpeechForTesting machine(platform_impl());
+  base::ScopedTempDir user_data;
+  ASSERT_TRUE(user_data.CreateUniqueTempDir());
+  auto session = CreateMachineSession(user_data.GetPath());
+
+  ChangeTheHostsConnection(*notifier.mock_network_change_notifier(),
+                           net::NetworkChangeNotifier::CONNECTION_NONE);
+  std::vector<VoiceData> offline;
+  controller()->GetVoices(session.get(), GURL(), &offline);
+  EXPECT_EQ(Listed(offline),
+            (std::vector<ListedVoice>{{"eSpeak English", "en", false}}));
 }
 
 // Speaking with a Session's voice reaches its controller's platform, as

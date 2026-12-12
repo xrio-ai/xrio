@@ -4,8 +4,12 @@
 #include <string>
 #include <utility>
 
+#include "build/build_config.h"
+#include "content/browser/speech/tts_controller_impl.h"
 #include "content/public/browser/tts_controller.h"
+#include "content/public/browser/tts_platform.h"
 #include "net/base/network_change_notifier.h"
+#include "xrio/browser/session_context.h"
 #include "xrio/browser/session_settings.h"
 
 namespace xrio {
@@ -54,19 +58,16 @@ content::VoiceData Voice(std::string name, std::string lang, bool remote) {
   return voice;
 }
 
-}  // namespace
+// The platform the tests give in place of the machine's.
+content::TtsPlatform* g_machine_speech_for_testing = nullptr;
 
-bool ListSessionVoices(const content::BrowserContext* context,
-                       bool allow_remote_voices,
-                       std::vector<content::VoiceData>& voices) {
-  const auto* presented =
-      context ? SessionSettings::GetPresentedPersona(*context) : nullptr;
-  if (!presented) {
-    return false;
-  }
-  for (const auto& voice : presented->persona.speech.voices) {
-    voices.push_back(Voice(voice.name, voice.lang, /*remote=*/false));
-  }
+// Only a build for Linux or ChromeOS applies a Persona; on any other system
+// a Session without one presents the machine (session_context_handler.cc).
+constexpr bool kBuildAppliesPersonas =
+    BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS);
+
+void AddNetworkVoices(bool allow_remote_voices,
+                      std::vector<content::VoiceData>& voices) {
   // Chrome drops them twice: its extension engine lists none while the host
   // is offline, and the controller drops remote voices while its flag, read
   // from the connection when the controller is created and on each change,
@@ -77,6 +78,71 @@ bool ListSessionVoices(const content::BrowserContext* context,
       voices.push_back(Voice(voice.name, voice.lang, /*remote=*/true));
     }
   }
+}
+
+}  // namespace
+
+content::TtsPlatform* MachineSpeechPlatform(
+    const content::BrowserContext& context) {
+  if (!IsSessionContext(context) ||
+      SessionSettings::GetPresentedPersona(context)) {
+    return nullptr;
+  }
+  if (g_machine_speech_for_testing) {
+    return g_machine_speech_for_testing;
+  }
+  return kBuildAppliesPersonas ? nullptr : content::TtsPlatform::GetInstance();
+}
+
+bool MachineSpeechLoading(const content::BrowserContext& context) {
+  content::TtsPlatform* machine = MachineSpeechPlatform(context);
+  return machine && machine->PlatformImplSupported() &&
+         !machine->PlatformImplInitialized();
+}
+
+void StartMachineSpeech() {
+  if (!kBuildAppliesPersonas) {
+    content::TtsControllerImpl::GetInstance()->SetTtsPlatform(
+        content::TtsPlatform::GetInstance());
+  }
+}
+
+ScopedMachineSpeechForTesting::ScopedMachineSpeechForTesting(
+    content::TtsPlatform* platform)
+    : previous_(g_machine_speech_for_testing) {
+  g_machine_speech_for_testing = platform;
+}
+
+ScopedMachineSpeechForTesting::~ScopedMachineSpeechForTesting() {
+  g_machine_speech_for_testing = previous_;
+}
+
+bool ListSessionVoices(const content::BrowserContext* context,
+                       bool allow_remote_voices,
+                       std::vector<content::VoiceData>& voices) {
+  if (!context) {
+    return false;
+  }
+  if (const auto* presented = SessionSettings::GetPresentedPersona(*context)) {
+    for (const auto& voice : presented->persona.speech.voices) {
+      voices.push_back(Voice(voice.name, voice.lang, /*remote=*/false));
+    }
+    AddNetworkVoices(allow_remote_voices, voices);
+    return true;
+  }
+  content::TtsPlatform* machine = MachineSpeechPlatform(*context);
+  if (!machine) {
+    return false;
+  }
+  // As Chrome's controller lists them (TtsControllerImpl::GetVoices): the
+  // platform's voices once it has read them, which it started doing as the
+  // browser started (StartMachineSpeech), then Google Chrome's network
+  // voices, in the platform's final order.
+  if (machine->PlatformImplSupported() && machine->PlatformImplInitialized()) {
+    machine->GetVoices(&voices);
+  }
+  AddNetworkVoices(allow_remote_voices, voices);
+  machine->FinalizeVoiceOrdering(voices);
   return true;
 }
 
