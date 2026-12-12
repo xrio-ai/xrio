@@ -188,6 +188,17 @@ const close = Effect.fn("SessionTimezone.close")(function*(
   assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
 })
 
+/**
+ * The first of `zones` that is none of `taken`. Each list's zones share their
+ * offsets all year: Tokyo's and Seoul's, the temporary override's, are UTC+9
+ * with no daylight saving time.
+ */
+const zoneApart = (zones: ReadonlyArray<string>, taken: ReadonlyArray<string>): string => {
+  const zone = zones.find((candidate) => !taken.includes(candidate))
+  assert.isDefined(zone, `a zone of ${zones.join(", ")} apart from ${taken.join(", ")}`)
+  return zone
+}
+
 layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it) => {
   // Calibrates the probe on the unassigned path: the browser's own time zone.
   // A process-default TZ needs a separate browser for each native zone.
@@ -228,33 +239,35 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
               ]
             })
             const site = yield* serve()
-            const context = yield* form.make(connection, { timezone: "America/New_York" })
-            const peer = yield* form.make(connection, { timezone: "Europe/Berlin" })
+            // The regular profile's zone before any Session exists: UTC where
+            // the browser reads TZ, and otherwise the system's own.
+            const regular = yield* openRegularPage(connection, site.url)
+            const regularBefore = yield* readPageDates(regular)
+            if (withTzVariable) assert.strictEqual(regularBefore.timezone, "UTC")
+            // Zones apart from the host's and from each other, so that the
+            // case can tell each from the others on any host.
+            const assigned = zoneApart(["America/New_York", "America/Chicago"], [regularBefore.timezone])
+            const peerZone = zoneApart(["Europe/Berlin", "Europe/Paris"], [regularBefore.timezone])
+            const temporaryZone = zoneApart(["Asia/Tokyo", "Asia/Seoul"], [regularBefore.timezone])
+            const context = yield* form.make(connection, { timezone: assigned })
+            const peer = yield* form.make(connection, { timezone: peerZone })
             const page = yield* Page.open(context)
             const peerPage = yield* Page.open(peer)
             yield* Page.navigate(page, site.url, { maxWait: "15 seconds" })
             yield* Page.navigate(peerPage, site.url, { maxWait: "15 seconds" })
-            const regular = yield* openRegularPage(connection, site.url)
             const before = yield* readPageDates(page)
             const peerBefore = yield* readPageDates(peerPage)
-            const regularBefore = yield* readPageDates(regular)
-            assert.strictEqual(before.timezone, "America/New_York")
-            assert.strictEqual(peerBefore.timezone, "Europe/Berlin")
-            if (withTzVariable) {
-              assert.strictEqual(regularBefore.timezone, "UTC")
-            } else {
-              // The system's own zone, which no case here can set; it must be
-              // none the case assigns, or the case could not tell them apart.
-              assert.notInclude(
-                ["America/New_York", "Europe/Berlin", "Asia/Tokyo"],
-                regularBefore.timezone,
-                "the host's own time zone"
-              )
-            }
+            assert.strictEqual(before.timezone, assigned)
+            assert.strictEqual(peerBefore.timezone, peerZone)
+            assert.deepStrictEqual(
+              yield* readPageDates(regular),
+              regularBefore,
+              "the regular profile, once Sessions exist"
+            )
 
-            yield* page.send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" })
+            yield* page.send("Emulation.setTimezoneOverride", { timezoneId: temporaryZone })
             const temporary = yield* readPageDates(page)
-            assert.strictEqual(temporary.timezone, "Asia/Tokyo")
+            assert.strictEqual(temporary.timezone, temporaryZone)
             assert.deepStrictEqual(temporary.offsets, Array.from({ length: 6 }, () => -540))
             yield* page.send("Emulation.setTimezoneOverride", { timezoneId: "" })
             assert.deepStrictEqual(yield* readPageDates(page), before)
@@ -263,7 +276,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
               targetId: page.targetId,
               flatten: true
             })
-            yield* connection.attached(sessionId).send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" })
+            yield* connection.attached(sessionId).send("Emulation.setTimezoneOverride", { timezoneId: temporaryZone })
             assert.deepStrictEqual(yield* readPageDates(page), temporary)
             yield* connection.send("Target.detachFromTarget", { sessionId })
             assert.deepStrictEqual(yield* readPageDates(page), before)
