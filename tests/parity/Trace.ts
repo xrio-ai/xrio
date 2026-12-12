@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Connection } from "@xrio-dev/driver"
 import { Effect, Option, Schema, Stream } from "effect"
+import { hostedWindows } from "./Scheduling.ts"
 
 class TraceError extends Schema.TaggedError<TraceError>()("TraceError", {
   message: Schema.String
@@ -41,7 +42,11 @@ export const traceDuring = Effect.fn("Trace.traceDuring")(function*<A, E, R>(
   })
   const result = yield* run
   yield* connection.send("Tracing.end")
-  const complete = Option.getOrUndefined(yield* Stream.runHead(completed).pipe(Effect.timeout("20 seconds")))
+  // On a hosted Windows runner a trace's end ran past 20 seconds while another
+  // file's browser ran beside it.
+  const complete = Option.getOrUndefined(
+    yield* Stream.runHead(completed).pipe(Effect.timeout(hostedWindows ? "60 seconds" : "20 seconds"))
+  )
   if (complete?.stream === undefined) return yield* new TraceError({ message: "No trace stream" })
   if (complete.dataLossOccurred) return yield* new TraceError({ message: "The trace lost data" })
   let json = ""

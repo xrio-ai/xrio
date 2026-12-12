@@ -117,12 +117,13 @@ const fetchControl = Effect.fn("SafeBrowsing.fetchControl")(
  * its downloads, then for `afterDownload`. Elsewhere it is saved as
  * `setup.exe`. On Windows, Chrome holds a `.exe` clicked on a site not visited
  * before today, as every site is to a new profile, in a file of another name
- * until the user keeps it. With Safe Browsing on, an .exe's danger type is
- * MAYBE_DANGEROUS_CONTENT until the download check (CheckDownloadUrlDone in
- * chrome_download_manager_delegate.cc), which starts once all its data is
- * saved (IsDownloadReadyForCompletion there), and the hold comes only after
- * it. So a download received whole under that name has passed the point at
- * which the check would be sent.
+ * until the user keeps it. In Chromium's order, with Safe Browsing on: the URL
+ * check's answer gives an .exe the danger type MAYBE_DANGEROUS_CONTENT
+ * (CheckDownloadUrlDone in chrome_download_manager_delegate.cc), which holds
+ * nothing; once all its data is saved, IsDownloadReadyForCompletion there
+ * starts the download check (MaybeCheckClientDownload); and the hold comes
+ * after that. What the case observes is a file of the download's size, and
+ * then the requests of the next `afterDownload`.
  */
 const download = Effect.fn("SafeBrowsing.download")(function*(page: Page.Page, userDataDir: string) {
   const fileSystem = yield* FileSystem.FileSystem

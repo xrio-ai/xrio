@@ -435,8 +435,9 @@ const readPdf = Effect.fn("ComponentUpdate.readPdf")(function*(page: FixturePage
 /**
  * Opens the page that asks for the on-device model in `browser`, which names
  * the fixture as its update server, and checks that the browser asks for the
- * missing manifest, that the page's check waits for it, and that the browser
- * still exits cleanly with that check pending.
+ * missing manifest and still exits cleanly after it. Off Windows, it also
+ * checks that the page's check waits for the manifest, so that the browser
+ * exits with that check pending.
  */
 const demandsManifest = Effect.fn("ComponentUpdate.demandsManifest")(function*(
   browser: Launched,
@@ -446,15 +447,16 @@ const demandsManifest = Effect.fn("ComponentUpdate.demandsManifest")(function*(
   const reading = yield* page.send("Runtime.evaluate", { expression: "window.started", returnByValue: true })
   assert.strictEqual(reading.result.value, true, "both page AI interfaces are exposed")
   yield* fixture.firstManifestRequest()
-  // On hosted Windows runners the page's check read as answered once the
-  // manifest request had come, whose 503 the fixture sends at once. The
-  // request is what this control needs.
+  // On hosted Windows runners the page's check read as settled when read after
+  // the manifest request, whose 503 the fixture sends at once; when it settled
+  // was not read. The request is what this control needs.
   if (process.platform !== "win32") {
     const completion = yield* page.send("Runtime.evaluate", { expression: "window.completed", returnByValue: true })
     assert.strictEqual(completion.result.value, false, "without a manifest, availability is still pending")
   }
-  // The unsigned error response leaves initialization pending. Closing
-  // here also checks that its callbacks do not keep the browser alive.
+  // Off Windows, the unsigned error response leaves initialization pending,
+  // and closing here also checks that its callbacks do not keep the browser
+  // alive.
   yield* closeBrowser(browser)
 })
 

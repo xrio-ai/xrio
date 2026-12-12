@@ -252,9 +252,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
         assert.strictEqual(afterDisposal.programs, 0)
       }))
 
-    // On a hosted Windows runner, this case's trace ran past its 20 seconds
-    // while another file's browser ran beside it.
-    it.effect.skipIf(hostedWindows)(
+    it.effect(
       `${mode} shares programs between the renderers of one BrowserContext, as Chrome does`,
       () =>
         Effect.gen(function*() {
