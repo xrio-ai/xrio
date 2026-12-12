@@ -93,6 +93,9 @@ $idleScript = Join-Path $Folder "idle.js"
 Set-Content $idleScript @'
 setTimeout(() => {}, Number(process.argv[2]) * 1000)
 '@
+# The program the servers run, which a sighting's line names after the name.
+$nodeProgram = [regex]::Escape((Get-Command node -CommandType Application | Select-Object -First 1).Source)
+
 function Start-Server([string]$Address, [int]$Seconds) {
   Start-Process node -ArgumentList @($serverScript, $Address, $Seconds) -PassThru -WindowStyle Hidden
 }
@@ -119,8 +122,8 @@ $result = Invoke-Watched "off-loopback" {
     Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
   }
 }
-if ($result.Code -eq 0 -or $result.Printed -notmatch "job tcp 127\.0\.0\.2:\d+ pid \d+ node") {
-  $failures += "off loopback: the stop did not fail naming the server on 127.0.0.2 as the job's:`n$($result.Printed)"
+if ($result.Code -eq 0 -or $result.Printed -notmatch "job tcp 127\.0\.0\.2:\d+ pid \d+ node $nodeProgram") {
+  $failures += "off loopback: the stop did not fail naming the server on 127.0.0.2, with its program, as the job's:`n$($result.Printed)"
 }
 
 # 3. Off loopback, bound once the process that started it had ended.
@@ -133,8 +136,8 @@ $result = Invoke-Watched "orphan" {
     Stop-Process -Id $orphan -Force -ErrorAction SilentlyContinue
   }
 }
-if ($result.Code -eq 0 -or $result.Printed -notmatch "job tcp 127\.0\.0\.2:\d+ pid \d+ node") {
-  $failures += "orphan: the stop did not fail naming the server on 127.0.0.2 as the job's:`n$($result.Printed)"
+if ($result.Code -eq 0 -or $result.Printed -notmatch "job tcp 127\.0\.0\.2:\d+ pid \d+ node $nodeProgram") {
+  $failures += "orphan: the stop did not fail naming the server on 127.0.0.2, with its program, as the job's:`n$($result.Printed)"
 }
 
 # 4. A sampler that has ended, stopped here by the id the start wrote.
