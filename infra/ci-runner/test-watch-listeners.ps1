@@ -93,6 +93,9 @@ $idleScript = Join-Path $Folder "idle.js"
 Set-Content $idleScript @'
 setTimeout(() => {}, Number(process.argv[2]) * 1000)
 '@
+# The program the servers run, which a sighting's line names after the name.
+$nodeProgram = [regex]::Escape((Get-Command node -CommandType Application | Select-Object -First 1).Source)
+
 function Start-Server([string]$Address, [int]$Seconds) {
   Start-Process node -ArgumentList @($serverScript, $Address, $Seconds) -PassThru -WindowStyle Hidden
 }
@@ -119,8 +122,8 @@ $result = Invoke-Watched "off-loopback" {
     Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
   }
 }
-if ($result.Code -eq 0 -or $result.Printed -notmatch "job tcp 127\.0\.0\.2:\d+ pid \d+ node") {
-  $failures += "off loopback: the stop did not fail naming the server on 127.0.0.2 as the job's:`n$($result.Printed)"
+if ($result.Code -eq 0 -or $result.Printed -notmatch "job tcp 127\.0\.0\.2:\d+ pid \d+ node $nodeProgram") {
+  $failures += "off loopback: the stop did not fail naming the server on 127.0.0.2, with its program, as the job's:`n$($result.Printed)"
 }
 
 # 3. Off loopback, bound once the process that started it had ended.
@@ -133,8 +136,8 @@ $result = Invoke-Watched "orphan" {
     Stop-Process -Id $orphan -Force -ErrorAction SilentlyContinue
   }
 }
-if ($result.Code -eq 0 -or $result.Printed -notmatch "job tcp 127\.0\.0\.2:\d+ pid \d+ node") {
-  $failures += "orphan: the stop did not fail naming the server on 127.0.0.2 as the job's:`n$($result.Printed)"
+if ($result.Code -eq 0 -or $result.Printed -notmatch "job tcp 127\.0\.0\.2:\d+ pid \d+ node $nodeProgram") {
+  $failures += "orphan: the stop did not fail naming the server on 127.0.0.2, with its program, as the job's:`n$($result.Printed)"
 }
 
 # 4. A sampler that has ended, stopped here by the id the start wrote.
@@ -443,6 +446,51 @@ $functions = & {
     $printed -notmatch "threw: The sampler, process 4242, did not sample") {
     $found += "a sampler that ended: the start's wait did not throw printing its error:`n$printed"
   }
+
+  # 14. A sighting's process, from its entry in the table: its name and
+  # program, named only for a process that started by the time the query that
+  # found its socket ended. The table is read after the sockets, so an entry
+  # that started later is a process given the id since, as Windows may.
+  $read = [datetime]"2026-12-12T12:00:00"
+  $sightings = @(
+    @{ What = "its own process"; Process = @{ Started = $read.AddSeconds(-1); Program = "C:\Tools\server.exe"; Name = "server" }; Expected = "server C:\Tools\server.exe" },
+    @{ What = "its own process, started as the query ended"; Process = @{ Started = $read; Program = "C:\Tools\server.exe"; Name = "server" }; Expected = "server C:\Tools\server.exe" },
+    @{ What = "a process given the id after the query"; Process = @{ Started = $read.AddSeconds(1); Program = "C:\Tools\other.exe"; Name = "other" }; Expected = "(process not read)" },
+    @{ What = "no process of the id"; Process = $null; Expected = "(process not read)" },
+    @{ What = "its own process, whose program was not read"; Process = @{ Started = $read.AddSeconds(-1); Program = $null; Name = "server" }; Expected = "server (program not read)" }
+  )
+  foreach ($case in $sightings) {
+    $named = Get-SocketProcess $case.Process $read
+    if ($named -ne $case.Expected) { $found += "a sighting's process, $($case.What): $named" }
+  }
+
+  # 15. The same, through Get-NewSockets, with the readers stood in for: a
+  # socket whose process started while the sockets were being read, after the
+  # watch began reading them, is named; one whose entry started after the
+  # reading, a process given the id since, is not.
+  function Get-NetTCPConnection {
+    [CmdletBinding()] param([string]$State)
+  }
+  function Get-NetUDPEndpoint {
+    [CmdletBinding()] param()
+    $script:ownerStarted = Get-Date
+    Start-Sleep -Milliseconds 20
+    [pscustomobject]@{ LocalAddress = "127.0.0.2"; LocalPort = 5353; OwningProcess = 4242 }
+  }
+  foreach ($case in @(
+      @{ What = "started during the reading"; Later = 0; Expected = "other udp 127.0.0.2:5353 pid 4242 server C:\Tools\server.exe" },
+      @{ What = "given the id after the reading"; Later = 5; Expected = "other udp 127.0.0.2:5353 pid 4242 (process not read)" }
+    )) {
+    $later = $case.Later
+    function Get-ProcessTable {
+      @{ 4242 = @{ Parent = 99; Started = $script:ownerStarted.AddSeconds($later); Program = "C:\Tools\server.exe"; Name = "server" } }
+    }
+    $lines = @(Get-NewSockets @() 1 (Get-Date).AddMinutes(-1))
+    if ($lines.Count -ne 1 -or $lines[0] -ne $case.Expected) {
+      $found += "Get-NewSockets, a socket's process $($case.What): $($lines -join '; ')"
+    }
+  }
+  Remove-Item Function:\Get-NetTCPConnection, Function:\Get-NetUDPEndpoint, Function:\Get-ProcessTable
   $found
 }
 $failures += @($functions)
@@ -451,7 +499,7 @@ if ($failures.Count -gt 0) {
   foreach ($failure in $failures) { "::error::$failure" }
   exit 1
 }
-"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading or the check's and the stop's query of the processes failed, kept the error of a sampler with no baseline, threw from the start's wait for a sampler that ended printing its error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, and read the made-up chains of parents"
+"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading or the check's and the stop's query of the processes failed, kept the error of a sampler with no baseline, threw from the start's wait for a sampler that ended printing its error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, read the made-up chains of parents, and named a sighting's process and program only for the socket's own process"
 # The cases' stops that failed, as they should, leave their exit code in
 # LASTEXITCODE, which the runner's shell would give as the step's.
 exit 0
