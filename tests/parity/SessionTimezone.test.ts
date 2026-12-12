@@ -189,9 +189,9 @@ const close = Effect.fn("SessionTimezone.close")(function*(
 })
 
 /**
- * The first of `zones` that is none of `taken`. Each list's zones share their
- * offsets all year: Tokyo's and Seoul's, the temporary override's, are UTC+9
- * with no daylight saving time.
+ * The first of `zones` that is none of `taken`. Tokyo and Seoul, the
+ * temporary override's, are both UTC+9 all year, so its offsets read the same
+ * for either.
  */
 const zoneApart = (zones: ReadonlyArray<string>, taken: ReadonlyArray<string>): string => {
   const zone = zones.find((candidate) => !taken.includes(candidate))
