@@ -8,6 +8,7 @@ import { openRegularPage } from "../RegularPage.ts"
 import { browserExitBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 import { sessionForms } from "./SessionForms.ts"
+import { withoutTzVariable, withTzVariable } from "./Skips.ts"
 
 const DateReading = Schema.Struct({
   timezone: Schema.String,
@@ -190,8 +191,9 @@ const close = Effect.fn("SessionTimezone.close")(function*(
 layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it) => {
   // Calibrate the probe against stock Chrome and guard the unassigned path.
   // A process-default TZ needs a separate browser for each native zone.
-  it.effect("native browser timezone drives Date in every scope", () =>
+  it.effect("native browser timezone drives Date in every scope", (test) =>
     Effect.gen(function*() {
+      test.skip(!withTzVariable, withoutTzVariable)
       const connection = yield* launch([], undefined, { TZ: "America/New_York" })
       const site = yield* serve()
       const context = yield* BrowserContext.make(connection)

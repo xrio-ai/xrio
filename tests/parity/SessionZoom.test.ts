@@ -12,15 +12,32 @@ import { callSettings } from "./SettingsPage.ts"
 /** What a page reads of its zoom: zooming in raises the pixel ratio and narrows the CSS viewport. */
 const Zoom = Schema.Struct({ devicePixelRatio: Schema.Finite, innerWidth: Schema.Finite })
 
-/** The launcher's headless window, 1920 pixels wide at scale 1, unzoomed. */
-const unzoomed = { devicePixelRatio: 1, innerWidth: 1920 }
-
 /**
  * Zoom level 1, Chromium's 120%, and level -1, its 83%: each level is a
  * factor of 1.2. Pixel ratios are read to three decimal places.
  */
-const zoomedIn = { devicePixelRatio: 1.2, innerWidth: 1600 }
-const zoomedOut = { devicePixelRatio: 0.833, innerWidth: 2304 }
+const zoomedIn = 1.2
+const zoomedOut = 1 / 1.2
+
+type Zoom = typeof Zoom.Type
+
+/**
+ * Holds a page's reading to zoom `factor` over an unzoomed viewport `width`
+ * CSS pixels wide: its pixel ratio is the factor, and its viewport is the
+ * width over the factor, within the pixel Chromium rounds to. The launcher's
+ * headless window is 1920 pixels wide, but the viewport is narrower where
+ * the system counts a window's borders in its size, as Windows does.
+ */
+const assertZoomed = (reading: Zoom, factor: number, width: number, what: string) => {
+  assert.strictEqual(reading.devicePixelRatio, Math.round(factor * 1000) / 1000, `${what}: pixel ratio`)
+  assert.approximately(reading.innerWidth, width / factor, 1, `${what}: viewport width`)
+}
+
+/** Holds a page's reading to no zoom, and gives its viewport's width. */
+const unzoomedWidth = (reading: Zoom, what: string): number => {
+  assert.strictEqual(reading.devicePixelRatio, 1, `${what}: pixel ratio`)
+  return reading.innerWidth
+}
 
 const readZoom = Effect.fn("SessionZoom.readZoom")(function*(page: Page.Page) {
   const { result } = yield* page.send("Runtime.evaluate", {
@@ -48,12 +65,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session zoom", (it) =>
         host: yield* readZoom(yield* openRegularPage(connection, url)),
         other: yield* readZoom(yield* openRegularPage(connection, other))
       }
-      assert.deepEqual(regular, { host: zoomedIn, other: zoomedOut })
       const session = {
         host: yield* readZoom(yield* openSessionPage(connection, url)),
         other: yield* readZoom(yield* openSessionPage(connection, other))
       }
-      assert.deepEqual(session, { host: unzoomed, other: unzoomed })
+      const width = unzoomedWidth(session.host, "a Session's page on the zoomed host")
+      assert.deepEqual(session.other, session.host, "a Session's page on another host")
+      assertZoomed(regular.host, zoomedIn, width, "the regular profile's page on the zoomed host")
+      assertZoomed(regular.other, zoomedOut, width, "the regular profile's page on another host")
       yield* closeBrowser(connection)
     }).pipe(Effect.scoped))
 
@@ -62,7 +81,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session zoom", (it) =>
       const url = yield* serveBlankPage()
       const connection = yield* launchWithPreferences({})
       const context = yield* BrowserContext.make(connection)
-      assert.deepEqual(yield* readZoom(yield* openPageIn(context, url)), unzoomed)
+      const before = yield* readZoom(yield* openPageIn(context, url))
+      const width = unzoomedWidth(before, "the Session's page")
       // As a person sets it in the browser's settings.
       yield* callSettings(
         connection,
@@ -70,12 +90,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session zoom", (it) =>
         "settingsPrivate",
         "chrome.settingsPrivate.setDefaultZoom(1.5)"
       )
-      assert.deepEqual(
+      assertZoomed(
         yield* readZoom(yield* openRegularPage(connection, url)),
-        { devicePixelRatio: 1.5, innerWidth: 1280 },
+        1.5,
+        width,
         "the regular profile's pages take the new default"
       )
-      assert.deepEqual(yield* readZoom(yield* openPageIn(context, url)), unzoomed)
+      assert.deepEqual(yield* readZoom(yield* openPageIn(context, url)), before)
       yield* closeBrowser(connection)
     }).pipe(Effect.scoped))
 })

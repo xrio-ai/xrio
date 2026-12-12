@@ -66,6 +66,13 @@ export const withoutMetal = "the GPU process here does not run ANGLE on Metal, w
 export const withoutDirect3D11 =
   "the GPU process here does not run ANGLE on Direct3D 11, whose blitter's shaders and cache partitions these cases read"
 
+/** Whether Chrome here takes its default time zone from the `TZ` variable, as on Linux and macOS. */
+export const withTzVariable = process.platform !== "win32"
+
+/** Why a case that sets the browser's own time zone by `TZ` skips where Chrome reads the system's. */
+export const withoutTzVariable =
+  "Chrome on Windows takes its default time zone from the system's setting, never from the TZ variable"
+
 /**
  * Skips every case of the block it is called in, with `reason`, unless
  * `condition` holds. Called first in the block, before its cases.
