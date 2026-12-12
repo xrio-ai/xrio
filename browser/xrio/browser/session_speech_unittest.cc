@@ -24,7 +24,6 @@
 #include "content/test/test_web_contents.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
-#include "net/base/mock_network_change_notifier.h"
 #include "net/base/network_change_notifier.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/speech/speech_synthesis.mojom.h"
@@ -208,9 +207,6 @@ class SpeakingPage {
 class SessionSpeechTest : public RenderViewHostImplTestHarness {
  protected:
   void SetUp() override {
-    // Before the harness, which observes the connection through it, and gone
-    // only after the harness has stopped: online unless a case says not.
-    notifier_.emplace();
     RenderViewHostImplTestHarness::SetUp();
     ASSERT_TRUE(user_data_directory_.CreateUniqueTempDir());
     TtsControllerImpl::GetInstance()->SetTtsPlatform(&host_);
@@ -223,12 +219,15 @@ class SessionSpeechTest : public RenderViewHostImplTestHarness {
     // Chrome's controller is the process's: leave it idle and unpaused, on
     // the platform it would find for itself.
     auto* shared = TtsControllerImpl::GetInstance();
+    // Online again, for the cases after this one: the shared controller hears
+    // the connection for the whole test process.
+    net::NetworkChangeNotifier::NotifyObserversOfNetworkChangeForTests(
+        net::NetworkChangeNotifier::CONNECTION_UNKNOWN);
     shared->Stop();
     base::RunLoop().RunUntilIdle();
     shared->SetTtsPlatform(nullptr);
     RenderViewHostImplTestHarness::TearDown();
     machine_.reset();
-    notifier_.reset();
   }
 
   // An off-the-record BrowserContext marked as a Session's before any of its
@@ -262,17 +261,18 @@ class SessionSpeechTest : public RenderViewHostImplTestHarness {
 
   HostSpeechService& host() { return host_; }
 
-  // As the host's notifier reports the host offline.
-  void GoOffline() {
-    notifier_->mock_network_change_notifier()->SetConnectionType(
+  // As the host's notifier tells every controller the host is offline,
+  // which drops their network voices.
+  static void GoOffline() {
+    net::NetworkChangeNotifier::NotifyObserversOfNetworkChangeForTests(
         net::NetworkChangeNotifier::CONNECTION_NONE);
+    base::RunLoop().RunUntilIdle();
   }
 
  private:
   base::ScopedTempDir user_data_directory_;
   HostSpeechService host_;
   std::optional<xrio::ScopedMachineSpeechForTesting> machine_;
-  std::optional<net::test::ScopedMockNetworkChangeNotifier> notifier_;
 };
 
 // What a page hears of an utterance without a speech service, as in the
@@ -458,10 +458,10 @@ TEST_F(SessionSpeechTest, ASessionPresentingTheMachineListsItsVoices) {
 // reads them: offline, that list would be empty, and the page would read it
 // as the answer. It is given the machine's voices once they are read.
 TEST_F(SessionSpeechTest, ASessionsFirstListWaitsForTheMachinesVoices) {
-  GoOffline();
   host().set_initialized(false);
   auto session = MakeSession();
   auto page = OpenPage(*session);
+  GoOffline();
   VoiceLists lists;
   page->ListVoices(lists);
   EXPECT_EQ(lists.count(), 0);
