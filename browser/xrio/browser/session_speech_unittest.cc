@@ -208,6 +208,9 @@ class SpeakingPage {
 class SessionSpeechTest : public RenderViewHostImplTestHarness {
  protected:
   void SetUp() override {
+    // Before the harness, which observes the connection through it, and gone
+    // only after the harness has stopped: online unless a case says not.
+    notifier_.emplace();
     RenderViewHostImplTestHarness::SetUp();
     ASSERT_TRUE(user_data_directory_.CreateUniqueTempDir());
     TtsControllerImpl::GetInstance()->SetTtsPlatform(&host_);
@@ -225,6 +228,7 @@ class SessionSpeechTest : public RenderViewHostImplTestHarness {
     shared->SetTtsPlatform(nullptr);
     RenderViewHostImplTestHarness::TearDown();
     machine_.reset();
+    notifier_.reset();
   }
 
   // An off-the-record BrowserContext marked as a Session's before any of its
@@ -258,10 +262,17 @@ class SessionSpeechTest : public RenderViewHostImplTestHarness {
 
   HostSpeechService& host() { return host_; }
 
+  // As the host's notifier reports the host offline.
+  void GoOffline() {
+    notifier_->mock_network_change_notifier()->SetConnectionType(
+        net::NetworkChangeNotifier::CONNECTION_NONE);
+  }
+
  private:
   base::ScopedTempDir user_data_directory_;
   HostSpeechService host_;
   std::optional<xrio::ScopedMachineSpeechForTesting> machine_;
+  std::optional<net::test::ScopedMockNetworkChangeNotifier> notifier_;
 };
 
 // What a page hears of an utterance without a speech service, as in the
@@ -447,9 +458,7 @@ TEST_F(SessionSpeechTest, ASessionPresentingTheMachineListsItsVoices) {
 // reads them: offline, that list would be empty, and the page would read it
 // as the answer. It is given the machine's voices once they are read.
 TEST_F(SessionSpeechTest, ASessionsFirstListWaitsForTheMachinesVoices) {
-  net::test::ScopedMockNetworkChangeNotifier notifier;
-  notifier.mock_network_change_notifier()->SetConnectionType(
-      net::NetworkChangeNotifier::CONNECTION_NONE);
+  GoOffline();
   host().set_initialized(false);
   auto session = MakeSession();
   auto page = OpenPage(*session);
