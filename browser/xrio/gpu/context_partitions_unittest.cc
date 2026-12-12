@@ -2,13 +2,16 @@
 // Built into content_unittests.
 #include "xrio/gpu/context_partitions.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #include <thread>
 #include <vector>
 
+#include "base/memory/raw_ptr.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "xrio/gpu/lazy_device_objects.h"
 
 namespace xrio {
 namespace {
@@ -168,6 +171,122 @@ TEST_F(ContextPartitionsTest, LeavesOtherNumbersAlone) {
   partitions.Release(2);
   partitions.Release(2);
   partitions.ReleaseHeld(2);
+}
+
+TEST_F(ContextPartitionsTest, VisitsTheDevicesOwnAndEachNumberedPartition) {
+  ContextPartitions<Partition> partitions;
+  const std::shared_ptr<Partition> own = partitions.Acquire(0);
+  const std::shared_ptr<Partition> first = partitions.Acquire(1);
+  const std::shared_ptr<Partition> second = partitions.Acquire(2);
+  // Held by work alone: forgotten, so not visited.
+  const std::shared_ptr<Partition> forgotten = partitions.Acquire(3);
+  partitions.Release(3);
+  partitions.ReleaseHeld(3);
+  std::vector<const Partition*> visited;
+  partitions.ForEach(
+      [&](Partition& partition) { visited.push_back(&partition); });
+  ASSERT_EQ(visited.size(), 3u);
+  EXPECT_EQ(visited.front(), own.get());
+  EXPECT_EQ(std::count(visited.begin(), visited.end(), first.get()), 1);
+  EXPECT_EQ(std::count(visited.begin(), visited.end(), second.get()), 1);
+  EXPECT_EQ(std::count(visited.begin(), visited.end(), forgotten.get()), 0);
+  partitions.Release(1);
+  partitions.ReleaseHeld(1);
+  partitions.Release(2);
+  partitions.ReleaseHeld(2);
+}
+
+// Stand-ins for ANGLE's Direct3D 11 blitter and clearer, which no test here
+// can make, since content_unittests has no Direct3D 11 device: each is made
+// for a renderer, and counts how many of its kind live.
+struct Renderer {};
+
+template <int kKind>
+struct DeviceObject {
+  static int living;
+
+  explicit DeviceObject(Renderer* made_for) : renderer(made_for) { ++living; }
+  ~DeviceObject() { --living; }
+
+  const raw_ptr<Renderer> renderer;
+};
+
+template <int kKind>
+int DeviceObject<kKind>::living = 0;
+
+using Blitter = DeviceObject<0>;
+using Clearer = DeviceObject<1>;
+
+// What ANGLE's Direct3D 11 backend keeps by partition: the same holders, of
+// the stand-ins.
+using DeviceObjects = LazyDeviceObjects<Blitter, Clearer>;
+
+TEST_F(ContextPartitionsTest, KeepsEachPartitionsShadersFromAnother) {
+  Renderer renderer;
+  {
+    ContextPartitions<DeviceObjects> partitions;
+    // Two contexts of one BrowserContext, one of another, and two of the
+    // browser's own, which name none.
+    const std::shared_ptr<DeviceObjects> a = partitions.Acquire(1);
+    const std::shared_ptr<DeviceObjects> a_sibling = partitions.Acquire(1);
+    const std::shared_ptr<DeviceObjects> b = partitions.Acquire(2);
+    const std::shared_ptr<DeviceObjects> own = partitions.Acquire(0);
+    const std::shared_ptr<DeviceObjects> own_sibling = partitions.Acquire(0);
+    // Nothing is made before its first use.
+    EXPECT_EQ(Blitter::living, 0);
+
+    Blitter* const blitter = a->Get<Blitter>(&renderer);
+    EXPECT_EQ(blitter->renderer.get(), &renderer);
+    // The partition's other context finds the blitter its first made, and
+    // its shaders with it.
+    EXPECT_EQ(a_sibling->Get<Blitter>(&renderer), blitter);
+    // Another partition's context has its own, as do contexts that name none.
+    EXPECT_NE(b->Get<Blitter>(&renderer), blitter);
+    EXPECT_NE(own->Get<Blitter>(&renderer), blitter);
+    EXPECT_NE(own->Get<Blitter>(&renderer), b->Get<Blitter>(&renderer));
+    // Contexts that name none share theirs, as every context did before
+    // partitions.
+    EXPECT_EQ(own_sibling->Get<Blitter>(&renderer),
+              own->Get<Blitter>(&renderer));
+    EXPECT_EQ(Blitter::living, 3);
+    // Each object type is made apart, at its own first use.
+    EXPECT_EQ(Clearer::living, 0);
+    a->Get<Clearer>(&renderer);
+    EXPECT_EQ(Clearer::living, 1);
+
+    // A device reset lets every partition's objects go, and the next use
+    // makes them again.
+    partitions.ForEach(
+        [](DeviceObjects& objects) { objects.ReleaseDeviceResources(); });
+    EXPECT_EQ(Blitter::living, 0);
+    EXPECT_EQ(Clearer::living, 0);
+    a->Get<Blitter>(&renderer);
+    EXPECT_EQ(Blitter::living, 1);
+
+    // Once the BrowserContext and its contexts end, its objects go with its
+    // partition, and a later context of the number makes its own.
+    std::weak_ptr<DeviceObjects> ended = a;
+    partitions.Release(1);
+    partitions.Release(1);
+    EXPECT_TRUE(partitions.ReleaseHeld(1));
+    EXPECT_FALSE(ended.expired());
+    {
+      const std::shared_ptr<DeviceObjects> later = partitions.Acquire(1);
+      EXPECT_NE(later, a);
+      later->Get<Blitter>(&renderer);
+      EXPECT_EQ(Blitter::living, 2);
+      partitions.Release(1);
+      partitions.ReleaseHeld(1);
+    }
+    // The later partition went with its last context; the ended one lives
+    // while the test holds it, as a forgotten partition lives while work
+    // holds it.
+    EXPECT_EQ(Blitter::living, 1);
+    partitions.Release(2);
+    partitions.ReleaseHeld(2);
+  }
+  EXPECT_EQ(Blitter::living, 0);
+  EXPECT_EQ(Clearer::living, 0);
 }
 
 TEST_F(ContextPartitionsTest, HoldsAndReleasesOnManyThreads) {

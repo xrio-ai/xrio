@@ -2,7 +2,9 @@
 //
 // How a device under ANGLE that releases nothing by number on its own keeps
 // its cache partitions (cache_partition.h): ANGLE's Metal backend, which keeps
-// the shader libraries, functions and pipeline states it compiles. A partition
+// the shader libraries, functions and pipeline states it compiles, and its
+// Direct3D 11 backend, which keeps the shaders it copies, resolves and clears
+// with. A partition
 // is made for the first context that names it and held by the client that
 // numbered it, a BrowserContext in Chromium, until the client releases it, so
 // that a later context of the same client finds what an earlier one compiled.
@@ -62,6 +64,19 @@ class ContextPartitions {
   // when no context names it. A number that names no partition, or one the
   // client has released already, is left as it is.
   bool ReleaseHeld(uint32_t id) { return Drop(id, /*by_client=*/true); }
+
+  // Calls `visit` with the device's own partition and each partition a number
+  // names, under the lock, as when what every partition keeps must go with the
+  // device it was made on. A forgotten partition that work still holds is not
+  // visited.
+  template <typename Visit>
+  void ForEach(Visit visit) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    visit(*own_);
+    for (auto& numbered : partitions_) {
+      visit(*numbered.second.partition);
+    }
+  }
 
  private:
   struct Held {
