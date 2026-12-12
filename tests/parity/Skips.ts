@@ -67,6 +67,21 @@ export const withoutDirect3D11 =
   "the GPU process here does not run ANGLE on Direct3D 11, whose blitter's shaders and cache partitions these cases read"
 
 /**
+ * Whether the browser here takes its default time zone from the `TZ`
+ * variable, as on Linux and macOS. ICU gives the browser its default zone,
+ * and on Windows `uprv_tzname` returns the system's,
+ * `uprv_detectWindowsTimeZone()`, and reads `TZ` only on other systems
+ * (`third_party/icu/source/common/putil.cpp`, at the revision Chromium 156's
+ * DEPS pins). On a hosted Windows runner whose zone is UTC, a browser started
+ * with `TZ=America/New_York` read UTC.
+ */
+export const withTzVariable = process.platform !== "win32"
+
+/** Why a case that sets the browser's own time zone by `TZ` skips where the browser does not read it. */
+export const withoutTzVariable =
+  "on Windows, ICU gives the browser the system's time zone and never reads the TZ variable"
+
+/**
  * Skips every case of the block it is called in, with `reason`, unless
  * `condition` holds. Called first in the block, before its cases.
  */
