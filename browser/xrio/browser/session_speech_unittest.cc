@@ -24,6 +24,8 @@
 #include "content/test/test_web_contents.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "net/base/mock_network_change_notifier.h"
+#include "net/base/network_change_notifier.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/speech/speech_synthesis.mojom.h"
 #include "url/gurl.h"
@@ -44,6 +46,9 @@ class HostSpeechService final : public TtsPlatform {
  public:
   int speaks() const { return speaks_; }
   int pauses() const { return pauses_; }
+  // Whether it has read its voices, as Windows' reads them on a thread of
+  // its own after it starts.
+  void set_initialized(bool initialized) { initialized_ = initialized; }
   void set_voices(std::vector<std::string> names) {
     voices_.clear();
     for (auto& name : names) {
@@ -56,7 +61,7 @@ class HostSpeechService final : public TtsPlatform {
   }
 
   bool PlatformImplSupported() override { return true; }
-  bool PlatformImplInitialized() override { return true; }
+  bool PlatformImplInitialized() override { return initialized_; }
   void LoadBuiltInTtsEngine(BrowserContext*) override {}
   void Speak(int,
              const std::string&,
@@ -85,6 +90,7 @@ class HostSpeechService final : public TtsPlatform {
  private:
   int speaks_ = 0;
   int pauses_ = 0;
+  bool initialized_ = true;
   std::vector<VoiceData> voices_;
 };
 
@@ -393,7 +399,8 @@ TEST_F(SessionSpeechTest, HostVoiceChangesReachNoSession) {
   ASSERT_EQ(session_lists.count(), 1);
   ASSERT_EQ(regular_lists.count(), 1);
 
-  // As when the host's service finishes loading its voices.
+  // A change the shared controller hears that leaves the machine's voices as
+  // they were: the host's service lists none here before or after it.
   TtsControllerImpl::GetInstance()->VoicesChanged();
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(regular_lists.count(), 2);
@@ -433,6 +440,55 @@ TEST_F(SessionSpeechTest, ASessionPresentingTheMachineListsItsVoices) {
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(lists_a.count(), 2);
   EXPECT_EQ(lists_b.count(), 2);
+}
+
+// While the machine's platform is still reading its voices, a Session's page
+// is given no first list, as Chrome's page is given none while its platform
+// reads them: offline, that list would be empty, and the page would read it
+// as the answer. It is given the machine's voices once they are read.
+TEST_F(SessionSpeechTest, ASessionsFirstListWaitsForTheMachinesVoices) {
+  net::test::ScopedMockNetworkChangeNotifier notifier;
+  notifier.mock_network_change_notifier()->SetConnectionType(
+      net::NetworkChangeNotifier::CONNECTION_NONE);
+  host().set_initialized(false);
+  auto session = MakeSession();
+  auto page = OpenPage(*session);
+  VoiceLists lists;
+  page->ListVoices(lists);
+  EXPECT_EQ(lists.count(), 0);
+
+  // As when Windows' platform has read the machine's voices.
+  host().set_voices({"Microsoft David"});
+  host().set_initialized(true);
+  TtsControllerImpl::GetInstance()->VoicesChanged();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(lists.count(), 1);
+  EXPECT_EQ(lists.local(), std::vector<std::string>{"Microsoft David"});
+}
+
+// A Session that ends stops hearing the machine's voices, and another still
+// hears each change of them.
+TEST_F(SessionSpeechTest, EndingASessionLeavesAnotherHearingTheMachinesVoices) {
+  host().set_voices({"Microsoft David"});
+  auto a = MakeSession();
+  auto b = MakeSession();
+  auto page_a = OpenPage(*a);
+  auto page_b = OpenPage(*b);
+  VoiceLists lists_a;
+  VoiceLists lists_b;
+  page_a->ListVoices(lists_a);
+  page_b->ListVoices(lists_b);
+  ASSERT_EQ(lists_b.count(), 1);
+
+  page_a.reset();
+  a.reset();
+  base::RunLoop().RunUntilIdle();
+  host().set_voices({"Microsoft David", "Microsoft Zira"});
+  TtsControllerImpl::GetInstance()->VoicesChanged();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(lists_b.count(), 2);
+  EXPECT_EQ(lists_b.local(),
+            (std::vector<std::string>{"Microsoft David", "Microsoft Zira"}));
 }
 
 // A Session that presents a Persona lists its Persona's voices, and no change

@@ -94,6 +94,12 @@ content::TtsPlatform* MachineSpeechPlatform(
   return kBuildAppliesPersonas ? nullptr : content::TtsPlatform::GetInstance();
 }
 
+bool MachineSpeechLoading(const content::BrowserContext& context) {
+  content::TtsPlatform* machine = MachineSpeechPlatform(context);
+  return machine && machine->PlatformImplSupported() &&
+         !machine->PlatformImplInitialized();
+}
+
 void StartMachineSpeech() {
   if (!kBuildAppliesPersonas) {
     content::TtsControllerImpl::GetInstance()->SetTtsPlatform(

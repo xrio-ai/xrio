@@ -5,18 +5,24 @@ Subject: Start the machine's speech before any Session
 
 On a build that applies no Persona, a Session without one lists the
 machine's voices. Chrome starts its speech platform when it is first
-asked for voices, and Windows' reads them on a thread of its own, so the
-first Session to ask would be told the network voices alone and then the
-machine's, and so learn that nothing had asked before it. The platform
-now starts before Chrome's parts start DevTools, through which every
-Session is made.
+asked for voices, and Windows' and macOS' read them on a thread of their
+own, so the first Session to ask would be told the network voices alone
+and then the machine's, and so learn that nothing had asked before it.
+The platform now starts before Chrome's parts start DevTools, through
+which every Session is made.
+
+While the machine's platform is still reading its voices, a Session's
+page is given no first list that is empty, as Chrome's is given none
+while its own platform reads them: the Session's controller has no
+speech service, so its own loading state would not say so.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
-Verified-By: tests/parity/SpeechSessions.test.ts, "a Session's first list holds the machine's voices whether or not anything asked for them first", on Windows
+Verified-By: tests/parity/SpeechSessions.test.ts, "a Session's first list holds the machine's voices whether or not anything asked for them first", on Windows, and content_unittests --gtest_filter=SessionSpeechTest.*; CI builds for neither Windows nor macOS, so the Windows case runs on a hosted Windows runner and macOS's with the macOS build's checks
 ---
- content/browser/browser_main_loop.cc | 7 +++++++
- 1 file changed, 7 insertions(+)
+ content/browser/browser_main_loop.cc            | 7 +++++++
+ content/browser/speech/speech_synthesis_impl.cc | 6 +++++-
+ 2 files changed, 12 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/browser_main_loop.cc b/content/browser/browser_main_loop.cc
 index 0559ec1a959fd57d16442c0999b6995429227c46..9b8ef64bcc32f7efb9f0546d8d8739f6cbe38737 100644
@@ -42,4 +48,28 @@ index 0559ec1a959fd57d16442c0999b6995429227c46..9b8ef64bcc32f7efb9f0546d8d8739f6
 +
    if (parts_)
      result_code_ = parts_->PreMainMessageLoopRun();
+ 
+diff --git a/content/browser/speech/speech_synthesis_impl.cc b/content/browser/speech/speech_synthesis_impl.cc
+index c2cb284d8a30cb6baef8e698c265f489bea4bcd8..3f8e893b447afe69777fa07d53ae98714aabdf8b 100644
+--- a/content/browser/speech/speech_synthesis_impl.cc
++++ b/content/browser/speech/speech_synthesis_impl.cc
+@@ -13,6 +13,7 @@
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "services/metrics/public/cpp/ukm_recorder.h"
+ #include "xrio/browser/session_speech.h"
++#include "xrio/browser/session_voices.h"
+ 
+ namespace content {
+ namespace {
+@@ -155,7 +156,10 @@ void SpeechSynthesisImpl::AddVoiceListObserver(
+   // do not report an empty one: the page would see a voiceschanged event for
+   // it and could take that as the answer. OnVoicesChanged() sends the list to
+   // every observer as soon as loading completes.
+-  if (!voices.empty() || !controller_->TtsPlatformLoading()) {
++  // A Session that presents the machine lists the machine's voices, which
++  // its own controller's platform does not read.
++  if (!voices.empty() || !(controller_->TtsPlatformLoading() ||
++                           xrio::MachineSpeechLoading(*browser_context_))) {
+     SendVoiceListToObserver(observer.get(), voices);
+   }
  

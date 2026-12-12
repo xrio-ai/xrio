@@ -36,6 +36,12 @@ bool ListSessionVoices(const content::BrowserContext* context,
 content::TtsPlatform* MachineSpeechPlatform(
     const content::BrowserContext& context);
 
+// Whether the machine's platform is still reading its voices, for a Session
+// that presents the machine (MachineSpeechPlatform). A page's first list then
+// waits for them, as Chrome's waits for its own platform's
+// (SpeechSynthesisImpl::AddVoiceListObserver), rather than reading as empty.
+bool MachineSpeechLoading(const content::BrowserContext& context);
+
 // Starts the machine's speech platform as the browser starts, before any
 // Session exists, on a build that applies no Persona. Chrome starts it when
 // it is first asked for voices, and Windows' reads them on a thread of its
