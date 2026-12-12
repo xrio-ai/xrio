@@ -189,7 +189,7 @@ const close = Effect.fn("SessionTimezone.close")(function*(
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it) => {
-  // Calibrate the probe against stock Chrome and guard the unassigned path.
+  // Calibrates the probe on the unassigned path: the browser's own time zone.
   // A process-default TZ needs a separate browser for each native zone.
   it.effect("native browser timezone drives Date in every scope", (test) =>
     Effect.gen(function*() {
@@ -240,7 +240,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
             const regularBefore = yield* readPageDates(regular)
             assert.strictEqual(before.timezone, "America/New_York")
             assert.strictEqual(peerBefore.timezone, "Europe/Berlin")
-            assert.strictEqual(regularBefore.timezone, "UTC")
+            if (withTzVariable) {
+              assert.strictEqual(regularBefore.timezone, "UTC")
+            } else {
+              // The system's own zone, which no case here can set; it must be
+              // none the case assigns, or the case could not tell them apart.
+              assert.notInclude(
+                ["America/New_York", "Europe/Berlin", "Asia/Tokyo"],
+                regularBefore.timezone,
+                "the host's own time zone"
+              )
+            }
 
             yield* page.send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" })
             const temporary = yield* readPageDates(page)

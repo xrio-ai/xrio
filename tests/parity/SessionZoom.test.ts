@@ -25,8 +25,8 @@ type Zoom = typeof Zoom.Type
  * Holds a page's reading to zoom `factor` over an unzoomed viewport `width`
  * CSS pixels wide: its pixel ratio is the factor, and its viewport is the
  * width over the factor, within the pixel Chromium rounds to. The launcher's
- * headless window is 1920 pixels wide, but the viewport is narrower where
- * the system counts a window's borders in its size, as Windows does.
+ * headless window is 1920 pixels wide, and so is the viewport on Linux, but
+ * on a hosted Windows runner the viewport read 1904 pixels.
  */
 const assertZoomed = (reading: Zoom, factor: number, width: number, what: string) => {
   assert.strictEqual(reading.devicePixelRatio, Math.round(factor * 1000) / 1000, `${what}: pixel ratio`)
