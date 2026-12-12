@@ -889,10 +889,10 @@ const timesOf = (results: SessionsReadings) =>
   )
 
 /**
- * Holds that `work` another Session's live context used costs a Session what
- * new work does, and that another renderer of the holder's Session finds it,
- * by each trial's share of its new work, held against `share` over `count`
- * trials.
+ * Holds that `work` another Session's live context used costs a Session more
+ * than `share` of new work, the median of `count` trials, and that another
+ * renderer of the holder's Session finds it, its share of new work below
+ * `share` in the trial where it is smallest.
  */
 const unsharedAcrossSessions = Effect.fn("GpuRoutines.unsharedAcrossSessions")(
   function*(work: string, pagesOf: Effect.Effect<TrialPages>, share: number = warmShare, count: number = trials) {
