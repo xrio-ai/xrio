@@ -233,9 +233,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session autofill", (it
     }).pipe(Effect.scoped))
 
   // On Windows the regular profile's address, saved through its settings
-  // page, never reached its address list, in 30 or 90 seconds, on hosted
-  // runners with main f0e621c1d's build, so there is nothing to keep from a
-  // Session. The password case above runs there.
+  // page, no longer reaches its address list since a build after 2026-12-10:
+  // it did on hosted runners on 2026-12-09 and 2026-12-10, and with main
+  // f0e621c1d's build it did not within 30 or 90 seconds. So there is nothing
+  // to keep from a Session there. The password case above runs there.
   it.effect.skipIf(process.platform === "win32")(
     "a regular profile's saved address, card and typed values reach no Session page, even through input",
     () =>
