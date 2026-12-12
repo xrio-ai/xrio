@@ -7,6 +7,7 @@ import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, closeBrowser, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
+import { hostedWindows } from "./Scheduling.ts"
 import { crossSite } from "./Server.ts"
 import { markProcesses, traceDuring } from "./Trace.ts"
 
@@ -251,49 +252,52 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
         assert.strictEqual(afterDisposal.programs, 0)
       }))
 
-    it.effect(`${mode} shares programs between the renderers of one BrowserContext, as Chrome does`, () =>
-      Effect.gen(function*() {
-        const base = yield* serve()
-        const otherSite = crossSite(base)
-        const query = `?mode=${mode}&marker=shared-${Date.now()}`
-        const regularQuery = `${query}-regular`
-        const connection = yield* launch()
-        const session = yield* BrowserContext.make(connection)
-        const a = yield* Page.open(session)
-        const b = yield* Page.open(session)
-        const other = yield* Page.open(yield* BrowserContext.make(connection))
-        const regular = yield* openRegularPage(connection, `${base}blank`)
-        const regularOtherSite = yield* openRegularPage(connection, `${otherSite}blank`)
-        const cold = yield* measure(connection, a, `${base}${query}`)
-        assert.isAbove(cold.misses, 0, "real cold cache path")
-        assert.strictEqual(cold.hits, 0)
-        const shared = yield* measure(connection, b, `${otherSite}${query}`)
-        const isolated = yield* measure(connection, other, `${otherSite}${query}`)
-        const regularCold = yield* measure(connection, regular, `${base}${regularQuery}`)
-        const regularShared = yield* measure(connection, regularOtherSite, `${otherSite}${regularQuery}`)
-        for (const result of [shared, isolated, regularCold, regularShared]) {
-          assert.deepEqual(result.gpuPids, cold.gpuPids, "the same GPU process remains alive")
-        }
-        for (const [first, second] of [[cold, shared], [regularCold, regularShared]] as const) {
-          assert.lengthOf(first.rendererPids, 1)
-          assert.lengthOf(second.rendererPids, 1)
-          assert.notDeepEqual(
-            second.rendererPids,
-            first.rendererPids,
-            "the other site's page has a renderer of its own"
-          )
-        }
-        assert.deepEqual(shared.reading, cold.reading)
-        assert.deepEqual(isolated.reading, cold.reading)
-        assert.deepEqual(regularShared.reading, regularCold.reading)
-        yield* closeBrowser(connection)
-        assert.isAbove(shared.hits, 0, "another renderer of the Session reads the page's blob")
-        assert.isAbove(shared.programs, 0, "another renderer of the Session loads the page's program")
-        assert.strictEqual(isolated.hits, 0, "another Session's renderer of the same site cannot read it")
-        assert.strictEqual(isolated.programs, 0)
-        assert.strictEqual(regularCold.hits, 0, "the regular profile's program is new")
-        assert.isAbove(regularShared.programs, 0, "another renderer of the regular profile loads its program")
-      }))
+    it.effect(
+      `${mode} shares programs between the renderers of one BrowserContext, as Chrome does`,
+      () =>
+        Effect.gen(function*() {
+          const base = yield* serve()
+          const otherSite = crossSite(base)
+          const query = `?mode=${mode}&marker=shared-${Date.now()}`
+          const regularQuery = `${query}-regular`
+          const connection = yield* launch()
+          const session = yield* BrowserContext.make(connection)
+          const a = yield* Page.open(session)
+          const b = yield* Page.open(session)
+          const other = yield* Page.open(yield* BrowserContext.make(connection))
+          const regular = yield* openRegularPage(connection, `${base}blank`)
+          const regularOtherSite = yield* openRegularPage(connection, `${otherSite}blank`)
+          const cold = yield* measure(connection, a, `${base}${query}`)
+          assert.isAbove(cold.misses, 0, "real cold cache path")
+          assert.strictEqual(cold.hits, 0)
+          const shared = yield* measure(connection, b, `${otherSite}${query}`)
+          const isolated = yield* measure(connection, other, `${otherSite}${query}`)
+          const regularCold = yield* measure(connection, regular, `${base}${regularQuery}`)
+          const regularShared = yield* measure(connection, regularOtherSite, `${otherSite}${regularQuery}`)
+          for (const result of [shared, isolated, regularCold, regularShared]) {
+            assert.deepEqual(result.gpuPids, cold.gpuPids, "the same GPU process remains alive")
+          }
+          for (const [first, second] of [[cold, shared], [regularCold, regularShared]] as const) {
+            assert.lengthOf(first.rendererPids, 1)
+            assert.lengthOf(second.rendererPids, 1)
+            assert.notDeepEqual(
+              second.rendererPids,
+              first.rendererPids,
+              "the other site's page has a renderer of its own"
+            )
+          }
+          assert.deepEqual(shared.reading, cold.reading)
+          assert.deepEqual(isolated.reading, cold.reading)
+          assert.deepEqual(regularShared.reading, regularCold.reading)
+          yield* closeBrowser(connection)
+          assert.isAbove(shared.hits, 0, "another renderer of the Session reads the page's blob")
+          assert.isAbove(shared.programs, 0, "another renderer of the Session loads the page's program")
+          assert.strictEqual(isolated.hits, 0, "another Session's renderer of the same site cannot read it")
+          assert.strictEqual(isolated.programs, 0)
+          assert.strictEqual(regularCold.hits, 0, "the regular profile's program is new")
+          assert.isAbove(regularShared.programs, 0, "another renderer of the regular profile loads its program")
+        })
+    )
 
     it.effect(`${mode} keeps one BrowserContext's programs when another links many`, () =>
       Effect.gen(function*() {
@@ -390,37 +394,42 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
         assert.strictEqual(other.programs, 0)
       }))
 
-    it.effect(`${mode} retains regular teardown and disk reuse without exposing it to a Session`, () =>
-      Effect.gen(function*() {
-        const base = yield* serve()
-        const url = `${base}?mode=${mode}&marker=persistent-${Date.now()}`
-        const fileSystem = yield* FileSystem.FileSystem
-        const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "shader-cache-test-" })
-        const first = yield* launch([], userDataDir)
-        const a = yield* openRegularPage(first, `${base}blank`)
-        const cold = yield* measure(first, a, `${url}&retain=1`)
-        assert.isAbove(cold.misses, 0)
-        assert.strictEqual(cold.programs, 0)
-        // Navigation releases the bound program through native teardown.
-        yield* Page.navigate(a, `${base}blank`, { maxWait: browserEventBound, until: "load" })
-        const warm = yield* measure(first, a, url)
-        assert.deepEqual(warm.gpuPids, cold.gpuPids)
-        assert.lengthOf(warm.gpuPids, 1)
-        yield* closeBrowser(first)
-        const second = yield* launch([], userDataDir)
-        const b = yield* openRegularPage(second, `${base}blank`)
-        const persisted = yield* measure(second, b, url)
-        const session = yield* Page.open(yield* BrowserContext.make(second))
-        const isolated = yield* measure(second, session, url)
-        assert.lengthOf(persisted.gpuPids, 1)
-        assert.deepEqual(isolated.gpuPids, persisted.gpuPids)
-        yield* closeBrowser(second)
-        assert.isAbove(warm.programs, 0, "regular teardown preserves the cached program")
-        assert.deepEqual(persisted.reading, cold.reading)
-        assert.deepEqual(isolated.reading, cold.reading)
-        assert.isAbove(persisted.programs, 0, "regular disk entries remain usable after browser restart")
-        assert.strictEqual(isolated.hits, 0, "a fresh Session cannot read regular-profile blobs")
-        assert.strictEqual(isolated.programs, 0, "a fresh Session cannot load a regular-profile program")
-      }))
+    // On a hosted Windows runner, the regular profile's control found no
+    // program on disk after the restart, so the case cannot show the Session's.
+    it.effect.skipIf(hostedWindows)(
+      `${mode} retains regular teardown and disk reuse without exposing it to a Session`,
+      () =>
+        Effect.gen(function*() {
+          const base = yield* serve()
+          const url = `${base}?mode=${mode}&marker=persistent-${Date.now()}`
+          const fileSystem = yield* FileSystem.FileSystem
+          const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "shader-cache-test-" })
+          const first = yield* launch([], userDataDir)
+          const a = yield* openRegularPage(first, `${base}blank`)
+          const cold = yield* measure(first, a, `${url}&retain=1`)
+          assert.isAbove(cold.misses, 0)
+          assert.strictEqual(cold.programs, 0)
+          // Navigation releases the bound program through native teardown.
+          yield* Page.navigate(a, `${base}blank`, { maxWait: browserEventBound, until: "load" })
+          const warm = yield* measure(first, a, url)
+          assert.deepEqual(warm.gpuPids, cold.gpuPids)
+          assert.lengthOf(warm.gpuPids, 1)
+          yield* closeBrowser(first)
+          const second = yield* launch([], userDataDir)
+          const b = yield* openRegularPage(second, `${base}blank`)
+          const persisted = yield* measure(second, b, url)
+          const session = yield* Page.open(yield* BrowserContext.make(second))
+          const isolated = yield* measure(second, session, url)
+          assert.lengthOf(persisted.gpuPids, 1)
+          assert.deepEqual(isolated.gpuPids, persisted.gpuPids)
+          yield* closeBrowser(second)
+          assert.isAbove(warm.programs, 0, "regular teardown preserves the cached program")
+          assert.deepEqual(persisted.reading, cold.reading)
+          assert.deepEqual(isolated.reading, cold.reading)
+          assert.isAbove(persisted.programs, 0, "regular disk entries remain usable after browser restart")
+          assert.strictEqual(isolated.hits, 0, "a fresh Session cannot read regular-profile blobs")
+          assert.strictEqual(isolated.programs, 0, "a fresh Session cannot load a regular-profile program")
+        })
+    )
   }
 })

@@ -123,7 +123,9 @@ const readPage = Effect.fn("SessionTimezone.readPage")(function*(page: Page.Page
     awaitPromise: true,
     returnByValue: true,
     userGesture: true
-  }, { timeout: Duration.seconds(15) })
+    // On a hosted two-core Windows runner a read ran past 15 seconds while
+    // another file's browser ran beside it.
+  }, { timeout: Duration.seconds(process.platform === "win32" ? 45 : 15) })
   assert.isUndefined(evaluation.exceptionDetails, evaluation.exceptionDetails?.exception?.description)
   return yield* Schema.decodeUnknownEffect(Report)(evaluation.result.value)
 })

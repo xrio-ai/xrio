@@ -141,7 +141,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Prefetch proxy lookup"
     for (const lookupCase of lookupCases) {
       const mode = lookupCase.name
       const targetLabel = session ? "a Session" : "the regular profile"
-      it.effect(
+      // The disconnect mode ends the network service by its parent, which
+      // `killNetworkService` reads with `ps`, a program Windows lacks.
+      it.effect.skipIf(mode === "disconnect" && process.platform === "win32")(
         `proxy lookup ${mode} in ${targetLabel}`,
         () =>
           Effect.gen(function*() {
