@@ -22,7 +22,9 @@ namespace xrio {
 // no speech service, since the host's is shared by every program on the
 // machine and one client's speech can interrupt another's there, so each of a
 // Session's utterances fails as in Chrome without a service, which is how the
-// Engine launches the browser. Any other BrowserContext speaks through
+// Engine launches the browser. A Session that presents the machine still
+// lists the machine's voices (session_voices.h), and its controller passes on
+// to its pages each change of them. Any other BrowserContext speaks through
 // Chrome's shared controller.
 content::TtsControllerImpl& SpeechController(content::BrowserContext& context);
 

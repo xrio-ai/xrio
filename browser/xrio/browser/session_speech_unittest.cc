@@ -4,6 +4,7 @@
 // regular profile, with a fake in place of the host's speech service.
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,6 +28,9 @@
 #include "third_party/blink/public/mojom/speech/speech_synthesis.mojom.h"
 #include "url/gurl.h"
 #include "xrio/browser/session_context.h"
+#include "xrio/browser/session_settings.h"
+#include "xrio/browser/session_voices.h"
+#include "xrio/common/persona.h"
 
 namespace content {
 namespace {
@@ -35,11 +39,21 @@ using Events = std::vector<std::string>;
 
 // Stands in for the host's speech service, which Chrome's shared controller
 // speaks through: it starts each utterance and keeps it until it is stopped,
-// as a service does while it speaks.
+// as a service does while it speaks, and lists the voices it is given.
 class HostSpeechService final : public TtsPlatform {
  public:
   int speaks() const { return speaks_; }
   int pauses() const { return pauses_; }
+  void set_voices(std::vector<std::string> names) {
+    voices_.clear();
+    for (auto& name : names) {
+      VoiceData voice;
+      voice.name = std::move(name);
+      voice.lang = "en-US";
+      voice.native = true;
+      voices_.push_back(std::move(voice));
+    }
+  }
 
   bool PlatformImplSupported() override { return true; }
   bool PlatformImplInitialized() override { return true; }
@@ -55,7 +69,9 @@ class HostSpeechService final : public TtsPlatform {
   }
   bool StopSpeaking() override { return true; }
   bool IsSpeaking() override { return false; }
-  void GetVoices(std::vector<VoiceData>*) override {}
+  void GetVoices(std::vector<VoiceData>* voices) override {
+    voices->insert(voices->end(), voices_.begin(), voices_.end());
+  }
   void Pause() override { ++pauses_; }
   void Resume() override {}
   void WillSpeakUtteranceWithVoice(TtsUtterance*, const VoiceData&) override {}
@@ -69,6 +85,7 @@ class HostSpeechService final : public TtsPlatform {
  private:
   int speaks_ = 0;
   int pauses_ = 0;
+  std::vector<VoiceData> voices_;
 };
 
 // What a page hears of one utterance, as Blink's client does.
@@ -110,22 +127,31 @@ class Utterance final : public blink::mojom::SpeechSynthesisClient {
 };
 
 // Counts the voice lists a page is sent: each is a `voiceschanged` event.
+// Keeps the names of the last list's local voices.
 class VoiceLists final : public blink::mojom::SpeechSynthesisVoiceListObserver {
  public:
   mojo::PendingRemote<blink::mojom::SpeechSynthesisVoiceListObserver> Bind() {
     return receiver_.BindNewPipeAndPassRemote();
   }
   int count() const { return count_; }
+  const std::vector<std::string>& local() const { return local_; }
 
   void OnSetVoiceList(
-      std::vector<blink::mojom::SpeechSynthesisVoicePtr>) override {
+      std::vector<blink::mojom::SpeechSynthesisVoicePtr> voices) override {
     ++count_;
+    local_.clear();
+    for (const auto& voice : voices) {
+      if (voice->is_local_service) {
+        local_.push_back(voice->name);
+      }
+    }
   }
 
  private:
   mojo::Receiver<blink::mojom::SpeechSynthesisVoiceListObserver> receiver_{
       this};
   int count_ = 0;
+  std::vector<std::string> local_;
 };
 
 // A page's speech service, bound through its frame as Blink binds it.
@@ -179,6 +205,9 @@ class SessionSpeechTest : public RenderViewHostImplTestHarness {
     RenderViewHostImplTestHarness::SetUp();
     ASSERT_TRUE(user_data_directory_.CreateUniqueTempDir());
     TtsControllerImpl::GetInstance()->SetTtsPlatform(&host_);
+    // A Session without a Persona lists the host's voices, as on a build that
+    // applies no Persona, on every system: these Sessions have none.
+    machine_.emplace(&host_);
   }
 
   void TearDown() override {
@@ -189,6 +218,7 @@ class SessionSpeechTest : public RenderViewHostImplTestHarness {
     base::RunLoop().RunUntilIdle();
     shared->SetTtsPlatform(nullptr);
     RenderViewHostImplTestHarness::TearDown();
+    machine_.reset();
   }
 
   // An off-the-record BrowserContext marked as a Session's before any of its
@@ -205,15 +235,27 @@ class SessionSpeechTest : public RenderViewHostImplTestHarness {
         TestWebContents::Create(&context, SiteInstance::Create(&context)));
   }
 
+  // A Session with a Persona, marked and given its settings as Chrome does.
+  std::unique_ptr<TestBrowserContext> MakePersonaSession() {
+    auto context = MakeSession();
+    xrio::SessionSettings::Attach(
+        *context, std::make_unique<xrio::SessionSettings>(
+                      xrio::AdmittedPersona{xrio::Persona(),
+                                            xrio::SessionWindowGeometry()},
+                      std::nullopt, std::nullopt));
+    return context;
+  }
+
   std::unique_ptr<SpeakingPage> OpenRegularPage() {
     return OpenPage(*browser_context());
   }
 
-  const HostSpeechService& host() const { return host_; }
+  HostSpeechService& host() { return host_; }
 
  private:
   base::ScopedTempDir user_data_directory_;
   HostSpeechService host_;
+  std::optional<xrio::ScopedMachineSpeechForTesting> machine_;
 };
 
 // What a page hears of an utterance without a speech service, as in the
@@ -338,6 +380,8 @@ TEST_F(SessionSpeechTest, EndingASessionLeavesAnothersHeldSpeech) {
   EXPECT_EQ(held.events(), Failed());
 }
 
+// An event of the host's that changes none of its voices, as an extension
+// engine's in another BrowserContext, reaches no Session.
 TEST_F(SessionSpeechTest, HostVoiceChangesReachNoSession) {
   auto session = MakeSession();
   auto page = OpenPage(*session);
@@ -354,6 +398,58 @@ TEST_F(SessionSpeechTest, HostVoiceChangesReachNoSession) {
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(regular_lists.count(), 2);
   EXPECT_EQ(session_lists.count(), 1);
+}
+
+// A Session that presents the machine lists the machine's voices, and hears
+// each change of them, as Chrome's pages on the machine do, while it still
+// speaks through no service (SessionsNeverSpeakThroughTheHostsService).
+TEST_F(SessionSpeechTest, ASessionPresentingTheMachineListsItsVoices) {
+  host().set_voices({"Microsoft David"});
+  auto a = MakeSession();
+  auto page_a = OpenPage(*a);
+  VoiceLists lists_a;
+  page_a->ListVoices(lists_a);
+  ASSERT_EQ(lists_a.count(), 1);
+  EXPECT_EQ(lists_a.local(), std::vector<std::string>{"Microsoft David"});
+
+  // Another Session lists the same, after the first asked.
+  auto b = MakeSession();
+  auto page_b = OpenPage(*b);
+  VoiceLists lists_b;
+  page_b->ListVoices(lists_b);
+  EXPECT_EQ(lists_b.local(), lists_a.local());
+
+  // As when the machine's platform has read a voice more.
+  host().set_voices({"Microsoft David", "Microsoft Zira"});
+  TtsControllerImpl::GetInstance()->VoicesChanged();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(lists_a.count(), 2);
+  EXPECT_EQ(lists_b.count(), 2);
+  EXPECT_EQ(lists_a.local(),
+            (std::vector<std::string>{"Microsoft David", "Microsoft Zira"}));
+
+  // An event that changes none of them reaches neither.
+  TtsControllerImpl::GetInstance()->VoicesChanged();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(lists_a.count(), 2);
+  EXPECT_EQ(lists_b.count(), 2);
+}
+
+// A Session that presents a Persona lists its Persona's voices, and no change
+// of the machine's reaches it.
+TEST_F(SessionSpeechTest, APersonaSessionHearsNoChangeOfTheMachinesVoices) {
+  host().set_voices({"Microsoft David"});
+  auto session = MakePersonaSession();
+  auto page = OpenPage(*session);
+  VoiceLists lists;
+  page->ListVoices(lists);
+  ASSERT_EQ(lists.count(), 1);
+  EXPECT_TRUE(lists.local().empty());
+
+  host().set_voices({"Microsoft David", "Microsoft Zira"});
+  TtsControllerImpl::GetInstance()->VoicesChanged();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(lists.count(), 1);
 }
 
 TEST_F(SessionSpeechTest, PagesOfOneSessionShareItsSpeech) {

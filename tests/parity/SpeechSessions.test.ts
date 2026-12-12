@@ -9,7 +9,7 @@ import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { listen } from "./Server.ts"
-import { onLinux, skipAllUnless, withoutHostSpeech } from "./Skips.ts"
+import { onLinux, skipAllUnless, withoutHostSpeech, withoutMachineVoices } from "./Skips.ts"
 import { startSpeechDispatcher } from "./Speech.ts"
 
 // Each Session speaks through a controller of its own, which has no speech
@@ -303,5 +303,97 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech with a speech s
       yield* Effect.sleep("1 second")
       assert.strictEqual((yield* read(b)).voicesChanged, listed.voicesChanged)
       yield* close(connection)
+    }).pipe(Effect.scoped))
+})
+
+const VoiceLists = Schema.Struct({
+  lists: Schema.Array(Schema.Struct({ local: Schema.Array(Schema.String), remote: Schema.Number }))
+})
+
+// The page records each voice list it is given: the one it reads at once, if
+// it has any, and each with `voiceschanged`.
+const voicesFixture = `<!doctype html>
+  <div id="result"></div>
+  <script>
+  const lists = [];
+  const result = document.querySelector('#result');
+  function record() {
+    const voices = speechSynthesis.getVoices();
+    lists.push({ local: voices.filter(voice => voice.localService).map(voice => voice.name),
+      remote: voices.filter(voice => !voice.localService).length });
+    result.setAttribute('data-lists', JSON.stringify({ lists }));
+  }
+  speechSynthesis.addEventListener('voiceschanged', record);
+  if (speechSynthesis.getVoices().length > 0) record();
+  result.setAttribute('data-lists', JSON.stringify({ lists }));
+  </script>`
+
+const serveVoicesFixture = Effect.fn("SpeechSessions.serveVoicesFixture")(function*() {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(voicesFixture)
+  })
+  return `http://127.0.0.1:${yield* listen(server)}/`
+})
+
+/** The page's voice lists, once it has been given one. */
+const listsOf = (page: Page.Page) =>
+  reportOf(page, VoiceLists, { selector: "#result", attribute: "data-lists", accept: ({ lists }) => lists.length > 0 })
+
+// Google Chrome's network voices, which a Session lists after its own.
+const networkVoices = 19
+
+// Longer than the machine's platform takes to read its voices after the
+// browser starts. On a hosted Windows runner, Google Chrome 158 gave its
+// first page the machine's voices 9 to 97 ms after the network voices, which
+// it lists at once.
+const machineVoicesRead = "2 seconds"
+
+layer(NodeServices.layer, { excludeTestServices: true })("The voices of a Session that presents the machine", (it) => {
+  skipAllUnless(!onLinux, withoutMachineVoices)
+
+  it.effect("a Session without a Persona lists the machine's voices, as the regular profile does", () =>
+    Effect.gen(function*() {
+      const url = yield* serveVoicesFixture()
+      const connection = yield* launch()
+      const regular = yield* openRegularPage(connection, url)
+      assert.strictEqual(regular.navigation.response?.status, 200)
+      const machine = (yield* listsOf(regular)).lists.at(-1)!
+      // A machine with no voice would show nothing here.
+      assert.isNotEmpty(machine.local)
+
+      const session = yield* openSessionPage(yield* BrowserContext.make(connection, { session: {} }), url)
+      const listed = (yield* listsOf(session)).lists.at(-1)!
+      assert.deepStrictEqual(listed, { local: machine.local, remote: networkVoices })
+      yield* close(connection)
+    }).pipe(Effect.scoped))
+
+  it.effect("a Session's first list holds the machine's voices whether or not anything asked for them first", () =>
+    Effect.gen(function*() {
+      // The browser reads the machine's voices as it starts, so a Session that
+      // asks first is told them once, in its first list, as one that asks
+      // after the regular profile is. Were they read when first asked for, the
+      // first to ask would be told the network voices alone, then the
+      // machine's in a second list, and so learn that nothing had asked.
+      const url = yield* serveVoicesFixture()
+      const first = yield* launch()
+      yield* Effect.sleep(machineVoicesRead)
+      const firstPage = yield* openSessionPage(yield* BrowserContext.make(first, { session: {} }), url)
+      yield* listsOf(firstPage)
+      // Time for a second list, were one to come.
+      yield* Effect.sleep("1 second")
+      const alone = yield* listsOf(firstPage)
+      yield* close(first)
+
+      const second = yield* launch()
+      yield* Effect.sleep(machineVoicesRead)
+      yield* listsOf(yield* openRegularPage(second, url))
+      const afterRegular = yield* listsOf(
+        yield* openSessionPage(yield* BrowserContext.make(second, { session: {} }), url)
+      )
+      yield* close(second)
+
+      assert.lengthOf(alone.lists, 1)
+      assert.isNotEmpty(alone.lists[0]!.local)
+      assert.deepStrictEqual(alone.lists, afterRegular.lists)
     }).pipe(Effect.scoped))
 })

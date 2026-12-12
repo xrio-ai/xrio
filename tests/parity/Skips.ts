@@ -82,6 +82,15 @@ export const withoutTzVariable =
   "on Windows, ICU gives the browser the system's time zone and never reads the TZ variable"
 
 /**
+ * Why a case of the machine's voices skips on Linux: a Session without a
+ * Persona lists only those of a build that applies no Persona, and on Linux
+ * lists none, as Chrome there does without the speech service the Engine
+ * never gives it.
+ */
+export const withoutMachineVoices =
+  "a Linux build applies Personas, and there a Session without one lists no voice, as Chrome does without a speech service"
+
+/**
  * Skips every case of the block it is called in, with `reason`, unless
  * `condition` holds. Called first in the block, before its cases.
  */
