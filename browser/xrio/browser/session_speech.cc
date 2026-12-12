@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "xrio/browser/session_speech.h"
 
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -56,13 +57,16 @@ class NoSpeechService final : public content::TtsPlatform {
 using VoiceKeys = std::vector<
     std::tuple<std::string, std::string, std::string, bool, bool, std::string>>;
 
-// The machine's voices as `machine` lists them now: none until it has read
-// them.
-VoiceKeys MachineVoiceKeys(content::TtsPlatform& machine) {
-  std::vector<content::VoiceData> voices;
-  if (machine.PlatformImplSupported() && machine.PlatformImplInitialized()) {
-    machine.GetVoices(&voices);
+// The machine's voices as `machine` lists them now, or nothing until it has
+// read them: a machine that has read none differs from one still reading, so
+// that a page held back from an empty first list is given it once they are
+// read.
+std::optional<VoiceKeys> MachineVoiceKeys(content::TtsPlatform& machine) {
+  if (!machine.PlatformImplSupported() || !machine.PlatformImplInitialized()) {
+    return std::nullopt;
   }
+  std::vector<content::VoiceData> voices;
+  machine.GetVoices(&voices);
   VoiceKeys keys;
   for (const auto& voice : voices) {
     keys.emplace_back(voice.name, voice.lang, voice.engine_id, voice.remote,
@@ -102,7 +106,7 @@ class SessionSpeechController final : public content::TtsControllerImpl,
 
   // content::VoicesChangedDelegate:
   void OnVoicesChanged() override {
-    VoiceKeys now = MachineVoiceKeys(*machine_);
+    std::optional<VoiceKeys> now = MachineVoiceKeys(*machine_);
     if (now == machine_voices_) {
       return;
     }
@@ -113,8 +117,9 @@ class SessionSpeechController final : public content::TtsControllerImpl,
  private:
   // The machine's platform, for a Session that presents the machine.
   const raw_ptr<content::TtsPlatform> machine_;
-  // The machine's voices as this Session's pages were last told them.
-  VoiceKeys machine_voices_;
+  // The machine's voices as this Session's pages were last told them, or
+  // nothing while the machine was still reading them.
+  std::optional<VoiceKeys> machine_voices_;
 };
 
 constexpr char kSpeechControllerKey[] = "xrio::SessionSpeechController";

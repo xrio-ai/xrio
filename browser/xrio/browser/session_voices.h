@@ -37,9 +37,11 @@ content::TtsPlatform* MachineSpeechPlatform(
     const content::BrowserContext& context);
 
 // Whether the machine's platform is still reading its voices, for a Session
-// that presents the machine (MachineSpeechPlatform). A page's first list then
-// waits for them, as Chrome's waits for its own platform's
-// (SpeechSynthesisImpl::AddVoiceListObserver), rather than reading as empty.
+// that presents the machine (MachineSpeechPlatform). A page whose first list
+// would then be empty, as offline, is given none until they are read, as
+// Chrome's page is while its own platform reads them
+// (SpeechSynthesisImpl::AddVoiceListObserver); one with network voices to
+// list is given those at once, and the machine's once they are read.
 bool MachineSpeechLoading(const content::BrowserContext& context);
 
 // Starts the machine's speech platform as the browser starts, before any

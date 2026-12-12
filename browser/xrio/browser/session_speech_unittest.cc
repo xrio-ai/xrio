@@ -475,6 +475,26 @@ TEST_F(SessionSpeechTest, ASessionsFirstListWaitsForTheMachinesVoices) {
   EXPECT_EQ(lists.local(), std::vector<std::string>{"Microsoft David"});
 }
 
+// A machine that reads no voice at all still gives a page held back from an
+// empty first list that list once it has read them, as Chrome does once its
+// platform has: the page is told the reading has ended.
+TEST_F(SessionSpeechTest, ASessionsFirstListComesWhenTheMachineReadsNoVoice) {
+  host().set_initialized(false);
+  auto session = MakeSession();
+  auto page = OpenPage(*session);
+  GoOffline();
+  VoiceLists lists;
+  page->ListVoices(lists);
+  EXPECT_EQ(lists.count(), 0);
+
+  // As when Windows' platform has read the machine's voices, and found none.
+  host().set_initialized(true);
+  TtsControllerImpl::GetInstance()->VoicesChanged();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(lists.count(), 1);
+  EXPECT_TRUE(lists.local().empty());
+}
+
 // A Session that ends stops hearing the machine's voices, and another still
 // hears each change of them.
 TEST_F(SessionSpeechTest, EndingASessionLeavesAnotherHearingTheMachinesVoices) {
