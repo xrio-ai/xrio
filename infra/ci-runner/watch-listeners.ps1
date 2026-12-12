@@ -75,9 +75,10 @@ $ErrorActionPreference = "Stop"
 $loopback = @("127.0.0.1", "::1")
 
 # Every TCP listener and UDP endpoint, as "<protocol> <address>:<port> pid
-# <pid>". Each cmdlet fails when it finds no socket of its kind, which is a
+# <pid>"; given a table, the time each query ended is added to it by each of
+# its lines. Each cmdlet fails when it finds no socket of its kind, which is a
 # reading too, of none; any other failure is thrown.
-function Get-Sockets {
+function Get-Sockets([hashtable]$ReadAt) {
   $read = {
     param([scriptblock]$Query)
     try {
@@ -87,25 +88,37 @@ function Get-Sockets {
       @()
     }
   }
-  @(& $read { Get-NetTCPConnection -State Listen -ErrorAction Stop } | ForEach-Object {
+  $tcp = @(& $read { Get-NetTCPConnection -State Listen -ErrorAction Stop } | ForEach-Object {
       "tcp $($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess)"
-    }) + @(& $read { Get-NetUDPEndpoint -ErrorAction Stop } | ForEach-Object {
+    })
+  $tcpRead = Get-Date
+  $udp = @(& $read { Get-NetUDPEndpoint -ErrorAction Stop } | ForEach-Object {
       "udp $($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess)"
     })
+  $udpRead = Get-Date
+  if ($null -ne $ReadAt) {
+    foreach ($line in $tcp) { $ReadAt[$line] = $tcpRead }
+    foreach ($line in $udp) { $ReadAt[$line] = $udpRead }
+  }
+  $tcp + $udp
 }
 
-# The path of the program of the process that held a socket when the sockets
-# were read, at $Read, from that process's entry in the table, $Process. The
+# The name and the program's path of the process that held a socket, both
+# from that process's entry in the table, $Process, as "<name> <path>". The
 # table is read after the sockets, and Windows may give a process's id to a
-# new one once it has ended. An id names one running process at a time, so
-# the entry is the socket's process only if it started before $Read; one that
-# started later was given the id since. Otherwise, or where the entry has no
-# program, "(program not read)".
-function Get-SocketProgram($Process, [datetime]$Read) {
-  if ($null -eq $Process -or -not $Process.Program -or $Process.Started -gt $Read) {
-    return "(program not read)"
-  }
-  $Process.Program
+# new one once it has ended. An id names one running process at a time, and
+# the socket's process held it when the query that found the socket ended, at
+# $Read, so the entry is that process's only if it started by then; one that
+# started later was given the id since, and the line says "(process not
+# read)", as it does where the table holds no process of the id. Where the
+# entry is the socket's process but its path was not read, the path reads
+# "(program not read)". A process given the id within the query itself, after
+# its owner ended and before the query did, is taken for the owner: the
+# reading has no time of its own for each socket.
+function Get-SocketProcess($Process, [datetime]$Read) {
+  if ($null -eq $Process -or $Process.Started -gt $Read) { return "(process not read)" }
+  $program = if ($Process.Program) { $Process.Program } else { "(program not read)" }
+  "$($Process.Name) $program"
 }
 
 function Test-OffLoopback([string]$Socket) {
@@ -121,6 +134,7 @@ function Get-ProcessTable {
       Parent = [int]$_.ParentProcessId
       Started = $_.CreationDate
       Program = $_.ExecutablePath
+      Name = [IO.Path]::GetFileNameWithoutExtension($_.Name)
     }
   }
   $table
@@ -193,23 +207,22 @@ function Stop-IfStarted($Process, [datetime]$Started) {
 # The sockets off loopback that the baseline does not hold, each with its
 # process's name, its program's path and whether it is the job's, as lines for
 # the record; with -Stop, each process of the job's among them is stopped. The
-# path tells apart processes of one name, as two browsers' "chrome"; where the
-# table holds no process of the id that started before the sockets were read,
-# or none with a path, the line says so (Get-SocketProgram).
+# path tells apart processes of one name, as two browsers' "chrome"; both come
+# from one entry of the process table, and only from the socket's own process
+# (Get-SocketProcess).
 function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [switch]$Stop) {
-  $readAt = Get-Date
-  $new = @(Get-Sockets | Where-Object { (Test-OffLoopback $_) -and $_ -notin $Baseline })
+  $readAt = @{}
+  $new = @(Get-Sockets $readAt | Where-Object { (Test-OffLoopback $_) -and $_ -notin $Baseline })
   if ($new.Count -eq 0) { return }
   $processes = Get-ProcessTable
   foreach ($socket in $new) {
     $id = [int](($socket -split " ")[3])
-    $name = (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName
-    $program = Get-SocketProgram $processes[$id] $readAt
+    $process = Get-SocketProcess $processes[$id] $readAt[$socket]
     if (Test-Job $id $Worker $processes $Since) {
-      "job $socket $name $program"
+      "job $socket $process"
       if ($Stop -and $processes.ContainsKey($id)) { Stop-SameProcess $id $processes[$id].Started | Out-Null }
     } else {
-      "other $socket $name $program"
+      "other $socket $process"
     }
   }
 }
