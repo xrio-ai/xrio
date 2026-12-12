@@ -1268,6 +1268,14 @@ describe("Storage's room", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
+// The two figures' cases write to the disk at length: the row case 10,000
+// synced commits, each after a truncating checkpoint, and the batch case
+// 250,000 rows and two indexes built over them. On GitHub-hosted Windows
+// runners, in seven runs of main, the row case took 119 to 233 seconds and,
+// on one runner whose disk was slower across the job, more than 300; the
+// batch case took 37 to 111 seconds, and 140 on that runner.
+const figureLimit = process.platform === "win32" ? 600_000 : 300_000
+
 describe("Storage's figure for a row of the cache's index", () => {
   it.effect(
     "allows each row the most log its write takes, a split's pages included, as rows are added one at a time",
@@ -1295,7 +1303,7 @@ describe("Storage's figure for a row of the cache's index", () => {
         assert.isAbove(most, 16 * 4_096)
         assert.isAtMost(most, allowed)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    300_000
+    figureLimit
   )
 })
 
@@ -1352,7 +1360,7 @@ describe("Storage's figure for results whose times the cache lowers", () => {
         assert.isAbove(written, Storage.writtenBytesOfRemoval(0) + 5 * 500 * 4_096)
         assert.isAtMost(written, Storage.writtenBytesOfMovedRows(500))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    300_000
+    figureLimit
   )
 })
 
