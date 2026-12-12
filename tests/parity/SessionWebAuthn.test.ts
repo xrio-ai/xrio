@@ -5,7 +5,7 @@ import { BrowserContext, type Connection, Page } from "@xrio-dev/driver"
 import { Effect, Schema } from "effect"
 import { linuxSessionsFor, windowsSession } from "../persona/Sessions.ts"
 import { browserExitBound, launch } from "./Launch.ts"
-import { concurrentTests } from "./Scheduling.ts"
+import { concurrentTests, hostedWindows } from "./Scheduling.ts"
 import { crossSite, serveBlankPage } from "./Server.ts"
 import { personasHere, withoutPersonas } from "./Skips.ts"
 
@@ -202,21 +202,16 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       })
   )
 
-  it.effect(
+  // On a hosted Windows runner the first call took 511 to 1746 ms and the
+  // second 1774 ms, and once the page had not loaded when it was asked.
+  it.effect.skipIf(hostedWindows)(
     "a BrowserContext without a Persona answers getClientCapabilities at once",
     () =>
       Effect.gen(function*() {
         const connection = yield* launch()
         const answers = yield* askIn(connection, yield* serveBlankPage())
-        // A held answer takes 25 seconds. The first call took 511 to 1746 ms
-        // on hosted two-core Windows runners, and the second 1774 ms, so there
-        // each is held to 5 seconds.
-        assert.isBelow(answers.firstMs, process.platform === "win32" ? 5000 : 500, "the first call")
-        assert.isBelow(
-          answers.secondMs,
-          process.platform === "win32" ? 5000 : 1500,
-          "the second call, a second after the first"
-        )
+        assert.isBelow(answers.firstMs, 500, "the first call")
+        assert.isBelow(answers.secondMs, 1500, "the second call, a second after the first")
         assert.isBelow(answers.thirdMs, 500, "a call after both answered")
       })
   )

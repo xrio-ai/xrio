@@ -189,7 +189,10 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-safe-browsing-" })
       yield* Browser.prepareUserDataDir(userDataDir)
       const connection = yield* launch(fixture.switches, userDataDir)
-      const page = yield* openRegularPage(connection, fixture.url)
+      // On Windows a download from the page over HTTP was not received
+      // within 30 seconds, where the same over HTTPS was, as the case below
+      // shows; there the page comes over HTTPS.
+      const page = yield* openRegularPage(connection, process.platform === "win32" ? fixture.publicUrl : fixture.url)
       yield* fetchControl(page, fixture.received, "sb-ssl.google.com")
       yield* download(page, userDataDir)
       yield* closeBrowser(connection)
