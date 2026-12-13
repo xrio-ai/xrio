@@ -12,7 +12,8 @@
 #   browser-inputs.sh <repo-dir> [<variant> [win]]
 #
 # <variant> is release, the default, or dcheck, the variants CI stages, or
-# asan, a Windows ASan build packed for its run on a hosted runner. With
+# asan, which CI does not stage: a Windows ASan build is packed for its run
+# on a hosted runner. With
 # win, it hashes a Windows build's, which build.sh also makes from
 # browser/args/win.gn, as browser/tools/pack.py reads a Windows build's.
 set -euo pipefail
@@ -21,7 +22,7 @@ variant=${2:-release}
 case $variant in
   release | dcheck | asan) ;;
   *)
-    echo "browser-inputs.sh: CI stages release, dcheck and asan builds, not '$variant'" >&2
+    echo "browser-inputs.sh: it hashes release, dcheck and asan builds, not '$variant'" >&2
     exit 2
     ;;
 esac

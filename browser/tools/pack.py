@@ -148,7 +148,7 @@ the record.
 
 The archive's xrio-build.json gives the build's Chromium version, its
 variant, by which the release list's writer refuses a DCHECK or ASan
-build's archive, those inputs, the Persona schema its library is in, the
+build's archive (packages/engine/scripts/ReleaseListWriter.ts), those inputs, the Persona schema its library is in, the
 schemaVersion every device of it gives, which the list says of the archive
 so that a release that reads another schema is told so before it downloads
 the archive, and the archive's identifier: a hash of those inputs and of

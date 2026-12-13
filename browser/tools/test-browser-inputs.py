@@ -134,7 +134,7 @@ class BrowserInputsTest(unittest.TestCase):
         other = self.hash("tsan")
         self.assertEqual(other.returncode, 2)
         self.assertEqual(other.stdout, "")
-        self.assertIn("CI stages release, dcheck and asan builds, not 'tsan'", other.stderr)
+        self.assertIn("it hashes release, dcheck and asan builds, not 'tsan'", other.stderr)
 
     def test_refuses_a_target_system_other_than_windows(self):
         result = self.hash("release", "mac")
