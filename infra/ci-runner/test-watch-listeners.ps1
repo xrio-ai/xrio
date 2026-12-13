@@ -37,8 +37,9 @@
 # 13. a write of the sampler's that meets a beat held for less than it tries
 #    is written once the hold is let go, and the same sampler goes on.
 # 16. a UDP socket of the job's on every address is set aside only when every
-#    connection the audit records on its port is a send to port 53 of the
-#    runner's DNS servers, on a line that names those sends.
+#    connection of its own the audit records, each send from its port and any
+#    receive, is a send to port 53 of the runner's DNS servers, on a line that
+#    names those sends.
 # 17. a job's line names its process's start and command line, and its
 #    parent's id and command line, from the table read before the stop.
 # A process given a stopped process's id has no case here, since Windows does
@@ -516,24 +517,26 @@ $functions = & {
   }
   # What a job's line adds about process 4242: its start, its command line and its parent's.
   $detail = ", started $($browserStarted.ToUniversalTime().ToString('o')), command line: browser.exe --type=utility, parent 1: Runner.Worker.exe spawnclient"
-  $toDns = @{ Outbound = $true; Address = "192.0.2.53"; Port = 53 }
+  $toDns = @{ Outbound = $true; SourcePort = 53800; Address = "192.0.2.53"; Port = 53 }
   foreach ($case in @(
       @{ What = "sends to the runner's DNS server alone"; Address = "0.0.0.0"; Audited = @($toDns, $toDns); Expected = "resolver udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe, set aside: it sent only to the runner's DNS servers, 192.0.2.53:53 (2)" },
       @{ What = "the same on IPv6's every address"; Address = "::"; Audited = @($toDns); Expected = "resolver udp :::53800 pid 4242 browser C:\Tools\browser.exe, set aside: it sent only to the runner's DNS servers, 192.0.2.53:53 (1)" },
-      @{ What = "a send elsewhere beside its lookups"; Address = "0.0.0.0"; Audited = @($toDns, @{ Outbound = $true; Address = "198.51.100.7"; Port = 3478 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe$detail" },
-      @{ What = "a lookup to a server not the runner's"; Address = "0.0.0.0"; Audited = @(@{ Outbound = $true; Address = "198.51.100.53"; Port = 53 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe$detail" },
-      @{ What = "a receive"; Address = "0.0.0.0"; Audited = @($toDns, @{ Outbound = $false; Address = "192.0.2.53"; Port = 53 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe$detail" },
+      @{ What = "a send elsewhere beside its lookups"; Address = "0.0.0.0"; Audited = @($toDns, @{ Outbound = $true; SourcePort = 53800; Address = "198.51.100.7"; Port = 3478 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe$detail" },
+      @{ What = "a lookup to a server not the runner's"; Address = "0.0.0.0"; Audited = @(@{ Outbound = $true; SourcePort = 53800; Address = "198.51.100.53"; Port = 53 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe$detail" },
+      @{ What = "a receive"; Address = "0.0.0.0"; Audited = @($toDns, @{ Outbound = $false; SourcePort = 53; Address = "192.0.2.53"; Port = 53800 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe$detail" },
       @{ What = "one address, not every one"; Address = "198.51.100.4"; Audited = @($toDns); Expected = "job udp 198.51.100.4:53800 pid 4242 browser C:\Tools\browser.exe$detail" },
-      @{ What = "no send recorded"; Address = "0.0.0.0"; Audited = @(); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe$detail" }
+      @{ What = "no send recorded"; Address = "0.0.0.0"; Audited = @(); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe$detail" },
+      @{ What = "a socket on port 53 whose process looked up from another socket"; Address = "0.0.0.0"; LocalPort = 53; Audited = @(@{ Outbound = $true; SourcePort = 50000; Address = "192.0.2.53"; Port = 53 }); Expected = "job udp 0.0.0.0:53 pid 4242 browser C:\Tools\browser.exe$detail" }
     )) {
     $address = $case.Address
     $audited = $case.Audited
+    $localPort = if ($case.LocalPort) { $case.LocalPort } else { 53800 }
     function Get-NetUDPEndpoint {
       [CmdletBinding()] param()
-      [pscustomobject]@{ LocalAddress = $address; LocalPort = 53800; OwningProcess = 4242 }
+      [pscustomobject]@{ LocalAddress = $address; LocalPort = $localPort; OwningProcess = 4242 }
     }
     function Get-AuditedConnections([int]$Port, [int]$Id, [datetime]$Since) {
-      if ($Port -eq 53800 -and $Id -eq 4242) { $audited }
+      if ($Port -eq $localPort -and $Id -eq 4242) { $audited }
     }
     $lines = @(Get-NewSockets @() 1 (Get-Date).AddMinutes(-2) $dns)
     if ($lines.Count -ne 1 -or $lines[0] -ne $case.Expected) {

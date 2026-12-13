@@ -594,9 +594,10 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
 const lookupPort = 53
 
 /**
- * How long a query sent takes, at most, to be read from the capture's file
- * on Windows, which its event session writes each second: up to 1.7 s on a
- * hosted runner, from the send to the reading that found it.
+ * How long the last reading of a watch waits on Windows, so that a query
+ * sent just before it is in the capture's file, which its event session
+ * writes each second: three of those seconds, where a query took up to 1.7 s
+ * on a hosted runner from its send to the reading that found it.
  */
 const captureFlushed = Duration.seconds(3)
 
