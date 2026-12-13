@@ -67,6 +67,7 @@
       "infra/packages/runtime-check.mjs"
     ],
     "ignoreBinaries": [
+      "auditpol",
       "mkfifo",
       "perl",
       "pgrep",

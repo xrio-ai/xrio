@@ -35,7 +35,7 @@ const heldIn = (line: string, exit: string): ReadonlyArray<string> => {
  * Each address of `machine`, the machine's addresses as `canonicalAddress`
  * writes them, that `lines`, a page's candidates and its SDP's candidate
  * and connection lines, show, but the exit's address `exit` where it names
- * the exit (`heldIn`). On macOS the exit's IPv4 address is the loopback's,
+ * the exit (`heldIn`). Off Linux the exit's IPv4 address is the loopback's,
  * one of the machine's, so it is excused there and nowhere else.
  */
 export const machineAddressesShown = (

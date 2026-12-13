@@ -22,11 +22,11 @@ export class LeakSetupError extends Schema.TaggedError<LeakSetupError>()("LeakSe
 
 /**
  * The addresses of the test's servers, by role: on Linux, those `network.sh`
- * gives the namespace; on macOS, the loopback's own, each server on a port
+ * gives the namespace; elsewhere, the loopback's own, each server on a port
  * of its own, since giving the loopback more addresses would change the
- * Mac's network settings.
+ * machine's network settings.
  */
-export const addresses = process.platform === "darwin"
+export const addresses = process.platform !== "linux"
   ? {
     /**
      * The exit's source addresses, the loopback's, which every local client
@@ -257,8 +257,13 @@ export const searchDomainsIn = (configuration: string): ReadonlyArray<string> =>
     return keyword === "search" || keyword === "domain" ? domains : []
   })
 
-/** The machine's search domains, from its `/etc/resolv.conf`. */
-export const searchDomains = () => searchDomainsIn(readFileSync("/etc/resolv.conf", "utf8"))
+/**
+ * The machine's search domains, from its `/etc/resolv.conf`; none on
+ * Windows, which has no such file, and whose witnesses take a name with any
+ * search domain appended as the name.
+ */
+export const searchDomains = () =>
+  process.platform === "win32" ? [] : searchDomainsIn(readFileSync("/etc/resolv.conf", "utf8"))
 
 /**
  * The resolvers a resolver configuration names, in the text of
@@ -271,8 +276,13 @@ export const nameserversIn = (configuration: string): ReadonlyArray<string> =>
     return keyword === "nameserver" && address !== undefined ? [address] : []
   })
 
-/** The machine's resolvers, from its `/etc/resolv.conf`. */
-export const nameservers = () => nameserversIn(readFileSync("/etc/resolv.conf", "utf8"))
+/**
+ * The machine's resolvers, from its `/etc/resolv.conf`, or on Windows, which
+ * has no such file, those Node reads from its network adapters, which
+ * Chromium reads too.
+ */
+export const nameservers = () =>
+  process.platform === "win32" ? dns.getServers() : nameserversIn(readFileSync("/etc/resolv.conf", "utf8"))
 
 /**
  * `name` with any of `domains` at its end written as `<search domain>`, the

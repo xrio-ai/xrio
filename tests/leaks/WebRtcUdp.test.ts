@@ -240,7 +240,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
             assert.deepStrictEqual(reflexive.map((candidate) => [candidate.address, candidate.related]), [
               [addresses.exit.v4, "0.0.0.0 0"]
             ])
-            // No address of the machine's anywhere a page reads one. On macOS
+            // No address of the machine's anywhere a page reads one. Off Linux
             // the exit's IPv4 address is the loopback's (`Fixtures.addresses`),
             // so it names the exit, and not the machine, where the
             // server-reflexive candidate gives it: that candidate's own
