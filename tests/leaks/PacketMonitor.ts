@@ -39,11 +39,15 @@ export const readPacketMonitor = Effect.fn("PacketMonitor.readPacketMonitor")(fu
 ) {
   const queries = new Map<string, Query>()
   let ended = false
+  // Said when the lines end, since `pktmon` says there why it stopped, as
+  // "Packet Monitor is already started." when another capture runs.
+  let lastLine = ""
   const printing = yield* Deferred.make<void>()
   yield* lines.pipe(
     Stream.runForEach((line) =>
       Deferred.succeed(printing, undefined).pipe(
         Effect.andThen(Effect.sync(() => {
+          if (line.trim() !== "") lastLine = line.trim()
           const query = queryIn(line)
           if (query === undefined) return
           const key = `${query.source}.${query.sourcePort} ${query.id} ${query.type} ${query.name}`
@@ -61,7 +65,9 @@ export const readPacketMonitor = Effect.fn("PacketMonitor.readPacketMonitor")(fu
   return {
     queries: Effect.suspend(() =>
       ended
-        ? Effect.fail(new CommandError({ message: "pktmon ended while the machine was watched" }))
+        ? Effect.fail(
+          new CommandError({ message: `pktmon ended while the machine was watched, its last line: ${lastLine}` })
+        )
         : Effect.succeed<ReadonlyArray<Query>>([...queries.values()])
     )
   }

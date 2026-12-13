@@ -3,6 +3,7 @@ import { assert } from "@effect/vitest"
 import { Duration, Effect, FileSystem, type PlatformError, type Scope } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { spawnSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { createSocket } from "node:dgram"
 import { promises as dns } from "node:dns"
 import { realpathSync } from "node:fs"
@@ -680,9 +681,12 @@ const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
     controls: Effect.fn("Machine.controls")(function*(controlName: string) {
       const after = yield* newestRecord()
       const queriesBefore = (yield* monitor.queries).length
-      // Straight to the machine's resolvers, past Windows's cache, which
-      // would answer a name an earlier case looked up without a query.
-      yield* Effect.promise(() => new dns.Resolver().resolve4(controlName).catch(() => undefined))
+      // Through Windows's own resolver, whose DNS Client service sends the
+      // query: a resolver in this process would send it from a UDP socket on
+      // every address, which a check's listener watch stops the process for.
+      // A name of its own each time, which Windows's cache cannot answer.
+      const queried = `${randomUUID()}.${controlName}`
+      yield* Effect.promise(() => dns.lookup(queried, { family: 4 }).catch(() => undefined))
       const seen = Effect.gen(function*() {
         return {
           queries: (yield* monitor.queries).slice(queriesBefore),
@@ -692,17 +696,19 @@ const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
       const recorded = yield* readUntil(
         Effect.map(
           seen,
-          ({ ports, queries }) => queriesFrom(queries, ports).some((query) => query.name === controlName)
+          ({ ports, queries }) => queriesFrom(queries, ports).some((query) => query.name === queried)
         )
       )
       if (!recorded) {
-        // What each witness read, so that the failure says which one missed it.
+        // What each witness read, so that the failure says which one missed
+        // it, and pktmon's counters, which say whether its capture saw packets.
         const { ports, queries } = yield* seen
+        const counters = yield* Effect.orElseSucceed(output("pktmon", ["counters"]), () => "unreadable")
         assert.fail(
-          `No record of the test's own query for ${controlName} from a port the audit saw send to port 53: ` +
+          `No record of the test's own query for ${queried} from a port the audit saw send to port 53: ` +
             `pktmon read ${
               JSON.stringify(queries.map(({ name, sourcePort, type }) => `${type}? ${name} from ${sourcePort}`))
-            }, the audit read sends from ${JSON.stringify([...ports])}`
+            }, the audit read sends from ${JSON.stringify([...ports])}; pktmon's counters: ${counters.trim()}`
         )
       }
       yield* Effect.scoped(Effect.gen(function*() {

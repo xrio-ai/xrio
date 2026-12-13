@@ -81,4 +81,12 @@ describe("readPacketMonitor", () => {
       const failure = yield* Effect.flip(monitor.queries)
       assert.include(failure.message, "pktmon ended while the machine was watched")
     }).pipe(Effect.scoped))
+
+  it.live("says the last line `pktmon` printed once it has ended, as when another capture runs", () =>
+    Effect.gen(function*() {
+      const monitor = yield* readPacketMonitor(Stream.fromIterable(["Packet Monitor is already started.", ""]))
+      yield* Effect.sleep("50 millis")
+      const failure = yield* Effect.flip(monitor.queries)
+      assert.include(failure.message, "its last line: Packet Monitor is already started.")
+    }).pipe(Effect.scoped))
 })
