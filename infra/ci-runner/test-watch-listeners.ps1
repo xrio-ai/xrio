@@ -36,6 +36,9 @@
 #    printing the error the sampler kept, by the start's own function;
 # 13. a write of the sampler's that meets a beat held for less than it tries
 #    is written once the hold is let go, and the same sampler goes on.
+# 16. a UDP socket of the job's on every address is set aside only when every
+#    connection the audit records on its port is a send to port 53 of the
+#    runner's DNS servers, on a line that names those sends.
 # A process given a stopped process's id has no case here, since Windows does
 # not do that on cue.
 #
@@ -491,6 +494,47 @@ $functions = & {
     }
   }
   Remove-Item Function:\Get-NetTCPConnection, Function:\Get-NetUDPEndpoint, Function:\Get-ProcessTable
+
+  # 16. A resolver's socket among the job's: a UDP socket on every address
+  # whose every connection the audit records is a send to port 53 of the
+  # runner's DNS servers is set aside, on a line naming its sends; any other
+  # send, a receive, a server not the runner's, a socket on one address, or no
+  # send recorded keeps it the job's. Process 1 is the Runner.Worker.
+  $dns = @("192.0.2.53")
+  function Get-NetTCPConnection {
+    [CmdletBinding()] param([string]$State)
+  }
+  function Get-ProcessTable {
+    @{
+      1 = @{ Parent = 0; Started = (Get-Date).AddHours(-1); Program = "C:\Runner\Runner.Worker.exe"; Name = "Runner.Worker" }
+      4242 = @{ Parent = 1; Started = (Get-Date).AddMinutes(-1); Program = "C:\Tools\browser.exe"; Name = "browser" }
+    }
+  }
+  $toDns = @{ Outbound = $true; Address = "192.0.2.53"; Port = 53 }
+  foreach ($case in @(
+      @{ What = "sends to the runner's DNS server alone"; Address = "0.0.0.0"; Audited = @($toDns, $toDns); Expected = "resolver udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe, set aside: it sent only to the runner's DNS servers, 192.0.2.53:53 (2)" },
+      @{ What = "the same on IPv6's every address"; Address = "::"; Audited = @($toDns); Expected = "resolver udp :::53800 pid 4242 browser C:\Tools\browser.exe, set aside: it sent only to the runner's DNS servers, 192.0.2.53:53 (1)" },
+      @{ What = "a send elsewhere beside its lookups"; Address = "0.0.0.0"; Audited = @($toDns, @{ Outbound = $true; Address = "198.51.100.7"; Port = 3478 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe" },
+      @{ What = "a lookup to a server not the runner's"; Address = "0.0.0.0"; Audited = @(@{ Outbound = $true; Address = "198.51.100.53"; Port = 53 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe" },
+      @{ What = "a receive"; Address = "0.0.0.0"; Audited = @($toDns, @{ Outbound = $false; Address = "192.0.2.53"; Port = 53 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe" },
+      @{ What = "one address, not every one"; Address = "198.51.100.4"; Audited = @($toDns); Expected = "job udp 198.51.100.4:53800 pid 4242 browser C:\Tools\browser.exe" },
+      @{ What = "no send recorded"; Address = "0.0.0.0"; Audited = @(); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe" }
+    )) {
+    $address = $case.Address
+    $audited = $case.Audited
+    function Get-NetUDPEndpoint {
+      [CmdletBinding()] param()
+      [pscustomobject]@{ LocalAddress = $address; LocalPort = 53800; OwningProcess = 4242 }
+    }
+    function Get-AuditedConnections([int]$Port, [int]$Id, [datetime]$Since) {
+      if ($Port -eq 53800 -and $Id -eq 4242) { $audited }
+    }
+    $lines = @(Get-NewSockets @() 1 (Get-Date).AddMinutes(-2) $dns)
+    if ($lines.Count -ne 1 -or $lines[0] -ne $case.Expected) {
+      $found += "a resolver's socket, $($case.What): $($lines -join '; ')"
+    }
+  }
+  Remove-Item Function:\Get-NetTCPConnection, Function:\Get-NetUDPEndpoint, Function:\Get-ProcessTable, Function:\Get-AuditedConnections
   $found
 }
 $failures += @($functions)
@@ -499,7 +543,7 @@ if ($failures.Count -gt 0) {
   foreach ($failure in $failures) { "::error::$failure" }
   exit 1
 }
-"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading or the check's and the stop's query of the processes failed, kept the error of a sampler with no baseline, threw from the start's wait for a sampler that ended printing its error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, read the made-up chains of parents, and named a sighting's process and program only for the socket's own process"
+"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading or the check's and the stop's query of the processes failed, kept the error of a sampler with no baseline, threw from the start's wait for a sampler that ended printing its error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, read the made-up chains of parents, named a sighting's process and program only for the socket's own process, and set aside a resolver's socket only for sends to the runner's DNS servers alone"
 # The cases' stops that failed, as they should, leave their exit code in
 # LASTEXITCODE, which the runner's shell would give as the step's.
 exit 0
