@@ -124,6 +124,18 @@ class BrowserInputsTest(unittest.TestCase):
         self.assert_refused(result)
         self.assertIn("release.gn:2: write chrome_pgo_phase", result.stderr)
 
+    def test_hashes_an_asan_build_by_its_own_settings_and_refuses_another_variant(self):
+        (self.browser / "args/asan.gn").write_text("is_asan = true\n")
+        (self.browser / "args/win.gn").write_text('target_os = "win"\n')
+        asan = self.hash("asan", "win")
+        self.assertEqual(asan.returncode, 0, asan.stderr)
+        self.assertRegex(asan.stdout, r"^[0-9a-f]{16}\n$")
+        self.assertNotEqual(asan.stdout, self.hash("release", "win").stdout)
+        other = self.hash("tsan")
+        self.assertEqual(other.returncode, 2)
+        self.assertEqual(other.stdout, "")
+        self.assertIn("CI stages release, dcheck and asan builds, not 'tsan'", other.stderr)
+
     def test_refuses_a_target_system_other_than_windows(self):
         result = self.hash("release", "mac")
         self.assertEqual(result.returncode, 2)

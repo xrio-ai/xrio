@@ -992,6 +992,18 @@ class PackTest(unittest.TestCase):
         with self.assertRaisesRegex(pack.PackError, "is of a release build, not a dcheck one"):
             self.fixture.pack(variant="dcheck")
 
+    def test_refuses_an_asan_build(self):
+        self.fixture.record(variant="asan")
+        with self.assertRaisesRegex(pack.PackError, "is of a asan build, not a release one"):
+            self.fixture.pack()
+
+    def test_packs_an_asan_build_as_one_when_told(self):
+        self.fixture.record(variant="asan")
+        archive = self.fixture.pack(variant="asan")
+        self.assertEqual(set(files_of(archive)), EXPECTED)
+        said = self.fixture.said(archive)
+        self.assertEqual((said["variant"], said["inputs"]), ("asan", self.fixture.inputs("asan")))
+
     def test_a_missing_optional_artifact_is_left_out(self):
         (self.fixture.out / "libvulkan.so.1").unlink()
         self.assertEqual(set(files_of(self.fixture.pack())), EXPECTED - {"libvulkan.so.1"})
@@ -1568,6 +1580,20 @@ class WindowsPackTest(unittest.TestCase):
         self.assertEqual(set(pack.LEFT_OUT_ON_WINDOWS), {"d3dcompiler_47.dll", "Logo.png", "SmallLogo.png"})
         self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED | ARCHIVE_LICENSES)
 
+    def test_packs_an_asan_build_with_llvms_asan_runtime(self):
+        self.fixture.write(self.fixture.out / pack.ASAN_RUNTIME, b"the runtime")
+        self.fixture.write_windows_deps(WINDOWS_MADE | {pack.ASAN_RUNTIME})
+        self.fixture.record(variant="asan")
+        archive = self.fixture.pack(variant="asan")
+        self.assertEqual(set(files_of(archive)), WINDOWS_EXPECTED | ARCHIVE_LICENSES | {pack.ASAN_RUNTIME})
+        self.assertEqual(self.fixture.said(archive)["variant"], "asan")
+
+    def test_refuses_an_asan_build_whose_runtime_its_dependencies_name_but_it_lacks(self):
+        self.fixture.write_windows_deps(WINDOWS_MADE | {pack.ASAN_RUNTIME})
+        self.fixture.record(variant="asan")
+        with self.assertRaisesRegex(pack.PackError, f"has no {pack.ASAN_RUNTIME}, which chrome's runtime dependencies name"):
+            self.fixture.pack(variant="asan")
+
     def test_release_pack_requires_the_windows_capture(self):
         (self.fixture.out / "xrio-source-manifest.json").unlink()
         with self.assertRaisesRegex(pack.PackError, "xrio-source-manifest.json"):
@@ -2020,9 +2046,16 @@ TESTS_SOURCE = {
 # Google's internal plugin tests, which the history holds as a repository of
 # their own below a folder the binaries name.
 PLUGIN = "content/test/data/plugin"
-# The source tree's paths the binaries name: a folder, a file, and the tests'
-# locations, which a hook of Chromium's DEPS writes and history does not hold.
-TESTS_SOURCE_DEPS = ["../../content/test/data/", "../../testing/test_env.py", "../../testing/location_tags.json"]
+# The source tree's paths the binaries name: a folder, a file, the tests'
+# locations, which a hook of Chromium's DEPS writes and history does not hold,
+# and three of LLVM's, which an ASan build's tests name and DEPS downloads.
+LLVM_DEPS = [
+    "third_party/llvm-build/Release+Asserts/bin/llvm-symbolizer",
+    "third_party/llvm-build/Release+Asserts/bin/llvm-symbolizer.exe",
+    "third_party/llvm-build/Release+Asserts/lib/clang/24/lib/windows/clang_rt.asan_dynamic-x86_64.dll",
+]
+TESTS_SOURCE_DEPS = ["../../content/test/data/", "../../testing/test_env.py", "../../testing/location_tags.json",
+                     *(f"../../{name}" for name in LLVM_DEPS)]
 TESTS_FOLDER = "out/xrio-win-release"
 # What the bundle holds: the binaries and what their dependencies name, less
 # the symbols and Microsoft's files, with the source tree's files, its links
@@ -2038,7 +2071,7 @@ TESTS_EXPECTED = {
 TESTS_LEFT_OUT = {
     "content_unittests.exe.pdb": "symbols", "gen/data/deep/b.js.pdb": "symbols",
     "DbgHelp.dll": "Microsoft's", "d3dcompiler_47.dll": "Microsoft's", "msdia140.dll": "Microsoft's",
-    PLUGIN: "source", "testing/location_tags.json": "source",
+    PLUGIN: "source", "testing/location_tags.json": "source", **{name: "source" for name in LLVM_DEPS},
     **{name: "link" for name, (mode, _) in TESTS_SOURCE.items() if mode == "120000"},
 }
 

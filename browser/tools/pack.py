@@ -14,10 +14,12 @@ SRC is the src directory of the Chromium checkout the build was made from,
 with git on PATH, and depot_tools' gn for a Linux build; REPO the copy of
 this repository whose browser/ it was made from; OUT the build's output
 directory; ARCHIVE the .tar.xz to write, which must not exist. VARIANT is
-release, the default, or dcheck, the browser/args file the build was made
-with: no user gets a DCHECK build, but infra/ci-runner/stage-browser.sh
-stages each build CI tests as it unpacks it from its archive, so that
-pack.py alone decides what a stage holds and how its binaries are stripped.
+release, the default, dcheck or asan, the browser/args file the build was
+made with: no user gets a DCHECK or ASan build, but
+infra/ci-runner/stage-browser.sh stages each build CI tests as it unpacks it
+from its archive, so that pack.py alone decides what a stage holds and how
+its binaries are stripped, and a Windows ASan build is packed for its run on
+a hosted Windows runner.
 
 For releases, use --require-inventory with the capture from build.sh
 --source-manifest. Windows release archives always require that capture.
@@ -145,8 +147,8 @@ whether it ships fonts, and the generated files that must be no newer than
 the record.
 
 The archive's xrio-build.json gives the build's Chromium version, its
-variant, by which the release list's writer refuses a DCHECK build's
-archive, those inputs, the Persona schema its library is in, the
+variant, by which the release list's writer refuses a DCHECK or ASan
+build's archive, those inputs, the Persona schema its library is in, the
 schemaVersion every device of it gives, which the list says of the archive
 so that a release that reads another schema is told so before it downloads
 the archive, and the archive's identifier: a hash of those inputs and of
@@ -348,6 +350,10 @@ INSTALLER = "chrome/installer/linux/common/installer.py"
 # Chromium's list of what its Windows installer installs, and its archive
 # step's script, which gn gen gives the list's sections to take for a build.
 RELEASE_LIST = "chrome/installer/mini_installer/chrome.release"
+
+# LLVM's AddressSanitizer runtime, which a Windows ASan build's chrome loads
+# and its runtime dependencies name; it is LLVM's, not Microsoft's.
+ASAN_RUNTIME = "clang_rt.asan_dynamic-x86_64.dll"
 ARCHIVE_STEP = "../../chrome/tools/build/win/create_installer_archive.py"
 
 # What Chromium's Windows installer list names that the archive leaves out,
@@ -411,6 +417,14 @@ NOT_IN_SOURCE_HISTORY = {
     "checks out only with checkout_src_internal, which no checkout of Xrio Browser's sets",
     "testing/location_tags.json": "the tests' locations for Chromium's results service, which a hook of its DEPS "
     "writes and only the harness that uploads results reads (testing/test.gni's tests_have_location_tags)",
+    # An ASan build's tests name these three of LLVM's, which Chromium's DEPS
+    # downloads rather than its history holding them.
+    "third_party/llvm-build/Release+Asserts/bin/llvm-symbolizer": "LLVM's symbolizer for the Linux host that built "
+    "the bundle, where a report is symbolized, against symbols no bundle holds",
+    "third_party/llvm-build/Release+Asserts/bin/llvm-symbolizer.exe": "LLVM's symbolizer for Windows, of no use "
+    "without the symbols no bundle holds: a report is symbolized on the host that built the bundle",
+    "third_party/llvm-build/Release+Asserts/lib/clang/24/lib/windows/clang_rt.asan_dynamic-x86_64.dll": "LLVM's ASan "
+    "runtime as the toolchain keeps it, whose copy in the output directory the bundle holds",
 }
 
 # Why the test bundle goes without each symbolic link the source's history
@@ -695,6 +709,14 @@ def windows_files(src, out, record):
         if not path.is_file():
             raise PackError(f"{out} has no {name}, which this build makes and Chromium's installer list names")
         files[name] = File(path, EXECUTABLE if name.endswith((".exe", ".dll")) else REGULAR)
+    # An ASan build's chrome loads LLVM's ASan runtime, which chrome's runtime
+    # dependencies name and Chromium's installer list does not; no other
+    # build's dependencies name it.
+    if ASAN_RUNTIME in made:
+        path = out / ASAN_RUNTIME
+        if not path.is_file():
+            raise PackError(f"{out} has no {ASAN_RUNTIME}, which chrome's runtime dependencies name")
+        files[ASAN_RUNTIME] = File(path, EXECUTABLE)
     # A list that names chrome.exe and chrome.dll has either refused above
     # when it lacks one; this holds for the English locale, which a wildcard
     # names, and for a list that stops naming either.
@@ -2721,7 +2743,7 @@ def main(arguments):
             description="Pack a Windows build's native test binaries, with what they need to run.",
         )
         parser.add_argument(
-            "--variant", choices=("release", "dcheck"), default="release", help="the browser/args file the build was made with"
+            "--variant", choices=("release", "dcheck", "asan"), default="release", help="the browser/args file the build was made with"
         )
         parser.add_argument("src", type=Path, help="the src directory of the Chromium checkout, with git on PATH")
         parser.add_argument("repo", type=Path, help="the copy of this repository the build was made from")
@@ -2765,7 +2787,7 @@ def main(arguments):
     inventory_mode.add_argument("--inventory-only", action="store_true", help="print the findings without packing")
     parser.add_argument(
         "--variant",
-        choices=("release", "dcheck"),
+        choices=("release", "dcheck", "asan"),
         default="release",
         help="the browser/args file the build was made with",
     )
