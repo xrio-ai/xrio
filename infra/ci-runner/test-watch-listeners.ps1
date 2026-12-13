@@ -42,6 +42,9 @@
 #    names those sends.
 # 17. a job's line names its process's start and command line, and its
 #    parent's id and command line, from the table read before the stop.
+# 18. a reading Windows cancels while the runner is busy ("Call was
+#    canceled by the message filter") is read again once a second later,
+#    and any other failure, or a second cancelled call, ends the sampler.
 # A process given a stopped process's id has no case here, since Windows does
 # not do that on cue.
 #
@@ -562,6 +565,32 @@ $functions = & {
     $added = Get-JobDetail $case.Process $case.Parent $read
     if ($added -ne $case.Expected) { $found += "a job's detail, $($case.What): $added" }
   }
+
+  # 18. A reading Windows cancels while the runner is busy is read again
+  # once; any other failure, and a second cancelled call, is thrown.
+  $canceled = "Call was canceled by the message filter."
+  foreach ($case in @(
+      @{ What = "a cancelled call, then a reading"; Failures = @($canceled); Expected = "read"; Calls = 2 },
+      @{ What = "another failure"; Failures = @("Access is denied."); Expected = "threw: Access is denied."; Calls = 1 },
+      @{ What = "two cancelled calls"; Failures = @($canceled, $canceled); Expected = "threw: $canceled"; Calls = 2 }
+    )) {
+    $script:failures18 = [Collections.Generic.Queue[string]]::new([string[]]$case.Failures)
+    $script:calls18 = 0
+    $result = & {
+      try {
+        Invoke-Sample {
+          $script:calls18 += 1
+          if ($script:failures18.Count -gt 0) { throw [Exception]::new($script:failures18.Dequeue()) }
+          "read"
+        }
+      } catch {
+        "threw: $($_.Exception.Message)"
+      }
+    }
+    if ($result -ne $case.Expected -or $script:calls18 -ne $case.Calls) {
+      $found += "a sample, $($case.What): $result after $($script:calls18) readings"
+    }
+  }
   $found
 }
 $failures += @($functions)
@@ -570,7 +599,7 @@ if ($failures.Count -gt 0) {
   foreach ($failure in $failures) { "::error::$failure" }
   exit 1
 }
-"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading or the check's and the stop's query of the processes failed, kept the error of a sampler with no baseline, threw from the start's wait for a sampler that ended printing its error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, read the made-up chains of parents, named a sighting's process and program only for the socket's own process, set aside a resolver's socket only for sends to the runner's DNS servers alone, and named a stopped process's command line and its parent's"
+"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading or the check's and the stop's query of the processes failed, kept the error of a sampler with no baseline, threw from the start's wait for a sampler that ended printing its error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, read the made-up chains of parents, named a sighting's process and program only for the socket's own process, set aside a resolver's socket only for sends to the runner's DNS servers alone, named a stopped process's command line and its parent's, and read a cancelled call again once"
 # The cases' stops that failed, as they should, leave their exit code in
 # LASTEXITCODE, which the runner's shell would give as the step's.
 exit 0

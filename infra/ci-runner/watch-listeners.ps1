@@ -63,7 +63,8 @@
 # old one is open, which Stop-IfStarted takes before it reads the start.
 #
 # A sample that cannot read the sockets or the processes ends the sampler, and
-# writes no beat, so that the next check and the stop fail. Tests that a step
+# writes no beat, so that the next check and the stop fail; a call Windows
+# cancelled while the runner was busy is read again once first. Tests that a step
 # starts before such a failure run to their end unwatched, and the job then
 # fails; the steps after it run none. The error it ended with is kept beside
 # the record, and the check and the stop print it, even when their own query
@@ -326,6 +327,33 @@ function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [st
   }
 }
 
+# Whether $ErrorRecord, or an exception inside it, is a call Windows's
+# management service cancelled while the runner was busy: "Call was
+# canceled by the message filter", which a reading of the sockets or the
+# processes met on a loaded runner and which reading again a second later
+# gets past.
+function Test-CanceledCall($ErrorRecord) {
+  $exception = $ErrorRecord.Exception
+  while ($null -ne $exception) {
+    if ($exception.Message -like "*canceled by the message filter*") { return $true }
+    $exception = $exception.InnerException
+  }
+  $false
+}
+
+# Runs $Sample, a reading, and runs it once more a second later when it
+# fails with a cancelled call (Test-CanceledCall). Any other failure, and a
+# second one, is thrown, as any failed reading is: the sampler then ends.
+function Invoke-Sample([scriptblock]$Sample) {
+  try {
+    & $Sample
+  } catch {
+    if (-not (Test-CanceledCall $_)) { throw }
+    Start-Sleep -Seconds 1
+    & $Sample
+  }
+}
+
 # The error a sampler ended with, as it wrote it to $File, for a start, a
 # check or a stop that finds it ended or not sampling: nothing when it wrote
 # none, as when it was stopped from outside.
@@ -473,8 +501,9 @@ switch ($Command) {
       $dnsServers = Get-DnsServers
       $beats = 0
       while ($true) {
-        # A sample that fails throws before its beat, and ends the sampler.
-        Get-NewSockets $baseline $worker $since $dnsServers -Stop | Add-Content $Record
+        # A sample that fails throws before its beat, and ends the sampler,
+        # but for a cancelled call, read again once (Invoke-Sample).
+        Invoke-Sample { Get-NewSockets $baseline $worker $since $dnsServers -Stop } | Add-Content $Record
         $beats += 1
         Write-Beat "$beats $((Get-Date).ToString('o'))"
         Start-Sleep -Seconds 1
