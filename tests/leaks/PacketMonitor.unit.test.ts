@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schema, Stream } from "effect"
-import { queryIn, readPacketMonitor } from "./PacketMonitor.ts"
+import { Schema } from "effect"
+import { queriesIn, queryIn } from "./PacketMonitor.ts"
 
 const Byte = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
 const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))
@@ -13,6 +13,11 @@ const Label = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9]([A-Za-z0-9-]{0,
 const onEthernet = (source: string, port: number, id: number, type: string, name: string) =>
   `\t7C-ED-8D-89-56-BF > 12-34-56-78-9A-BC, ethertype IPv4 (0x0800), length 77: ${source}.${port} > ` +
   `192.0.2.53.53: ${id}+ ${type}? ${name}. (35)`
+
+/** How `etl2txt` heads each packet it writes, before the line that decodes it. */
+const header = (group: number) =>
+  `[00]151C.0CB4::2026-12-13 14:20:27.855315500 [Microsoft-Windows-PktMon] PktGroupId ${group}, PktNumber 1, ` +
+  "Appearance 0, Direction Tx , Type Ethernet , Component 23, Edge 1, Filter 1, OriginalSize 77, LoggedSize 77 "
 
 describe("queryIn", () => {
   it.prop(
@@ -59,34 +64,23 @@ describe("queryIn", () => {
   })
 })
 
-describe("readPacketMonitor", () => {
+describe("queriesIn", () => {
   const query = onEthernet("198.51.100.4", 55288, 24075, "A", "control.leak.test")
-  // `pktmon` prints a packet at each component it passes.
-  const lines = ["Processing...", query, query, onEthernet("198.51.100.4", 55288, 24076, "AAAA", "control.leak.test")]
 
-  it.live("gives each query once, while the capture goes on", () =>
-    Effect.gen(function*() {
-      const monitor = yield* readPacketMonitor(Stream.concat(Stream.fromIterable(lines), Stream.never))
-      yield* Effect.sleep("50 millis")
-      assert.deepStrictEqual((yield* monitor.queries).map(({ id, type }) => `${id} ${type}`), [
-        "24075 A",
-        "24076 AAAA"
-      ])
-    }).pipe(Effect.scoped))
-
-  it.live("fails once the capture has ended, rather than read a quiet machine", () =>
-    Effect.gen(function*() {
-      const monitor = yield* readPacketMonitor(Stream.fromIterable(lines))
-      yield* Effect.sleep("50 millis")
-      const failure = yield* Effect.flip(monitor.queries)
-      assert.include(failure.message, "pktmon ended while the machine was watched")
-    }).pipe(Effect.scoped))
-
-  it.live("says the last line `pktmon` printed once it has ended, as when another capture runs", () =>
-    Effect.gen(function*() {
-      const monitor = yield* readPacketMonitor(Stream.fromIterable(["Packet Monitor is already started.", ""]))
-      yield* Effect.sleep("50 millis")
-      const failure = yield* Effect.flip(monitor.queries)
-      assert.include(failure.message, "its last line: Packet Monitor is already started.")
-    }).pipe(Effect.scoped))
+  // `pktmon` records a packet at each component it passes.
+  it("gives each query once, in the order first sent, and no answer", () => {
+    const text = [
+      "[00]0BCC.1674::2026-12-13 14:20:27.729807800 [MSNT_SystemTrace] Event: Header, BufferSize: 16777216",
+      header(1),
+      query,
+      header(2),
+      query,
+      header(3),
+      onEthernet("198.51.100.4", 55288, 24076, "AAAA", "control.leak.test"),
+      header(4),
+      "\t12-34-56-78-9A-BC > 7C-ED-8D-89-56-BF, ethertype IPv4 (0x0800), length 152: 192.0.2.53.53 > " +
+      "198.51.100.4.55288: 24075 NXDomain 0/1/0 (110)"
+    ].join("\r\n")
+    assert.deepStrictEqual(queriesIn(text).map(({ id, type }) => `${id} ${type}`), ["24075 A", "24076 AAAA"])
+  })
 })

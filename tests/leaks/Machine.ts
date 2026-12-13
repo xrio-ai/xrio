@@ -3,7 +3,6 @@ import { assert } from "@effect/vitest"
 import { Duration, Effect, FileSystem, type PlatformError, type Scope } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { spawnSync } from "node:child_process"
-import { randomUUID } from "node:crypto"
 import { createSocket } from "node:dgram"
 import { promises as dns } from "node:dns"
 import { realpathSync } from "node:fs"
@@ -35,7 +34,7 @@ import {
   socketsOf,
   udpOffLoopback
 } from "./MacSockets.ts"
-import { type Query, streamPacketMonitor } from "./PacketMonitor.ts"
+import { capturePacketMonitor, type Query } from "./PacketMonitor.ts"
 import { sentBetween, sentOffLoopback } from "./Packets.ts"
 import { asFindings, poll, type Readings, untilUnchanged } from "./Poll.ts"
 import {
@@ -627,8 +626,8 @@ const asPacket = ({ application, destination, pid, protocol, source }: AuditedCo
  *   may leave the machine, nor reach a port on the loopback where none of
  *   the test's servers listens, by protocol, address and port, since the
  *   loopback is the machine's, not the test's alone;
- * - `pktmon`, Windows's own packet monitor, on port 53 alone, which prints
- *   each query's name and source port: a query is the browsers' when the
+ * - `pktmon`, Windows's own packet monitor, on port 53 alone, whose capture
+ *   gives each query's name and source port: a query is the browsers' when the
  *   audit shows one of their processes sending to port 53 from that port.
  *   Chromium sends its own queries on Windows, not through the system's
  *   resolver, whose log would not name them. A lookup over DNS-over-HTTPS
@@ -651,7 +650,7 @@ const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
   // its short (8.3) names.
   const program = realpathSync.native(executablePath)
   const isBrowser = (connection: AuditedConnection) => isProgram(connection.application, program)
-  const monitor = yield* streamPacketMonitor()
+  const monitor = yield* capturePacketMonitor()
   const since = yield* newestRecord()
   /**
    * The sockets of the processes of the browser whose process is `root`,
@@ -681,12 +680,10 @@ const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
     controls: Effect.fn("Machine.controls")(function*(controlName: string) {
       const after = yield* newestRecord()
       const queriesBefore = (yield* monitor.queries).length
-      // Through Windows's own resolver, whose DNS Client service sends the
-      // query: a resolver in this process would send it from a UDP socket on
-      // every address, which a check's listener watch stops the process for.
-      // A name of its own each time, which Windows's cache cannot answer.
-      const queried = `${randomUUID()}.${controlName}`
-      yield* Effect.promise(() => dns.lookup(queried, { family: 4 }).catch(() => undefined))
+      // Straight to the machine's resolvers, past Windows's cache, which
+      // would answer a name an earlier case looked up without a query. The
+      // audit records no send of Windows's own resolver service.
+      yield* Effect.promise(() => new dns.Resolver().resolve4(controlName).catch(() => undefined))
       const seen = Effect.gen(function*() {
         return {
           queries: (yield* monitor.queries).slice(queriesBefore),
@@ -696,19 +693,17 @@ const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
       const recorded = yield* readUntil(
         Effect.map(
           seen,
-          ({ ports, queries }) => queriesFrom(queries, ports).some((query) => query.name === queried)
+          ({ ports, queries }) => queriesFrom(queries, ports).some((query) => query.name === controlName)
         )
       )
       if (!recorded) {
-        // What each witness read, so that the failure says which one missed
-        // it, and pktmon's counters, which say whether its capture saw packets.
+        // What each witness read, so that the failure says which one missed it.
         const { ports, queries } = yield* seen
-        const counters = yield* Effect.orElseSucceed(output("pktmon", ["counters"]), () => "unreadable")
         assert.fail(
-          `No record of the test's own query for ${queried} from a port the audit saw send to port 53: ` +
+          `No record of the test's own query for ${controlName} from a port the audit saw send to port 53: ` +
             `pktmon read ${
               JSON.stringify(queries.map(({ name, sourcePort, type }) => `${type}? ${name} from ${sourcePort}`))
-            }, the audit read sends from ${JSON.stringify([...ports])}; pktmon's counters: ${counters.trim()}`
+            }, the audit read sends from ${JSON.stringify([...ports])}`
         )
       }
       yield* Effect.scoped(Effect.gen(function*() {
@@ -786,8 +781,8 @@ const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
 
 /**
  * The witnesses of this system, for the browser `XRIO_BROWSER_PATH` names:
- * on macOS they read the system log, and on Windows `pktmon`, from now
- * until the scope closes.
+ * on macOS they read the system log, and on Windows `pktmon`'s capture, from
+ * now until the scope closes.
  */
 export const machineHere = Effect.fn("Machine.machineHere")(function*() {
   if (process.platform === "linux") return linux
