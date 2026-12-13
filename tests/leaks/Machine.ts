@@ -15,6 +15,7 @@ import {
   counts,
   LeakSetupError,
   listenOn,
+  readUntil,
   resolverQueries,
   resolversListen,
   searchDomains,
@@ -682,15 +683,28 @@ const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
       // Straight to the machine's resolvers, past Windows's cache, which
       // would answer a name an earlier case looked up without a query.
       yield* Effect.promise(() => new dns.Resolver().resolve4(controlName).catch(() => undefined))
-      yield* until(
-        Effect.gen(function*() {
-          const ports = lookupPorts(yield* connectionsSince(after))
-          return queriesFrom((yield* monitor.queries).slice(queriesBefore), ports).some((query) =>
-            query.name === controlName
-          )
-        }),
-        `pktmon's record of the test's own query for ${controlName}, from a port the audit saw it send from`
+      const seen = Effect.gen(function*() {
+        return {
+          queries: (yield* monitor.queries).slice(queriesBefore),
+          ports: lookupPorts(yield* connectionsSince(after))
+        }
+      })
+      const recorded = yield* readUntil(
+        Effect.map(
+          seen,
+          ({ ports, queries }) => queriesFrom(queries, ports).some((query) => query.name === controlName)
+        )
       )
+      if (!recorded) {
+        // What each witness read, so that the failure says which one missed it.
+        const { ports, queries } = yield* seen
+        assert.fail(
+          `No record of the test's own query for ${controlName} from a port the audit saw send to port 53: ` +
+            `pktmon read ${
+              JSON.stringify(queries.map(({ name, sourcePort, type }) => `${type}? ${name} from ${sourcePort}`))
+            }, the audit read sends from ${JSON.stringify([...ports])}`
+        )
+      }
       yield* Effect.scoped(Effect.gen(function*() {
         yield* joinControlGroup()
         yield* until(
