@@ -462,15 +462,19 @@ const sessionsRemoved = Effect.fn("PhoneHome.sessionsRemoved")(
 )
 
 /**
- * Where `storedShares` must find the shared file, in each browser. Where
- * Chromium offers Web Share, the share stores it while the share waits: a
- * Session's, in that Session's own directory and nowhere in the regular
- * profile's, and the regular profile's in its own. Once the Session has
- * closed, nothing of its share is left, since a Session's directory is
- * removed with it; the regular profile's stays while its profile is open.
- * On Linux, nothing is stored.
+ * Where `storedShares` must find the shared file, in each browser. On
+ * macOS, the share stores it while the share waits: a Session's, in that
+ * Session's own directory and nowhere in the regular profile's, and the
+ * regular profile's in its own. Once the Session has closed, nothing of its
+ * share is left, since a Session's directory is removed with it; the
+ * regular profile's stays while its profile is open. On Linux, which offers
+ * no Web Share, nothing is stored. Nor on Windows, where Chromium hands each
+ * file to the system as a streamed file, written from the page's data only
+ * when a share target reads it (`CreateStreamedFileAsync`, in
+ * `chrome/browser/webshare/win/share_operation.cc`), and a headless browser
+ * shows no target.
  */
-const storedAsExpected = process.platform === "linux"
+const storedAsExpected = process.platform !== "darwin"
   ? { session: { whileOpen: [], afterClosing: [] }, regular: { whileOpen: [], afterClosing: [] } }
   : {
     session: { whileOpen: [`${sessionsFolder}/<Session>/${webShareFolder}/<share>/shared.html`], afterClosing: [] },
