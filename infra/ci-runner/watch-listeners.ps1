@@ -132,7 +132,8 @@ function Test-OffLoopback([string]$Socket) {
   $address -notin $loopback
 }
 
-# Every process, by its id: its parent's id, when it started, and its program.
+# Every process, by its id: its parent's id, when it started, its program and
+# its command line.
 function Get-ProcessTable {
   $table = @{}
   Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {
@@ -141,9 +142,30 @@ function Get-ProcessTable {
       Started = $_.CreationDate
       Program = $_.ExecutablePath
       Name = [IO.Path]::GetFileNameWithoutExtension($_.Name)
+      CommandLine = $_.CommandLine
     }
   }
   $table
+}
+
+# What a job's sighting adds about its process, so that a process the watch
+# stops is named whatever it was: when it started, its command line, and its
+# parent's id and command line, all from the table read before the stop. Its
+# entry is $Process, read as Get-SocketProcess reads it, so nothing is added
+# where that entry is not the socket's process; the parent's entry, $Parent,
+# is taken only if it started before its child, as an id Windows gave to a
+# new process would not.
+function Get-JobDetail($Process, $Parent, [datetime]$Read) {
+  if ($null -eq $Process -or $Process.Started -gt $Read) { return "" }
+  $command = if ($Process.CommandLine) { $Process.CommandLine } else { "(command line not read)" }
+  $parentCommand = if ($null -eq $Parent -or $Parent.Started -gt $Process.Started) {
+    "(ended)"
+  } elseif ($Parent.CommandLine) {
+    $Parent.CommandLine
+  } else {
+    "(command line not read)"
+  }
+  ", started $($Process.Started.ToUniversalTime().ToString('o')), command line: $command, parent $($Process.Parent): $parentCommand"
 }
 
 # The folders of the job's, each ending in its separator, so that a folder is
@@ -263,11 +285,12 @@ function Get-ResolverSends([string]$Socket, [int]$Id, [datetime]$Since, [string[
 
 # The sockets off loopback that the baseline does not hold, each with its
 # process's name, its program's path and whether it is the job's, as lines for
-# the record; with -Stop, each process of the job's among them is stopped, but
-# for a resolver's socket, which is set aside on its own line with its sends
-# (Get-ResolverSends). The path tells apart processes of one name, as two
-# browsers' "chrome"; both come from one entry of the process table, and only
-# from the socket's own process (Get-SocketProcess).
+# the record, a job's with what Get-JobDetail adds; with -Stop, each process of
+# the job's among them is stopped, but for a resolver's socket, which is set
+# aside on its own line with its sends (Get-ResolverSends). The path tells
+# apart processes of one name, as two browsers' "chrome"; both come from one
+# entry of the process table, and only from the socket's own process
+# (Get-SocketProcess).
 function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [string[]]$DnsServers, [switch]$Stop) {
   $readAt = @{}
   $new = @(Get-Sockets $readAt | Where-Object { (Test-OffLoopback $_) -and $_ -notin $Baseline })
@@ -282,7 +305,9 @@ function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [st
         "resolver $socket $process, set aside: it sent only to the runner's DNS servers, $sends"
         continue
       }
-      "job $socket $process"
+      $entry = $processes[$id]
+      $parent = if ($null -ne $entry) { $processes[$entry.Parent] }
+      "job $socket $process$(Get-JobDetail $entry $parent $readAt[$socket])"
       if ($Stop -and $processes.ContainsKey($id)) { Stop-SameProcess $id $processes[$id].Started | Out-Null }
     } else {
       "other $socket $process"

@@ -39,6 +39,8 @@
 # 16. a UDP socket of the job's on every address is set aside only when every
 #    connection the audit records on its port is a send to port 53 of the
 #    runner's DNS servers, on a line that names those sends.
+# 17. a job's line names its process's start and command line, and its
+#    parent's id and command line, from the table read before the stop.
 # A process given a stopped process's id has no case here, since Windows does
 # not do that on cue.
 #
@@ -504,21 +506,25 @@ $functions = & {
   function Get-NetTCPConnection {
     [CmdletBinding()] param([string]$State)
   }
+  $workerStarted = (Get-Date).AddHours(-1)
+  $browserStarted = (Get-Date).AddMinutes(-1)
   function Get-ProcessTable {
     @{
-      1 = @{ Parent = 0; Started = (Get-Date).AddHours(-1); Program = "C:\Runner\Runner.Worker.exe"; Name = "Runner.Worker" }
-      4242 = @{ Parent = 1; Started = (Get-Date).AddMinutes(-1); Program = "C:\Tools\browser.exe"; Name = "browser" }
+      1 = @{ Parent = 0; Started = $workerStarted; Program = "C:\Runner\Runner.Worker.exe"; Name = "Runner.Worker"; CommandLine = "Runner.Worker.exe spawnclient" }
+      4242 = @{ Parent = 1; Started = $browserStarted; Program = "C:\Tools\browser.exe"; Name = "browser"; CommandLine = "browser.exe --type=utility" }
     }
   }
+  # What a job's line adds about process 4242: its start, its command line and its parent's.
+  $detail = ", started $($browserStarted.ToUniversalTime().ToString('o')), command line: browser.exe --type=utility, parent 1: Runner.Worker.exe spawnclient"
   $toDns = @{ Outbound = $true; Address = "192.0.2.53"; Port = 53 }
   foreach ($case in @(
       @{ What = "sends to the runner's DNS server alone"; Address = "0.0.0.0"; Audited = @($toDns, $toDns); Expected = "resolver udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe, set aside: it sent only to the runner's DNS servers, 192.0.2.53:53 (2)" },
       @{ What = "the same on IPv6's every address"; Address = "::"; Audited = @($toDns); Expected = "resolver udp :::53800 pid 4242 browser C:\Tools\browser.exe, set aside: it sent only to the runner's DNS servers, 192.0.2.53:53 (1)" },
-      @{ What = "a send elsewhere beside its lookups"; Address = "0.0.0.0"; Audited = @($toDns, @{ Outbound = $true; Address = "198.51.100.7"; Port = 3478 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe" },
-      @{ What = "a lookup to a server not the runner's"; Address = "0.0.0.0"; Audited = @(@{ Outbound = $true; Address = "198.51.100.53"; Port = 53 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe" },
-      @{ What = "a receive"; Address = "0.0.0.0"; Audited = @($toDns, @{ Outbound = $false; Address = "192.0.2.53"; Port = 53 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe" },
-      @{ What = "one address, not every one"; Address = "198.51.100.4"; Audited = @($toDns); Expected = "job udp 198.51.100.4:53800 pid 4242 browser C:\Tools\browser.exe" },
-      @{ What = "no send recorded"; Address = "0.0.0.0"; Audited = @(); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe" }
+      @{ What = "a send elsewhere beside its lookups"; Address = "0.0.0.0"; Audited = @($toDns, @{ Outbound = $true; Address = "198.51.100.7"; Port = 3478 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe$detail" },
+      @{ What = "a lookup to a server not the runner's"; Address = "0.0.0.0"; Audited = @(@{ Outbound = $true; Address = "198.51.100.53"; Port = 53 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe$detail" },
+      @{ What = "a receive"; Address = "0.0.0.0"; Audited = @($toDns, @{ Outbound = $false; Address = "192.0.2.53"; Port = 53 }); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe$detail" },
+      @{ What = "one address, not every one"; Address = "198.51.100.4"; Audited = @($toDns); Expected = "job udp 198.51.100.4:53800 pid 4242 browser C:\Tools\browser.exe$detail" },
+      @{ What = "no send recorded"; Address = "0.0.0.0"; Audited = @(); Expected = "job udp 0.0.0.0:53800 pid 4242 browser C:\Tools\browser.exe$detail" }
     )) {
     $address = $case.Address
     $audited = $case.Audited
@@ -535,6 +541,24 @@ $functions = & {
     }
   }
   Remove-Item Function:\Get-NetTCPConnection, Function:\Get-NetUDPEndpoint, Function:\Get-ProcessTable, Function:\Get-AuditedConnections
+
+  # 17. What a job's line adds about its process: its start, its command line
+  # and its parent's, only where the entry is the socket's own process, and the
+  # parent's only where the parent started before it.
+  $read = [datetime]"2026-12-13T12:00:00Z"
+  $child = @{ Parent = 7; Started = $read.AddSeconds(-5); CommandLine = "chrome.exe --type=utility" }
+  $details = @(
+    @{ What = "its process and its parent"; Process = $child; Parent = @{ Started = $read.AddMinutes(-1); CommandLine = "chrome.exe" }; Expected = ", started 2026-12-13T11:59:55.0000000Z, command line: chrome.exe --type=utility, parent 7: chrome.exe" },
+    @{ What = "a parent's id given to a later process"; Process = $child; Parent = @{ Started = $read.AddSeconds(-1); CommandLine = "other.exe" }; Expected = ", started 2026-12-13T11:59:55.0000000Z, command line: chrome.exe --type=utility, parent 7: (ended)" },
+    @{ What = "an ended parent"; Process = $child; Parent = $null; Expected = ", started 2026-12-13T11:59:55.0000000Z, command line: chrome.exe --type=utility, parent 7: (ended)" },
+    @{ What = "a command line not read"; Process = @{ Parent = 7; Started = $read.AddSeconds(-5); CommandLine = $null }; Parent = $null; Expected = ", started 2026-12-13T11:59:55.0000000Z, command line: (command line not read), parent 7: (ended)" },
+    @{ What = "a process given the id after the reading"; Process = @{ Parent = 7; Started = $read.AddSeconds(1); CommandLine = "other.exe" }; Parent = $null; Expected = "" },
+    @{ What = "no process of the id"; Process = $null; Parent = $null; Expected = "" }
+  )
+  foreach ($case in $details) {
+    $added = Get-JobDetail $case.Process $case.Parent $read
+    if ($added -ne $case.Expected) { $found += "a job's detail, $($case.What): $added" }
+  }
   $found
 }
 $failures += @($functions)
@@ -543,7 +567,7 @@ if ($failures.Count -gt 0) {
   foreach ($failure in $failures) { "::error::$failure" }
   exit 1
 }
-"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading or the check's and the stop's query of the processes failed, kept the error of a sampler with no baseline, threw from the start's wait for a sampler that ended printing its error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, read the made-up chains of parents, named a sighting's process and program only for the socket's own process, and set aside a resolver's socket only for sends to the runner's DNS servers alone"
+"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading or the check's and the stop's query of the processes failed, kept the error of a sampler with no baseline, threw from the start's wait for a sampler that ended printing its error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, read the made-up chains of parents, named a sighting's process and program only for the socket's own process, set aside a resolver's socket only for sends to the runner's DNS servers alone, and named a stopped process's command line and its parent's"
 # The cases' stops that failed, as they should, leave their exit code in
 # LASTEXITCODE, which the runner's shell would give as the step's.
 exit 0
