@@ -52,6 +52,8 @@ export const queriesIn = (text: string): ReadonlyArray<Query> => {
  * `pktmon` keeps one capture and one list of filters for the whole machine,
  * so this replaces any filters with its own, and stops the capture and
  * removes them as the scope closes; a capture left running fails its start.
+ * Run on one's own Windows machine, it removes the filters saved there for
+ * any other capture, as it starts.
  * Its file is read rather than its real-time output, which on a check's
  * runner, after other tests' browsers, gave no packet its counters showed it
  * had captured. Its event session writes its file each second, by a flush

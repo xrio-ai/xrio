@@ -113,7 +113,9 @@ export const windowsProcesses = Effect.fn("WindowsSockets.windowsProcesses")(fun
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | " +
+      // A read that fails, as Windows cancels one on a busy runner, ends the
+      // command with an error, not with an empty list of processes.
+      "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -ErrorAction Stop | " +
       "Select-Object ProcessId, ParentProcessId, Name, CommandLine)"
     ])
   )
