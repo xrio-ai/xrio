@@ -11,6 +11,7 @@ import { createServer, type Server } from "node:https"
 import type { Server as NetServer, Socket } from "node:net"
 import { sendExecutable } from "../Executable.ts"
 import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
+import { removeProfile } from "../parity/Launch.ts"
 import { start } from "../reference/Browsers.ts"
 import { endsOf, key as connectionKey } from "../reference/Connection.ts"
 import { canonicalAddress, interfaceAddressList } from "./Addresses.ts"
@@ -125,7 +126,12 @@ export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*
     webRtcPolicy: launch.webRtcPolicy ?? "disable_non_proxied_udp",
     environment: Browser.environmentFrom(process.env)
   }
-  const userDataDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: "xrio-leaks-" })
+  // Removed as the parity launcher removes a profile: on Windows, a file the
+  // browser wrote as it closed can still be held for a moment after it exits.
+  const userDataDir = yield* Effect.acquireRelease(
+    (yield* FileSystem.FileSystem).makeTempDirectory({ prefix: "xrio-leaks-" }),
+    (directory) => Effect.orDie(removeProfile(directory))
+  )
   yield* Browser.prepareUserDataDir(userDataDir)
   const started: Started = {
     ...(yield* start(

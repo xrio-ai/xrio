@@ -520,6 +520,15 @@ const usePage = Effect.fn("PhoneHome.usePage")(function*(
     )
     yield* evaluate(page, `document.querySelector("#${form}").requestSubmit()`)
     yield* until(() => isSubmitted(form), `the ${form} form's submission`)
+    // The page's own load of the answer too, or it can land after the next
+    // navigation starts, which then reports the answer, not the form.
+    yield* until(
+      page.send("Runtime.evaluate", { expression: "location.pathname", returnByValue: true }).pipe(
+        Effect.map(({ result }) => result.value === "/submitted"),
+        Effect.orElseSucceed(() => false)
+      ),
+      `the ${form} form's answer loaded in the page`
+    )
   }
   yield* Page.navigate(page, url, { maxWait: Duration.seconds(30), until: "load" })
   yield* typeInto(connection, page, "#typed", typed)
