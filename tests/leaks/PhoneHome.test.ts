@@ -84,6 +84,14 @@ const autofillHost = "content-autofill.googleapis.com"
  */
 const watchedFor = Duration.seconds(90)
 
+/**
+ * How long a browser gets to exit after `Browser.close`. On a hosted
+ * Windows runner's two processors, with the case's three browsers and the
+ * machine's witnesses running, one took more than 15 seconds; a browser that
+ * has not exited by this bound is a finding, by its name.
+ */
+const exitBound = Duration.seconds(60)
+
 /** What the test types into each of the page's forms, by field. */
 const forms = {
   address: { name: "Jane Doe", email: "jane@example.com", street: "1 Main Street", city: "Springfield", zip: "12345" },
@@ -698,7 +706,15 @@ const runBrowser = Effect.fn("PhoneHome.runBrowser")(
     const connected = yield* connecting.stop
     const navigated = yield* httpsNavigations(browser.connection)
     yield* browser.connection.send("Browser.close").pipe(Effect.ignore)
-    const exitCode = yield* browser.exitCode.pipe(Effect.timeout("15 seconds"))
+    const closed = Date.now()
+    const exitCode = yield* browser.exitCode.pipe(
+      Effect.timeoutOrElse({
+        duration: exitBound,
+        orElse: () =>
+          Effect.die(`The ${name} browser did not exit within ${Duration.format(exitBound)} of Browser.close`)
+      }),
+      Effect.tap(() => Effect.logInfo(`The ${name} browser exited ${Date.now() - closed} ms after Browser.close`))
+    )
     const reading = Destinations.read(yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(netLog)))
     return { name, used, netLog: reading, listened, connected, sharesLeft, navigated, exitCode }
   },
