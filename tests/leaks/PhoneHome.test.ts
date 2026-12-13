@@ -778,10 +778,11 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  *   network service's NetLog starts, no socket of the browser's processes
  *   may listen off the loopback, read every 250 milliseconds, and no
  *   multicast group may be joined, as discovery of devices on the local
- *   network would do; and on macOS, where the loopback is the Mac's and not
- *   the test's alone, no packet may reach a port on it that none of the
- *   test's servers listens on, no socket may be connected to a host off
- *   it, and no background download may be started for the browser.
+ *   network would do; and on macOS and Windows, where the loopback is the
+ *   machine's and not the test's alone, no packet may reach a port on it
+ *   that none of the test's servers listens on, and no socket may be
+ *   connected to a host off it; and on macOS, no background download may
+ *   be started for the browser.
  *
  * On Linux the browsers run in a network namespace from `network.sh`, which
  * only the test uses. On macOS and Windows they run on the machine's own
