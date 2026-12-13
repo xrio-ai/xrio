@@ -126,11 +126,17 @@ export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*
     webRtcPolicy: launch.webRtcPolicy ?? "disable_non_proxied_udp",
     environment: Browser.environmentFrom(process.env)
   }
-  // Removed as the parity launcher removes a profile: on Windows, a file the
-  // browser wrote as it closed can still be held for a moment after it exits.
+  // Removed once the browser has exited, as the parity launcher removes a
+  // profile: the close only asks the browser to close, and on Windows its
+  // files stay held until it exits, which took a browser 32 s on a hosted
+  // runner, and a file it wrote as it closed can still be held a moment after.
+  let exited: Effect.Effect<unknown, unknown> = Effect.void
   const userDataDir = yield* Effect.acquireRelease(
     (yield* FileSystem.FileSystem).makeTempDirectory({ prefix: "xrio-leaks-" }),
-    (directory) => Effect.orDie(removeProfile(directory))
+    (directory) =>
+      Effect.ignore(Effect.timeout(Effect.suspend(() => exited), exitBound)).pipe(
+        Effect.andThen(Effect.orDie(removeProfile(directory)))
+      )
   )
   yield* Browser.prepareUserDataDir(userDataDir)
   const started: Started = {
@@ -147,6 +153,7 @@ export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*
     )),
     userDataDir
   }
+  exited = started.exitCode
   return started
 })
 
@@ -198,6 +205,13 @@ export const evaluate = Effect.fn("Fixtures.evaluate")(
 
 /** How long `readUntil` and `until` wait for what they read to hold. */
 const untilBound = Duration.seconds(10)
+
+/**
+ * How long a browser gets to exit once it is asked to close. On a hosted
+ * Windows runner's two processors, with the phone-home case's three browsers
+ * and the machine's witnesses running, one took 32 seconds.
+ */
+export const exitBound = Duration.seconds(60)
 
 /**
  * Reads `ready` every 100 milliseconds until it gives true, for at most
