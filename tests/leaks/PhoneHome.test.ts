@@ -1057,6 +1057,10 @@ layer(
               feature !== "AutofillServerCommunication"
             )
           },
+          // On Windows, over TCP: the request leaves the machine there, and its
+          // QUIC socket on every address would read to the listener watch as
+          // one that listens, which Windows lists without its far end.
+          ...(process.platform === "win32" ? { switches: ["--disable-quic"] } : {}),
           watch: machine.cutsOff ? 0 : ({ connected }) => Effect.map(connected, ({ found }) => found.length > 0)
         })
         return { asking: run, sentForAutofill: yield* watch.sent }
