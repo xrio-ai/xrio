@@ -21,6 +21,12 @@
 #                                        sampler had ended or had not sampled
 #                                        within 15 s before the stop
 #
+# A UDP socket of the job's on every address whose every connection the
+# Filtering Platform's audit records is a send to port 53 of the runner's own
+# DNS servers is a resolver's, not a listener's, and is set aside on a line of
+# its own (Get-ResolverSends). The audit is the job's to turn on; where it is
+# off, such a socket stops the job as any other.
+#
 # Dot-sourced (". watch-listeners.ps1"), it defines its functions and does
 # nothing else, for test-watch-listeners.ps1.
 #
@@ -57,7 +63,8 @@
 # old one is open, which Stop-IfStarted takes before it reads the start.
 #
 # A sample that cannot read the sockets or the processes ends the sampler, and
-# writes no beat, so that the next check and the stop fail. Tests that a step
+# writes no beat, so that the next check and the stop fail; a call Windows
+# cancelled while the runner was busy is read again once first. Tests that a step
 # starts before such a failure run to their end unwatched, and the job then
 # fails; the steps after it run none. The error it ended with is kept beside
 # the record, and the check and the stop print it, even when their own query
@@ -126,7 +133,8 @@ function Test-OffLoopback([string]$Socket) {
   $address -notin $loopback
 }
 
-# Every process, by its id: its parent's id, when it started, and its program.
+# Every process, by its id: its parent's id, when it started, its program and
+# its command line.
 function Get-ProcessTable {
   $table = @{}
   Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {
@@ -135,9 +143,30 @@ function Get-ProcessTable {
       Started = $_.CreationDate
       Program = $_.ExecutablePath
       Name = [IO.Path]::GetFileNameWithoutExtension($_.Name)
+      CommandLine = $_.CommandLine
     }
   }
   $table
+}
+
+# What a job's sighting adds about its process, so that a process the watch
+# stops is named whatever it was: when it started, its command line, and its
+# parent's id and command line, all from the table read before the stop. Its
+# entry is $Process, read as Get-SocketProcess reads it, so nothing is added
+# where that entry is not the socket's process; the parent's entry, $Parent,
+# is taken only if it started before its child, as an id Windows gave to a
+# new process would not.
+function Get-JobDetail($Process, $Parent, [datetime]$Read) {
+  if ($null -eq $Process -or $Process.Started -gt $Read) { return "" }
+  $command = if ($Process.CommandLine) { $Process.CommandLine } else { "(command line not read)" }
+  $parentCommand = if ($null -eq $Parent -or $Parent.Started -gt $Process.Started) {
+    "(ended)"
+  } elseif ($Parent.CommandLine) {
+    $Parent.CommandLine
+  } else {
+    "(command line not read)"
+  }
+  ", started $($Process.Started.ToUniversalTime().ToString('o')), command line: $command, parent $($Process.Parent): $parentCommand"
 }
 
 # The folders of the job's, each ending in its separator, so that a folder is
@@ -204,13 +233,77 @@ function Stop-IfStarted($Process, [datetime]$Started) {
   }
 }
 
+# The runner's own DNS servers, to which a resolver's socket may send
+# (Get-ResolverSends).
+function Get-DnsServers {
+  @(Get-DnsClientServerAddress -ErrorAction Stop | ForEach-Object { $_.ServerAddresses })
+}
+
+# The UDP connections the audit recorded since $Since by process $Id with
+# port $Port at either end, each as its direction, its source port, and its
+# far end's address and port: the Filtering Platform's event 5156, which a
+# job turns on with auditpol, and none where it is off. Either end, so that
+# a receive counts whichever of its ends the event gives as the socket's.
+function Get-AuditedConnections([int]$Port, [int]$Id, [datetime]$Since) {
+  $query = "*[System[EventID=5156 and TimeCreated[@SystemTime>='$($Since.ToUniversalTime().ToString("o"))']] and " +
+    "EventData[Data[@Name='ProcessID']='$Id' and Data[@Name='Protocol']='17' and " +
+    "(Data[@Name='SourcePort']='$Port' or Data[@Name='DestPort']='$Port')]]"
+  try {
+    $events = @(Get-WinEvent -LogName Security -FilterXPath $query -ErrorAction Stop)
+  } catch {
+    if ($_.FullyQualifiedErrorId -like "NoMatchingEventsFound*") { return }
+    throw
+  }
+  foreach ($event in $events) {
+    $data = @{}
+    foreach ($item in ([xml]$event.ToXml()).Event.EventData.Data) { $data[$item.Name] = $item.'#text' }
+    # The event's code for an outbound connection.
+    @{
+      Outbound = $data.Direction -eq "%%14593"
+      SourcePort = [int]$data.SourcePort
+      Address = $data.DestAddress
+      Port = [int]$data.DestPort
+    }
+  }
+}
+
+# A resolver's socket among the job's, set aside: Windows lists a UDP socket
+# without its far end, so one on every address that only sends lookups, as a
+# browser's own resolver or Node's opens, reads as one that listens. $Socket
+# of process $Id is set aside when the audit records a send from its port by
+# that process, and every connection of the socket's own it records there is
+# a send to port 53 of one of $DnsServers, the runner's own: this gives those sends, as
+# "<address>:53 (<count>)", and nothing for any other socket, nor where the
+# audit is off. The audit is read again a second later when it holds none
+# yet, since it may record a send a moment after the socket was read.
+function Get-ResolverSends([string]$Socket, [int]$Id, [datetime]$Since, [string[]]$DnsServers) {
+  if ($Socket -notmatch "^udp (0\.0\.0\.0|::):(\d+) ") { return }
+  $port = [int]$Matches[2]
+  # The socket's own: each send that left from its port, and each receive,
+  # whichever of its ends the event gives as the socket's; a send another
+  # socket of the process made to a far port of that number is not its own.
+  $own = { @(Get-AuditedConnections $port $Id $Since | Where-Object { -not $_.Outbound -or $_.SourcePort -eq $port }) }
+  $connections = & $own
+  if ($connections.Count -eq 0) {
+    Start-Sleep -Seconds 1
+    $connections = & $own
+  }
+  if ($connections.Count -eq 0) { return }
+  foreach ($connection in $connections) {
+    if (-not $connection.Outbound -or $connection.Port -ne 53 -or $connection.Address -notin $DnsServers) { return }
+  }
+  ($connections | Group-Object { $_.Address } | ForEach-Object { "$($_.Name):53 ($($_.Count))" }) -join ", "
+}
+
 # The sockets off loopback that the baseline does not hold, each with its
 # process's name, its program's path and whether it is the job's, as lines for
-# the record; with -Stop, each process of the job's among them is stopped. The
-# path tells apart processes of one name, as two browsers' "chrome"; both come
-# from one entry of the process table, and only from the socket's own process
+# the record, a job's with what Get-JobDetail adds; with -Stop, each process of
+# the job's among them is stopped, but for a resolver's socket, which is set
+# aside on its own line with its sends (Get-ResolverSends). The path tells
+# apart processes of one name, as two browsers' "chrome"; both come from one
+# entry of the process table, and only from the socket's own process
 # (Get-SocketProcess).
-function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [switch]$Stop) {
+function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [string[]]$DnsServers, [switch]$Stop) {
   $readAt = @{}
   $new = @(Get-Sockets $readAt | Where-Object { (Test-OffLoopback $_) -and $_ -notin $Baseline })
   if ($new.Count -eq 0) { return }
@@ -219,11 +312,45 @@ function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [sw
     $id = [int](($socket -split " ")[3])
     $process = Get-SocketProcess $processes[$id] $readAt[$socket]
     if (Test-Job $id $Worker $processes $Since) {
-      "job $socket $process"
+      $sends = Get-ResolverSends $socket $id $Since $DnsServers
+      if ($sends) {
+        "resolver $socket $process, set aside: it sent only to the runner's DNS servers, $sends"
+        continue
+      }
+      $entry = $processes[$id]
+      $parent = if ($null -ne $entry) { $processes[$entry.Parent] }
+      "job $socket $process$(Get-JobDetail $entry $parent $readAt[$socket])"
       if ($Stop -and $processes.ContainsKey($id)) { Stop-SameProcess $id $processes[$id].Started | Out-Null }
     } else {
       "other $socket $process"
     }
+  }
+}
+
+# Whether $ErrorRecord, or an exception inside it, is a call Windows's
+# management service cancelled while the runner was busy: "Call was
+# canceled by the message filter", which a reading of the sockets or the
+# processes met on a loaded runner and which reading again a second later
+# gets past.
+function Test-CanceledCall($ErrorRecord) {
+  $exception = $ErrorRecord.Exception
+  while ($null -ne $exception) {
+    if ($exception.Message -like "*canceled by the message filter*") { return $true }
+    $exception = $exception.InnerException
+  }
+  $false
+}
+
+# Runs $Sample, a reading, and runs it once more a second later when it
+# fails with a cancelled call (Test-CanceledCall). Any other failure, and a
+# second one, is thrown, as any failed reading is: the sampler then ends.
+function Invoke-Sample([scriptblock]$Sample) {
+  try {
+    & $Sample
+  } catch {
+    if (-not (Test-CanceledCall $_)) { throw }
+    Start-Sleep -Seconds 1
+    & $Sample
   }
 }
 
@@ -371,10 +498,12 @@ switch ($Command) {
       $baseline = @(Get-Content $baselineFile)
       $worker = [int](Get-Content $workerFile)
       $since = [datetime]::Parse((Get-Content $sinceFile), $null, "RoundtripKind")
+      $dnsServers = Get-DnsServers
       $beats = 0
       while ($true) {
-        # A sample that fails throws before its beat, and ends the sampler.
-        Get-NewSockets $baseline $worker $since -Stop | Add-Content $Record
+        # A sample that fails throws before its beat, and ends the sampler,
+        # but for a cancelled call, read again once (Invoke-Sample).
+        Invoke-Sample { Get-NewSockets $baseline $worker $since $dnsServers -Stop } | Add-Content $Record
         $beats += 1
         Write-Beat "$beats $((Get-Date).ToString('o'))"
         Start-Sleep -Seconds 1
@@ -423,7 +552,7 @@ switch ($Command) {
     $baseline = @(Get-Content $baselineFile)
     $worker = [int](Get-Content $workerFile)
     $since = [datetime]::Parse((Get-Content $sinceFile), $null, "RoundtripKind")
-    Get-NewSockets $baseline $worker $since -Stop | Add-Content $Record
+    Get-NewSockets $baseline $worker $since (Get-DnsServers) -Stop | Add-Content $Record
     "The sampler's last beat: $(if ($beat) { "$($beat.Count) samples, the last at $($beat.At.ToString('o'))" } else { "none" })"
     $after = @(Get-Sockets)
     "The listeners after, $($after.Count):"

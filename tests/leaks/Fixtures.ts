@@ -11,6 +11,7 @@ import { createServer, type Server } from "node:https"
 import type { Server as NetServer, Socket } from "node:net"
 import { sendExecutable } from "../Executable.ts"
 import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
+import { removeProfile } from "../parity/Launch.ts"
 import { start } from "../reference/Browsers.ts"
 import { endsOf, key as connectionKey } from "../reference/Connection.ts"
 import { canonicalAddress, interfaceAddressList } from "./Addresses.ts"
@@ -22,11 +23,11 @@ export class LeakSetupError extends Schema.TaggedError<LeakSetupError>()("LeakSe
 
 /**
  * The addresses of the test's servers, by role: on Linux, those `network.sh`
- * gives the namespace; on macOS, the loopback's own, each server on a port
+ * gives the namespace; elsewhere, the loopback's own, each server on a port
  * of its own, since giving the loopback more addresses would change the
- * Mac's network settings.
+ * machine's network settings.
  */
-export const addresses = process.platform === "darwin"
+export const addresses = process.platform !== "linux"
   ? {
     /**
      * The exit's source addresses, the loopback's, which every local client
@@ -125,7 +126,18 @@ export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*
     webRtcPolicy: launch.webRtcPolicy ?? "disable_non_proxied_udp",
     environment: Browser.environmentFrom(process.env)
   }
-  const userDataDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: "xrio-leaks-" })
+  // Removed once the browser has exited, as the parity launcher removes a
+  // profile: the close only asks the browser to close, and on Windows its
+  // files stay held until it exits, which took a browser 32 s on a hosted
+  // runner, and a file it wrote as it closed can still be held a moment after.
+  let exited: Effect.Effect<unknown, unknown> = Effect.void
+  const userDataDir = yield* Effect.acquireRelease(
+    (yield* FileSystem.FileSystem).makeTempDirectory({ prefix: "xrio-leaks-" }),
+    (directory) =>
+      Effect.ignore(Effect.timeout(Effect.suspend(() => exited), exitBound)).pipe(
+        Effect.andThen(Effect.orDie(removeProfile(directory)))
+      )
+  )
   yield* Browser.prepareUserDataDir(userDataDir)
   const started: Started = {
     ...(yield* start(
@@ -141,6 +153,7 @@ export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*
     )),
     userDataDir
   }
+  exited = started.exitCode
   return started
 })
 
@@ -192,6 +205,13 @@ export const evaluate = Effect.fn("Fixtures.evaluate")(
 
 /** How long `readUntil` and `until` wait for what they read to hold. */
 const untilBound = Duration.seconds(10)
+
+/**
+ * How long a browser gets to exit once it is asked to close. On a hosted
+ * Windows runner's two processors, with the phone-home case's three browsers
+ * and the machine's witnesses running, one took 32 seconds.
+ */
+export const exitBound = Duration.seconds(60)
 
 /**
  * Reads `ready` every 100 milliseconds until it gives true, for at most
@@ -257,8 +277,13 @@ export const searchDomainsIn = (configuration: string): ReadonlyArray<string> =>
     return keyword === "search" || keyword === "domain" ? domains : []
   })
 
-/** The machine's search domains, from its `/etc/resolv.conf`. */
-export const searchDomains = () => searchDomainsIn(readFileSync("/etc/resolv.conf", "utf8"))
+/**
+ * The machine's search domains, from its `/etc/resolv.conf`; none on
+ * Windows, which has no such file, and whose witnesses take a name with any
+ * search domain appended as the name.
+ */
+export const searchDomains = () =>
+  process.platform === "win32" ? [] : searchDomainsIn(readFileSync("/etc/resolv.conf", "utf8"))
 
 /**
  * The resolvers a resolver configuration names, in the text of
@@ -271,8 +296,13 @@ export const nameserversIn = (configuration: string): ReadonlyArray<string> =>
     return keyword === "nameserver" && address !== undefined ? [address] : []
   })
 
-/** The machine's resolvers, from its `/etc/resolv.conf`. */
-export const nameservers = () => nameserversIn(readFileSync("/etc/resolv.conf", "utf8"))
+/**
+ * The machine's resolvers, from its `/etc/resolv.conf`, or on Windows, which
+ * has no such file, those Node reads from its network adapters, which
+ * Chromium reads too.
+ */
+export const nameservers = () =>
+  process.platform === "win32" ? dns.getServers() : nameserversIn(readFileSync("/etc/resolv.conf", "utf8"))
 
 /**
  * `name` with any of `domains` at its end written as `<search domain>`, the

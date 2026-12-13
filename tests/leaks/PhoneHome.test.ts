@@ -18,6 +18,7 @@ import {
   addresses,
   type EchoRequest,
   evaluate,
+  exitBound,
   listenOn,
   nameservers,
   readUntil,
@@ -416,7 +417,8 @@ const storedShares = Effect.fn("PhoneHome.storedShares")(function*(userDataDir: 
     const entries = yield* entriesOf(folder, true)
     const kinds = yield* Effect.forEach(entries, (entry) => kindOf(`${folder}/${entry}`))
     return entries.filter((_, index) => kinds[index] !== "Directory").map((entry) => {
-      const [first, ...rest] = entry.split("/")
+      // Windows names a nested entry with its own separator.
+      const [first, ...rest] = entry.split(/[\\/]/)
       return `${named}/${webShareFolder}/${rest.length === 0 ? first : ["<share>", ...rest].join("/")}`
     })
   })
@@ -460,15 +462,19 @@ const sessionsRemoved = Effect.fn("PhoneHome.sessionsRemoved")(
 )
 
 /**
- * Where `storedShares` must find the shared file, in each browser. Where
- * Chromium offers Web Share, the share stores it while the share waits: a
- * Session's, in that Session's own directory and nowhere in the regular
- * profile's, and the regular profile's in its own. Once the Session has
- * closed, nothing of its share is left, since a Session's directory is
- * removed with it; the regular profile's stays while its profile is open.
- * On Linux, nothing is stored.
+ * Where `storedShares` must find the shared file, in each browser. On
+ * macOS, the share stores it while the share waits: a Session's, in that
+ * Session's own directory and nowhere in the regular profile's, and the
+ * regular profile's in its own. Once the Session has closed, nothing of its
+ * share is left, since a Session's directory is removed with it; the
+ * regular profile's stays while its profile is open. On Linux, which offers
+ * no Web Share, nothing is stored. Nor on Windows, where Chromium hands each
+ * file to the system as a streamed file, written from the page's data only
+ * when a share target reads it (`CreateStreamedFileAsync`, in
+ * `chrome/browser/webshare/win/share_operation.cc`), and a headless browser
+ * shows no target.
  */
-const storedAsExpected = process.platform === "linux"
+const storedAsExpected = process.platform !== "darwin"
   ? { session: { whileOpen: [], afterClosing: [] }, regular: { whileOpen: [], afterClosing: [] } }
   : {
     session: { whileOpen: [`${sessionsFolder}/<Session>/${webShareFolder}/<share>/shared.html`], afterClosing: [] },
@@ -494,7 +500,8 @@ const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => ()
  * with the directory of `ownSession`, the BrowserContext id of the Session
  * `page` is in, if any.
  * In the regular profile the download completes, through Chrome's download
- * protection, which checks it as it completes; in a Session, Chromium's
+ * protection, which checks it as it completes, or on Windows is held for
+ * the user after that check has started, and ends canceled; in a Session, Chromium's
  * headless browser cancels the save prompt it shows every off-the-record
  * profile, so the download ends canceled before it.
  */
@@ -520,6 +527,15 @@ const usePage = Effect.fn("PhoneHome.usePage")(function*(
     )
     yield* evaluate(page, `document.querySelector("#${form}").requestSubmit()`)
     yield* until(() => isSubmitted(form), `the ${form} form's submission`)
+    // The page's own load of the answer too, or it can land after the next
+    // navigation starts, which then reports the answer, not the form.
+    yield* until(
+      page.send("Runtime.evaluate", { expression: "location.pathname", returnByValue: true }).pipe(
+        Effect.map(({ result }) => result.value === "/submitted"),
+        Effect.orElseSucceed(() => false)
+      ),
+      `the ${form} form's answer loaded in the page`
+    )
   }
   yield* Page.navigate(page, url, { maxWait: Duration.seconds(30), until: "load" })
   yield* typeInto(connection, page, "#typed", typed)
@@ -688,7 +704,15 @@ const runBrowser = Effect.fn("PhoneHome.runBrowser")(
     const connected = yield* connecting.stop
     const navigated = yield* httpsNavigations(browser.connection)
     yield* browser.connection.send("Browser.close").pipe(Effect.ignore)
-    const exitCode = yield* browser.exitCode.pipe(Effect.timeout("15 seconds"))
+    const closed = Date.now()
+    const exitCode = yield* browser.exitCode.pipe(
+      Effect.timeoutOrElse({
+        duration: exitBound,
+        orElse: () =>
+          Effect.die(`The ${name} browser did not exit within ${Duration.format(exitBound)} of Browser.close`)
+      }),
+      Effect.tap(() => Effect.logInfo(`The ${name} browser exited ${Date.now() - closed} ms after Browser.close`))
+    )
     const reading = Destinations.read(yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(netLog)))
     return { name, used, netLog: reading, listened, connected, sharesLeft, navigated, exitCode }
   },
@@ -720,7 +744,9 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
     })
     return yield* BrowserContext.make(connection, {
       proxyServer,
-      ...(SessionPool.presentsPersonasOn(process.platform) ? { session: windowsSession(version) } : {})
+      // Where Sessions present the machine, as the Engine makes one there:
+      // through the same command, with no Persona.
+      session: SessionPool.presentsPersonasOn(process.platform) ? windowsSession(version) : {}
     })
   }
 )
@@ -752,16 +778,17 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  *   network service's NetLog starts, no socket of the browser's processes
  *   may listen off the loopback, read every 250 milliseconds, and no
  *   multicast group may be joined, as discovery of devices on the local
- *   network would do; and on macOS, where the loopback is the Mac's and not
- *   the test's alone, no packet may reach a port on it that none of the
- *   test's servers listens on, no socket may be connected to a host off
- *   it, and no background download may be started for the browser.
+ *   network would do; and on macOS and Windows, where the loopback is the
+ *   machine's and not the test's alone, no packet may reach a port on it
+ *   that none of the test's servers listens on, and no socket may be
+ *   connected to a host off it; and on macOS, no background download may
+ *   be started for the browser.
  *
  * On Linux the browsers run in a network namespace from `network.sh`, which
- * only the test uses. On macOS they run on the Mac's own network, alone on
- * it, and the machine's witnesses read the whole Mac.
+ * only the test uses. On macOS and Windows they run on the machine's own
+ * network, alone on it, and the machine's witnesses read the whole machine.
  *
- * Limits, on both: work Chromium schedules further away than the watch, and
+ * Limits, on all three: work Chromium schedules further away than the watch, and
  * a socket opened and closed between two readings without sending anything,
  * are not seen; and a Session's download does not reach Chrome's download
  * protection in headless mode, whose save prompt for an off-the-record
@@ -772,7 +799,16 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  * completes a download without that check.
  *
  * On Linux also: Chromium offers no Web Share there, so the share's Safe
- * Browsing check is held on macOS alone.
+ * Browsing check is held on macOS and Windows.
+ *
+ * On Windows also: the browser is not cut off, so a request it makes leaves
+ * the machine; the witnesses' readings are polled, so a group joined and
+ * left, or a socket opened and closed, between two readings is not seen; a
+ * group another process holds, which the browser's join adds nothing to in
+ * `netsh`'s listing; a lookup Windows's own resolver makes for the
+ * browser, which the audit records as that service's; and a lookup whose
+ * name the capture cannot read, as one over DNS-over-HTTPS would be, which
+ * the Engine gives the browser no server for.
  *
  * On macOS also: the browser is not cut off, so a request it makes leaves
  * the Mac; a lookup another service makes for the browser,
@@ -857,7 +893,13 @@ layer(
         }
         assert.isNotEmpty(exit.targets, "The Session's page did not go through the exit")
         // The regular profile's download completed, through Chrome's download
-        // protection, which checks a download as it completes. A Session's is
+        // protection, which checks a download as it completes. On Windows,
+        // Chrome holds a `.exe` clicked on a site not visited before, as every
+        // site is to a new profile, until the user keeps it, after the check
+        // has started (`IsDownloadReadyForCompletion` starts
+        // `MaybeCheckClientDownload` before the hold, in
+        // `chrome_download_manager_delegate.cc`), and the held download ends
+        // canceled, as three runs on a hosted runner read it. A Session's is
         // canceled before it, by headless mode's save prompt, so that check
         // does not see it. A Session's download that ends otherwise may have
         // been handled by another delegate, as one DevTools puts in Chrome's
@@ -865,9 +907,10 @@ layer(
         // handled it, and whether download protection ran.
         assert.deepStrictEqual(
           { session: session.used.download, regular: regular.used.download },
-          { session: "canceled", regular: "completed" },
+          { session: "canceled", regular: process.platform === "win32" ? "canceled" : "completed" },
           "The downloads did not end as the case expects: the regular profile's completes through Chrome's " +
-            "download protection, and a Session's, canceled before it, now ends otherwise; read which delegate " +
+            "download protection, or on Windows is held and canceled after its check, and a Session's, canceled " +
+            "before it, now ends otherwise; read which delegate " +
             "handled it, and whether download protection ran"
         )
         // Each call the component updater answers reached the browser and
@@ -1015,6 +1058,10 @@ layer(
               feature !== "AutofillServerCommunication"
             )
           },
+          // On Windows, over TCP: the request leaves the machine there, and its
+          // QUIC socket on every address would read to the listener watch as
+          // one that listens, which Windows lists without its far end.
+          ...(process.platform === "win32" ? { switches: ["--disable-quic"] } : {}),
           watch: machine.cutsOff ? 0 : ({ connected }) => Effect.map(connected, ({ found }) => found.length > 0)
         })
         return { asking: run, sentForAutofill: yield* watch.sent }

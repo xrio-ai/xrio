@@ -5,7 +5,9 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { spawnSync } from "node:child_process"
 import { createSocket } from "node:dgram"
 import { promises as dns } from "node:dns"
+import { realpathSync } from "node:fs"
 import { createServer } from "node:http"
+import { win32 } from "node:path"
 import { shownAddress } from "./Addresses.ts"
 import { type CapturedPacket, describedSent, listenerKey, reachesListener, sentFor, startCapture } from "./Capture.ts"
 import { type CommandError, output } from "./Command.ts"
@@ -13,6 +15,8 @@ import {
   counts,
   LeakSetupError,
   listenOn,
+  nameservers,
+  readUntil,
   resolverQueries,
   resolversListen,
   searchDomains,
@@ -22,6 +26,7 @@ import {
 import { isNamed, type MacBrowser, macBrowser } from "./MacBrowser.ts"
 import {
   connectedAmong,
+  descendants,
   listeningAmong,
   macMemberships,
   macProcessesOfType,
@@ -30,6 +35,7 @@ import {
   socketsOf,
   udpOffLoopback
 } from "./MacSockets.ts"
+import { capturePacketMonitor, type Query } from "./PacketMonitor.ts"
 import { sentBetween, sentOffLoopback } from "./Packets.ts"
 import { asFindings, poll, type Readings, untilUnchanged } from "./Poll.ts"
 import {
@@ -41,10 +47,13 @@ import {
   type Membership,
   multicastGroups,
   processesOfType,
+  processType,
   type UdpSocket,
   udpSockets
 } from "./Sockets.ts"
 import { type DownloadSession, type Lookup, streamSystemLog } from "./SystemLog.ts"
+import { type AuditedConnection, auditsConnections, connectionsSince, isProgram, newestRecord } from "./WindowsAudit.ts"
+import { windowsMemberships, windowsProcesses, windowsSockets } from "./WindowsSockets.ts"
 
 /** How a witness fails to read what it reads: a command, a fixture or a file. */
 export type WitnessError = CommandError | LeakSetupError | PlatformError.PlatformError
@@ -61,9 +70,9 @@ interface Watch {
   readonly lookedUp: (name: string) => Effect.Effect<boolean, WitnessError, Requirements>
   /**
    * The packets that have left the machine since the watch started,
-   * described, the browsers' alone where the machine can tell; on macOS
-   * also those to a socket on its loopback that none of the test's servers
-   * listens on, which do not leave it.
+   * described, the browsers' alone where the machine can tell; on macOS and
+   * Windows also those to a socket on its loopback that none of the test's
+   * servers listens on, which do not leave it.
    */
   readonly sent: Effect.Effect<ReadonlyArray<string>, WitnessError, Requirements>
   /** The multicast groups joined since the watch started, as `poll` reads them. */
@@ -79,7 +88,9 @@ interface Watch {
  * which packets leave, which sockets listen and which multicast groups are
  * joined. Linux's runs in a network namespace that only the test uses, so
  * its witnesses read the whole namespace; macOS's reads the whole Mac, and
- * tells the browsers' traffic by the processes the system marks it with.
+ * tells the browsers' traffic by the processes the system marks it with;
+ * Windows's reads the whole machine, and tells the browsers' traffic by the
+ * program its audit names each connection's process by.
  */
 export interface Machine {
   /** Shows each witness that the browsers do not set off can fail, by the test's own lookup of `controlName` and the like. */
@@ -91,8 +102,9 @@ export interface Machine {
   /**
    * The sockets of the browser whose process is `root` that are connected
    * to a host off the loopback, described, for `poll`: on macOS, where a
-   * connection that sends nothing makes no packet; on Linux none, since
-   * nothing the browser sends reaches past the namespace.
+   * connection that sends nothing makes no packet, and on Windows, TCP's
+   * alone, since Windows lists no UDP socket's remote end; on Linux none,
+   * since nothing the browser sends reaches past the namespace.
    */
   readonly connected: (root: number) => Effect.Effect<ReadonlyArray<string>, WitnessError, Requirements>
   /**
@@ -139,10 +151,12 @@ const settledBound = Duration.seconds(15)
  * Whether the leak tests and the phone-home check run here: on Linux, in
  * the namespace `network.sh` gives them; on macOS, where `tcpdump` runs
  * through `sudo` without a password, as on a build machine whose user has
- * it; nowhere else.
+ * it; on Windows, as an administrator, where Windows audits each connection
+ * with its process, as a check's own runner is set up to; nowhere else.
  */
 export const machineRunsHere = process.platform === "linux" ||
-  (process.platform === "darwin" && spawnSync("sudo", ["-n", "tcpdump", "--version"]).status === 0)
+  (process.platform === "darwin" && spawnSync("sudo", ["-n", "tcpdump", "--version"]).status === 0) ||
+  (process.platform === "win32" && auditsConnections())
 
 /**
  * Whether the controls that start a browser without the Engine's WebRTC
@@ -175,6 +189,23 @@ const offLoopback = (sockets: ReadonlyArray<ListeningSocket>) =>
 
 /** A group as a failure's message names it, with its interface. */
 const describedMembership = ({ device, group }: Membership) => `${device}: ${group}`
+
+/**
+ * The browsers' packets among `packets` that left the machine, or that went
+ * to a port on its loopback where none of `listeners`, by `listenerKey`,
+ * listens, described, each once with how many times it was there: on macOS
+ * and Windows the loopback is the machine's, not the test's alone.
+ */
+const describedSends = (packets: ReadonlyArray<CapturedPacket>, listeners: ReadonlySet<string>) =>
+  tallied(
+    packets.flatMap((packet) => {
+      const to = packet.destination
+      if (to === undefined || !isLoopback(to.address)) return [describedSent(packet)]
+      return to.port === undefined || reachesListener(packet, listeners)
+        ? []
+        : [`${describedSent(packet)}, where no server of the test's listens`]
+    })
+  )
 
 /**
  * Linux's witnesses, in the namespace `network.sh` makes: its resolvers,
@@ -438,21 +469,9 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
   })
   const browsers = (entries: ReadonlyArray<Lookup>) =>
     entries.filter((lookup) => isNamed(lookup.process, browser.executables))
-  /**
-   * The packets among `packets` that the browsers sent off the Mac, or to a
-   * port on its loopback where none of `listeners`, by `listenerKey`,
-   * listens.
-   */
+  /** The packets among `packets` that the browsers sent, as `describedSends` describes them. */
   const sentAmong = (packets: ReadonlyArray<CapturedPacket>, listeners: ReadonlySet<string>) =>
-    tallied(
-      packets.filter((packet) => sentFor(packet, browser.executables)).flatMap((packet) => {
-        const to = packet.destination
-        if (to === undefined || !isLoopback(to.address)) return [describedSent(packet)]
-        return to.port === undefined || reachesListener(packet, listeners)
-          ? []
-          : [`${describedSent(packet)}, where no server of the test's listens`]
-      })
-    )
+    describedSends(packets.filter((packet) => sentFor(packet, browser.executables)), listeners)
   return {
     controls: Effect.fn("Machine.controls")(function*(controlName: string) {
       yield* hashOf(controlName)
@@ -571,13 +590,231 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
   } satisfies Machine
 })
 
+/** The port name lookups go to, whose packets `pktmon` reads on Windows. */
+const lookupPort = 53
+
+/**
+ * How long the last reading of a watch waits on Windows, so that a query
+ * sent just before it is in the capture's file, which its event session
+ * writes each second: three of those seconds, where a query took up to 1.7 s
+ * on a hosted runner from its send to the reading that found it.
+ */
+const captureFlushed = Duration.seconds(3)
+
+/** Whether `queried`, as a lookup asked it, is `name`, or `name` with a search domain the resolver appended. */
+const isNameOrUnder = (queried: string, name: string) =>
+  queried === name.toLowerCase() || queried.startsWith(`${name.toLowerCase()}.`)
+
+/** The source ports of the sends among `connections` to `lookupPort`, from which a lookup's queries went. */
+const lookupPorts = (connections: ReadonlyArray<AuditedConnection>) =>
+  new Set(
+    connections.filter((connection) => connection.outbound && connection.destination.port === lookupPort)
+      .map((connection) => connection.source.port)
+  )
+
+/** The queries among `queries` sent from one of `ports`. */
+const queriesFrom = (queries: ReadonlyArray<Query>, ports: ReadonlySet<number>) =>
+  queries.filter((query) => ports.has(query.sourcePort))
+
+/** An audited connection as the capture's packets are described, its process named by its program's file. */
+const asPacket = ({ application, destination, pid, protocol, source }: AuditedConnection): CapturedPacket => ({
+  process: { name: win32.basename(application), pid },
+  direction: "out",
+  source,
+  destination,
+  protocol: protocol === 6 ? "tcp" : protocol === 17 ? "udp" : `protocol ${protocol}`
+})
+
+/**
+ * Windows's witnesses, which read the whole machine and tell the browsers'
+ * processes by their program, the file `executablePath` names, as the
+ * audit names each connection's process by its program:
+ *
+ * - the Filtering Platform's audit, event 5156 of every connection it
+ *   allows, TCP or UDP, with its process: no connection of the browsers'
+ *   may leave the machine, nor reach a port on the loopback where none of
+ *   the test's servers listens, by protocol, address and port, since the
+ *   loopback is the machine's, not the test's alone;
+ * - `pktmon`, Windows's own packet monitor, on port 53 alone, whose capture
+ *   gives each query's name and source port: a query is the browsers' when the
+ *   audit shows one of their processes sending to port 53 from that port.
+ *   Chromium sends its own queries on Windows, not through the system's
+ *   resolver, whose log would not name them. A lookup over DNS-over-HTTPS
+ *   would not show by name, nor the browsers' send to port 53; the Engine
+ *   gives the browser no such server, and with its default settings
+ *   Chromium sends its queries to port 53. A lookup Chromium hands to
+ *   Windows's own resolver is sent by its DNS Client service, which the
+ *   audit records as no process of the browser's, so it is not seen; the
+ *   Engine's switch against the system's proxy keeps the one such lookup
+ *   the browser makes of its own accord, `wpad`'s, from being made. A send
+ *   to port 53 of a host that is not one of the machine's resolvers counts
+ *   as a send;
+ * - `netstat`, with `Win32_Process` for which processes are the browser's,
+ *   for the sockets of each browser's processes that listen, and its TCP
+ *   connections to a host off the loopback; Windows lists no UDP socket's
+ *   remote end, so a UDP socket off the loopback is taken as one that
+ *   listens, but for the sockets the browser's own resolver sends its
+ *   queries from, which the lookups witness reads;
+ * - `netsh`, for the groups the machine has joined, by interface.
+ *
+ * It runs on a machine set up for it, as a check's hosted runner is, and is
+ * not cut off: a request the browser makes leaves it.
+ */
+const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
+  // Its long form, as the audit names a program: Windows can give a path
+  // its short (8.3) names.
+  const program = yield* Effect.try({
+    try: () => realpathSync.native(executablePath),
+    catch: (cause) =>
+      new LeakSetupError({ message: `The browser at ${executablePath} cannot be read: ${String(cause)}` })
+  })
+  // The machine's resolvers, the sends to whose port 53 are lookups the
+  // lookups witness reads by name; a send to port 53 elsewhere is a send.
+  const resolvers = new Set(nameservers())
+  const isBrowser = (connection: AuditedConnection) => isProgram(connection.application, program)
+  const monitor = yield* capturePacketMonitor()
+  const since = yield* newestRecord()
+  /**
+   * The sockets of the processes of the browser whose process is `root`,
+   * each with its process's name, but those its own resolver sends from:
+   * the audit is read after the sockets, so that a send from a socket they
+   * list has been recorded.
+   */
+  const browserSockets = Effect.fn("Machine.browserSockets")(function*(root: number) {
+    const processes = descendants(yield* windowsProcesses(), root)
+    const names = new Map(processes.map((process) => [process.pid, process.name]))
+    const sockets = (yield* windowsSockets()).flatMap((socket) => {
+      const name = names.get(socket.pid)
+      return name === undefined ? [] : [{ ...socket, process: name }]
+    })
+    if (!sockets.some((socket) => socket.protocol === "udp" && !isLoopback(socket.local.address))) return sockets
+    const resolverPorts = lookupPorts(
+      (yield* connectionsSince(since)).filter((connection) => names.has(connection.pid))
+    )
+    return sockets.filter((socket) => socket.protocol !== "udp" || !resolverPorts.has(socket.local.port))
+  })
+  /** The sockets the test's own process listens on, its servers' and the Relay's, which runs in it, by `listenerKey`. */
+  const testListeners = Effect.map(
+    windowsSockets(),
+    (all) => listeningAmong(all.filter((socket) => socket.pid === process.pid)).map(listenerKey)
+  )
+  return {
+    controls: Effect.fn("Machine.controls")(function*(controlName: string) {
+      const after = yield* newestRecord()
+      const queriesBefore = (yield* monitor.queries).length
+      // Straight to the machine's resolvers, past Windows's cache, which
+      // would answer a name an earlier case looked up without a query. The
+      // audit records no send of Windows's own resolver service.
+      yield* Effect.promise(() => new dns.Resolver().resolve4(controlName).catch(() => undefined))
+      const seen = Effect.gen(function*() {
+        return {
+          queries: (yield* monitor.queries).slice(queriesBefore),
+          ports: lookupPorts(yield* connectionsSince(after))
+        }
+      })
+      const recorded = yield* readUntil(
+        Effect.map(
+          seen,
+          ({ ports, queries }) => queriesFrom(queries, ports).some((query) => query.name === controlName)
+        )
+      )
+      if (!recorded) {
+        // What each witness read, so that the failure says which one missed it.
+        const { ports, queries } = yield* seen
+        assert.fail(
+          `No record of the test's own query for ${controlName} from a port the audit saw send to port 53: ` +
+            `pktmon read ${
+              JSON.stringify(queries.map(({ name, sourcePort, type }) => `${type}? ${name} from ${sourcePort}`))
+            }, the audit read sends from ${JSON.stringify([...ports])}`
+        )
+      }
+      yield* Effect.scoped(Effect.gen(function*() {
+        yield* joinControlGroup()
+        yield* until(
+          Effect.map(windowsMemberships(), (groups) => groups.some(({ group }) => group === controlGroup)),
+          `netsh's listing of the group ${controlGroup} the test joined`
+        )
+      }))
+    }),
+    watch: Effect.gen(function*() {
+      const after = yield* newestRecord()
+      const queriesBefore = (yield* monitor.queries).length
+      const groupsBefore = new Set((yield* windowsMemberships()).map(describedMembership))
+      const listenersBefore = yield* testListeners
+      const groups = yield* poll(
+        Effect.map(
+          windowsMemberships(),
+          (all) => all.map(describedMembership).filter((group) => !groupsBefore.has(group))
+        )
+      )
+      const ownListened = yield* poll(testListeners)
+      const listeners = Effect.map(ownListened.seen, ({ found }) => new Set([...listenersBefore, ...found]))
+      const sends = Effect.map(
+        connectionsSince(after),
+        (connections) => connections.filter((connection) => connection.outbound && isBrowser(connection))
+      )
+      const lookups = Effect.gen(function*() {
+        return queriesFrom((yield* monitor.queries).slice(queriesBefore), lookupPorts(yield* sends))
+      })
+      const sent = Effect.gen(function*() {
+        return describedSends(
+          (yield* sends).filter((send) =>
+            send.destination.port !== lookupPort || !resolvers.has(send.destination.address)
+          ).map(asPacket),
+          yield* listeners
+        )
+      })
+      return {
+        lookedUp: Effect.fn("Machine.lookedUp")(function*(name: string) {
+          return (yield* lookups).some((query) => isNameOrUnder(query.name, name))
+        }),
+        sent,
+        joined: groups.seen,
+        stop: Effect.fn("Machine.stop")(function*(expected: ReadonlyArray<string>) {
+          // A query sent just before the stop reaches the capture's file at
+          // its next flush, each second.
+          yield* Effect.sleep(captureFlushed)
+          return {
+            lookups: tallied(
+              (yield* lookups).filter((query) => !expected.some((name) => isNameOrUnder(query.name, name)))
+                .map((query) => `${query.type}? ${query.name}`)
+            ),
+            sent: yield* sent,
+            joined: asFindings(yield* groups.stop)
+          }
+        })
+      } satisfies Watch
+    }),
+    listening: Effect.fn("Machine.listening")(function*(root: number) {
+      return offLoopback(listeningAmong(yield* browserSockets(root)))
+    }),
+    connected: Effect.fn("Machine.connected")(function*(root: number) {
+      return describedConnected(yield* browserSockets(root))
+    }),
+    udpSockets: Effect.fn("Machine.udpSockets")(function*(root: number) {
+      return udpOffLoopback(yield* browserSockets(root))
+    }),
+    processesOfType: Effect.fn("Machine.processesOfType")(function*(root: number, type: string) {
+      return descendants(yield* windowsProcesses(), root).filter(({ commandLine }) => processType(commandLine) === type)
+        .map(({ pid }) => pid)
+    }),
+    seesEveryJoin: false,
+    gathersOverIpv6: false,
+    cutsOff: false,
+    settled: Effect.void,
+    quiet: { lookups: [], sent: [], joined: [] }
+  } satisfies Machine
+})
+
 /**
  * The witnesses of this system, for the browser `XRIO_BROWSER_PATH` names:
- * on macOS they read the system log from now until the scope closes.
+ * on macOS they read the system log, and on Windows `pktmon`'s capture, from
+ * now until the scope closes.
  */
 export const machineHere = Effect.fn("Machine.machineHere")(function*() {
-  if (process.platform !== "darwin") return linux
+  if (process.platform === "linux") return linux
   const executablePath = process.env["XRIO_BROWSER_PATH"]
   assert.isDefined(executablePath, "XRIO_BROWSER_PATH names the build of Xrio Browser to test")
+  if (process.platform === "win32") return yield* windows(executablePath)
   return yield* mac(yield* macBrowser(executablePath))
 })
