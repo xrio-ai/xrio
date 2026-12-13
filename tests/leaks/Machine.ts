@@ -15,6 +15,7 @@ import {
   counts,
   LeakSetupError,
   listenOn,
+  nameservers,
   readUntil,
   resolverQueries,
   resolversListen,
@@ -592,6 +593,13 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
 /** The port name lookups go to, whose packets `pktmon` reads on Windows. */
 const lookupPort = 53
 
+/**
+ * How long a query sent takes, at most, to be read from the capture's file
+ * on Windows, which its event session writes each second: up to 1.7 s on a
+ * hosted runner, from the send to the reading that found it.
+ */
+const captureFlushed = Duration.seconds(3)
+
 /** Whether `queried`, as a lookup asked it, is `name`, or `name` with a search domain the resolver appended. */
 const isNameOrUnder = (queried: string, name: string) =>
   queried === name.toLowerCase() || queried.startsWith(`${name.toLowerCase()}.`)
@@ -633,7 +641,13 @@ const asPacket = ({ application, destination, pid, protocol, source }: AuditedCo
  *   resolver, whose log would not name them. A lookup over DNS-over-HTTPS
  *   would not show by name, nor the browsers' send to port 53; the Engine
  *   gives the browser no such server, and with its default settings
- *   Chromium sends its queries to port 53;
+ *   Chromium sends its queries to port 53. A lookup Chromium hands to
+ *   Windows's own resolver is sent by its DNS Client service, which the
+ *   audit records as no process of the browser's, so it is not seen; the
+ *   Engine's switch against the system's proxy keeps the one such lookup
+ *   the browser makes of its own accord, `wpad`'s, from being made. A send
+ *   to port 53 of a host that is not one of the machine's resolvers counts
+ *   as a send;
  * - `netstat`, with `Win32_Process` for which processes are the browser's,
  *   for the sockets of each browser's processes that listen, and its TCP
  *   connections to a host off the loopback; Windows lists no UDP socket's
@@ -648,7 +662,14 @@ const asPacket = ({ application, destination, pid, protocol, source }: AuditedCo
 const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
   // Its long form, as the audit names a program: Windows can give a path
   // its short (8.3) names.
-  const program = realpathSync.native(executablePath)
+  const program = yield* Effect.try({
+    try: () => realpathSync.native(executablePath),
+    catch: (cause) =>
+      new LeakSetupError({ message: `The browser at ${executablePath} cannot be read: ${String(cause)}` })
+  })
+  // The machine's resolvers, the sends to whose port 53 are lookups the
+  // lookups witness reads by name; a send to port 53 elsewhere is a send.
+  const resolvers = new Set(nameservers())
   const isBrowser = (connection: AuditedConnection) => isProgram(connection.application, program)
   const monitor = yield* capturePacketMonitor()
   const since = yield* newestRecord()
@@ -736,7 +757,9 @@ const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
       })
       const sent = Effect.gen(function*() {
         return describedSends(
-          (yield* sends).filter((send) => send.destination.port !== lookupPort).map(asPacket),
+          (yield* sends).filter((send) =>
+            send.destination.port !== lookupPort || !resolvers.has(send.destination.address)
+          ).map(asPacket),
           yield* listeners
         )
       })
@@ -747,6 +770,9 @@ const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
         sent,
         joined: groups.seen,
         stop: Effect.fn("Machine.stop")(function*(expected: ReadonlyArray<string>) {
+          // A query sent just before the stop reaches the capture's file at
+          // its next flush, each second.
+          yield* Effect.sleep(captureFlushed)
           return {
             lookups: tallied(
               (yield* lookups).filter((query) => !expected.some((name) => isNameOrUnder(query.name, name)))

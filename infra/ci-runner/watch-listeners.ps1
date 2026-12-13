@@ -238,13 +238,15 @@ function Get-DnsServers {
   @(Get-DnsClientServerAddress -ErrorAction Stop | ForEach-Object { $_.ServerAddresses })
 }
 
-# The connections the audit recorded since $Since from port $Port by process
-# $Id, each as its direction and its far end's address and port: the
-# Filtering Platform's event 5156, which a job turns on with auditpol, and
-# none where it is off.
+# The UDP connections the audit recorded since $Since by process $Id with
+# port $Port at either end, each as its direction and its far end's address
+# and port: the Filtering Platform's event 5156, which a job turns on with
+# auditpol, and none where it is off. Either end, so that a receive counts
+# whichever of its ends the event gives as the socket's.
 function Get-AuditedConnections([int]$Port, [int]$Id, [datetime]$Since) {
   $query = "*[System[EventID=5156 and TimeCreated[@SystemTime>='$($Since.ToUniversalTime().ToString("o"))']] and " +
-    "EventData[Data[@Name='SourcePort']='$Port' and Data[@Name='ProcessID']='$Id']]"
+    "EventData[Data[@Name='ProcessID']='$Id' and Data[@Name='Protocol']='17' and " +
+    "(Data[@Name='SourcePort']='$Port' or Data[@Name='DestPort']='$Port')]]"
   try {
     $events = @(Get-WinEvent -LogName Security -FilterXPath $query -ErrorAction Stop)
   } catch {

@@ -54,7 +54,38 @@ describe("netstatSockets", () => {
   })
 })
 
+const Word = Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9-]{0,10}$/))
+/** A group as `netsh` writes it: an IPv4 multicast address, or an IPv6 one on the link. */
+const Group = Schema.Union([
+  Schema.Tuple([Schema.Int.check(Schema.isBetween({ minimum: 224, maximum: 239 })), Byte, Byte, Byte]),
+  Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))
+])
+const Interface = Schema.Struct({ words: Schema.NonEmptyArray(Word), groups: Schema.Array(Group) })
+const groupText = (group: typeof Group.Type) =>
+  typeof group === "number" ? `ff02::${group.toString(16)}` : group.join(".")
+
 describe("listedJoins", () => {
+  it.prop(
+    "reads each group with the interface it is listed under",
+    [Schema.NonEmptyArray(Interface)],
+    ([interfaces]) => {
+      const joins = interfaces.flatMap(({ groups, words }, index) => [
+        "",
+        `Interface ${index + 1}: ${words.join(" ")}`,
+        "",
+        "Scope       References  Last  Address",
+        "----------  ----------  ----  ---------------------------------",
+        ...groups.map((group) => `0                    0  Yes   ${groupText(group)}`)
+      ]).join("\r\n")
+      assert.deepStrictEqual(
+        listedJoins(joins),
+        interfaces.flatMap(({ groups, words }) =>
+          groups.map((group) => ({ device: words.join(" "), group: groupText(group) }))
+        )
+      )
+    }
+  )
+
   it("reads each group joined on each interface, an interface's name with spaces among them", () => {
     const joins = [
       "",

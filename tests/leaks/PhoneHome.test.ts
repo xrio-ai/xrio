@@ -416,7 +416,8 @@ const storedShares = Effect.fn("PhoneHome.storedShares")(function*(userDataDir: 
     const entries = yield* entriesOf(folder, true)
     const kinds = yield* Effect.forEach(entries, (entry) => kindOf(`${folder}/${entry}`))
     return entries.filter((_, index) => kinds[index] !== "Directory").map((entry) => {
-      const [first, ...rest] = entry.split("/")
+      // Windows names a nested entry with its own separator.
+      const [first, ...rest] = entry.split(/[\\/]/)
       return `${named}/${webShareFolder}/${rest.length === 0 ? first : ["<share>", ...rest].join("/")}`
     })
   })
@@ -729,7 +730,9 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
     })
     return yield* BrowserContext.make(connection, {
       proxyServer,
-      ...(SessionPool.presentsPersonasOn(process.platform) ? { session: windowsSession(version) } : {})
+      // Where Sessions present the machine, as the Engine makes one there:
+      // through the same command, with no Persona.
+      session: SessionPool.presentsPersonasOn(process.platform) ? windowsSession(version) : {}
     })
   }
 )
@@ -767,10 +770,10 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  *   it, and no background download may be started for the browser.
  *
  * On Linux the browsers run in a network namespace from `network.sh`, which
- * only the test uses. On macOS they run on the Mac's own network, alone on
- * it, and the machine's witnesses read the whole Mac.
+ * only the test uses. On macOS and Windows they run on the machine's own
+ * network, alone on it, and the machine's witnesses read the whole machine.
  *
- * Limits, on both: work Chromium schedules further away than the watch, and
+ * Limits, on all three: work Chromium schedules further away than the watch, and
  * a socket opened and closed between two readings without sending anything,
  * are not seen; and a Session's download does not reach Chrome's download
  * protection in headless mode, whose save prompt for an off-the-record
@@ -781,7 +784,16 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  * completes a download without that check.
  *
  * On Linux also: Chromium offers no Web Share there, so the share's Safe
- * Browsing check is held on macOS alone.
+ * Browsing check is held on macOS and Windows.
+ *
+ * On Windows also: the browser is not cut off, so a request it makes leaves
+ * the machine; the witnesses' readings are polled, so a group joined and
+ * left, or a socket opened and closed, between two readings is not seen; a
+ * group another process holds, which the browser's join adds nothing to in
+ * `netsh`'s listing; a lookup Windows's own resolver makes for the
+ * browser, which the audit records as that service's; and a lookup whose
+ * name the capture cannot read, as one over DNS-over-HTTPS would be, which
+ * the Engine gives the browser no server for.
  *
  * On macOS also: the browser is not cut off, so a request it makes leaves
  * the Mac; a lookup another service makes for the browser,
