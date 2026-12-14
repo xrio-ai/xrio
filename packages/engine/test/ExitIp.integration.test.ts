@@ -16,8 +16,15 @@ import { timeScale } from "./TimeScale.ts"
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 
-// An IP echo endpoint on loopback, answering as the default one does.
+// An IP echo endpoint on loopback: at its root, answering as the default one
+// does; at /trace, in lines of key=value with a country.
 const endpoint = makeTextSite({
+  "/": {
+    status: 200,
+    type: "text/plain; charset=utf-8",
+    headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" },
+    body: "ip=2606:4700:4700::1111\n"
+  },
   "/trace": { status: 200, body: "h=127.0.0.1\nip=93.184.216.34\nloc=de\n" },
   "/private": { status: 200, body: "ip=192.168.1.20\n" },
   "/broken": { status: 500, body: "failed" }
@@ -47,6 +54,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("ExitIp with a browser"
       Effect.gen(function*() {
         const { origin } = yield* endpoint
         const browserContext = yield* openContext(["127.0.0.1"])
+        assert.deepStrictEqual(yield* ExitIp.check(browserContext, { endpoint: origin }), {
+          address: "2606:4700:4700::1111",
+          country: undefined
+        })
         assert.deepStrictEqual(yield* ExitIp.check(browserContext, { endpoint: `${origin}/trace` }), {
           address: "93.184.216.34",
           country: yield* Schema.decodeEffect(CountryCode)("DE")

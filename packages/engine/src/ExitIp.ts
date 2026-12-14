@@ -21,8 +21,11 @@ export class ExitIpUnknown extends Schema.TaggedError<ExitIpUnknown>()("ExitIpUn
   reason: Schema.String
 }) {}
 
-/** The IP echo endpoint asked by default; it answers in `key=value` lines. */
-export const defaultEndpoint = "https://cloudflare.com/cdn-cgi/trace"
+/**
+ * The IP echo endpoint asked by default, Xrio's own; it answers with the one
+ * line `ip=<address>`, IPv4 or IPv6, and gives no country.
+ */
+export const defaultEndpoint = "https://ip.xrio.com"
 
 /** How long the endpoint may take by default, through a proxy that may be slow to open. */
 export const defaultMaxWait: Duration.Input = "20 seconds"
