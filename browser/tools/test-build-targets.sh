@@ -631,6 +631,15 @@ grep -qF "fixture license scan failed" "$work/build.log"
   grep -qF "the selected Xcode's macOS SDK is 27.2, and $version builds with 26.5" "$work/build.log" ||
     { cat "$work/build.log" >&2; die "another macOS SDK was not reported"; }
   [[ ! -e $XRIO_TEST_TARGETS ]] || die "a build with another macOS SDK compiled"
+  # XRIO_MAC_SDK lets a build take the SDK it names, and only that one.
+  if XRIO_TEST_SDK=27.2 XRIO_MAC_SDK=27.1 build_chrome; then
+    die "a build with an SDK other than the one XRIO_MAC_SDK names succeeded"
+  fi
+  [[ ! -e $XRIO_TEST_TARGETS ]] || die "a build with an SDK other than the one XRIO_MAC_SDK names compiled"
+  XRIO_TEST_SDK=27.2 XRIO_MAC_SDK=27.2 build_chrome || { cat "$work/build.log" >&2; die "a build with the SDK XRIO_MAC_SDK names was refused"; }
+  grep -qF "== building with macOS SDK 27.2 in place of 26.5, the official one, as XRIO_MAC_SDK asks" "$work/build.log" ||
+    { cat "$work/build.log" >&2; die "a build with the SDK XRIO_MAC_SDK names did not say so"; }
+  rm -f "$XRIO_TEST_TARGETS"
   # A Windows build is cross-compiled on Linux only.
   if XRIO_WIN_TOOLCHAIN=/nonexistent "$work/browser/tools/build.sh" --target-os win "$src" release chrome >"$work/build.log" 2>&1; then
     die "a Windows build on macOS was not refused"
