@@ -71,7 +71,6 @@ source_set("field_trial_state") {
   ]
   deps = [
     "//base",
-    "//components/attribution_reporting:features",
     "//services/network/public/cpp",
     "//third_party/blink/public/common",
   ]
