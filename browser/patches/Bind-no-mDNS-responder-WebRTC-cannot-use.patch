@@ -23,7 +23,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 13 insertions(+)
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 410948963a049c056bc605867a9fa5866347c435..fb8525ce3038d9494c33606f3994c8a97246a325 100644
+index e1e301c646e8ca728396801d76475d8e876557c5..7a240c37073582116523eb483750349e1a358225 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
 @@ -305,6 +305,7 @@
@@ -42,10 +42,10 @@ index 410948963a049c056bc605867a9fa5866347c435..fb8525ce3038d9494c33606f3994c8a9
  #include "third_party/blink/public/mojom/scroll/scroll_into_view_params.mojom.h"
  #include "third_party/blink/public/mojom/storage_key/ancestor_chain_bit.mojom.h"
  #include "third_party/blink/public/mojom/timing/resource_timing.mojom.h"
-@@ -19806,6 +19808,17 @@ RenderFrameHostImpl::CreateDeviceBoundSessionObserver() {
- #if BUILDFLAG(ENABLE_MDNS)
- void RenderFrameHostImpl::CreateMdnsResponder(
-     mojo::PendingReceiver<network::mojom::MdnsResponder> receiver) {
+@@ -20520,6 +20522,17 @@ void RenderFrameHostImpl::CreateMdnsResponder(
+     return;
+   }
+ 
 +  // Under any WebRTC IP handling policy but the default, Blink gathers through
 +  // a network manager that gives WebRTC no mDNS responder, so it never uses
 +  // this one. Starting it would open an mDNS socket on each network of the
