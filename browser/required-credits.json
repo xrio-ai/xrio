@@ -6,9 +6,9 @@
     ]
   },
   "The Rust Standard Library": {
-    "credits": "07ca08d0838ccbbfb79bf292741c7c4c45311f90784431d09af9a1e0b90a9469",
+    "credits": "c97a3caab2a8d1028c28c327d2ea8ba8e64e5a610b9c6668d0a03a07302ec18f",
     "spdx": [
-      "07ca08d0838ccbbfb79bf292741c7c4c45311f90784431d09af9a1e0b90a9469"
+      "c97a3caab2a8d1028c28c327d2ea8ba8e64e5a610b9c6668d0a03a07302ec18f"
     ]
   },
   "SipHash": {
@@ -55,9 +55,9 @@
     ]
   },
   "ffmpeg": {
-    "credits": "903a6faa336b60d419bc6eb2bcffe4ca8bd9446735e5de4fcc901c80e9f22327",
+    "credits": "da59f1d15b847f3b3eb75e9a8bec427017ec5123591373f9109494a800556733",
     "spdx": [
-      "903a6faa336b60d419bc6eb2bcffe4ca8bd9446735e5de4fcc901c80e9f22327"
+      "da59f1d15b847f3b3eb75e9a8bec427017ec5123591373f9109494a800556733"
     ]
   },
   "esbuild runtime": {
