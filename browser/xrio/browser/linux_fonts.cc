@@ -48,6 +48,9 @@ constexpr LinuxFontDefault kLinuxFontDefaults[] = {
     {GenericFamily::kFixed, "Deva", "Noto Sans Mono"},
     {GenericFamily::kSerif, "Deva", "Noto Serif Devanagari"},
     {GenericFamily::kSansSerif, "Deva", "Noto Sans Devanagari"},
+    {GenericFamily::kStandard, "Aran", "Noto Nastaliq Urdu"},
+    {GenericFamily::kSerif, "Aran", "Noto Nastaliq Urdu"},
+    {GenericFamily::kSansSerif, "Aran", "Noto Nastaliq Urdu"},
 };
 
 // Of the default lists' families, those a set with Noto CJK has, as

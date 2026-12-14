@@ -1989,7 +1989,7 @@ constexpr WindowsLocalizedFace kWindowsLocalizedFaces[] = {
     {"BIZ UDP明朝", "BIZUDPMincho-Regular"},
 };
 
-// chrome/app/resources/locale_settings_win.grd in Chrome 156, with the
+// chrome/app/resources/locale_settings_win.grd in Chrome 159, with the
 // translations of chrome/app/resources/platform_locale_settings that differ.
 // The fixed family is Consolas: Chrome on Windows replaces Courier New with
 // it while ClearType is on, as it is by default.
@@ -2036,6 +2036,12 @@ constexpr WindowsFontDefault kWindowsFontDefaults[] = {
     {GenericFamily::kFixed, "Deva", "Consolas", ""},
     {GenericFamily::kSerif, "Deva", "Nirmala UI", ""},
     {GenericFamily::kSansSerif, "Deva", "Nirmala UI", ""},
+    {GenericFamily::kStandard, "Aran",
+     ",Noto Nastaliq Urdu,Aldhabi,Urdu Typesetting,Segoe UI", ""},
+    {GenericFamily::kSerif, "Aran",
+     ",Noto Nastaliq Urdu,Aldhabi,Urdu Typesetting,Segoe UI", ""},
+    {GenericFamily::kSansSerif, "Aran",
+     ",Noto Nastaliq Urdu,Aldhabi,Urdu Typesetting,Segoe UI", ""},
     {GenericFamily::kFixed, "Arab", "Courier New", ""},
     {GenericFamily::kSansSerif, "Arab", "Segoe UI", ""},
     {GenericFamily::kStandard, "Cyrl", "Times New Roman", ""},
@@ -2076,15 +2082,18 @@ constexpr WindowsFontDefault kWindowsFontDefaults[] = {
     {GenericFamily::kCursive, "Zyyy", "DFKai-SB", "zh-TW"},
 };
 
-// The order Chrome 156 on Windows tries families for a character of each
+// The order Chrome 159 on Windows tries families for a character of each
 // script before it asks DirectWrite (third_party/blink/renderer/platform/
 // fonts/win/font_fallback_win.cc), less families no Windows release
-// installs. Zmth and Zsym are the mathematical and other symbols, which
-// Chrome picks by Unicode block rather than script.
+// installs, such as Noto Nastaliq Urdu at the head of Aran's. Zmth and Zsym
+// are the mathematical and other symbols, which Chrome picks by Unicode
+// block rather than script; Aran is Arabic text in a language Chrome writes
+// in Nastaliq.
 using Families = std::array<std::string_view, 4>;
 constexpr auto kWindowsFallbackFamilies =
     base::MakeFixedFlatMap<std::string_view, Families>({
         {"Arab", {"Tahoma", "Segoe UI"}},
+        {"Aran", {"Aldhabi", "Urdu Typesetting", "Tahoma", "Segoe UI"}},
         {"Armn", {"Segoe UI", "Sylfaen"}},
         {"Beng", {"Nirmala UI", "Vrinda"}},
         {"Brah", {"Segoe UI Historic"}},
