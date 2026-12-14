@@ -450,6 +450,23 @@ describe("ConfinedClient.serve", () => {
       assert.isString(resultOf(made)["targetId"])
     }))
 
+  it.effect("records a page, never the browser's window around it", () =>
+    Effect.gen(function*() {
+      const { browser, client } = yield* served()
+      const page = yield* attachToOwnPage(client)
+      const window = yield* client.call("Page.startScreenRecording", { captureArea: "browserWindow" }, page)
+      assert.include(refusalOf(window).message, "browser's window")
+      // One of another type or value than the protocol's, as any such parameter.
+      for (const captureArea of [true, "screen"]) {
+        const mistyped = refusalOf(yield* client.call("Page.startScreenRecording", { captureArea }, page))
+        assert.strictEqual(mistyped.code, -32602, String(captureArea))
+      }
+      assert.lengthOf(receivedOf(browser.received(), "Page.startScreenRecording"), 0)
+      // The target alone, as by default, is recorded.
+      assert.notProperty(yield* client.call("Page.startScreenRecording", { captureArea: "target" }, page), "error")
+      assert.lengthOf(receivedOf(browser.received(), "Page.startScreenRecording"), 1)
+    }))
+
   it.effect("attaches no page unless its auto-attach's filter takes pages", () =>
     Effect.gen(function*() {
       const { browser, client } = yield* served()
