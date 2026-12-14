@@ -233,7 +233,8 @@ const rules = {
       indexOf(
         job,
         (step) => {
-          const command = /^checked=\$\(python3 -B "\$GITHUB_WORKSPACE\/infra\/image\/check-archive\.py" --sha256-file "\$RUNNER_TEMP\/release-image\.sha256" \\\n  --source xrio-image-source\.tar\.xz xrio-image\.tar "\$GITHUB_SHA" "\$VERSION"\)$/mu
+          const command =
+            /^checked=\$\(python3 -B "\$GITHUB_WORKSPACE\/infra\/image\/check-archive\.py" --sha256-file "\$RUNNER_TEMP\/release-image\.sha256" \\\n  --source xrio-image-source\.tar\.xz xrio-image\.tar "\$GITHUB_SHA" "\$VERSION"\)$/mu
           return /^cd "\$RUNNER_TEMP\/image" && sha256sum --check --strict SHA256SUMS$/mu.test(step.run ?? "")
             && command.test(step.run ?? "")
             && /^bash "\$GITHUB_WORKSPACE\/infra\/release\/check-image-source-asset\.sh" "\$GITHUB_REPOSITORY" "\$TAG" "\$\{source_sum%% \*\}"$/mu
