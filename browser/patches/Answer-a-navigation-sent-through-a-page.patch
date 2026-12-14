@@ -58,7 +58,7 @@ Verified-By: content_unittests --gtest_filter=AnsweredRedirectNetworkTest.*:Answ
  16 files changed, 103 insertions(+), 3 deletions(-)
 
 diff --git a/chrome/browser/predictors/BUILD.gn b/chrome/browser/predictors/BUILD.gn
-index ff09d0f89a0c69ab8e80b5fe8d1a5640f5783c97..d7608b7cea212b08f7993ab21a1fa54841281751 100644
+index e890b84f3315dddfc3386e96722970fc6e9d78a7..e199d6678c63fd6b1d08e037a559fde70dbeb610 100644
 --- a/chrome/browser/predictors/BUILD.gn
 +++ b/chrome/browser/predictors/BUILD.gn
 @@ -118,6 +118,7 @@ source_set("impl") {
@@ -67,13 +67,13 @@ index ff09d0f89a0c69ab8e80b5fe8d1a5640f5783c97..d7608b7cea212b08f7993ab21a1fa548
      "//ui/base",
 +    "//xrio/browser:session_context",
    ]
- }
- 
+   if (enable_extensions_core) {
+     deps += [ "//extensions/browser" ]
 diff --git a/chrome/browser/predictors/loading_predictor_tab_helper.cc b/chrome/browser/predictors/loading_predictor_tab_helper.cc
-index 78af0848de006e784197d25c5a78c114b5a7b6fa..c3ca9a6a4cc8094288b2f6c709ad87aa4188b746 100644
+index 964e07f81bf68e1c969b3913bccf0a54060c9177..4e74dcf720cbd689e65041ffd9bdf737a93c5b9b 100644
 --- a/chrome/browser/predictors/loading_predictor_tab_helper.cc
 +++ b/chrome/browser/predictors/loading_predictor_tab_helper.cc
-@@ -41,6 +41,7 @@
+@@ -45,6 +45,7 @@
  #include "third_party/blink/public/common/loader/lcp_critical_path_predictor_util.h"
  #include "third_party/blink/public/mojom/lcp_critical_path_predictor/lcp_critical_path_predictor.mojom.h"
  #include "third_party/blink/public/mojom/loader/resource_load_info.mojom.h"
@@ -81,7 +81,7 @@ index 78af0848de006e784197d25c5a78c114b5a7b6fa..c3ca9a6a4cc8094288b2f6c709ad87aa
  
  using content::BrowserThread;
  
-@@ -417,6 +418,14 @@ void LoadingPredictorTabHelper::DidStartNavigation(
+@@ -447,6 +448,14 @@ void LoadingPredictorTabHelper::DidStartNavigation(
                               ukm::SourceIdType::NAVIGATION_ID),
        navigation_handle->GetURL(), navigation_handle->NavigationStart());
  
@@ -97,19 +97,19 @@ index 78af0848de006e784197d25c5a78c114b5a7b6fa..c3ca9a6a4cc8094288b2f6c709ad87aa
    content::GlobalRenderFrameHostId initiator_frame_id;
    GetInitiatorIds(navigation_handle, initiator_network_restrictions_id,
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 469615713124e87f0d78f688a459056d09f7a68e..3a88280d7caa87ba1f3d8fca9fb1143dce6c958a 100644
+index 48cca118f68d634cc9f5fb88f1f43ce810fa7a64..f69cac22c54c2aa4950db3bcc758437992fc742a 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -397,6 +397,7 @@ source_set("browser") {
+@@ -411,6 +411,7 @@ source_set("browser") {
      "//ui/base/cursor",
      "//ui/base/dragdrop/mojom:mojom_headers",
      "//ui/base/mojom:ui_base_types",
 +    "//xrio/browser:answered_redirect",
      "//xrio/browser:proxy_lookup",
      "//xrio/browser:session_battery",
-     "//xrio/browser:session_context",
+     "//xrio/browser:session_media",
 diff --git a/content/browser/devtools/protocol_config.json b/content/browser/devtools/protocol_config.json
-index 6b5984403312fb9203016c385d23cfc571a94daa..13ac328682773229193eb70eff02d59e880ab12a 100644
+index 4c247506cdac1eba060135cc09312b06e52651a9..107cee5a359fda1a0019710285c7ab59b88a9df8 100644
 --- a/content/browser/devtools/protocol_config.json
 +++ b/content/browser/devtools/protocol_config.json
 @@ -202,7 +202,7 @@
@@ -122,18 +122,18 @@ index 6b5984403312fb9203016c385d23cfc571a94daa..13ac328682773229193eb70eff02d59e
              {
                  "domain": "Target",
 diff --git a/content/browser/loader/navigation_url_loader_impl.cc b/content/browser/loader/navigation_url_loader_impl.cc
-index 5dab528e03613c12e398cc2c9a5b9f10051086e6..44dd5013c3bbf80c040cb78d378da3c62054aeae 100644
+index 01574a377bd1aad4717a6ad885fbfb0d0b4fba2c..a41770f01e39af32d00068e78b4f16b6c26f696a 100644
 --- a/content/browser/loader/navigation_url_loader_impl.cc
 +++ b/content/browser/loader/navigation_url_loader_impl.cc
-@@ -122,6 +122,7 @@
- #include "third_party/blink/public/common/storage_key/storage_key.h"
+@@ -128,6 +128,7 @@
  #include "third_party/blink/public/mojom/service_worker/service_worker_router_rule.mojom.h"
  #include "url/origin.h"
+ #include "url/url_constants.h"
 +#include "xrio/browser/answered_redirect.h"
  #include "xrio/browser/session_context.h"
  
  #if BUILDFLAG(IS_ANDROID)
-@@ -742,6 +743,19 @@ void NavigationURLLoaderImpl::Start() {
+@@ -743,6 +744,19 @@ void NavigationURLLoaderImpl::Start() {
      }
    }
  
@@ -153,7 +153,7 @@ index 5dab528e03613c12e398cc2c9a5b9f10051086e6..44dd5013c3bbf80c040cb78d378da3c6
    CreateInterceptors();
    Restart();
  }
-@@ -868,6 +882,18 @@ void NavigationURLLoaderImpl::MaybeStartLoader(
+@@ -869,6 +883,18 @@ void NavigationURLLoaderImpl::MaybeStartLoader(
      return;
    }
  
@@ -172,7 +172,7 @@ index 5dab528e03613c12e398cc2c9a5b9f10051086e6..44dd5013c3bbf80c040cb78d378da3c6
    if (interceptor_result) {
      subresource_loader_params_ =
          std::move(interceptor_result->subresource_loader_params);
-@@ -2372,6 +2398,8 @@ void NavigationURLLoaderImpl::FollowRedirect(
+@@ -2443,6 +2469,8 @@ void NavigationURLLoaderImpl::FollowRedirect(
    }
    loader_holder_.OnExclusiveTaskCompleted(
        LoaderHolder::ExclusiveTaskType::kRedirect);
@@ -182,10 +182,10 @@ index 5dab528e03613c12e398cc2c9a5b9f10051086e6..44dd5013c3bbf80c040cb78d378da3c6
    // Don't send Accept: application/signed-exchange for fallback redirects.
    // This is also applied to `resource_request().headers` via
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 32e03162b368066632f5c1dbcdb83ce02d63798d..a071fe2c07f1438b5223920e81458610f457b9e0 100644
+index dc2fd751826464891bc0251ba3ef3aae904b410d..63ecf0b325279e25b98d0ab4616d9f77766deba2 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -2174,7 +2174,14 @@ NavigationRequest::NavigationRequest(
+@@ -2275,7 +2275,14 @@ NavigationRequest::NavigationRequest(
    navigation_handle_proxy_ = std::make_unique<NavigationHandleProxy>(this);
  #endif
  
@@ -200,12 +200,12 @@ index 32e03162b368066632f5c1dbcdb83ce02d63798d..a071fe2c07f1438b5223920e81458610
 +      !xrio_answered) {
      if (GetContentClient()->browser()->ShouldPreconnectNavigation(
              frame_tree_node_->current_frame_host()) &&
-         IsAllowedByConnectionAllowlist(/*is_redirect=*/false)) {
+         IsAllowedByConnectionAllowlist(/*is_redirect=*/false,
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index b5f5db243a7fb2aa2d4419c6a670c986875eda3f..cd9afa77e4b29f3619d239c7177b61fb17079a34 100644
+index 944722897276c30db2297e5b6c9b5ee667817f50..8dbf2e8863d171d603cff59143096cc62a3e4c66 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3083,6 +3083,8 @@ test("content_unittests") {
+@@ -3127,6 +3127,8 @@ test("content_unittests") {
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",
      "//xrio/browser/account_list_unittest.cc",
@@ -215,10 +215,10 @@ index b5f5db243a7fb2aa2d4419c6a670c986875eda3f..cd9afa77e4b29f3619d239c7177b61fb
      "//xrio/browser/early_hints_tests.inc",
      "//xrio/browser/field_trial_state_unittest.cc",
 diff --git a/net/BUILD.gn b/net/BUILD.gn
-index ba081007c657a63434ed1fefdfddcbb00b2b40e0..e951f8e8e2e715086ea1f0cb6f359ebaf1c465ab 100644
+index 67db0dea153d1b0344de2f2b6b1a663f207ea136..1dfb32774d1910ebead80ebd35fc5da75ba3003a 100644
 --- a/net/BUILD.gn
 +++ b/net/BUILD.gn
-@@ -1261,6 +1261,7 @@ component("net") {
+@@ -1280,6 +1280,7 @@ component("net") {
      "//net/http:transport_security_state_generated_files",
      "//third_party/rust/sfv/v0_15/wrapper",
      "//third_party/simdutf",
@@ -266,10 +266,10 @@ index 091a592299eb821bc6106a43433c3ca4236bacc3..2a15963fe12783ae9a67bfcc22cf3bd7
    }
  
 diff --git a/services/network/BUILD.gn b/services/network/BUILD.gn
-index a04e9a636e463d8d47cf81c3f469ba47744a63ba..ae077877344b00e4bc5b90991d9f251ccddc42ef 100644
+index 5fa11c22a64c99a55bfef391eecffc6e22cd1b98..787dceff8a6b285bc41f08c33889030d6e577c4f 100644
 --- a/services/network/BUILD.gn
 +++ b/services/network/BUILD.gn
-@@ -396,6 +396,7 @@ component("network_service") {
+@@ -403,6 +403,7 @@ component("network_service") {
      "//third_party/re2",
      "//third_party/zstd:decompress",
      "//url",
@@ -278,37 +278,37 @@ index a04e9a636e463d8d47cf81c3f469ba47744a63ba..ae077877344b00e4bc5b90991d9f251c
  
    if (is_linux || is_chromeos) {
 diff --git a/services/network/public/cpp/resource_request.cc b/services/network/public/cpp/resource_request.cc
-index 8a8e9165fa604bca66ddbf48d569d277c4b6aa96..6fe51b77a5605ff91b1d0ba64b5596a2d8985449 100644
+index bcc324b65625127564d1d69a0989aedbe94e9ea4..f0e003c181931fcbe6cdce6790f91ad64af54629 100644
 --- a/services/network/public/cpp/resource_request.cc
 +++ b/services/network/public/cpp/resource_request.cc
-@@ -232,6 +232,8 @@ ResourceRequest::TrustedParams& ResourceRequest::TrustedParams::operator=(
+@@ -230,6 +230,8 @@ ResourceRequest::TrustedParams& ResourceRequest::TrustedParams::operator=(
+   response_body_stream = other.response_body_stream;
+   expected_response_headers_for_synthetic_response =
        other.expected_response_headers_for_synthetic_response;
-   is_ad_auction_trusted_signals_request =
-       other.is_ad_auction_trusted_signals_request;
 +  answered_redirect_from = other.answered_redirect_from;
 +  answered_redirect_to = other.answered_redirect_to;
    return *this;
  }
  
-@@ -257,7 +259,9 @@ bool ResourceRequest::TrustedParams::EqualsForTesting(
+@@ -253,7 +255,9 @@ bool ResourceRequest::TrustedParams::EqualsForTesting(
+          // comparison of the refptrs themselves.
+          (!!response_body_stream == !!other.response_body_stream) &&
           expected_response_headers_for_synthetic_response ==
-              other.expected_response_headers_for_synthetic_response &&
-          is_ad_auction_trusted_signals_request ==
--             other.is_ad_auction_trusted_signals_request;
-+             other.is_ad_auction_trusted_signals_request &&
+-             other.expected_response_headers_for_synthetic_response;
++             other.expected_response_headers_for_synthetic_response &&
 +         answered_redirect_from == other.answered_redirect_from &&
 +         answered_redirect_to == other.answered_redirect_to;
  }
  
  ResourceRequest::WebBundleTokenParams::WebBundleTokenParams() = default;
 diff --git a/services/network/public/cpp/resource_request.h b/services/network/public/cpp/resource_request.h
-index 684b6e2f5bcfb3b0926bc897057ae2dc59b69e1f..0ac8f370d091de2eb7f811f79d111142992c12a3 100644
+index 045121cc67fceb72cae493fff74197437a246896..ce7dfae5dc9ab6112a644e4f7029d901c1df7a69 100644
 --- a/services/network/public/cpp/resource_request.h
 +++ b/services/network/public/cpp/resource_request.h
-@@ -140,6 +140,11 @@ struct COMPONENT_EXPORT(NETWORK_CPP_BASE) ResourceRequest {
-     // No new consumers should use this. It will be removed once the deprecated
-     // Protected Audiences code is removed.
-     bool is_ad_auction_trusted_signals_request = false;
+@@ -136,6 +136,11 @@ struct COMPONENT_EXPORT(NETWORK_CPP_BASE) ResourceRequest {
+     scoped_refptr<SharedDataPipeProducerHandle> response_body_stream;
+     scoped_refptr<net::HttpResponseHeaders>
+         expected_response_headers_for_synthetic_response;
 +
 +    // Typemapped to the fields of the same names in
 +    // network.mojom.TrustedUrlRequestParams, whose comments say what they are.
@@ -318,13 +318,13 @@ index 684b6e2f5bcfb3b0926bc897057ae2dc59b69e1f..0ac8f370d091de2eb7f811f79d111142
  
    // Typemapped to network.mojom.WebBundleTokenParams, see comments there
 diff --git a/services/network/public/cpp/url_request_mojom_traits.cc b/services/network/public/cpp/url_request_mojom_traits.cc
-index 0ae84efaeaf664857afa280ababf28f271291b48..b7ef82c2e45b12948fcebfaf8b1b18c984fc113f 100644
+index 11f781fb9d8b687db88922cbccb9cc4a4ba53df3..895ed339f90802b1d8a48d6677f4ef5301ce8833 100644
 --- a/services/network/public/cpp/url_request_mojom_traits.cc
 +++ b/services/network/public/cpp/url_request_mojom_traits.cc
-@@ -100,6 +100,10 @@ bool StructTraits<network::mojom::TrustedUrlRequestParamsDataView,
+@@ -98,6 +98,10 @@ bool StructTraits<network::mojom::TrustedUrlRequestParamsDataView,
+           &out->expected_response_headers_for_synthetic_response)) {
+     return false;
    }
-   out->is_ad_auction_trusted_signals_request =
-       data.is_ad_auction_trusted_signals_request();
 +  if (!data.ReadAnsweredRedirectFrom(&out->answered_redirect_from) ||
 +      !data.ReadAnsweredRedirectTo(&out->answered_redirect_to)) {
 +    return false;
@@ -333,11 +333,11 @@ index 0ae84efaeaf664857afa280ababf28f271291b48..b7ef82c2e45b12948fcebfaf8b1b18c9
  }
  
 diff --git a/services/network/public/cpp/url_request_mojom_traits.h b/services/network/public/cpp/url_request_mojom_traits.h
-index 2c6b978631affb4ced4189af52001f84346b2d4b..7ef59d3f4530334379aafe08a5b56f53fdcca42d 100644
+index f9569880651968224c0425a9938c517ad19f69c0..54126ce486af9074bd0e415c94265447a8b12b9a 100644
 --- a/services/network/public/cpp/url_request_mojom_traits.h
 +++ b/services/network/public/cpp/url_request_mojom_traits.h
-@@ -208,6 +208,16 @@ struct COMPONENT_EXPORT(NETWORK_CPP_BASE)
-     return trusted_params.is_ad_auction_trusted_signals_request;
+@@ -202,6 +202,16 @@ struct COMPONENT_EXPORT(NETWORK_CPP_BASE)
+     return trusted_params.expected_response_headers_for_synthetic_response;
    }
  
 +  static const std::optional<GURL>& answered_redirect_from(
@@ -354,13 +354,13 @@ index 2c6b978631affb4ced4189af52001f84346b2d4b..7ef59d3f4530334379aafe08a5b56f53
                     network::ResourceRequest::TrustedParams* out);
  };
 diff --git a/services/network/public/mojom/url_request.mojom b/services/network/public/mojom/url_request.mojom
-index b3ea7e70d7436238448f6f41ca8865a844290e69..7be92afb9d2b7bdad3ea219f2e0d99041b1a19fa 100644
+index 6885d6fb6ad69b5e5bcb090fe2910260e88a8e55..a2bc7a0bc7524968f694e21051c5a6b7dfa8521d 100644
 --- a/services/network/public/mojom/url_request.mojom
 +++ b/services/network/public/mojom/url_request.mojom
-@@ -187,6 +187,14 @@ struct TrustedUrlRequestParams {
-   // preflight. No new consumers should use this. It will be removed once the
-   // deprecated Protected Audiences code is deleted.
-   bool is_ad_auction_trusted_signals_request = false;
+@@ -181,6 +181,14 @@ struct TrustedUrlRequestParams {
+   // TODO(crbug.com/447039330): This is temporary for the SyntheticResponse
+   // experiment and will be removed after standardization.
+   HttpResponseHeaders? expected_response_headers_for_synthetic_response;
 +
 +  // For a navigation sent through a page: the network service answers the
 +  // first request of the navigation's chain for `answered_redirect_from`
@@ -373,10 +373,10 @@ index b3ea7e70d7436238448f6f41ca8865a844290e69..7be92afb9d2b7bdad3ea219f2e0d9904
  
  // Options that may only be set on URLRequests which are related to WebBundle.
 diff --git a/services/network/url_loader_util.cc b/services/network/url_loader_util.cc
-index 370ca04034c15fa366070e2f7d34f3ae77702867..807a0f4f948947c649eab10dfbd9fbb842fddce4 100644
+index 96d7ff6e6f4043f9a98951c7fb10bdcf721cda0e..a311f92459aca661482db30ba47c06d128508f7d 100644
 --- a/services/network/url_loader_util.cc
 +++ b/services/network/url_loader_util.cc
-@@ -48,6 +48,7 @@
+@@ -47,6 +47,7 @@
  #include "services/network/public/mojom/url_request.mojom-shared.h"
  #include "services/network/public/mojom/url_response_head.mojom.h"
  #include "services/network/sec_header_helpers.h"
@@ -384,7 +384,7 @@ index 370ca04034c15fa366070e2f7d34f3ae77702867..807a0f4f948947c649eab10dfbd9fbb8
  
  namespace network::url_loader_util {
  
-@@ -606,6 +607,11 @@ void ConfigureUrlRequest(const ResourceRequest& request,
+@@ -610,6 +611,11 @@ void ConfigureUrlRequest(const ResourceRequest& request,
        request.destination, /*pending_redirect_url=*/std::nullopt,
        factory_params, origin_access_list, request.credentials_mode);
  
