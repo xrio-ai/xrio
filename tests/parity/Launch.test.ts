@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, Page } from "@xrio-dev/driver"
-import { NodeFfi } from "@xrio-dev/engine"
+import { BrowserContext, Page } from "@xrio-ai/driver"
+import { NodeFfi } from "@xrio-ai/engine"
 import { Duration, Effect, Exit, FileSystem, Logger, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { browserEventBound, childProcesses, follow, launch, processesEnded, removeProfile, running } from "./Launch.ts"

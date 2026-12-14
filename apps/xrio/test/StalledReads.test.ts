@@ -7,8 +7,8 @@
 // (EveryCallStalls.ts, FolderMakeStalls.ts), as a share that stalls would.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { WindowsEntryCalls } from "@xrio-dev/engine"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { WindowsEntryCalls } from "@xrio-ai/engine"
+import { systemPath } from "@xrio-ai/engine/test/Paths"
 import { Duration, Effect, FileSystem } from "effect"
 import { existsSync } from "node:fs"
 import { join } from "node:path"

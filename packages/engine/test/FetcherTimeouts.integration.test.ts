@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Connection } from "@xrio-dev/driver"
+import { Connection } from "@xrio-ai/driver"
 import { Clock, Duration, Effect, Exit, FileSystem, Option } from "effect"
 import { TestClock } from "effect/testing"
 import ChildProcess from "node:child_process"

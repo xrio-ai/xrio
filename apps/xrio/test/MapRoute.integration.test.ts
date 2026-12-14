@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { Telemetry } from "@xrio-dev/engine"
-import { engineLayer } from "@xrio-dev/engine/test/ArticleSite"
-import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
-import { makeTextSite, type Received, type TextAnswer } from "@xrio-dev/engine/test/Servers"
+import { Telemetry } from "@xrio-ai/engine"
+import { engineLayer } from "@xrio-ai/engine/test/ArticleSite"
+import { isolated, makeCollector } from "@xrio-ai/engine/test/Collector"
+import { makeTextSite, type Received, type TextAnswer } from "@xrio-ai/engine/test/Servers"
 import { Context, Effect, Layer, Schema } from "effect"
 import { ErrorBody, MapResponse } from "xrio-contract"
 import { decoder, requestOf, withHandler } from "./RestClient.ts"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Content } from "@xrio-dev/content"
+import type { Content } from "@xrio-ai/content"
 import type { Result } from "effect"
 import type { Action, CountryCode, ResolvedMode, SearchBackendName, SearchLanguage } from "xrio-contract"
 

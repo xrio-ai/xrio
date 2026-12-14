@@ -70,7 +70,7 @@ cannot_check() { # <what it says> <the case> <argument>...
 note() { # <head lines>
   printf -- '---\n%s---\n\nThe command reads its settings again.\n' "$1"
 }
-patch_note=$(note $'"xrio-dev": patch\n')
+patch_note=$(note $'"xrio-ai": patch\n')
 empty_note=$'---\n\n---\n'
 no_note="no note that counts is added"
 
@@ -87,8 +87,8 @@ put .changeset/config.json "$(cat "$source_repo/.changeset/config.json")"
 manifest() { # <folder> <name> <version>
   put "$1/package.json" "$(printf '{\n  "name": "%s",\n  "version": "%s",\n  "private": true\n}\n' "$2" "$3")"
 }
-packages=(apps/xrio:xrio-dev packages/contract:xrio-contract packages/sdk:xrio-sdk packages/engine:@xrio-dev/engine
-  packages/driver:@xrio-dev/driver packages/content:@xrio-dev/content tests:xrio-tests)
+packages=(apps/xrio:xrio-ai packages/contract:xrio-contract packages/sdk:xrio-sdk packages/engine:@xrio-ai/engine
+  packages/driver:@xrio-ai/driver packages/content:@xrio-ai/content tests:xrio-tests)
 for package in "${packages[@]}"; do manifest "${package%%:*}" "${package#*:}" 0.0.0; done
 put sdks/python/pyproject.toml $'[project]\nname = "xrio"\nversion = "0.0.0"\n'
 # Changesets from this repository's install, which git does not see.
@@ -225,15 +225,15 @@ refused "$no_note" "a note edited, not added" with-note
 
 # A note counts when it is empty or moves a package of the release: not one
 # that moves only the tests' own package, nor one whose every bump is none.
-for head in $'"xrio-dev": minor\n' $'"xrio-sdk": patch\n' $'xrio-contract: patch\n' $'"@xrio-dev/engine": patch\n' \
-  $'"xrio-tests": patch\n"xrio-dev": patch\n'; do
+for head in $'"xrio-ai": minor\n' $'"xrio-sdk": patch\n' $'xrio-contract: patch\n' $'"@xrio-ai/engine": patch\n' \
+  $'"xrio-tests": patch\n"xrio-ai": patch\n'; do
   branch counted
   put packages/engine/src/Engine.ts "second"
   put .changeset/formed.md "$(note "$head")"
   commit "a note"
   passes "a note whose head holds $(printf %q "$head")"
 done
-for head in $'"xrio-tests": patch\n' $'"xrio-dev": none\n'; do
+for head in $'"xrio-tests": patch\n' $'"xrio-ai": none\n'; do
   branch not-counted
   put packages/engine/src/Engine.ts "second"
   put .changeset/formed.md "$(note "$head")"
@@ -244,8 +244,8 @@ done
 # A note Changesets cannot read, or that names a package outside the
 # workspace, is refused, and none of its text reaches the log; so is an
 # earlier note the head changes so.
-for head in $'"xrio-dev": patch\n"xrio-dev": patch\n' $'"xrio": patch\n' $'@xrio-dev/engine: patch\n' \
-  $'"xrio-dev": huge\n' $'"xrio-dev": patch # internal-path-marker\n"xrio-dev": minor\n'; do
+for head in $'"xrio-ai": patch\n"xrio-ai": patch\n' $'"xrio": patch\n' $'@xrio-ai/engine: patch\n' \
+  $'"xrio-ai": huge\n' $'"xrio-ai": patch # internal-path-marker\n"xrio-ai": minor\n'; do
   branch unreadable
   put packages/engine/src/Engine.ts "second"
   put .changeset/odd.md "$(note "$head")"
@@ -271,17 +271,17 @@ commit "a change and a note whose name git quotes"
 passes "a change with a note whose name git quotes"
 grep -qF ".changeset/café.md" "$work/stdout" || fail "the pass with a note whose name git quotes does not name it"
 branch content-note
-put .changeset/content.md "$(note $'"@xrio-dev/content": patch\n')"
+put .changeset/content.md "$(note $'"@xrio-ai/content": patch\n')"
 commit "a note for the content package"
 git -C "$repo" branch -f with-content-note
 branch renamed with-content-note
-manifest packages/content @xrio-dev/page-content 0.0.0
-put .changeset/renamed.md "$(note $'"@xrio-dev/page-content": patch\n')"
+manifest packages/content @xrio-ai/page-content 0.0.0
+put .changeset/renamed.md "$(note $'"@xrio-ai/page-content": patch\n')"
 commit "the content package renamed, with a note"
 refused "Changesets cannot read a note pending at HEAD" "a package renamed while an earlier note names it" \
   with-content-note
 grep -qxF '  ".changeset/renamed.md"' "$work/stderr" || fail "the refusal of a rename does not name the head's note"
-put .changeset/content.md "$(note $'"@xrio-dev/page-content": patch\n')"
+put .changeset/content.md "$(note $'"@xrio-ai/page-content": patch\n')"
 commit "the earlier note renamed with the package"
 passes "a package renamed with the earlier note that names it" with-content-note
 
@@ -307,13 +307,13 @@ put packages/engine/src/Engine.ts "second"
 commit "and a change"
 refused "Changesets cannot read a note" "a note with no head that quotes Changesets' words, beside a change"
 
-# With no fixed group holding xrio-dev, which notes count cannot be told.
+# With no fixed group holding xrio-ai, which notes count cannot be told.
 branch no-group
 put .changeset/config.json '{ "fixed": [], "baseBranch": "main" }'
 put packages/engine/src/Engine.ts "second"
 put .changeset/settings-read-again.md "$patch_note"
 commit "no fixed group"
-cannot_check "no fixed group of .changeset/config.json holds xrio-dev" "no fixed group holding xrio-dev" main HEAD
+cannot_check "no fixed group of .changeset/config.json holds xrio-ai" "no fixed group holding xrio-ai" main HEAD
 
 # A plan that would make the release 1.0.0: refused below 1.0.0, from any
 # package of the group, naming the note; taken from 1.0.0.
@@ -322,7 +322,7 @@ put packages/engine/src/Engine.ts "second"
 put .changeset/big.md "$(note $'"xrio-sdk": major\n')"
 commit "a major note"
 refused 'from 0.0.0 to 1.0.0, which no note chooses: ".changeset/big.md"' "a major note at 0.0.0"
-manifest apps/xrio xrio-dev 0.9.3
+manifest apps/xrio xrio-ai 0.9.3
 commit "at 0.9.3"
 refused "to 1.0.0, which no note chooses" "a major note at 0.9.3"
 for package in "${packages[@]}"; do manifest "${package%%:*}" "${package#*:}" 1.2.3; done
@@ -399,7 +399,7 @@ for package in "${packages[@]}"; do manifest "${package%%:*}" "${package#*:}" 0.
 commit "the README removed and the versions moved"
 refused "$no_note" "a head that removes the README, which is no note, and moves the versions" with-readme
 branch versions-alone with-note
-manifest apps/xrio xrio-dev 0.0.1
+manifest apps/xrio xrio-ai 0.0.1
 commit "a version moved by hand"
 refused "$no_note" "a version moved with no note removed" with-note
 branch removed-and-code with-note

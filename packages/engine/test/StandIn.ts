@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type CdpConnectionClosed, Connection, Framing, type Page } from "@xrio-dev/driver"
+import { type CdpConnectionClosed, Connection, Framing, type Page } from "@xrio-ai/driver"
 import { type Cause, Effect, Queue, Schema, Stream } from "effect"
 
 const Command = Schema.fromJsonString(Schema.Struct({

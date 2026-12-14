@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { AccessList, Storage, SystemErrors, WindowsEntryCalls } from "@xrio-dev/engine"
+import { AccessList, Storage, SystemErrors, WindowsEntryCalls } from "@xrio-ai/engine"
 import { Context, Effect, Exit, Redacted, Result, Schema } from "effect"
 import { Argument, Command } from "effect/cli"
 import { type BigIntStats, constants } from "node:fs"

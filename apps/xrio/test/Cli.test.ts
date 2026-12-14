@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Browser, UserNamespaces } from "@xrio-dev/driver"
+import { Browser, UserNamespaces } from "@xrio-ai/driver"
 import {
   type HostSigns,
   noUsableSandboxKept,
@@ -12,13 +12,13 @@ import {
   procWith,
   restrictedHost,
   unrestrictedHost
-} from "@xrio-dev/driver/test/RestrictedHost"
-import { browserScript } from "@xrio-dev/driver/test/StandInBrowser"
-import { exportedAt, makeCollector } from "@xrio-dev/engine/test/Collector"
-import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
-import { macosOnLinux } from "@xrio-dev/engine/test/OsRefusals"
-import { openedStateDirectory, systemPath, tempFolder } from "@xrio-dev/engine/test/Paths"
-import { unusedPort } from "@xrio-dev/engine/test/Servers"
+} from "@xrio-ai/driver/test/RestrictedHost"
+import { browserScript } from "@xrio-ai/driver/test/StandInBrowser"
+import { exportedAt, makeCollector } from "@xrio-ai/engine/test/Collector"
+import { maxMindDb, temporaryFile } from "@xrio-ai/engine/test/MaxMindDb"
+import { macosOnLinux } from "@xrio-ai/engine/test/OsRefusals"
+import { openedStateDirectory, systemPath, tempFolder } from "@xrio-ai/engine/test/Paths"
+import { unusedPort } from "@xrio-ai/engine/test/Servers"
 import { Effect, FileSystem, Option, Redacted, Schema, Terminal } from "effect"
 import { spawnSync } from "node:child_process"
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"

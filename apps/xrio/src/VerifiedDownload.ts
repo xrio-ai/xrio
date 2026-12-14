@@ -4,7 +4,7 @@
  * build's archive or the location database: saved held to the length the
  * list gives, and used only once its length and SHA-256 are the list's.
  */
-import { ReleaseList } from "@xrio-dev/engine"
+import { ReleaseList } from "@xrio-ai/engine"
 import { Duration, Effect, FileSystem, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { createWriteStream } from "node:fs"

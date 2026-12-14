@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { tempFolder } from "@xrio-dev/engine/test/Paths"
+import { tempFolder } from "@xrio-ai/engine/test/Paths"
 import { ConfigProvider, Effect, FileSystem, Option, Schema } from "effect"
 import { join } from "node:path"
 import { stringify } from "yaml"

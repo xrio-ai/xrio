@@ -16,7 +16,7 @@
  * name a version as the updater writes one, and its library must be a
  * 64-bit ELF file for x86-64, the one kind Xrio Browser on Linux x64 loads.
  */
-import { SystemErrors } from "@xrio-dev/engine"
+import { SystemErrors } from "@xrio-ai/engine"
 import { Effect, Option, Schema } from "effect"
 import { readdir } from "node:fs/promises"
 import { joinedAsWritten } from "./Folders.ts"

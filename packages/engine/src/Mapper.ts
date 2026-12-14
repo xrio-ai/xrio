@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Page } from "@xrio-dev/driver"
+import { Page } from "@xrio-ai/driver"
 import { Context, Effect, Exit, Layer, Schema, Scope } from "effect"
 import { randomUUID } from "node:crypto"
 import {

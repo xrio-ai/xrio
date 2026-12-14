@@ -24,7 +24,7 @@ const holdingOldScope = (folder: string): Array<string> =>
 describe("the workspace's package names", () => {
   // The npm scope `@xrio` is another's: a name of ours inside it could one day
   // resolve to a package of theirs. The packages that are published take
-  // unscoped names, and those that are not, the scope `@xrio-dev`.
+  // unscoped names, and those that are not, the scope `@xrio-ai`.
   it.skipIf(skipsOutsideCheckout(root))(
     "leave the scope @xrio nowhere in the repository",
     () => {

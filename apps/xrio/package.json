@@ -1,11 +1,11 @@
 {
-  "name": "xrio-dev",
+  "name": "xrio-ai",
   "version": "0.0.0",
   "private": true,
   "description": "The xrio command: `xrio serve`, the Engine with its listener; `xrio fetch`, with the Engine running inside it; and `xrio config`",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xrio-dev/xrio.git"
+    "url": "git+https://github.com/xrio-ai/xrio.git"
   },
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -30,9 +30,9 @@
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "@types/semver": "catalog:",
-    "@xrio-dev/content": "workspace:*",
-    "@xrio-dev/driver": "workspace:*",
-    "@xrio-dev/engine": "workspace:*",
+    "@xrio-ai/content": "workspace:*",
+    "@xrio-ai/driver": "workspace:*",
+    "@xrio-ai/engine": "workspace:*",
     "ajv": "catalog:",
     "effect": "catalog:",
     "rolldown": "catalog:",

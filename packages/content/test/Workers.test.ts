@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { childrenOf, endsWithin, idleProcess, startOf, stillStarted } from "@xrio-dev/driver/test/Processes"
+import { childrenOf, endsWithin, idleProcess, startOf, stillStarted } from "@xrio-ai/driver/test/Processes"
 import { Duration, Effect, Fiber, Layer, Logger, Option, Scheduler, Tracer } from "effect"
 import { type ChildProcess, spawn } from "node:child_process"
 import { createInterface } from "node:readline"

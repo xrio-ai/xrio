@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The packages Xrio publishes, each by its folder in the repository, with the
- * registry it goes to, the name it is published under there, as the names
- * were reserved on npm and PyPI on 2026-12-03, and the license it is under,
- * one of Xrio's own two, `ownLicenses`; and the reader of a Python project's
- * manifest, `pyproject.toml`. The command's package is `xrio-dev`, since npm
- * refused the name `xrio`; the command it installs is `xrio` all the same.
+ * registry it goes to, the name it is published under there, and the license
+ * it is under, one of Xrio's own two, `ownLicenses`; and the reader of a
+ * Python project's manifest, `pyproject.toml`. The command's package is
+ * `xrio-ai`, since npm refused the name `xrio`; the command it installs is
+ * `xrio` all the same.
  * `xrio-engine` and `xrio-cli` are reserved too, and no package of v0.1.0 is
  * published under them.
  *
@@ -40,7 +40,7 @@ export interface Publication {
 
 /** The packages Xrio publishes: the command's, the contract, and the two SDKs. */
 export const published: ReadonlyArray<Publication> = [
-  { folder: "apps/xrio", registry: "npm", name: "xrio-dev", license: "AGPL-3.0-only" },
+  { folder: "apps/xrio", registry: "npm", name: "xrio-ai", license: "AGPL-3.0-only" },
   { folder: "packages/contract", registry: "npm", name: "xrio-contract", license: "MIT" },
   { folder: "packages/sdk", registry: "npm", name: "xrio-sdk", license: "MIT" },
   { folder: "sdks/python", registry: "pypi", name: "xrio", license: "MIT" }
@@ -55,7 +55,7 @@ export const namesOn = (registry: Publication["registry"]): Readonly<Record<stri
  * Engine, the driver and the content package. It is ours, so no name in it
  * can resolve to another's package.
  */
-export const unpublishedScope = "@xrio-dev"
+export const unpublishedScope = "@xrio-ai"
 
 /**
  * What is wrong, if anything, with the name `name` of a packed file, as

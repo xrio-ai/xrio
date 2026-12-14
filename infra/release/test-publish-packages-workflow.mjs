@@ -29,7 +29,7 @@ assert.equal(
   job.if,
   [
     "github.event_name == 'workflow_dispatch'",
-    "github.repository == 'xrio-dev/xrio'",
+    "github.repository == 'xrio-ai/xrio'",
     "github.event.repository.visibility == 'public'",
     "github.ref == 'refs/heads/main'",
     "github.actor_id == '107770894'",

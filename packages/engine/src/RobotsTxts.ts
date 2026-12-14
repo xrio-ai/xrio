@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Page } from "@xrio-dev/driver"
+import { Page } from "@xrio-ai/driver"
 import { Clock, type Context, Deferred, Effect, References, Schema } from "effect"
 import { type Cost, HttpUrl } from "xrio-contract"
 import * as Costs from "./Cost.ts"

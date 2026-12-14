@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { WindowsMove } from "@xrio-dev/driver"
-import { NodeFfi } from "@xrio-dev/engine"
+import { WindowsMove } from "@xrio-ai/driver"
+import { NodeFfi } from "@xrio-ai/engine"
 import { Effect, PlatformError } from "effect"
 
 // On Windows, a file moved to a name in the same folder only where nothing

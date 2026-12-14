@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Connection, Page, Png } from "@xrio-dev/driver"
+import { Connection, Page, Png } from "@xrio-ai/driver"
 import { type Duration, Effect, Schema } from "effect"
 import {
   type FetchRequest,

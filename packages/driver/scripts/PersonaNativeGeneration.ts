@@ -677,6 +677,6 @@ export const runPersonaGeneration = Effect.fn("PersonaNativeGeneration.run")(fun
   yield* writeOrCheckGeneratedFiles(mode, [
     { path: path.join(directory, "persona.h"), content: artifacts.header },
     { path: path.join(directory, "persona.cc"), content: artifacts.source }
-  ], "pnpm --filter @xrio-dev/driver generate:persona")
+  ], "pnpm --filter @xrio-ai/driver generate:persona")
   return yield* Console.log(`Native Persona definition ${artifacts.schemaIdentity}`)
 })

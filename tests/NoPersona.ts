@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Browser } from "@xrio-dev/driver"
+import { Browser } from "@xrio-ai/driver"
 import { Effect, Schema } from "effect"
 import { randomUUID } from "node:crypto"
 

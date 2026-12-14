@@ -151,7 +151,7 @@ jobs:
           fi
 
   # The tag's archive, pushed to GitHub's registry once its release is
-  # published, as ghcr.io/xrio-dev/xrio:<version>, and :latest when its
+  # published, as ghcr.io/xrio-ai/xrio:<version>, and :latest when its
   # release is the newest stable release.
   ghcr:
     name: the image, pushed to GitHub's registry
@@ -222,7 +222,7 @@ jobs:
         env:
           VERSION: ${{ steps.run.outputs.version }}
           LATEST: ${{ steps.run.outputs.latest }}
-          REGISTRY: ghcr.io/xrio-dev/xrio
+          REGISTRY: ghcr.io/xrio-ai/xrio
         run: &push-image |
           manifest_digest() {
             local sum

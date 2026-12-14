@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { listenerInodes, listeningOf, stillListening } from "@xrio-dev/engine/test/ProcessListeners"
-import { listen } from "@xrio-dev/engine/test/Servers"
+import { listenerInodes, listeningOf, stillListening } from "@xrio-ai/engine/test/ProcessListeners"
+import { listen } from "@xrio-ai/engine/test/Servers"
 import { Duration, Effect, Exit, Schema, Scope } from "effect"
 import { spawn } from "node:child_process"
 import { createServer, type Server } from "node:http"

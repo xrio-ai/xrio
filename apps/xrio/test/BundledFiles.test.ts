@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import * as WorkspaceFiles from "@xrio-dev/content/Files"
-import * as WorkspaceDriverScripts from "@xrio-dev/driver/Scripts"
-import * as WorkspaceScripts from "@xrio-dev/engine/Scripts"
+import * as WorkspaceFiles from "@xrio-ai/content/Files"
+import * as WorkspaceDriverScripts from "@xrio-ai/driver/Scripts"
+import * as WorkspaceScripts from "@xrio-ai/engine/Scripts"
 import * as BundledDriverScripts from "../scripts/BundledDriverScripts.ts"
 import * as BundledFiles from "../scripts/BundledFiles.ts"
 import * as BundledOutputScripts from "../scripts/BundledOutputScripts.ts"

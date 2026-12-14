@@ -141,7 +141,7 @@ end
 
 # A patch note: every released package and the Python SDK at 0.0.1, the note
 # removed, and the commit read by check-release-note.sh as a release.
-start "settings-read-again=\"xrio-dev\": patch"$'\n'
+start "settings-read-again=\"xrio-ai\": patch"$'\n'
 note_commit=$case_base
 # The formatter names the commit that added the note. Give the tip a
 # different subject and number so neither can stand in for the note.
@@ -150,7 +150,7 @@ case_base=$(git -C "$repo" rev-parse HEAD)
 git -C "$repo" branch -q -f main "$case_base"
 writes 0.0.1 "a patch note"
 cat >"$work/expected-changelog" <<EOF
-# xrio-dev
+# xrio-ai
 
 ## 0.0.1
 
@@ -184,30 +184,30 @@ writes 0.1.0 "a patch note and a minor one"
 end
 
 # An empty note beside one that moves the release: removed with it.
-start "quiet-cats-sit=" "settings-read-again=\"@xrio-dev/engine\": patch"$'\n'
+start "quiet-cats-sit=" "settings-read-again=\"@xrio-ai/engine\": patch"$'\n'
 writes 0.0.1 "an empty note beside a patch note"
 end
 
 # A major note below 1.0.0: refused before anything is written.
-start "big=\"xrio-dev\": major"$'\n'
+start "big=\"xrio-ai\": major"$'\n'
 refused "which no note chooses" "a major note below 1.0.0"
 [[ $(git -C "$repo" rev-parse HEAD) == "$case_base" && -z $(git -C "$repo" status --porcelain) ]] ||
   fail "the refused major note changed the checkout"
 end
 
 # A note Changesets cannot read: refused, its text not printed.
-start "broken=\"xrio-dev\" patch"$'\n'
+start "broken=\"xrio-ai\" patch"$'\n'
 refused "Changesets cannot read a note" "a note Changesets cannot read"
 ! grep -qF "settings again" "$work/stderr" || fail "the refusal prints the note's text"
 end
 
 # A released package that Changesets' fixed group leaves out: the plan moves
 # the release to 0.0.1 and that package stays, which is refused.
-start "settings-read-again=\"xrio-dev\": patch"$'\n'
+start "settings-read-again=\"xrio-ai\": patch"$'\n'
 node -e '
   const { readFileSync, writeFileSync } = require("node:fs")
   const config = JSON.parse(readFileSync(process.argv[1], "utf8"))
-  config.fixed = [["xrio-dev", "xrio-contract", "xrio-sdk", "@xrio-dev/engine", "@xrio-dev/driver"]]
+  config.fixed = [["xrio-ai", "xrio-contract", "xrio-sdk", "@xrio-ai/engine", "@xrio-ai/driver"]]
   writeFileSync(process.argv[1], JSON.stringify(config, null, 2) + "\n")
 ' "$repo/.changeset/config.json"
 commit "a package left out of the fixed group"
@@ -218,7 +218,7 @@ refused "packages/content/package.json is at 0.0.0, not the planned 0.0.1" "a re
 end
 
 # A Python SDK whose version line cannot be found: stopped.
-start "settings-read-again=\"xrio-dev\": patch"$'\n'
+start "settings-read-again=\"xrio-ai\": patch"$'\n'
 put sdks/python/pyproject.toml $'[project]\nname = "xrio"\nversion = "0.0.0" ; not TOML\n'
 commit "a pyproject.toml Python cannot read"
 case_base=$(git -C "$repo" rev-parse HEAD)
@@ -229,7 +229,7 @@ end
 
 # What it needs: a clean checkout, a version file that does not exist, and
 # Changesets' base branch.
-start "settings-read-again=\"xrio-dev\": patch"$'\n'
+start "settings-read-again=\"xrio-ai\": patch"$'\n'
 put stray.txt "stray"
 cannot "the checkout has changes" "an untracked file"
 rm "$repo/stray.txt"
@@ -245,7 +245,7 @@ end
 # The plan's reader refuses a plan that moves the release to two versions,
 # which a fixed group cannot, and prints nothing for a plan that moves none.
 printf '%s\n' '{"changesets": [], "releases": [
-  {"name": "xrio-dev", "type": "patch", "oldVersion": "0.0.0", "newVersion": "0.0.1", "changesets": []},
+  {"name": "xrio-ai", "type": "patch", "oldVersion": "0.0.0", "newVersion": "0.0.1", "changesets": []},
   {"name": "xrio-sdk", "type": "minor", "oldVersion": "0.0.0", "newVersion": "0.1.0", "changesets": []}]}' >"$work/plan.json"
 status=0
 node "$here/release-plan.mjs" --version "$work/plan.json" "$source_repo/.changeset/config.json" >"$work/stdout" 2>"$work/stderr" ||

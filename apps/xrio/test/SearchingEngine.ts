@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Searcher } from "@xrio-dev/engine"
-import { bingPage } from "@xrio-dev/engine/test/BingPages"
+import { Searcher } from "@xrio-ai/engine"
+import { bingPage } from "@xrio-ai/engine/test/BingPages"
 import { Effect, Layer } from "effect"
 import { ActionFailed, Blocked, type FetchRequest, type FetchResponse, InvalidRequest } from "xrio-contract"
 import { idleEngine } from "./IdleEngine.ts"

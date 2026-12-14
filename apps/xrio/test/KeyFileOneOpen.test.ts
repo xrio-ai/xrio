@@ -8,9 +8,9 @@
 // which the one-handle reader calls.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Storage } from "@xrio-dev/engine"
-import { icacls } from "@xrio-dev/engine/test/Icacls"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { Storage } from "@xrio-ai/engine"
+import { icacls } from "@xrio-ai/engine/test/Icacls"
+import { systemPath } from "@xrio-ai/engine/test/Paths"
 import { Effect, FileSystem, Option, type Path, Redacted } from "effect"
 import { readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"

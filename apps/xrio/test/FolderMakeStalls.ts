@@ -6,8 +6,8 @@
 // as a call through `node:ffi` to a file system that stalls at an open
 // would, longer than any case waits, then answers that it made nothing, so
 // that the worker it holds ends.
-import type { WindowsEntryCalls } from "@xrio-dev/engine"
-import * as AccessList from "@xrio-dev/engine/AccessList"
+import type { WindowsEntryCalls } from "@xrio-ai/engine"
+import * as AccessList from "@xrio-ai/engine/AccessList"
 import { Effect } from "effect"
 import { parentPort } from "node:worker_threads"
 

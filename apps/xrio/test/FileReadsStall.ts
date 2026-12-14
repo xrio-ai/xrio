@@ -9,8 +9,8 @@
 // system that stalls at an open would, longer than any case waits; then it
 // answers that nothing is there, so that the worker it holds ends. Every
 // other request it makes as that worker does, through `AccessList`.
-import type { WindowsEntryCalls } from "@xrio-dev/engine"
-import * as AccessList from "@xrio-dev/engine/AccessList"
+import type { WindowsEntryCalls } from "@xrio-ai/engine"
+import * as AccessList from "@xrio-ai/engine/AccessList"
 import { Effect } from "effect"
 import { renameSync } from "node:fs"
 import { parentPort } from "node:worker_threads"

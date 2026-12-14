@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BrowserMemory } from "@xrio-dev/driver"
+import { BrowserMemory } from "@xrio-ai/driver"
 import { Effect, Schema } from "effect"
 import * as NodeFfi from "./NodeFfi.ts"
 

@@ -6,7 +6,7 @@
  * or cleaned (`cleaned`), where the text reaches what the Engine logs or
  * gives, or a span its traces export.
  */
-import { SystemErrors } from "@xrio-dev/engine"
+import { SystemErrors } from "@xrio-ai/engine"
 import { PlatformError } from "effect"
 import { urlSecretsLeftOut } from "xrio-contract"
 

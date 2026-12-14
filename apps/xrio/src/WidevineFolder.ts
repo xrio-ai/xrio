@@ -15,7 +15,7 @@
  * account can change a module once it is checked, nor put another folder in
  * its place.
  */
-import { SystemErrors } from "@xrio-dev/engine"
+import { SystemErrors } from "@xrio-ai/engine"
 import { Effect, FileSystem, Option, Schema } from "effect"
 import type { Stats } from "node:fs"
 import { lstat, realpath } from "node:fs/promises"

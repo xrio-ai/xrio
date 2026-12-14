@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Mapper } from "@xrio-dev/engine"
+import type { Mapper } from "@xrio-ai/engine"
 import { type ActionFailed, Internal, type InvalidRequest, NavigationFailed, robotsTxtUnreachable } from "xrio-contract"
 
 /**

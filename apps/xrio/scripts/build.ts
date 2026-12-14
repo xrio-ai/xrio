@@ -40,10 +40,10 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import * as WorkspaceFiles from "@xrio-dev/content/Files"
-import * as WorkspaceDriverScripts from "@xrio-dev/driver/Scripts"
-import { personaLibraryFolder } from "@xrio-dev/engine/Files"
-import * as WorkspaceScripts from "@xrio-dev/engine/Scripts"
+import * as WorkspaceFiles from "@xrio-ai/content/Files"
+import * as WorkspaceDriverScripts from "@xrio-ai/driver/Scripts"
+import { personaLibraryFolder } from "@xrio-ai/engine/Files"
+import * as WorkspaceScripts from "@xrio-ai/engine/Scripts"
 import { Console, Effect, FileSystem, Option, Path, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
 import { fileURLToPath } from "node:url"
@@ -80,15 +80,15 @@ const outputs = ["dist", "personas", "cmaps", noticesFileName, pinFileName] as c
  */
 const bundledInPlace: ReadonlyMap<string, string> = new Map([
   [
-    fileURLToPath(import.meta.resolve("@xrio-dev/content/Files")),
+    fileURLToPath(import.meta.resolve("@xrio-ai/content/Files")),
     fileURLToPath(new URL("./BundledFiles.ts", import.meta.url))
   ],
   [
-    fileURLToPath(import.meta.resolve("@xrio-dev/engine/Scripts")),
+    fileURLToPath(import.meta.resolve("@xrio-ai/engine/Scripts")),
     fileURLToPath(new URL("./BundledScripts.ts", import.meta.url))
   ],
   [
-    fileURLToPath(import.meta.resolve("@xrio-dev/driver/Scripts")),
+    fileURLToPath(import.meta.resolve("@xrio-ai/driver/Scripts")),
     fileURLToPath(new URL("./BundledDriverScripts.ts", import.meta.url))
   ],
   [

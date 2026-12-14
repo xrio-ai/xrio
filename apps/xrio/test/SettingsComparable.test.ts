@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Playbook, SessionPool } from "@xrio-dev/engine"
-import { libraryInto } from "@xrio-dev/engine/test/BuildFolder"
+import { Playbook, SessionPool } from "@xrio-ai/engine"
+import { libraryInto } from "@xrio-ai/engine/test/BuildFolder"
 import { Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect"
 import { createHmac } from "node:crypto"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"

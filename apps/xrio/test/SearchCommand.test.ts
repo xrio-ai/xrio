@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
-import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
-import { unusedPort } from "@xrio-dev/engine/test/Servers"
+import { exportedAt, isolated, makeCollector } from "@xrio-ai/engine/test/Collector"
+import { unusedPort } from "@xrio-ai/engine/test/Servers"
 import { Effect, Layer, Schema } from "effect"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import {

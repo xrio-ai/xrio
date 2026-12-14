@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { folderForWrapper } from "@xrio-dev/engine/test/BuildFolder"
+import { folderForWrapper } from "@xrio-ai/engine/test/BuildFolder"
 import { Effect, FileSystem, Schema } from "effect"
 import { join } from "node:path"
 import { FetchResponse } from "xrio-contract"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Browser } from "@xrio-dev/driver"
+import { Browser } from "@xrio-ai/driver"
 import {
   BrowserHealth,
   Cache,
@@ -12,8 +12,8 @@ import {
   SessionPool,
   Storage,
   WebhookPost
-} from "@xrio-dev/engine"
-import { executableOfBuildCarrying } from "@xrio-dev/engine/test/BuildFolder"
+} from "@xrio-ai/engine"
+import { executableOfBuildCarrying } from "@xrio-ai/engine/test/BuildFolder"
 import { Effect, FileSystem, Option, Path } from "effect"
 import { urlSecretsLeftOut } from "xrio-contract"
 import { startOutput, startProblem } from "../src/FetchCommand.ts"

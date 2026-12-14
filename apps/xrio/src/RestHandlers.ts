@@ -13,7 +13,7 @@ import {
   Searcher,
   SessionPool,
   Site
-} from "@xrio-dev/engine"
+} from "@xrio-ai/engine"
 import { ByteSize, Cause, Deferred, Effect, Layer, Option, Redacted, Schema, Semaphore, Stream } from "effect"
 import { HttpIncomingMessage, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, OpenApi } from "effect/http-api"

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Content } from "@xrio-dev/content"
-import type { Page } from "@xrio-dev/driver"
+import { Content } from "@xrio-ai/content"
+import type { Page } from "@xrio-ai/driver"
 import { Option } from "effect"
 import type { Verdict } from "xrio-contract"
 

@@ -5,7 +5,7 @@
 // seconds, as a call through `node:ffi` to a file system that stalls at an
 // open would, longer than any case waits, then answers that nothing is there,
 // or that it made nothing, so that the worker it holds ends.
-import type { WindowsEntryCalls } from "@xrio-dev/engine"
+import type { WindowsEntryCalls } from "@xrio-ai/engine"
 import { parentPort } from "node:worker_threads"
 
 parentPort?.on("message", ({ id, kind }: WindowsEntryCalls.Request) => {

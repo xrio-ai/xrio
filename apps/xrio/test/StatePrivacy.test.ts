@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { AccessList, Storage } from "@xrio-dev/engine"
-import { icacls } from "@xrio-dev/engine/test/Icacls"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { AccessList, Storage } from "@xrio-ai/engine"
+import { icacls } from "@xrio-ai/engine/test/Icacls"
+import { systemPath } from "@xrio-ai/engine/test/Paths"
 import { ConfigProvider, Effect, FileSystem, Layer, type Path, Redacted } from "effect"
 import {
   chmodSync,

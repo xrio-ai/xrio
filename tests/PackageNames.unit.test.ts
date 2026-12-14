@@ -63,15 +63,15 @@ describe("the packages' names", () => {
   })
 
   it("hold a packed file to the list, by any name it gives for npm or by its folder's", () => {
-    assert.isUndefined(packedNameProblem("xrio-dev", "apps/xrio"))
+    assert.isUndefined(packedNameProblem("xrio-ai", "apps/xrio"))
     assert.isUndefined(packedNameProblem("xrio-sdk"))
     assert.strictEqual(
       packedNameProblem("xrio"),
-      "the package is named xrio, which is not a name it may be published under: xrio-dev, xrio-contract, xrio-sdk"
+      "the package is named xrio, which is not a name it may be published under: xrio-ai, xrio-contract, xrio-sdk"
     )
     assert.strictEqual(
       packedNameProblem(undefined),
-      "the package is named nothing, which is not a name it may be published under: xrio-dev, xrio-contract, xrio-sdk"
+      "the package is named nothing, which is not a name it may be published under: xrio-ai, xrio-contract, xrio-sdk"
     )
     assert.strictEqual(
       packedNameProblem("xrio-sdk", "packages/contract"),
@@ -92,7 +92,7 @@ describe("npm Trusted Publishing", () => {
         .map(({ folder, manifest }) => [folder, manifest.repository])
     )
     for (const folder of Object.keys(npmNames)) {
-      assert.deepEqual(repositories[folder], { type: "git", url: "git+https://github.com/xrio-dev/xrio.git" }, folder)
+      assert.deepEqual(repositories[folder], { type: "git", url: "git+https://github.com/xrio-ai/xrio.git" }, folder)
     }
   })
 })

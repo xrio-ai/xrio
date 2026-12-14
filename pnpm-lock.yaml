@@ -178,13 +178,13 @@ importers:
       '@types/semver':
         specifier: 'catalog:'
         version: 7.8.0
-      '@xrio-dev/content':
+      '@xrio-ai/content':
         specifier: workspace:*
         version: link:../../packages/content
-      '@xrio-dev/driver':
+      '@xrio-ai/driver':
         specifier: workspace:*
         version: link:../../packages/driver
-      '@xrio-dev/engine':
+      '@xrio-ai/engine':
         specifier: workspace:*
         version: link:../../packages/engine
       ajv:
@@ -254,7 +254,7 @@ importers:
       '@types/whatwg-mimetype':
         specifier: 'catalog:'
         version: 5.0.0
-      '@xrio-dev/driver':
+      '@xrio-ai/driver':
         specifier: workspace:*
         version: link:../driver
       vitest:
@@ -315,10 +315,10 @@ importers:
       '@photostructure/tz-lookup':
         specifier: 'catalog:'
         version: 11.7.0
-      '@xrio-dev/content':
+      '@xrio-ai/content':
         specifier: workspace:*
         version: link:../content
-      '@xrio-dev/driver':
+      '@xrio-ai/driver':
         specifier: workspace:*
         version: link:../driver
       effect:
@@ -380,10 +380,10 @@ importers:
       '@types/semver':
         specifier: 'catalog:'
         version: 7.8.0
-      '@xrio-dev/driver':
+      '@xrio-ai/driver':
         specifier: workspace:*
         version: link:../packages/driver
-      '@xrio-dev/engine':
+      '@xrio-ai/engine':
         specifier: workspace:*
         version: link:../packages/engine
       effect:

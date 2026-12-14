@@ -14,7 +14,7 @@
 #
 # What a release ships, each at the release's version:
 # - the npm packages and what the command's package bundles: the folders of
-#   xrio-dev, xrio-contract and xrio-sdk, and of the Engine, the driver and
+#   xrio-ai, xrio-contract and xrio-sdk, and of the Engine, the driver and
 #   the content package, the Persona library among the Engine's; with the
 #   TypeScript settings they all extend, the lockfile and the dependency
 #   patches, which set the code they are built to and the code the bundle

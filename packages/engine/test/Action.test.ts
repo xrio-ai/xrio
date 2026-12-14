@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Content } from "@xrio-dev/content"
-import { Page } from "@xrio-dev/driver"
+import { Content } from "@xrio-ai/content"
+import { Page } from "@xrio-ai/driver"
 import { Clock, Deferred, Effect, Exit, Fiber, Random, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { type Action as ActionRequest } from "xrio-contract"

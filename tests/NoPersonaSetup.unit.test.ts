@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { buildStandInsFirst, standInBrowser } from "@xrio-dev/driver/test/StandInBrowser"
+import { buildStandInsFirst, standInBrowser } from "@xrio-ai/driver/test/StandInBrowser"
 import { Effect } from "effect"
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"

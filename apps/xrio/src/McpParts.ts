@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { TelemetryExport } from "@xrio-dev/engine"
+import type { TelemetryExport } from "@xrio-ai/engine"
 import { Clock, Context, Effect, Layer, Result, Schedule, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
 import { constants } from "node:buffer"

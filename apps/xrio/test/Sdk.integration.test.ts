@@ -3,9 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { makeArticleSite } from "@xrio-dev/engine/test/ArticleSite"
-import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
-import { unusedPort } from "@xrio-dev/engine/test/Servers"
+import { makeArticleSite } from "@xrio-ai/engine/test/ArticleSite"
+import { maxMindDb, temporaryFile } from "@xrio-ai/engine/test/MaxMindDb"
+import { unusedPort } from "@xrio-ai/engine/test/Servers"
 import { Deferred, Duration, Effect, FileSystem, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"

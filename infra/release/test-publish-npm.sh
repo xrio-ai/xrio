@@ -70,7 +70,7 @@ echo "unexpected npm call" >>"$NPM_CALLS"
 exit 1
 NPM
 chmod +x "$work/fallback/npm"
-for name in xrio-contract xrio-dev xrio-sdk; do
+for name in xrio-contract xrio-ai xrio-sdk; do
   printf '%s\n' "$name" >"$work/packages/$name-0.1.0.tgz"
   printf '%s\n' "$name" >"$work/packages/$name-0.1.1.tgz"
 done
@@ -91,7 +91,7 @@ run() {
 }
 echo 0.1.1 >"$work/latest"
 run "sha512-$hash" newer || { cat "$work/stderr" >&2; fail "could not finish the older release"; }
-[[ $(<"$work/older-uploads") == $'xrio-dev-0.1.0.tgz\nxrio-sdk-0.1.0.tgz' ]] ||
+[[ $(<"$work/older-uploads") == $'xrio-ai-0.1.0.tgz\nxrio-sdk-0.1.0.tgz' ]] ||
   fail "the older archives were not staged under their release tag"
 [[ $(<"$work/latest") == 0.1.1 ]] || fail "moved latest backward"
 
@@ -104,12 +104,12 @@ run "" approval-order v0.1.1 || fail "could not stage the second release"
 grep -Fxq 'xrio-contract-0.1.1.tgz --tag=latest' "$work/calls" || fail "the second stage should also target latest"
 echo 0.1.1 >"$work/latest"
 run "" approval-order v0.1.0 || fail "could not replace the stale stage"
-for name in xrio-contract xrio-dev xrio-sdk; do
+for name in xrio-contract xrio-ai xrio-sdk; do
   grep -Fxq "$name-0.1.0.tgz --tag=release-0.1.0" "$work/calls" || fail "$name still targets latest on restaging"
 done
 
 run "sha512-$hash" || { cat "$work/stderr" >&2; fail "could not resume a partial release"; }
-[[ $(<"$work/calls") == $'xrio-contract-0.1.0.tgz\nxrio-dev-0.1.0.tgz\nxrio-sdk-0.1.0.tgz' ]] ||
+[[ $(<"$work/calls") == $'xrio-contract-0.1.0.tgz\nxrio-ai-0.1.0.tgz\nxrio-sdk-0.1.0.tgz' ]] ||
   fail "did not stage the packages in order"
 if run "sha512-wrong"; then fail "accepted a different archive of the same version"; fi
 [[ $(<"$work/calls") == "xrio-contract-0.1.0.tgz" ]] || fail "continued past a different archive"

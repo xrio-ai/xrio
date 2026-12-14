@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { exportedSpans } from "@xrio-dev/driver/test/ExportedSpans"
-import { listen } from "@xrio-dev/engine/test/Servers"
+import { exportedSpans } from "@xrio-ai/driver/test/ExportedSpans"
+import { listen } from "@xrio-ai/engine/test/Servers"
 import { Cause, Effect, Exit, FileSystem, Option } from "effect"
 import { chmodSync, realpathSync } from "node:fs"
 import { createServer } from "node:http"

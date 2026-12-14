@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { CallerText } from "@xrio-dev/driver"
-import { TelemetryExport } from "@xrio-dev/engine"
+import { CallerText } from "@xrio-ai/driver"
+import { TelemetryExport } from "@xrio-ai/engine"
 import { Context, Effect, FileSystem, Logger, Schema, Stdio, Stream } from "effect"
 import { randomUUID } from "node:crypto"
 import {

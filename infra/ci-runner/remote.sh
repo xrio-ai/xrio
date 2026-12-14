@@ -22,7 +22,7 @@ readonly usage="usage: remote.sh build | is-registered N | register N NAME | sta
 # The single runner of earlier deployments, which was not numbered.
 readonly legacy_container=xrio-ci-runner
 readonly legacy_volume=xrio-ci-runner-state
-readonly repo_url=https://github.com/xrio-dev/xrio
+readonly repo_url=https://github.com/xrio-ai/xrio
 readonly labels=xrio-bench
 # The browser build and the location database the integration tests use,
 # mounted read-only at /opt/xrio (stage-browser.sh).

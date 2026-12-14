@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Batcher, Crawler, Fetcher, Jobs, Mapper, Searcher } from "@xrio-dev/engine"
+import type { Batcher, Crawler, Fetcher, Jobs, Mapper, Searcher } from "@xrio-ai/engine"
 import { Layer } from "effect"
 import { McpProtocol, McpServer } from "effect/ai"
 import type { HttpRouter } from "effect/http"

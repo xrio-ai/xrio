@@ -4,7 +4,7 @@
 // process has read the folder, which the spawner keeps once read.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Browser } from "@xrio-dev/driver"
+import { Browser } from "@xrio-ai/driver"
 import { Effect } from "effect"
 import { win32 } from "node:path"
 import { withVariable } from "./ProcessVariable.ts"

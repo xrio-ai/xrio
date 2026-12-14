@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest"
-import { type CdpError, ConfinedClient } from "@xrio-dev/driver"
-import { Engine, SessionPool } from "@xrio-dev/engine"
+import { type CdpError, ConfinedClient } from "@xrio-ai/driver"
+import { Engine, SessionPool } from "@xrio-ai/engine"
 import {
   Context,
   Deferred,

@@ -4,7 +4,7 @@
 // real ones, so that what the pool reads is what that system gives.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Content } from "@xrio-dev/content"
+import { Content } from "@xrio-ai/content"
 import { Duration, Effect, Layer, Logger, References } from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"

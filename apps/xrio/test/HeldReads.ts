@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Batcher, Jobs } from "@xrio-dev/engine"
+import { Batcher, Jobs } from "@xrio-ai/engine"
 import { Effect, Schema } from "effect"
 import { BatchRequest, type Internal, type InvalidRequest, type JobId } from "xrio-contract"
 

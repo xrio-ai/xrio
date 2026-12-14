@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Browser } from "@xrio-dev/driver"
+import { Browser } from "@xrio-ai/driver"
 import { Cause, Effect, Exit, FileSystem, Option, Schema } from "effect"
 import { maxBatchPageResultBytes } from "xrio-contract"
 import * as Engine from "../src/Engine.ts"

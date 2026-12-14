@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Browser, BrowserContext, type Connection, Page } from "@xrio-dev/driver"
+import { Browser, BrowserContext, type Connection, Page } from "@xrio-ai/driver"
 import { Effect } from "effect"
 import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"

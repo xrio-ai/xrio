@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { endsWithin, idleProcess, startOf } from "@xrio-dev/driver/test/Processes"
+import { endsWithin, idleProcess, startOf } from "@xrio-ai/driver/test/Processes"
 import { Effect, FileSystem } from "effect"
 import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"

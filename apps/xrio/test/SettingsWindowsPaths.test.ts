@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { WindowsEntryCalls, WindowsSecurity } from "@xrio-dev/engine"
-import { icacls } from "@xrio-dev/engine/test/Icacls"
-import { servedPipe } from "@xrio-dev/engine/test/ServedPipe"
+import { WindowsEntryCalls, WindowsSecurity } from "@xrio-ai/engine"
+import { icacls } from "@xrio-ai/engine/test/Icacls"
+import { servedPipe } from "@xrio-ai/engine/test/ServedPipe"
 import { ConfigProvider, Duration, Effect, Option, Result } from "effect"
 import { execFile } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"

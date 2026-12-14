@@ -9,7 +9,7 @@
  * puts into its own lines and outcome, with the words they share for why it
  * fetched nothing (`whySkipped`).
  */
-import { ReleaseList, SessionPool } from "@xrio-dev/engine"
+import { ReleaseList, SessionPool } from "@xrio-ai/engine"
 import { Effect, Match, Option, Result, Schema } from "effect"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import * as LocationDatabaseFetch from "./LocationDatabaseFetch.ts"

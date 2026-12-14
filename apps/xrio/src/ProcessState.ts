@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { SystemErrors } from "@xrio-dev/engine"
+import { SystemErrors } from "@xrio-ai/engine"
 import { Effect } from "effect"
 import { readFileSync, readlinkSync } from "node:fs"
 

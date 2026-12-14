@@ -18,7 +18,7 @@
  * `GET /v1/engine` and `xrio status` give while it is the default
  * (`BrowserBuilds.lastAutoUpdate`).
  */
-import { type Engine, type ReleaseCheck, ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
+import { type Engine, type ReleaseCheck, ReleaseList, SessionPool, Storage } from "@xrio-ai/engine"
 import { Effect, FileSystem, Match, Option, type Path, Result, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { createHash } from "node:crypto"

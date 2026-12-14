@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { beforeEach } from "vitest"
 
-export { personasHere, withoutPersonas } from "@xrio-dev/engine/test/Presenting"
+export { personasHere, withoutPersonas } from "@xrio-ai/engine/test/Presenting"
 // A case that asks for a Session with a Persona and expects any answer but
 // the build's refusal of every Persona reads `buildPersonaSkip` first, and
 // skips with that refusal as its note on a build that gives it where

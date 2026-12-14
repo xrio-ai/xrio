@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Content } from "@xrio-dev/content"
+import { Content } from "@xrio-ai/content"
 import { Result } from "effect"
 import type { FetchedPage, PageQuery, PageReading, SearchBackend } from "./SearchBackend.ts"
 

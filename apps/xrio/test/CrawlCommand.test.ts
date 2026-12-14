@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
-import { macosOnLinux } from "@xrio-dev/engine/test/OsRefusals"
-import { unusedPort } from "@xrio-dev/engine/test/Servers"
+import { exportedAt, isolated, makeCollector } from "@xrio-ai/engine/test/Collector"
+import { macosOnLinux } from "@xrio-ai/engine/test/OsRefusals"
+import { unusedPort } from "@xrio-ai/engine/test/Servers"
 import { ConfigProvider, Effect, Layer, Option, Schema } from "effect"
 import { Command, CommandSpec } from "effect/cli"
 import type { IncomingMessage, ServerResponse } from "node:http"

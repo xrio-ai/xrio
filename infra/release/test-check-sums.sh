@@ -22,7 +22,7 @@ made() {
   rm -rf "$work/folder" "$work/sums"
   mkdir -p "$work/folder/files"
   printf 'notes' >"$work/folder/notes.md"
-  printf 'package' >"$work/folder/files/xrio-dev-0.1.0.tgz"
+  printf 'package' >"$work/folder/files/xrio-ai-0.1.0.tgz"
   (cd "$work/folder" && sha256sum -- notes.md files/*) >"$work/sums"
 }
 run() {
@@ -38,10 +38,10 @@ made
 mkdir "$work/folder/empty"
 refused "holds what is not a regular file: empty" "an empty folder"
 made
-rm "$work/folder/files/xrio-dev-0.1.0.tgz"
+rm "$work/folder/files/xrio-ai-0.1.0.tgz"
 refused "and $work/sums names" "a file the sums name missing"
 made
-printf 'packagE' >"$work/folder/files/xrio-dev-0.1.0.tgz"
+printf 'packagE' >"$work/folder/files/xrio-ai-0.1.0.tgz"
 refused "is not of the SHA-256" "a file of another SHA-256"
 made
 mv "$work/folder/notes.md" "$work/notes.md"

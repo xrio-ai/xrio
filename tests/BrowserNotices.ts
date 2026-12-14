@@ -114,7 +114,7 @@ export interface RequiredCredit {
 export const requiredCredits: ReadonlyArray<RequiredCredit> = ([
   {
     name: "Xrio Browser",
-    url: "https://github.com/xrio-dev/xrio",
+    url: "https://github.com/xrio-ai/xrio",
     from: "xrio/notices/xrio-browser/LICENSE"
   },
   {

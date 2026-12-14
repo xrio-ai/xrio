@@ -21,7 +21,7 @@ trap 'rm -f -- "$global_config"' EXIT
 export NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG=$global_config
 registry=https://registry.npmjs.org/
 
-for name in xrio-contract xrio-dev xrio-sdk; do
+for name in xrio-contract xrio-ai xrio-sdk; do
   archive="./$name-$version.tgz"
   tag=latest
   if ! latest=$(npm view "$name" dist-tags.latest --json --prefer-online --registry="$registry"); then

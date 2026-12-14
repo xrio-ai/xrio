@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Jobs, Telemetry } from "@xrio-dev/engine"
-import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { Jobs, Telemetry } from "@xrio-ai/engine"
+import { isolated, makeCollector } from "@xrio-ai/engine/test/Collector"
 import { Clock, Deferred, Effect, Fiber, Layer, Schema, Stream, Tracer } from "effect"
 import { HttpEffect, HttpRouter, HttpServerResponse } from "effect/http"
 import { TestClock } from "effect/testing"

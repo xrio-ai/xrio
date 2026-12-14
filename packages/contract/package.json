@@ -5,7 +5,7 @@
   "description": "Operations, request and response schemas, and errors shared by every Xrio interface",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xrio-dev/xrio.git"
+    "url": "git+https://github.com/xrio-ai/xrio.git"
   },
   "license": "MIT",
   "type": "module",

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Browser, BrowserContext, Connection, Page, PipeTransport, Targets } from "@xrio-dev/driver"
-import { Guard, Relay } from "@xrio-dev/engine"
+import { Browser, BrowserContext, Connection, Page, PipeTransport, Targets } from "@xrio-ai/driver"
+import { Guard, Relay } from "@xrio-ai/engine"
 import { Duration, Effect, FileSystem, Layer } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { detectorNames, summarize } from "./Detectors.ts"

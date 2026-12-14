@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { listen } from "@xrio-dev/engine/test/Servers"
+import { listen } from "@xrio-ai/engine/test/Servers"
 import { Effect, Schema } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { FetchResponse } from "xrio-contract"

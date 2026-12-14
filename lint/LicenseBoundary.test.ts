@@ -1206,19 +1206,19 @@ describe("The license boundary", () => {
 
   it("refuses a dependency of a copyleft license or of none, and one of ours that is not MIT", () => {
     const licenses = new Map([
-      ["@xrio-dev/engine", "AGPL-3.0-only"],
-      ["@xrio-dev/apache", "Apache-2.0"],
+      ["@xrio-ai/engine", "AGPL-3.0-only"],
+      ["@xrio-ai/apache", "Apache-2.0"],
       ["permissive", "Apache-2.0"]
     ])
     const manifest = {
-      dependencies: { "@xrio-dev/engine": "workspace:*", "@xrio-dev/apache": "workspace:*", permissive: "1.0.0" },
+      dependencies: { "@xrio-ai/engine": "workspace:*", "@xrio-ai/apache": "workspace:*", permissive: "1.0.0" },
       devDependencies: { unknown: "1.0.0" }
     }
     assert.deepStrictEqual(
-      offTheList(manifest, (name) => licenses.get(name), (name) => name.startsWith("@xrio-dev/")),
+      offTheList(manifest, (name) => licenses.get(name), (name) => name.startsWith("@xrio-ai/")),
       [
-        { field: "dependencies", name: "@xrio-dev/engine", license: "AGPL-3.0-only" },
-        { field: "dependencies", name: "@xrio-dev/apache", license: "Apache-2.0" },
+        { field: "dependencies", name: "@xrio-ai/engine", license: "AGPL-3.0-only" },
+        { field: "dependencies", name: "@xrio-ai/apache", license: "Apache-2.0" },
         { field: "devDependencies", name: "unknown", license: "none" }
       ]
     )

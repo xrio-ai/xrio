@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Jobs } from "@xrio-dev/engine"
+import { Jobs } from "@xrio-ai/engine"
 import { Deferred, Effect, Fiber, Option, Schema } from "effect"
 import * as Mcp from "../src/Mcp.ts"
 import * as McpRelay from "../src/McpRelay.ts"

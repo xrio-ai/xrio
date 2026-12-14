@@ -11,7 +11,7 @@
  * it is used, unpacked, and put in place by a rename, so that an Engine
  * starting meanwhile reads the old file or the new one whole.
  */
-import { LocationDatabase, type ReleaseList, Storage } from "@xrio-dev/engine"
+import { LocationDatabase, type ReleaseList, Storage } from "@xrio-ai/engine"
 import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
 import { basename, dirname } from "node:path"
 import { joinedAsWritten } from "./Folders.ts"

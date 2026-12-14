@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { CallerText } from "@xrio-dev/driver"
-import { Fetcher } from "@xrio-dev/engine"
+import { CallerText } from "@xrio-ai/driver"
+import { Fetcher } from "@xrio-ai/engine"
 import { Effect, FileSystem, Option, Stdio, Stream } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { BatchRequest, decodeBatchRequest, InvalidRequest, maxBatchUrls } from "xrio-contract"

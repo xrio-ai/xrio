@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, Page } from "@xrio-dev/driver"
+import { BrowserContext, Page } from "@xrio-ai/driver"
 import { Duration, Effect, Exit, FileSystem, Option, Schedule, Scope, Stream } from "effect"
 import { basename, join } from "node:path"
 import { browserEventBound, launch, type Launched } from "./Launch.ts"

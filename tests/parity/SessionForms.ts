@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BrowserContext, Connection } from "@xrio-dev/driver"
+import { BrowserContext, Connection } from "@xrio-ai/driver"
 import { Effect } from "effect"
 import { windowsSession } from "../persona/Sessions.ts"
 import { personasHere, withoutPersonas } from "./Skips.ts"

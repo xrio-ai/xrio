@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-dev/engine"
+import { ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-ai/engine"
 import { Effect, Match, Option, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"

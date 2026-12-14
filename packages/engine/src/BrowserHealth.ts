@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BrowserMemory, Connection } from "@xrio-dev/driver"
+import { BrowserMemory, Connection } from "@xrio-ai/driver"
 import { Cause, Clock, Duration, Effect, Exit, Option, Schema } from "effect"
 
 const Milliseconds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))

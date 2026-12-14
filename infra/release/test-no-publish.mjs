@@ -457,13 +457,13 @@ const edits = [
     "npm publish in the package release's draft job",
     `${workflows}/package-release.yml`,
     "      - name: Upload the packages to a draft release\n",
-    "      - run: npm publish \"$RUNNER_TEMP/release/files/xrio-dev.tgz\"\n      - name: Upload the packages to a draft release\n"
+    "      - run: npm publish \"$RUNNER_TEMP/release/files/xrio-ai.tgz\"\n      - name: Upload the packages to a draft release\n"
   ],
   [
     "pnpm publish in CI",
     `${workflows}/ci.yml`,
     "      - run: node infra/release/test-release-workflow.mjs\n",
-    "      - run: pnpm --filter xrio-dev publish --no-git-checks\n      - run: node infra/release/test-release-workflow.mjs\n"
+    "      - run: pnpm --filter xrio-ai publish --no-git-checks\n      - run: node infra/release/test-release-workflow.mjs\n"
   ],
   [
     "twine upload in the package release",
@@ -525,7 +525,7 @@ const edits = [
     "the image pushed on the tag's push",
     `${workflows}/image.yml`,
     "      - name: Keep the archive\n",
-    "      - run: skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" docker://ghcr.io/xrio-dev/xrio:next\n      - name: Keep the archive\n"
+    "      - run: skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" docker://ghcr.io/xrio-ai/xrio:next\n      - name: Keep the archive\n"
   ],
   [
     "the image's pushes on a release's making as well as its publishing",

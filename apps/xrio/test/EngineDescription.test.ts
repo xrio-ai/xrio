@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { ReleaseCheck } from "@xrio-dev/engine"
+import { ReleaseCheck } from "@xrio-ai/engine"
 import { DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { type AutoUpdateInstall, EngineDescriptionResponse, type EngineSettings, makeEngineKey } from "xrio-contract"
