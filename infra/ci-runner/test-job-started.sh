@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Tests job-started.sh, the runner's job-started hook, on payloads of its own:
-# it must let a push, a request and a pull request from a branch of this
+# it must let a push, a request, a schedule and a pull request from a branch of this
 # repository run, and refuse a fork's pull request, any other event, and a
 # payload it cannot read. It also checks that the runner image sets the hook.
 set -euo pipefail
@@ -40,6 +40,7 @@ expect() {
 
 expect pass push "$work/push.json"
 expect pass workflow_dispatch "$work/push.json"
+expect pass schedule "$work/push.json"
 expect pass pull_request "$work/same.json"
 expect refuse pull_request "$work/fork.json"
 expect refuse pull_request "$work/deleted.json"

@@ -24,7 +24,8 @@ repository=${GITHUB_REPOSITORY:-}
 [[ -n $repository ]] || refuse 'GITHUB_REPOSITORY is not set.'
 
 case $event in
-  push | workflow_dispatch) exit 0 ;;
+  # Each runs the workflow files of a branch or tag of this repository.
+  push | workflow_dispatch | schedule) exit 0 ;;
   pull_request) ;;
   *) refuse "it was started by the event '$event', which no job of this runner is written for." ;;
 esac
