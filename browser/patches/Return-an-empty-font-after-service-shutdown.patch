@@ -3,20 +3,20 @@ From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
 Date: Sat, 10 Oct 2026 10:46:54 +0000
 Subject: Return an empty font after service shutdown
 
-A renderer can enter Blink last-resort font resolution while browser shutdown disconnects FontDataService. The old null result reached RemoteFontFaceSource::CreateLoadingFallbackFontData and tripped its temporary_font DCHECK in the focused ASan probe. Return the glyph-less typeface only for a null family name; named families keep null so their normal fallback stack continues.
+A renderer can enter Blink last-resort font resolution while browser shutdown disconnects FontDataService. The old null result reached RemoteFontFaceSource::CreateLoadingFallbackFontData and tripped its temporary_font DCHECK in the focused ASan probe. Return the glyph-less typeface only for a null family name; named families keep null so their normal fallback stack continues. Chromium marks the service disconnected on that failure too, but its empty-typeface fallback in FontCache is Windows-only.
 
 License: AGPL-3.0-only
-Verified-By: content_unittests --gtest_filter=FontDataManagerUnitTest.*
+Verified-By: content_unittests --gtest_filter=All/FontDataManagerUnitTest.*
 ---
- content/child/font_data/font_data_manager.cc        |  9 ++++++++-
- .../child/font_data/font_data_manager_unittest.cc   | 13 +++++++++++++
- 2 files changed, 21 insertions(+), 1 deletion(-)
+ content/child/font_data/font_data_manager.cc         | 12 ++++++++++--
+ .../child/font_data/font_data_manager_unittest.cc    | 11 +++++++++++
+ 2 files changed, 21 insertions(+), 2 deletions(-)
 
 diff --git a/content/child/font_data/font_data_manager.cc b/content/child/font_data/font_data_manager.cc
-index 6f09e9a1d59e28d22e66564c86f35b18b920c781..5d5117c7d3b65102c8ec83522162319ee24b8cca 100644
+index 681f287c57cf83bb14a593a69fa59fd417f9fce6..aacf8a6c1c76d0ee35efbc4eae07cd9252bdce2c 100644
 --- a/content/child/font_data/font_data_manager.cc
 +++ b/content/child/font_data/font_data_manager.cc
-@@ -329,13 +329,20 @@ sk_sp<SkTypeface> FontDataManager::onLegacyMakeTypeface(
+@@ -341,15 +341,23 @@ sk_sp<SkTypeface> FontDataManager::onLegacyMakeTypeface(
    style->slant = ConvertToMojomFontStyle(requested_style.slant());
  
    mojom::MatchFamilyNameResultPtr match_result;
@@ -25,9 +25,13 @@ index 6f09e9a1d59e28d22e66564c86f35b18b920c781..5d5117c7d3b65102c8ec83522162319e
      TRACE_EVENT1("fonts", "FontDataManager::onLegacyMakeTypeface",
                   "family_name", cpp_requested_family_name);
  
--    GetRemoteFontDataService().LegacyMakeTypeface(
+-    if (!GetRemoteFontDataService().LegacyMakeTypeface(
+-            cpp_requested_family_name, std::move(style), &match_result)) {
 +    request_succeeded = GetRemoteFontDataService().LegacyMakeTypeface(
-         cpp_requested_family_name, std::move(style), &match_result);
++        cpp_requested_family_name, std::move(style), &match_result);
++    if (!request_succeeded) {
+       SetFontServiceDisconnected();
+     }
    }
 +  if (!request_succeeded && !requested_family_name) {
 +    // A null family name is the last-resort lookup, whose caller requires a
@@ -39,24 +43,15 @@ index 6f09e9a1d59e28d22e66564c86f35b18b920c781..5d5117c7d3b65102c8ec83522162319e
    auto typeface = CreateTypefaceFromMatchResult(std::move(match_result));
    // Update the cache with the resulting typeface even in case of a failure to
 diff --git a/content/child/font_data/font_data_manager_unittest.cc b/content/child/font_data/font_data_manager_unittest.cc
-index 5db4176fa3dd8da6239ec73d6d288cbad4e4c41e..80787d4ba265a4fb66a599cdecf2de8e358218a2 100644
+index d380befdf260e72338697435d1d483dda974c80f..4751d3e466cc1958d8167640a95a20745aab3d73 100644
 --- a/content/child/font_data/font_data_manager_unittest.cc
 +++ b/content/child/font_data/font_data_manager_unittest.cc
-@@ -45,6 +45,8 @@ class TestFontServiceApp : public font_data_service::mojom::FontDataService {
-     return proxy;
-   }
- 
-+  void CloseReceivers() { receivers_.Clear(); }
-+
-   void MatchFamilyName(const std::string& family_name,
-                        font_data_service::mojom::TypefaceStylePtr style,
-                        MatchFamilyNameCallback callback) override {
-@@ -549,6 +551,17 @@ TEST_F(FontDataManagerUnitTest, LegacyMakeTypefaceNullFamilyName) {
+@@ -558,6 +558,17 @@ TEST_P(FontDataManagerUnitTest, LegacyMakeTypefaceNullFamilyName) {
    EXPECT_EQ(test_font_data_service_app_.legacy_make_typeface_call_count(), 1u);
  }
  
-+TEST_F(FontDataManagerUnitTest, LegacyMakeTypefaceReturnsEmptyAfterDisconnect) {
-+  test_font_data_service_app_.CloseReceivers();
++TEST_P(FontDataManagerUnitTest, LegacyMakeTypefaceReturnsEmptyAfterDisconnect) {
++  test_font_data_service_app_.ClearReceivers();
 +  base::RunLoop().RunUntilIdle();
 +
 +  sk_sp<SkTypeface> result = skia_font_manager_->legacyMakeTypeface(
@@ -66,6 +61,6 @@ index 5db4176fa3dd8da6239ec73d6d288cbad4e4c41e..80787d4ba265a4fb66a599cdecf2de8e
 +  EXPECT_EQ(test_font_data_service_app_.legacy_make_typeface_call_count(), 0u);
 +}
 +
- TEST_F(FontDataManagerUnitTest, MatchFamilyStyleWithMemoryRegion) {
-   test_font_data_service_app_.set_use_memory_fallback(true);
-   SkFontStyle style(400, 5, SkFontStyle::kUpright_Slant);
+ // TODO(crbug.com/462090356): Find an available font in Linux/ChromeOS with
+ // multiples axes.
+ #if BUILDFLAG(IS_WIN)

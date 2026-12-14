@@ -57,6 +57,12 @@ void Register(base::FeatureList& feature_list,
 
 }  // namespace
 
+void RegisterFeatureState(base::FeatureList& feature_list,
+                          const base::Feature& feature,
+                          base::FeatureList::OverrideState state) {
+  Register(feature_list, feature, state);
+}
+
 void RegisterFieldTrialState(base::FeatureList& feature_list) {
   // Fenced frames are gone from pages: `HTMLFencedFrameElement`,
   // `FencedFrameConfig` and `window.fence`.

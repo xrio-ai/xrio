@@ -30,10 +30,10 @@ Verified-By: tests/parity/SessionLanguages.test.ts; tests/persona/Locale.test.ts
  11 files changed, 36 insertions(+), 3 deletions(-)
 
 diff --git a/base/i18n/icubridge/default_icu_locale.h b/base/i18n/icubridge/default_icu_locale.h
-index dab9537776b640b6803c98152d0ad0bb1be651c7..182b2d419df987b0cddc8c6fa8cba6e75bb5256d 100644
+index e93cf35ffe52c8b0925c9c2bed9e4e13c3ee80fc..24b1773487f4c0bbd085fa154f1e68dc104fa98d 100644
 --- a/base/i18n/icubridge/default_icu_locale.h
 +++ b/base/i18n/icubridge/default_icu_locale.h
-@@ -55,6 +55,10 @@ COMPONENT_EXPORT(UI_BASE)
+@@ -65,6 +65,10 @@ COMPONENT_EXPORT(UI_BASE)
  std::string GetApplicationLocale(std::string_view, bool);
  }
  
@@ -44,7 +44,7 @@ index dab9537776b640b6803c98152d0ad0bb1be651c7..182b2d419df987b0cddc8c6fa8cba6e7
  namespace base::i18n {
  
  class ScopedDefaultIcuLocale;
-@@ -74,6 +78,7 @@ class BASE_I18N_EXPORT DefaultIcuLocaleSetterKey {
+@@ -83,6 +87,7 @@ class BASE_I18N_EXPORT DefaultIcuLocaleSetterKey {
   private:
    friend class ScopedDefaultIcuLocale;
    friend class ::blink::LocaleController;
@@ -53,11 +53,11 @@ index dab9537776b640b6803c98152d0ad0bb1be651c7..182b2d419df987b0cddc8c6fa8cba6e7
    friend void ::android_webview::InitIcuAndResourceBundleBrowserSide();
    friend class ::WebEngineMainDelegate;
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index a53e68dded8bbe8b56daf7188db4ed6800e2cdd0..a16d308fa146080878c6a6746ec16fb91985cc74 100644
+index a7bef3306bc4ff55bf2686a771438cc34e7a58a8..dc0c5ce93962d9799fa16e288316b32b656027e4 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1264,6 +1264,7 @@ source_set("core") {
-     "//ui/webui:buildflags",
+@@ -1452,6 +1452,7 @@ source_set("core") {
+     "//ui/webui/resources/cr_components/color_change_listener:mojom",
      "//ui/webui/tracked_element",
      "//xrio/browser:input_preferences",
 +    "//xrio/browser:session_settings",
@@ -65,10 +65,10 @@ index a53e68dded8bbe8b56daf7188db4ed6800e2cdd0..a16d308fa146080878c6a6746ec16fb9
  
    if (enable_webui_ntp) {
 diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
-index 028fe9924cdbfe586c8a0029ac27d53746f995ff..732bd8a5234cea1004145be32200da482a577450 100644
+index 31b1f2b2b066498293da5e3e2d59acfa7710a580..156a82580f2f56afca804584e99b1f673b892241 100644
 --- a/chrome/browser/net/profile_network_context_service.cc
 +++ b/chrome/browser/net/profile_network_context_service.cc
-@@ -99,6 +99,7 @@
+@@ -100,6 +100,7 @@
  #include "services/network/public/mojom/network_context.mojom.h"
  #include "services/network/public/mojom/network_service.mojom.h"
  #include "third_party/blink/public/common/features.h"
@@ -83,36 +83,36 @@ index 028fe9924cdbfe586c8a0029ac27d53746f995ff..732bd8a5234cea1004145be32200da48
 +  if (const auto assigned = xrio::SessionSettings::GetAcceptLanguage(*profile_)) {
 +    return *assigned;
 +  }
-   return ComputeAcceptLanguageFromPref(
-       content::ReduceAcceptLanguageUtils::GetLanguagesWithMaxCount(
-           profile_->IsOffTheRecord() ? language::GetIncognitoLanguageList(
+   return ComputeAcceptLanguageFromPref(language::GetLanguagesWithMaxCount(
+       profile_->IsOffTheRecord()
+           ? language::GetIncognitoLanguageList(pref_accept_language_.GetValue())
 diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
-index 680a3df2d51cd0e748c2ca2549ad8196afd14dac..4fb1b499d8459da0e2ee54d9a739b96c22dd93cb 100644
+index 8a64a3bcb6a1bfbaa9428af8fafb28435901ea4b..663ed72bf779c1df148d723d6aa4046b6c868e12 100644
 --- a/chrome/browser/renderer_preferences_util.cc
 +++ b/chrome/browser/renderer_preferences_util.cc
-@@ -39,6 +39,7 @@
- #include "ui/base/accelerators/command.h"
+@@ -40,6 +40,7 @@
  #include "ui/base/ui_base_features.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
  #include "ui/native_theme/native_theme.h"
 +#include "xrio/browser/session_settings.h"
  
  #if defined(USE_AURA) && BUILDFLAG(IS_LINUX)
  #include "chrome/browser/themes/theme_service.h"
-@@ -100,6 +101,9 @@ std::vector<std::string> GetLocalIpsAllowedUrls(
+@@ -101,6 +102,9 @@ std::vector<std::string> GetLocalIpsAllowedUrls(
  
  std::string GetLanguageListForProfile(Profile* profile,
                                        const std::string& language_list) {
 +  if (const auto assigned = xrio::SessionSettings::GetLanguageList(*profile)) {
 +    return *assigned;
 +  }
-   return content::ReduceAcceptLanguageUtils::GetLanguagesWithMaxCount(
+   return language::GetLanguagesWithMaxCount(
        profile->IsOffTheRecord()
            ? language::GetIncognitoLanguageList(language_list)
 diff --git a/content/BUILD.gn b/content/BUILD.gn
-index be11cb1f550f18789a10f39509ac19bae2034d44..cebc556587efb681906437c6ec07f5ef883c9c4a 100644
+index 364c3855738f09079df22eb76ceb773d9f369674..7003446f0ed1f9af5f20d153ee3fdba7de12ffda 100644
 --- a/content/BUILD.gn
 +++ b/content/BUILD.gn
-@@ -103,8 +103,11 @@ grit("content_resources") {
+@@ -102,8 +102,11 @@ grit("content_resources") {
  # This target exists to "hold" the content_export header so we can do proper
  # inclusion testing of it.
  source_set("export") {
@@ -127,10 +127,10 @@ index be11cb1f550f18789a10f39509ac19bae2034d44..cebc556587efb681906437c6ec07f5ef
  }
  
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 818cf14869bbd5bc7443dc1445b308249c0cf1d3..256ec1251eef97a9ee1641ddcf9eab80d25a1d7a 100644
+index a6c6739e6cd498476d3ebfa3dcaf1ac368bdd37e..6fcd401ac39efd9a0209b98f7b40d526761b03f3 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -398,7 +398,9 @@ source_set("browser") {
+@@ -412,7 +412,9 @@ source_set("browser") {
      "//ui/base/dragdrop/mojom:mojom_headers",
      "//ui/base/mojom:ui_base_types",
      "//xrio/browser:proxy_lookup",
@@ -140,7 +140,7 @@ index 818cf14869bbd5bc7443dc1445b308249c0cf1d3..256ec1251eef97a9ee1641ddcf9eab80
      "//xrio/common:session_timezone",
      "//xrio/common:session_timezone_validation",
    ]
-@@ -2393,7 +2395,6 @@ source_set("browser") {
+@@ -2416,7 +2418,6 @@ source_set("browser") {
      "//xrio/browser/session_context_handler.cc",
      "//xrio/browser/session_context_handler.h",
      "//xrio/browser/session_settings.cc",
@@ -149,10 +149,10 @@ index 818cf14869bbd5bc7443dc1445b308249c0cf1d3..256ec1251eef97a9ee1641ddcf9eab80
      "//xrio/browser/session_speech.h",
    ]
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index bbe7908c424ee2cd13c63e5bf68b5e94a4d882d8..ca09bf42239736acbe54c67a4413a0afb9f3e33f 100644
+index 02fb9f70607bf576484a40df4b8cfa1880ed87b8..d64d9040a9d7ef00f2e9114378da685bbd11e818 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -2135,6 +2135,7 @@ bool RenderProcessHostImpl::Init() {
+@@ -2167,6 +2167,7 @@ bool RenderProcessHostImpl::Init() {
      auto file_data = std::make_unique<ChildProcessLauncherFileData>();
  #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC)
      file_data->files_to_preload = GetV8SnapshotFilesToPreload(*cmd_line);
@@ -160,20 +160,20 @@ index bbe7908c424ee2cd13c63e5bf68b5e94a4d882d8..ca09bf42239736acbe54c67a4413a0af
  #endif
  
      // Spawn the child process asynchronously to avoid blocking the UI thread.
-@@ -3812,6 +3813,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
-   const std::string locale =
+@@ -3877,6 +3878,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+   const base::i18n::LanguageTag locale =
        GetContentClient()->browser()->GetApplicationLocale();
-   command_line->AppendSwitchASCII(switches::kLang, locale);
+   command_line->AppendSwitchASCII(switches::kLang, locale.tag_string());
 +  xrio::SessionSettings::AppendLanguageSwitch(*GetBrowserContext(),
 +                                            *command_line);
  
    // A non-empty RendererCmdPrefix implies that Zygote is disabled.
    if (!base::CommandLine::ForCurrentProcess()
 diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
-index a63c3bea226425589ebb8b9b55b1bace381d3a96..f7173dd30bf23fa30662d302b9ecb345f7eb193f 100644
+index cf78814644054c5557ba7d4192384531c56143d3..d56a416a4f7af50e6bd6986930657c2cafaf7f1e 100644
 --- a/content/renderer/BUILD.gn
 +++ b/content/renderer/BUILD.gn
-@@ -322,6 +322,7 @@ target(link_target_type, "renderer") {
+@@ -321,6 +321,7 @@ target(link_target_type, "renderer") {
      "//ui/strings:auto_image_annotation_strings_grit",
      "//url",
      "//v8",
@@ -203,10 +203,10 @@ index 3066ee6c667560af7642c545f7494165b2eb3890..07691391643e2284e60a6a6e9215727e
  
  #if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
 diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
-index c8161436a00e6d8820dbd099e183c7d42c0184db..dd27bbc91228b5aa5b6cb5134fe913e63bd22e83 100644
+index d49ede611f5efaef12d713e63a337b0a8c903c96..9e3ec77584674bbc021954bb03cb22ff19d7b6dd 100644
 --- a/ui/base/BUILD.gn
 +++ b/ui/base/BUILD.gn
-@@ -520,6 +520,7 @@ component("base") {
+@@ -521,6 +521,7 @@ component("base") {
      "//ui/strings",
      "//ui/webui/resources:resources_grit",
      "//url",
@@ -215,7 +215,7 @@ index c8161436a00e6d8820dbd099e183c7d42c0184db..dd27bbc91228b5aa5b6cb5134fe913e6
  
    if (is_debug || dcheck_always_on) {
 diff --git a/ui/base/resource/resource_bundle.cc b/ui/base/resource/resource_bundle.cc
-index 1c25647fde07a252e41512f5f51e7040772f4c7c..3138ae7bd0baeb46b6e56020a7d5d075628703b5 100644
+index 5c5b1441bc5ed45be2e80dc6fbafb632b3bf60e8..903dd64dde979c5dd2444b0d89dd121be7ea76d4 100644
 --- a/ui/base/resource/resource_bundle.cc
 +++ b/ui/base/resource/resource_bundle.cc
 @@ -62,6 +62,7 @@

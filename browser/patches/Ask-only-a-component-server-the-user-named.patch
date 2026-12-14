@@ -33,15 +33,15 @@ Verified-By: tests/parity/ComponentUpdate.test.ts, "with no server of the user's
 ---
  chrome/browser/component_updater/BUILD.gn         |  1 +
  .../chrome_component_updater_configurator.cc      | 15 +++++++++++++++
- ...ptimization_guide_on_device_model_installer.cc | 13 +++++++++++++
+ ...ptimization_guide_on_device_model_installer.cc | 12 ++++++++++++
  chrome/browser/optimization_guide/BUILD.gn        |  1 +
- 4 files changed, 30 insertions(+)
+ 4 files changed, 29 insertions(+)
 
 diff --git a/chrome/browser/component_updater/BUILD.gn b/chrome/browser/component_updater/BUILD.gn
-index b1c69ef94e4ea41b1cbcbdc05fffb4ab846fe7e8..3c8c1834aa8c52a444026dc4b55c52c97191d84c 100644
+index c0ab68c0b3bd7430b5a6c985de0c5c7cbc8b01af..d21648b0ca2a3cb50e2fc491edb34a101084e5ce 100644
 --- a/chrome/browser/component_updater/BUILD.gn
 +++ b/chrome/browser/component_updater/BUILD.gn
-@@ -187,6 +187,7 @@ source_set("impl") {
+@@ -192,6 +192,7 @@ source_set("impl") {
      "//media",
      "//services/cert_verifier/public/mojom",
      "//services/network/public/cpp",
@@ -50,7 +50,7 @@ index b1c69ef94e4ea41b1cbcbdc05fffb4ab846fe7e8..3c8c1834aa8c52a444026dc4b55c52c9
  
    if (safe_browsing_mode == 2) {
 diff --git a/chrome/browser/component_updater/chrome_component_updater_configurator.cc b/chrome/browser/component_updater/chrome_component_updater_configurator.cc
-index 744a905fa17d6f54d6e19c16292d7720d4ea5aa4..a8d127f3d8f4390f6bd3e14a95d899fb6b0c4dc6 100644
+index da79189b0448440f331916fc2869ca3ecbaca1a0..b73d16bfbd32df2f874f33ef47b34e8430e8d724 100644
 --- a/chrome/browser/component_updater/chrome_component_updater_configurator.cc
 +++ b/chrome/browser/component_updater/chrome_component_updater_configurator.cc
 @@ -46,6 +46,7 @@
@@ -61,7 +61,7 @@ index 744a905fa17d6f54d6e19c16292d7720d4ea5aa4..a8d127f3d8f4390f6bd3e14a95d899fb
  
  #if BUILDFLAG(IS_WIN)
  #include "base/enterprise_util.h"
-@@ -108,6 +109,8 @@ class ChromeConfigurator : public update_client::Configurator {
+@@ -109,6 +110,8 @@ class ChromeConfigurator : public update_client::Configurator {
  
    SEQUENCE_CHECKER(sequence_checker_);
    ConfiguratorImpl configurator_impl_;
@@ -70,7 +70,7 @@ index 744a905fa17d6f54d6e19c16292d7720d4ea5aa4..a8d127f3d8f4390f6bd3e14a95d899fb
    raw_ptr<PrefService, LeakedDanglingUntriaged> pref_service_;
    std::unique_ptr<update_client::PersistedData> persisted_data_;
    scoped_refptr<update_client::NetworkFetcherFactory> network_fetcher_factory_;
-@@ -124,6 +127,7 @@ ChromeConfigurator::ChromeConfigurator(const base::CommandLine* cmdline,
+@@ -125,6 +128,7 @@ ChromeConfigurator::ChromeConfigurator(const base::CommandLine* cmdline,
                                         PrefService* pref_service)
      : configurator_impl_(ComponentUpdaterCommandLineConfigPolicy(cmdline),
                           /*require_encryption=*/false),
@@ -78,7 +78,7 @@ index 744a905fa17d6f54d6e19c16292d7720d4ea5aa4..a8d127f3d8f4390f6bd3e14a95d899fb
        pref_service_(pref_service),
        persisted_data_(update_client::CreatePersistedData(
            base::BindRepeating(
-@@ -161,11 +165,22 @@ base::TimeDelta ChromeConfigurator::UpdateDelay() const {
+@@ -162,11 +166,22 @@ base::TimeDelta ChromeConfigurator::UpdateDelay() const {
  
  std::vector<GURL> ChromeConfigurator::UpdateUrl() const {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -102,26 +102,18 @@ index 744a905fa17d6f54d6e19c16292d7720d4ea5aa4..a8d127f3d8f4390f6bd3e14a95d899fb
  }
  
 diff --git a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
-index dfa47fe8dadf663be7d95f451fd18a481786dcf8..e6fb7c5cc8ff9c7fac580b20098ef40bb5d27ace 100644
+index 8e579559a928d54fcc6e04bf09886195eafbb14e..d06dc7b4aee4d38ed720d874f5c35d3fed301d11 100644
 --- a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
 +++ b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
-@@ -16,6 +16,7 @@
- 
- #include "base/byte_size.h"
- #include "base/callback_list.h"
-+#include "base/command_line.h"
- #include "base/containers/span.h"
- #include "base/feature_list.h"
- #include "base/files/file_path.h"
-@@ -47,6 +48,7 @@
+@@ -51,6 +51,7 @@
  #include "components/update_client/update_client_errors.h"
  #include "content/public/browser/browser_thread.h"
- #include "crypto/sha2.h"
+ #include "crypto/hash.h"
 +#include "xrio/browser/component_update_source.h"
  #include "xrio/browser/model_manifest_update.h"
  
  namespace component_updater {
-@@ -145,6 +147,17 @@ base::FilePath GetComponentInstallDirectory() {
+@@ -214,6 +215,17 @@ FindInstalledAssetsOnDisk(const base::FilePath& component_install_dir) {
  void GetComponentFreeDiskSpace(
      const base::FilePath& path,
      base::OnceCallback<void(std::optional<base::ByteSize>)> callback) {
@@ -140,10 +132,10 @@ index dfa47fe8dadf663be7d95f451fd18a481786dcf8..e6fb7c5cc8ff9c7fac580b20098ef40b
    // In Chrome for Testing, the components we will use are explicitly specified
    // in configuration and are already on disk. Reporting max free space here
 diff --git a/chrome/browser/optimization_guide/BUILD.gn b/chrome/browser/optimization_guide/BUILD.gn
-index 768544076420c705701f7c1e2b527894eb76c988..785bce978fa2b2c9a3cc03fc616391ace75d8b39 100644
+index 63f78ec7844f12763e7ddd5c3b48a7fbcb2bdabb..40165b6cea327117fb599a3fefa19908bc634da1 100644
 --- a/chrome/browser/optimization_guide/BUILD.gn
 +++ b/chrome/browser/optimization_guide/BUILD.gn
-@@ -122,6 +122,7 @@ source_set("optimization_guide_on_device_model_installer") {
+@@ -126,6 +126,7 @@ source_set("optimization_guide_on_device_model_installer") {
      "//components/update_client",
      "//content/public/browser",
      "//crypto",

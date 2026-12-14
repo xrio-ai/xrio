@@ -7,32 +7,46 @@ Register, as client-side field trials, the state Chrome's stable
 configuration gives every Windows and Linux user of this version, for the
 features pages can see. Overrides from the command line keep precedence.
 
+Also keep HttpsFirstBalancedModeAutoEnable off, which Chromium turns on by
+default: it would put a warning page in front of every load of a host that
+answers only over HTTP. Its declaration is in chrome/common, where the
+state's own code cannot reach, so this hook registers it the same way. A
+feature a launch switch or another trial already sets keeps that setting.
+
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
 Verified-By: tests/parity/FieldTrialState.test.ts; tests/reference/Parity.test.ts; content_unittests --gtest_filter=FieldTrialStateTest.*
 ---
  chrome/browser/BUILD.gn                       | 1 +
- chrome/browser/chrome_browser_field_trials.cc | 3 +++
+ chrome/browser/chrome_browser_field_trials.cc | 9 +++++++++
  content/test/BUILD.gn                         | 2 ++
- 3 files changed, 6 insertions(+)
+ 3 files changed, 12 insertions(+)
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index a16d308fa146080878c6a6746ec16fb91985cc74..e1444347f40914f309b8fac2b946e90b5b275fbc 100644
+index dc0c5ce93962d9799fa16e288316b32b656027e4..c8a4aca3d64e5b25a085f00ea0346bffb4bf4d0a 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1263,6 +1263,7 @@ source_set("core") {
-     "//ui/webui",
+@@ -1451,6 +1451,7 @@ source_set("core") {
      "//ui/webui:buildflags",
+     "//ui/webui/resources/cr_components/color_change_listener:mojom",
      "//ui/webui/tracked_element",
 +    "//xrio/browser:field_trial_state",
      "//xrio/browser:input_preferences",
      "//xrio/browser:session_settings",
    ]
 diff --git a/chrome/browser/chrome_browser_field_trials.cc b/chrome/browser/chrome_browser_field_trials.cc
-index bb7f9dd0eb6269ff5f8e179c0b9b4cc28dd34c3c..1a6b38570ec6f4ec7ba2851452cae3e15a663a21 100644
+index ff5499119889fbb1642d339ebace07c73f894c21..fbe17d5b893d27562c413afbf52cfee71cfb6833 100644
 --- a/chrome/browser/chrome_browser_field_trials.cc
 +++ b/chrome/browser/chrome_browser_field_trials.cc
-@@ -29,6 +29,7 @@
+@@ -20,6 +20,7 @@
+ #include "chrome/browser/metrics/chrome_browser_sampling_trials.h"
+ #include "chrome/browser/metrics/chrome_metrics_service_accessor.h"
+ #include "chrome/browser/metrics/chrome_metrics_service_client.h"
++#include "chrome/common/chrome_features.h"
+ #include "chrome/common/chrome_paths.h"
+ #include "chrome/common/chrome_switches.h"
+ #include "components/feed/feed_feature_list.h"
+@@ -31,6 +32,7 @@
  #include "components/variations/feature_overrides.h"
  #include "components/version_info/version_info.h"
  #include "third_party/blink/public/common/features.h"
@@ -40,20 +54,25 @@ index bb7f9dd0eb6269ff5f8e179c0b9b4cc28dd34c3c..1a6b38570ec6f4ec7ba2851452cae3e1
  
  #if BUILDFLAG(IS_ANDROID)
  #include "base/android/background_thread_pool_field_trial.h"
-@@ -105,6 +106,8 @@ void ChromeBrowserFieldTrials::SetUpClientSideFieldTrials(
-         CHECK_DEREF(feature_list), entropy_providers.default_entropy());
-   }
- #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+@@ -115,6 +117,13 @@ void ChromeBrowserFieldTrials::SetUpClientSideFieldTrials(
+   metrics::CreateClientIdBackupCorrectnessFixFieldTrial(
+       CHECK_DEREF(feature_list), entropy_providers.default_entropy());
+ #endif  // BUILDFLAG(IS_POSIX)
 +
 +  xrio::RegisterFieldTrialState(*feature_list);
++  // Chromium turns this on by default. It would put a warning page in front of
++  // every load of a host that answers only over HTTP.
++  xrio::RegisterFeatureState(*feature_list,
++                             features::kHttpsFirstBalancedModeAutoEnable,
++                             base::FeatureList::OVERRIDE_DISABLE_FEATURE);
  }
  
  void ChromeBrowserFieldTrials::RegisterSyntheticTrials() {
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index f32fe7064e62f9e5830bc3b9aec136ecb268e3cd..6ed85b2b595343f2fcd5be8629347c8dabadfdbd 100644
+index b1fd43e963bf40ccd34f7c7a9fe432f26ea19428..a029ebc964b9b96bd60a4961286328b7dcc46eb2 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3082,6 +3082,7 @@ test("content_unittests") {
+@@ -3126,6 +3126,7 @@ test("content_unittests") {
      "../renderer/skia_benchmarking_extension_unittest.cc",
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",
@@ -61,7 +80,7 @@ index f32fe7064e62f9e5830bc3b9aec136ecb268e3cd..6ed85b2b595343f2fcd5be8629347c8d
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_speech_tests.inc",
      "//xrio/common/session_hardware_unittest.cc",
-@@ -3424,6 +3425,7 @@ test("content_unittests") {
+@@ -3471,6 +3472,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",
