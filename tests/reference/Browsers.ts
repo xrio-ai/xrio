@@ -363,6 +363,7 @@ export const referenceSwitches = (
  * What the reference's launch adds for the probe site in `mode`: the switch
  * that trusts the HTTPS fixture, which Xrio Browser gets too, the upstream
  * proxy on the Proxy Source route, headless mode where `mode` asks for it,
+ * with WebGL on SwiftShader on Linux as Xrio Browser's driver asks for it,
  * and the information bar hidden where it asks for that.
  */
 const modeSwitches = (mode: ReferenceMode, fixture: Fixture): ReadonlyArray<string> => [
@@ -370,6 +371,9 @@ const modeSwitches = (mode: ReferenceMode, fixture: Fixture): ReadonlyArray<stri
   // The proxy for every request, loopback included, which Chrome would otherwise send around it.
   ...(mode.route === "ProxySource" ? [`--proxy-server=${fixture.proxyUrl}`, "--proxy-bypass-list=<-loopback>"] : []),
   ...(mode.headless ? ["--headless", `--screen-info={${screen.width}x${screen.height}}`] : []),
+  // From Chromium 159, headless Chrome on Linux turns the GPU off without a
+  // GL switch, where it chose SwiftShader for WebGL before.
+  ...(mode.headless && process.platform === "linux" ? ["--use-angle=swiftshader-webgl"] : []),
   ...(mode.withoutInfobar === true ? ["--test-type=gpu"] : [])
 ]
 
