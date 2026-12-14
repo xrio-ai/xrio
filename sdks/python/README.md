@@ -1,6 +1,8 @@
 # xrio
 
-A client of the Xrio Engine's REST API, for Python 3.10 and later: Fetch, a Fetch of several URLs, Batch, and the read and reset of a Site's Playbook, what the Engine has learned works there, with the same options, results and errors as every other interface of Xrio.
+A client of the Xrio Engine's REST API, for Python 3.10 and later: Fetch, a Fetch of several URLs, Search, Map, Batch and Crawl jobs with their pages and events, the Engine's health, and the read and reset of a Site's Playbook, what the Engine has learned works there, with the same options, results and errors as every other interface of Xrio.
+
+The full documentation is at https://xrio.com/docs.
 
 ```python
 from xrio import Xrio

@@ -150,9 +150,15 @@ RUN set -eu; \
 ENV UV_PYTHON_DOWNLOADS=never
 COPY entrypoint.sh /usr/local/bin/xrio-runner-start
 COPY register.sh /usr/local/bin/xrio-runner-register
+# Run by the runner before each job's steps; it refuses a fork's pull request
+# whatever the job's workflow says (job-started.sh). The runner reads the
+# setting from its own environment and runs a script by its extension.
+COPY job-started.sh /usr/local/bin/xrio-runner-job-started.sh
+ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/xrio-runner-job-started.sh
 
 # The runner's registration is kept in /state, a volume owned by the runner user.
 RUN chmod 0755 /usr/local/bin/xrio-runner-start /usr/local/bin/xrio-runner-register \
+  /usr/local/bin/xrio-runner-job-started.sh \
   && mkdir -p /state && chown runner:runner /state
 
 USER runner

@@ -122,6 +122,7 @@ jobs:
       - run: bash infra/ci-runner/test-check-browser-logs.sh
       - run: bash infra/ci-runner/test-find-browsers.sh
       - run: bash infra/ci-runner/test-cleanup-tmp.sh
+      - run: bash infra/ci-runner/test-job-started.sh
       # These regressions end every browser in the container, so they stay in
       # a part that runs no browser suite.
       - run: bash infra/ci-runner/test-cleanup-browsers.sh

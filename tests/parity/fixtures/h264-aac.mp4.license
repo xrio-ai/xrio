@@ -1,0 +1,106 @@
+SPDX-License-Identifier: AGPL-3.0-only
+
+A one-second MP4 for tests/parity/Codecs.test.ts: H.264 Baseline video, 64
+by 64 pixels, ten frames of pure red at 10 frames a second, and AAC-LC audio,
+44.1 kHz mono, a 440 Hz tone at about a quarter of full scale. Nothing in it
+comes from another work.
+
+Written on macOS 27.2.1 with the system's own encoders, through
+AVAssetWriter, by the Swift program below, saved as make-clip.swift and run
+as `swift make-clip.swift h264-aac.mp4`. Another run, or another macOS,
+writes other bytes of the same content; the test reads only the content.
+
+    import AVFoundation
+    import CoreVideo
+    import Foundation
+
+    let side = 64
+    let framesPerSecond: Int32 = 10
+    let sampleRate = 44100
+    let url = URL(fileURLWithPath: CommandLine.arguments[1])
+    try? FileManager.default.removeItem(at: url)
+
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+    let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
+      AVVideoCodecKey: AVVideoCodecType.h264,
+      AVVideoWidthKey: side,
+      AVVideoHeightKey: side,
+      AVVideoCompressionPropertiesKey: [AVVideoProfileLevelKey: AVVideoProfileLevelH264BaselineAutoLevel]
+    ])
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: [
+      kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+      kCVPixelBufferWidthKey as String: side,
+      kCVPixelBufferHeightKey as String: side
+    ])
+    let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+      AVFormatIDKey: kAudioFormatMPEG4AAC,
+      AVSampleRateKey: sampleRate,
+      AVNumberOfChannelsKey: 1,
+      AVEncoderBitRateKey: 64000
+    ])
+    writer.add(video)
+    writer.add(audio)
+    guard writer.startWriting() else { fatalError("startWriting: \(String(describing: writer.error))") }
+    writer.startSession(atSourceTime: .zero)
+
+    var pcm = AudioStreamBasicDescription(
+      mSampleRate: Double(sampleRate), mFormatID: kAudioFormatLinearPCM,
+      mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+      mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
+    var audioFormat: CMAudioFormatDescription?
+    CMAudioFormatDescriptionCreate(
+      allocator: nil, asbd: &pcm, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil, extensions: nil,
+      formatDescriptionOut: &audioFormat)
+
+    func waitUntilReady(_ input: AVAssetWriterInput) {
+      let deadline = Date().addingTimeInterval(10)
+      while !input.isReadyForMoreMediaData {
+        if Date() > deadline { fatalError("an input was not ready in 10 s") }
+        usleep(1000)
+      }
+    }
+
+    let samplesPerFrame = sampleRate / Int(framesPerSecond)
+    for index in 0..<Int(framesPerSecond) {
+      waitUntilReady(video)
+      var buffer: CVPixelBuffer?
+      CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer)
+      CVPixelBufferLockBaseAddress(buffer!, [])
+      let base = CVPixelBufferGetBaseAddress(buffer!)!.assumingMemoryBound(to: UInt8.self)
+      let stride = CVPixelBufferGetBytesPerRow(buffer!)
+      for y in 0..<side {
+        for x in 0..<side {
+          let pixel = base + y * stride + x * 4
+          pixel[0] = 0; pixel[1] = 0; pixel[2] = 255; pixel[3] = 255  // BGRA: red
+        }
+      }
+      CVPixelBufferUnlockBaseAddress(buffer!, [])
+      adaptor.append(buffer!, withPresentationTime: CMTime(value: Int64(index), timescale: framesPerSecond))
+
+      var samples = [Int16](repeating: 0, count: samplesPerFrame)
+      for n in 0..<samplesPerFrame {
+        let t = Double(index * samplesPerFrame + n) / Double(sampleRate)
+        samples[n] = Int16(8000 * sin(2 * Double.pi * 440 * t))
+      }
+      var block: CMBlockBuffer?
+      CMBlockBufferCreateWithMemoryBlock(
+        allocator: nil, memoryBlock: nil, blockLength: samplesPerFrame * 2, blockAllocator: nil, customBlockSource: nil,
+        offsetToData: 0, dataLength: samplesPerFrame * 2, flags: 0, blockBufferOut: &block)
+      _ = samples.withUnsafeBytes {
+        CMBlockBufferReplaceDataBytes(
+          with: $0.baseAddress!, blockBuffer: block!, offsetIntoDestination: 0, dataLength: samplesPerFrame * 2)
+      }
+      var sample: CMSampleBuffer?
+      CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+        allocator: nil, dataBuffer: block!, formatDescription: audioFormat!, sampleCount: samplesPerFrame,
+        presentationTimeStamp: CMTime(value: Int64(index * samplesPerFrame), timescale: CMTimeScale(sampleRate)),
+        packetDescriptions: nil, sampleBufferOut: &sample)
+      waitUntilReady(audio)
+      audio.append(sample!)
+    }
+    video.markAsFinished()
+    audio.markAsFinished()
+    let finished = DispatchSemaphore(value: 0)
+    writer.finishWriting { finished.signal() }
+    finished.wait()
+    guard writer.status == .completed else { fatalError("finishWriting: \(String(describing: writer.error))") }
