@@ -1,10 +1,19 @@
 # Xrio
 
-Xrio is an open-source scraping and search engine for AI agents, built on its own Chromium. It is in early development: today it fetches a single page, and nothing here is ready to use yet.
+Xrio is an open-source scraping and search engine for AI agents, built on its own Chromium. It is in early development: it fetches pages, searches the web, and maps and crawls sites, but nothing here is ready to use yet.
+
+The full documentation is at https://xrio.com/docs.
 
 ## Requirements
 
-Node `^24.22.1 || >=26.12.1`, the range the workspace, the `xrio` command, the contract package and the TypeScript SDK declare in their manifests. On releases outside it, `JSON.parse` can read a key written as one escaped character as a backslash, which gives wrong data and no error, so the `xrio` command refuses to start on them, saying why. Setting `XRIO_SKIP_NODE_CHECK=true` runs it on such a release anyway. On macOS and Windows the Engine needs Node 26.12.1 or later: it learns which user each connection to a Session's proxy port comes from through Node's `node:ffi`, which Node 24 does not have, and on an older Node it does not start, saying so. On Windows the `xrio` command itself needs Node 26.12.1 or later, whatever it is asked to do: it reads who owns the state directory, the browser directory and the folders they are in through `node:ffi`, since an owner may change a folder's access list whatever the list says, so on an older Node it refuses to start, saying so, and `XRIO_SKIP_NODE_CHECK` does not change that. A manifest's range cannot name a system, so the range above does not say it. The TypeScript SDK, which runs in its caller's process, checks no release: a package manager warns of the range when it installs the SDK. On Windows, though, a client given no key reads the key file through `node:ffi`, and on a Node without it refuses to, saying to give the client its key.
+Node `^24.22.1 || >=26.12.1`, the range the workspace, the `xrio` command, the contract package and the TypeScript SDK declare in their manifests.
+
+- On a release outside that range, `JSON.parse` can read a key written as one escaped character as a backslash, giving wrong data and no error, so the `xrio` command refuses to start, saying why. `XRIO_SKIP_NODE_CHECK=true` runs it anyway.
+- On macOS and Windows the Engine needs Node 26.12.1 or later, for `node:ffi`, through which it learns which user each connection to a Session's proxy port comes from. On an older Node it does not start, saying so.
+- On Windows the `xrio` command needs Node 26.12.1 or later for every command, since it reads through `node:ffi` who owns the state directory, the browser directory and the folders they are in. On an older Node it refuses to start, and `XRIO_SKIP_NODE_CHECK` does not change that.
+- The TypeScript SDK runs in its caller's process and checks no release; a package manager warns of the range when it installs it. On Windows, a client given no key reads the key file through `node:ffi`, and on a Node without it asks to be given the key.
+
+A manifest's range cannot name a system, so it does not state the macOS and Windows minimum.
 
 ## Contributing
 
