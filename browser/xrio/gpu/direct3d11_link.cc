@@ -33,7 +33,7 @@
 // POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to C++ in Chromium from the HLSL generation of ANGLE's Direct3D
-// link step, in Chromium 156's third_party/angle: libANGLE/renderer/d3d/
+// link step, in Chromium 159's third_party/angle: libANGLE/renderer/d3d/
 // DynamicHLSL.cpp and ProgramD3D.cpp, libANGLE/VaryingPacking.cpp and
 // ProgramExecutable.cpp, common/utilities.cpp, and the translator's
 // hlsl/OutputHLSL.cpp. The port keeps ANGLE's order and text exactly for
@@ -221,9 +221,10 @@ std::string Str(size_t value) {
   return base::NumberToString(value);
 }
 
-// As ANGLE's OutputHLSL decorates a user variable's name.
+// As ANGLE's OutputHLSL decorates the name of an attribute, a varying or a
+// struct's field.
 std::string Decorate(const std::string& name) {
-  return name.starts_with("gl_") ? name : "_" + name;
+  return name.starts_with("gl_") ? name : "_u" + name;
 }
 
 void ReplaceFirst(std::string& text,
@@ -426,7 +427,8 @@ bool InterfaceVariablesMatch(const sh::ShaderVariable& front,
 }
 
 bool ShouldSkipPackedVarying(const sh::ShaderVariable& varying) {
-  return varying.name == "gl_Position";
+  return varying.name == "gl_Position" || varying.name == "gl_ClipDistance" ||
+         varying.name == "gl_CullDistance";
 }
 
 // "name[1]" as "name" and its subscripts.
@@ -570,12 +572,19 @@ class VaryingPacking {
 
   void CollectUserVaryingFieldTransformFeedback(const ProgramVaryingRef& ref,
                                                 const sh::ShaderVariable& field,
-                                                GLuint field_index) {
+                                                GLuint field_index,
+                                                GLuint secondary_field_index) {
+    const sh::ShaderVariable* front_field =
+        secondary_field_index == GL_INVALID_INDEX
+            ? &field
+            : &field.fields[secondary_field_index];
     PackedVarying& packed = packed_.emplace_back();
-    packed.front = {&field, ref.front_stage, ref.front->name};
+    packed.front = {front_field, ref.front_stage, ref.front->name};
     packed.back = {nullptr, ref.back_stage, {}};
     packed.interpolation = ref.front->interpolation;
     packed.field_index = field_index;
+    packed.secondary_field_index =
+        secondary_field_index == GL_INVALID_INDEX ? 0 : secondary_field_index;
   }
 
   template <typename NamesOf>
@@ -629,17 +638,36 @@ class VaryingPacking {
     std::vector<unsigned int> subscripts;
     const std::string base_name = ParseResourceName(tf_varying, &subscripts);
     std::set<std::string>& front_names = names(ref.front_stage);
-    if (front_names.contains(tf_varying) || front_names.contains(base_name)) {
+    if (front_names.contains(tf_varying) || front_names.contains(base_name) ||
+        (input->isStruct() && front_names.contains(input->name))) {
       return;
     }
     if (input->isStruct()) {
-      GLuint field_index = 0;
-      const sh::ShaderVariable* field =
-          input->findField(tf_varying, &field_index);
-      if (!field) {
+      GLuint found_index = 0;
+      if (!input->findField(base_name, &found_index)) {
         return;
       }
-      CollectUserVaryingFieldTransformFeedback(ref, *field, field_index);
+      // Capturing one field of a struct packs every field of it.
+      for (GLuint field_index = 0; field_index < input->fields.size();
+           ++field_index) {
+        const sh::ShaderVariable& field = input->fields[field_index];
+        if (ShouldSkipPackedVarying(field)) {
+          continue;
+        }
+        if (field.isStruct()) {
+          const unsigned int repeats =
+              field.isArray() ? field.arraySizes[0] : 1;
+          for (unsigned int repeat = 0; repeat < repeats; ++repeat) {
+            for (GLuint nested = 0; nested < field.fields.size(); ++nested) {
+              CollectUserVaryingFieldTransformFeedback(ref, field, field_index,
+                                                       nested);
+            }
+          }
+        } else {
+          CollectUserVaryingFieldTransformFeedback(ref, field, field_index,
+                                                   GL_INVALID_INDEX);
+        }
+      }
       front_names.insert(tf_varying);
       front_names.insert(input->name);
     } else if (base_name == input->name) {
@@ -700,14 +728,16 @@ class VaryingPacking {
   }
 
   // GLSL ES 1.00.17 appendix A section 7 and GLSL ES 3.00.4 section 11, with
-  // WebGL's rule that a mat2 takes two whole rows.
+  // WebGL's rule that a mat2 takes two whole rows, and ANGLE's that a struct's
+  // field takes whole rows, since it keeps a struct's fields in consecutive
+  // rows.
   bool Pack(const PackedVarying& packed) {
     const sh::ShaderVariable& varying = packed.Varying();
     const GLenum transposed = TransposeMatrixType(varying.type);
     unsigned int rows = static_cast<unsigned int>(VariableRowCount(transposed));
     unsigned int columns =
         static_cast<unsigned int>(VariableColumnCount(transposed));
-    if (varying.type == GL_FLOAT_MAT2) {
+    if (varying.type == GL_FLOAT_MAT2 || packed.IsStructField()) {
       columns = 4;
     }
     rows *= packed.IsTransformFeedbackArrayElement()

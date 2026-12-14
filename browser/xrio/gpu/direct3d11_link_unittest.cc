@@ -22,7 +22,9 @@ constexpr char kProbeFragmentShader[] =
 
 // What Chrome 154 on Windows 11 gave for the probe's vertex shader on an
 // Intel UHD Graphics (0x4688), in WebGL 1 and 2, once it compiled and linked
-// the program.
+// the program, with the names ANGLE's translator and link step give from
+// Chrome 159 on: "_u" before an attribute's, a uniform's, a varying's and a
+// struct field's name, where earlier versions wrote "_".
 constexpr char kWindowsCompiledTranslation[] = R"hlsl(// INITIAL HLSL BEGIN
 
 #pragma warning( disable: 3081 3556 3557 3571 )
@@ -38,7 +40,7 @@ float4 vec4_ctor(float2 x0, float x1, float x2)
 #define FLATTEN
 #endif
 // Attributes
-static float2 _p = {0, 0};
+static float2 _up = {0, 0};
 
 static float4 gl_Position = float4(0, 0, 0, 0);
 
@@ -58,7 +60,7 @@ cbuffer DriverConstants : register(b1)
 VS_OUTPUT main(VS_INPUT input){
 @@ MAIN PROLOGUE @@
 (gl_Position = float4(0.0, 0.0, 0.0, 0.0));
-(gl_Position = vec4_ctor(_p, 0.0, 1.0));
+(gl_Position = vec4_ctor(_up, 0.0, 1.0));
 return generateOutput(input);
 }
 
@@ -86,7 +88,7 @@ float4 vec4_ctor(float2 x0, float x1, float x2)
 #define FLATTEN
 #endif
 // Attributes
-static float2 _p = {0, 0};
+static float2 _up = {0, 0};
 
 static float4 gl_Position = float4(0, 0, 0, 0);
 
@@ -101,12 +103,12 @@ cbuffer DriverConstants : register(b1)
 
 struct VS_INPUT
 {
-    float2 _p : TEXCOORD0;
+    float2 _up : TEXCOORD0;
 };
 
 void initAttributes(VS_INPUT input)
 {
-    _p = input._p;
+    _up = input._up;
 }
 
 
@@ -132,7 +134,7 @@ VS_OUTPUT main(VS_INPUT input){
     initAttributes(input);
 
 (gl_Position = float4(0.0, 0.0, 0.0, 0.0));
-(gl_Position = vec4_ctor(_p, 0.0, 1.0));
+(gl_Position = vec4_ctor(_up, 0.0, 1.0));
 return generateOutput(input);
 }
 
@@ -207,7 +209,8 @@ constexpr char kTranslatorProbeVertexWebGl2[] =
     "#version 300 es\nin vec2 p;void main(){gl_Position=vec4(p,0.,1.);}";
 
 // What Chrome 156 on Windows 11 gave for those fragment shaders on an
-// Intel UHD Graphics (0x4688), once it compiled and linked them. The WebGL 2
+// Intel UHD Graphics (0x4688), once it compiled and linked them, with Chrome
+// 159's names, as above. The WebGL 2
 // link still declares the narrower output's render target as ANGLE collected
 // it, before the translator widened it.
 constexpr char kTranslatorProbeLinkedWebGl1[] = R"hlsl(// INITIAL HLSL BEGIN
@@ -215,37 +218,37 @@ constexpr char kTranslatorProbeLinkedWebGl1[] = R"hlsl(// INITIAL HLSL BEGIN
 #pragma warning( disable: 3081 3556 3557 3571 )
 struct ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct rm_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 struct std_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct std_rm_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 struct std_fp_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct std_rm_fp_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 // Uniforms
 
-uniform float4 _used : register(c0);
+uniform float4 _uused : register(c0);
 #ifdef ANGLE_ENABLE_LOOP_FLATTEN
 #define LOOP [loop]
 #define FLATTEN [flatten]
@@ -271,7 +274,7 @@ cbuffer DriverConstants : register(b1)
 
 PS_OUTPUT main(@@ PIXEL MAIN PARAMETERS @@){
 @@ MAIN PROLOGUE @@
-(gl_Color[0] = _used);
+(gl_Color[0] = _uused);
 return generateOutput();
 }
 
@@ -289,37 +292,37 @@ struct PS_INPUT
 #pragma warning( disable: 3081 3556 3557 3571 )
 struct ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct rm_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 struct std_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct std_rm_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 struct std_fp_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct std_rm_fp_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 // Uniforms
 
-uniform float4 _used : register(c0);
+uniform float4 _uused : register(c0);
 #ifdef ANGLE_ENABLE_LOOP_FLATTEN
 #define LOOP [loop]
 #define FLATTEN [flatten]
@@ -356,7 +359,7 @@ PS_OUTPUT generateOutput()
 
 PS_OUTPUT main(PS_INPUT input){
 
-(gl_Color[0] = _used);
+(gl_Color[0] = _uused);
 return generateOutput();
 }
 
@@ -369,37 +372,37 @@ constexpr char kTranslatorProbeLinkedWebGl2[] = R"hlsl(// INITIAL HLSL BEGIN
 #pragma warning( disable: 3081 3556 3557 3571 )
 struct ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct rm_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 struct std_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct std_rm_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 struct std_fp_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct std_rm_fp_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 // Uniforms
 
-uniform float4 _used : register(c0);
+uniform float4 _uused : register(c0);
 #ifdef ANGLE_ENABLE_LOOP_FLATTEN
 #define LOOP [loop]
 #define FLATTEN [flatten]
@@ -422,7 +425,7 @@ static float3 sbc0 = {0, 0, 0};
 
 PS_OUTPUT main(@@ PIXEL MAIN PARAMETERS @@){
 @@ MAIN PROLOGUE @@
-(sbc0 = _used.xyz);
+(sbc0 = _uused.xyz);
 {
 (out_color.xyz = sbc0);
 (out_color.w = 0.0);
@@ -444,37 +447,37 @@ struct PS_INPUT
 #pragma warning( disable: 3081 3556 3557 3571 )
 struct ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct rm_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 struct std_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct std_rm_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 struct std_fp_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct std_rm_fp_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 // Uniforms
 
-uniform float4 _used : register(c0);
+uniform float4 _uused : register(c0);
 #ifdef ANGLE_ENABLE_LOOP_FLATTEN
 #define LOOP [loop]
 #define FLATTEN [flatten]
@@ -508,7 +511,7 @@ PS_OUTPUT generateOutput()
 
 PS_OUTPUT main(PS_INPUT input){
 
-(sbc0 = _used.xyz);
+(sbc0 = _uused.xyz);
 {
 (out_color.xyz = sbc0);
 (out_color.w = 0.0);
@@ -521,8 +524,7 @@ return generateOutput();
 // FRAGMENT SHADER END
 )hlsl";
 
-TEST(Direct3D11LinkTest,
-     GivesWhatChrome156OnWindowsGivesForTheTranslatorProbe) {
+TEST(Direct3D11LinkTest, GivesWhatChromeOnWindowsGivesForTheTranslatorProbe) {
   EXPECT_EQ(Link(kProbeVertexShader, kTranslatorProbeWebGl1, false).fragment,
             kTranslatorProbeLinkedWebGl1);
   EXPECT_EQ(
@@ -542,14 +544,39 @@ TEST(Direct3D11LinkTest, PassesVaryingsThroughPackedRegisters) {
   EXPECT_NE(linked.vertex.find("    float2 v0 : TEXCOORD0;\n"
                                "    float v1 : TEXCOORD1;\n"),
             std::string::npos);
-  EXPECT_NE(linked.vertex.find("    output.v0 = _uv;\n"
-                               "    output.v1 = _fog;\n"),
+  EXPECT_NE(linked.vertex.find("    output.v0 = _uuv;\n"
+                               "    output.v1 = _ufog;\n"),
             std::string::npos);
-  EXPECT_NE(linked.fragment.find("    _uv = input.v0.xy;\n"
-                                 "    _fog = input.v1.x;\n"),
+  EXPECT_NE(linked.fragment.find("    _uuv = input.v0.xy;\n"
+                                 "    _ufog = input.v1.x;\n"),
             std::string::npos);
   EXPECT_NE(linked.fragment.find("    float4 gl_Color0 : SV_TARGET0;\n"),
             std::string::npos);
+}
+
+// ANGLE keeps a struct's fields in consecutive rows, so each field takes a
+// whole row: two float fields need two rows where loose floats share one.
+TEST(Direct3D11LinkTest, GivesEachFieldOfAStructVaryingAWholeRow) {
+  const SessionGraphics graphics = IntelUhdGraphics();
+  const Direct3D11Parameters parameters(graphics);
+  const auto vertex = CompileForDirect3D11(
+      parameters, graphics, GL_VERTEX_SHADER, true,
+      "#version 300 es\nstruct S{float a;float b;};out S s;"
+      "void main(){s.a=1.;s.b=2.;gl_Position=vec4(0.);}",
+      gfx::ExtensionSet());
+  const auto fragment = CompileForDirect3D11(
+      parameters, graphics, GL_FRAGMENT_SHADER, true,
+      "#version 300 es\nprecision mediump float;struct S{float a;float b;};"
+      "in S s;out vec4 color;void main(){color=vec4(s.a,s.b,0.,1.);}",
+      gfx::ExtensionSet());
+  ASSERT_TRUE(vertex && fragment);
+  Direct3D11LinkLimits limits = parameters.LinkLimits();
+  limits.max_varying_vectors = 2;
+  EXPECT_FALSE(
+      LinkForDirect3D11(limits, *vertex, *fragment, {}, true).vertex.empty());
+  limits.max_varying_vectors = 1;
+  EXPECT_TRUE(
+      LinkForDirect3D11(limits, *vertex, *fragment, {}, true).vertex.empty());
 }
 
 TEST(Direct3D11LinkTest, NamesWebGl2OutputsByLocation) {
