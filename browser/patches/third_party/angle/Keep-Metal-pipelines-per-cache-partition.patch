@@ -50,10 +50,10 @@ Verified-By: none in CI, which builds no macOS browser; tests/parity/GpuRoutines
  15 files changed, 241 insertions(+), 72 deletions(-)
 
 diff --git a/src/libANGLE/Display.cpp b/src/libANGLE/Display.cpp
-index 02e0c549452499ec716af105dc8e7b363142e749..2222c766dd6d087a705b34d055fa297003b1a5f3 100644
+index aa186ca1ffd5637733b5a9edd656f5219b665313..fcd8ee0723fb5a0ee2ffbae1990678a0d9bd2206 100644
 --- a/src/libANGLE/Display.cpp
 +++ b/src/libANGLE/Display.cpp
-@@ -49,6 +49,7 @@
+@@ -50,6 +50,7 @@
  #include "libANGLE/renderer/EGLReusableSync.h"
  #include "libANGLE/renderer/ImageImpl.h"
  #include "libANGLE/trace.h"
@@ -61,7 +61,7 @@ index 02e0c549452499ec716af105dc8e7b363142e749..2222c766dd6d087a705b34d055fa2970
  
  #if defined(ANGLE_USE_PERFETTO)
  #    include <perfetto/tracing/tracing.h>
-@@ -2849,6 +2850,10 @@ EGLint Display::programCacheResize(EGLint limit, EGLenum mode)
+@@ -2990,6 +2991,10 @@ EGLint Display::programCacheResize(EGLint limit, EGLenum mode)
          case EGL_PROGRAM_CACHE_TRIM_ANGLE:
              return static_cast<EGLint>(mMemoryProgramCache.trim(static_cast<size_t>(limit)));
  
@@ -73,10 +73,10 @@ index 02e0c549452499ec716af105dc8e7b363142e749..2222c766dd6d087a705b34d055fa2970
              UNREACHABLE();
              return 0;
 diff --git a/src/libANGLE/renderer/DisplayImpl.h b/src/libANGLE/renderer/DisplayImpl.h
-index 6edc252b51e5da990604d7ad87d63cab2b6e0605..1aff43fd5d2f264086826c1b736875cc2773e399 100644
+index b9bc25b092a6f996bdf0f824f2e3fe7069f8e5b5..d2eb9ae52cd16cb4232e069afbed7b81e2f1310a 100644
 --- a/src/libANGLE/renderer/DisplayImpl.h
 +++ b/src/libANGLE/renderer/DisplayImpl.h
-@@ -119,6 +119,10 @@ class DisplayImpl : public EGLImplFactory, public angle::Subject
+@@ -118,6 +118,10 @@ class DisplayImpl : public EGLImplFactory, public angle::Subject
  
      virtual void setBlobCacheFuncs(EGLSetBlobFuncANDROID set, EGLGetBlobFuncANDROID get) {}
  
@@ -88,7 +88,7 @@ index 6edc252b51e5da990604d7ad87d63cab2b6e0605..1aff43fd5d2f264086826c1b736875cc
  
      void setBlobCache(egl::BlobCache *blobCache) { mBlobCache = blobCache; }
 diff --git a/src/libANGLE/renderer/metal/ContextMtl.h b/src/libANGLE/renderer/metal/ContextMtl.h
-index 0bc39502000869617d56b6c1b160a501627f6a4d..9c28cfc3358fa7cb376bbb767283d9bb68f51740 100644
+index e0d5d61eb240dfd9f3c2bd3fae340a283752e6ed..20b8c7902aed5f4afad79da05ee25bfaf7a1e55a 100644
 --- a/src/libANGLE/renderer/metal/ContextMtl.h
 +++ b/src/libANGLE/renderer/metal/ContextMtl.h
 @@ -22,6 +22,7 @@
@@ -99,7 +99,7 @@ index 0bc39502000869617d56b6c1b160a501627f6a4d..9c28cfc3358fa7cb376bbb767283d9bb
  #include "libANGLE/renderer/metal/mtl_occlusion_query_pool.h"
  #include "libANGLE/renderer/metal/mtl_pipeline_cache.h"
  #include "libANGLE/renderer/metal/mtl_resources.h"
-@@ -397,7 +398,17 @@ class ContextMtl : public ContextImpl, public mtl::Context
+@@ -403,7 +404,17 @@ class ContextMtl : public ContextImpl, public mtl::Context
  
      ProvokingVertexHelper &getProvokingVertexHelper() { return mProvokingVertexHelper; }
  
@@ -118,7 +118,7 @@ index 0bc39502000869617d56b6c1b160a501627f6a4d..9c28cfc3358fa7cb376bbb767283d9bb
  
      const angle::ImageLoadContext &getImageLoadContext() const { return mImageLoadContext; }
  
-@@ -586,6 +597,7 @@ class ContextMtl : public ContextImpl, public mtl::Context
+@@ -594,6 +605,7 @@ class ContextMtl : public ContextImpl, public mtl::Context
      mtl::BlitCommandEncoder mBlitEncoder;
      mtl::ComputeCommandEncoder mComputeEncoder;
  
@@ -126,10 +126,10 @@ index 0bc39502000869617d56b6c1b160a501627f6a4d..9c28cfc3358fa7cb376bbb767283d9bb
      mtl::PipelineCache mPipelineCache;
  
      // Cached back-end objects
-@@ -643,8 +655,8 @@ class ContextMtl : public ContextImpl, public mtl::Context
+@@ -654,8 +666,8 @@ class ContextMtl : public ContextImpl, public mtl::Context
  
-     bool mContextLost = false;
- 
+     mtl::BufferRef mOcclusionQueryResultBuffer;
+     bool mOcclusionQueryIsEnabledInRenderPass{false};
 -    // The cache partition whose library cache the context holds until it ends.
 -    const uint32_t mCachePartition;
 +    // The number of the cache partition the context holds until it ends, 0 for none.
@@ -138,10 +138,10 @@ index 0bc39502000869617d56b6c1b160a501627f6a4d..9c28cfc3358fa7cb376bbb767283d9bb
  
  }  // namespace rx
 diff --git a/src/libANGLE/renderer/metal/ContextMtl.mm b/src/libANGLE/renderer/metal/ContextMtl.mm
-index 959960f2febf066218d1d91fac4008f7c5bc5649..455376a84d5af85c2ab678c51878686c064e972c 100644
+index 11a9114aa3c6e0fb2a9d1a2e0b3168d9e38a3517..69063926dce2d810820932b0720457b8062c9bf1 100644
 --- a/src/libANGLE/renderer/metal/ContextMtl.mm
 +++ b/src/libANGLE/renderer/metal/ContextMtl.mm
-@@ -195,7 +195,7 @@ ContextMtl::ContextMtl(const gl::State &state,
+@@ -196,7 +196,7 @@ ContextMtl::ContextMtl(const gl::State &state,
                         const egl::AttributeMap &attribs,
                         DisplayMtl *display)
      : ContextImpl(state, errorSet),
@@ -150,7 +150,7 @@ index 959960f2febf066218d1d91fac4008f7c5bc5649..455376a84d5af85c2ab678c51878686c
        mCmdBuffer(&display->cmdQueue()),
        mRenderEncoder(&mCmdBuffer,
                       mOcclusionQueryPool,
-@@ -205,12 +205,12 @@ ContextMtl::ContextMtl(const gl::State &state,
+@@ -206,7 +206,7 @@ ContextMtl::ContextMtl(const gl::State &state,
        mDriverUniforms{},
        mProvokingVertexHelper(this),
        mContextDevice(GetOwnershipIdentity(attribs)),
@@ -159,17 +159,20 @@ index 959960f2febf066218d1d91fac4008f7c5bc5649..455376a84d5af85c2ab678c51878686c
  {}
  
  ContextMtl::~ContextMtl()
- {
+@@ -215,7 +215,7 @@ ContextMtl::~ContextMtl()
+     {
+         (*mBufferPools.begin())->destroy(this);
+     }
 -    getDisplay()->releaseLibraryCache(mCachePartition);
 +    getDisplay()->releaseCachePartition(mCachePartitionNumber);
  }
  
- angle::Result ContextMtl::initialize(const angle::ImageLoadContext &imageLoadContext)
+ void ContextMtl::registerBufferPool(mtl::BufferPool *pool)
 diff --git a/src/libANGLE/renderer/metal/DisplayMtl.h b/src/libANGLE/renderer/metal/DisplayMtl.h
-index c47e1f00381fbfca0530760bb310123072c0ab64..d66030744290c3352fa1f477062577e0a43c3253 100644
+index 10608394f49bd8ac03ad2530ac0c028fbf41946b..5964f186d4574b5b0ec84c9ee61681ae48af62dd 100644
 --- a/src/libANGLE/renderer/metal/DisplayMtl.h
 +++ b/src/libANGLE/renderer/metal/DisplayMtl.h
-@@ -163,14 +163,17 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
+@@ -162,14 +162,17 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
      const mtl::FormatTable &getFormatTable() const { return mFormatTable; }
      mtl::RenderUtils &getUtils() { return *mUtils; }
      mtl::StateCache &getStateCache() { return mStateCache; }
@@ -193,7 +196,7 @@ index c47e1f00381fbfca0530760bb310123072c0ab64..d66030744290c3352fa1f477062577e0
      uint32_t getMaxColorTargetBits() { return mMaxColorTargetBits; }
      uint32_t getMaxVisibilityQueryOffset() const { return mMaxVisibilityQueryOffset; }
      bool hasFragmentMemoryBarriers() const { return mHasFragmentMemoryBarriers; }
-@@ -225,9 +228,9 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
+@@ -224,9 +227,9 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
  
      mutable mtl::FormatTable mFormatTable;
      mtl::StateCache mStateCache;
@@ -207,7 +210,7 @@ index c47e1f00381fbfca0530760bb310123072c0ab64..d66030744290c3352fa1f477062577e0
  
      // Built-in Shaders
 diff --git a/src/libANGLE/renderer/metal/DisplayMtl.mm b/src/libANGLE/renderer/metal/DisplayMtl.mm
-index b309c96c62061f98b54a25b7f467f9b0932014fc..4b42b0cff718c104d7d978f788b6061890aa57a9 100644
+index a18eadf583e89a9a70f28d5166bcf68d8c4d2e8b..bac07863fd0533614cbbee22f2ee970c45ba28ae 100644
 --- a/src/libANGLE/renderer/metal/DisplayMtl.mm
 +++ b/src/libANGLE/renderer/metal/DisplayMtl.mm
 @@ -206,6 +206,15 @@ std::string DisplayMtl::getVendorString()
@@ -227,10 +230,10 @@ index b309c96c62061f98b54a25b7f467f9b0932014fc..4b42b0cff718c104d7d978f788b60618
  {
      if (!includeFullVersion)
 diff --git a/src/libANGLE/renderer/metal/ProgramExecutableMtl.mm b/src/libANGLE/renderer/metal/ProgramExecutableMtl.mm
-index 1ac8f5608232317e60996e0f78a1b05180bb03ee..0f1a03e57467b07b93d0a2d136a1e9049d8d533c 100644
+index bbfbefba14c4a12a3b5250cfdf1e456a1aa1b1aa..bc3ed5556ba57d18dc4ee7f983c87c4aca8b6b42 100644
 --- a/src/libANGLE/renderer/metal/ProgramExecutableMtl.mm
 +++ b/src/libANGLE/renderer/metal/ProgramExecutableMtl.mm
-@@ -370,7 +370,7 @@ angle::Result CreateMslShaderLib(mtl::Context *context,
+@@ -369,7 +369,7 @@ angle::Result CreateMslShaderLib(mtl::Context *context,
  {
      ANGLE_MTL_OBJC_SCOPE
      {
@@ -239,7 +242,7 @@ index 1ac8f5608232317e60996e0f78a1b05180bb03ee..0f1a03e57467b07b93d0a2d136a1e904
  
          // Convert to actual binary shader
          angle::ObjCPtr<NSError> err;
-@@ -961,12 +961,15 @@ angle::Result ProgramExecutableMtl::getSpecializedShader(
+@@ -958,12 +958,15 @@ angle::Result ProgramExecutableMtl::getSpecializedShader(
      mtl::TranslatedShaderInfo *translatedMslInfo = &mMslShaderTranslateInfo[shaderType];
      ProgramShaderObjVariantMtl *shaderVariant;
      angle::ObjCPtr<MTLFunctionConstantValues> funcConstants;
@@ -255,7 +258,7 @@ index 1ac8f5608232317e60996e0f78a1b05180bb03ee..0f1a03e57467b07b93d0a2d136a1e904
          if (shaderVariant->metalShader)
          {
              // Already created.
-@@ -1012,8 +1015,9 @@ angle::Result ProgramExecutableMtl::getSpecializedShader(
+@@ -1009,8 +1012,9 @@ angle::Result ProgramExecutableMtl::getSpecializedShader(
          const bool allowFragDepthWrite =
              renderPipelineDesc.outputDescriptor.getDepthAttachmentPixelFormat() !=
              MTLPixelFormatInvalid;
@@ -267,7 +270,7 @@ index 1ac8f5608232317e60996e0f78a1b05180bb03ee..0f1a03e57467b07b93d0a2d136a1e904
          if (shaderVariant->metalShader)
          {
              // Already created.
-@@ -1056,8 +1060,23 @@ angle::Result ProgramExecutableMtl::getSpecializedShader(
+@@ -1053,8 +1057,23 @@ angle::Result ProgramExecutableMtl::getSpecializedShader(
          setConstantValue:&(context->getDisplay()->getFeatures().writeHelperSampleMask.enabled)
                      type:MTLDataTypeBool
                  withName:@"ANGLEWriteHelperSampleMask"];
@@ -664,10 +667,10 @@ index 5f4d5e9c8f6122eba4cca9e56a67a7a9e29f78ce..7663d87c8d1615607b800f6162e2782c
  }
  
 diff --git a/src/libANGLE/validationEGL.cpp b/src/libANGLE/validationEGL.cpp
-index 116642c0c0dbeb5971b65b8415ee78038ff208b4..da71334287e129f0b1e07581dbf8bdd97ec5943c 100644
+index 0dced5272fe6c73af30cf028350be88e1f7c6360..6e956f5b204c6e158f2804a7526f65d6af29d6eb 100644
 --- a/src/libANGLE/validationEGL.cpp
 +++ b/src/libANGLE/validationEGL.cpp
-@@ -5935,6 +5935,7 @@ bool ValidateProgramCacheResizeANGLE(const ValidationContext *val,
+@@ -5953,6 +5953,7 @@ bool ValidateProgramCacheResizeANGLE(const ValidationContext *val,
      {
          case EGL_PROGRAM_CACHE_RESIZE_ANGLE:
          case EGL_PROGRAM_CACHE_TRIM_ANGLE:

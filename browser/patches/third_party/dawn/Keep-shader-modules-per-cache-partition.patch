@@ -23,10 +23,10 @@ Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipel
  5 files changed, 45 insertions(+), 9 deletions(-)
 
 diff --git a/src/dawn/dawn.json b/src/dawn/dawn.json
-index 27d3aca937afefdcc0256521a209ed2c47fc0e98..5a5ad82253a2a4d667bdaa9898da202e6595ae56 100644
+index 7ef40136542eca19e439d55854f87ab9581b2248..b5274accaf0febb722e6979ccb36f32333e5e568 100644
 --- a/src/dawn/dawn.json
 +++ b/src/dawn/dawn.json
-@@ -3921,6 +3921,15 @@
+@@ -3898,6 +3898,15 @@
              {"name": "strict math", "type": "bool"}
          ]
      },
@@ -42,21 +42,21 @@ index 27d3aca937afefdcc0256521a209ed2c47fc0e98..5a5ad82253a2a4d667bdaa9898da202e
      "shader stage": {
          "category": "bitmask",
          "values": [
-@@ -4235,7 +4244,8 @@
-             {"value": 81, "name": "adapter properties drm", "tags": ["dawn", "native"]},
-             {"value": 82, "name": "render bundle encoder resource table", "tags": ["dawn"]},
+@@ -4214,7 +4223,8 @@
              {"value": 83, "name": "dawn shader source SPIRV", "tags": ["dawn"]},
--            {"value": 84, "name": "shared buffer memory host pointer descriptor", "tags": ["dawn", "native"]}
-+            {"value": 84, "name": "shared buffer memory host pointer descriptor", "tags": ["dawn", "native"]},
+             {"value": 84, "name": "shared buffer memory host pointer descriptor", "tags": ["dawn", "native"]},
+             {"value": 85, "name": "request adapter options vulkan UUIDs", "tags": ["dawn", "native"]},
+-            {"value": 86, "name": "adapter properties vulkan UUIDs", "tags": ["dawn", "native"]}
++            {"value": 86, "name": "adapter properties vulkan UUIDs", "tags": ["dawn", "native"]},
 +            {"value": 22610, "name": "shader module cache partition XRIO", "tags": ["dawn", "native"]}
          ]
      },
      "texture": {
 diff --git a/src/dawn/native/Device.cpp b/src/dawn/native/Device.cpp
-index bc64b3288fc2765718b6b6976a90b12681f040a9..2fc1fd55c86297eea4cfdde33ab90f2c2d296e31 100644
+index 24e07f9801879cb9101c402c6a65ce768f77406f..b3038349d7c6d396a13bce3695bc2f6660b22d23 100644
 --- a/src/dawn/native/Device.cpp
 +++ b/src/dawn/native/Device.cpp
-@@ -2291,16 +2291,18 @@ ResultOrValError<Ref<ShaderModuleBase>> DeviceBase::CreateShaderModule(
+@@ -2318,16 +2318,18 @@ ResultOrUnknownError<Ref<ShaderModuleBase>> DeviceBase::CreateShaderModule(
                              descriptor);
  
      // A WGSL (xor SPIR-V, if enabled) subdescriptor is required, and a Dawn-specific SPIR-V
@@ -83,10 +83,10 @@ index bc64b3288fc2765718b6b6976a90b12681f040a9..2fc1fd55c86297eea4cfdde33ab90f2c
      // Module type specific validation
      switch (moduleType) {
 diff --git a/src/dawn/native/ShaderModule.cpp b/src/dawn/native/ShaderModule.cpp
-index e13538312bdd800ac42a9cc4c79c6729d3ce6160..ca3a68aeb98d42f4f84932c78b40e63e6ca52be0 100644
+index a9312d3cc381145cd11da41702dad24345c7f96a..29804174bb2f395eb291e55f830f34d686888987 100644
 --- a/src/dawn/native/ShaderModule.cpp
 +++ b/src/dawn/native/ShaderModule.cpp
-@@ -1835,6 +1835,9 @@ ShaderModuleBase::ShaderModuleBase(DeviceBase* device,
+@@ -1817,6 +1817,9 @@ ShaderModuleBase::ShaderModuleBase(DeviceBase* device,
      if (const auto* compileOptions = descriptor.Get<ShaderModuleCompilationOptions>()) {
          mStrictMath = compileOptions->strictMath;
      }
@@ -96,7 +96,7 @@ index e13538312bdd800ac42a9cc4c79c6729d3ce6160..ca3a68aeb98d42f4f84932c78b40e63e
  
      ShaderModuleHasher hasher;
      // Hash the metadata.
-@@ -1846,6 +1849,9 @@ ShaderModuleBase::ShaderModuleBase(DeviceBase* device,
+@@ -1828,6 +1831,9 @@ ShaderModuleBase::ShaderModuleBase(DeviceBase* device,
      bool strictMathValue = mStrictMath.value_or(false);
      hasher.Update(ByteSpanFromRef(strictMathAssigned));
      hasher.Update(ByteSpanFromRef(strictMathValue));
@@ -106,7 +106,7 @@ index e13538312bdd800ac42a9cc4c79c6729d3ce6160..ca3a68aeb98d42f4f84932c78b40e63e
      // mInternalExtensions is a length-variable vector, so we need to hash its size and its content
      // if any.
      hasher.Update(ByteSpanFromRef(mInternalExtensions.size()));
-@@ -1998,6 +2004,10 @@ std::optional<bool> ShaderModuleBase::GetStrictMath() const {
+@@ -1980,6 +1986,10 @@ std::optional<bool> ShaderModuleBase::GetStrictMath() const {
      return mStrictMath;
  }
  
@@ -117,7 +117,7 @@ index e13538312bdd800ac42a9cc4c79c6729d3ce6160..ca3a68aeb98d42f4f84932c78b40e63e
  const EntryPointMetadata& ShaderModuleBase::GetEntryPoint(absl::string_view entryPoint) const {
      DAWN_ASSERT(HasEntryPoint(entryPoint));
      return *mCompiledState.entryPoints.at(entryPoint);
-@@ -2013,7 +2023,8 @@ size_t ShaderModuleBase::ComputeContentHash() {
+@@ -1995,7 +2005,8 @@ size_t ShaderModuleBase::ComputeContentHash() {
  bool ShaderModuleBase::EqualityFunc::operator()(const ShaderModuleBase* a,
                                                  const ShaderModuleBase* b) const {
      bool membersEq = a->mType == b->mType && a->mOriginalSpirv == b->mOriginalSpirv &&
@@ -128,7 +128,7 @@ index e13538312bdd800ac42a9cc4c79c6729d3ce6160..ca3a68aeb98d42f4f84932c78b40e63e
      DAWN_ASSERT(membersEq == (a->mHash == b->mHash));
      return membersEq;
 diff --git a/src/dawn/native/ShaderModule.h b/src/dawn/native/ShaderModule.h
-index bdfa5ed77b695d2f8da4ecc05d782ba907662f1a..2a8aed8e9a99c49178a9cd1e63f7fd41d0dd2e97 100644
+index 91c76f83ef2b044ff3ad229a7f0c8dde02df8e24..1651478c8b3f23edbc904abc12f124dce0d9372f 100644
 --- a/src/dawn/native/ShaderModule.h
 +++ b/src/dawn/native/ShaderModule.h
 @@ -404,6 +404,10 @@ class ShaderModuleBase : public RefCountedWithExternalCount<ApiObjectBase>,
@@ -152,10 +152,10 @@ index bdfa5ed77b695d2f8da4ecc05d782ba907662f1a..2a8aed8e9a99c49178a9cd1e63f7fd41
  
      struct TintData {
 diff --git a/src/dawn/native/metal/ShaderModuleMTL.mm b/src/dawn/native/metal/ShaderModuleMTL.mm
-index 5afa241c090c6af66eca92a63b42307b9ba2a264..35f1985f022e512127c182acd1f2c56ab575905b 100644
+index 128cc358ffafe90db99e5baf5ca933171ec420ac..a8abfafdb2d800436903a834f7cd2dcac7f120ac 100644
 --- a/src/dawn/native/metal/ShaderModuleMTL.mm
 +++ b/src/dawn/native/metal/ShaderModuleMTL.mm
-@@ -536,6 +536,13 @@ MaybeError ShaderModule::CreateFunction(SingleShaderStage stage,
+@@ -521,6 +521,13 @@ MaybeUnknownError ShaderModule::CreateFunction(SingleShaderStage stage,
          (*compileOptions).preserveInvariance = true;
      }
  
