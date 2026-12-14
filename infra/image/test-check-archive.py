@@ -42,7 +42,6 @@ def labels(**changes):
         "org.opencontainers.image.source": "https://github.com/xrio-ai/xrio",
         "org.opencontainers.image.licenses": "AGPL-3.0-only",
         "com.xrio.source.ghcr": "ghcr.io/xrio-ai/xrio:0.1.0-source",
-        "com.xrio.source.docker-hub": "docker.io/xriodev/xrio:0.1.0-source",
         "com.xrio.source.release": "https://github.com/xrio-ai/xrio/releases/download/v0.1.0/xrio-image-0.1.0-source.tar.xz",
         "com.xrio.package.sha256": PACKAGE_SUM,
         "com.xrio.browser-archive.sha256": BROWSER_SUM,
@@ -141,7 +140,6 @@ class CheckArchive(unittest.TestCase):
             "org.opencontainers.image.source",
             "org.opencontainers.image.licenses",
             "com.xrio.source.ghcr",
-            "com.xrio.source.docker-hub",
             "com.xrio.source.release",
         ):
             for value in (None, "somewhere-else"):

@@ -3,7 +3,7 @@ name: Image
 
 # The xrio image for linux/amd64, taken and checked on a release's tag,
 # v<version>, or on a maintainer's request, and pushed to GitHub's registry
-# and Docker Hub only once the tag's release is published.
+# only once the tag's release is published.
 #
 # A maintainer builds the image on the build server with
 # infra/image/build.sh, and saves it with build.sh save, which runs
@@ -22,21 +22,20 @@ name: Image
 # Publishing the tag's release is what pushes it, and only while the
 # repository is public, so that a release published while it is private
 # pushes nothing: the job tag reads the release's tag, and only for a tag
-# v<version> do the jobs ghcr and then docker-hub run. Each runs on a
-# GitHub-hosted runner used once, so that a registry's credential never
-# reaches a runner that stays and runs every pull request's code. Each
-# downloads the tag's artifact and verifies the SHA-256 from the package
-# release. It verifies the release's source asset, then copies the source
-# to <version>-source and checks its OCI manifest before copying the image with
-# skopeo, from the runner's image, as <version>, and as latest only while
-# its release is the newest stable one, read in the job's own turn among
-# every version's pushes to that registry, so that neither a prerelease nor
-# a push made again for an older release moves latest. GitHub keeps one job
-# waiting for a turn and cancels an older one that waits, so a third release
-# published while two pushes are under way cancels the waiting one, which is
-# then run again. docker-hub pushes only the archive ghcr pushed. A release
-# published after the artifact is gone pushes nothing until the tag's run is
-# made again.
+# v<version> does the job ghcr run. It runs on a GitHub-hosted runner used
+# once, so that the registry's credential never reaches a runner that stays
+# and runs every pull request's code. It downloads the tag's artifact and
+# verifies the SHA-256 from the package release. It verifies the release's
+# source asset, then copies the source to <version>-source and checks its
+# OCI manifest before copying the image with skopeo, from the runner's
+# image, as <version>, and as latest only while its release is the newest
+# stable one, read in the job's own turn among every version's pushes to
+# that registry, so that neither a prerelease nor a push made again for an
+# older release moves latest. GitHub keeps one job waiting for a turn and
+# cancels an older one that waits, so a third release published while two
+# pushes are under way cancels the waiting one, which is then run again. A
+# release published after the artifact is gone pushes nothing until the
+# tag's run is made again.
 # test-image-workflow.mjs holds the workflow to these rules.
 on:
   push:
@@ -121,7 +120,7 @@ jobs:
           # the same name, which the action otherwise refuses.
           overwrite: true
 
-  # Read the published release's tag before either push job runs. Only a
+  # Read the published release's tag before the push job runs. Only a
   # stable release tagged v<version> can push an image.
   tag:
     name: the release's tag, read
@@ -175,7 +174,7 @@ jobs:
       # To push the image.
       packages: write
     outputs:
-      # The SHA-256 of the archive pushed, which docker-hub pushes alone.
+      # The SHA-256 of the archive pushed.
       archive: ${{ steps.check.outputs.archive }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -223,7 +222,7 @@ jobs:
           VERSION: ${{ steps.run.outputs.version }}
           LATEST: ${{ steps.run.outputs.latest }}
           REGISTRY: ghcr.io/xrio-ai/xrio
-        run: &push-image |
+        run: |
           manifest_digest() {
             local sum
             sum=$(skopeo inspect --raw "docker://$REGISTRY$1" | sha256sum) || return
@@ -288,69 +287,3 @@ jobs:
       - name: Log out
         if: ${{ always() }}
         run: skopeo logout ghcr.io || true
-
-  # The archive pushed to GitHub's registry, pushed to Docker Hub as
-  # xriodev/xrio:<version>, and :latest as there. It runs after ghcr and
-  # pushes only the archive ghcr pushed, so that a run made again after the
-  # artifact expired cannot give the two registries different images of a
-  # version. Its token is a secret the project's owner sets, and only the
-  # step that logs in names it.
-  docker-hub:
-    name: the image, pushed to Docker Hub
-    needs: [tag, ghcr]
-    # No release pushes while the repository is private.
-    if: github.event.repository.visibility == 'public' && needs.tag.outputs.version != ''
-    # One push to this registry at a time, as ghcr's.
-    concurrency:
-      group: registry-docker-hub
-      cancel-in-progress: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      # To read the tag's run, download its artifact, and list the releases.
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Find the tag's run and its artifact
-        id: run
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: bash infra/image/tag-run.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" >>"$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: xrio-image-${{ github.event.release.tag_name }}
-          run-id: ${{ steps.run.outputs.run }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/image
-      - name: Check the archive again
-        env:
-          VERSION: ${{ steps.run.outputs.version }}
-          PUSHED: ${{ needs.ghcr.outputs.archive }}
-          TAG: ${{ github.event.release.tag_name }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          cd "$RUNNER_TEMP/image" && sha256sum --check --strict SHA256SUMS
-          checked=$(python3 -B "$GITHUB_WORKSPACE/infra/image/check-archive.py" \
-            --source xrio-image-source.tar.xz xrio-image.tar "$GITHUB_SHA" "$VERSION")
-          printf '%s\n' "$checked"
-          archive=${checked%% *}
-          [[ $archive == "$PUSHED" ]] || { echo "::error::The archive $archive is not the one pushed to GitHub's registry, '$PUSHED': push both from one archive."; exit 1; }
-          source_sum=$(sha256sum -- xrio-image-source.tar.xz)
-          bash "$GITHUB_WORKSPACE/infra/release/check-image-source-asset.sh" "$GITHUB_REPOSITORY" "$TAG" "${source_sum%% *}"
-      - name: Log in to Docker Hub
-        env:
-          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: skopeo login --username xriodev --password-stdin docker.io <<<"$TOKEN"
-      - name: Push the image
-        env:
-          VERSION: ${{ steps.run.outputs.version }}
-          LATEST: ${{ steps.run.outputs.latest }}
-          REGISTRY: docker.io/xriodev/xrio
-        run: *push-image
-      - name: Log out
-        if: ${{ always() }}
-        run: skopeo logout docker.io || true

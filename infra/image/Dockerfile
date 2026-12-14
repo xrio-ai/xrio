@@ -149,7 +149,6 @@ LABEL org.opencontainers.image.revision="${XRIO_REVISION}" \
   org.opencontainers.image.source="https://github.com/xrio-ai/xrio" \
   org.opencontainers.image.licenses="AGPL-3.0-only" \
   com.xrio.source.ghcr="ghcr.io/xrio-ai/xrio:${XRIO_VERSION}-source" \
-  com.xrio.source.docker-hub="docker.io/xriodev/xrio:${XRIO_VERSION}-source" \
   com.xrio.source.release="https://github.com/xrio-ai/xrio/releases/download/v${XRIO_VERSION}/xrio-image-${XRIO_VERSION}-source.tar.xz" \
   com.xrio.package.sha256="${XRIO_PACKAGE_SHA256}" \
   com.xrio.browser-archive.sha256="${BROWSER_ARCHIVE_SHA256}" \

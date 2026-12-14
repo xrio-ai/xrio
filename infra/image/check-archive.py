@@ -262,7 +262,6 @@ def check(path, commit, version, unpinned=False, release_list=None, sha256_file=
             "org.opencontainers.image.source": REPOSITORY,
             "org.opencontainers.image.licenses": "AGPL-3.0-only",
             "com.xrio.source.ghcr": f"ghcr.io/xrio-ai/xrio:{version}-source",
-            "com.xrio.source.docker-hub": f"docker.io/xriodev/xrio:{version}-source",
             "com.xrio.source.release": f"{REPOSITORY}/releases/download/v{version}/xrio-image-{version}-source.tar.xz",
         }
         for label, expected in source_labels.items():
