@@ -77,9 +77,6 @@ below the list, or at an address the entry gives.
 - browser/fonts/mint-22.3.fonts.conf: the same, for its font set.
 - browser/fonts/ubuntu-24.04.fonts.conf: the same, for its font set.
 - browser/fonts/ubuntu-26.04.fonts.conf: the same, for its font set.
-- browser/patches/Report-a-Linux-window-s-child-windows-as-owned.patch: the
-  lines of a later Chromium commit; Copyright 2026 The Chromium Authors;
-  BSD-3-Clause, Chromium's license below.
 - browser/xrio/common/windows_log10f.cc: a port of AMD's log10f, with its
   tables; Copyright 2008-2022 Advanced Micro Devices, Inc.; BSD-3-Clause;
   its text in the file.
