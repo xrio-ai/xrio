@@ -607,6 +607,11 @@ std::optional<std::set<GLsizei>> SessionWebGl::AttachmentSamples(
   if (framebuffer == 0) {
     return std::nullopt;
   }
+  // The host refuses to name a color attachment past its own maximum, which
+  // can be below the Persona's, with an error the page would read; nothing
+  // can be attached there anyway.
+  GLint host_color_attachments = 0;
+  api.glGetIntegervFn(GL_MAX_COLOR_ATTACHMENTS, &host_color_attachments);
   std::set<GLsizei> samples;
   constexpr std::array<GLenum, 10> kAttachments = {
       GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2,
@@ -614,6 +619,12 @@ std::optional<std::set<GLsizei>> SessionWebGl::AttachmentSamples(
       GL_COLOR_ATTACHMENT6, GL_COLOR_ATTACHMENT7, GL_DEPTH_ATTACHMENT,
       GL_STENCIL_ATTACHMENT};
   for (const GLenum attachment : kAttachments) {
+    if (attachment >= GL_COLOR_ATTACHMENT0 &&
+        attachment <= GL_COLOR_ATTACHMENT7 &&
+        static_cast<GLint>(attachment - GL_COLOR_ATTACHMENT0) >=
+            host_color_attachments) {
+      continue;
+    }
     GLint type = GL_NONE;
     api.glGetFramebufferAttachmentParameterivEXTFn(
         target, attachment, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);

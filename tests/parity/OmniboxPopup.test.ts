@@ -64,10 +64,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
             .filter((target) => (target.browserContextId === browserContextId) === inBrowserContext)
             .map(({ url }) => url)
             .toSorted()
-        const expected = [
-          "chrome://omnibox-popup.top-chrome/",
-          "chrome://omnibox-popup.top-chrome/omnibox_popup_aim.html"
-        ]
+        // The suggestion popup alone: Chrome loads its AI Mode popup only once
+        // the profile is eligible for AI Mode, which a new profile is not.
+        const expected = ["chrome://omnibox-popup.top-chrome/"]
         assert.deepStrictEqual(popups(false), expected, "the regular window")
         assert.deepStrictEqual(popups(true), expected, "the BrowserContext's window")
       }).pipe(Effect.scoped)

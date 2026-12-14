@@ -18,19 +18,36 @@ import { personasHere, skipAllUnless, withoutPersonas } from "./Skips.ts"
 // Launch controls a Session's own values override are accepted, and the
 // Session reads its Persona's values while ordinary contexts read the launch's.
 
-/** Switches and features a launch adds to the driver's. */
+/** Switches and features a launch adds to the driver's, and the driver's switches it leaves out. */
 interface Controls {
   readonly switches?: ReadonlyArray<string>
   readonly disabledFeatures?: ReadonlyArray<string>
   readonly enabledFeatures?: ReadonlyArray<string>
+  readonly droppedDriverSwitches?: ReadonlyArray<string>
 }
 
 const launchWith = (controls: Controls) =>
-  launch(controls.switches ?? [], undefined, {}, {
-    ...Browser.requestSettings,
-    disabledFeatures: [...Browser.requestSettings.disabledFeatures, ...(controls.disabledFeatures ?? [])],
-    enabledFeatures: [...Browser.requestSettings.enabledFeatures, ...(controls.enabledFeatures ?? [])]
-  })
+  launch(
+    controls.switches ?? [],
+    undefined,
+    {},
+    {
+      ...Browser.requestSettings,
+      disabledFeatures: [...Browser.requestSettings.disabledFeatures, ...(controls.disabledFeatures ?? [])],
+      enabledFeatures: [...Browser.requestSettings.enabledFeatures, ...(controls.enabledFeatures ?? [])]
+    },
+    undefined,
+    undefined,
+    undefined,
+    controls.droppedDriverSwitches ?? []
+  )
+
+// The driver names WebGL on SwiftShader on Linux, where headless Chrome turns
+// the GPU off without a GL switch, and its switch comes after a launch's
+// own, which it would override. A launch that names its own GL implementation,
+// ANGLE backend or GPU leaves it out, as one started without the driver has
+// only the switches it names.
+const ownGl = { droppedDriverSwitches: ["--use-angle=swiftshader-webgl"] }
 
 const read = (page: Page.Page, expression: string) => evaluate(page, expression, Schema.Unknown)
 
@@ -125,13 +142,13 @@ const refusals: ReadonlyArray<
     }
   },
   ...[
-    { name: "another ANGLE backend", switches: ["--use-angle=gl"] },
-    { name: "another GL implementation", switches: ["--use-gl=angle"] },
-    { name: "a hardware GPU", switches: ["--enable-gpu"] },
-    { name: "no software rasterizer", switches: ["--disable-software-rasterizer"] }
-  ].map(({ name, switches }) => ({
+    { name: "another ANGLE backend", controls: { ...ownGl, switches: ["--use-angle=gl"] } },
+    { name: "another GL implementation", controls: { ...ownGl, switches: ["--use-gl=angle"] } },
+    { name: "a hardware GPU", controls: { ...ownGl, switches: ["--enable-gpu"] } },
+    { name: "no software rasterizer", controls: { switches: ["--disable-software-rasterizer"] } }
+  ].map(({ name, controls }) => ({
     name: `${name}, which leaves no WebGL here`,
-    controls: { switches },
+    controls,
     reason: "graphics: the Persona's graphics require WebGL on SwiftShader",
     check: { where: "ordinary", expression: webgl, withControl: false, without: true } as const
   })),
@@ -148,7 +165,7 @@ const refusals: ReadonlyArray<
     check: {
       where: "ordinary",
       expression: `document.createElement("canvas").getContext("webgl2").getSupportedExtensions()
-        .includes("WEBGL_shader_pixel_local_storage")`,
+        .includes("WEBGL_draw_instanced_base_vertex_base_instance")`,
       withControl: true,
       without: false
     }
@@ -335,7 +352,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session launch admissi
       },
       {
         name: "SwiftShader named for ANGLE",
-        controls: { switches: ["--use-gl=angle", "--use-angle=swiftshader"] },
+        controls: { ...ownGl, switches: ["--use-gl=angle", "--use-angle=swiftshader"] },
         expression: webgl,
         ordinary: true,
         persona: true
