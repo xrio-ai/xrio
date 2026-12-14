@@ -24,7 +24,7 @@ const canonical = (address: string) =>
   address.includes(":") ? new URL(`http://[${address}]`).hostname.slice(1, -1) : address
 
 describe("parseEcho", () => {
-  it("reads the default endpoint's answer, one line with an IPv4 or an IPv6 address and no country", () => {
+  it("reads an answer of one ip= line with no country, the default endpoint's form, for either kind of address", () => {
     assert.deepStrictEqual(parseEcho("ip=203.0.113.9\n"), { address: "203.0.113.9", country: undefined })
     assert.deepStrictEqual(parseEcho("ip=2001:db8::1\n"), { address: "2001:db8::1", country: undefined })
   })

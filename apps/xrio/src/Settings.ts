@@ -935,7 +935,8 @@ const flaggedSettings = {
     schema: HttpUrl.check(noControlCharacter),
     jsonSchema: { pattern: httpUrlPattern },
     description: `The IP echo endpoint that tells each Session its Exit IP, an http or https URL: `
-      + `${ExitIp.defaultEndpoint} by default`
+      + `${ExitIp.defaultEndpoint} by default, which answers over IPv4 only, so that the Exit IP of a route with `
+      + `both kinds of address is its IPv4 one, and a route with IPv6 alone needs an endpoint of your own here`
   }, engineDefault(HttpUrl, ExitIp.defaultEndpoint, "IP echo endpoint")),
   nameResolver: optional({
     key: ["nameResolver"],
