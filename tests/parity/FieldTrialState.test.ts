@@ -129,8 +129,9 @@ const readPageFeatures = Effect.fn("FieldTrialState.readPageFeatures")(function*
 const httpOnlyHost = "http-only.example.com"
 
 /**
- * Navigates a Session of a browser started with `settings` to a site that
- * answers only over HTTP, by its name on the default port. The name maps
+ * Navigates a page, in an off-the-record browser context, as a Session is one,
+ * of a browser started with `settings`, to a site that answers only over
+ * HTTP, by its name on the default port. The name maps
  * both ports to one HTTP server, so the upgrade to HTTPS fails its
  * handshake, and Chrome falls back to HTTP; in balanced mode it holds the
  * fallback for HTTPS-First's warning, which ends the navigation as blocked
@@ -226,7 +227,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (i
 
   // Patch "Present Chrome stable's field-trial state". From Chromium 159,
   // HTTPS-First's balanced mode is on for a profile whose HTTPS-First
-  // settings are unset, as a Session's are, unless the state turns it off.
+  // settings are unset, as an off-the-record context's, and so a Session's, are,
+  // unless the state turns it off.
   it.effect("a site that answers only over HTTP loads with no HTTPS-First warning", () =>
     Effect.gen(function*() {
       const shown = yield* readHttpsFirst()
