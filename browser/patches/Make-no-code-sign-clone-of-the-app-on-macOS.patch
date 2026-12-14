@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 23:30:08 +0000
+Subject: Make no code-sign clone of the app on macOS
+
+At each launch Chromium on macOS clones its app into a temporary folder,
+with the main executable hard-linked, so that a running browser keeps a
+valid code signature while Chrome's updater replaces the app on disk; a
+helper deletes the clone once the browser ends. Xrio Browser has no
+in-place updater.
+
+From Chromium 159 the main executable links the framework at load time
+(0a8aa1db570d1), and the loader resolves it from the path it has for the
+executable, which is at times another launch's clone's hard link. A
+launch whose clone was being deleted then stopped at once, unable to
+load the separate media library, libffmpeg.dylib, beside the framework:
+measured on macOS 27.2.1, 1 of 118 launches made while other browsers
+started and ended, and 0 of 140 with the clone off.
+
+The clone is now off by default, as Chrome for Testing, which never
+makes one, has it. Chromium's own tests of the clone turn the feature on
+themselves.
+
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; packages/driver/test/Browser.integration.test.ts on macOS, "makes no code-sign clone of its app"
+---
+ chrome/browser/mac/code_sign_clone_manager.mm | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/mac/code_sign_clone_manager.mm b/chrome/browser/mac/code_sign_clone_manager.mm
+index 5d6d0a20253db4fc35ce3be66993c76c75984718..b10c987f08760c5117c44eeb1577c3213b467cb9 100644
+--- a/chrome/browser/mac/code_sign_clone_manager.mm
++++ b/chrome/browser/mac/code_sign_clone_manager.mm
+@@ -413,7 +413,12 @@ bool ValidateUniqueTempDirPath(const base::FilePath& unique_temp_dir_path) {
+ 
+ namespace code_sign_clone_manager {
+ 
+-BASE_FEATURE(kMacAppCodeSignClone, base::FEATURE_ENABLED_BY_DEFAULT);
++// Xrio Browser makes no clone of its app. The clone serves Chrome's in-place
++// updater, which Xrio Browser does not have, and from Chromium 159 the
++// loader can find the framework and the libraries beside it through a
++// clone's hard link to the main executable, while the clone's helper may be
++// deleting it, so that a launch stops for want of a library.
++BASE_FEATURE(kMacAppCodeSignClone, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kMacAppCodeSignCloneRenameAsBundle,
+              base::FEATURE_ENABLED_BY_DEFAULT);

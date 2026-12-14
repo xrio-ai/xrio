@@ -96,3 +96,4 @@ Answer-a-navigation-sent-through-a-page.patch
 Leave-Windows-Error-Reporting-no-crash-dumps.patch
 Write-no-dump-of-Crashpad-s-handler-on-Windows.patch
 Start-the-machine-s-speech-before-any-Session.patch
+Make-no-code-sign-clone-of-the-app-on-macOS.patch
