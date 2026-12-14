@@ -110,6 +110,15 @@ const awaitEligibilityRequest = Effect.fn("Eligibility.awaitEligibilityRequest")
   Effect.timeout(browserEventBound)
 )
 
+const click = Effect.fn("Eligibility.click")(function*(page: Page.Page, nodeId: number) {
+  yield* page.send("DOM.scrollIntoViewIfNeeded", { nodeId })
+  const { model } = yield* page.send("DOM.getBoxModel", { nodeId })
+  const x = ((model.border[0] ?? 0) + (model.border[4] ?? 0)) / 2
+  const y = ((model.border[1] ?? 0) + (model.border[5] ?? 0)) / 2
+  yield* page.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 })
+  yield* page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 })
+})
+
 const diagnostic = Effect.fn("Eligibility.diagnostic")(
   function*(page: Page.Page, url: string, expected: string) {
     const navigation = yield* page.send("Page.navigate", { url })
@@ -117,6 +126,33 @@ const diagnostic = Effect.fn("Eligibility.diagnostic")(
     if (navigation.loaderId !== undefined) {
       while ((yield* page.send("Page.getFrameTree", {})).frameTree.frame.loaderId !== navigation.loaderId) {
         yield* Effect.sleep("20 millis")
+      }
+    }
+    // chrome://signin-internals hashes each email and Gaia ID unless its
+    // "Show real identifiers" box is ticked, as it is here once the page's
+    // script has drawn the cookie jar. A node the page replaced before the
+    // click is looked up again; no mouse event has been sent for it then.
+    if (url === "chrome://signin-internals") {
+      while (true) {
+        const snapshot = yield* page.send("DOMSnapshot.captureSnapshot", { computedStyles: [] })
+        if (snapshot.strings.includes("Accounts in Cookie Jar")) break
+        yield* Effect.sleep("50 millis")
+      }
+      while (true) {
+        const { root } = yield* page.send("DOM.getDocument", {})
+        const { nodeId } = yield* page.send("DOM.querySelector", {
+          nodeId: root.nodeId,
+          selector: "#show-real-identifiers-checkbox"
+        })
+        assert.isAbove(nodeId, 0, "the page offers its real identifiers")
+        const clicked = yield* click(page, nodeId).pipe(
+          Effect.as(true),
+          Effect.catchTag(
+            "CdpProtocolError",
+            (error) => error.method.startsWith("DOM.") ? Effect.succeed(false) : Effect.fail(error)
+          )
+        )
+        if (clicked) break
       }
     }
     while (true) {
@@ -133,14 +169,6 @@ const inputValues = Effect.fn("Eligibility.inputValues")(function*(page: Page.Pa
   return snapshot.documents.flatMap((document) =>
     (document.nodes.inputValue?.value ?? []).map((index) => snapshot.strings[index])
   )
-})
-const click = Effect.fn("Eligibility.click")(function*(page: Page.Page, nodeId: number) {
-  yield* page.send("DOM.scrollIntoViewIfNeeded", { nodeId })
-  const { model } = yield* page.send("DOM.getBoxModel", { nodeId })
-  const x = ((model.border[0] ?? 0) + (model.border[4] ?? 0)) / 2
-  const y = ((model.border[1] ?? 0) + (model.border[5] ?? 0)) / 2
-  yield* page.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 })
-  yield* page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 })
 })
 
 const followLink = Effect.fn("Eligibility.followLink")(
