@@ -60,13 +60,13 @@ index d65f3dc82c7cba41b2ca55fda6a55537565eadf8..1d18a26d30f213673899e447f12e420d
 +
 +#include "xrio/browser/early_hints_tests.inc"
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 13a927b2848cfc88b29852c0c043f199bff6cc45..17a6b9053e0867c38eb9ee26c6e4aae474dec397 100644
+index 92cfbea689efa154c373f18411d6c6f8d879c996..a4343ea1e04cdbf9a4f68ad5cb32594d7c9c3504 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3126,6 +3126,7 @@ test("content_unittests") {
-     "../renderer/skia_benchmarking_extension_unittest.cc",
+@@ -3127,6 +3127,7 @@ test("content_unittests") {
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",
+     "//xrio/browser/account_list_unittest.cc",
 +    "//xrio/browser/early_hints_tests.inc",
      "//xrio/browser/field_trial_state_unittest.cc",
      "//xrio/browser/session_battery_unittest.cc",

@@ -14,10 +14,10 @@ Verified-By: tests/parity/SpeechConnection.test.ts
  2 files changed, 3 insertions(+), 4 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index e06803c9445dae56bad338e42ff41e498a6181de..a42b771f843f4144ec12d76d39e4e17b53318d05 100644
+index 3f221d220bdeff7290bc6426bfef1da7848cdcb5..41f147f95cd7371ae92a04773c1c3aeeeeb27832 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2400,6 +2400,7 @@ source_set("browser") {
+@@ -2423,6 +2423,7 @@ source_set("browser") {
      "//xrio/browser/session_settings.cc",
      "//xrio/browser/session_speech.cc",
      "//xrio/browser/session_speech.h",
@@ -26,7 +26,7 @@ index e06803c9445dae56bad338e42ff41e498a6181de..a42b771f843f4144ec12d76d39e4e17b
  
    if (is_android) {
 diff --git a/content/browser/speech/tts_linux.cc b/content/browser/speech/tts_linux.cc
-index f613b03e89176f6124f84f6e1c885e2cb4119be9..5765a1b1413602d12d0d13e24020e514373e1906 100644
+index aa51cb61da83f2725a4e6f8f3ca5d6207efd2d6e..6e3577253de2043f69d1732162266eb0217f95a8 100644
 --- a/content/browser/speech/tts_linux.cc
 +++ b/content/browser/speech/tts_linux.cc
 @@ -27,6 +27,7 @@
@@ -37,7 +37,7 @@ index f613b03e89176f6124f84f6e1c885e2cb4119be9..5765a1b1413602d12d0d13e24020e514
  
  namespace content {
  
-@@ -311,10 +312,7 @@ void TtsPlatformImplBackgroundWorker::OpenConnection() {
+@@ -337,10 +338,7 @@ void TtsPlatformImplBackgroundWorker::OpenConnection() {
  }
  
  void TtsPlatformImplBackgroundWorker::CloseConnection() {

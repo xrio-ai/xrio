@@ -33,18 +33,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 13 insertions(+), 27 deletions(-)
 
 diff --git a/chrome/app/chrome_crash_reporter_client_win.cc b/chrome/app/chrome_crash_reporter_client_win.cc
-index 8a7a65bb2abf76a097deb247c73f5052f5b775fc..e35a08235a828cd96b8b412e8ca2caf679e6176f 100644
+index 623a6c0ca8e4da89413ebcf486b50ce0dbff9632..8c5612cc181fadc932e39ba842b6905190ec82df 100644
 --- a/chrome/app/chrome_crash_reporter_client_win.cc
 +++ b/chrome/app/chrome_crash_reporter_client_win.cc
-@@ -19,7 +19,6 @@
- #include "base/debug/leak_annotations.h"
+@@ -23,7 +23,6 @@
  #include "base/files/file_path.h"
+ #include "base/memory/read_only_shared_memory_region.h"
  #include "base/notreached.h"
 -#include "base/rand_util.h"
  #include "base/strings/utf_string_conversions.h"
  #include "base/win/current_module.h"
  #include "chrome/chrome_elf/chrome_elf_constants.h"
-@@ -159,31 +158,13 @@ bool ChromeCrashReporterClient::GetCollectStatsInSample() {
+@@ -161,31 +160,13 @@ bool ChromeCrashReporterClient::GetCollectStatsInSample() {
  }
  
  bool ChromeCrashReporterClient::ShouldMonitorCrashHandlerExpensively() {

@@ -32,10 +32,10 @@ Verified-By: tests/parity/PrefetchProxyLookup.test.ts
  4 files changed, 24 insertions(+), 10 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 3162721b67d5b744c2c1d7021656a862eea2c2c5..a81cab2649a17fecfe84b6eaa92f8aff33f568a6 100644
+index 0666c022908874dcc42bed0936bf71a3c43a092d..5abfd1a8f25edcafe6473ce285c7ffac1d32781f 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -397,6 +397,7 @@ source_set("browser") {
+@@ -411,6 +411,7 @@ source_set("browser") {
      "//ui/base/cursor",
      "//ui/base/dragdrop/mojom:mojom_headers",
      "//ui/base/mojom:ui_base_types",
@@ -44,10 +44,10 @@ index 3162721b67d5b744c2c1d7021656a862eea2c2c5..a81cab2649a17fecfe84b6eaa92f8aff
  
    sources = [
 diff --git a/content/browser/preloading/prefetch/prefetch_service.cc b/content/browser/preloading/prefetch/prefetch_service.cc
-index 38d98ff5c453c091f3f5ceb16dc014805ac8060c..ab74868f15c84bee95e03cd5abdf48928a0cd970 100644
+index f4d5e878038f304540b89ff8325acc93632f1eeb..5a54dcda38a92348fb70050ad2f9c44be4620f9d 100644
 --- a/content/browser/preloading/prefetch/prefetch_service.cc
 +++ b/content/browser/preloading/prefetch/prefetch_service.cc
-@@ -1233,8 +1233,8 @@ PrefetchService::CheckEligibilityResult PrefetchService::StartProxyLookupCheck(
+@@ -1228,8 +1228,8 @@ PrefetchService::CheckEligibilityResult PrefetchService::StartProxyLookupCheck(
            weak_method_factory_.GetWeakPtr(), std::move(params)),
        g_network_context_for_proxy_lookup_for_testing
            ? g_network_context_for_proxy_lookup_for_testing

@@ -29,10 +29,10 @@ Verified-By: tests/parity/SessionOperatingSystem.test.ts
  18 files changed, 80 insertions(+), 18 deletions(-)
 
 diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
-index 31b1f2b2b066498293da5e3e2d59acfa7710a580..5a2c9e34a6f3e4bd56c48012a2bec69c4e6eca9e 100644
+index 156a82580f2f56afca804584e99b1f673b892241..e6e3c3a47e47f7ab3e155635062b7a16ea3b1b86 100644
 --- a/chrome/browser/net/profile_network_context_service.cc
 +++ b/chrome/browser/net/profile_network_context_service.cc
-@@ -1349,6 +1349,8 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+@@ -1353,6 +1353,8 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
    g_browser_process->system_network_context_manager()
        ->ConfigureDefaultNetworkContextParams(network_context_params);
  
@@ -76,10 +76,10 @@ index b648cd2903f84789b245e0e25c133b258ff5b796..df9d54fc4d4990788011b16efc13acae
  
  // Used for StateTransitions matching.
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index b3a3ef6cc8c02fff205e6c16b871256134f25065..70737b6f6f38b85b9c17abff6b3aeaf45cf2d54d 100644
+index 7ebf29a1b2407e7361cbbe4f712605ace7a9481f..3f221d220bdeff7290bc6426bfef1da7848cdcb5 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -416,6 +416,7 @@ source_set("browser") {
+@@ -417,6 +417,7 @@ source_set("browser") {
      "//xrio/common:session_hardware",
      "//xrio/common:session_hardware_validation",
      "//xrio/common:session_locale",
@@ -244,10 +244,10 @@ index d19a504aa6a1f8b5742d5c70a13c4af973ea5985..354d660745ef3cb4641568c03cb51ec1
    // |request_headers_| comes from |begin_params_|. Clear |request_headers_| now
    // so that if |request_headers_| are needed, they will be updated.
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 680c4be8dd198d201445e561446d2d26a47f0780..398d03adeae25acea7c56d1a33a2875431c73794 100644
+index 9e9cf0053b21b69f08a37788a5eef7b699717559..d1cba541f1b00d107aa0d8652e750f33ec3608c2 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -2082,8 +2082,11 @@ bool RenderProcessHostImpl::Init() {
+@@ -2083,8 +2083,11 @@ bool RenderProcessHostImpl::Init() {
    TRACE_EVENT("navigation", "RenderProcessHostImpl::Init",
                perfetto::Flow::Global(trace_id));
    GetRendererInterface()->InitializeRenderer(
@@ -261,7 +261,7 @@ index 680c4be8dd198d201445e561446d2d26a47f0780..398d03adeae25acea7c56d1a33a28754
        storage_partition_impl_->cors_exempt_header_list(),
        GetContentClient()->browser()->GetOriginTrialsSettings(), cpu_tier,
        trace_id);
-@@ -3870,6 +3873,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3872,6 +3875,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
        *base::CommandLine::ForCurrentProcess();
    PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
  

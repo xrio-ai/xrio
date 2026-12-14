@@ -16,10 +16,10 @@ Verified-By: content_unittests --gtest_filter=TtsControllerTest.XrioDestroyed*:T
  4 files changed, 28 insertions(+), 24 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index a81cab2649a17fecfe84b6eaa92f8aff33f568a6..2e37595c253520d188c72ea94d04dcee517834a8 100644
+index 5abfd1a8f25edcafe6473ce285c7ffac1d32781f..a496f2d61264b7988751c29e52a3664628ddec3c 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2383,6 +2383,12 @@ source_set("browser") {
+@@ -2406,6 +2406,12 @@ source_set("browser") {
      "worker_host/worker_util.h",
    ]
  
@@ -33,10 +33,10 @@ index a81cab2649a17fecfe84b6eaa92f8aff33f568a6..2e37595c253520d188c72ea94d04dcee
      sources += [
        "memory_pressure/user_level_memory_pressure_signal_generator.cc",
 diff --git a/content/browser/speech/tts_controller_impl.cc b/content/browser/speech/tts_controller_impl.cc
-index 4ef2cd4da29d47c2fb702fcb4c8a5753ba136a74..c54bc385dffb57fb77fae9cbf703f01b39629f13 100644
+index c82e2c880b3afd908c059b7a3bab10f4b0077bb6..5e633c134b6d4ade291fbf2fe083f469b3a6450a 100644
 --- a/content/browser/speech/tts_controller_impl.cc
 +++ b/content/browser/speech/tts_controller_impl.cc
-@@ -32,6 +32,7 @@
+@@ -34,6 +34,7 @@
  #include "services/data_decoder/public/mojom/xml_parser.mojom.h"
  #include "third_party/blink/public/mojom/speech/speech_synthesis.mojom.h"
  #include "ui/base/l10n/l10n_util.h"
@@ -44,7 +44,7 @@ index 4ef2cd4da29d47c2fb702fcb4c8a5753ba136a74..c54bc385dffb57fb77fae9cbf703f01b
  
  #if BUILDFLAG(IS_CHROMEOS)
  #include "content/public/browser/tts_controller_delegate_chromeos.h"
-@@ -584,31 +585,25 @@ void TtsControllerImpl::Shutdown() {
+@@ -567,31 +568,25 @@ void TtsControllerImpl::Shutdown() {
  
  void TtsControllerImpl::OnBrowserContextDestroyed(
      BrowserContext* browser_context) {
@@ -95,20 +95,20 @@ index 4ef2cd4da29d47c2fb702fcb4c8a5753ba136a74..c54bc385dffb57fb77fae9cbf703f01b
  }
  
 diff --git a/content/browser/speech/tts_controller_unittest.cc b/content/browser/speech/tts_controller_unittest.cc
-index 403b25c9519a82ad3723067d206213dada9df140..364f5dd9b4651d5aaa0897737a8fc1532787e9ef 100644
+index 337e7a6a657650454a86ca5901a69f543faba93f..aa68de66a11eee87f0be5aa0fa2e76cca543c604 100644
 --- a/content/browser/speech/tts_controller_unittest.cc
 +++ b/content/browser/speech/tts_controller_unittest.cc
-@@ -1447,3 +1447,5 @@ TEST_F(TtsControllerTest, SpeakWhenLoadingBuiltInEngine) {
+@@ -1464,3 +1464,5 @@ TEST_F(TtsControllerTest, SpeakWhenLoadingBuiltInEngine) {
  #endif  // !BUILDFLAG(IS_ANDROID)
  
  }  // namespace content
 +
 +#include "xrio/browser/session_speech_tests.inc"
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index cc0e7c2f7db552e191379aeaccffc4d54e41e8ac..910c07439720342be4375cdd3226a1923e1f8b48 100644
+index c26af3af07d07b75a98a7495d24678b565156d84..534ff7223c55a473d976de245a1e04b5856765ea 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3082,6 +3082,7 @@ test("content_unittests") {
+@@ -3126,6 +3126,7 @@ test("content_unittests") {
      "../renderer/skia_benchmarking_extension_unittest.cc",
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",

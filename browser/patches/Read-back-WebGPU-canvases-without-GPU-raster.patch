@@ -37,10 +37,10 @@ Verified-By: tests/parity/SessionWebGpu.test.ts
  7 files changed, 97 insertions(+)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index d056c2ff403f7968af98923a0042b048d2a7e8df..8103e32acb68f20b49be84256027805b18fb7844 100644
+index a73bcc54c4380a4912f586a2d5f6c0ad9a888162..826cd948f981a7fd0a8e3d3c9ab607f9e6e2bd5b 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3144,6 +3144,7 @@ test("content_unittests") {
+@@ -3147,6 +3147,7 @@ test("content_unittests") {
      "//xrio/gpu/image_limits_unittest.cc",
      "//xrio/gpu/linux_gl_unittest.cc",
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
@@ -48,7 +48,7 @@ index d056c2ff403f7968af98923a0042b048d2a7e8df..8103e32acb68f20b49be84256027805b
      "//xrio/renderer/session_audio_tests.inc",
      "navigation_simulator_unittest.cc",
      "test_page_unittest.cc",
-@@ -3500,6 +3501,7 @@ test("content_unittests") {
+@@ -3510,6 +3511,7 @@ test("content_unittests") {
      "//xrio/common:windows_log10f",
      "//xrio/gpu:session_webgl",
      "//xrio/gpu:webgpu_on_software_gl",

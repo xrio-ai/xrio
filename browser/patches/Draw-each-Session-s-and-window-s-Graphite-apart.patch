@@ -233,10 +233,10 @@ index 0b3c4b1105ccce13658a8133aee9e370abfa69cc..0e19451e1bbb8f95118834411c74b656
    base::WeakPtrFactory<SkiaOutputSurfaceImpl> weak_ptr_factory_{this};
  };
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 57b9ba4848f2f4340105f86cf1591efc58c708a0..6a3699385dce6770c4d3317f27abb67291b31940 100644
+index 79e8bedabecf162aedb2517f59d944832097c9c9..3723e015c9e1fc07df69ea9d2fe665954eb5295f 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3149,6 +3149,9 @@ test("content_unittests") {
+@@ -3152,6 +3152,9 @@ test("content_unittests") {
      "//xrio/gpu/direct3d11_link_unittest.cc",
      "//xrio/gpu/image_limits_unittest.cc",
      "//xrio/gpu/linux_gl_unittest.cc",
@@ -246,7 +246,7 @@ index 57b9ba4848f2f4340105f86cf1591efc58c708a0..6a3699385dce6770c4d3317f27abb672
      "//xrio/gpu/shader_cache_unittest.cc",
      "//xrio/gpu/swiftshader/partition_registry_unittest.cc",
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
-@@ -3523,6 +3526,7 @@ test("content_unittests") {
+@@ -3536,6 +3539,7 @@ test("content_unittests") {
      "//xrio/common:windows_log10f",
      "//xrio/gpu:angle_on_swiftshader",
      "//xrio/gpu:cache_partition",

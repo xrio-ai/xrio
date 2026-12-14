@@ -97,20 +97,20 @@ index 39677fdd3c93da16bfe7eb373e54a9eafba8ea67..fcdefedcffb5efc8de8340d2bd258dd1
        std::move(pending_trusted_socket_manager));
    if (dump_incoming_rtp_packet_ || dump_outgoing_rtp_packet_) {
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 2dea2d9c7f2e786bbce7b3015a823382628e340f..dd498dac615df942e6ed25208c010721de4487d5 100644
+index ba90a4afeedf67e46205dad31b93e5090f86a917..b921727b5eaadf63fe640616f6240a515d775a4f 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3145,6 +3145,7 @@ test("content_unittests") {
-     "//xrio/gpu/direct3d11_link_unittest.cc",
-     "//xrio/gpu/image_limits_unittest.cc",
+@@ -3150,6 +3150,7 @@ test("content_unittests") {
      "//xrio/gpu/linux_gl_unittest.cc",
+     "//xrio/gpu/shader_cache_unittest.cc",
+     "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
 +    "//xrio/network/proxied_name_resolver_unittest.cc",
+     "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
      "//xrio/renderer/session_audio_tests.inc",
      "navigation_simulator_unittest.cc",
-     "test_page_unittest.cc",
-@@ -3513,6 +3514,7 @@ test("content_unittests") {
-     "//xrio/gpu:angle_on_swiftshader",
+@@ -3527,6 +3528,7 @@ test("content_unittests") {
      "//xrio/gpu:session_webgl",
+     "//xrio/gpu:shader_cache",
      "//xrio/gpu:webgpu_on_software_gl",
 +    "//xrio/network:proxied_name_resolver",
      "//xrio/renderer:session_local_fonts",

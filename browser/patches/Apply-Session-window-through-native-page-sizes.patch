@@ -20,10 +20,10 @@ Verified-By: tests/parity/SessionWindow.test.ts; tests/persona/Window.test.ts; c
  7 files changed, 20 insertions(+), 6 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 6d54d52d2dd2c6b8e0f7d0e1898e2af54fd5f52f..81a591557c4ef4f07f6bd121ff3ec94a70bb47a7 100644
+index 2d847805221c8ffe49da2abe7003cd1cce1e5d1d..a396abca66c86e9e729ab739b6caa97c6b0b0aea 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2402,7 +2402,10 @@ source_set("browser") {
+@@ -2425,7 +2425,10 @@ source_set("browser") {
      "//xrio/browser/session_settings.cc",
      "//xrio/browser/session_speech.cc",
      "//xrio/browser/session_speech.h",
@@ -35,10 +35,10 @@ index 6d54d52d2dd2c6b8e0f7d0e1898e2af54fd5f52f..81a591557c4ef4f07f6bd121ff3ec94a
  
    if (is_android) {
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index a5b440dabfdb5ecb65c4b0640920c87c485b2b79..3f52a3352e84ca4bfbceded8e2ce28d283cdf0b0 100644
+index 6f98b9114e3f6db3da9cedd7ab459b9febe2b1e7..965192ba6026988268f0589460ab2599b59a66bb 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -166,6 +166,7 @@
+@@ -167,6 +167,7 @@
  #include "ui/gfx/image/image_skia.h"
  #include "ui/gfx/skbitmap_operations.h"
  #include "ui/snapshot/snapshot.h"
@@ -46,7 +46,7 @@ index a5b440dabfdb5ecb65c4b0640920c87c485b2b79..3f52a3352e84ca4bfbceded8e2ce28d2
  
  #if BUILDFLAG(IS_ANDROID)
  #include "content/browser/renderer_host/input/fling_scheduler_android.h"
-@@ -720,7 +721,7 @@ void RenderWidgetHostImpl::SendScreenRects() {
+@@ -698,7 +699,7 @@ void RenderWidgetHostImpl::SendScreenRects() {
    if (waiting_for_screen_rects_ack_) {
      return;
    }
@@ -56,10 +56,10 @@ index a5b440dabfdb5ecb65c4b0640920c87c485b2b79..3f52a3352e84ca4bfbceded8e2ce28d2
      // happens on Win & Mac, and when the view is shown it'll call this again.
      return;
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 6dd861aaf326cd27f822660895e4c426f14fddfd..53731961aac6f186f9559e0fc9efb7a2735d949f 100644
+index 3b1710d3f3a87ee6f0349e2b4a36fc43375ec5af..79df11e4e06db76ad3581cbcb93eb9501bdf8d36 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
-@@ -114,6 +114,7 @@
+@@ -115,6 +115,7 @@
  #include "ui/wm/public/activation_client.h"
  #include "ui/wm/public/scoped_tooltip_disabler.h"
  #include "ui/wm/public/tooltip_client.h"
@@ -67,7 +67,7 @@ index 6dd861aaf326cd27f822660895e4c426f14fddfd..53731961aac6f186f9559e0fc9efb7a2
  
  #if BUILDFLAG(IS_WIN)
  #include <windows.h>
-@@ -860,11 +861,12 @@ bool RenderWidgetHostViewAura::ShouldShowStaleContentOnEviction() {
+@@ -912,11 +913,12 @@ bool RenderWidgetHostViewAura::ShouldShowStaleContentOnEviction() {
  }
  
  gfx::Rect RenderWidgetHostViewAura::GetViewBounds() {
@@ -82,7 +82,7 @@ index 6dd861aaf326cd27f822660895e4c426f14fddfd..53731961aac6f186f9559e0fc9efb7a2
  }
  
  void RenderWidgetHostViewAura::UpdateBackgroundColor() {
-@@ -1358,7 +1360,8 @@ gfx::Rect RenderWidgetHostViewAura::GetBoundsInScreenWithoutTransform() {
+@@ -1414,7 +1416,8 @@ gfx::Rect RenderWidgetHostViewAura::GetBoundsInScreenWithoutTransform() {
  
    aura::Window* top_level = window_->GetToplevelWindow();
    CHECK(top_level);
@@ -93,10 +93,10 @@ index 6dd861aaf326cd27f822660895e4c426f14fddfd..53731961aac6f186f9559e0fc9efb7a2
  
  void RenderWidgetHostViewAura::WheelEventAck(
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index f038e08ea02c4f60ccad698018fa7505b3dc10bd..e95d2e98e548a3dbf8b91d463cf685bf2f199b1f 100644
+index 861b89ba9b5a3f991bf72064fdc244551550998b..edc69c23920e381b1accb587844bd02063eaf305 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -239,6 +239,7 @@
+@@ -237,6 +237,7 @@
  #include "ui/display/types/display_constants.h"
  #include "ui/events/base_event_utils.h"
  #include "ui/gfx/animation/animation.h"
@@ -104,7 +104,7 @@ index f038e08ea02c4f60ccad698018fa7505b3dc10bd..e95d2e98e548a3dbf8b91d463cf685bf
  
  #if BUILDFLAG(IS_WIN)
  #include "base/threading/thread_restrictions.h"
-@@ -5037,6 +5038,7 @@ void WebContentsImpl::EnterFullscreenMode(
+@@ -5083,6 +5084,7 @@ void WebContentsImpl::EnterFullscreenMode(
    // or if the site has been granted the Automatic Fullscreen content setting.
    // Note: requests by inactive tabs of multi-tab windows are rejected earlier.
    Activate();
@@ -112,7 +112,7 @@ index f038e08ea02c4f60ccad698018fa7505b3dc10bd..e95d2e98e548a3dbf8b91d463cf685bf
  
    // When WebView is the `delegate_` we can end up with VisualProperties changes
    // synchronously. Notify the view ahead so it can handle the transition.
-@@ -5067,6 +5069,7 @@ void WebContentsImpl::EnterFullscreenMode(
+@@ -5113,6 +5115,7 @@ void WebContentsImpl::EnterFullscreenMode(
  void WebContentsImpl::ExitFullscreenMode(bool will_cause_resize) {
    OPTIONAL_TRACE_EVENT1("content", "WebContentsImpl::ExitFullscreenMode",
                          "will_cause_resize", will_cause_resize);
@@ -120,7 +120,7 @@ index f038e08ea02c4f60ccad698018fa7505b3dc10bd..e95d2e98e548a3dbf8b91d463cf685bf
    // When WebView is the `delegate_` we can end up with VisualProperties changes
    // synchronously. Notify the view ahead so it can handle the transition.
    if (auto* view = GetRenderWidgetHostView()) {
-@@ -11949,7 +11952,7 @@ gfx::Size WebContentsImpl::GetSizeForMainFrame() {
+@@ -12028,7 +12031,7 @@ gfx::Size WebContentsImpl::GetSizeForMainFrame() {
      return device_emulation_size_;
    }
  
@@ -130,10 +130,10 @@ index f038e08ea02c4f60ccad698018fa7505b3dc10bd..e95d2e98e548a3dbf8b91d463cf685bf
  
  void WebContentsImpl::OnFrameTreeNodeDestroyed(FrameTreeNode* node) {
 diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
-index 9f402051a07f616724783381effacf5016af09db..d3ac11439bb5381e29df26cb1c43e341a2cd8aa0 100644
+index cca6a287c7b2f341b6f9ee15dfd6db52b44bc5ee..089ba76385d4c8ab063f78a5dc8ab6691b471084 100644
 --- a/content/browser/web_contents/web_contents_view_aura.cc
 +++ b/content/browser/web_contents/web_contents_view_aura.cc
-@@ -91,6 +91,7 @@
+@@ -93,6 +93,7 @@
  #include "ui/gfx/image/image_png_rep.h"
  #include "ui/gfx/image/image_skia.h"
  #include "ui/touch_selection/touch_selection_controller.h"
@@ -141,7 +141,7 @@ index 9f402051a07f616724783381effacf5016af09db..d3ac11439bb5381e29df26cb1c43e341
  
  namespace content {
  
-@@ -1391,7 +1392,7 @@ void WebContentsViewAura::OnBoundsChanged(const gfx::Rect& old_bounds,
+@@ -1424,7 +1425,7 @@ void WebContentsViewAura::OnBoundsChanged(const gfx::Rect& old_bounds,
                                            const gfx::Rect& new_bounds) {
    RenderWidgetHostView* rwhv = web_contents_->GetRenderWidgetHostView();
    if (rwhv)
@@ -151,20 +151,20 @@ index 9f402051a07f616724783381effacf5016af09db..d3ac11439bb5381e29df26cb1c43e341
    // Constrained web dialogs, need to be kept centered over our content area.
    for (size_t i = 0; i < window_->children().size(); i++) {
 diff --git a/content/browser/web_contents/web_contents_view_aura_unittest.cc b/content/browser/web_contents/web_contents_view_aura_unittest.cc
-index 267b777502fdce6006940a9caee11289c5a0dd5b..3da71afd3d7aad0aa73d3d6eac919f17cb54387d 100644
+index 9fccf58b56355c8ee2d35353743566cfd130a874..a76e86ea6fdca36a4a3d1aba7b6d0e9e1cdfb1f9 100644
 --- a/content/browser/web_contents/web_contents_view_aura_unittest.cc
 +++ b/content/browser/web_contents/web_contents_view_aura_unittest.cc
-@@ -1798,3 +1798,5 @@ TEST_F(WebContentsViewAuraTest, StartDraggingMouseReleasedEndsDrag) {
+@@ -2364,3 +2364,5 @@ TEST_F(WebContentsViewAuraSessionIdTest,
  }
  
  }  // namespace content
 +
 +#include "xrio/browser/session_window_tests.inc"
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index aeaf9890f036920abf8c800a53e30cf2da4f9742..e12db78956d3736e1c45bcb50e172f6cf7975804 100644
+index 2fdd97ceb336d05cac9a45676b5b2908e5f29723..7514d0f008b7e0dcb0d3df2e6ce26d1f142c11e1 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3086,6 +3086,7 @@ test("content_unittests") {
+@@ -3130,6 +3130,7 @@ test("content_unittests") {
      "//xrio/browser/session_battery_unittest.cc",
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_speech_tests.inc",

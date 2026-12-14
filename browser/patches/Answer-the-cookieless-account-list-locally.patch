@@ -129,7 +129,7 @@ index 6e54e75dd3542033137ee3781c7126e11cc91d80..8c1a29d3cfea8494b65fba2be8caf7b0
  };
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 3827442c54f4b9ee831db838228313f8a619edfc..5716da0681822c5cb5341be7cd1cc0a1c94c94a1 100644
+index 63421c003b68d715c2cd9267fa08f2ff1e65a3c5..a73bcc54c4380a4912f586a2d5f6c0ad9a888162 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3126,6 +3126,7 @@ test("content_unittests") {
@@ -140,7 +140,7 @@ index 3827442c54f4b9ee831db838228313f8a619edfc..5716da0681822c5cb5341be7cd1cc0a1
      "//xrio/browser/field_trial_state_unittest.cc",
      "//xrio/browser/session_battery_unittest.cc",
      "//xrio/browser/session_context_tests.inc",
-@@ -3346,6 +3347,7 @@ test("content_unittests") {
+@@ -3348,6 +3349,7 @@ test("content_unittests") {
      "//components/performance_manager/scenario_api:test_support",
      "//components/permissions:permissions_common",
      "//components/permissions:test_support",
@@ -148,7 +148,7 @@ index 3827442c54f4b9ee831db838228313f8a619edfc..5716da0681822c5cb5341be7cd1cc0a1
      "//components/services/quarantine/public/mojom",
      "//components/services/storage",
      "//components/services/storage:filesystem_proxy_factory",
-@@ -3353,6 +3355,9 @@ test("content_unittests") {
+@@ -3355,6 +3357,9 @@ test("content_unittests") {
      "//components/services/storage/dom_storage/leveldb:local_storage_proto",
      "//components/services/storage/public/cpp",
      "//components/services/storage/service_worker:service_worker_proto",
@@ -158,7 +158,7 @@ index 3827442c54f4b9ee831db838228313f8a619edfc..5716da0681822c5cb5341be7cd1cc0a1
      "//components/system_media_controls:test_support",
      "//components/ukm:test_support",
      "//components/user_prefs/test:test_support",
-@@ -3398,6 +3403,7 @@ test("content_unittests") {
+@@ -3400,6 +3405,7 @@ test("content_unittests") {
      "//device/gamepad:test_helpers",
      "//device/gamepad/public/cpp:shared_with_blink",
      "//gin",
@@ -166,7 +166,7 @@ index 3827442c54f4b9ee831db838228313f8a619edfc..5716da0681822c5cb5341be7cd1cc0a1
      "//gpu:test_support",
      "//gpu/ipc/common:test_support",
      "//gpu/ipc/host",
-@@ -3486,6 +3492,7 @@ test("content_unittests") {
+@@ -3488,6 +3494,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",

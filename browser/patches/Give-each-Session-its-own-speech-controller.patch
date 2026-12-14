@@ -114,10 +114,10 @@ index 3777555052039d58f7c4cf8e2bbf3fc64148365d..4395a878c502d300d3fd0be0ed325eb1
    GlobalRenderFrameHostId frame_id_;
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 98b174ff883622a5a598b59d1950d917f7323264..f41cc7b5e635c377857741c0225af8961c20aba8 100644
+index 14fc4e08ad5397cddb2f3f4cc335f8cb349cbc96..9397bd464bfd6526ad3098a14f7443753adf0fcb 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3091,6 +3091,7 @@ test("content_unittests") {
+@@ -3135,6 +3135,7 @@ test("content_unittests") {
      "//xrio/browser/session_media_unittest.cc",
      "//xrio/browser/session_preferences_unittest.cc",
      "//xrio/browser/session_speech_tests.inc",

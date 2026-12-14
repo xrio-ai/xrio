@@ -48,10 +48,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 11 insertions(+), 22 deletions(-)
 
 diff --git a/chrome/browser/media/router/mojo/media_router_desktop.cc b/chrome/browser/media/router/mojo/media_router_desktop.cc
-index ea831bd7a56e83cb8ccc99211f975616d2f2c2ae..7b327cecb6959d60aecf3fa444352372f4e72d3d 100644
+index af928ec940d64c6804fa92cc89e5f07e7f3dc6c3..df192a57c2b064d0ddfa6745c9eab6c9533a7be9 100644
 --- a/chrome/browser/media/router/mojo/media_router_desktop.cc
 +++ b/chrome/browser/media/router/mojo/media_router_desktop.cc
-@@ -71,7 +71,9 @@ namespace {
+@@ -72,7 +72,9 @@ namespace {
  
  const int kDefaultFrameTreeNodeId = -1;
  
@@ -62,7 +62,7 @@ index ea831bd7a56e83cb8ccc99211f975616d2f2c2ae..7b327cecb6959d60aecf3fa444352372
  
  DesktopMediaPickerController::Params MakeDesktopPickerParams(
      content::WebContents* web_contents) {
-@@ -324,16 +326,10 @@ void MediaRouterDesktop::OnUserGesture() {
+@@ -344,16 +346,10 @@ void MediaRouterDesktop::OnUserGesture() {
      return;
    }
  
@@ -83,9 +83,9 @@ index ea831bd7a56e83cb8ccc99211f975616d2f2c2ae..7b327cecb6959d60aecf3fa444352372
  
    if (!media_sink_service_subscription_) {
      media_sink_service_subscription_ =
-@@ -415,17 +411,10 @@ bool MediaRouterDesktop::RegisterMediaSinksObserver(
+@@ -435,17 +431,10 @@ bool MediaRouterDesktop::RegisterMediaSinksObserver(
      MediaSinksObserver* observer) {
-   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
  
 -#if !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_WIN)
 -  // On Windows and macOS, where discovery might trigger a permission

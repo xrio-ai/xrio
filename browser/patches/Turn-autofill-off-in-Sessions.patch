@@ -23,17 +23,17 @@ Verified-By: tests/parity/SessionAutofill.test.ts, "a regular profile's saved ad
  2 files changed, 3 insertions(+)
 
 diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
-index 62128e041b63135cf0ca629375151bad2de73552..921739ff2fc3aeb8e11bd5918c1b6607d2292223 100644
+index 8d5413173d9004535b6d0d571397ba1b031fbae3..b0743ea1ab1bbeb69cfbfccff22fe729afd3787d 100644
 --- a/chrome/browser/prefs/BUILD.gn
 +++ b/chrome/browser/prefs/BUILD.gn
-@@ -538,6 +538,7 @@ source_set("util_impl") {
+@@ -547,6 +547,7 @@ source_set("util_impl") {
      "//components/sync_preferences",
      "//components/ukm",
      "//components/url_formatter",
 +    "//xrio/browser:session_autofill",
      "//xrio/browser:session_site_settings",
    ]
- }
+ 
 diff --git a/chrome/browser/prefs/pref_service_syncable_util.cc b/chrome/browser/prefs/pref_service_syncable_util.cc
 index 20261bb961e768e89bc5d2652539fabd1714abbf..4a46651148446bf496989da0deca834fdabdacc1 100644
 --- a/chrome/browser/prefs/pref_service_syncable_util.cc

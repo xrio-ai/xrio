@@ -45,7 +45,7 @@ index fd615c86084730bee69c4db74e4ea52c02397e72..f458fffbba134420906b7668e3d5bb3c
  
  bool ChromeCrashReporterClient::ReportingIsEnforcedByPolicy(
      bool* breakpad_enabled) {
-@@ -31,27 +28,11 @@
+@@ -31,27 +28,11 @@ bool ChromeCrashReporterClient::ReportingIsEnforcedByPolicy(
  }
  
  bool ChromeCrashReporterClient::ShouldMonitorCrashHandlerExpensively() {

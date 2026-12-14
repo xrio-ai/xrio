@@ -24,10 +24,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 2 insertions(+)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 1bb8d74060f2f17179a74fac0760c321c6871a17..14bb8104fdff8efda1e50418048649d53c4831b2 100644
+index a4343ea1e04cdbf9a4f68ad5cb32594d7c9c3504..79e8bedabecf162aedb2517f59d944832097c9c9 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3102,6 +3102,8 @@ test("content_unittests") {
+@@ -3146,6 +3146,8 @@ test("content_unittests") {
      "//xrio/common/session_hardware_validation_unittest.cc",
      "//xrio/common/windows_log10f_unittest.cc",
      "//xrio/gpu/angle_on_swiftshader_unittest.cc",

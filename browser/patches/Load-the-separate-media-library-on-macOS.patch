@@ -50,7 +50,7 @@ index 7114fd817a76ecaf095712f96c2cfdd662ce1e93..de66d2bf74561d13aa73e712add92b7e
  }
  
 diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
-index d98c86e5dace91937c62c5428084686c666ab0d4..dd55730db9e4d90af42ff323ce5ace5f3c932208 100644
+index e7bfa73b4d0581e742f7e9e31192538e0df9d134..24da747c09c3ed47a68bc2921a0b82e95d5a559b 100644
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
 @@ -27,6 +27,7 @@ import("//services/on_device_model/on_device_model.gni")
@@ -61,7 +61,7 @@ index d98c86e5dace91937c62c5428084686c666ab0d4..dd55730db9e4d90af42ff323ce5ace5f
  import("//third_party/widevine/cdm/widevine.gni")
  import("//tools/resources/generate_resource_allowlist.gni")
  import("//tools/v8_context_snapshot/v8_context_snapshot.gni")
-@@ -1180,6 +1181,16 @@ if (is_win) {
+@@ -1198,6 +1199,16 @@ if (is_win) {
      public_deps = [ "//ui/gl:vulkan_loader_library_copy" ]
    }
  
@@ -78,7 +78,7 @@ index d98c86e5dace91937c62c5428084686c666ab0d4..dd55730db9e4d90af42ff323ce5ace5f
    if (bundle_widevine_cdm) {
      bundle_data("widevine_cdm_library_binaries") {
        sources = [ "$root_out_dir/$widevine_cdm_path/libwidevinecdm.dylib" ]
-@@ -1429,6 +1440,11 @@ if (is_win) {
+@@ -1443,6 +1454,11 @@ if (is_win) {
        # Specify a sensible install_name for static builds. The library is
        # dlopen()ed so this is not used to resolve the module.
        ldflags += [ "-Wl,-install_name,@executable_path/../Frameworks/$chrome_framework_name.framework/Versions/$chrome_framework_version/$chrome_framework_name" ]

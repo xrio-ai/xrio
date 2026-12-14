@@ -199,7 +199,7 @@ index 326df8eb37d25b2653272dd7b304e2dd7804c658..3a7d42b24f3dc5474652ad0781fad47b
                             EstablishGpuChannelCallback callback) override;
    void SetChannelClientPid(int32_t client_id,
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 7ce198eea647f7f99594f0b268e2dec84fefe369..2b5b2c418f3a93b348a5a61031447df408a3291c 100644
+index 9861d1f00754b33cc667658c2039c04b28210d59..ca97b36519fe43844a31373b1c2c3d7fee7196e8 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -417,6 +417,7 @@ source_set("browser") {
@@ -224,7 +224,7 @@ index f40436b7c0e7a4e7ef7cd5ae11c60e35bb861eea..484f878af5d8925b9c4496974ac9d401
            &BrowserGpuChannelHostFactory::EstablishRequest::OnEstablished, this,
            std::move(pipe.handle0)));
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 5908df1620ff6d737a2366450e952c8d397a2272..f7ee839740ad8be05e7ea0618c28c72face636cf 100644
+index ac73bfe5c3a811b3ff483b4fad5c428b1de67925..5a759f51ffdb369249555f33e0da812e6a2837c5 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
 @@ -1815,6 +1815,8 @@ RenderProcessHostImpl::RenderProcessHostImpl(

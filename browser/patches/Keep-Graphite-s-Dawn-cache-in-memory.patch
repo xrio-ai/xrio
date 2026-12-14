@@ -21,7 +21,7 @@ Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipel
  2 files changed, 8 insertions(+), 31 deletions(-)
 
 diff --git a/components/viz/host/gpu_host_impl.cc b/components/viz/host/gpu_host_impl.cc
-index 92a1333827f69d605033c404353e7ed5a267e4d2..a9db99e53fd78e523e1599e922e6aa5e708bde88 100644
+index a01948737aec16556423a97751d1bf101f449b04..56bdeb0f2d38945248d4b8557970057cf8d37097 100644
 --- a/components/viz/host/gpu_host_impl.cc
 +++ b/components/viz/host/gpu_host_impl.cc
 @@ -114,9 +114,9 @@ std::string GraphiteDawnCacheVersion() {
@@ -37,7 +37,7 @@ index 92a1333827f69d605033c404353e7ed5a267e4d2..a9db99e53fd78e523e1599e922e6aa5e
      return false;
    }
    if (handle == gpu::GpuDiskCacheHandle(gpu::kGrShaderGpuDiskCacheHandle) &&
-@@ -531,12 +531,6 @@ void GpuHostImpl::InitPersistentCache() {
+@@ -526,12 +526,6 @@ void GpuHostImpl::InitPersistentCache() {
        // persistent cache.
        load_persistent_cache(gpu::kGrShaderGpuDiskCacheHandle, params_.product);
      }
@@ -51,10 +51,10 @@ index 92a1333827f69d605033c404353e7ed5a267e4d2..a9db99e53fd78e523e1599e922e6aa5e
  
  void GpuHostImpl::SetChannelPersistentCachePendingBackend(
 diff --git a/components/viz/service/gl/gpu_service_impl.cc b/components/viz/service/gl/gpu_service_impl.cc
-index 3530406393aff89cfd14c5147faf486be805749f..42a33a498dfd40cb241fde780e907c5ccf396efa 100644
+index bdd495ebafdd2f3dfb06618f1a23fb4a1f164014..40cf903b5b084f41ea354424238812ebf512ee22 100644
 --- a/components/viz/service/gl/gpu_service_impl.cc
 +++ b/components/viz/service/gl/gpu_service_impl.cc
-@@ -271,28 +271,11 @@ GpuServiceImpl::GpuServiceImpl(
+@@ -272,28 +272,11 @@ GpuServiceImpl::GpuServiceImpl(
      dawn_context_provider_ = std::move(init_params.dawn_context_provider);
  
      if (dawn_context_provider_) {

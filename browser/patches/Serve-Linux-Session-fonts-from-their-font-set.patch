@@ -20,7 +20,7 @@ Verified-By: tests/persona/Fonts.test.ts; content_unittests --gtest_filter=Linux
  4 files changed, 19 insertions(+), 3 deletions(-)
 
 diff --git a/components/services/font_data/font_data_service_impl.cc b/components/services/font_data/font_data_service_impl.cc
-index bc194c483d47e75a399d5c6dca1e2b21492f2085..9962137f37d8144e0f1d4123a9ba558f342c81fe 100644
+index d60443b0410254829f216d8f3f28b58b6b021d5d..4d279aa2ae2afb5f83ae55087f552b56c7020c91 100644
 --- a/components/services/font_data/font_data_service_impl.cc
 +++ b/components/services/font_data/font_data_service_impl.cc
 @@ -102,7 +102,10 @@ FontDataServiceImpl::MappedAsset::MappedAsset(
@@ -36,10 +36,10 @@ index bc194c483d47e75a399d5c6dca1e2b21492f2085..9962137f37d8144e0f1d4123a9ba558f
        local_font_matcher_(LocalFontMatcher::Create()) {
    CHECK(font_manager_);
 diff --git a/components/services/font_data/font_data_service_impl.h b/components/services/font_data/font_data_service_impl.h
-index de43a7e21e8c4fd6faabeff3dee7cc5476a904b8..a96adb99f479bdad69fac4ced8547422dfc763c8 100644
+index 6e470f020f864dec90ab7ce1a99cc1a75685e797..751e1b07868e6fc732c9e70099d72178e9b5da08 100644
 --- a/components/services/font_data/font_data_service_impl.h
 +++ b/components/services/font_data/font_data_service_impl.h
-@@ -49,6 +49,8 @@ BASE_DECLARE_FEATURE(kCacheUnmatchedFontFamilies);
+@@ -50,6 +50,8 @@ BASE_DECLARE_FEATURE(kCacheUnmatchedFontFamilies);
  class FontDataServiceImpl : public mojom::FontDataService {
   public:
    FontDataServiceImpl();
@@ -49,10 +49,10 @@ index de43a7e21e8c4fd6faabeff3dee7cc5476a904b8..a96adb99f479bdad69fac4ced8547422
    FontDataServiceImpl(const FontDataServiceImpl&) = delete;
    FontDataServiceImpl& operator=(const FontDataServiceImpl&) = delete;
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index d5e0715ba7b82d51acc0b36130ab10919a1d593c..ab96b564944801a0fd1bb807bd398b8e2601ec40 100644
+index b0322fa560abf5456c236c8f46242a840131c8d0..17c3717c884b1b56461d09178e89bafa0e2ec81d 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2404,6 +2404,10 @@ source_set("browser") {
+@@ -2427,6 +2427,10 @@ source_set("browser") {
  
    # A public browser dependency would cycle back to this implementation.
    sources += [
@@ -63,7 +63,7 @@ index d5e0715ba7b82d51acc0b36130ab10919a1d593c..ab96b564944801a0fd1bb807bd398b8e
      "//xrio/browser/session_context.cc",
      "//xrio/browser/session_context_handler.cc",
      "//xrio/browser/session_context_handler.h",
-@@ -2535,8 +2539,12 @@ source_set("browser") {
+@@ -2556,8 +2560,12 @@ source_set("browser") {
      public_deps += [ "//components/services/font/public/mojom" ]
  
      # A Session's renderers bind these in place of the browser's font
@@ -78,10 +78,10 @@ index d5e0715ba7b82d51acc0b36130ab10919a1d593c..ab96b564944801a0fd1bb807bd398b8e
        "//xrio/browser/session_font_service.h",
      ]
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index f41cc7b5e635c377857741c0225af8961c20aba8..9c68d3d65698d6cc5f2b6a9a8027ad7fe39efba0 100644
+index 9397bd464bfd6526ad3098a14f7443753adf0fcb..216a505494cd5912d7a84a8c8d4595d830b647c2 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3243,7 +3243,10 @@ test("content_unittests") {
+@@ -3288,7 +3288,10 @@ test("content_unittests") {
    # and the renderer preference for system-ui's family they use exist only
    # there.
    if (is_linux) {

@@ -22,22 +22,22 @@ Verified-By: none in CI, which builds no Windows browser; tests/parity/CodeInteg
  3 files changed, 15 insertions(+)
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 936de742be675b8924fb7d89b5fdd5a503e1cf09..5eac50c288bdefa65633b73c4887cdfde6156c3a 100644
+index 213c55f5e4a530f237a9892c16bc22a65b9bb459..4e64ef41be33d9df6db4d4ad0e959dae09feb272 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1263,6 +1263,7 @@ source_set("core") {
-     "//ui/webui",
+@@ -1451,6 +1451,7 @@ source_set("core") {
      "//ui/webui:buildflags",
+     "//ui/webui/resources/cr_components/color_change_listener:mojom",
      "//ui/webui/tracked_element",
 +    "//xrio/browser:code_integrity_libraries",
      "//xrio/browser:field_trial_state",
      "//xrio/browser:input_preferences",
      "//xrio/browser:session_context",
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index c9744cd84929144f39223558a143202d574d6ee3..ced85e08b9d9d1b216ca3dfabe9a090acf783c58 100644
+index 7e273a871adbc4fbeafa6f5bce6d32db15721ce0..563b37dabf044c9e284eba00e34226ef70d907ee 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -478,6 +478,7 @@
+@@ -498,6 +498,7 @@
  #include "content/public/browser/tracing_service.h"
  #include "sandbox/win/src/sandbox_policy.h"
  #include "services/webnn/public/cpp/webnn_buildflags.h"
@@ -45,8 +45,8 @@ index c9744cd84929144f39223558a143202d574d6ee3..ced85e08b9d9d1b216ca3dfabe9a090a
  #if BUILDFLAG(WEBNN_USE_WEBGPU_ACCELERATOR)
  #include "services/webnn/public/mojom/features.mojom-features.h"
  #endif
-@@ -5539,6 +5540,16 @@ bool ChromeContentBrowserClient::PreSpawnChild(
-     }
+@@ -5634,6 +5635,16 @@ bool ChromeContentBrowserClient::PreSpawnChild(
+     return false;
    }
  
 +  // Xrio Browser's own libraries that this process type loads, each by its
@@ -63,10 +63,10 @@ index c9744cd84929144f39223558a143202d574d6ee3..ced85e08b9d9d1b216ca3dfabe9a090a
    // is enabled.
  #if BUILDFLAG(WEBNN_USE_WEBGPU_ACCELERATOR)
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 46bda9ecdd36216a48db7d3b07469ed0beedd56c..b5f5db243a7fb2aa2d4419c6a670c986875eda3f 100644
+index 3723e015c9e1fc07df69ea9d2fe665954eb5295f..79cb2ad16cdf3682db44e5c2b18ef7810bf23d29 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3083,6 +3083,7 @@ test("content_unittests") {
+@@ -3127,6 +3127,7 @@ test("content_unittests") {
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",
      "//xrio/browser/account_list_unittest.cc",
@@ -74,7 +74,7 @@ index 46bda9ecdd36216a48db7d3b07469ed0beedd56c..b5f5db243a7fb2aa2d4419c6a670c986
      "//xrio/browser/early_hints_tests.inc",
      "//xrio/browser/field_trial_state_unittest.cc",
      "//xrio/browser/session_battery_unittest.cc",
-@@ -3476,6 +3477,8 @@ test("content_unittests") {
+@@ -3523,6 +3524,8 @@ test("content_unittests") {
      "//ui/webui:test_support",
      "//url",
      "//xrio/browser:account_list",

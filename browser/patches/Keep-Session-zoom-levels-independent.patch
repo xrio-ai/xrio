@@ -21,10 +21,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/profiles/off_the_record_profile_impl.cc b/chrome/browser/profiles/off_the_record_profile_impl.cc
-index c0a9974ce7b63776d9028b7eee9eb9413838d813..c5396a3382861eb9e17d757e0f3e14d728f26dcd 100644
+index 402fa9fdb36cb4fc845023078100429ef9f77919..85a2ed6fd5fbba9e3c1e50c7e76b6db14d100812 100644
 --- a/chrome/browser/profiles/off_the_record_profile_impl.cc
 +++ b/chrome/browser/profiles/off_the_record_profile_impl.cc
-@@ -218,7 +218,13 @@ void OffTheRecordProfileImpl::Init() {
+@@ -221,7 +221,13 @@ void OffTheRecordProfileImpl::Init() {
    CHECK(!IsEnterpriseIsolatedModeProfile() ||
          incognito_type == IncognitoModePrefs::IncognitoModeType::kEnterprise);
  

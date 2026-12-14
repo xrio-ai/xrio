@@ -97,7 +97,7 @@ index 964e07f81bf68e1c969b3913bccf0a54060c9177..4e74dcf720cbd689e65041ffd9bdf737
    content::GlobalRenderFrameHostId initiator_frame_id;
    GetInitiatorIds(navigation_handle, initiator_network_restrictions_id,
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 48cca118f68d634cc9f5fb88f1f43ce810fa7a64..f69cac22c54c2aa4950db3bcc758437992fc742a 100644
+index 444e6a83112719127f7f153057f2f4e21cf72d65..4187f78c1332ae47f63d753c90b90d6d14558045 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -411,6 +411,7 @@ source_set("browser") {
@@ -107,7 +107,7 @@ index 48cca118f68d634cc9f5fb88f1f43ce810fa7a64..f69cac22c54c2aa4950db3bcc7584379
 +    "//xrio/browser:answered_redirect",
      "//xrio/browser:proxy_lookup",
      "//xrio/browser:session_battery",
-     "//xrio/browser:session_media",
+     "//xrio/browser:session_context",
 diff --git a/content/browser/devtools/protocol_config.json b/content/browser/devtools/protocol_config.json
 index 4c247506cdac1eba060135cc09312b06e52651a9..107cee5a359fda1a0019710285c7ab59b88a9df8 100644
 --- a/content/browser/devtools/protocol_config.json
@@ -202,18 +202,18 @@ index dc2fd751826464891bc0251ba3ef3aae904b410d..63ecf0b325279e25b98d0ab4616d9f77
              frame_tree_node_->current_frame_host()) &&
          IsAllowedByConnectionAllowlist(/*is_redirect=*/false,
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 944722897276c30db2297e5b6c9b5ee667817f50..8dbf2e8863d171d603cff59143096cc62a3e4c66 100644
+index 79cb2ad16cdf3682db44e5c2b18ef7810bf23d29..08a130e88bca975c65935fc90222e5822c444dd9 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3127,6 +3127,8 @@ test("content_unittests") {
+@@ -3126,6 +3126,8 @@ test("content_unittests") {
+     "../renderer/skia_benchmarking_extension_unittest.cc",
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",
-     "//xrio/browser/account_list_unittest.cc",
 +    "//xrio/browser/answered_redirect_network_unittest.cc",
 +    "//xrio/browser/answered_redirect_unittest.cc",
+     "//xrio/browser/account_list_unittest.cc",
      "//xrio/browser/code_integrity_libraries_unittest.cc",
      "//xrio/browser/early_hints_tests.inc",
-     "//xrio/browser/field_trial_state_unittest.cc",
 diff --git a/net/BUILD.gn b/net/BUILD.gn
 index 67db0dea153d1b0344de2f2b6b1a663f207ea136..1dfb32774d1910ebead80ebd35fc5da75ba3003a 100644
 --- a/net/BUILD.gn

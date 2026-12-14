@@ -37,10 +37,10 @@ Verified-By: tests/parity/SessionWebGpu.test.ts; content_unittests --gtest_filte
  7 files changed, 59 insertions(+), 13 deletions(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index ccb59494d2f5bd77638938acce763e084b63a72b..30712e7d0b76f954f5c832d9cd456e23eae1eef7 100644
+index 52605a7f550bc348eadbea7e16ff30d6ed31cdd3..63421c003b68d715c2cd9267fa08f2ff1e65a3c5 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3101,6 +3101,7 @@ test("content_unittests") {
+@@ -3145,6 +3145,7 @@ test("content_unittests") {
      "//xrio/gpu/direct3d11_link_unittest.cc",
      "//xrio/gpu/image_limits_unittest.cc",
      "//xrio/gpu/linux_gl_unittest.cc",
@@ -48,7 +48,7 @@ index ccb59494d2f5bd77638938acce763e084b63a72b..30712e7d0b76f954f5c832d9cd456e23
      "//xrio/renderer/session_audio_tests.inc",
      "navigation_simulator_unittest.cc",
      "test_page_unittest.cc",
-@@ -3454,6 +3455,7 @@ test("content_unittests") {
+@@ -3501,6 +3502,7 @@ test("content_unittests") {
      "//xrio/common:session_platform",
      "//xrio/common:windows_log10f",
      "//xrio/gpu:session_webgl",
@@ -57,10 +57,10 @@ index ccb59494d2f5bd77638938acce763e084b63a72b..30712e7d0b76f954f5c832d9cd456e23
  
    if (is_chromeos) {
 diff --git a/gpu/command_buffer/service/BUILD.gn b/gpu/command_buffer/service/BUILD.gn
-index d22166053df83ca5689b4ab946945419c9f609f8..d267880c10fe28c03eaa01404ddd1a87b0853b95 100644
+index 03944db7abf3e1b56e819caa1a2547aa6e9dcf2b..4d9db3e81772240545a3b79dc9078f7a45319618 100644
 --- a/gpu/command_buffer/service/BUILD.gn
 +++ b/gpu/command_buffer/service/BUILD.gn
-@@ -417,6 +417,7 @@ target(link_target_type, "gles2_sources") {
+@@ -413,6 +413,7 @@ target(link_target_type, "gles2_sources") {
      "//xrio/gpu:session_webgl",
      "//xrio/gpu:session_webgpu",
      "//xrio/gpu:shader_cache",
@@ -151,10 +151,10 @@ index 0a22dfb47fa755d0be4f3d962e652c3bde07cc1b..3b6401ecb598128524f98ad1f7b26953
    const std::vector<wgpu::TextureFormat> view_formats_;
    wgpu::Texture texture_;
 diff --git a/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc b/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc
-index 3ff097abae4ecc7f05e5d228aeb1c2dbbedbc930..656797a657886bfc4235cb16b54c9bea6ea7f1cd 100644
+index 755f8be26a5d7b73084bff4c215cd74756af65f4..534660fcfb2b480534e19c5304847d8c33d989cb 100644
 --- a/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc
 +++ b/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc
-@@ -32,6 +32,7 @@
+@@ -33,6 +33,7 @@
  #include "ui/gl/buildflags.h"
  #include "ui/gl/gl_context.h"
  #include "ui/gl/scoped_make_current.h"
@@ -162,7 +162,7 @@ index 3ff097abae4ecc7f05e5d228aeb1c2dbbedbc930..656797a657886bfc4235cb16b54c9bea
  
  #if BUILDFLAG(USE_DAWN)
  #include "gpu/command_buffer/service/shared_image/dawn_fallback_image_representation.h"
-@@ -293,7 +294,8 @@ bool GLTextureImageBacking::CheckSupportForAccessStream(
+@@ -290,7 +291,8 @@ bool GLTextureImageBacking::CheckSupportForAccessStream(
    // compatible. When a context is provided, we explicitly check if it's a GL
    // context to ensure correctness.
    if (auto context_state = params.context_state) {
@@ -172,7 +172,7 @@ index 3ff097abae4ecc7f05e5d228aeb1c2dbbedbc930..656797a657886bfc4235cb16b54c9bea
        return true;
      }
  #if BUILDFLAG(SKIA_USE_DAWN)
-@@ -422,18 +424,27 @@ std::unique_ptr<DawnImageRepresentation> GLTextureImageBacking::ProduceDawn(
+@@ -419,18 +421,27 @@ std::unique_ptr<DawnImageRepresentation> GLTextureImageBacking::ProduceDawn(
    }
  #endif
  
@@ -235,18 +235,18 @@ index 6803b042460317105bcf71a737493dc6f56b92d0..45fd40a9a3e112cae7ca1e429f1e05f2
      }
  #else
 diff --git a/gpu/command_buffer/service/webgpu_decoder_impl.cc b/gpu/command_buffer/service/webgpu_decoder_impl.cc
-index cbfb6764bc0f6dccf5942d8f2f097e25445dd056..66c9e76a51062bca2be6db2edb89a39312093f40 100644
+index ab9d5185ea4a54ee4aeed965a02c5885e1b62cfc..226b94f1f005359b0d75d2a962334c7412fa9fd2 100644
 --- a/gpu/command_buffer/service/webgpu_decoder_impl.cc
 +++ b/gpu/command_buffer/service/webgpu_decoder_impl.cc
-@@ -69,6 +69,7 @@
- #include "ui/gl/gl_context_egl.h"
+@@ -71,6 +71,7 @@
+ #include "ui/gl/gl_implementation.h"
  #include "ui/gl/gl_surface_egl.h"
  #include "xrio/gpu/session_webgpu.h"
 +#include "xrio/gpu/webgpu_on_software_gl.h"
  
  #if BUILDFLAG(IS_WIN)
  #include <dawn/native/D3D11Backend.h>
-@@ -2245,7 +2246,10 @@ error::Error WebGPUDecoderImpl::HandleAssociateMailboxImmediate(
+@@ -2307,7 +2308,10 @@ error::Error WebGPUDecoderImpl::HandleAssociateMailboxImmediate(
    std::unique_ptr<SharedImageRepresentationAndAccess> representation_and_access;
    auto it = known_device_metadata_.find(device);
    CHECK(it != known_device_metadata_.end());
@@ -258,7 +258,7 @@ index cbfb6764bc0f6dccf5942d8f2f097e25445dd056..66c9e76a51062bca2be6db2edb89a393
      representation_and_access = AssociateMailboxUsingSkiaFallback(
          mailbox, flags, device, usage, internal_usage, std::move(view_formats));
    } else {
-@@ -2336,7 +2340,11 @@ error::Error WebGPUDecoderImpl::HandleDissociateMailboxForPresent(
+@@ -2398,7 +2402,11 @@ error::Error WebGPUDecoderImpl::HandleDissociateMailboxForPresent(
    associated_shared_image_map_.erase(it);
    // The compositor renders uninitialized textures as red. If the texture is
    // not initialized, we need to explicitly clear its contents to black.

@@ -137,7 +137,7 @@ index 3a7d42b24f3dc5474652ad0781fad47bc8369974..271c925c905b858f0abcd60eb04cd4af
    void GetPeakMemoryUsage(uint32_t sequence_num,
                            GetPeakMemoryUsageCallback callback) override;
 diff --git a/content/browser/browser_context_impl.cc b/content/browser/browser_context_impl.cc
-index c115a493a2e267c7ccb6e0e8baf8e2c94526cb20..52397925a6088baa5f2bc147c37bb13aa9237364 100644
+index 19a7537d004b487778e63e0c5870b110db288381..3c80709feeb4c763d51371af1f889bbefb58692d 100644
 --- a/content/browser/browser_context_impl.cc
 +++ b/content/browser/browser_context_impl.cc
 @@ -16,10 +16,12 @@
@@ -153,7 +153,7 @@ index c115a493a2e267c7ccb6e0e8baf8e2c94526cb20..52397925a6088baa5f2bc147c37bb13a
  #include "content/browser/permissions/permission_controller_impl.h"
  #include "content/browser/preloading/prefetch/prefetch_service.h"
  #include "content/browser/renderer_host/initiator_navigation_state_impl.h"
-@@ -155,6 +157,13 @@ BrowserContextImpl::~BrowserContextImpl() {
+@@ -157,6 +159,13 @@ BrowserContextImpl::~BrowserContextImpl() {
  
    TtsControllerImpl::GetInstance()->OnBrowserContextDestroyed(self_);
  
@@ -168,10 +168,10 @@ index c115a493a2e267c7ccb6e0e8baf8e2c94526cb20..52397925a6088baa5f2bc147c37bb13a
    TRACE_EVENT_END("shutdown", perfetto::Track::FromPointer(this),
                    "browser_context_impl", static_cast<void*>(this));
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 7b12bc020a58dff8b2845f68a9321e64eeff87dc..c643d94bc1f0c27262fca9a822f0bb720ccd03a7 100644
+index 216a505494cd5912d7a84a8c8d4595d830b647c2..ba90a4afeedf67e46205dad31b93e5090f86a917 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3146,6 +3146,7 @@ test("content_unittests") {
+@@ -3148,6 +3148,7 @@ test("content_unittests") {
      "//xrio/gpu/direct3d11_link_unittest.cc",
      "//xrio/gpu/image_limits_unittest.cc",
      "//xrio/gpu/linux_gl_unittest.cc",
@@ -179,7 +179,7 @@ index 7b12bc020a58dff8b2845f68a9321e64eeff87dc..c643d94bc1f0c27262fca9a822f0bb72
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
      "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
      "//xrio/renderer/session_audio_tests.inc",
-@@ -3515,6 +3516,7 @@ test("content_unittests") {
+@@ -3524,6 +3525,7 @@ test("content_unittests") {
      "//xrio/common:windows_log10f",
      "//xrio/gpu:angle_on_swiftshader",
      "//xrio/gpu:session_webgl",

@@ -25,10 +25,10 @@ Verified-By: tests/parity/GpuRoutines.test.ts; content_unittests --gtest_filter=
  5 files changed, 23 insertions(+), 5 deletions(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index adc0946c0e9244c6ff4132882e9e2e7bafdf45cf..65919cf99c6c583284a7eb7f38beaf130bafe561 100644
+index bbf86e70c1ff5e89d9bfe81ed70752816ba8fcad..4b7434f2aaddad805977052e38ce2e2b7ae706e2 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3105,6 +3105,7 @@ test("content_unittests") {
+@@ -3149,6 +3149,7 @@ test("content_unittests") {
      "//xrio/gpu/image_limits_unittest.cc",
      "//xrio/gpu/linux_gl_unittest.cc",
      "//xrio/gpu/shader_cache_unittest.cc",
@@ -36,7 +36,7 @@ index adc0946c0e9244c6ff4132882e9e2e7bafdf45cf..65919cf99c6c583284a7eb7f38beaf13
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
      "//xrio/network/proxied_name_resolver_unittest.cc",
      "//xrio/renderer/name_refusing_socket_factory_unittest.cc",
-@@ -3479,6 +3480,7 @@ test("content_unittests") {
+@@ -3526,6 +3527,7 @@ test("content_unittests") {
      "//xrio/common:session_platform",
      "//xrio/common:windows_log10f",
      "//xrio/gpu:angle_on_swiftshader",
@@ -45,7 +45,7 @@ index adc0946c0e9244c6ff4132882e9e2e7bafdf45cf..65919cf99c6c583284a7eb7f38beaf13
      "//xrio/gpu:shader_cache",
      "//xrio/gpu:webgpu_on_software_gl",
 diff --git a/gpu/ipc/service/gles2_command_buffer_stub.cc b/gpu/ipc/service/gles2_command_buffer_stub.cc
-index b5f5bc191c03e7adb9f7e13e274e63bccf6e3614..c24f56cc31655d152e5b42ebfd821f9327bc6ec4 100644
+index a58203e593c188961018c3194c0e8781ae047bfa..e6b02ab646353ca5e61c64e5b742eb544d46b0a7 100644
 --- a/gpu/ipc/service/gles2_command_buffer_stub.cc
 +++ b/gpu/ipc/service/gles2_command_buffer_stub.cc
 @@ -47,6 +47,7 @@
@@ -56,7 +56,7 @@ index b5f5bc191c03e7adb9f7e13e274e63bccf6e3614..c24f56cc31655d152e5b42ebfd821f93
  
  #if BUILDFLAG(IS_WIN)
  #include "base/win/win_util.h"
-@@ -267,11 +268,15 @@ gpu::ContextResult GLES2CommandBufferStub::Initialize(
+@@ -275,11 +276,15 @@ gpu::ContextResult GLES2CommandBufferStub::Initialize(
        return gpu::ContextResult::kFatalFailure;
      }
    } else {
@@ -78,11 +78,11 @@ index b5f5bc191c03e7adb9f7e13e274e63bccf6e3614..c24f56cc31655d152e5b42ebfd821f93
        // TODO(piman): This might not be fatal, we could recurse into
        // CreateGLContext to get more info, tho it should be exceedingly
 diff --git a/ui/gl/BUILD.gn b/ui/gl/BUILD.gn
-index e08b17f1e76fe1d942ba608db158491e0501f7ea..be1ec64d583c96fc1a73ffa6f395d63d4676595a 100644
+index a89e6c2da9194f99dbd16611390f408b0990489a..e1cc1c3226dfbf2b27b762936a1f1662e31e4ec7 100644
 --- a/ui/gl/BUILD.gn
 +++ b/ui/gl/BUILD.gn
-@@ -208,6 +208,7 @@ component("gl") {
-     "//mojo/public/cpp/bindings",
+@@ -209,6 +209,7 @@ component("gl") {
+     "//third_party/re2",
      "//ui/base:ozone_buildflags",
      "//ui/gfx/mojom",
 +    "//xrio/gpu:cache_partition",
@@ -90,7 +90,7 @@ index e08b17f1e76fe1d942ba608db158491e0501f7ea..be1ec64d583c96fc1a73ffa6f395d63d
    public_deps = [
      ":gl_enums",
 diff --git a/ui/gl/gl_context.h b/ui/gl/gl_context.h
-index 3b8daab979bb6f327d81491db240f90ebb1fd377..d4467a8dad659d76a4e3b791a57aeee404285f22 100644
+index 42798ef0b54dce243efd569cef62a594240de717..02b3e15d1f788ec59b46ae0545c1ac2cf829f0a2 100644
 --- a/ui/gl/gl_context.h
 +++ b/ui/gl/gl_context.h
 @@ -130,6 +130,10 @@ struct GL_EXPORT GLContextAttribs {
@@ -105,7 +105,7 @@ index 3b8daab979bb6f327d81491db240f90ebb1fd377..d4467a8dad659d76a4e3b791a57aeee4
  };
  
 diff --git a/ui/gl/gl_context_egl.cc b/ui/gl/gl_context_egl.cc
-index ff6ae82a43fcc649626ab3aecded2c15d01418eb..295a777f9397d890732d91ab2c2fe9a121820dda 100644
+index 134005c2c45ccb53d35c74cb390d497514b367e8..60b9d999a1c8326a3cf7d642fdb2d10109d1c34c 100644
 --- a/ui/gl/gl_context_egl.cc
 +++ b/ui/gl/gl_context_egl.cc
 @@ -21,6 +21,7 @@
@@ -116,7 +116,7 @@ index ff6ae82a43fcc649626ab3aecded2c15d01418eb..295a777f9397d890732d91ab2c2fe9a1
  
  #if BUILDFLAG(IS_MAC)
  #include "base/mac/mac_util.h"
-@@ -349,6 +350,11 @@ bool GLContextEGL::InitializeImpl(GLSurface* compatible_surface,
+@@ -346,6 +347,11 @@ bool GLContextEGL::InitializeImpl(GLSurface* compatible_surface,
      context_attributes.push_back(virtualization_group);
    }
  

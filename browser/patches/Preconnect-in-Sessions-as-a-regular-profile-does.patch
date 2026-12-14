@@ -26,7 +26,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 24 insertions(+), 5 deletions(-)
 
 diff --git a/chrome/browser/predictors/BUILD.gn b/chrome/browser/predictors/BUILD.gn
-index e859129ed2a202279eb3ab087e8a8ca77c421726..ff09d0f89a0c69ab8e80b5fe8d1a5640f5783c97 100644
+index 3683b6293b2ee1859b6e56966da773a78df4dc95..e890b84f3315dddfc3386e96722970fc6e9d78a7 100644
 --- a/chrome/browser/predictors/BUILD.gn
 +++ b/chrome/browser/predictors/BUILD.gn
 @@ -23,6 +23,7 @@ source_set("config") {
@@ -38,10 +38,10 @@ index e859129ed2a202279eb3ab087e8a8ca77c421726..ff09d0f89a0c69ab8e80b5fe8d1a5640
  }
  
 diff --git a/chrome/browser/predictors/loading_predictor_config.cc b/chrome/browser/predictors/loading_predictor_config.cc
-index a878c25f851187e0f79f507d4eb4bbe828850d2c..fa12bc0a76f46bc4ee0f832271c94c29276e42dc 100644
+index 367275e7435de7e5ddef1d621e7f313aa458156f..de3f226c3af14098cda702805a0e504607fd3cd8 100644
 --- a/chrome/browser/predictors/loading_predictor_config.cc
 +++ b/chrome/browser/predictors/loading_predictor_config.cc
-@@ -9,12 +9,16 @@
+@@ -7,12 +7,16 @@
  #include "chrome/browser/preloading/preloading_prefs.h"
  #include "chrome/browser/profiles/profile.h"
  #include "third_party/blink/public/common/features.h"
@@ -75,7 +75,7 @@ index 931f1bc0a9b7bc3e70a40a84a8f1bcfb0ed0c5b7..174d744aa22fa6d9b586ee839c618b0f
                // Guest mode.
                .WithGuest(ProfileSelection::kOriginalOnly)
 diff --git a/chrome/browser/predictors/predictor_database.cc b/chrome/browser/predictors/predictor_database.cc
-index 29bd286fdd4b138d5c3976a739970eda1a6b4e86..3bfa80b6b56ef0eadae4425254bc602b50c29085 100644
+index 0c5b92aef0950dfbe0a5295c3448769535c4bab4..51c7a3b0bdf94d6904137c04cfa4cd70095b7402 100644
 --- a/chrome/browser/predictors/predictor_database.cc
 +++ b/chrome/browser/predictors/predictor_database.cc
 @@ -89,7 +89,12 @@ class PredictorDatabaseInternal
@@ -92,7 +92,7 @@ index 29bd286fdd4b138d5c3976a739970eda1a6b4e86..3bfa80b6b56ef0eadae4425254bc602b
        db_(std::make_unique<sql::Database>(
            sql::DatabaseOptions()
                // TODO(pwnall): Add a meta table and remove this option.
-@@ -131,7 +136,7 @@ void PredictorDatabaseInternal::Initialize() {
+@@ -132,7 +137,7 @@ void PredictorDatabaseInternal::Initialize() {
      return;
    }
  

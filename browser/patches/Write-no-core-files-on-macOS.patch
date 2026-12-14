@@ -38,7 +38,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 12 insertions(+)
 
 diff --git a/chrome/app/chrome_exe_main_mac.cc b/chrome/app/chrome_exe_main_mac.cc
-index 1b476471618a77816529f2282e12be4c1f66c4bf..c192a34a64648dcf88eb447a0dd3208e524876bc 100644
+index f812b05fd7df5f0401cbc064ee03333ade18cd02..64aa6c2a2c77c2ba633b42e54f05c6c11899fc0f 100644
 --- a/chrome/app/chrome_exe_main_mac.cc
 +++ b/chrome/app/chrome_exe_main_mac.cc
 @@ -16,6 +16,7 @@
@@ -49,7 +49,7 @@ index 1b476471618a77816529f2282e12be4c1f66c4bf..c192a34a64648dcf88eb447a0dd3208e
  #include <unistd.h>
  
  #include <memory>
-@@ -145,6 +146,17 @@ __attribute__((used)) const char kGrossPaddingForCrbug1300598[216 * 1024] = {};
+@@ -146,6 +147,17 @@ __attribute__((used)) const char kGrossPaddingForCrbug1300598[216 * 1024] = {};
  __attribute__((visibility("default"))) int main(int argc, char* argv[]) {
    partition_alloc::EarlyMallocZoneRegistration();
  
