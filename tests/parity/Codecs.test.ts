@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
+import { BrowserContext } from "@xrio-ai/driver"
 import { Duration, Effect, FileSystem, Schema } from "effect"
 import { createServer } from "node:http"
 import { fileURLToPath } from "node:url"
-import { openSessionPage } from "../SessionPage.ts"
+import { openPageIn } from "../SessionPage.ts"
 import { browserEventBound, closeBrowser, launch } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
+import { personasHere, skipAllUnless } from "./Skips.ts"
 
 /**
  * One second of H.264 video, 64 by 64 pixels of pure red at 10 frames a
@@ -113,11 +115,15 @@ const serveClip = Effect.fn("Codecs.serveClip")(function*() {
   return `http://127.0.0.1:${yield* listen(server)}/`
 })
 
-/** What a page of a Session without a Persona reads of H.264 and AAC (`readCodecs`). */
+/**
+ * What a page reads of H.264 and AAC (`readCodecs`) in a Session as the
+ * Engine makes one where it presents the machine: by
+ * `Xrio.createSessionContext`, with no Persona.
+ */
 const readInSession = Effect.fn("Codecs.readInSession")(function*() {
   const url = yield* serveClip()
   const browser = yield* launch([])
-  const page = yield* openSessionPage(browser, url)
+  const page = yield* openPageIn(yield* BrowserContext.make(browser, { session: {} }), url)
   const reading = yield* page.send(
     "Runtime.evaluate",
     { expression: readCodecs, awaitPromise: true, returnByValue: true },
@@ -128,8 +134,15 @@ const readInSession = Effect.fn("Codecs.readInSession")(function*() {
 }, Effect.scoped)
 
 layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Codecs", (it) => {
+  // Where the Engine presents Personas, a Session answers for its codecs as
+  // its Persona's system does, which tests/persona/Media.test.ts holds.
+  skipAllUnless(
+    !personasHere,
+    "the Engine presents Personas here, and a Session's media answers are its Persona's, which the Persona tests hold"
+  )
+
   it.effect(
-    "a Session answers for H.264 and AAC as Google Chrome does, and plays both from the codec library",
+    "a Session presenting the machine answers for H.264 and AAC as Google Chrome does, and plays both from the codec library",
     () =>
       Effect.gen(function*() {
         const reading = yield* readInSession()
