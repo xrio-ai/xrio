@@ -641,11 +641,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
         const connection = yield* launch(["--accept-lang=de-DE,de,en"], undefined, {}, reductionSettings(feature))
         const site = yield* serve()
         const regular = yield* openRegularPage(connection, site.url)
-        assert.deepStrictEqual(
-          (yield* readPage(regular)).languages,
-          feature === "ReduceAcceptLanguage" ? ["de-DE"] : ["de-DE", "de", "en"],
-          feature
-        )
+        // Neither feature cuts `navigator.languages`: by 159, Chromium no longer
+        // cuts it to the first language under ReduceAcceptLanguage.
+        assert.deepStrictEqual((yield* readPage(regular)).languages, ["de-DE", "de", "en"], feature)
         const first = new URL(site.url)
         assert.strictEqual(site.requests.get(`${first.host}${first.pathname}`), "de-DE,de;q=0.9", feature)
         yield* connection.send("Browser.close", {})

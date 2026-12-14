@@ -230,15 +230,23 @@ const readIdentity = Effect.fn("SessionOperatingSystem.readIdentity")(function*(
   return yield* Schema.decodeUnknownEffect(Reading)(result.result.value)
 })
 
-// The three brands and their order for 156, from Chromium's
-// GenerateBrandVersionList, which also gave the order measured in headed
-// Chrome 154 for 154. Chrome for Testing uses the two-brand Chromium build, so
-// it is not the branding reference.
+const chromiumVersion = readFileSync(new URL("../../browser/chromium_version.txt", import.meta.url), "utf8").trim()
+const major = chromiumVersion.split(".")[0] ?? chromiumVersion
+
+// Google Chrome's three brands for 159, from Chromium's
+// GenerateBrandVersionList, which seeds them by the major version: the GREASE
+// brand takes characters 159 % 11 and 160 % 11 of its list and version
+// 159 % 3, and the order is permutation 159 % 6, {1, 2, 0}. Another major
+// version needs them derived again from its own source. Chrome for Testing uses
+// the two-brand Chromium build, so it is not the branding reference.
 const chromeBrands = (version: string) => [
-  { brand: "Not:A-Brand", version: version.includes(".") ? "8.0.0.0" : "8" },
-  { brand: "Chromium", version },
-  { brand: "Google Chrome", version }
+  { brand: "Google Chrome", version },
+  { brand: "Not/A)Brand", version: version.includes(".") ? "8.0.0.0" : "8" },
+  { brand: "Chromium", version }
 ]
+/** Brands as the `Sec-CH-UA` headers send them. */
+const brandHeader = (brands: ReadonlyArray<{ readonly brand: string; readonly version: string }>) =>
+  brands.map(({ brand, version }) => `"${brand}";v="${version}"`).join(", ")
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session operating system", (it) => {
   for (
@@ -260,7 +268,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
         const connection = yield* launch(switches, undefined, {}, requestSettings)
         const { product } = yield* connection.send("Browser.getVersion", {})
         const version = product.slice(product.indexOf("/") + 1)
-        assert.strictEqual(version, "156.0.8078.80")
+        assert.strictEqual(version, chromiumVersion)
         const site = yield* serve()
         const regular = yield* openRegularPage(connection, `${site.url}/regular/next`)
         const result = yield* regular.send("Runtime.evaluate", {
@@ -286,7 +294,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
-      assert.strictEqual(version, "156.0.8078.80")
+      assert.strictEqual(version, chromiumVersion)
       const site = yield* serve()
       const { persona } = windowsSession(version)
       const pages: Array<Page.Page> = []
@@ -305,7 +313,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
         if (resource.stream !== undefined) yield* page.send("IO.close", { handle: resource.stream })
         assert.strictEqual(
           site.headers.get(`127.0.0.1:${site.port}/native-${index}/hints`)?.["user-agent"],
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+          `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
         )
       }
       const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {})
@@ -340,7 +348,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
             if (received !== undefined) {
               assert.strictEqual(
                 received["user-agent"],
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+                `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
               )
             }
             if (resource.success) {
@@ -363,7 +371,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
-      assert.strictEqual(version, "156.0.8078.80")
+      assert.strictEqual(version, chromiumVersion)
       const site = yield* serve()
       const { persona } = windowsSession(version)
       const context = yield* BrowserContext.make(connection, {
@@ -410,7 +418,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       assert.strictEqual(partialHeaders?.["sec-ch-ua-bitness"], "\"32\"")
       assert.strictEqual(
         partialHeaders?.["sec-ch-ua-full-version-list"],
-        "\"Not:A-Brand\";v=\"8.0.0.0\", \"Chromium\";v=\"156.0.8078.80\", \"Google Chrome\";v=\"156.0.8078.80\""
+        brandHeader(chromeBrands(chromiumVersion))
       )
       yield* page.send("Emulation.setUserAgentOverride", { userAgent: "FixtureAgent/2.0", platform: "OtherPlatform" })
       yield* Page.navigate(page, `${site.url}/no-metadata/next`, { maxWait: "15 seconds" })
@@ -434,7 +442,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
         ])
         const { product } = yield* connection.send("Browser.getVersion", {})
         const version = product.slice(product.indexOf("/") + 1)
-        assert.strictEqual(version, "156.0.8078.80")
+        assert.strictEqual(version, chromiumVersion)
         const site = yield* servePrefetch()
         for (let index = 0; index < 2; index++) {
           const { persona } = windowsSession(version)
@@ -465,12 +473,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
             assert.strictEqual(request?.["sec-purpose"], "prefetch", `${host}/${path}`)
             assert.strictEqual(
               request?.["user-agent"],
-              `Mozilla/5.0 (${token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36`
+              `Mozilla/5.0 (${token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
             )
             assert.strictEqual(request?.["sec-ch-ua-platform"], JSON.stringify(platform))
             assert.strictEqual(
               request?.["sec-ch-ua"],
-              "\"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\", \"Google Chrome\";v=\"156\""
+              brandHeader(chromeBrands(major))
             )
           }
           const same = site.requests.get(`source.test:${site.port}/${index}/same`)
@@ -490,7 +498,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
-      assert.strictEqual(version, "156.0.8078.80")
+      assert.strictEqual(version, chromiumVersion)
       const site = yield* serve()
       const context = yield* BrowserContext.make(connection, { session: windowsSession(version) })
       const page = yield* Page.open(context)
@@ -648,7 +656,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
-      assert.strictEqual(version, "156.0.8078.80")
+      assert.strictEqual(version, chromiumVersion)
       const site = yield* serve()
       const regular = yield* openRegularPage(connection, `${site.url}/regular/next`)
       const before = yield* readIdentity(regular)
@@ -684,10 +692,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
           yield* Page.navigate(page, `${site.url}${prefix}/page`, { maxWait: "15 seconds" })
           const report = yield* readScopes(page)
           const userAgent =
-            `Mozilla/5.0 (${token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36`
+            `Mozilla/5.0 (${token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
           const expected = {
             ...settings.persona.operatingSystem,
-            brands: chromeBrands("156"),
+            brands: chromeBrands(major),
             fullVersionList: chromeBrands(version),
             mobile: false,
             platform: hint,
@@ -752,12 +760,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
             assert.strictEqual(request?.["sec-ch-ua-mobile"], "?0", resource)
             assert.strictEqual(
               request?.["sec-ch-ua"],
-              "\"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\", \"Google Chrome\";v=\"156\"",
+              brandHeader(chromeBrands(major)),
               resource
             )
             assert.strictEqual(
               request?.["sec-ch-ua-full-version-list"],
-              "\"Not:A-Brand\";v=\"8.0.0.0\", \"Chromium\";v=\"156.0.8078.80\", \"Google Chrome\";v=\"156.0.8078.80\"",
+              brandHeader(chromeBrands(chromiumVersion)),
               resource
             )
           }
