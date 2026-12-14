@@ -135,6 +135,8 @@ third_party/dawn src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp 141a35eaeada6e566
 . ui/gtk/window_frame_provider_gtk.cc 61fe2426fd4ec1689ed25d24a9a3565461650e12 packages/engine/src/PersonaLibrary.ts
 . ui/ozone/platform/wayland/host/wayland_screen.cc bd66860972da33ea445e6a1c0be91eb0aae15b5b packages/engine/src/PersonaLibrary.ts
 . ui/strings/ui_strings.grd 9b4c51210a8d5afc853652d1993692c01afc529d packages/engine/src/PersonaLibrary.ts
+third_party/dawn scripts/dawn_features.gni 9605846a7f07a2e29eb6ffe6504a8cf8d724d0e4 packages/engine/src/PersonaLibrary.ts
+third_party/dawn src/dawn/native/d3d12/D3D12Info.cpp f60bd19139fc91d2563f05f56853445697827504 packages/engine/src/PersonaLibrary.ts
 third_party/dawn src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp 141a35eaeada6e5662b0020c09031e16dff3a29f packages/engine/src/PersonaLibrary.ts
 . third_party/blink/common/device_memory/approximated_device_memory.cc 7fd53ebba0dc53be6e085620010edc962de37f9e packages/engine/src/PersonaSelection.ts
 . net/http/http_proxy_connect_job.cc e40cf32cb9c1e3624a196fe54f8db74246812b6b packages/engine/src/Relay.ts
