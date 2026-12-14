@@ -31,9 +31,10 @@ const proprietaryTypes = [
 /**
  * What a page reads of H.264 and AAC: what `canPlayType`, Media Source
  * Extensions, Media Capabilities and WebCodecs answer for them, and what a
- * video element and Web Audio make of the clip at `/clip.mp4`: the video's
- * size and the color of its first frame's middle pixel, or the error; and the
- * audio's length and loudest sample, or the error's name.
+ * video element and Web Audio make of the clip at `/clip.mp4`: the size of a
+ * frame the browser reports shown while it plays, and whether it reports one
+ * shown, or the error; and the audio's length and loudest sample, or the
+ * error's name.
  */
 const readCodecs = `(async () => {
   const types = ${JSON.stringify(proprietaryTypes)}
@@ -147,7 +148,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       Effect.gen(function*() {
         const reading = yield* readInSession()
         // Chrome's answers, read in Chrome for Testing of the same version:
-        // with the codecs, each type is played, and an ADTS stream too.
+        // every type, and an ADTS stream, reported supported.
         assert.deepStrictEqual(reading.canPlayType, {
           ...Object.fromEntries(proprietaryTypes.map((type) => [type, "probably"])),
           "audio/aac": "probably"
@@ -158,8 +159,12 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         })
         assert.deepStrictEqual(reading.decodingInfo, { "avc1.42E01E": true, "mp4a.40.2": true })
         assert.deepStrictEqual(reading.webCodecs, { "avc1.42E01E": true, "mp4a.40.2": true })
-        // The answers alone come from the build's settings; a frame and the
-        // tone decoded show the library that holds the codecs is there.
+        // The answers alone come from the build's settings. The clip's MP4 is
+        // demuxed by FFmpeg (FFmpegDemuxer), and Web Audio decodes its AAC
+        // with FFmpeg (media's AudioFileReader), so a frame shown and the
+        // tone decoded show the library that holds the codecs is there and
+        // used. Which decoder takes the H.264 frames is the system's choice:
+        // on macOS, VideoToolbox.
         assert.typeOf(reading.frame, "object", `the video played: ${JSON.stringify(reading.frame)}`)
         if (typeof reading.frame !== "string") {
           assert.deepStrictEqual(reading.frame, { width: 64, height: 64, shown: true })
