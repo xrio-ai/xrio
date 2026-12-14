@@ -10,9 +10,6 @@
 # It reads what the runner gives every job: GITHUB_EVENT_NAME,
 # GITHUB_REPOSITORY, and the event's payload at GITHUB_EVENT_PATH.
 set -euo pipefail
-# So that `cd` takes a relative folder from the working directory, and prints
-# nothing of its own, whatever CDPATH the caller's shell set.
-unset CDPATH
 
 refuse() {
   echo "::error::This runner refuses the job: $*" >&2
