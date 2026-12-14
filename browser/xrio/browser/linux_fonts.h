@@ -42,7 +42,7 @@ CONTENT_EXPORT void FinishLinuxRenderParams(gfx::FontRenderParams& params,
                                             float device_scale_factor);
 
 // Chrome on Linux's default font for a generic family and a script
-// (chrome/app/resources/locale_settings_linux.grd at Chrome 156), which no
+// (chrome/app/resources/locale_settings_linux.grd at Chrome 159), which no
 // translation changes. A value starting with a comma is a list, of which
 // Chrome takes the first family installed, else its first. Zyyy, every
 // script, is the generic family's default.
