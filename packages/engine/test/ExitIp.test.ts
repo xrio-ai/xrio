@@ -24,7 +24,12 @@ const canonical = (address: string) =>
   address.includes(":") ? new URL(`http://[${address}]`).hostname.slice(1, -1) : address
 
 describe("parseEcho", () => {
-  it("reads the address and country of the default endpoint's answer", () => {
+  it("reads an answer of one ip= line with no country, the default endpoint's form, for either kind of address", () => {
+    assert.deepStrictEqual(parseEcho("ip=203.0.113.9\n"), { address: "203.0.113.9", country: undefined })
+    assert.deepStrictEqual(parseEcho("ip=2001:db8::1\n"), { address: "2001:db8::1", country: undefined })
+  })
+
+  it("reads the address and country of a trace answer in lines of key=value", () => {
     const answer =
       "fl=29f\nh=cloudflare.com\nip=93.184.216.34\nts=1759575000.1\nvisit_scheme=https\nloc=de\ntls=TLSv1.3\n"
     assert.deepStrictEqual(parseEcho(answer), { address: "93.184.216.34", country: countryCode("DE") })
