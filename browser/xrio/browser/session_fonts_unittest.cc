@@ -360,9 +360,10 @@ TEST_F(SessionFontsTest, SetsChromesDefaultFontsOnWindows) {
   EXPECT_EQ(japanese_pack.serif_font_family_map["Jpan"], u"Yu Mincho");
   EXPECT_EQ(japanese_pack.fixed_font_family_map["Jpan"], u"BIZ UDGothic");
 
-  persona.fonts.packs = {"arabic"};
+  auto arabic = persona;
+  arabic.fonts.packs = {"arabic"};
   blink::web_pref::WebPreferences arabic_pack;
-  Fonts(persona)->ApplyWebPreferences(arabic_pack);
+  Fonts(arabic)->ApplyWebPreferences(arabic_pack);
   EXPECT_EQ(arabic_pack.sans_serif_font_family_map["Aran"], u"Aldhabi");
 
   // A Japanese browser sets its own script's fonts as every script's, leaves
