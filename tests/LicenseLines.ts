@@ -143,7 +143,7 @@ const sourceNames: ReadonlyMap<string, CommentSyntax> = new Map([
 
 /**
  * The extensions of files that are not source: documents (`.md`), data and
- * test fixtures (`.aff`, `.bdic`, `.db`, `.dic`, `.json`, `.pem`, `.typed`),
+ * test fixtures (`.aff`, `.bdic`, `.db`, `.dic`, `.json`, `.mp4`, `.pem`, `.typed`),
  * license texts (`.license`), and lists a tool reads line by line (`.packages`,
  * `.txt`), as `browser/fonts/sources.txt`, which the browser's build reads as
  * one of its inputs. A browser patch, `.patch`, states its license in its own
@@ -157,6 +157,7 @@ const otherExtensions: ReadonlySet<string> = new Set([
   ".json",
   ".license",
   ".md",
+  ".mp4",
   ".packages",
   ".patch",
   ".pem",
