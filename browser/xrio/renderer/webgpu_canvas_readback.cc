@@ -22,7 +22,7 @@ namespace xrio {
 namespace {
 
 // Copies `texture` into `image` with the canvas's device, as
-// GPUCanvasContext::CopyTextureToResourceProvider copies it into Chrome's
+// GPUCanvasContext::CopyTextureToSharedImage copies it into Chrome's
 // snapshot, and returns the sync token of the copy.
 gpu::SyncToken CopyTexture(gpu::webgpu::WebGPUInterface* webgpu,
                            const wgpu::Device& device,
