@@ -20,6 +20,11 @@ threads: TSYNC applies its system call filter to every thread at once.
 The GPU sandbox engages no semantic layer, so the directories GL's
 threads may hold open do not matter.
 
+Chromium 159 limits the option it sets, allow_threads_during_sandbox_init,
+to the on-device model process in a DCHECK of SandboxLinux, since
+Chromium's own GPU code no longer sets it (96cc6128b4c93), so the DCHECK
+names the GPU sandbox again, as Chromium 156 allowed the GPU process.
+
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
 Verified-By: tests/parity/GpuSandbox.test.ts
@@ -31,7 +36,8 @@ Verified-By: tests/parity/GpuSandbox.test.ts
  gpu/ipc/service/BUILD.gn                     |  1 +
  gpu/ipc/service/gpu_init.cc                  |  7 ++
  gpu/ipc/service/gpu_init.h                   |  6 ++
- 7 files changed, 105 insertions(+), 21 deletions(-)
+ sandbox/policy/linux/sandbox_linux.cc        |  7 +-
+ 8 files changed, 111 insertions(+), 22 deletions(-)
 
 diff --git a/content/common/gpu_pre_sandbox_hook_linux.cc b/content/common/gpu_pre_sandbox_hook_linux.cc
 index 2e53794fa3374f62435444755f6ce4be45b63e6f..055407be99fc1fb496336fb4f1a8a78db3438a90 100644
@@ -288,3 +294,22 @@ index 50a7013b8e2c3f8cb07df7e21229c8caef7b517b..962b42e753de2e786d99b886e882cbba
    virtual bool EnsureSandboxInitialized(GpuWatchdogThread* watchdog_thread,
                                          const GPUInfo* gpu_info,
                                          const GpuPreferences& gpu_prefs) = 0;
+diff --git a/sandbox/policy/linux/sandbox_linux.cc b/sandbox/policy/linux/sandbox_linux.cc
+index 12f64e925a30c09f1c88d3538a42780577c0f88b..29717f50fce63fdc031aef86e0085a1aa4253b45 100644
+--- a/sandbox/policy/linux/sandbox_linux.cc
++++ b/sandbox/policy/linux/sandbox_linux.cc
+@@ -347,8 +347,13 @@ bool SandboxLinux::InitializeSandbox(sandbox::mojom::Sandbox sandbox_type,
+   const bool has_threads = !IsSingleThreaded();
+ 
+   // The `options.allow_threads_during_sandbox_init` option is only used for
+-  // the on-device model execution process.
++  // the on-device model execution process, and for Xrio's GPU process: the
++  // patch "Start the GPU sandbox over SwiftShader's threads" starts its
++  // sandbox after ANGLE on SwiftShader has started its threads, which TSYNC
++  // then filters at once. Chromium's 96cc6128b4c93 took the GPU process out
++  // of this check when Chromium's own GPU code stopped setting the option.
+   DCHECK(sandbox_type == sandbox::mojom::Sandbox::kOnDeviceModelExecution ||
++         sandbox_type == sandbox::mojom::Sandbox::kGpu ||
+          !options.allow_threads_during_sandbox_init);
+   if (has_threads && !options.allow_threads_during_sandbox_init) {
+     std::string error_message =
