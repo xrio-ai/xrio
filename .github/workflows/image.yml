@@ -24,7 +24,7 @@ name: Image
 # pushes nothing: the job tag reads the release's tag, and only for a tag
 # v<version> does the job ghcr run. It runs on a GitHub-hosted runner used
 # once, so that the registry's credential never reaches a runner that stays
-# and runs every pull request's code. It downloads the tag's artifact and
+# from one job to the next. It downloads the tag's artifact and
 # verifies the SHA-256 from the package release. It verifies the release's
 # source asset, then copies the source to <version>-source and checks its
 # OCI manifest before copying the image with skopeo, from the runner's
@@ -173,9 +173,6 @@ jobs:
       contents: read
       # To push the image.
       packages: write
-    outputs:
-      # The SHA-256 of the archive pushed.
-      archive: ${{ steps.check.outputs.archive }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -200,7 +197,6 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern xrio-image.sha256 \
             --output "$RUNNER_TEMP/release-image.sha256"
       - name: Check the archive again
-        id: check
         env:
           VERSION: ${{ steps.run.outputs.version }}
           TAG: ${{ github.event.release.tag_name }}
@@ -212,7 +208,6 @@ jobs:
           printf '%s\n' "$checked"
           source_sum=$(sha256sum -- xrio-image-source.tar.xz)
           bash "$GITHUB_WORKSPACE/infra/release/check-image-source-asset.sh" "$GITHUB_REPOSITORY" "$TAG" "${source_sum%% *}"
-          echo "archive=${checked%% *}" >>"$GITHUB_OUTPUT"
       - name: Log in to GitHub's registry
         env:
           TOKEN: ${{ github.token }}

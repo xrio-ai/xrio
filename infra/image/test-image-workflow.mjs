@@ -26,7 +26,7 @@
 // 9. the push job pushes latest only when tag-run.sh found its release the
 //    newest stable one, in a concurrency group of its registry's that every
 //    version shares, registry-ghcr, which no run's group, image-<name>, can
-//    be, none in progress cancelled; and it says which archive it pushed.
+//    be, none in progress cancelled.
 import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -314,13 +314,6 @@ const rules = {
         run.indexOf("if [[ $LATEST != true ]]; then")
     ) {
       problems.push("registries: ghcr pushes latest whatever the newest release is")
-    }
-    const pushed = stepNamed(ghcr, "Check the archive again")
-    if (
-      ghcr?.outputs?.archive !== "${{ steps.check.outputs.archive }}" || pushed?.id !== "check" ||
-      !/^echo "archive=\$\{checked%% \*\}" >>"\$GITHUB_OUTPUT"$/mu.test(pushed?.run ?? "")
-    ) {
-      problems.push("registries: ghcr does not say which archive it pushed")
     }
     return problems
   },
@@ -631,11 +624,6 @@ const edits = [
     "registries",
     "ghcr in a group a request named push-ghcr shares",
     replace("      group: registry-ghcr\n", "      group: image-push-ghcr\n")
-  ],
-  [
-    "registries",
-    "ghcr says nothing of its archive",
-    replace("      archive: ${{ steps.check.outputs.archive }}\n", "")
   ]
 ]
 for (const [rule, what, edit] of edits) {
