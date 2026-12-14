@@ -22,11 +22,12 @@ No executable or library of a macOS release build of Xrio Browser
 carries an entitlement today, as codesign reads them; a build signed
 for debugging carries get-task-allow.
 
-The app's entry point now sets the limit to 1 byte, soft and hard, as
+The app's entry points now set the limit to 1 byte, soft and hard, as
 the Linux one does, at the start of main, before the browser starts any
-process, so every process inherits it and none can raise it: the
-helpers, which the browser starts, the Aperitif helpers among them,
-whose own entry point is chrome_exe_main_mac.c. A browser started with
+process, so every process inherits it and none can raise it:
+chrome_exe_main_mac.c, which builds the app's own executable and the
+Aperitif helpers from Chromium 159 (0a8aa1db570d1), and
+chrome_exe_main_mac.cc, which builds the other helpers. A browser started with
 a hard limit of 0 cannot raise it, and keeps 0, under which macOS writes
 no core either.
 
@@ -34,9 +35,35 @@ License: AGPL-3.0-only
 Verified-By: none in CI, which builds no macOS browser; packages/driver/test/Browser.integration.test.ts on macOS, "starts every process with a core size limit of 1 byte" and "starts every Aperitif helper with a core size limit of 1 byte"
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
+ chrome/app/chrome_exe_main_mac.c  |  7 +++++++
  chrome/app/chrome_exe_main_mac.cc | 12 ++++++++++++
- 1 file changed, 12 insertions(+)
+ 2 files changed, 19 insertions(+)
 
+diff --git a/chrome/app/chrome_exe_main_mac.c b/chrome/app/chrome_exe_main_mac.c
+index 81c91012c7156f9c5d59864b629012dc1943bfff..fdbc29e28cac48d451509eb09599167870472e72 100644
+--- a/chrome/app/chrome_exe_main_mac.c
++++ b/chrome/app/chrome_exe_main_mac.c
+@@ -6,6 +6,7 @@
+ // bundle (browser) and helper app (renderer and friends).
+ 
+ #include <stdlib.h>
++#include <sys/resource.h>
+ 
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+@@ -18,6 +19,12 @@ __attribute__((constructor)) static void CheckAperitif() {
+ }
+ 
+ __attribute__((visibility("default"))) int main(int argc, char* argv[]) {
++  // Xrio Browser writes no core files, as chrome_exe_main_mac.cc says: the
++  // app's own executable, and the Aperitif helpers, start here, so the limit
++  // is set here too, before the browser starts any process.
++  const struct rlimit no_core_files = {1, 1};
++  setrlimit(RLIMIT_CORE, &no_core_files);
++
+   int rv = ChromeMain(argc, argv);
+ 
+   // exit, don't return from main, to avoid the apparent removal of main from
 diff --git a/chrome/app/chrome_exe_main_mac.cc b/chrome/app/chrome_exe_main_mac.cc
 index f812b05fd7df5f0401cbc064ee03333ade18cd02..64aa6c2a2c77c2ba633b42e54f05c6c11899fc0f 100644
 --- a/chrome/app/chrome_exe_main_mac.cc
