@@ -1,5 +1,5 @@
 {
-  "name": "@xrio-dev/engine",
+  "name": "@xrio-ai/engine",
   "version": "0.0.0",
   "private": true,
   "description": "The Engine: Fetch, Sessions and their network route, and everything else below the interfaces",
@@ -47,8 +47,8 @@
   "dependencies": {
     "@effect/sql-sqlite-node": "catalog:",
     "@photostructure/tz-lookup": "catalog:",
-    "@xrio-dev/content": "workspace:*",
-    "@xrio-dev/driver": "workspace:*",
+    "@xrio-ai/content": "workspace:*",
+    "@xrio-ai/driver": "workspace:*",
     "effect": "catalog:",
     "mmdb-lib": "catalog:",
     "tldts": "catalog:",

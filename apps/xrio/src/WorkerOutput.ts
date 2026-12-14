@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { NodeFfi } from "@xrio-dev/engine"
+import { NodeFfi } from "@xrio-ai/engine"
 import { getDefaultHighWaterMark, Writable } from "node:stream"
 import { Worker } from "node:worker_threads"
 import { outputWriterScript } from "./OutputScripts.ts"

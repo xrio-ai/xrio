@@ -38,12 +38,12 @@ git tag v0.1.0
 commit=$(git rev-parse HEAD)
 git update-ref refs/remotes/origin/main "$commit"
 
-names=(xrio-contract-0.1.0.tgz xrio-dev-0.1.0.tgz xrio-sdk-0.1.0.tgz xrio-0.1.0-py3-none-any.whl xrio-0.1.0.tar.gz)
+names=(xrio-contract-0.1.0.tgz xrio-ai-0.1.0.tgz xrio-sdk-0.1.0.tgz xrio-0.1.0-py3-none-any.whl xrio-0.1.0.tar.gz)
 npm_archive() {
   printf '{"name":"%s","version":"0.1.0","private":%s}\n' "$1" "$2" >"$work/package/package.json"
   tar -C "$work" -czf "$work/files/$3" package/package.json
 }
-for name in xrio-contract xrio-dev xrio-sdk; do npm_archive "$name" false "$name-0.1.0.tgz"; done
+for name in xrio-contract xrio-ai xrio-sdk; do npm_archive "$name" false "$name-0.1.0.tgz"; done
 printf 'wheel\n' >"$work/files/${names[3]}"
 printf 'source distribution\n' >"$work/files/${names[4]}"
 source_name=xrio-image-0.1.0-source.tar.xz
@@ -86,7 +86,7 @@ published=$(release)
   cat "$work/files/SHA256SUMS"
   (cd "$work/files" && sha256sum -- "$source_name")
 } >"$work/attested"
-cp "$work/files/xrio-dev-0.1.0.tgz" "$work/original.tgz"
+cp "$work/files/xrio-ai-0.1.0.tgz" "$work/original.tgz"
 passes "the stable published release even with no retained workflow artifact"
 for name in "${names[@]}"; do
   cmp -s "$work/files/$name" "$work/out/$name" || fail "expected $name byte for byte"
@@ -136,8 +136,8 @@ refused "is not on origin/main" "tag outside main"
 git update-ref refs/remotes/origin/main "$commit"
 
 rm "$work/assets/2"
-refused "cannot verify xrio-dev-0.1.0.tgz" "missing asset"
-cp -- "$work/files/xrio-dev-0.1.0.tgz" "$work/assets/2"
+refused "cannot verify xrio-ai-0.1.0.tgz" "missing asset"
+cp -- "$work/files/xrio-ai-0.1.0.tgz" "$work/assets/2"
 printf 'damaged\n' >>"$work/assets/2"
 refused "as downloaded, is not the file GitHub keeps" "wrong asset digest"
 
@@ -149,20 +149,20 @@ published=$(node -e '
 ' "$stable" "$(sha256sum <"$work/assets/2" | cut -d' ' -f1)")
 refused "is not of the SHA-256" "wrong release checksum"
 
-npm_archive xrio-dev true xrio-dev-0.1.0.tgz
+npm_archive xrio-ai true xrio-ai-0.1.0.tgz
 published=$(release)
 refused "is not a publishable package" "private npm manifest"
-npm_archive a-different-package false xrio-dev-0.1.0.tgz
+npm_archive a-different-package false xrio-ai-0.1.0.tgz
 published=$(release)
 refused "is not a publishable package" "wrong npm name"
-cp "$work/original.tgz" "$work/files/xrio-dev-0.1.0.tgz"
+cp "$work/original.tgz" "$work/files/xrio-ai-0.1.0.tgz"
 published=$(release)
 ATTESTED_MANIFEST=$work/missing refused "no matching attestation" "missing attestation"
 TEST_TAG_SHAS=cccccccccccccccccccccccccccccccccccccccc refused "no longer names the checked commit" "moved tag"
 FAKE_RELEASE_LATER=${published/\"id\":7/\"id\":8} refused "release changed while downloading" "changed release"
 [[ ! -e $work/out ]] || fail "a refused release left files to publish"
-printf '{"name":"xrio-dev","version":"0.1.0","description":"a replacement"}\n' >"$work/package/package.json"
-tar -C "$work" -czf "$work/files/xrio-dev-0.1.0.tgz" package/package.json
+printf '{"name":"xrio-ai","version":"0.1.0","description":"a replacement"}\n' >"$work/package/package.json"
+tar -C "$work" -czf "$work/files/xrio-ai-0.1.0.tgz" package/package.json
 published=$(release)
 refused "no matching attestation" "replaced package and matching release checksum"
 echo "prepare-package-publish.sh checks the release, version tag, assets and npm manifests before handing on any package"

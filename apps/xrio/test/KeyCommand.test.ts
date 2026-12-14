@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { AccessList, WindowsEntryCalls } from "@xrio-dev/engine"
-import { icacls } from "@xrio-dev/engine/test/Icacls"
+import { AccessList, WindowsEntryCalls } from "@xrio-ai/engine"
+import { icacls } from "@xrio-ai/engine/test/Icacls"
 import { Cause, Effect, Exit, Fiber, FileSystem, Result, Schema, Sink, Stdio, Stream } from "effect"
 import {
   chmodSync,

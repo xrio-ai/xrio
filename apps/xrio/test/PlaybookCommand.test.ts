@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { Playbook, Site } from "@xrio-dev/engine"
-import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { Playbook, Site } from "@xrio-ai/engine"
+import { exportedAt, isolated, makeCollector } from "@xrio-ai/engine/test/Collector"
 import { Effect, Layer, Schema } from "effect"
 import { ErrorBody, PlaybookResetResponse, PlaybookResponse } from "xrio-contract"
 import { EngineConnection, EngineNotReached } from "../src/EngineConnection.ts"

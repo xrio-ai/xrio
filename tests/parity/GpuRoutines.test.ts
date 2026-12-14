@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, type Connection, Page } from "@xrio-dev/driver"
+import { BrowserContext, type Connection, Page } from "@xrio-ai/driver"
 import { Effect, FileSystem, Option, Schema } from "effect"
 import { randomInt } from "node:crypto"
 import { createServer } from "node:http"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Connection } from "@xrio-dev/driver"
+import type { Connection } from "@xrio-ai/driver"
 import { Effect, Option, Schema, Stream } from "effect"
 import { hostedWindows } from "./Scheduling.ts"
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Telemetry } from "@xrio-dev/engine"
+import { Telemetry } from "@xrio-ai/engine"
 
 // The reasons `XRIO_OTLP_HEADERS` is refused, as `xrio` gives them, for the tests that read them.
 

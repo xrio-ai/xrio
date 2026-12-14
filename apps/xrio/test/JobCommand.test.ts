@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { exportedAt, isolated, makeCollector } from "@xrio-ai/engine/test/Collector"
 import { Effect, Layer, Schema } from "effect"
 import { execFileSync } from "node:child_process"
 import type { IncomingMessage, ServerResponse } from "node:http"

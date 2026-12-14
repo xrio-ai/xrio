@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Content } from "@xrio-dev/content"
+import { Content } from "@xrio-ai/content"
 import {
   Browser,
   BrowserContext,
@@ -12,8 +12,8 @@ import {
   type Connection,
   Page,
   type Protocol
-} from "@xrio-dev/driver"
-import { visibilityPage, VisibilityReport, visibilityReportPath } from "@xrio-dev/driver/test/VisibilityPage"
+} from "@xrio-ai/driver"
+import { visibilityPage, VisibilityReport, visibilityReportPath } from "@xrio-ai/driver/test/VisibilityPage"
 import {
   Clock,
   Duration,

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { Fetcher } from "@xrio-dev/engine"
-import { ArticleSite, engineLayer } from "@xrio-dev/engine/test/ArticleSite"
-import { listen } from "@xrio-dev/engine/test/Servers"
-import { timeScale } from "@xrio-dev/engine/test/TimeScale"
+import { Fetcher } from "@xrio-ai/engine"
+import { ArticleSite, engineLayer } from "@xrio-ai/engine/test/ArticleSite"
+import { listen } from "@xrio-ai/engine/test/Servers"
+import { timeScale } from "@xrio-ai/engine/test/TimeScale"
 import { Effect, Layer, Schema } from "effect"
 import { OpenApi } from "effect/http-api"
 import { createServer, type Server } from "node:http"

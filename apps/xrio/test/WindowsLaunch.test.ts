@@ -4,8 +4,8 @@
 // patches it, starts and stops: the driver's own tests do not run on Windows.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Browser } from "@xrio-dev/driver"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { Browser } from "@xrio-ai/driver"
+import { systemPath } from "@xrio-ai/engine/test/Paths"
 import { Effect, FileSystem } from "effect"
 import { writeFileSync } from "node:fs"
 import { win32 } from "node:path"

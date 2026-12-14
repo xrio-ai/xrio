@@ -5,7 +5,7 @@
   "description": "Clients of an Xrio Engine's REST API: one of Promises, and one of Effect",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xrio-dev/xrio.git"
+    "url": "git+https://github.com/xrio-ai/xrio.git"
   },
   "license": "MIT",
   "type": "module",

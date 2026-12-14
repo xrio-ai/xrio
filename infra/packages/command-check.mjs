@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Run by check-command.sh in a folder where the packed xrio package is
-// installed, under the name its manifest gives, `xrio-dev`: runs the
+// installed, under the name its manifest gives, `xrio-ai`: runs the
 // installed command, which is `xrio` whatever the package's name, as a user
 // would, with the browser given, against a site of its own on 127.0.0.1, and
 // exits 1, saying what failed, when any run does not give what it should:

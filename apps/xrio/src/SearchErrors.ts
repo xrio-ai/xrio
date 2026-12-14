@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Searcher } from "@xrio-dev/engine"
+import type { Searcher } from "@xrio-ai/engine"
 import { type ActionFailed, Internal, type InvalidRequest } from "xrio-contract"
 
 /**

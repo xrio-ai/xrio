@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { NodeFfi } from "@xrio-dev/engine"
+import { NodeFfi } from "@xrio-ai/engine"
 import { Config, Context, Effect, Option, Schema } from "effect"
 import { createRequire } from "node:module"
 import semver from "semver"

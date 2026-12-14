@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { listen } from "@xrio-dev/engine/test/Servers"
+import { listen } from "@xrio-ai/engine/test/Servers"
 import { Deferred, Effect, Layer, Redacted, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { createServer } from "node:http"

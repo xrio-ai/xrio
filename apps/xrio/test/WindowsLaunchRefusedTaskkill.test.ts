@@ -5,7 +5,7 @@
 // rest of this process.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Browser } from "@xrio-dev/driver"
+import { Browser } from "@xrio-ai/driver"
 import { Effect } from "effect"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { win32 } from "node:path"

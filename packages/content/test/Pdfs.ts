@@ -2,7 +2,7 @@
 // PDFs written for tests, byte by byte, so that each fixture states what it
 // holds: text runs placed as a word processor places them, a title and a
 // language, a page that is only an image, and encryption. The content
-// package exports this file as `@xrio-dev/content/test/Pdfs` for the Engine's
+// package exports this file as `@xrio-ai/content/test/Pdfs` for the Engine's
 // tests, which read the same PDFs through a browser: test code only.
 import { createCipheriv, createHash, randomBytes } from "node:crypto"
 import { constants, deflateRawSync, deflateSync } from "node:zlib"

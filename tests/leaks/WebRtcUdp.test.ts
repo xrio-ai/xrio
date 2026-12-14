@@ -17,9 +17,9 @@
  */
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, Page } from "@xrio-dev/driver"
-import { Guard, Relay } from "@xrio-dev/engine"
-import { personasHere } from "@xrio-dev/engine/test/Presenting"
+import { BrowserContext, Page } from "@xrio-ai/driver"
+import { Guard, Relay } from "@xrio-ai/engine"
+import { personasHere } from "@xrio-ai/engine/test/Presenting"
 import { Effect, Record, Schema } from "effect"
 import { createSocket } from "node:dgram"
 import { windowsSession } from "../persona/Sessions.ts"

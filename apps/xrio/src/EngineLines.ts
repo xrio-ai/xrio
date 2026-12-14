@@ -26,7 +26,7 @@
  *
  * @module
  */
-import type { Storage } from "@xrio-dev/engine"
+import type { Storage } from "@xrio-ai/engine"
 import { DateTime, Duration, Schema } from "effect"
 import { type EngineDescription, ReleaseCheckState } from "xrio-contract"
 import type { ReadDescription, UnknownReleaseCheck } from "./EngineAsked.ts"

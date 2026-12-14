@@ -3,9 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Engine, Storage } from "@xrio-dev/engine"
-import { findNewer, migrateAsNewer, readAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
-import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
+import { Engine, Storage } from "@xrio-ai/engine"
+import { findNewer, migrateAsNewer, readAsNewer, refusal } from "@xrio-ai/engine/test/NewerEngine"
+import { newStateDirectory } from "@xrio-ai/engine/test/Paths"
 import { Cause, Context, Effect, Exit, Layer, Option } from "effect"
 import { Internal, toErrorBody } from "xrio-contract"
 import { withRequestId } from "../src/RequestIds.ts"

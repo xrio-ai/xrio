@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Browser, BrowserContext, Page } from "@xrio-dev/driver"
+import { Browser, BrowserContext, Page } from "@xrio-ai/driver"
 import { type Duration, Effect, Schema } from "effect"
 import { randomUUID } from "node:crypto"
 import type { Persona, PersonaDisplay, PersonaLinuxDesktop } from "xrio-contract"

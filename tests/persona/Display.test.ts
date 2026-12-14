@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { type Browser, BrowserContext, Page } from "@xrio-dev/driver"
+import { type Browser, BrowserContext, Page } from "@xrio-ai/driver"
 import { Effect } from "effect"
 import type { PersonaDisplay } from "xrio-contract"
 import { skipAllWithoutPersonas } from "../PersonaSkips.ts"

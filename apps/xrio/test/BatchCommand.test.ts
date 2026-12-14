@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
-import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
-import { macosOnLinux } from "@xrio-dev/engine/test/OsRefusals"
+import { exportedAt, isolated, makeCollector } from "@xrio-ai/engine/test/Collector"
+import { macosOnLinux } from "@xrio-ai/engine/test/OsRefusals"
 import { Effect, FileSystem, Layer, Schema } from "effect"
 import { join } from "node:path"
 import { BatchResponse, EngineOutdated, ErrorBody, JobEventResponse } from "xrio-contract"

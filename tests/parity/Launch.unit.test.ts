@@ -3,9 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Browser, Connection } from "@xrio-dev/driver"
-import { makeFakeBrowser } from "@xrio-dev/driver/test/FakeBrowser"
-import { buildStandInsFirst, standInBrowser } from "@xrio-dev/driver/test/StandInBrowser"
+import { Browser, Connection } from "@xrio-ai/driver"
+import { makeFakeBrowser } from "@xrio-ai/driver/test/FakeBrowser"
+import { buildStandInsFirst, standInBrowser } from "@xrio-ai/driver/test/StandInBrowser"
 import {
   Cause,
   Clock,

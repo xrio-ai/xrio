@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Storage } from "@xrio-dev/engine"
+import { Storage } from "@xrio-ai/engine"
 import { Duration, Effect, Option, Schema } from "effect"
 import { Command } from "effect/cli"
 import { engineChallengePath, EngineChallengeResponse, engineStopPath, EngineStopResponse } from "xrio-contract"

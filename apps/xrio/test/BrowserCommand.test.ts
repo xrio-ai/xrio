@@ -3,20 +3,20 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { afterAll, assert, beforeEach, describe, it } from "@effect/vitest"
-import { AccessList, ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
+import { AccessList, ReleaseList, SessionPool, Storage } from "@xrio-ai/engine"
 import {
   type EntryJson,
   forVersion,
   libraryInto,
   unknownKey,
   unreadableOwnLibrary
-} from "@xrio-dev/engine/test/BuildFolder"
-import { icacls } from "@xrio-dev/engine/test/Icacls"
-import { buildEpoch, maxMindDb } from "@xrio-dev/engine/test/MaxMindDb"
-import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
-import { macExecutable } from "@xrio-dev/engine/test/ReleaseFiles"
-import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
+} from "@xrio-ai/engine/test/BuildFolder"
+import { icacls } from "@xrio-ai/engine/test/Icacls"
+import { buildEpoch, maxMindDb } from "@xrio-ai/engine/test/MaxMindDb"
+import { migrateAsNewer, refusal } from "@xrio-ai/engine/test/NewerEngine"
+import { systemPath } from "@xrio-ai/engine/test/Paths"
+import { macExecutable } from "@xrio-ai/engine/test/ReleaseFiles"
+import { makeTestKey, signedList, testKey, trusting } from "@xrio-ai/engine/test/ReleaseSigning"
 import {
   Cause,
   Clock,

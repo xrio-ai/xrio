@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { ReleaseList } from "@xrio-dev/engine"
+import { ReleaseList } from "@xrio-ai/engine"
 import { Deferred, Effect, Fiber, FileSystem, Layer, Result, Schema } from "effect"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"

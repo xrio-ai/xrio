@@ -507,7 +507,7 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
     const locationNotice = readFileSync(join(checkout, "apps/xrio/LOCATION_DATABASE_NOTICE.txt"), "utf8")
     for (const [name, text] of Object.entries({ ...packageFiles, "LOCATION_DATABASE_NOTICE.txt": locationNotice })) {
       put(join("package", "package", name), text)
-      put(join("image", "root", "opt/xrio/lib/node_modules/xrio-dev", name), text)
+      put(join("image", "root", "opt/xrio/lib/node_modules/xrio-ai", name), text)
     }
     for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt", "cmaps/LICENSE"]) {
       put(join("image", "root", "licenses", "xrio", name), readFileSync(pathOf("package", "package", name)))
@@ -650,15 +650,15 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
       name: "an image whose installed package holds the Widevine download, beside a clean packed package",
       breaks: () =>
         put(
-          "image/root/opt/xrio/lib/node_modules/xrio-dev/dist/main.js",
+          "image/root/opt/xrio/lib/node_modules/xrio-ai/dist/main.js",
           "fetch(\"https://update.googleapis.com/service/update2/json\")\n"
         ),
-      says: () => "the image's /opt/xrio/lib/node_modules/xrio-dev holds the Widevine download, which no image may"
+      says: () => "the image's /opt/xrio/lib/node_modules/xrio-ai holds the Widevine download, which no image may"
     },
     {
       name: "an image whose installed package cannot be copied out of it",
-      breaks: () => program("usr/bin/tar", "echo 'tar: xrio-dev: Cannot open' >&2; exit 2"),
-      says: () => "/opt/xrio/lib/node_modules/xrio-dev cannot be copied out of the image: tar: xrio-dev: Cannot open"
+      breaks: () => program("usr/bin/tar", "echo 'tar: xrio-ai: Cannot open' >&2; exit 2"),
+      says: () => "/opt/xrio/lib/node_modules/xrio-ai cannot be copied out of the image: tar: xrio-ai: Cannot open"
     },
     {
       name: "an image without Xvfb",
@@ -683,13 +683,13 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
     },
     {
       name: "an image without the character maps' license in the package's folder",
-      breaks: () => rmSync(pathOf("image/root/opt/xrio/lib/node_modules/xrio-dev/cmaps/LICENSE")),
-      says: () => "the image has no /opt/xrio/lib/node_modules/xrio-dev/cmaps/LICENSE"
+      breaks: () => rmSync(pathOf("image/root/opt/xrio/lib/node_modules/xrio-ai/cmaps/LICENSE")),
+      says: () => "the image has no /opt/xrio/lib/node_modules/xrio-ai/cmaps/LICENSE"
     },
     {
       name: "an image whose package NOTICE is not the packed package's",
-      breaks: () => put("image/root/opt/xrio/lib/node_modules/xrio-dev/NOTICE", "Another notice.\n"),
-      says: () => `/opt/xrio/lib/node_modules/xrio-dev/NOTICE is not package/NOTICE of ${packed()}`
+      breaks: () => put("image/root/opt/xrio/lib/node_modules/xrio-ai/NOTICE", "Another notice.\n"),
+      says: () => `/opt/xrio/lib/node_modules/xrio-ai/NOTICE is not package/NOTICE of ${packed()}`
     },
     {
       name: "a browser whose resource pack holds no credits",

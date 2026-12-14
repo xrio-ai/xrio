@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Batcher, Crawler, JobQueue, Jobs, Storage } from "@xrio-dev/engine"
-import { crawlWebhooks } from "@xrio-dev/engine/test/CrawlWebhooks"
+import { Batcher, Crawler, JobQueue, Jobs, Storage } from "@xrio-ai/engine"
+import { crawlWebhooks } from "@xrio-ai/engine/test/CrawlWebhooks"
 import { Effect, Exit, Fiber, Layer, Redacted, Schema, Stream, Tracer } from "effect"
 import { HttpServer } from "effect/http"
 import { createConnection, type Socket } from "node:net"

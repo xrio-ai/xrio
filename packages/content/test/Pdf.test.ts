@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, beforeEach, describe, it, layer } from "@effect/vitest"
-import { childrenOf, endsWithin, idleProcess, startOf, stillStarted } from "@xrio-dev/driver/test/Processes"
+import { childrenOf, endsWithin, idleProcess, startOf, stillStarted } from "@xrio-ai/driver/test/Processes"
 import {
   Cause,
   Clock,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import { type Connection, Seccomp } from "@xrio-dev/driver"
-import { startOf } from "@xrio-dev/driver/test/Processes"
+import { type Connection, Seccomp } from "@xrio-ai/driver"
+import { startOf } from "@xrio-ai/driver/test/Processes"
 import { Effect } from "effect"
 
 /**

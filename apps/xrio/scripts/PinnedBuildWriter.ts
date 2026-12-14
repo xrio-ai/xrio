@@ -7,7 +7,7 @@
  * It reads that text, not the list as served, since a signature it does not
  * check would vouch for nothing, and the release's own list is what it pins.
  */
-import { ReleaseList, SessionPool } from "@xrio-dev/engine"
+import { ReleaseList, SessionPool } from "@xrio-ai/engine"
 import { Effect, FileSystem, Result, Schema } from "effect"
 import type * as PinnedBuild from "../src/PinnedBuild.ts"
 

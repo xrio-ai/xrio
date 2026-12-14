@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Engine, Relay, ReleaseList, Site, Telemetry } from "@xrio-dev/engine"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { Engine, Relay, ReleaseList, Site, Telemetry } from "@xrio-ai/engine"
+import { systemPath } from "@xrio-ai/engine/test/Paths"
 import { Ajv2020 } from "ajv/dist/2020.js"
 import { ConfigProvider, Effect, FileSystem, Metric, Option, Redacted, Result, Schema } from "effect"
 import { Command } from "effect/cli"

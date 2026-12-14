@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { AccessList, WindowsEntryCalls } from "@xrio-dev/engine"
+import { AccessList, WindowsEntryCalls } from "@xrio-ai/engine"
 import { Effect, FileSystem } from "effect"
 import { resolve, sep } from "node:path"
 

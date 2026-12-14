@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Engine } from "@xrio-dev/engine"
+import { Engine } from "@xrio-ai/engine"
 import { Cause, Effect } from "effect"
 import { randomUUID } from "node:crypto"
 import { Internal, toErrorBody, type XrioError } from "xrio-contract"

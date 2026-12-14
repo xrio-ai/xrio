@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
-import { personasHere } from "@xrio-dev/engine/test/Presenting"
+import { personasHere } from "@xrio-ai/engine/test/Presenting"
 import { Effect } from "effect"
 import { beforeEach, inject } from "vitest"
 import { type PersonaRegression, skipReason } from "./NoPersona.ts"

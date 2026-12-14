@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { signalDescendant } from "@xrio-dev/engine/test/Signals"
+import { signalDescendant } from "@xrio-ai/engine/test/Signals"
 
 /**
  * How many steps below the browser's own process its network service may be,

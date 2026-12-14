@@ -108,7 +108,7 @@ def browser_source(identity):
     if browser["pin"] is None:
         return None
     version = re.escape(browser["pin"]["version"])
-    prefix = "https://github.com/xrio-dev/xrio/releases"
+    prefix = "https://github.com/xrio-ai/xrio/releases"
     release = re.escape(prefix + "/download/")
     archive = rf"xrio-browser-{version}-linux-x64\.tar\.xz"
     match = re.fullmatch(rf"{release}(browser-{version}(?:-[0-9]+)?)/{archive}", browser["download"] or "")

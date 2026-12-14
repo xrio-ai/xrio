@@ -9,7 +9,7 @@
 #
 # Changesets plans the release from every pending note, `changeset status`,
 # and release-plan.mjs reads the version the plan gives the release's own
-# fixed group, the one that holds xrio-dev. When the plan moves none of its
+# fixed group, the one that holds xrio-ai. When the plan moves none of its
 # packages, as with no note or only empty ones, there is no release: it says
 # so, changes nothing and writes no file. Otherwise `changeset version`
 # writes the release: the group's packages at that version, their

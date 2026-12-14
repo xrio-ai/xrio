@@ -3,8 +3,8 @@
 // `xrio` makes, a decoy taskkill.exe, a browser that never answers and
 // starts a child, and stand-ins for node:ffi as the patched process spawner
 // loads it to read the system folder.
-import { Browser } from "@xrio-dev/driver"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { Browser } from "@xrio-ai/driver"
+import { systemPath } from "@xrio-ai/engine/test/Paths"
 import { Duration, Effect } from "effect"
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { mkdir, mkdtemp, rm } from "node:fs/promises"

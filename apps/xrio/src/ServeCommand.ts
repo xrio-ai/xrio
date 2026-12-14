@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Engine, SessionPool, Storage } from "@xrio-dev/engine"
+import { Engine, SessionPool, Storage } from "@xrio-ai/engine"
 import { Config, Deferred, Duration, Effect, FileSystem, Layer, Option, Path, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"

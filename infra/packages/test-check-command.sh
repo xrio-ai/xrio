@@ -25,10 +25,10 @@
 # server, or the SHA-256 of Widevine's key, as only the Widevine download
 # does; a dependency of any kind, a script run at
 # install, a command that is the source's rather than the bundle's, or a name
-# other than `xrio-dev`, the one it is published under. Each is the packed
+# other than `xrio-ai`, the one it is published under. Each is the packed
 # package with its manifest, or its files, changed. And the package as it is
 # fails where it cannot be unpacked to be read. Then the package installs and
-# runs, on Node at its floor, as `xrio-dev`, given by a relative path: its
+# runs, on Node at its floor, as `xrio-ai`, given by a relative path: its
 # command is `xrio`, and `xrio --version` and `xrio browser path` pass, while
 # the fetches fail, given a browser that is not there. And the whole check
 # refuses to run without a browser to run the command with.
@@ -195,8 +195,8 @@ cases=(
   'optional-dependency|manifest.optionalDependencies = { "@napi-rs/canvas": "1.0.13" }|the package declares optionalDependencies: @napi-rs/canvas|'
   'install-script|manifest.scripts = { postinstall: "node dist/main.js" }|the package runs a script at install: postinstall|'
   'source-command|manifest.bin = { xrio: "./src/main.ts" }|the command is ./src/main.ts, not ./dist/main.js|'
-  'unlisted-name|manifest.name = "xrio"|the package is named xrio, which is not a name it may be published under: xrio-dev, xrio-contract, xrio-sdk|'
-  'another-package-name|manifest.name = "xrio-sdk"|the package of apps/xrio is named xrio-sdk, not xrio-dev|'
+  'unlisted-name|manifest.name = "xrio"|the package is named xrio, which is not a name it may be published under: xrio-ai, xrio-contract, xrio-sdk|'
+  'another-package-name|manifest.name = "xrio-sdk"|the package of apps/xrio is named xrio-sdk, not xrio-ai|'
   'location-notice-missing||the package lacks package/LOCATION_DATABASE_NOTICE.txt|rm LOCATION_DATABASE_NOTICE.txt'
   'credit-missing||package/LOCATION_DATABASE_NOTICE.txt does not give: IP Geolocation by DB-IP (https://db-ip.com)|sed -i "/IP Geolocation by DB-IP/d" LOCATION_DATABASE_NOTICE.txt'
   'license-link-missing||package/LOCATION_DATABASE_NOTICE.txt does not give: https://creativecommons.org/licenses/by/4.0/|sed -i "/creativecommons/d" LOCATION_DATABASE_NOTICE.txt'
@@ -238,23 +238,23 @@ expected='the package cannot be unpacked to read its code and its skill file'
 says unpack "$fixture/unpack.log" "$expected" 'the check of the xrio package that cannot be unpacked'
 echo "ok: a package that cannot be unpacked to be read fails the check, which says: $expected"
 
-# Installed and run on Node at its floor, as `xrio-dev`, the name it is published under. The browser is a path no
+# Installed and run on Node at its floor, as `xrio-ai`, the name it is published under. The browser is a path no
 # browser is at: `xrio browser path` only names it, and each fetch fails, which shows the check runs them. The packed
 # file is given by a path relative to the folder the check starts in, which npm would read from the install's own
 # folder unless the check made it full.
 floor="$(node_floor "$root/apps/xrio")"
-[[ $(packed_manifest "$command" '["name"]') == xrio-dev ]] || fail "the command's package is not packed as xrio-dev"
+[[ $(packed_manifest "$command" '["name"]') == xrio-ai ]] || fail "the command's package is not packed as xrio-ai"
 cp "$command" "$fixture/installed.tgz"
 if (cd "$fixture" && XRIO_BROWSER_PATH="$fixture/no-browser" bash "$here/check-command.sh" --installed installed.tgz \
   "node@runtime:$floor") > "$fixture/installed.log" 2>&1; then
   cat "$fixture/installed.log"
   fail "the command's package passes the check with no browser"
 fi
-for expected in "== xrio-dev on node@runtime:$floor" "ok: xrio --version" "ok: xrio browser path" \
+for expected in "== xrio-ai on node@runtime:$floor" "ok: xrio --version" "ok: xrio browser path" \
   "FAIL: xrio fetch of an article, in http mode"; do
-  says installed "$fixture/installed.log" "$expected" "the command's package installed as xrio-dev"
+  says installed "$fixture/installed.log" "$expected" "the command's package installed as xrio-ai"
 done
-echo "ok: the command's package installed as xrio-dev runs xrio --version and xrio browser path, and tries each fetch"
+echo "ok: the command's package installed as xrio-ai runs xrio --version and xrio browser path, and tries each fetch"
 
 # Without a browser, the whole check stops before it packs anything.
 if env -u XRIO_BROWSER_PATH bash "$here/check-command.sh" > "$fixture/no-browser.log" 2>&1; then

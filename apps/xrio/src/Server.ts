@@ -14,7 +14,7 @@ import {
   type ReleaseCheck,
   type Searcher,
   type SessionPool
-} from "@xrio-dev/engine"
+} from "@xrio-ai/engine"
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema, type Types } from "effect"
 import {
   HttpEffect,

@@ -31,19 +31,19 @@ DATABASE_SUM = hashlib.sha256(DATABASE).hexdigest()
 DOWNLOAD = gzip.compress(DATABASE, mtime=0)
 DOWNLOAD_SUM = hashlib.sha256(DOWNLOAD).hexdigest()
 
-PACKAGE_JSON = "opt/xrio/lib/node_modules/xrio-dev/package.json"
-PIN = "opt/xrio/lib/node_modules/xrio-dev/pinned-build.json"
+PACKAGE_JSON = "opt/xrio/lib/node_modules/xrio-ai/package.json"
+PIN = "opt/xrio/lib/node_modules/xrio-ai/pinned-build.json"
 DATABASE_PATH = "opt/xrio/dbip-city-lite.mmdb"
 
 
 def labels(**changes):
     values = {
         "org.opencontainers.image.revision": COMMIT,
-        "org.opencontainers.image.source": "https://github.com/xrio-dev/xrio",
+        "org.opencontainers.image.source": "https://github.com/xrio-ai/xrio",
         "org.opencontainers.image.licenses": "AGPL-3.0-only",
-        "com.xrio.source.ghcr": "ghcr.io/xrio-dev/xrio:0.1.0-source",
+        "com.xrio.source.ghcr": "ghcr.io/xrio-ai/xrio:0.1.0-source",
         "com.xrio.source.docker-hub": "docker.io/xriodev/xrio:0.1.0-source",
-        "com.xrio.source.release": "https://github.com/xrio-dev/xrio/releases/download/v0.1.0/xrio-image-0.1.0-source.tar.xz",
+        "com.xrio.source.release": "https://github.com/xrio-ai/xrio/releases/download/v0.1.0/xrio-image-0.1.0-source.tar.xz",
         "com.xrio.package.sha256": PACKAGE_SUM,
         "com.xrio.browser-archive.sha256": BROWSER_SUM,
         "com.xrio.location-database.sha256": DATABASE_SUM,
@@ -63,7 +63,7 @@ def pin(**changes):
     return {key: value for key, value in values.items() if value is not None}
 
 
-def package(version=VERSION, name="xrio-dev"):
+def package(version=VERSION, name="xrio-ai"):
     return json.dumps({"name": name, "version": version}).encode()
 
 
@@ -279,10 +279,10 @@ class CheckArchive(unittest.TestCase):
                     self.refused(archive(self.folder.name, config_labels=labels(**{label: value})), f"label {label} names no SHA-256")
 
     def test_refuses_another_version_or_package(self):
-        self.refused(archive(self.folder.name), "not xrio-dev 0.2.0", version="0.2.0")
+        self.refused(archive(self.folder.name), "not xrio-ai 0.2.0", version="0.2.0")
         layers = release_layers()
         layers[1] = layer({PACKAGE_JSON: package(name="xrio-sdk"), PIN: json.dumps(pin()).encode()})
-        self.refused(archive(self.folder.name, layers), "is xrio-sdk 0.1.0, not xrio-dev 0.1.0")
+        self.refused(archive(self.folder.name, layers), "is xrio-sdk 0.1.0, not xrio-ai 0.1.0")
 
     def test_refuses_an_image_that_is_not_one_for_linux_amd64(self):
         self.refused(archive(self.folder.name, architecture="arm64"), "is for linux/arm64, not linux/amd64")
@@ -371,7 +371,7 @@ class CheckArchive(unittest.TestCase):
         layers = release_layers() + [layer({DATABASE_PATH: b"replaced"})]
         self.refused(archive(self.folder.name, layers), "the image's location database has the SHA-256")
         # A whiteout removes the file, and an opaque folder everything in it.
-        for whiteout in ("opt/xrio/lib/node_modules/xrio-dev/.wh.pinned-build.json", "opt/xrio/lib/.wh..wh..opq"):
+        for whiteout in ("opt/xrio/lib/node_modules/xrio-ai/.wh.pinned-build.json", "opt/xrio/lib/.wh..wh..opq"):
             with self.subTest(whiteout=whiteout):
                 layers = release_layers() + [layer({whiteout: b""})]
                 reason = "pins no build" if whiteout.endswith("json") else "holds no /" + PACKAGE_JSON
@@ -383,7 +383,7 @@ class CheckArchive(unittest.TestCase):
         check_archive.check(str(archive(self.folder.name, layers)), COMMIT, VERSION)
 
     def test_a_later_layer_that_puts_no_folder_above_a_file_removes_it(self):
-        package_folder = "opt/xrio/lib/node_modules/xrio-dev"
+        package_folder = "opt/xrio/lib/node_modules/xrio-ai"
         # A link in place of the package's folder hides what lower layers hold in it.
         layers = release_layers() + [layer({package_folder: ("link", "/tmp/elsewhere")})]
         self.refused(archive(self.folder.name, layers), "holds no /" + PACKAGE_JSON)
@@ -405,7 +405,7 @@ class CheckArchive(unittest.TestCase):
         # A whiteout of the link leaves a later layer's files readable.
         layers = release_layers() + [
             layer({package_folder: ("link", "/tmp/elsewhere")}),
-            layer({"opt/xrio/lib/node_modules/.wh.xrio-dev": b"", PACKAGE_JSON: package(), PIN: json.dumps(pin()).encode()}),
+            layer({"opt/xrio/lib/node_modules/.wh.xrio-ai": b"", PACKAGE_JSON: package(), PIN: json.dumps(pin()).encode()}),
         ]
         check_archive.check(str(archive(self.folder.name, layers)), COMMIT, VERSION)
 

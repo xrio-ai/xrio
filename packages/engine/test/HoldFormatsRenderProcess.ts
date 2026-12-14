@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { workerScript } from "@xrio-dev/content/Files"
+import { workerScript } from "@xrio-ai/content/Files"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { existsSync } from "node:fs"

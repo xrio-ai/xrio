@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Browser, BrowserContext, type Connection, Page } from "@xrio-dev/driver"
-import { Guard, Relay, SessionPool } from "@xrio-dev/engine"
+import { Browser, BrowserContext, type Connection, Page } from "@xrio-ai/driver"
+import { Guard, Relay, SessionPool } from "@xrio-ai/engine"
 import { ByteSize, Duration, Effect, Exit, FileSystem, Layer, Option, Schema, Scope, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { createServer } from "node:net"

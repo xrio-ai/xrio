@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { CallerText } from "@xrio-dev/driver"
+import { CallerText } from "@xrio-ai/driver"
 import { Effect, Option, Schema } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { Format, InvalidRequest, Mode, PersonaOs, type WaitCondition, type XrioError } from "xrio-contract"

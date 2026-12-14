@@ -17,7 +17,7 @@
  * copied module is (`WidevineFolder.putInPlace`), so that a browser starting
  * meanwhile finds the module whole or not at all.
  */
-import { ReleaseList } from "@xrio-dev/engine"
+import { ReleaseList } from "@xrio-ai/engine"
 import { Context, Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"

@@ -9,7 +9,7 @@
 # CHROMIUM_SRC is the `src` directory of a Chromium checkout at the version in
 # browser/chromium_version.txt, with or without our patches. OUT_DIR defaults
 # to packages/driver/protocol in the repository this directory belongs to.
-# Afterwards, run `pnpm --filter @xrio-dev/driver generate:protocol`.
+# Afterwards, run `pnpm --filter @xrio-ai/driver generate:protocol`.
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"

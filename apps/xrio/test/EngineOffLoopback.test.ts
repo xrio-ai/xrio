@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Storage } from "@xrio-dev/engine"
-import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
+import { Storage } from "@xrio-ai/engine"
+import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
 import { Duration, Effect, Redacted, Schedule, Schema } from "effect"
 import { spawn, spawnSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"

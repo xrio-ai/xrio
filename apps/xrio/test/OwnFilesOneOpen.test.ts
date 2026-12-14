@@ -6,9 +6,9 @@
 // reader called before reading the name and the one-handle reader does not.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { SessionPool, Storage } from "@xrio-dev/engine"
-import { icacls } from "@xrio-dev/engine/test/Icacls"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { SessionPool, Storage } from "@xrio-ai/engine"
+import { icacls } from "@xrio-ai/engine/test/Icacls"
+import { systemPath } from "@xrio-ai/engine/test/Paths"
 import { Effect, Exit, FileSystem, Option } from "effect"
 import { renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { win32 } from "node:path"

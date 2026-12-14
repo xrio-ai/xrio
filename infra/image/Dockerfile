@@ -64,7 +64,7 @@ RUN set -eu; \
   echo "${NODE_BINARY_SHA256}  /opt/node/bin/node" | sha256sum -c -; \
   echo "${NODE_LICENSE_SHA256}  /opt/node/LICENSE" | sha256sum -c -; \
   npm install --global --prefix /opt/xrio --ignore-scripts --no-audit --no-fund /tmp/xrio.tgz; \
-  package=/opt/xrio/lib/node_modules/xrio-dev; \
+  package=/opt/xrio/lib/node_modules/xrio-ai; \
   install -d /licenses/xrio; \
   install -m 0644 "$package/LICENSE" "$package/NOTICE" "$package/THIRD_PARTY_NOTICES.txt" /licenses/xrio/; \
   if [ -d "$package/cmaps" ]; then install -D -m 0644 "$package/cmaps/LICENSE" /licenses/xrio/cmaps/LICENSE; fi; \
@@ -111,7 +111,7 @@ COPY --from=browser /opt/xrio/browser/LICENSE /opt/xrio/browser/NOTICE /opt/xrio
 COPY --from=node /licenses/xrio/ /licenses/xrio/
 # The location database's credit, which its license asks to go wherever it
 # does, from the package that carries it.
-COPY --from=node /opt/xrio/lib/node_modules/xrio-dev/LOCATION_DATABASE_NOTICE.txt /licenses/LOCATION_DATABASE_NOTICE.txt
+COPY --from=node /opt/xrio/lib/node_modules/xrio-ai/LOCATION_DATABASE_NOTICE.txt /licenses/LOCATION_DATABASE_NOTICE.txt
 # Executable in the build context, whose modes COPY keeps.
 COPY start.sh /usr/local/bin/xrio-start
 
@@ -146,11 +146,11 @@ ARG BROWSER_ARCHIVE_SHA256
 ARG LOCATION_DATABASE_SHA256
 ARG LOCATION_DATABASE_DOWNLOAD_SHA256
 LABEL org.opencontainers.image.revision="${XRIO_REVISION}" \
-  org.opencontainers.image.source="https://github.com/xrio-dev/xrio" \
+  org.opencontainers.image.source="https://github.com/xrio-ai/xrio" \
   org.opencontainers.image.licenses="AGPL-3.0-only" \
-  com.xrio.source.ghcr="ghcr.io/xrio-dev/xrio:${XRIO_VERSION}-source" \
+  com.xrio.source.ghcr="ghcr.io/xrio-ai/xrio:${XRIO_VERSION}-source" \
   com.xrio.source.docker-hub="docker.io/xriodev/xrio:${XRIO_VERSION}-source" \
-  com.xrio.source.release="https://github.com/xrio-dev/xrio/releases/download/v${XRIO_VERSION}/xrio-image-${XRIO_VERSION}-source.tar.xz" \
+  com.xrio.source.release="https://github.com/xrio-ai/xrio/releases/download/v${XRIO_VERSION}/xrio-image-${XRIO_VERSION}-source.tar.xz" \
   com.xrio.package.sha256="${XRIO_PACKAGE_SHA256}" \
   com.xrio.browser-archive.sha256="${BROWSER_ARCHIVE_SHA256}" \
   com.xrio.location-database.sha256="${LOCATION_DATABASE_SHA256}" \

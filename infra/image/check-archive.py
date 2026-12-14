@@ -11,7 +11,7 @@ is, and before anything else is done with the archive.
 It refuses an archive that is not one image for linux/amd64; whose labels
 (the Dockerfile's last step, from build.sh's build-args) name another commit
 than <commit>, or no SHA-256 of an input; whose xrio package is not
-xrio-dev at <version>; whose package pins no build of Xrio Browser, as a
+xrio-ai at <version>; whose package pins no build of Xrio Browser, as a
 release's does, or a pin without the build's version and its Linux
 download's build and SHA-256, or one that names a browser archive other
 than the one the labels name, which a step of the Dockerfile checked its
@@ -45,7 +45,7 @@ from pathlib import Path, PurePosixPath
 from image_source import check_bundle, pins, write_bundle
 from ubuntu_source import SourceError, digest_of, installed_packages
 
-PACKAGE = PurePosixPath("opt/xrio/lib/node_modules/xrio-dev")
+PACKAGE = PurePosixPath("opt/xrio/lib/node_modules/xrio-ai")
 PACKAGE_JSON = PACKAGE / "package.json"
 PIN = PACKAGE / "pinned-build.json"
 DATABASE = PurePosixPath("opt/xrio/dbip-city-lite.mmdb")
@@ -55,7 +55,7 @@ NODE_EXECUTABLE = PurePosixPath("usr/local/bin/node")
 PLATFORM = "linux-x64"
 
 REVISION_LABEL = "org.opencontainers.image.revision"
-REPOSITORY = "https://github.com/xrio-dev/xrio"
+REPOSITORY = "https://github.com/xrio-ai/xrio"
 SUM_LABELS = {
     "package": "com.xrio.package.sha256",
     "browser archive": "com.xrio.browser-archive.sha256",
@@ -256,12 +256,12 @@ def check(path, commit, version, unpinned=False, release_list=None, sha256_file=
             wanted.extend([DPKG_STATUS, NODE_EXECUTABLE, UBUNTU_KEYRING])
         where = find_files(archive, layers, wanted)
         package = read_json(archive, where[PACKAGE_JSON], PACKAGE_JSON)
-        if package.get("name") != "xrio-dev" or package.get("version") != version:
-            raise Refused(f"the image's package is {package.get('name')} {package.get('version')}, not xrio-dev {version}")
+        if package.get("name") != "xrio-ai" or package.get("version") != version:
+            raise Refused(f"the image's package is {package.get('name')} {package.get('version')}, not xrio-ai {version}")
         source_labels = {
             "org.opencontainers.image.source": REPOSITORY,
             "org.opencontainers.image.licenses": "AGPL-3.0-only",
-            "com.xrio.source.ghcr": f"ghcr.io/xrio-dev/xrio:{version}-source",
+            "com.xrio.source.ghcr": f"ghcr.io/xrio-ai/xrio:{version}-source",
             "com.xrio.source.docker-hub": f"docker.io/xriodev/xrio:{version}-source",
             "com.xrio.source.release": f"{REPOSITORY}/releases/download/v{version}/xrio-image-{version}-source.tar.xz",
         }
@@ -328,7 +328,7 @@ def check(path, commit, version, unpinned=False, release_list=None, sha256_file=
     lines = [
         f"{archive_sum}  the archive",
         f"config sha256:{config_sum}",
-        f"commit {commit}, xrio-dev {version}, Xrio Browser {browser if pinned else 'not pinned'}",
+        f"commit {commit}, xrio-ai {version}, Xrio Browser {browser if pinned else 'not pinned'}",
         f"browser archive {sums['browser archive']}, {whose}",
         f"location database download {sums['location database download']}, {whose}",
         f"location database {database_sum}, {database_size} bytes, unpacked from it",

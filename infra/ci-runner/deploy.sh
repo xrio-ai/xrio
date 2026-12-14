@@ -25,7 +25,7 @@ if [[ "${1:-}" == "--register" ]]; then
   shift
 fi
 readonly host="${1:?usage: deploy.sh [--register] <ssh-host>}"
-readonly repo="xrio-dev/xrio"
+readonly repo="xrio-ai/xrio"
 readonly remote_dir="xrio/infra/ci-runner"
 readonly runners=10
 

@@ -3,19 +3,19 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Content } from "@xrio-dev/content"
-import { Engine, Guard, LocationDatabase, Relay, SessionPool, Storage, Telemetry } from "@xrio-dev/engine"
-import { exportedAt, makeCollector } from "@xrio-dev/engine/test/Collector"
-import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
-import { findNewer, refusal as newerRefusal } from "@xrio-dev/engine/test/NewerEngine"
-import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
+import { Content } from "@xrio-ai/content"
+import { Engine, Guard, LocationDatabase, Relay, SessionPool, Storage, Telemetry } from "@xrio-ai/engine"
+import { exportedAt, makeCollector } from "@xrio-ai/engine/test/Collector"
+import { maxMindDb, temporaryFile } from "@xrio-ai/engine/test/MaxMindDb"
+import { findNewer, refusal as newerRefusal } from "@xrio-ai/engine/test/NewerEngine"
+import { newStateDirectory } from "@xrio-ai/engine/test/Paths"
 import {
   type Answer,
   echoing,
   makeStandInBrowser,
   Refusal,
   type StandInBrowser
-} from "@xrio-dev/engine/test/StandInBrowser"
+} from "@xrio-ai/engine/test/StandInBrowser"
 import {
   Context,
   Deferred,

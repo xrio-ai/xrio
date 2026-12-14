@@ -135,7 +135,7 @@ fails_check unread-size "$fixture/unread-size.tgz" "the archive's header at byte
 broken_contract not-mit "manifest.license = 'AGPL-3.0-only'" '' 'xrio-contract: its license is AGPL-3.0-only, not MIT'
 broken_contract not-ours "manifest.name = 'xrio-elsewhere'" '' 'xrio-elsewhere: no package of the workspace has this name'
 broken_contract unlisted-name "manifest.name = 'xrio-engine'" '' \
-  'the package is named xrio-engine, which is not a name it may be published under: xrio-dev, xrio-contract, xrio-sdk'
+  'the package is named xrio-engine, which is not a name it may be published under: xrio-ai, xrio-contract, xrio-sdk'
 # Checked against the folder it is packed from: given by the link pnpm makes to it in the SDK's node_modules, the
 # contract passes, and packed under the SDK's name, it fails.
 bash "$here/check-packed.sh" --packed-from "$root/packages/sdk/node_modules/xrio-contract" "$contract" \
@@ -161,8 +161,8 @@ says misnamed "$fixture/misnamed.log" "$expected" 'the check of the contract aga
 echo "ok: misnamed fails the check against its folder, which says: $expected"
 broken_contract other-version "manifest.peerDependencies = { effect: 'file:../engine' }" '' \
   'xrio-contract: its peerDependencies give effect as "file:../engine", while the workspace installs'
-broken_contract dependency-off-the-list "manifest.dependencies = { '@xrio-dev/engine': '0.0.0' }" '' \
-  'xrio-contract: its dependencies give @xrio-dev/engine, which declares no license, or is not installed'
+broken_contract dependency-off-the-list "manifest.dependencies = { '@xrio-ai/engine': '0.0.0' }" '' \
+  'xrio-contract: its dependencies give @xrio-ai/engine, which declares no license, or is not installed'
 # Its imports.
 broken_contract undeclared-import '' "echo 'import \"xrio-sdk\"' >> dist/index.js" \
   "xrio-contract's package.json does not declare \`xrio-sdk\`"

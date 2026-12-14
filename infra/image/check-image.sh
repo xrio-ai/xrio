@@ -11,7 +11,7 @@
 # - the image runs as a user named by a number other than 0, root's, so that
 #   a runtime can tell it is not root;
 # - prlimit, tar, Xvfb, tini, node and xrio are on its PATH;
-# - the xrio package installed in it, /opt/xrio/lib/node_modules/xrio-dev,
+# - the xrio package installed in it, /opt/xrio/lib/node_modules/xrio-ai,
 #   copied out of it with its tar, holds nothing of the Widevine download
 #   either, whatever the packed package given holds;
 # - the image holds the license text of each thing the Dockerfile puts in it,
@@ -167,7 +167,7 @@ in_image "echo '$node_license  /licenses/node/LICENSE' | sha256sum -c --quiet -"
 holds /licenses/LOCATION_DATABASE_NOTICE.txt "$root/apps/xrio/LOCATION_DATABASE_NOTICE.txt" \
   "apps/xrio/LOCATION_DATABASE_NOTICE.txt as this checkout holds it"
 
-package=/opt/xrio/lib/node_modules/xrio-dev
+package=/opt/xrio/lib/node_modules/xrio-ai
 # The package installed in the image, whole, as its own tar writes it: no
 # image carries the Widevine download, whatever the packed package given
 # holds, which the image is compared with by its notices alone.

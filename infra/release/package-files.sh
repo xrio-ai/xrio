@@ -14,7 +14,7 @@
 # 1. The Changesets changelogs of the released group have a section for
 #    <version>, with at least one release note across the group. The workflow
 #    gives --workspace <checkout> to find the group's changelogs.
-# 2. Each package's manifest gives <version>: xrio-dev's, xrio-contract's
+# 2. Each package's manifest gives <version>: xrio-ai's, xrio-contract's
 #    and xrio-sdk's package.json, and the Python SDK's pyproject.toml.
 # 3. A published browser release's list passes check-published-list.ts, as
 #    the release-list branch's writer holds one: signed by a key this
@@ -22,10 +22,10 @@
 #    the browser tag's version with its files in that release. A draft's
 #    list, a rehearsal's, is signed with a key thrown away, so only
 #    pin-release.sh's reading of its text holds it.
-# 4. Each npm package built and packed as pack.sh says, xrio-dev's build
+# 4. Each npm package built and packed as pack.sh says, xrio-ai's build
 #    given the list's text, and each packed file passing the checks CI runs
 #    on it, check-command.sh's and check-packed.sh's, which hold its files,
-#    manifest and name, its packed manifest at <version>; xrio-dev holding
+#    manifest and name, its packed manifest at <version>; xrio-ai holding
 #    pinned-build.json, of the list's first build.
 # 5. The Python SDK, xrio, built by uv as a wheel and a source archive of
 #    <version>, by their names, which twine checks as PyPI would.
@@ -87,16 +87,16 @@ fi
 # 4. The npm packages, each packed into a folder of its own under work.
 mkdir "$work/xrio" "$work/contract" "$work/sdk"
 command=$(pack_package "$root/apps/xrio" "$work/xrio" --release-list "$pin/release-list.unsigned.json") ||
-  die "xrio-dev cannot be built and packed with the list of $browser_tag"
+  die "xrio-ai cannot be built and packed with the list of $browser_tag"
 contract=$(pack_package "$root/packages/contract" "$work/contract") || die "xrio-contract cannot be built and packed"
 sdk=$(pack_package "$root/packages/sdk" "$work/sdk") || die "xrio-sdk cannot be built and packed"
-bash "$root/infra/packages/check-command.sh" --packed "$command" || die "the packed xrio-dev is refused"
+bash "$root/infra/packages/check-command.sh" --packed "$command" || die "the packed xrio-ai is refused"
 bash "$root/infra/packages/check-packed.sh" --packed-from "$root/packages/contract" "$contract" ||
   die "the packed xrio-contract is refused"
 bash "$root/infra/packages/check-packed.sh" --packed-from "$root/packages/sdk" "$sdk" || die "the packed xrio-sdk is refused"
 pinned=$(tar -xzOf "$command" package/pinned-build.json | json 'return value.version') ||
-  die "the packed xrio-dev holds no pin"
-[[ $pinned == "$browser_version" ]] || die "the packed xrio-dev pins $pinned, not $browser_version"
+  die "the packed xrio-ai holds no pin"
+[[ $pinned == "$browser_version" ]] || die "the packed xrio-ai pins $pinned, not $browser_version"
 for packed in "$command" "$contract" "$sdk"; do
   manifest=$(tar -xzOf "$packed" package/package.json | json 'return value.name + " " + value.version') ||
     die "${packed##*/} has no manifest"

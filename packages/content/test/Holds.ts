@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // How long work holds the calling thread. The content package exports this
-// file as `@xrio-dev/content/test/Holds` for the Engine's tests too.
+// file as `@xrio-ai/content/test/Holds` for the Engine's tests too.
 import { Effect } from "effect"
 
 /**

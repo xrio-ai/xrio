@@ -31,8 +31,8 @@ put package.json '{ "name": "xrio-workspace", "private": true }'
 put pnpm-workspace.yaml $'packages:\n  - apps/*\n  - packages/*\n  - tests\nverifyDepsBeforeRun: false\n'
 put .changeset/config.json "$(cat "$source_repo/.changeset/config.json")"
 cp "$source_repo/dprint.json" "$repo/"
-for package in apps/xrio:xrio-dev packages/contract:xrio-contract packages/sdk:xrio-sdk \
-  packages/engine:@xrio-dev/engine packages/driver:@xrio-dev/driver packages/content:@xrio-dev/content tests:xrio-tests; do
+for package in apps/xrio:xrio-ai packages/contract:xrio-contract packages/sdk:xrio-sdk \
+  packages/engine:@xrio-ai/engine packages/driver:@xrio-ai/driver packages/content:@xrio-ai/content tests:xrio-tests; do
   put "${package%%:*}/package.json" "$(printf '{\n  "name": "%s",\n  "version": "0.0.0",\n  "private": true\n}\n' "${package#*:}")"
 done
 # A test's own manifest inside a package, which no release moves.

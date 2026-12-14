@@ -6,6 +6,6 @@ const matches = (pattern, name) =>
 
 /** Match packages in the Changesets fixed group that shares the command's release version. */
 export const releaseGroup = (config) => {
-  const group = (config.fixed ?? []).find((patterns) => patterns.some((pattern) => matches(pattern, "xrio-dev")))
+  const group = (config.fixed ?? []).find((patterns) => patterns.some((pattern) => matches(pattern, "xrio-ai")))
   return group === undefined ? undefined : (name) => group.some((pattern) => matches(pattern, name))
 }

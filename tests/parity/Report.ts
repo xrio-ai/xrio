@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type CdpError, CdpProtocolError, type Page } from "@xrio-dev/driver"
+import { type CdpError, CdpProtocolError, type Page } from "@xrio-ai/driver"
 import { Effect, Option, Ref, Schema } from "effect"
 import { browserEventBound } from "./Launch.ts"
 

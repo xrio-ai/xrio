@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Storage } from "@xrio-dev/engine"
+import { Storage } from "@xrio-ai/engine"
 import { Duration, Effect, type FileSystem, Option, type Path, Predicate, Redacted, Schema } from "effect"
 import { spawn } from "node:child_process"
 import { request } from "node:http"

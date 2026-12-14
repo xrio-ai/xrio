@@ -12,12 +12,12 @@ import {
   Storage,
   Telemetry,
   VerifiedLists
-} from "@xrio-dev/engine"
-import { type EntryJson, unknownKey, unreadableOwnLibrary } from "@xrio-dev/engine/test/BuildFolder"
-import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
-import { buildEpoch, maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
-import { makeTestKey, signedList, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
-import { echoing, makeStandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
+} from "@xrio-ai/engine"
+import { type EntryJson, unknownKey, unreadableOwnLibrary } from "@xrio-ai/engine/test/BuildFolder"
+import { isolated, makeCollector } from "@xrio-ai/engine/test/Collector"
+import { buildEpoch, maxMindDb, temporaryFile } from "@xrio-ai/engine/test/MaxMindDb"
+import { makeTestKey, signedList, trusting } from "@xrio-ai/engine/test/ReleaseSigning"
+import { echoing, makeStandInBrowser } from "@xrio-ai/engine/test/StandInBrowser"
 import {
   Context,
   DateTime,

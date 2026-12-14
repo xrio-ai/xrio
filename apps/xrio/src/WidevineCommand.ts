@@ -10,8 +10,8 @@
  * and a package's build otherwise puts `NoWidevineCommand.ts` in this
  * module's place.
  */
-import type { Engine } from "@xrio-dev/engine"
-import { SessionPool } from "@xrio-dev/engine"
+import type { Engine } from "@xrio-ai/engine"
+import { SessionPool } from "@xrio-ai/engine"
 import { Config, Effect, Option, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
 import { startWarningsOf } from "xrio-contract"

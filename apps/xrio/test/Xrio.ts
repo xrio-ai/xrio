@@ -2,9 +2,9 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import type { WindowsEntryCalls } from "@xrio-dev/engine"
-import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
-import { trusting } from "@xrio-dev/engine/test/ReleaseSigning"
+import type { WindowsEntryCalls } from "@xrio-ai/engine"
+import { newStateDirectory } from "@xrio-ai/engine/test/Paths"
+import { trusting } from "@xrio-ai/engine/test/ReleaseSigning"
 import {
   type Cause,
   Clock,

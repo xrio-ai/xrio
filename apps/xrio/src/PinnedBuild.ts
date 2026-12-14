@@ -9,7 +9,7 @@
  * so that a release installs the build it was made and tested with, whatever
  * the list says later.
  */
-import { ReleaseList } from "@xrio-dev/engine"
+import { ReleaseList } from "@xrio-ai/engine"
 import { Context, Effect, FileSystem, Option, Result, Schema, Struct } from "effect"
 import { fileURLToPath } from "node:url"
 

@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Browser } from "@xrio-dev/driver"
+import { Browser } from "@xrio-ai/driver"
 import { Effect, FileSystem, Logger, Schema } from "effect"
 import { delimiter } from "node:path"
 import * as CoreSizeLimit from "../src/CoreSizeLimit.ts"

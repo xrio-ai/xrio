@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Content } from "@xrio-dev/content"
-import type { Browser } from "@xrio-dev/driver"
+import { Content } from "@xrio-ai/content"
+import type { Browser } from "@xrio-ai/driver"
 import { Cause, Context, Duration, Effect, Exit, type FileSystem, Layer, Option, type Path, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { availableParallelism, totalmem } from "node:os"

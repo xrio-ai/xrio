@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Telemetry } from "@xrio-dev/engine"
-import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { Telemetry } from "@xrio-ai/engine"
+import { isolated, makeCollector } from "@xrio-ai/engine/test/Collector"
 import { Effect, Layer, Logger, Redacted, Schema } from "effect"
 import { OpenApi } from "effect/http-api"
 import { request } from "node:http"

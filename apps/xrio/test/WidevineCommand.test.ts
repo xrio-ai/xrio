@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { exportedSpans } from "@xrio-dev/driver/test/ExportedSpans"
-import { SessionPool } from "@xrio-dev/engine"
-import { unknownKey, unreadableOwnLibrary } from "@xrio-dev/engine/test/BuildFolder"
+import { exportedSpans } from "@xrio-ai/driver/test/ExportedSpans"
+import { SessionPool } from "@xrio-ai/engine"
+import { unknownKey, unreadableOwnLibrary } from "@xrio-ai/engine/test/BuildFolder"
 import {
   Cause,
   ConfigProvider,

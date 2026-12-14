@@ -12,8 +12,8 @@
  * other processors sharing one home folder, share the folder without
  * changing each other's default.
  */
-import { Browser } from "@xrio-dev/driver"
-import { AccessList, ReleaseList, SessionPool, Storage, WindowsEntryCalls } from "@xrio-dev/engine"
+import { Browser } from "@xrio-ai/driver"
+import { AccessList, ReleaseList, SessionPool, Storage, WindowsEntryCalls } from "@xrio-ai/engine"
 import { DateTime, Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"

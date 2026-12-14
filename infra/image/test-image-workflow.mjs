@@ -270,7 +270,7 @@ const rules = {
       }
       const push = job?.steps?.[steps[4]]
       const run = push?.run ?? ""
-      const repository = name === "ghcr" ? "ghcr.io/xrio-dev/xrio" : "docker.io/xriodev/xrio"
+      const repository = name === "ghcr" ? "ghcr.io/xrio-ai/xrio" : "docker.io/xriodev/xrio"
       if (
         push?.env?.REGISTRY !== repository ||
         !run.includes("skopeo copy --preserve-digests \"$1\" \"docker://$REGISTRY:$2\" || return") ||

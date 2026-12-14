@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Connection } from "@xrio-dev/driver"
+import { Connection } from "@xrio-ai/driver"
 import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer } from "effect"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"

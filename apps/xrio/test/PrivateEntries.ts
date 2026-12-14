@@ -2,7 +2,7 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import { assert } from "@effect/vitest"
-import { icacls } from "@xrio-dev/engine/test/Icacls"
+import { icacls } from "@xrio-ai/engine/test/Icacls"
 import { Effect, FileSystem } from "effect"
 import * as PrivateFile from "../src/PrivateFile.ts"
 

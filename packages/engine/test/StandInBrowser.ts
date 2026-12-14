@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type Browser, type CdpConnectionClosed, Connection } from "@xrio-dev/driver"
+import { type Browser, type CdpConnectionClosed, Connection } from "@xrio-ai/driver"
 import { type Cause, Deferred, Effect, Exit, Queue, Schema, Scope, Stream } from "effect"
 import { pageAttached, Refusal } from "./StandIn.ts"
 

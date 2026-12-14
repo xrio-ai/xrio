@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert } from "@effect/vitest"
-import { type Block, inflatingPdfOf, layOut, pdfOf } from "@xrio-dev/content/test/Pdfs"
-import { Browser, Png } from "@xrio-dev/driver"
+import { type Block, inflatingPdfOf, layOut, pdfOf } from "@xrio-ai/content/test/Pdfs"
+import { Browser, Png } from "@xrio-ai/driver"
 import { Context, Duration, Effect, FileSystem, Layer, Logger, References, Schema, Scope } from "effect"
 import { createServer } from "node:http"
 import { FetchRequest, type FetchResponse, maxFormatsLength, Screenshot } from "xrio-contract"

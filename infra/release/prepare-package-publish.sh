@@ -43,7 +43,7 @@ assets=$(assets_digest <"$work/release.json")
 source_name="xrio-image-$version-source.tar.xz"
 source_digest=$(release_asset_sha256 "$source_name" <"$work/release.json") ||
   die "$tag has no verified image source asset"
-npm=(xrio-contract xrio-dev xrio-sdk)
+npm=(xrio-contract xrio-ai xrio-sdk)
 for name in "SHA256SUMS" "${npm[@]/%/-$version.tgz}" "xrio-$version-py3-none-any.whl" "xrio-$version.tar.gz"; do
   release_asset "$repository" "$work/release.json" "$name" "$work/packages/$name" >/dev/null ||
     die "cannot verify $name of $tag"

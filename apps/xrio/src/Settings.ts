@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Browser } from "@xrio-dev/driver"
+import { Browser } from "@xrio-ai/driver"
 import {
   BrowserHealth,
   Cache,
@@ -16,7 +16,7 @@ import {
   Site,
   Storage,
   Telemetry
-} from "@xrio-dev/engine"
+} from "@xrio-ai/engine"
 import {
   Config,
   Effect,

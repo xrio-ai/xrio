@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Fetcher } from "@xrio-dev/engine"
+import { Fetcher } from "@xrio-ai/engine"
 import { Effect, Option, Redacted } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import {

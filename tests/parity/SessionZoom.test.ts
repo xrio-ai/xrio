@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, type Page } from "@xrio-dev/driver"
+import { BrowserContext, type Page } from "@xrio-ai/driver"
 import { Effect, Schema } from "effect"
 import { openRegularPage } from "../RegularPage.ts"
 import { openPageIn, openSessionPage } from "../SessionPage.ts"

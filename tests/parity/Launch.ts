@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import { Browser, Connection, PipeTransport } from "@xrio-dev/driver"
-import { NodeFfi } from "@xrio-dev/engine"
+import { Browser, Connection, PipeTransport } from "@xrio-ai/driver"
+import { NodeFfi } from "@xrio-ai/engine"
 import {
   Clock,
   Deferred,

@@ -11,13 +11,13 @@
 // NUL.
 //
 // With --version, it prints the version the plan moves the release's own
-// fixed group to, the one that holds xrio-dev, and prints nothing when the
+// fixed group to, the one that holds xrio-ai, and prints nothing when the
 // plan moves none of its packages, as when every note is empty. A plan that
 // moves the group's packages to more than one version is refused.
 //
 // A note counts when it is Changesets' empty note, which names no package,
 // or when it moves a package of the release's own fixed group, the one that
-// holds xrio-dev, whose version is the release's: a note that moves only a
+// holds xrio-ai, whose version is the release's: a note that moves only a
 // package outside that group, as the tests' own, moves no version a release
 // carries. Each added note that counts is written to standard output, ended
 // by a NUL.
@@ -26,7 +26,7 @@
 // refused, naming its notes, since no note chooses that version.
 //
 // It exits 1 when it refuses, saying why, and 2 when it cannot read its
-// files or no fixed group holds xrio-dev.
+// files or no fixed group holds xrio-ai.
 import { readFileSync } from "node:fs"
 import { releaseGroup } from "./fixed-group.mjs"
 
@@ -52,7 +52,7 @@ const named = (id) => JSON.stringify(`.changeset/${id}.md`)
 
 const released = releaseGroup(config)
 if (released === undefined) {
-  fail("no fixed group of .changeset/config.json holds xrio-dev, whose version is the release's")
+  fail("no fixed group of .changeset/config.json holds xrio-ai, whose version is the release's")
 }
 
 for (const id of added) {

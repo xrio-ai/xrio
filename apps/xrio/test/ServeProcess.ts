@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { startOf } from "@xrio-dev/driver/test/Processes"
-import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { startOf } from "@xrio-ai/driver/test/Processes"
+import { maxMindDb, temporaryFile } from "@xrio-ai/engine/test/MaxMindDb"
+import { systemPath } from "@xrio-ai/engine/test/Paths"
 import { Deferred, Duration, Effect, Fiber, FileSystem, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { spawn } from "node:child_process"

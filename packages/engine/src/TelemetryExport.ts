@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { CallerText } from "@xrio-dev/driver"
+import { CallerText } from "@xrio-ai/driver"
 import { Layer } from "effect"
 import { HttpBody } from "effect/http"
 import { OtlpSerialization } from "effect/observability"

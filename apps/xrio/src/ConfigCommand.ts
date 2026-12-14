@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Cache, Engine } from "@xrio-dev/engine"
+import { Cache, Engine } from "@xrio-ai/engine"
 import { Effect, Option, Redacted, Struct } from "effect"
 import { Command } from "effect/cli"
 import { defaultCacheRetentionMs } from "xrio-contract"

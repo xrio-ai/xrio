@@ -5,10 +5,10 @@
  * 127.0.0.1 of a signed list and each build's archive and location
  * database.
  */
-import { type EntryJson, executableOfBuildCarrying, forVersion } from "@xrio-dev/engine/test/BuildFolder"
-import { buildEpoch } from "@xrio-dev/engine/test/MaxMindDb"
-import { macBundle, macExecutable } from "@xrio-dev/engine/test/ReleaseFiles"
-import { signedList } from "@xrio-dev/engine/test/ReleaseSigning"
+import { type EntryJson, executableOfBuildCarrying, forVersion } from "@xrio-ai/engine/test/BuildFolder"
+import { buildEpoch } from "@xrio-ai/engine/test/MaxMindDb"
+import { macBundle, macExecutable } from "@xrio-ai/engine/test/ReleaseFiles"
+import { signedList } from "@xrio-ai/engine/test/ReleaseSigning"
 import { Duration, Effect, FileSystem, Schema } from "effect"
 import { type ChildProcess, execFile, execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"

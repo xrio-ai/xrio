@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { AccessList, SystemErrors } from "@xrio-dev/engine"
+import { AccessList, SystemErrors } from "@xrio-ai/engine"
 import { Effect, Schema } from "effect"
 import type { BigIntStats } from "node:fs"
 import { dirname, isAbsolute, win32 } from "node:path"

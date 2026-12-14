@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { AccessList, WindowsEntryCalls, WindowsSecurity } from "@xrio-dev/engine"
-import { icacls } from "@xrio-dev/engine/test/Icacls"
+import { AccessList, WindowsEntryCalls, WindowsSecurity } from "@xrio-ai/engine"
+import { icacls } from "@xrio-ai/engine/test/Icacls"
 import { Effect, Option, Schema } from "effect"
 import { spawnSync } from "node:child_process"
 import {

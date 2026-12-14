@@ -82,7 +82,7 @@ def write(src, out, system, variant, inputs):
         del document["documentNamespace"]
         identity = sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
         document["documentNamespace"] = (
-            f"https://github.com/xrio-dev/xrio/spdx/{system}/{variant}/{inputs}/{identity}"
+            f"https://github.com/xrio-ai/xrio/spdx/{system}/{variant}/{inputs}/{identity}"
         )
         scanned.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         scanned.replace(out / "xrio-browser.spdx.json")

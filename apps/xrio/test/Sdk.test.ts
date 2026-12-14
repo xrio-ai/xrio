@@ -3,12 +3,12 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Batcher, Crawler, JobQueue, Jobs, Playbook, Site, Storage, Telemetry } from "@xrio-dev/engine"
-import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
-import { crawlWebhooks } from "@xrio-dev/engine/test/CrawlWebhooks"
-import { macosOnLinux } from "@xrio-dev/engine/test/OsRefusals"
-import { openedStateDirectory } from "@xrio-dev/engine/test/Paths"
-import { eventually, listen, unusedPort } from "@xrio-dev/engine/test/Servers"
+import { Batcher, Crawler, JobQueue, Jobs, Playbook, Site, Storage, Telemetry } from "@xrio-ai/engine"
+import { exportedAt, isolated, makeCollector } from "@xrio-ai/engine/test/Collector"
+import { crawlWebhooks } from "@xrio-ai/engine/test/CrawlWebhooks"
+import { macosOnLinux } from "@xrio-ai/engine/test/OsRefusals"
+import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
+import { eventually, listen, unusedPort } from "@xrio-ai/engine/test/Servers"
 import {
   Array as Arr,
   Cause,

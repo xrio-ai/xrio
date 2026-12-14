@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import type { Connection } from "@xrio-dev/driver"
+import type { Connection } from "@xrio-ai/driver"
 import { Effect, Schema } from "effect"
 import { noticeEntries, requiredCredits, shownDigest } from "../BrowserNotices.ts"
 import { browserEventBound, launch } from "./Launch.ts"

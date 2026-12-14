@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import { BrowserContext, type Connection, Page } from "@xrio-dev/driver"
+import { BrowserContext, type Connection, Page } from "@xrio-ai/driver"
 import { Duration, Effect, Schema } from "effect"
 import { windowsSession } from "../persona/Sessions.ts"
 import { browserEventBound } from "./Launch.ts"

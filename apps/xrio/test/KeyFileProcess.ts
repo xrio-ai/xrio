@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Storage } from "@xrio-dev/engine"
+import { Storage } from "@xrio-ai/engine"
 import { Console, Effect, FileSystem, Layer } from "effect"
 import { execFileSync } from "node:child_process"
 import { dirname } from "node:path"

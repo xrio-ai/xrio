@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { ReleaseList, SessionPool } from "@xrio-dev/engine"
-import { unknownKey, unreadableOwnLibrary } from "@xrio-dev/engine/test/BuildFolder"
+import { ReleaseList, SessionPool } from "@xrio-ai/engine"
+import { unknownKey, unreadableOwnLibrary } from "@xrio-ai/engine/test/BuildFolder"
 import { Effect, Exit, FileSystem, Option, Result, Schema } from "effect"
 import { pinOfListFile, writePin } from "../scripts/PinnedBuildWriter.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"

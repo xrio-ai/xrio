@@ -221,7 +221,7 @@ export const runProtocolGeneration = Effect.fn("ProtocolGeneration.run")(functio
   yield* writeOrCheckGeneratedFiles(
     mode,
     [{ path: output, content }],
-    "pnpm --filter @xrio-dev/driver generate:protocol"
+    "pnpm --filter @xrio-ai/driver generate:protocol"
   )
   if (mode === "check") return yield* Console.log(`${output} matches its definitions`)
   const commands = domains.reduce((total, domain) => total + (domain.commands?.length ?? 0), 0)

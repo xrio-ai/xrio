@@ -125,7 +125,7 @@ field() { # <file> <expression of `value`>
   # shellcheck disable=SC2016 # JavaScript's template strings, not the shell's
   node -e 'console.log(new Function("value", `return ${process.argv[2]}`)(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))))' "$1" "$2"
 }
-# The version of xrio-dev on the server's <branch>.
+# The version of xrio-ai on the server's <branch>.
 version_on() { # <branch>
   git -C "$server" show "refs/heads/$1:apps/xrio/package.json" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version'
 }
@@ -144,7 +144,7 @@ mark_ready() {
 branch=changeset-release/main
 
 # A patch note, without --open: the release pushed, nothing opened.
-note settings '"xrio-dev": patch'
+note settings '"xrio-ai": patch'
 first=$(tip main)
 passes "a rehearsal" main "$first"
 [[ $(version_on "$branch") == 0.0.1 ]] || fail "the branch does not hold the release v0.0.1"
@@ -173,7 +173,7 @@ passes "the release written again from a second note" main "$second" --open
 [[ $(version_on "$branch") == 0.1.0 ]] || fail "the branch does not hold the release v0.1.0"
 # Each note in the changelog of the package it names.
 git -C "$server" show "refs/heads/$branch:apps/xrio/CHANGELOG.md" | grep -qF "The note settings." ||
-  fail "xrio-dev's changelog does not hold the first note"
+  fail "xrio-ai's changelog does not hold the first note"
 git -C "$server" show "refs/heads/$branch:packages/sdk/CHANGELOG.md" | grep -qF "The note launch." ||
   fail "xrio-sdk's changelog does not hold the second note"
 [[ $(field "$work/log/patched-1.json" 'value.title') == "chore: release v0.1.0" ]] ||
@@ -220,7 +220,7 @@ FAKE_MARK_READY=1 FAKE_PATCH_FAIL=1 stopped "pull request #12 could not be updat
 
 # GitHub cannot make it a draft: stopped, the branch left as it was.
 mark_ready
-note fix '"xrio-dev": patch'
+note fix '"xrio-ai": patch'
 before=$(tip "$branch")
 FAKE_GRAPHQL_ERROR=1 stopped "did not make pull request #12 a draft" "GraphQL's error" main "$(tip main)" --open
 [[ $(tip "$branch") == "$before" ]] || fail "the branch moved though the pull request could not be made a draft"
@@ -239,7 +239,7 @@ unnote() { # <name>...
 # release that the newer commit plans is not closed, nothing changed.
 unnote settings launch fix
 reverted=$(tip main)
-note late '"xrio-dev": patch'
+note late '"xrio-ai": patch'
 late=$(tip main)
 before=$(tip "$branch")
 PUSH_AT=$late passes "no release planned, a note merged between the jobs" main "$reverted" --open
@@ -265,7 +265,7 @@ FAKE_RELEASE_READ_FAILS=1 stopped "the branches of o/r could not be read" "a fai
 
 # GitHub refuses to let Actions open a pull request: the branch pushed alone,
 # said in the log and the run's summary, and the run passes.
-note again '"xrio-dev": patch'
+note again '"xrio-ai": patch'
 FAKE_OPEN=refused passes "Actions may not open pull requests" main "$(tip main)" --open
 [[ $(version_on "$branch") == 0.0.1 ]] || fail "the refused release's branch is not pushed"
 grep -qF "so the branch $branch is pushed alone" "$work/stdout" || fail "the refusal does not say the branch is pushed alone"
@@ -283,14 +283,14 @@ git -C "$repo" push -q "$server" "$(tip main):refs/heads/$rehearsal"
 passes "a rehearsal branch with a plus" "$rehearsal" "$(tip "$rehearsal")" --open
 [[ $(field "$work/log/pull.json" 'value.base.ref') == "$rehearsal" ]] || fail "the rehearsal's pull request has another base"
 opened=$(count opened)
-note plus '"xrio-dev": minor' "$rehearsal"
+note plus '"xrio-ai": minor' "$rehearsal"
 passes "a rehearsal branch with a plus, again" "$rehearsal" "$(tip "$rehearsal")" --open
 [[ $(count opened) == "$opened" ]] || fail "a second pull request of the rehearsal branch was opened"
 grep -qF "is the release's, a draft" "$work/stdout" || fail "the rehearsal's pull request is not updated"
 # Closed by a person after it was read: the branch pushed, the pull request
 # passed over, neither made a draft nor updated.
 patched=$(count patched) drafted=$(count graphql)
-note closed '"xrio-dev": patch' "$rehearsal"
+note closed '"xrio-ai": patch' "$rehearsal"
 FAKE_CLOSE=1 passes "a pull request closed meanwhile" "$rehearsal" "$(tip "$rehearsal")" --open
 grep -qF "pull request #12 was closed meanwhile, so it is passed over" "$work/stdout" ||
   fail "a pull request closed meanwhile is not passed over"

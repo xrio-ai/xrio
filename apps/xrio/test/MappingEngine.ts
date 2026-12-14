@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Guard, Mapper } from "@xrio-dev/engine"
+import { Guard, Mapper } from "@xrio-ai/engine"
 import { Effect, Layer } from "effect"
 import { ActionFailed, Blocked, type FetchRequest, type FetchResponse, type HttpUrl } from "xrio-contract"
 import { idleEngine } from "./IdleEngine.ts"

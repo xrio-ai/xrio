@@ -30,7 +30,7 @@
 #   that turns it on changes this check too;
 # - its manifest declares no dependency of any kind and no install script,
 #   and its command is the bundle's;
-# - its name is the one the package is published under, `xrio-dev`, as
+# - its name is the one the package is published under, `xrio-ai`, as
 #   names-check.mjs reads it from `Published.ts`'s list;
 # - npm installs it, into a folder of its own, on each Node it is checked on:
 #   Node at the floor its `engines` names, and the newest Node 26, 26.14.0,

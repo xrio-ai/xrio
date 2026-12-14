@@ -5,7 +5,7 @@
  * Crashpad handler, opened and faulted by one handle, the error mode a
  * browser is started with, and the dumps Windows Error Reporting saves.
  */
-import { NodeFfi } from "@xrio-dev/engine"
+import { NodeFfi } from "@xrio-ai/engine"
 import { type Duration, Effect, Option, Schedule, Schema } from "effect"
 import { win32 } from "node:path"
 import {
