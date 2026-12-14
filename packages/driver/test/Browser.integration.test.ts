@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect, Exit, FileSystem, Logger, Option, References, Result, Schedule, Scope, Stream } from "effect"
 import { spawnSync } from "node:child_process"
-import { realpathSync } from "node:fs"
+import { realpathSync, statSync } from "node:fs"
 import { userInfo } from "node:os"
 import { basename, dirname, join } from "node:path"
 import * as Browser from "../src/Browser.ts"
@@ -661,6 +661,34 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
             []
           )
         }
+      })
+  )
+
+  // In Xrio Browser alone, on macOS: Chromium clones its app into a folder of
+  // the system's at each launch, the main executable hard-linked in, and a
+  // helper deletes the clone once the browser has ended. From Chromium 159 the
+  // main executable links the framework, so dyld finds the framework, and the
+  // media library beside it, from the executable's path as the system gives
+  // it, which can be another link to the same file: a clone's, sometimes one
+  // being deleted, and the launch then stops at once. Xrio Browser makes no
+  // clone, so the executable gains no link while it runs. A clone is made on a
+  // task posted as the browser starts; Chromium 159's made one within two
+  // seconds of each of 120 launches on the build Mac.
+  it.effect.skipIf(!xrioBrowserBuild || process.platform !== "darwin")(
+    "makes no code-sign clone of its app",
+    () =>
+      Effect.gen(function*() {
+        const executable = realpathSync(executablePath ?? "")
+        const links = Effect.sync(() => statSync(executable).nlink)
+        // Links that clones left by browsers ended before their helpers deleted them still hold.
+        const before = yield* links
+        const { connection } = yield* Browser.launch(options(executablePath ?? ""))
+        const page = yield* BrowserContext.make(connection).pipe(Effect.flatMap(Page.open))
+        yield* page.send("Runtime.evaluate", { expression: "1" })
+        const after = yield* links.pipe(
+          Effect.repeat({ schedule: Schedule.spaced("100 millis"), times: 30, until: (count) => count > before })
+        )
+        assert.strictEqual(after, before)
       })
   )
 
