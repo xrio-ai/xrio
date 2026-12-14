@@ -142,12 +142,6 @@ const queries = {
     embargo: "LoopbackNetwork"
   },
   "display-capture": { descriptor: { name: "display-capture" }, rules: [], embargo: "DisplayCapture" },
-  // The page asks about its own origin.
-  "top-level-storage-access": {
-    descriptor: { name: "top-level-storage-access", requestedOrigin: "" },
-    rules: [],
-    embargo: "TopLevelStorageAccess"
-  },
   // Background fetch reads automatic downloads only in a frame.
   "background-fetch": {
     descriptor: { name: "background-fetch" },
@@ -259,10 +253,9 @@ const askQueries = (report: string, frame: boolean) => {
         retry = setInterval(ask, 500);
       }).finally(() => clearInterval(retry));
     };
-    Promise.all(Object.entries(descriptors).map(([name, descriptor]) => {
-      if ('requestedOrigin' in descriptor) descriptor.requestedOrigin = location.origin;
-      return askUntilAnswered(descriptor).then(status => [name, status.state]);
-    })).then(states => parent.document.querySelector('#report')
+    Promise.all(Object.entries(descriptors).map(([name, descriptor]) =>
+      askUntilAnswered(descriptor).then(status => [name, status.state])
+    )).then(states => parent.document.querySelector('#report')
       .setAttribute('${report}', JSON.stringify(Object.fromEntries(states))));`
 }
 

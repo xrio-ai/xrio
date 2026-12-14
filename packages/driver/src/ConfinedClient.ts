@@ -394,8 +394,7 @@ const grantablePermissions: ReadonlySet<string> = new Set(
     "durableStorage",
     "paymentHandler",
     "periodicBackgroundSync",
-    "storageAccess",
-    "topLevelStorageAccess"
+    "storageAccess"
   ] satisfies ReadonlyArray<Browser.PermissionType>
 )
 
@@ -411,8 +410,7 @@ const grantableDescriptors: ReadonlySet<string> = new Set([
   "persistent-storage",
   "payment-handler",
   "periodic-background-sync",
-  "storage-access",
-  "top-level-storage-access"
+  "storage-access"
 ])
 
 /** Why granting the permission `name`, in `grantable`'s names, is refused, if it is. */
