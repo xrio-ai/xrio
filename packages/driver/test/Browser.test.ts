@@ -162,11 +162,14 @@ describe("switches", () => {
     assert.isFalse(headed.some((value) => value.startsWith("--headless") || value.startsWith("--screen-info")))
   })
 
-  it("draws WebGL and leaves the desktop toolkit out as headless Chrome does, with windows on Linux", () => {
+  it("draws WebGL on Linux, and leaves the desktop toolkit out as headless Chrome does, with windows there", () => {
     assert.deepStrictEqual(onVirtualDisplay(false, "linux"), virtualDisplaySwitches)
-    // Headless Chrome does both itself, and a desktop has its own graphics and toolkit.
-    assert.deepStrictEqual(onVirtualDisplay(true, "linux"), [])
+    // Headless Chrome leaves the toolkit out itself, but from 159 turns the GPU
+    // off without a GL switch, so WebGL needs the switch headless too.
+    assert.deepStrictEqual(onVirtualDisplay(true, "linux"), ["--use-angle=swiftshader-webgl"])
+    // A desktop has its own graphics and toolkit.
     assert.deepStrictEqual(onVirtualDisplay(false, "darwin"), [])
+    assert.deepStrictEqual(onVirtualDisplay(true, "darwin"), [])
     assert.deepStrictEqual(onVirtualDisplay(false, "win32"), [])
   })
 
