@@ -90,8 +90,13 @@ const unloadHosts = [
 export const featureParameter = (value: string) =>
   value.replace(/[%:/.,]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
 
-/** The features this state turns off: fenced frames. */
-const disabledFeatures: ReadonlyArray<string> = ["FencedFrames"]
+/**
+ * The features this state turns off: fenced frames, and HTTPS-First's
+ * balanced mode turning itself on, which Chromium does by default from 159
+ * and Xrio Browser does not, so that a fetch of an HTTP-only site gets no
+ * warning page.
+ */
+const disabledFeatures: ReadonlyArray<string> = ["FencedFrames", "HttpsFirstBalancedModeAutoEnable"]
 
 /**
  * The features this state turns on or sets: `navigator.globalPrivacyControl`,
