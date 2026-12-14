@@ -29,16 +29,31 @@ const structural = [
 export const personaCovers = (path: string) => structural.some((pattern) => pattern.test(path))
 
 /**
- * Google Chrome's brands, in the order Chromium's GenerateBrandVersionList
- * gives for 156, which a Persona Session reports. Chrome for Testing is the
- * unbranded Chromium build, with two brands, so it is not the branding
+ * Google Chrome's brands for the browser version `version`, a major version
+ * or a full one, as Chromium's GenerateBrandVersionList gives them, which a
+ * Persona Session reports: the major version seeds the made-up brand's
+ * characters and version, and the order of the three
+ * (components/embedder_support/user_agent_utils.cc). Chrome for Testing is
+ * the unbranded Chromium build, with two brands, so it is not the branding
  * reference.
  */
-const chromeBrands = (version: string) => [
-  { brand: "Not:A-Brand", version: version.includes(".") ? "8.0.0.0" : "8" },
-  { brand: "Chromium", version },
-  { brand: "Google Chrome", version }
-]
+const chromeBrands = (version: string) => {
+  const seed = Number(version.split(".")[0])
+  const characters = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"]
+  const greaseVersion = ["8", "99", "24"][seed % 3] ?? "8"
+  const grease = {
+    brand: `Not${characters[seed % characters.length]}A${characters[(seed + 1) % characters.length]}Brand`,
+    version: version.includes(".") ? `${greaseVersion}.0.0.0` : greaseVersion
+  }
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+  const order = orders[seed % orders.length] ?? [0, 1, 2]
+  const listed = [grease, { brand: "Chromium", version }, { brand: "Google Chrome", version }]
+  const shuffled: Array<{ readonly brand: string; readonly version: string }> = []
+  listed.forEach((entry, index) => {
+    shuffled[order[index] ?? index] = entry
+  })
+  return shuffled
+}
 
 /** Brands as the `Sec-CH-UA` headers send them. */
 const brandHeader = (brands: ReadonlyArray<{ readonly brand: string; readonly version: string }>) =>
