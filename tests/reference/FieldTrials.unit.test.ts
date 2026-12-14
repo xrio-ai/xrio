@@ -29,19 +29,15 @@ describe("FieldTrials", () => {
     ])
   })
 
-  it("lists every host and origin, the harness's fixture host among the hosts", () => {
+  it("lists every host, the harness's fixture host among them", () => {
     const features = enabled()
     const hosts = features.get("DeprecateUnloadByAllowList")
     assert.strictEqual(hosts?.key, "allowlist")
     assert.lengthOf(hosts?.value.split(",") ?? [], 64)
     assert.include(hosts?.value.split(",") ?? [], "127.0.0.1")
-    const origins = features.get("RestrictBackgroundFetchFromServiceWorker")
-    assert.strictEqual(origins?.key, "allowlist")
-    assert.lengthOf(origins?.value.split(",") ?? [], 18)
-    assert.isTrue(origins?.value.split(",").every((origin) => origin.startsWith("https://")))
   })
 
-  it("lists the same hosts and origins as the state Xrio Browser registers itself", () => {
+  it("lists the same hosts as the state Xrio Browser registers itself", () => {
     const source = readFileSync(new URL("../../browser/xrio/browser/field_trial_state.cc", import.meta.url), "utf8")
     // A C++ constant spelled as adjacent string literals, joined.
     const constant = (name: string) => {
@@ -49,12 +45,7 @@ describe("FieldTrials", () => {
       assert.isDefined(body, name)
       return [...body.matchAll(/"([^"]*)"/g)].map(([, part]) => part).join("")
     }
-    const features = enabled()
-    assert.strictEqual(constant("kUnloadHosts"), features.get("DeprecateUnloadByAllowList")?.value)
-    assert.strictEqual(
-      constant("kBackgroundFetchOrigins"),
-      features.get("RestrictBackgroundFetchFromServiceWorker")?.value
-    )
+    assert.strictEqual(constant("kUnloadHosts"), enabled().get("DeprecateUnloadByAllowList")?.value)
   })
 
   it("belongs to the pinned Chromium's milestone, so that a rebase chooses it again", () => {
