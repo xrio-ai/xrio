@@ -25,7 +25,7 @@ export class ExitIpUnknown extends Schema.TaggedError<ExitIpUnknown>()("ExitIpUn
  * The IP echo endpoint asked by default, Xrio's own; it answers with the one
  * line `ip=<address>` and gives no country. It is reached over IPv4 only, so
  * on an exit with both kinds of address the check reports the IPv4 one, and a
- * route with IPv6 alone needs another endpoint set in its place.
+ * route that cannot reach IPv4 needs another endpoint set in its place.
  */
 export const defaultEndpoint = "https://ip.xrio.com"
 
