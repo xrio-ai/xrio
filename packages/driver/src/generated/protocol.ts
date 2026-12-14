@@ -1107,7 +1107,7 @@ export declare namespace Audits {
       readonly request: AffectedRequest
     }
 
-    export type GenericIssueErrorType = "FormLabelForNameError" | "FormDuplicateIdForInputError" | "FormInputWithNoLabelError" | "FormAutocompleteAttributeEmptyError" | "FormEmptyIdAndNameAttributesForInputError" | "FormAriaLabelledByToNonExistingIdError" | "FormInputAssignedAutocompleteValueToIdOrNameAttributeError" | "FormLabelHasNeitherForNorNestedInputError" | "FormLabelForMatchesNonExistingIdError" | "FormInputHasWrongButWellIntendedAutocompleteValueError" | "ResponseWasBlockedByORB" | "NavigationEntryMarkedSkippable" | "BackUINavigationWouldSkipAd" | "AutofillAndManualTextPolicyControlledFeaturesInfo" | "AutofillPolicyControlledFeatureInfo" | "ManualTextPolicyControlledFeatureInfo" | "FormModelContextParameterMissingTitleAndDescription" | "FormModelContextMissingToolName" | "FormModelContextMissingToolDescription" | "FormModelContextRequiredParameterMissingName" | "FormModelContextParameterMissingName"
+    export type GenericIssueErrorType = "FormLabelForNameError" | "FormDuplicateIdForInputError" | "FormInputWithNoLabelError" | "FormAutocompleteAttributeEmptyError" | "FormEmptyIdAndNameAttributesForInputError" | "FormAriaLabelledByToNonExistingIdError" | "FormInputAssignedAutocompleteValueToIdOrNameAttributeError" | "FormLabelHasNeitherForNorNestedInputError" | "FormLabelForMatchesNonExistingIdError" | "FormInputHasWrongButWellIntendedAutocompleteValueError" | "ResponseWasBlockedByORB" | "NavigationEntryMarkedSkippable" | "BackUINavigationWouldSkipAd" | "AutofillAndManualTextPolicyControlledFeaturesInfo" | "AutofillPolicyControlledFeatureInfo" | "ManualTextPolicyControlledFeatureInfo" | "FormModelContextParameterMissingTitleAndDescription" | "FormModelContextMissingToolName" | "FormModelContextMissingToolDescription" | "FormModelContextRequiredParameterMissingName" | "FormModelContextParameterMissingName" | "GeolocationPromptWithoutUserGesture"
 
     /**
      * Depending on the concrete errorType, different properties are set.
@@ -1637,6 +1637,7 @@ export declare namespace Autofill {
     /**
      * Trigger autofill on a form identified by the fieldId.
      * If the field and related form cannot be autofilled, returns an error.
+     * Returns once the values have been applied to the form fields.
      */
     export interface TriggerParams {
       /**
@@ -2170,7 +2171,7 @@ export declare namespace Browser {
     /**
      * @experimental
      */
-    export type PermissionType = "ar" | "audioCapture" | "automaticFullscreen" | "backgroundFetch" | "backgroundSync" | "cameraPanTiltZoom" | "capturedSurfaceControl" | "clipboardReadWrite" | "clipboardSanitizedWrite" | "displayCapture" | "durableStorage" | "geolocation" | "handTracking" | "idleDetection" | "keyboardLock" | "localFonts" | "localNetwork" | "localNetworkAccess" | "loopbackNetwork" | "midi" | "midiSysex" | "nfc" | "notifications" | "paymentHandler" | "periodicBackgroundSync" | "pointerLock" | "protectedMediaIdentifier" | "sensors" | "smartCard" | "speakerSelection" | "storageAccess" | "topLevelStorageAccess" | "videoCapture" | "vr" | "wakeLockScreen" | "wakeLockSystem" | "webAppInstallation" | "webPrinting" | "windowManagement"
+    export type PermissionType = "ar" | "audioCapture" | "automaticFullscreen" | "backgroundFetch" | "backgroundSync" | "cameraPanTiltZoom" | "capturedSurfaceControl" | "clipboardReadWrite" | "clipboardSanitizedWrite" | "displayCapture" | "durableStorage" | "geolocation" | "handTracking" | "idleDetection" | "keyboardLock" | "localFonts" | "localNetwork" | "localNetworkAccess" | "loopbackNetwork" | "midi" | "midiSysex" | "nfc" | "notifications" | "paymentHandler" | "periodicBackgroundSync" | "pointerLock" | "protectedMediaIdentifier" | "sensors" | "smartCard" | "speakerSelection" | "storageAccess" | "videoCapture" | "vr" | "wakeLockScreen" | "wakeLockSystem" | "webAppInstallation" | "webPrinting" | "windowManagement"
 
     /**
      * @experimental
@@ -2440,9 +2441,10 @@ export declare namespace Browser {
      */
     export interface AddMockCameraParams {
       /**
-       * Required non-empty identifier for the mock camera. This is mapped to an
-       * internal virtual-device identifier and is not the MediaDeviceInfo.deviceId
-       * exposed to the page.
+       * Required non-empty identifier for the mock camera within the current
+       * DevTools session. Different sessions can use the same identifier
+       * without replacing each other's cameras. This is not the
+       * MediaDeviceInfo.deviceId exposed to the page.
        */
       readonly deviceId: string
     }
@@ -3911,6 +3913,23 @@ export declare namespace CSS {
     }
 
     export type ForceStartingStyleResult = Readonly<Record<string, never>>
+
+    /**
+     * Forces a position-try option for the given node.
+     */
+    export interface ForcePositionTryOptionParams {
+      /**
+       * The element id for which to force the position-try option.
+       */
+      readonly nodeId: DOM.NodeId
+      /**
+       * The 1-based index of the position-try fallback option, 0 for base position (no fallback),
+       * or omitted to clear the forced state.
+       */
+      readonly index?: number
+    }
+
+    export type ForcePositionTryOptionResult = Readonly<Record<string, never>>
 
     export interface GetBackgroundColorsParams {
       /**
@@ -7678,14 +7697,14 @@ export declare namespace Debugger {
        */
       readonly endLocation?: Location
       /**
-       * True if the scope does not declare any variables.
-       * Only present if true.
+       * Present if the scope has no variable values to show. Absent means that
+       * the scope declares at least one variable with an available value.
        * Empty scopes are retained in the scope chain because
        * they can be targeted via `evaluateOnCallFrame` (using `scopeNumber`) or
        * matched against scopes in source maps.
        * @experimental
        */
-      readonly empty?: boolean
+      readonly emptyReason?: "no-variables" | "all-unavailable"
     }
 
     /**
@@ -8460,6 +8479,13 @@ export declare namespace Debugger {
        * @experimental
        */
       readonly skipList?: ReadonlyArray<LocationRange>
+      /**
+       * Functions whose source range lies within one of the enterRanges are
+       * entered as if by stepInto, even when they are called (directly or
+       * indirectly) from a call that is stepped over.
+       * @experimental
+       */
+      readonly enterRanges?: ReadonlyArray<LocationRange>
     }
 
     export type StepOverResult = Readonly<Record<string, never>>
@@ -11237,6 +11263,7 @@ export declare namespace IO {
 
     /**
      * Return UUID of Blob object specified by a remote object id.
+     * @deprecated
      */
     export interface ResolveBlobParams {
       /**
@@ -14605,7 +14632,7 @@ export declare namespace Network {
      * LINT.IfChange(DeviceBoundSessionFetchResult)
      * @experimental
      */
-    export type DeviceBoundSessionFetchResult = "Success" | "SigningKeyGenerationError" | "AttestationKeyGenerationError" | "SigningError" | "TransientSigningError" | "ServerRequestedTermination" | "InvalidSessionId" | "InvalidChallenge" | "TooManyChallenges" | "InvalidFetcherUrl" | "InvalidRefreshUrl" | "TransientHttpError" | "ScopeOriginSameSiteMismatch" | "RefreshUrlSameSiteMismatch" | "MismatchedSessionId" | "MissingScope" | "NoCredentials" | "SubdomainRegistrationWellKnownUnavailable" | "SubdomainRegistrationUnauthorized" | "SubdomainRegistrationWellKnownMalformed" | "SessionProviderWellKnownUnavailable" | "RelyingPartyWellKnownUnavailable" | "FederatedKeyThumbprintMismatch" | "InvalidFederatedSessionUrl" | "InvalidFederatedKey" | "TooManyRelyingOriginLabels" | "BoundCookieSetForbidden" | "NetError" | "ProxyError" | "EmptySessionConfig" | "InvalidCredentialsConfig" | "InvalidCredentialsType" | "InvalidCredentialsEmptyName" | "InvalidCredentialsCookie" | "PersistentHttpError" | "RegistrationAttemptedChallenge" | "InvalidScopeOrigin" | "ScopeOriginContainsPath" | "RefreshInitiatorNotString" | "RefreshInitiatorInvalidHostPattern" | "InvalidScopeSpecification" | "MissingScopeSpecificationType" | "EmptyScopeSpecificationDomain" | "EmptyScopeSpecificationPath" | "InvalidScopeSpecificationType" | "InvalidScopeIncludeSite" | "MissingScopeIncludeSite" | "FederatedNotAuthorizedByProvider" | "FederatedNotAuthorizedByRelyingParty" | "SessionProviderWellKnownMalformed" | "SessionProviderWellKnownHasProviderOrigin" | "RelyingPartyWellKnownMalformed" | "RelyingPartyWellKnownHasRelyingOrigins" | "InvalidFederatedSessionProviderSessionMissing" | "InvalidFederatedSessionWrongProviderOrigin" | "InvalidCredentialsCookieCreationTime" | "InvalidCredentialsCookieName" | "InvalidCredentialsCookieParsing" | "InvalidCredentialsCookieUnpermittedAttribute" | "InvalidCredentialsCookieInvalidDomain" | "InvalidCredentialsCookiePrefix" | "InvalidScopeRulePath" | "InvalidScopeRuleHostPattern" | "ScopeRuleOriginScopedHostPatternMismatch" | "ScopeRuleSiteScopedHostPatternMismatch" | "SigningQuotaExceeded" | "InvalidConfigJson" | "InvalidFederatedSessionProviderFailedToRestoreKey" | "FailedToUnwrapKey" | "SessionDeletedDuringRefresh" | "CrossOriginRegistrationSiteNotIncluded" | "InvalidPreProvisionedKeyInitiatorMissing" | "PreProvisionedKeyAccessNotGranted" | "PreProvisionedKeyNotFound" | "AttestationCertificationError" | "AttestationSigningError"
+    export type DeviceBoundSessionFetchResult = "Success" | "SigningKeyGenerationError" | "AttestationKeyGenerationError" | "SigningError" | "TransientSigningError" | "ServerRequestedTermination" | "InvalidSessionId" | "InvalidChallenge" | "TooManyChallenges" | "InvalidFetcherUrl" | "InvalidRefreshUrl" | "TransientHttpError" | "ScopeOriginSameSiteMismatch" | "RefreshUrlSameSiteMismatch" | "MismatchedSessionId" | "MissingScope" | "NoCredentials" | "SubdomainRegistrationWellKnownUnavailable" | "SubdomainRegistrationUnauthorized" | "SubdomainRegistrationWellKnownMalformed" | "SessionProviderWellKnownUnavailable" | "RelyingPartyWellKnownUnavailable" | "FederatedKeyThumbprintMismatch" | "InvalidFederatedSessionUrl" | "InvalidFederatedKey" | "TooManyRelyingOriginLabels" | "BoundCookieSetForbidden" | "NetError" | "ProxyError" | "EmptySessionConfig" | "InvalidCredentialsConfig" | "InvalidCredentialsType" | "InvalidCredentialsEmptyName" | "InvalidCredentialsCookie" | "PersistentHttpError" | "RegistrationAttemptedChallenge" | "InvalidScopeOrigin" | "ScopeOriginContainsPath" | "RefreshInitiatorNotString" | "RefreshInitiatorInvalidHostPattern" | "InvalidScopeSpecification" | "MissingScopeSpecificationType" | "EmptyScopeSpecificationDomain" | "EmptyScopeSpecificationPath" | "InvalidScopeSpecificationType" | "InvalidScopeIncludeSite" | "MissingScopeIncludeSite" | "FederatedNotAuthorizedByProvider" | "FederatedNotAuthorizedByRelyingParty" | "SessionProviderWellKnownMalformed" | "SessionProviderWellKnownHasProviderOrigin" | "RelyingPartyWellKnownMalformed" | "RelyingPartyWellKnownHasRelyingOrigins" | "InvalidFederatedSessionProviderSessionMissing" | "InvalidFederatedSessionWrongProviderOrigin" | "InvalidCredentialsCookieCreationTime" | "InvalidCredentialsCookieName" | "InvalidCredentialsCookieParsing" | "InvalidCredentialsCookieUnpermittedAttribute" | "InvalidCredentialsCookieInvalidDomain" | "InvalidCredentialsCookiePrefix" | "InvalidScopeRulePath" | "InvalidScopeRuleHostPattern" | "ScopeRuleOriginScopedHostPatternMismatch" | "ScopeRuleSiteScopedHostPatternMismatch" | "SigningQuotaExceeded" | "InvalidConfigJson" | "InvalidFederatedSessionProviderFailedToRestoreKey" | "FailedToUnwrapKey" | "SessionDeletedDuringRefresh" | "CrossOriginRegistrationSiteNotIncluded" | "InvalidPreProvisionedKeyInitiatorMissing" | "PreProvisionedKeyAccessNotGranted" | "PreProvisionedKeyNotFound" | "AttestationCertificationError" | "AttestationSigningError" | "FederatedRegistrationRedirected"
 
     /**
      * Details about a failed device bound session network request.
@@ -14662,7 +14689,7 @@ export declare namespace Network {
        * The result of a refresh.
        * LINT.IfChange(DeviceBoundSessionRefreshResult)
        */
-      readonly refreshResult: "Refreshed" | "InitializedService" | "Unreachable" | "ServerError" | "FatalError" | "SigningQuotaExceeded" | "RefreshedAsWaiter" | "TransientSigningError" | "InScopeRefreshNotYetNeeded"
+      readonly refreshResult: "Refreshed" | "InitializedService" | "Unreachable" | "ServerError" | "FatalError" | "SigningQuotaExceeded" | "RefreshedAsWaiter" | "TransientSigningError" | "InScopeRefreshNotYetNeeded" | "Canceled"
       /**
        * LINT.ThenChange(//net/device_bound_sessions/refresh_result.h:DeviceBoundSessionRefreshResult,//content/browser/devtools/protocol/network_handler.cc:DeviceBoundSessionRefreshResult)
        * If there was a fetch attempt, the result of that.
@@ -15542,6 +15569,12 @@ export declare namespace Network {
        * Total number of bytes received for this request.
        */
       readonly encodedDataLength: number
+      /**
+       * Size of the response body before removing content encodings.
+       * Includes cached bodies, but excludes headers and transfer framing.
+       * @experimental
+       */
+      readonly encodedBodyLength?: number
     }
 
     /**
@@ -15941,7 +15974,15 @@ export declare namespace Network {
      */
     export interface DirectUDPSocketJoinedMulticastGroupEvent {
       readonly identifier: RequestId
+      /**
+       * Multicast group address.
+       */
       readonly IPAddress: string
+      /**
+       * Source address of a source-specific multicast (SSM) membership. Absent
+       * for any-source multicast (ASM) memberships.
+       */
+      readonly sourceAddress?: string
     }
 
     /**
@@ -15949,7 +15990,15 @@ export declare namespace Network {
      */
     export interface DirectUDPSocketLeftMulticastGroupEvent {
       readonly identifier: RequestId
+      /**
+       * Multicast group address.
+       */
       readonly IPAddress: string
+      /**
+       * Source address of a source-specific multicast (SSM) membership. Absent
+       * for any-source multicast (ASM) memberships.
+       */
+      readonly sourceAddress?: string
     }
 
     /**
@@ -17499,7 +17548,7 @@ export declare namespace Page {
      * LINT.IfChange(PermissionsPolicyFeature)
      * @experimental
      */
-    export type PermissionsPolicyFeature = "accelerometer" | "all-screens-capture" | "ambient-light-sensor" | "aria-notify" | "autofill" | "autoplay" | "bluetooth" | "browsing-topics" | "camera" | "captured-surface-control" | "ch-dpr" | "ch-device-memory" | "ch-downlink" | "ch-ect" | "ch-prefers-color-scheme" | "ch-prefers-reduced-motion" | "ch-prefers-reduced-transparency" | "ch-rtt" | "ch-save-data" | "ch-ua" | "ch-ua-arch" | "ch-ua-bitness" | "ch-ua-high-entropy-values" | "ch-ua-platform" | "ch-ua-model" | "ch-ua-mobile" | "ch-ua-form-factors" | "ch-ua-full-version" | "ch-ua-full-version-list" | "ch-ua-platform-version" | "ch-ua-wow64" | "ch-viewport-height" | "ch-viewport-width" | "ch-width" | "clipboard-read" | "clipboard-write" | "compute-pressure" | "controlled-frame" | "cross-origin-isolated" | "deferred-fetch" | "deferred-fetch-minimal" | "device-attributes" | "digital-credentials-create" | "digital-credentials-get" | "direct-sockets" | "direct-sockets-multicast" | "display-capture" | "document-domain" | "encrypted-media" | "execution-while-out-of-viewport" | "execution-while-not-rendered" | "focus-without-user-activation" | "fullscreen" | "frobulate" | "gamepad" | "geolocation" | "gyroscope" | "haptics" | "hid" | "identity-credentials-get" | "idle-detection" | "interest-cohort" | "keyboard-map" | "language-detector" | "language-model" | "local-fonts" | "local-network" | "local-network-access" | "loopback-network" | "magnetometer" | "manual-text" | "media-playback-while-not-visible" | "microphone" | "midi" | "on-device-speech-recognition" | "otp-credentials" | "payment" | "picture-in-picture" | "private-state-token-issuance" | "private-state-token-redemption" | "publickey-credentials-create" | "publickey-credentials-get" | "publickey-credentials-remote-client-data-json" | "rewriter" | "screen-wake-lock" | "serial" | "shared-storage" | "shared-storage-select-url" | "smart-card" | "speaker-selection" | "storage-access" | "sub-apps" | "summarizer" | "sync-xhr" | "tools" | "translator" | "unload" | "usb" | "usb-unrestricted" | "vertical-scroll" | "web-app-installation" | "webnn" | "web-printing" | "web-share" | "window-management" | "writer" | "xr-spatial-tracking"
+    export type PermissionsPolicyFeature = "accelerometer" | "all-screens-capture" | "ambient-light-sensor" | "aria-notify" | "autofill" | "autoplay" | "bluetooth" | "camera" | "captured-surface-control" | "ch-dpr" | "ch-device-memory" | "ch-downlink" | "ch-ect" | "ch-prefers-color-scheme" | "ch-prefers-reduced-motion" | "ch-prefers-reduced-transparency" | "ch-rtt" | "ch-save-data" | "ch-ua" | "ch-ua-arch" | "ch-ua-bitness" | "ch-ua-high-entropy-values" | "ch-ua-platform" | "ch-ua-model" | "ch-ua-mobile" | "ch-ua-form-factors" | "ch-ua-full-version" | "ch-ua-full-version-list" | "ch-ua-platform-version" | "ch-ua-wow64" | "ch-viewport-height" | "ch-viewport-width" | "ch-width" | "clipboard-read" | "clipboard-write" | "compute-pressure" | "controlled-frame" | "cross-origin-isolated" | "deferred-fetch" | "deferred-fetch-minimal" | "device-attributes" | "digital-credentials-create" | "digital-credentials-get" | "direct-sockets" | "direct-sockets-multicast" | "display-capture" | "document-domain" | "encrypted-media" | "execution-while-out-of-viewport" | "execution-while-not-rendered" | "focus-without-user-activation" | "fullscreen" | "frobulate" | "gamepad" | "geolocation" | "gyroscope" | "haptics" | "hid" | "identity-credentials-get" | "idle-detection" | "keyboard-map" | "language-detector" | "language-model" | "local-fonts" | "local-network" | "local-network-access" | "loopback-network" | "magnetometer" | "manual-text" | "media-playback-while-not-visible" | "microphone" | "midi" | "on-device-speech-recognition" | "otp-credentials" | "payment" | "picture-in-picture" | "private-state-token-issuance" | "private-state-token-redemption" | "publickey-credentials-create" | "publickey-credentials-get" | "publickey-credentials-remote-client-data-json" | "rewriter" | "screen-wake-lock" | "semantic-embedder" | "serial" | "smart-card" | "speaker-selection" | "storage-access" | "sub-apps" | "summarizer" | "sync-xhr" | "tools" | "translator" | "unbounded-element" | "unload" | "usb" | "usb-unrestricted" | "vertical-scroll" | "web-app-installation" | "webnn" | "web-printing" | "web-share" | "window-management" | "writer" | "xr-spatial-tracking"
 
     /**
      * Reason for a permissions policy feature to be disabled.
@@ -18650,6 +18699,21 @@ export declare namespace Page {
     }
 
     /**
+     * Returns the words that the frame's document added to its spell check custom
+     * dictionary with `document.spellCheckCustomDictionary.addWords()`, sorted.
+     * Page script cannot read the dictionary back; this lets developers inspect
+     * it.
+     * @experimental
+     */
+    export interface GetSpellCheckCustomDictionaryParams {
+      readonly frameId: FrameId
+    }
+
+    export interface GetSpellCheckCustomDictionaryResult {
+      readonly words: ReadonlyArray<string>
+    }
+
+    /**
      * Returns present frame tree structure.
      */
     export type GetFrameTreeParams = Readonly<Record<string, never>>
@@ -19338,6 +19402,11 @@ export declare namespace Page {
        * Maximum frame rate in frames per second.
        */
       readonly frameRate?: number
+      /**
+       * The area to record. Defaults to `target`.
+       * @experimental
+       */
+      readonly captureArea?: "target" | "browserWindow"
     }
 
     export interface StartScreenRecordingResult {
@@ -19544,6 +19613,19 @@ export declare namespace Page {
        */
       readonly content: string
     }
+
+    /**
+     * Configures input visualization on the page.
+     * @experimental
+     */
+    export interface SetInputVisualizationParams {
+      /**
+       * Whether to enable click visualization.
+       */
+      readonly clicks?: boolean
+    }
+
+    export type SetInputVisualizationResult = Readonly<Record<string, never>>
 
     export interface DomContentEventFiredEvent {
       readonly timestamp: Network.MonotonicTime
@@ -20287,7 +20369,7 @@ export declare namespace Preload {
     /**
      * List of FinalStatus reasons for Prerender2.
      */
-    export type PrerenderFinalStatus = "Activated" | "Destroyed" | "LowEndDevice" | "InvalidSchemeRedirect" | "InvalidSchemeNavigation" | "NavigationRequestBlockedByCsp" | "MojoBinderPolicy" | "RendererProcessCrashed" | "RendererProcessKilled" | "Download" | "TriggerDestroyed" | "NavigationNotCommitted" | "NavigationBadHttpStatus" | "ClientCertRequested" | "NavigationRequestNetworkError" | "CancelAllHostsForTesting" | "DidFailLoad" | "Stop" | "SslCertificateError" | "LoginAuthRequested" | "UaChangeRequiresReload" | "BlockedByClient" | "AudioOutputDeviceRequested" | "MixedContent" | "TriggerBackgrounded" | "MemoryLimitExceeded" | "DataSaverEnabled" | "TriggerUrlHasEffectiveUrl" | "ActivatedBeforeStarted" | "InactivePageRestriction" | "StartFailed" | "TimeoutBackgrounded" | "CrossSiteRedirectInInitialNavigation" | "CrossSiteNavigationInInitialNavigation" | "SameSiteCrossOriginRedirectNotOptInInInitialNavigation" | "SameSiteCrossOriginNavigationNotOptInInInitialNavigation" | "ActivationNavigationParameterMismatch" | "ActivatedInBackground" | "EmbedderHostDisallowed" | "ActivationNavigationDestroyedBeforeSuccess" | "TabClosedByUserGesture" | "TabClosedWithoutUserGesture" | "PrimaryMainFrameRendererProcessCrashed" | "PrimaryMainFrameRendererProcessKilled" | "ActivationFramePolicyNotCompatible" | "PreloadingDisabled" | "BatterySaverEnabled" | "ActivatedDuringMainFrameNavigation" | "PreloadingUnsupportedByWebContents" | "CrossSiteRedirectInMainFrameNavigation" | "CrossSiteNavigationInMainFrameNavigation" | "SameSiteCrossOriginRedirectNotOptInInMainFrameNavigation" | "SameSiteCrossOriginNavigationNotOptInInMainFrameNavigation" | "MemoryPressureOnTrigger" | "MemoryPressureAfterTriggered" | "PrerenderingDisabledByDevTools" | "SpeculationRuleRemoved" | "ActivatedWithAuxiliaryBrowsingContexts" | "MaxNumOfRunningEagerPrerendersExceeded" | "MaxNumOfRunningNonEagerPrerendersExceeded" | "MaxNumOfRunningEmbedderPrerendersExceeded" | "PrerenderingUrlHasEffectiveUrl" | "RedirectedPrerenderingUrlHasEffectiveUrl" | "ActivationUrlHasEffectiveUrl" | "JavaScriptInterfaceAdded" | "JavaScriptInterfaceRemoved" | "AllPrerenderingCanceled" | "WindowClosed" | "SlowNetwork" | "OtherPrerenderedPageActivated" | "V8OptimizerDisabled" | "PrerenderFailedDuringPrefetch" | "BrowsingDataRemoved" | "PrerenderHostReused" | "FormSubmitWhenPrerendering" | "CrossDocumentRestart"
+    export type PrerenderFinalStatus = "Activated" | "Destroyed" | "LowEndDevice" | "InvalidSchemeRedirect" | "InvalidSchemeNavigation" | "NavigationRequestBlockedByCsp" | "MojoBinderPolicy" | "RendererProcessCrashed" | "RendererProcessKilled" | "Download" | "TriggerDestroyed" | "NavigationNotCommitted" | "NavigationBadHttpStatus" | "ClientCertRequested" | "NavigationRequestNetworkError" | "CancelAllHostsForTesting" | "DidFailLoad" | "Stop" | "SslCertificateError" | "LoginAuthRequested" | "UaChangeRequiresReload" | "BlockedByClient" | "AudioOutputDeviceRequested" | "MixedContent" | "TriggerBackgrounded" | "MemoryLimitExceeded" | "DataSaverEnabled" | "TriggerUrlHasEffectiveUrl" | "ActivatedBeforeStarted" | "InactivePageRestriction" | "StartFailed" | "TimeoutBackgrounded" | "CrossSiteRedirectInInitialNavigation" | "CrossSiteNavigationInInitialNavigation" | "SameSiteCrossOriginRedirectNotOptInInInitialNavigation" | "SameSiteCrossOriginNavigationNotOptInInInitialNavigation" | "ActivationNavigationParameterMismatch" | "ActivatedInBackground" | "EmbedderHostDisallowed" | "ActivationNavigationDestroyedBeforeSuccess" | "TabClosedByUserGesture" | "TabClosedWithoutUserGesture" | "PrimaryMainFrameRendererProcessCrashed" | "PrimaryMainFrameRendererProcessKilled" | "ActivationFramePolicyNotCompatible" | "PreloadingDisabled" | "BatterySaverEnabled" | "ActivatedDuringMainFrameNavigation" | "PreloadingUnsupportedByWebContents" | "CrossSiteRedirectInMainFrameNavigation" | "CrossSiteNavigationInMainFrameNavigation" | "SameSiteCrossOriginRedirectNotOptInInMainFrameNavigation" | "SameSiteCrossOriginNavigationNotOptInInMainFrameNavigation" | "MemoryPressureOnTrigger" | "MemoryPressureAfterTriggered" | "PrerenderingDisabledByDevTools" | "SpeculationRuleRemoved" | "ActivatedWithAuxiliaryBrowsingContexts" | "MaxNumOfRunningEagerPrerendersExceeded" | "MaxNumOfRunningNonEagerPrerendersExceeded" | "MaxNumOfRunningEmbedderPrerendersExceeded" | "PrerenderingUrlHasEffectiveUrl" | "RedirectedPrerenderingUrlHasEffectiveUrl" | "ActivationUrlHasEffectiveUrl" | "JavaScriptInterfaceAdded" | "JavaScriptInterfaceRemoved" | "AllPrerenderingCanceled" | "WindowClosed" | "SlowNetwork" | "OtherPrerenderedPageActivated" | "V8OptimizerDisabled" | "PrerenderFailedDuringPrefetch" | "BrowsingDataRemoved" | "PrerenderHostReused" | "FormSubmitWhenPrerendering" | "CrossDocumentRestart" | "PrefetchFailedCrossOriginSubframe"
 
     /**
      * Preloading status values, see also PreloadingTriggeringOutcome. This
@@ -25188,9 +25270,20 @@ export declare namespace WebMCP {
     export type InvocationStatus = "Completed" | "Canceled" | "Error"
 
     /**
+     * Unique identifier of a registered tool. A new identifier is created every time a tool is registered, so a tool that
+     * is unregistered and then registered again under the same name gets a different identifier. Clients should treat it
+     * as an opaque string.
+     */
+    export type ToolId = string
+
+    /**
      * Definition of a tool that can be invoked.
      */
     export interface Tool {
+      /**
+       * Tool identifier.
+       */
+      readonly toolId: ToolId
       /**
        * Tool name.
        */
@@ -25203,6 +25296,10 @@ export declare namespace WebMCP {
        * Schema for the tool's input parameters.
        */
       readonly inputSchema?: Readonly<Record<string, unknown>>
+      /**
+       * Schema for the tool's output structure.
+       */
+      readonly outputSchema?: Readonly<Record<string, unknown>>
       /**
        * Optional annotations for the tool.
        */
@@ -25225,6 +25322,10 @@ export declare namespace WebMCP {
      * Definition of a tool that was removed.
      */
     export interface RemovedTool {
+      /**
+       * Identifier of the removed tool.
+       */
+      readonly toolId: ToolId
       /**
        * Tool name.
        */
@@ -25251,7 +25352,8 @@ export declare namespace WebMCP {
     export type DisableResult = Readonly<Record<string, never>>
 
     /**
-     * Invokes a registered tool.
+     * Invokes a registered tool. Exactly one of `toolId` and `toolName` must be specified; the command fails if both or
+     * neither are.
      */
     export interface InvokeToolParams {
       /**
@@ -25259,9 +25361,17 @@ export declare namespace WebMCP {
        */
       readonly frameId: Page.FrameId
       /**
-       * Name of the tool to invoke.
+       * Identifier of the tool to invoke, as reported in `Tool.toolId`. Invokes exactly that tool, and fails if it is no
+       * longer registered, even if a different tool has since been registered under the same name.
        */
-      readonly toolName: string
+      readonly toolId?: ToolId
+      /**
+       * Name of the tool to invoke. Deprecated: invokes whichever tool is registered under this name when the command
+       * is handled, which may not be the tool the client observed if the page has since replaced it. Use `toolId`
+       * instead.
+       * @deprecated
+       */
+      readonly toolName?: string
       /**
        * Input parameters for the tool, matching the tool's inputSchema.
        */
@@ -25312,10 +25422,6 @@ export declare namespace WebMCP {
      */
     export interface ToolInvokedEvent {
       /**
-       * Name of the tool to invoke.
-       */
-      readonly toolName: string
-      /**
        * Frame id
        */
       readonly frameId: Page.FrameId
@@ -25327,6 +25433,16 @@ export declare namespace WebMCP {
        * The input parameters used for the invocation.
        */
       readonly input: string
+      /**
+       * Name of the tool to invoke. Missing if the tool was invoked by its identifier, but could not be found (e.g.,
+       * it was already unregistered), so its name could not be recovered.
+       */
+      readonly toolName?: string
+      /**
+       * Identifier of the tool to invoke. Missing if the tool was invoked by name, but could not be found, so its
+       * identifier could not be recovered.
+       */
+      readonly toolId?: ToolId
     }
 
     /**
@@ -25848,6 +25964,10 @@ export interface Commands {
   readonly "CSS.forceStartingStyle": {
     readonly params: CSS.ForceStartingStyleParams
     readonly result: CSS.ForceStartingStyleResult
+  }
+  readonly "CSS.forcePositionTryOption": {
+    readonly params: CSS.ForcePositionTryOptionParams
+    readonly result: CSS.ForcePositionTryOptionResult
   }
   readonly "CSS.getBackgroundColors": {
     readonly params: CSS.GetBackgroundColorsParams
@@ -27473,6 +27593,10 @@ export interface Commands {
     readonly params: Page.GetAdScriptAncestryParams
     readonly result: Page.GetAdScriptAncestryResult
   }
+  readonly "Page.getSpellCheckCustomDictionary": {
+    readonly params: Page.GetSpellCheckCustomDictionaryParams
+    readonly result: Page.GetSpellCheckCustomDictionaryResult
+  }
   readonly "Page.getFrameTree": {
     readonly params: Page.GetFrameTreeParams
     readonly result: Page.GetFrameTreeResult
@@ -27656,6 +27780,10 @@ export interface Commands {
   readonly "Page.getAnnotatedPageContent": {
     readonly params: Page.GetAnnotatedPageContentParams
     readonly result: Page.GetAnnotatedPageContentResult
+  }
+  readonly "Page.setInputVisualization": {
+    readonly params: Page.SetInputVisualizationParams
+    readonly result: Page.SetInputVisualizationResult
   }
   readonly "Performance.disable": {
     readonly params: Performance.DisableParams
