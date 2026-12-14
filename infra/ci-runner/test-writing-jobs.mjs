@@ -273,11 +273,11 @@ const edits = [
   ],
   [
     "2",
-    "a setup action given cache-dependency-path in the Docker Hub job",
+    "a setup action given cache-dependency-path in the job that pushes to GitHub's registry",
     `${workflows}/image.yml`,
-    "      - name: Log in to Docker Hub\n",
+    "      - name: Log in to GitHub's registry\n",
     "      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020\n        with:\n" +
-    "          cache-dependency-path: pnpm-lock.yaml\n      - name: Log in to Docker Hub\n"
+    "          cache-dependency-path: pnpm-lock.yaml\n      - name: Log in to GitHub's registry\n"
   ],
   [
     "3",
@@ -297,10 +297,10 @@ const edits = [
   ],
   [
     "5",
-    "the Docker Hub job on a runner given by an expression",
+    "the job that pushes to GitHub's registry on a runner given by an expression",
     `${workflows}/image.yml`,
-    "    concurrency:\n      group: registry-docker-hub\n      cancel-in-progress: false\n    runs-on: ubuntu-24.04\n",
-    "    concurrency:\n      group: registry-docker-hub\n      cancel-in-progress: false\n    runs-on: ${{ vars.RUNNER }}\n"
+    "    concurrency:\n      group: registry-ghcr\n      cancel-in-progress: false\n    runs-on: ubuntu-24.04\n",
+    "    concurrency:\n      group: registry-ghcr\n      cancel-in-progress: false\n    runs-on: ${{ vars.RUNNER }}\n"
   ],
   [
     "1",
@@ -422,7 +422,7 @@ const edits = [
     "a secret in image.yml's own env, which its job on our runner takes",
     `${workflows}/image.yml`,
     "\njobs:\n",
-    "\nenv:\n  KEY: ${{ secrets.DOCKERHUB_TOKEN }}\n\njobs:\n"
+    "\nenv:\n  KEY: ${{ secrets.REGISTRY_TOKEN }}\n\njobs:\n"
   ],
   [
     "5",
