@@ -31,10 +31,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 44 insertions(+)
 
 diff --git a/components/signin/internal/identity_manager/BUILD.gn b/components/signin/internal/identity_manager/BUILD.gn
-index 1ca4b2cc3552f6fca1a6b2d125648d172b464c3c..869dc5e56877daa5a635c65e702d9a938028156b 100644
+index c4038250c4d65947363c1aca91ab0158c4832ab9..cf9766960f04c0a9e32325446af9c1ea9d702d75 100644
 --- a/components/signin/internal/identity_manager/BUILD.gn
 +++ b/components/signin/internal/identity_manager/BUILD.gn
-@@ -75,6 +75,7 @@ source_set("identity_manager") {
+@@ -73,6 +73,7 @@ source_set("identity_manager") {
      "//crypto",
      "//services/network/public/cpp",
      "//ui/gfx",
@@ -43,10 +43,10 @@ index 1ca4b2cc3552f6fca1a6b2d125648d172b464c3c..869dc5e56877daa5a635c65e702d9a93
  
    if (is_android) {
 diff --git a/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc b/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
-index db2e0266aa2200f23d47eba563dac73e96fef1c7..b25bac70b11308bfcdef1fa175190403ccfcd5ac 100644
+index 92b485477138bf1f69a99eee9307d15624338ba6..203126c50c56785c664dc27712c36db2cf2089f5 100644
 --- a/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
 +++ b/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
-@@ -54,6 +54,7 @@
+@@ -56,6 +56,7 @@
  #include "services/network/public/cpp/simple_url_loader.h"
  #include "services/network/public/mojom/url_response_head.mojom.h"
  #include "url/url_util.h"
@@ -54,7 +54,7 @@ index db2e0266aa2200f23d47eba563dac73e96fef1c7..b25bac70b11308bfcdef1fa175190403
  
  namespace {
  
-@@ -607,6 +608,7 @@ void GaiaCookieManagerService::RemoveLoggedOutAccountByGaiaId(
+@@ -609,6 +610,7 @@ void GaiaCookieManagerService::RemoveLoggedOutAccountByGaiaId(
  
  void GaiaCookieManagerService::CancelAll() {
    gaia_auth_fetcher_.reset();
@@ -62,7 +62,7 @@ index db2e0266aa2200f23d47eba563dac73e96fef1c7..b25bac70b11308bfcdef1fa175190403
    oauth_multilogin_helper_.reset();
    requests_.clear();
    fetcher_timer_.Stop();
-@@ -867,6 +869,31 @@ void GaiaCookieManagerService::StartGaiaLogOut() {
+@@ -921,6 +923,31 @@ void GaiaCookieManagerService::set_ignore_missing_gaia_cookies_for_testing(
  }
  
  void GaiaCookieManagerService::StartFetchingListAccounts() {
@@ -94,7 +94,7 @@ index db2e0266aa2200f23d47eba563dac73e96fef1c7..b25bac70b11308bfcdef1fa175190403
    gaia_auth_fetcher_ =
        signin_client_->CreateGaiaAuthFetcher(this, requests_.front().source());
    gaia_auth_fetcher_->StartListAccounts();
-@@ -907,6 +934,7 @@ void GaiaCookieManagerService::HandleNextRequest() {
+@@ -961,6 +988,7 @@ void GaiaCookieManagerService::HandleNextRequest() {
    OptimizeListAccounts();
  
    gaia_auth_fetcher_.reset();
@@ -103,12 +103,12 @@ index db2e0266aa2200f23d47eba563dac73e96fef1c7..b25bac70b11308bfcdef1fa175190403
    if (!requests_.empty()) {
      switch (requests_.front().request_type()) {
 diff --git a/components/signin/internal/identity_manager/gaia_cookie_manager_service.h b/components/signin/internal/identity_manager/gaia_cookie_manager_service.h
-index e725d1f277db0004e58a280e62307e4526275064..d1ce0b652ed4f36825b5bbfd927d10ca4e6aae4c 100644
+index 6e54e75dd3542033137ee3781c7126e11cc91d80..8c1a29d3cfea8494b65fba2be8caf7b0cc619b92 100644
 --- a/components/signin/internal/identity_manager/gaia_cookie_manager_service.h
 +++ b/components/signin/internal/identity_manager/gaia_cookie_manager_service.h
-@@ -340,6 +340,10 @@ class GaiaCookieManagerService
-   // Virtual for testing purposes.
-   virtual void StartFetchingListAccounts();
+@@ -356,6 +356,10 @@ class GaiaCookieManagerService
+   // Updates the state and notifies observers once the accounts are known.
+   void HandleListAccountsSuccess(std::vector<gaia::ListedAccount> accounts);
  
 +  // Fetches the account list if the request would carry a cookie, and
 +  // otherwise completes it as Gaia answers a request without one.
@@ -117,9 +117,9 @@ index e725d1f277db0004e58a280e62307e4526275064..d1ce0b652ed4f36825b5bbfd927d10ca
    // Prepare for logout and then starts fetching logout request.
    // Virtual for testing purpose.
    virtual void StartGaiaLogOut();
-@@ -399,6 +403,10 @@ class GaiaCookieManagerService
+@@ -421,6 +425,10 @@ class GaiaCookieManagerService
  
-   bool list_accounts_stale_;
+   bool ignore_missing_gaia_cookies_for_testing_ = false;
  
 +  // Drops the cookie store's answer for the account list once the request it
 +  // was asked for has gone, as resetting `gaia_auth_fetcher_` drops a reply.
@@ -129,10 +129,10 @@ index e725d1f277db0004e58a280e62307e4526275064..d1ce0b652ed4f36825b5bbfd927d10ca
  };
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 30712e7d0b76f954f5c832d9cd456e23eae1eef7..e8adf7a8092b381ed00e2cf21d909795c613034b 100644
+index 3827442c54f4b9ee831db838228313f8a619edfc..5716da0681822c5cb5341be7cd1cc0a1c94c94a1 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3082,6 +3082,7 @@ test("content_unittests") {
+@@ -3126,6 +3126,7 @@ test("content_unittests") {
      "../renderer/skia_benchmarking_extension_unittest.cc",
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",
@@ -140,7 +140,7 @@ index 30712e7d0b76f954f5c832d9cd456e23eae1eef7..e8adf7a8092b381ed00e2cf21d909795
      "//xrio/browser/field_trial_state_unittest.cc",
      "//xrio/browser/session_battery_unittest.cc",
      "//xrio/browser/session_context_tests.inc",
-@@ -3302,6 +3303,7 @@ test("content_unittests") {
+@@ -3346,6 +3347,7 @@ test("content_unittests") {
      "//components/performance_manager/scenario_api:test_support",
      "//components/permissions:permissions_common",
      "//components/permissions:test_support",
@@ -148,7 +148,7 @@ index 30712e7d0b76f954f5c832d9cd456e23eae1eef7..e8adf7a8092b381ed00e2cf21d909795
      "//components/services/quarantine/public/mojom",
      "//components/services/storage",
      "//components/services/storage:filesystem_proxy_factory",
-@@ -3309,6 +3311,9 @@ test("content_unittests") {
+@@ -3353,6 +3355,9 @@ test("content_unittests") {
      "//components/services/storage/dom_storage/leveldb:local_storage_proto",
      "//components/services/storage/public/cpp",
      "//components/services/storage/service_worker:service_worker_proto",
@@ -158,7 +158,7 @@ index 30712e7d0b76f954f5c832d9cd456e23eae1eef7..e8adf7a8092b381ed00e2cf21d909795
      "//components/system_media_controls:test_support",
      "//components/ukm:test_support",
      "//components/user_prefs/test:test_support",
-@@ -3353,6 +3358,7 @@ test("content_unittests") {
+@@ -3398,6 +3403,7 @@ test("content_unittests") {
      "//device/gamepad:test_helpers",
      "//device/gamepad/public/cpp:shared_with_blink",
      "//gin",
@@ -166,7 +166,7 @@ index 30712e7d0b76f954f5c832d9cd456e23eae1eef7..e8adf7a8092b381ed00e2cf21d909795
      "//gpu:test_support",
      "//gpu/ipc/common:test_support",
      "//gpu/ipc/host",
-@@ -3441,6 +3447,7 @@ test("content_unittests") {
+@@ -3486,6 +3492,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",

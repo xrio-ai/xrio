@@ -22,6 +22,7 @@
 #include "base/values.h"
 #include "build/build_config.h"
 #include "components/embedder_support/user_agent_utils.h"
+#include "components/language/core/common/language_experiments.h"
 #include "components/version_info/version_info.h"
 #include "content/browser/devtools/devtools_session.h"
 #include "content/browser/devtools/devtools_agent_host_impl.h"
@@ -31,7 +32,6 @@
 #include "content/common/content_switches_internal.h"
 #include "content/common/features.h"
 #include "content/public/browser/devtools_agent_host.h"
-#include "content/public/browser/reduce_accept_language_utils.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
 #include "gpu/config/gpu_finch_features.h"
@@ -786,9 +786,11 @@ void SessionContextHandler::CreateSessionContext(
         return;
       }
     }
-    const auto joined = base::JoinString(*language_list, ",");
-    if (content::ReduceAcceptLanguageUtils::GetLanguagesWithMaxCount(joined) !=
-        joined) {
+    // The limit language::GetLanguagesWithMaxCount cuts the list to.
+    const int max_count = language::kMaxAcceptLanguage.Get();
+    if (base::FeatureList::IsEnabled(language::kReduceAcceptLanguageCount) &&
+        max_count > 0 &&
+        language_list->size() > static_cast<size_t>(max_count)) {
       callback->sendFailure(Response::InvalidParams(
           "languages: exceeds the native language count limit"));
       return;

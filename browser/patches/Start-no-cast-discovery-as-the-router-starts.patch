@@ -41,10 +41,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 6 insertions(+), 48 deletions(-)
 
 diff --git a/chrome/browser/media/router/mojo/media_router_desktop.cc b/chrome/browser/media/router/mojo/media_router_desktop.cc
-index 7b327cecb6959d60aecf3fa444352372f4e72d3d..5cb20abd05b6aebec6880e3e68e9114ac901eefc 100644
+index df192a57c2b064d0ddfa6745c9eab6c9533a7be9..209841e40c583b38974d027e3ad7ea34bcf3b785 100644
 --- a/chrome/browser/media/router/mojo/media_router_desktop.cc
 +++ b/chrome/browser/media/router/mojo/media_router_desktop.cc
-@@ -54,10 +54,6 @@
+@@ -55,10 +55,6 @@
  #include "services/network/public/mojom/socket_factory.mojom.h"
  #include "ui/base/l10n/l10n_util.h"
  
@@ -55,7 +55,7 @@ index 7b327cecb6959d60aecf3fa444352372f4e72d3d..5cb20abd05b6aebec6880e3e68e9114a
  #if BUILDFLAG(ENABLE_EXTENSIONS)
  #include "extensions/common/constants.h"
  #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
-@@ -71,10 +67,6 @@ namespace {
+@@ -72,10 +68,6 @@ namespace {
  
  const int kDefaultFrameTreeNodeId = -1;
  
@@ -66,7 +66,7 @@ index 7b327cecb6959d60aecf3fa444352372f4e72d3d..5cb20abd05b6aebec6880e3e68e9114a
  DesktopMediaPickerController::Params MakeDesktopPickerParams(
      content::WebContents* web_contents) {
  #if !BUILDFLAG(IS_CHROMEOS)
-@@ -154,11 +146,12 @@ void MediaRouterDesktop::Initialize() {
+@@ -155,11 +147,12 @@ void MediaRouterDesktop::Initialize() {
              &MediaRouterDesktop::OnLocalDiscoveryPermissionRejected,
              weak_factory_.GetWeakPtr()));
      InitializeMediaRouteProviders();
@@ -84,13 +84,13 @@ index 7b327cecb6959d60aecf3fa444352372f4e72d3d..5cb20abd05b6aebec6880e3e68e9114a
    }
  }
  
-@@ -842,29 +835,6 @@ void MediaRouterDesktop::InitializeRedirectionMediaRouteProvider() {
+@@ -866,29 +859,6 @@ void MediaRouterDesktop::InitializeRedirectionMediaRouteProvider() {
  #endif  // BUILDFLAG(ENABLE_MEDIA_REMOTING_REDIRECTION)
  }
  
 -#if BUILDFLAG(IS_WIN)
 -void MediaRouterDesktop::EnsureMdnsDiscoveryEnabled() {
--  DCHECK(media_sink_service_);
+-  CHECK(media_sink_service_, base::NotFatalUntil::M161);
 -  media_sink_service_->StartMdnsDiscovery();
 -}
 -
