@@ -287,9 +287,10 @@ std::optional<std::string_view> ValidateLaunchApis() {
 }
 
 // A Session's graphics are presented over SwiftShader through ANGLE, which
-// headless Chrome names on the command line when the launch names no GL
-// implementation. Another one leaves pages no WebGL on a machine without a
-// GPU, and on one with a GPU would put that GPU under the Persona's values.
+// the driver names on the command line on Linux, since headless Chrome turns
+// the GPU off without a GL switch from Chromium 159. Another one leaves pages
+// no WebGL on a machine without a GPU, and on one with a GPU would put that
+// GPU under the Persona's values.
 std::optional<std::string_view> ValidateLaunchGraphics(const Persona& persona) {
   const auto& command_line = *base::CommandLine::ForCurrentProcess();
   if (command_line.HasSwitch(switches::kDisable3DAPIs) ||
