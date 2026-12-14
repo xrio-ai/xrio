@@ -91,6 +91,8 @@ export interface Launch {
   readonly settings?: Browser.RequestSettings
   /** Switches to add, such as `--log-net-log`. */
   readonly switches?: ReadonlyArray<string>
+  /** Switches of the driver's to leave out, each of which it must give. */
+  readonly droppedSwitches?: ReadonlyArray<string>
 }
 
 /** A browser `startAsTheEngine` started, as `start` gives it, with its user data directory. */
@@ -139,6 +141,14 @@ export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*
       )
   )
   yield* Browser.prepareUserDataDir(userDataDir)
+  const driverSwitches = Browser.switches(options, userDataDir)
+  const dropped = launch.droppedSwitches ?? []
+  // A switch to leave out that the driver does not give would leave the
+  // browser as the Engine starts it, and its control would test nothing.
+  const unknown = dropped.filter((argument) => !driverSwitches.includes(argument))
+  if (unknown.length > 0) {
+    return yield* new LeakSetupError({ message: `The driver gives none of these switches: ${unknown.join(" ")}` })
+  }
   const started: Started = {
     ...(yield* start(
       executablePath,
@@ -146,7 +156,7 @@ export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*
         ...(launch.switches ?? []),
         `--ignore-certificate-errors-spki-list=${launch.pin}`,
         ...Browser.requestSwitches(launch.settings ?? Browser.requestSettings),
-        ...Browser.switches(options, userDataDir)
+        ...driverSwitches.filter((argument) => !dropped.includes(argument))
       ],
       options.environment,
       spawned

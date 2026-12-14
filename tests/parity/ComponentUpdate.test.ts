@@ -10,7 +10,6 @@ import { createServer } from "node:https"
 import { connect } from "node:net"
 import { createSecureContext } from "node:tls"
 import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
-import { lowDiskRefusal } from "../reference/Allowed.ts"
 import { answerWithin } from "../reference/Probe.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched, launchScreen } from "./Launch.ts"
@@ -102,6 +101,13 @@ const settle = Effect.fn("ComponentUpdate.settle")(function*(
   return yield* Schema.decodeUnknownEffect(Schema.String)(reading.result.value)
 })
 
+/** What Chrome refuses a model session with on a machine short of disk, measured in Chrome. */
+const lowDiskRefusal =
+  "NotSupportedError: The model was available but there was not an execution config available for the feature."
+
+/** What Chrome refuses a model session with while its On-Device AI setting is off. */
+const settingOffRefusal = "NotSupportedError: The feature flag gating model execution was disabled."
+
 /** The page interfaces that rest on the on-device model. */
 const modelInterfaces = ["LanguageModel", "Summarizer", "Writer", "Rewriter", "Proofreader"] as const
 
@@ -111,11 +117,42 @@ const trialModelFeatures = ["AIWriterAPI", "AIRewriterAPI", "AIProofreadingAPI"]
 /** What a fixture counts when the updater has made no contact with it. */
 const noContact = { requests: 0, googleConnections: 0, failedHandshakes: 0 }
 
-/** The request settings with on-device speech recognition's use of the model turned on. */
-const speechSettings: Browser.RequestSettings = {
+/**
+ * The driver's request settings with Chrome's On-Device AI setting on, as
+ * Google Chrome Stable has it by default. Since Chromium 159 the setting is off
+ * by default in every other build, Chrome for Testing and Xrio Browser among
+ * them, and while it is off no page's call reaches the model's manifest or its
+ * update server, so a case about that path would pass with no patch at all.
+ */
+const onDeviceAiSettings: Browser.RequestSettings = {
   ...Browser.requestSettings,
-  enabledFeatures: [...Browser.requestSettings.enabledFeatures, "OnDeviceWebSpeechGeminiNano"]
+  enabledFeatures: [...Browser.requestSettings.enabledFeatures, "OnDeviceAiDefaultEnabled"]
 }
+
+/** As `onDeviceAiSettings`, with on-device speech recognition's use of the model turned on. */
+const speechSettings: Browser.RequestSettings = {
+  ...onDeviceAiSettings,
+  enabledFeatures: [...onDeviceAiSettings.enabledFeatures, "OnDeviceWebSpeechGeminiNano"]
+}
+
+/**
+ * The driver's switch against component updates. Since Chromium 159 it also
+ * fails every on-demand update before any request and starts no scheduled
+ * check, so a case about what the updater asks for, or what the patches keep
+ * it from asking, starts the browser without it, as a user starts it.
+ */
+const componentUpdateSwitch = "--disable-component-update"
+
+/**
+ * Starts the browser as the parity launcher does, with `switches`, a profile
+ * at `userDataDir` or a new one, and `settings`, but without the driver's
+ * switch against component updates, so that the updater works as in Chrome.
+ */
+const launchUpdating = (
+  switches: ReadonlyArray<string>,
+  userDataDir?: string,
+  settings: Browser.RequestSettings = onDeviceAiSettings
+) => launch(switches, userDataDir, {}, settings, undefined, true, undefined, [componentUpdateSwitch])
 
 /** Reads `found` every 100 ms until it gives a value, for as long as `browserEventBound`. */
 const until = Effect.fn("ComponentUpdate.until")(function*<A, E, R>(found: Effect.Effect<A | undefined, E, R>) {
@@ -352,14 +389,19 @@ const launchAsUser = Effect.fn("ComponentUpdate.launchAsUser")(function*(switche
 /**
  * What `read` gives in the fixture's page at `path`, in the browser at
  * `executablePath`, launched as the Engine launches, with Google's update
- * server in a fixture's place, `switches` beside, and the profile on a disk
- * with room for the on-device model when `roomForModel` is set.
+ * server in a fixture's place, `switches` beside, the profile on a disk with
+ * room for the on-device model when `roomForModel` is set, and `settings`,
+ * the driver's by default.
  */
 const inBrowser = Effect.fn("ComponentUpdate.inBrowser")(function*<A, E, R>(
   executablePath: string | undefined,
   path: string,
   read: (page: FixturePage) => Effect.Effect<A, E, R>,
-  options: { readonly switches?: ReadonlyArray<string>; readonly roomForModel?: boolean } = {}
+  options: {
+    readonly switches?: ReadonlyArray<string>
+    readonly roomForModel?: boolean
+    readonly settings?: Browser.RequestSettings
+  } = {}
 ) {
   assert.isDefined(executablePath, "the browser is named")
   const fixture = yield* serve()
@@ -367,7 +409,7 @@ const inBrowser = Effect.fn("ComponentUpdate.inBrowser")(function*<A, E, R>(
     [...fixture.googleSwitches, ...(options.switches ?? [])],
     options.roomForModel === true ? yield* profileWithRoom() : undefined,
     {},
-    Browser.requestSettings,
+    options.settings ?? Browser.requestSettings,
     executablePath
   )
   const result = yield* read(yield* openRegularPage(browser, `${fixture.url}${path}`))
@@ -396,12 +438,12 @@ const inBothBrowsers = Effect.fn("ComponentUpdate.inBothBrowsers")(function*<A, 
 
 /**
  * What each interface of the on-device model answers in the browser at
- * `executablePath`, with a profile on a disk with room and the runtime
- * features that stand in for the origin trial of `Writer`, `Rewriter` and
- * `Proofreader`. The calls are asked together, so that those that wait cost
- * one bound.
+ * `executablePath`, launched with `settings`, with a profile on a disk with
+ * room and the runtime features that stand in for the origin trial of
+ * `Writer`, `Rewriter` and `Proofreader`. The calls are asked together, so
+ * that those that wait cost one bound.
  */
-const askModels = (executablePath: string | undefined) =>
+const askModels = (settings: Browser.RequestSettings) => (executablePath: string | undefined) =>
   inBrowser(
     executablePath,
     "",
@@ -416,7 +458,7 @@ const askModels = (executablePath: string | undefined) =>
         ])),
         { concurrency: "unbounded" }
       ),
-    { switches: [`--enable-blink-features=${trialModelFeatures.join(",")}`], roomForModel: true }
+    { switches: [`--enable-blink-features=${trialModelFeatures.join(",")}`], roomForModel: true, settings }
   )
 
 /**
@@ -488,7 +530,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
   it.effect("an empty browser does not request the AI manifest before any page uses AI", () =>
     Effect.gen(function*() {
       const fixture = yield* serve()
-      const connection = yield* launch(fixture.switches)
+      const connection = yield* launchUpdating(fixture.switches)
       // The unchanged build sent requests at 148 ms and 60,126 ms after fixture
       // startup. Observe past its one-minute timer so removing only the first
       // check cannot pass. The demand control also verifies the HTTPS override.
@@ -502,17 +544,25 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       // Keep this check meaningful when run alone: the same updater fixture
       // must accept a real demand request, after checking shutdown before use.
       // On a disk with room, the user's own server keeps Chromium's behavior.
-      const demand = yield* launch(fixture.switches, yield* profileWithRoom())
+      const demand = yield* launchUpdating(fixture.switches, yield* profileWithRoom())
       yield* demandsManifest(demand, fixture)
     }), { timeout: 180_000 })
   it.effect(
     "with no server of the user's own, the on-device model is unavailable at once on a disk with room",
     () =>
       Effect.gen(function*() {
-        // Chrome on such a disk waits for a manifest it cannot download; a
-        // browser that can never install the model answers as one without the
-        // disk for it. Chrome for Testing reports unlimited disk, so it waits.
-        const answers = yield* inBothBrowsers(askModels)
+        // As the Engine launches them, with Chrome's On-Device AI setting off,
+        // as it is by default since Chromium 159 in every build but Google
+        // Chrome Stable, both browsers refuse every interface at once.
+        const settingOff = yield* inBothBrowsers(askModels(Browser.requestSettings))
+        const offAnswer = { availability: "unavailable", create: settingOffRefusal }
+        const allOff = Object.fromEntries(modelInterfaces.map((model) => [model, offAnswer]))
+        assert.deepEqual(settingOff.readings, settingOff.expected(allOff, allOff), "with the setting off")
+        // With the setting on, as in Chrome Stable: Chrome on such a disk waits
+        // for a manifest it cannot download; a browser that can never install
+        // the model answers as one without the disk for it. Chrome for Testing
+        // reports unlimited disk, so it waits.
+        const answers = yield* inBothBrowsers(askModels(onDeviceAiSettings))
         // `Proofreader`'s session is refused by its feature's own check first,
         // since its runtime feature stands in for the trial on the page's side
         // alone; that message is this build's, measured, and not Chrome's.
@@ -525,16 +575,19 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
               create: model === "Proofreader" ? proofreaderRefusal : lowDiskRefusal
             }])),
             Object.fromEntries(modelInterfaces.map((model) => [model, { availability: "pending", create: "pending" }]))
-          )
+          ),
+          "with the setting on"
         )
       }),
-    { timeout: 180_000 }
+    { timeout: 240_000 }
   )
   it.effect(
     "with no server of the user's own, nothing a page asks for reaches Google's update server",
     () =>
       Effect.gen(function*() {
-        // Each in a browser of its own, so that a contact is the call's. The
+        // Each in a browser of its own, so that a contact is the call's, with
+        // the updater working as in Chrome and the On-Device AI setting on, so
+        // that the patch alone keeps each call from Google's server. The
         // model's answer is Chrome's on a machine short of disk; the others are
         // Chrome's when Google's update server cannot be reached, measured in
         // Chrome for each.
@@ -564,7 +617,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         const readings = yield* Effect.forEach(calls, (call) =>
           Effect.scoped(Effect.gen(function*() {
             const fixture = yield* serve()
-            const browser = yield* launch(fixture.googleSwitches)
+            const browser = yield* launchUpdating(fixture.googleSwitches)
             const page = yield* openRegularPage(browser, fixture.url)
             const asked = performance.now()
             const answer = yield* settle(page, call.expression, call.userGesture, observation)
@@ -583,7 +636,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         // The control: named as the user's own server, the same host is
         // reached, so the silence above is not the mapping's.
         const fixture = yield* serve()
-        const named = yield* launch(fixture.googleAsOwnServer)
+        const named = yield* launchUpdating(fixture.googleAsOwnServer)
         yield* openRegularPage(named, `${fixture.url}availability`)
         yield* fixture.firstContact()
       }),
@@ -662,7 +715,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       // The real installer must discover it, rather than an override delegate.
       yield* fileSystem.writeFile(`${installDirectory}/manifest.binarypb`, new Uint8Array())
       const fixture = yield* serve()
-      const connection = yield* launch(fixture.switches, userDataDir)
+      const connection = yield* launchUpdating(fixture.switches, userDataDir)
       const page = yield* openRegularPage(connection, `${fixture.url}availability`)
       const reading = yield* page.send("Runtime.evaluate", {
         expression: "window.report",
@@ -686,7 +739,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       // Removing only the synchronous hook made this wait run out without a
       // manifest request; the full patch reaches the fixture.
       const fixture = yield* serve()
-      const connection = yield* launch(fixture.switches, undefined, {}, speechSettings)
+      const connection = yield* launchUpdating(fixture.switches, undefined, speechSettings)
       // Observe beyond the unchanged build's 148 ms startup request before
       // invoking speech, so feature enablement alone cannot satisfy demand.
       yield* Effect.sleep("2 seconds")
@@ -722,7 +775,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         // manifest, which the availability page registers, is checked on
         // demand and again by that scheduled check, which shows the check ran.
         const fixture = yield* serve()
-        const browser = yield* launch(fixture.fastSwitches, yield* profileWithRoom())
+        const browser = yield* launchUpdating(fixture.fastSwitches, yield* profileWithRoom())
         // The viewer answers the page only once it has loaded the document.
         assert.strictEqual(yield* readPdf(yield* openRegularPage(browser, `${fixture.url}pdf`)), "")
         yield* openRegularPage(browser, `${fixture.url}availability`)
@@ -754,7 +807,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       // feature on, starting local speech recognition asks for the model's
       // manifest synchronously, and Chrome reports the language unsupported.
       const fixture = yield* serve()
-      const browser = yield* launch(fixture.googleSwitches, undefined, {}, speechSettings)
+      const browser = yield* launchUpdating(fixture.googleSwitches, undefined, speechSettings)
       const page = yield* openRegularPage(browser, `${fixture.url}speech`)
       const result = yield* page.send("Runtime.evaluate", {
         expression: "window.speechResult",

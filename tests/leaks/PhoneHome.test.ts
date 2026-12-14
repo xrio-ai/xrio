@@ -247,11 +247,14 @@ const downloadEnd = Effect.fn("PhoneHome.downloadEnd")(
  * A page's calls that the component updater answers: each asks it for a
  * component on demand, the on-device model's manifest, local speech
  * recognition's language pack and a translation model, which Chrome
- * downloads from Google's update server, though the Engine's switch turns
- * the updater's scheduled checks off. `answer` is how each call ends in
- * Chrome when that server cannot be reached, as `askComponent` reads it:
- * the model unavailable, as on a machine short of disk; the language pack
- * not installed; and the translator still waiting for its model.
+ * downloads from Google's update server. `answer` is how each call ends as
+ * the Engine starts the browser, as `askComponent` reads it: the model
+ * unavailable, as its On-Device AI setting, off by default since Chromium 159
+ * in every build but Google Chrome Stable, has it; and the language pack and
+ * the translator still waiting, since the Engine's switch against component
+ * updates, since Chromium 159, fails each on-demand update before any
+ * request, and the language pack's installer, which learns of a failure only
+ * from the updater's events, is told of none.
  */
 const componentCalls = [
   {
@@ -264,7 +267,7 @@ const componentCalls = [
     name: "SpeechRecognition.install",
     expression: "SpeechRecognition.install({ langs: ['en-US'], processLocally: true })",
     userGesture: true,
-    answer: "false"
+    answer: "pending"
   },
   {
     name: "Translator.create",
@@ -639,6 +642,8 @@ interface Control {
   readonly webRtcPolicy?: Browser.WebRtcPolicy
   /** Switches beside the Engine's. */
   readonly switches?: ReadonlyArray<string>
+  /** The Engine's switches to leave out. */
+  readonly droppedSwitches?: ReadonlyArray<string>
   /**
    * How long to watch the browser after `use`, `watchedFor` by default, or
    * what to watch for, given the readings so far of its sockets: waited for
@@ -687,6 +692,7 @@ const runBrowser = Effect.fn("PhoneHome.runBrowser")(
       pin,
       ...(control.webRtcPolicy === undefined ? {} : { webRtcPolicy: control.webRtcPolicy }),
       ...(control.settings === undefined ? {} : { settings: control.settings }),
+      ...(control.droppedSwitches === undefined ? {} : { droppedSwitches: control.droppedSwitches }),
       switches: [...(control.switches ?? []), `--log-net-log=${netLog}`]
     })
     const listening = yield* poll(machine.listening(browser.pid))
@@ -914,13 +920,12 @@ layer(
             "handled it, and whether download protection ran"
         )
         // Each call the component updater answers reached the browser and
-        // ended as in Chrome when Google's update server cannot be reached,
-        // or its silence would mean nothing.
+        // ended as `componentCalls` says, or its silence would mean nothing.
         const componentAnswers = Object.fromEntries(componentCalls.map((call) => [call.name, call.answer]))
         assert.deepStrictEqual(
           { session: session.used.components, regular: regular.used.components },
           { session: componentAnswers, regular: componentAnswers },
-          "The calls the component updater answers did not end as in Chrome without its update server"
+          "The calls the component updater answers did not end as they do as the Engine starts the browser"
         )
         // Where Chromium offers Web Share, the shared file reached its Safe
         // Browsing check, which the browser counted as it answered, or the
@@ -1101,6 +1106,17 @@ layer(
               Effect.flatMap(openRegularPage(connection, regularUrl), (opened) => askComponent(opened, call)),
             {
               switches: [`--component-updater=url-source=https://${updateServerName}/service/update2/json`],
+              // Since Chromium 159 the Engine's switch against component
+              // updates fails each on-demand update before any request, and
+              // the On-Device AI setting, off by default in every build but
+              // Google Chrome Stable, keeps the model's manifest from being
+              // asked for at all: the control starts the updater as in Chrome
+              // Stable, so that its silence is the patch's alone.
+              droppedSwitches: ["--disable-component-update"],
+              settings: {
+                ...Browser.requestSettings,
+                enabledFeatures: [...Browser.requestSettings.enabledFeatures, "OnDeviceAiDefaultEnabled"]
+              },
               watch: () => watch.lookedUp(updateServerName)
             }
           )
