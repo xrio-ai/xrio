@@ -29,11 +29,11 @@ xrio browser install
 # The Python SDK
 pip install xrio
 
-# The Engine and its REST API, in Docker
-docker run ghcr.io/xrio-ai/xrio:0.1.0
+# The Engine and its REST API, as a Docker image
+docker pull ghcr.io/xrio-ai/xrio:0.1.0
 ```
 
-The Docker image needs a server key and a seccomp profile to run; [Install](https://xrio.com/docs/install#docker) gives the whole command.
+The image needs a server key and a seccomp profile to run: [Install](https://xrio.com/docs/install#docker) gives the whole `docker run` command.
 
 ## First command
 
@@ -46,14 +46,14 @@ It prints the page's main content as Markdown. [Getting started](https://xrio.co
 ## Requirements
 
 - Linux x64 or macOS on Apple silicon; Windows comes later.
-- Node.js `^24.22.1 || >=26.12.1`, and 26.12.1 or later on macOS.
+- Node `^24.22.1 || >=26.12.1`, the range the packages declare, and 26.12.1 or later on macOS.
 - On Linux, `xz` and `libatomic.so.1`, which the installer checks for.
 
 [Requirements](https://xrio.com/docs/install#requirements) explains each.
 
 ## What Xrio sends on its own
 
-Once a day at most, the Engine reads Xrio Browser's public release list, to warn when a newer security build is out. It is on by default, and `--release-check false` turns it off. Each Session also learns its Exit IP, the address sites see it come from, by asking Xrio's IP echo endpoint, `https://ip.xrio.com`, over the Session's own route; `--echo-endpoint` names another. [Configuration](https://xrio.com/docs/configuration#settings-reference) covers both.
+Once a day at most, for each state directory, the Engine reads Xrio Browser's public release list over this machine's own connection, to warn when a newer security build is out. It is on by default, and `--release-check false` turns it off. Each Session also learns its Exit IP, the address sites see it come from, by asking Xrio's IP echo endpoint, `https://ip.xrio.com`, over the Session's own route; `--echo-endpoint` names another. [Configuration](https://xrio.com/docs/configuration#settings-reference) covers both.
 
 ## Contributing
 
@@ -63,7 +63,7 @@ Outside contributions aren't accepted yet, but issues are welcome. See [CONTRIBU
 
 - The Engine, the `xrio` command and Xrio Browser: [AGPL-3.0-only](LICENSE).
 - The contract package and the TypeScript and Python SDKs: MIT ([contract](packages/contract/LICENSE), [TypeScript SDK](packages/sdk/LICENSE), [Python SDK](sdks/python/LICENSE)).
-- Material from other projects keeps its own license, as [NOTICE](NOTICE) lists; each package carries its own `NOTICE`, and the `xrio-ai` package also `THIRD_PARTY_NOTICES.txt`.
+- Material from other projects keeps its own license, as [NOTICE](NOTICE) lists. Each package carries its own notice: [`xrio-ai`](apps/xrio/NOTICE), which also carries `THIRD_PARTY_NOTICES.txt` for the packages it bundles, [`xrio-contract`](packages/contract/NOTICE), [`xrio-sdk`](packages/sdk/NOTICE) and [the Python SDK](sdks/python/NOTICE).
 - The Xrio name and logo are not covered by these licenses.
 
 Xrio finds where an IP address is with [IP Geolocation by DB-IP](https://db-ip.com), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

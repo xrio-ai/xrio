@@ -10,7 +10,7 @@ This will change once Xrio is ready to take contributions, and this file will th
 
 For anyone who changes this repository: how its files state their licenses, and what checks them.
 
-The repository patches no npm package today; a patch of one would keep that package's license, and the notices of the `xrio` command's package name it beside the package.
+A patch of an npm package, in `patches/`, keeps that package's license, and [NOTICE](NOTICE) names it, as it names the patch of `@effect/platform-node-shared`.
 
 Each of Xrio's own source files names its license in an `SPDX-License-Identifier` line, and each patch to Xrio Browser in its `License:` trailer. Material from other projects that this repository holds keeps its own license, as `infra/ci-runner/seccomp.json` does, Docker's default seccomp profile (Apache-2.0, from `moby/moby` at `docker-v29.1.3`) with one rule added. [NOTICE](NOTICE) lists each such file or folder, with its holder, its license and where the license's text is.
 
