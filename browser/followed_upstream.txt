@@ -89,6 +89,10 @@ third_party/angle src/libANGLE/renderer/d3d/DynamicHLSL.cpp fb6a50b75637b5bb7a48
 third_party/angle src/libANGLE/renderer/d3d/ProgramD3D.cpp 3673e814e4494d0697b8e06726c50b645b7a0371 browser/xrio/gpu/direct3d11_link.cc
 third_party/angle src/libANGLE/renderer/d3d/ShaderD3D.cpp 0a43d3f9e211c3054c2f517454019c647041161d browser/xrio/gpu/direct3d11_link.cc
 third_party/angle src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp c69cd9c45ce444b60640e74d64396e78bb4bfab8 browser/xrio/gpu/direct3d11_parameters.cc
+third_party/dawn src/dawn/native/BlitColorToColorWithDraw.cpp 0821b2d7ebfcae8c0113f9d06e4f0abde070798a browser/xrio/gpu/expand_resolve.cc
+third_party/skia src/gpu/graphite/Caps.cpp 6e8eda6b43635dd93a734b0e2d5bea8a24571ae7 browser/xrio/gpu/expand_resolve.cc
+third_party/skia src/gpu/graphite/dawn/DawnCaps.cpp be685e68d4f0845e1969d46d195e5a3d5f14df6c browser/xrio/gpu/expand_resolve.cc
+third_party/skia src/gpu/graphite/dawn/DawnGraphiteUtils.cpp 549dac63810acb86ae288dca68630cbd2d4bb38e browser/xrio/gpu/expand_resolve.cc
 third_party/angle src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp c69cd9c45ce444b60640e74d64396e78bb4bfab8 browser/xrio/gpu/gl_parameters.h
 third_party/angle src/libANGLE/Context.cpp 9bb231cb8dd89ba59baa0b729b291360b20b51ef browser/xrio/gpu/linux_gl.cc
 third_party/angle src/libANGLE/renderer/gl/RendererGL.cpp e509bdbb6ef916ac061084572b0575cc11f97016 browser/xrio/gpu/linux_gl.cc

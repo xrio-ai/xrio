@@ -336,22 +336,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("Expand-resolve pipelin
         })))
         yield* Effect.logInfo(`[first read, frame gap] in ms by key: ${table}`)
         assert.strictEqual(statuses.size, 1, `every launch composited alike: ${[...statuses].join(", ")}`)
+        // Every system's canvases take both formats, so every key reads each
+        // way, and none passes unread.
+        for (const [key, { afterOther, fresh }] of byKey) {
+          assert.lengthOf(afterOther, readingsEachWay, `${key} was read after another Session drew over it: ${table}`)
+          assert.lengthOf(fresh, readingsEachWay, `${key} was read where no page had drawn over it: ${table}`)
+        }
         // On macOS the GPU process composites pages and draws canvases with
-        // Graphite over Dawn, whose pipelines the case times, and every
-        // supported key reads each way.
+        // Graphite over Dawn, whose pipelines the case times.
         if (process.platform === "darwin") {
           const [status = ""] = statuses
           assert.isTrue(status.startsWith("enabled"), `on macOS, the GPU process composites pages: ${status}`)
           assert.deepStrictEqual([...graphite], ["enabled_on"], "on macOS, every launch draws with Graphite")
-          for (const [key, { afterOther, fresh }] of byKey) {
-            assert.lengthOf(afterOther, readingsEachWay, `${key} was read after another Session drew over it: ${table}`)
-            assert.lengthOf(fresh, readingsEachWay, `${key} was read where no page had drawn over it: ${table}`)
-          }
         }
         const apart = [...byKey].filter(([, { afterOther, fresh }]) =>
-          afterOther.length > 0 && fresh.length > 0 &&
-          (differBeyond(noiseBound, afterOther.map(({ read }) => read), fresh.map(({ read }) => read)) ||
-            differBeyond(noiseBound, afterOther.map(({ gap }) => gap), fresh.map(({ gap }) => gap)))
+          differBeyond(noiseBound, afterOther.map(({ read }) => read), fresh.map(({ read }) => read)) ||
+          differBeyond(noiseBound, afterOther.map(({ gap }) => gap), fresh.map(({ gap }) => gap))
         )
         assert.deepStrictEqual(
           apart.map(([key]) => key),
