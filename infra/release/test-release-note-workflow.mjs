@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds release-note.yml to the rules its header gives:
-// 1. it is off: it starts only when a person starts it, with the base as its
-//    one input, and on no other event, a pull request's or a push's among
-//    them; and turning it on is the two lines `  # pull_request:` and
-//    `  #   types: [opened, synchronize, reopened, ready_for_review]` under
-//    `on:` made `  pull_request:` and its types, ready_for_review among them,
-//    so that it runs on the release pull request when a person marks it
-//    ready; after which it starts on a pull request of those types, with no
-//    filter, or by a person, and every other rule still holds;
+// 1. it starts on a pull request of the types opened, synchronize, reopened
+//    and ready_for_review, the last so that it runs on the release pull
+//    request when a person marks it ready, with no filter, or when a person
+//    starts it, with the base as its one input, and on no other event, a
+//    push's among them;
 // 2. the workflow can read the repository's contents and nothing else, and
 //    it has one job, release-note, which names no permission of its own;
 // 3. the job runs on a runner GitHub hosts, within 15 minutes, with no
@@ -34,10 +31,6 @@ import { stringsOf } from "./fixtures/workflow-values.mjs"
 
 const path = fileURLToPath(new URL("../../.github/workflows/release-note.yml", import.meta.url))
 const source = readFileSync(path, "utf8")
-const off =
-  "on:\n  # pull_request:\n  #   types: [opened, synchronize, reopened, ready_for_review]\n  workflow_dispatch:\n"
-const turnedOn =
-  "on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n  workflow_dispatch:\n"
 const pullRequestTypes = ["opened", "synchronize", "reopened", "ready_for_review"]
 const dispatch = {
   inputs: {
@@ -60,8 +53,8 @@ const stepKeys = new Set(["name", "uses", "with", "env", "run"])
 const unlisted = (value, listed) => Object.keys(value ?? {}).filter((key) => !listed.has(key))
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
-// The rules each broken in <text>, read as the workflow off, or with <on> as turned on.
-const problems = (text, on = false) => {
+// The rules each broken in <text>.
+const problems = (text) => {
   const found = []
   let workflow
   try {
@@ -73,18 +66,9 @@ const problems = (text, on = false) => {
   const job = jobs["release-note"] ?? {}
   const steps = Array.isArray(job.steps) ? job.steps : []
 
-  // 1. Off, and on by one line.
-  if (on) {
-    if (!same(workflow.on, { pull_request: { types: pullRequestTypes }, workflow_dispatch: dispatch })) {
-      found.push("1: turned on, it starts on another event than a pull request of its types or a person")
-    }
-  } else {
-    if (!same(workflow.on, { workflow_dispatch: dispatch })) {
-      found.push("1: it starts on another event than a person starting it, or with other inputs")
-    }
-    if (!text.includes(off)) {
-      found.push("1: turning it on is not the two lines `  # pull_request:` and its types under `on:`")
-    }
+  // 1. A pull request of its types, or a person.
+  if (!same(workflow.on, { pull_request: { types: pullRequestTypes }, workflow_dispatch: dispatch })) {
+    found.push("1: it starts on another event than a pull request of its types or a person, or with other inputs")
   }
 
   // 2. Read the contents alone, in one job.
@@ -141,17 +125,19 @@ const problems = (text, on = false) => {
 // Each edit, as the rule it must break, the text it replaces and its
 // replacement, each replacing the first place its text is found.
 const edits = [
-  ["1", "  # pull_request:\n", "  pull_request:\n"],
-  ["1", "  # pull_request:\n", "  push:\n"],
-  ["1", "  # pull_request:\n", "  pull_request_target:\n"],
-  ["1", "  # pull_request:\n", ""],
+  ["1", "  pull_request:\n", "  push:\n"],
+  ["1", "  pull_request:\n", "  pull_request_target:\n"],
+  ["1", "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n", ""],
   [
     "1",
-    "  # pull_request:\n  #   types: [opened, synchronize, reopened, ready_for_review]\n  workflow_dispatch:",
-    "  workflow_dispatch:\n  # pull_request:"
+    "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n",
+    "  # pull_request:\n  #   types: [opened, synchronize, reopened, ready_for_review]\n"
   ],
   ["1", "ready_for_review]", "edited]"],
-  ["1", "  #   types: [opened, synchronize, reopened, ready_for_review]\n", ""],
+  ["1", ", ready_for_review]", "]"],
+  ["1", "    types: [opened, synchronize, reopened, ready_for_review]\n", ""],
+  ["1", "ready_for_review]\n", "ready_for_review]\n    branches: [main]\n"],
+  ["1", "\n  workflow_dispatch:\n", "\n  push:\n  workflow_dispatch:\n"],
   ["1", "        required: true\n", "        required: false\n"],
   ["1", "        type: string\n", "        type: string\n      head:\n        type: string\n"],
   ["2", "permissions:\n  contents: read", "permissions:\n  contents: write"],
@@ -227,12 +213,6 @@ const edits = [
 ]
 
 const failures = problems(source).map((problem) => `release-note.yml: ${problem}`)
-if (!source.includes(off)) {
-  failures.push("release-note.yml: its `on:` is not followed by the two lines `  # pull_request:` and its types")
-} else {
-  const on = source.replace(off, turnedOn)
-  failures.push(...problems(on, true).map((problem) => `release-note.yml, turned on: ${problem}`))
-}
 for (const [index, [rule, from, to]] of edits.entries()) {
   const named = `edit ${index + 1}, for rule ${rule}, of ${JSON.stringify(from)}`
   if (!source.includes(from)) {
@@ -249,5 +229,5 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `release-note.yml holds its seven rules, off and turned on, and each of ${edits.length} edits breaks the one it is written to\n`
+  `release-note.yml holds its seven rules, and each of ${edits.length} edits breaks the one it is written to\n`
 )

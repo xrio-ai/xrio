@@ -14,15 +14,10 @@ name: Release pull request
 # changes nothing, and a later run, of a push or started by a person, writes
 # the release.
 #
-# Off until the first release, before which pull requests add no note: until
-# then it runs only when a person starts it, on a branch, main among them, as
-# a rehearsal on a scratch branch does, and opens a pull request only when
-# they ask. It is turned on by the two push lines below, in the change that
-# turns release-note.yml on; it then runs on each push to main, and opens the
-# pull request when none is open. The same change updates the two tests that
-# hold this file as it is: test-release-pr-workflow.mjs, which holds the
-# lines commented, and test-public-text-workflow.mjs, which holds every
-# workflow file's blob.
+# It runs on each push to main, and opens the pull request when none is
+# open; and when a person starts it, on a branch, main among them, as a
+# rehearsal on a scratch branch does, opening a pull request only when they
+# ask.
 #
 # Two jobs, on runners GitHub hosts and discards after each job; a push, or a
 # person who can start it, starts them, never a pull request, and neither
@@ -55,8 +50,8 @@ name: Release pull request
 # goes through its own check after the branch is pushed.
 # test-release-pr-workflow.mjs holds the workflow to these rules.
 on:
-  # push:
-  #   branches: [main]
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       open:
