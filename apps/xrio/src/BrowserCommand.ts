@@ -86,18 +86,12 @@ const readNewerList = <E, R>(
     )
   )
 
-/** Where the release list is named. */
-const releaseListNames = "--release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml"
-
 /**
  * What `xrio browser install` and `xrio browser update` read first: the
  * settings (`readSettings`), with the build installed as the browser only
  * for the update, which compares the list with it; and the browser
  * directory, each ending the command with code 2 (`usageError`) where it
- * cannot be used. With them, `requireListAddress`, which gives the release
- * list's address, or ends the command with code 2, naming it as the list to
- * `verb` from, where none is named. Each command runs it only before it
- * reads the list.
+ * cannot be used.
  */
 const readForBuilds = Effect.fn("xrio.browser.readForBuilds")(function*(
   input: { readonly config: Option.Option<string>; readonly settings: SettingsFlags },
@@ -109,15 +103,7 @@ const readForBuilds = Effect.fn("xrio.browser.readForBuilds")(function*(
   const directory = yield* browserDirectoryOf(reads.browserDirectory.value).pipe(
     Effect.catch((problem) => stop(problem.message, usageError))
   )
-  const requireListAddress = Option.match(reads.releaseList.value, {
-    onNone: () =>
-      stop(
-        `Name the release list to ${verb} from: ${releaseListNames}`,
-        usageError
-      ),
-    onSome: Effect.succeed
-  })
-  return { reads, directory, requireListAddress }
+  return { reads, directory }
 })
 
 /** The words that say a setting naming the browser still wins over the default, or none where no setting names one. */
@@ -221,9 +207,8 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   readonly config: Option.Option<string>
   readonly settings: SettingsFlags
 }) {
-  const { directory, reads, requireListAddress } = yield* readForBuilds(input, "update")
-  // The update always reads the list, so it asks for it first.
-  const address = yield* requireListAddress
+  const { directory, reads } = yield* readForBuilds(input, "update")
+  const address = reads.releaseList.value
   const listUrl = new URL(address)
   const runnable = yield* SessionPool.runnableBuilds().pipe(
     Effect.catch((error) => stop(BrowserBuilds.ownLibraryUnreadable(error), notUpdated))
@@ -463,7 +448,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   readonly config: Option.Option<string>
   readonly settings: SettingsFlags
 }) {
-  const { directory, reads, requireListAddress } = yield* readForBuilds(input, "install")
+  const { directory, reads } = yield* readForBuilds(input, "install")
   const platform = ReleaseList.thisPlatform()
   const pin = yield* PinnedBuild.read().pipe(Effect.catch((error) => notDone(error.message)))
   if (Option.isNone(pin)) {
@@ -510,10 +495,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     )
   // Read only where the database needs the list, as the browser's step did not: a build already installed needs none.
   const listForDatabase = Effect.gen(function*() {
-    const address = yield* Option.match(reads.releaseList.value, {
-      onNone: () => unavailable(`no release list is named: ${releaseListNames}`),
-      onSome: Effect.succeed
-    })
+    const address = reads.releaseList.value
     const list = yield* readNewerList(address, reads.stateDirectory.value, unavailable)
     return { list, listUrl: new URL(address) }
   })
@@ -545,8 +527,8 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
       listForDatabase
     )
   }
-  // Asked for only here, so that a build already on disk is made the default with no list named.
-  const address = yield* requireListAddress
+  // Read only here, so that a build already on disk is made the default without reading the list.
+  const address = reads.releaseList.value
   const listUrl = new URL(address)
   const list = yield* readNewerList(address, reads.stateDirectory.value, notDone)
   const usable = PinnedBuild.downloadIn(list, listUrl, version, pinned, platform)

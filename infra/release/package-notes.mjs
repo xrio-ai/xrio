@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Collect one version's sections from the release group's Changesets changelogs.
+// With --workspace, it reads only the changelogs of the group's packages that
+// are published on npm, as Published.ts lists them: the release's notes are
+// the published packages', and the Engine, the driver and the content
+// package, which are never published, are not named in them. A change section
+// that holds nothing but the lines Changesets writes for a package moved with
+// its dependencies, as `- xrio-contract@0.1.0`, is left out, so that the
+// version every package of the group moves to adds no section of its own.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { namesOn } from "../packages/Published.ts"
+import { notesForVersion } from "./ChangelogNotes.ts"
 import { releaseGroup } from "./fixed-group.mjs"
 
 const fail = (reason) => {
@@ -19,7 +28,10 @@ const workspaceChangelogs = (workspace) => {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"]
   })
-  return JSON.parse(listed).filter((entry) => released(entry.name)).map((entry) => join(entry.path, "CHANGELOG.md"))
+  const published = new Set(Object.values(namesOn("npm")))
+  return JSON.parse(listed)
+    .filter((entry) => released(entry.name) && published.has(entry.name))
+    .map((entry) => join(entry.path, "CHANGELOG.md"))
 }
 
 const [version, ...arguments_] = process.argv.slice(2)
@@ -33,35 +45,6 @@ try {
   fail("the workspace release group could not be read")
 }
 if (changelogs.length === 0) fail("the workspace release group has no changelogs")
-
-// Changesets uses a level-two version heading. Markdown examples can use
-// the same spelling inside a backtick or tilde fence.
-const versionHeading = /^## ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?)\s*$/u
-const fenceLine = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u
-const notesForVersion = (contents, wantedVersion) => {
-  let fence
-  let collecting = false
-  const notes = []
-  for (const line of contents.split("\n")) {
-    const marker = fenceLine.exec(line)
-    if (fence !== undefined) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && marker[2].trim() === "") {
-        fence = undefined
-      }
-    } else if (marker) {
-      fence = marker[1]
-    } else {
-      const heading = versionHeading.exec(line)
-      if (heading) {
-        if (collecting) break
-        collecting = heading[1] === wantedVersion
-        continue
-      }
-    }
-    if (collecting) notes.push(line)
-  }
-  return collecting ? notes.join("\n").trim() : undefined
-}
 
 const sections = []
 for (const changelog of changelogs) {

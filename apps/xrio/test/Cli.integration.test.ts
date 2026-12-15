@@ -595,7 +595,7 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       )
     }))
 
-  it.effect("reads the release list only with the release check on, and in Xrio Browser warns of a newer build", () =>
+  it.effect("reads the release list by default, not with the release check off, and in Xrio Browser warns of a newer build", () =>
     Effect.gen(function*() {
       const { origin } = yield* site
       // A newer security build of every major version for this platform, whatever the browser's version.
@@ -603,7 +603,7 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       const releases = yield* serveReleases(() => [200, {}, listOf(versions, `${process.platform}-${process.arch}`)])
       const xrioBrowser = yield* isXrioBrowserAt(executablePath ?? "").pipe(Effect.provide(NodeServices.layer))
       // A page that takes over a second and a half, so that the check, which starts with the Engine, ends before it.
-      const fetch = (extra: ReadonlyArray<string>, env: Record<string, string> = {}) =>
+      const fetch = (extra: ReadonlyArray<string>, env: Record<string, string | undefined> = {}) =>
         xrio([
           "fetch",
           `${origin}/late`,
@@ -614,14 +614,18 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
           `${releases.origin}/releases.json`,
           ...extra
         ], { env })
-      // Off by default, and off with --release-check false, whatever the variable says.
+      // Off with --release-check false, whatever the variable says, and with the variable alone.
       for (
-        const ran of [yield* fetch([]), yield* fetch(["--release-check", "false"], { XRIO_RELEASE_CHECK: "true" })]
+        const ran of [
+          yield* fetch(["--release-check", "false"], { XRIO_RELEASE_CHECK: "true" }),
+          yield* fetch([], { XRIO_RELEASE_CHECK: "false" })
+        ]
       ) {
         assert.strictEqual(ran.code, 0, ran.stderr)
       }
       assert.deepStrictEqual(releases.received, [])
-      const on = yield* fetch(["--release-check", "true"])
+      // On by default, without the false the tests run with.
+      const on = yield* fetch([], { XRIO_RELEASE_CHECK: undefined })
       assert.strictEqual(on.code, 0, on.stderr)
       if (xrioBrowser) {
         assert.deepStrictEqual(releases.received.map(({ line }) => line), ["GET /releases.json HTTP/1.1"])

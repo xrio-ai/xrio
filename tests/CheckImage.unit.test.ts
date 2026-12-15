@@ -464,7 +464,7 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
   /** The image as its users start it, by the options after those every create gives. */
   const withoutKey = ["--ulimit", "core=1", imageName]
   const atHardZero = ["--env", "XRIO_API_KEY", "--ulimit", "core=0", imageName]
-  const unlimited = ["--env", "XRIO_API_KEY", "--ulimit", "core=-1", imageName]
+  const unlimited = ["--env", "XRIO_API_KEY", "--env", "XRIO_RELEASE_CHECK=false", "--ulimit", "core=-1", imageName]
   /** A create that runs one shell command of the check's, its last word, with or without its standard input. */
   const shell = ["--entrypoint", "/bin/sh", imageName, "-c"]
   const shellReading = ["--interactive", ...shell]

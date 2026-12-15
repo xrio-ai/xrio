@@ -72,8 +72,8 @@ const expectedEntries = new Map([
   ["publish-packages.yml", "100644 1b2c69e94d5eb6e1aa961c15641d008d82085667"],
   ["public-text.yml", "100644 d6f694156121e7f576e1e86bc1802045efeaa743"],
   ["release-list.yml", "100644 97f7ece9fae340e528582c9da0cf86fec9ff680c"],
-  ["release-note.yml", "100644 010161a388bbec306c9847b508ce8840dcc223a5"],
-  ["release-pr.yml", "100644 c22071807bdfd1a42ea226490ba372b6ea3ae938"],
+  ["release-note.yml", "100644 b0fd07b4111b27b352917528d30905a3e6b003c6"],
+  ["release-pr.yml", "100644 3f2db6827094160277a4b861b3c80f455a5aea85"],
   ["release.yml", "100644 94c29103ce5b91e2125d54922c34288ef3506635"],
   ["windows.yml", "100644 f96414c9253b01f257f36afb8882d6d08e1b5259"]
 ])

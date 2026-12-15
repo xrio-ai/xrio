@@ -222,23 +222,45 @@ put packages/engine/src/Engine.ts "second"
 put .changeset/earlier.md "${patch_note}More."
 commit "a change and an edited note"
 refused "$no_note" "a note edited, not added" with-note
+# A note the head edits to name a package no release publishes is refused,
+# though the head changes nothing else: the release's notes would leave out
+# its words.
+branch edited-unpublished with-note
+put .changeset/earlier.md "$(note $'"@xrio-ai/engine": patch\n')"
+commit "an earlier note moved to the Engine"
+refused "names @xrio-ai/engine, which no release publishes" "an earlier note edited to name a package no release publishes" \
+  with-note
 
-# A note counts when it is empty or moves a package of the release: not one
-# that moves only the tests' own package, nor one whose every bump is none.
-for head in $'"xrio-ai": minor\n' $'"xrio-sdk": patch\n' $'xrio-contract: patch\n' $'"@xrio-ai/engine": patch\n' \
-  $'"xrio-tests": patch\n"xrio-ai": patch\n'; do
+# A note counts when it is empty or moves a published package of the
+# release: not one whose every bump is none.
+for head in $'"xrio-ai": minor\n' $'"xrio-sdk": patch\n' $'xrio-contract: patch\n' \
+  $'"xrio-sdk": patch\n"xrio-ai": none\n'; do
   branch counted
   put packages/engine/src/Engine.ts "second"
   put .changeset/formed.md "$(note "$head")"
   commit "a note"
   passes "a note whose head holds $(printf %q "$head")"
 done
-for head in $'"xrio-tests": patch\n' $'"xrio-ai": none\n'; do
-  branch not-counted
+branch not-counted
+put packages/engine/src/Engine.ts "second"
+put .changeset/formed.md "$(note $'"xrio-ai": none\n')"
+commit "a note"
+refused "$no_note" "a note whose every bump is none"
+
+# A note that names a package no release publishes, of the release's own
+# group or not, is refused, naming the note and what to name instead: the
+# release's notes are the published packages' alone.
+for head in $'"@xrio-ai/engine": patch\n' $'"@xrio-ai/driver": minor\n' $'"@xrio-ai/content": patch\n' \
+  $'"xrio-tests": patch\n' $'"xrio-tests": patch\n"xrio-ai": patch\n'; do
+  branch unpublished
   put packages/engine/src/Engine.ts "second"
   put .changeset/formed.md "$(note "$head")"
-  commit "a note"
-  refused "$no_note" "a note whose head holds $(printf %q "$head")"
+  commit "a note on a package no release publishes"
+  refused "which no release publishes: name the published package that ships the change, xrio-ai, xrio-contract," \
+    "a note whose head holds $(printf %q "$head")"
+  grep -qF "xrio-sdk; xrio-ai for the Engine, the driver and the content package, which it bundles" "$work/stderr" ||
+    fail "the refusal of $(printf %q "$head") does not say to name xrio-ai for the packages it bundles"
+  grep -qF '".changeset/formed.md" names ' "$work/stderr" || fail "the refusal of $(printf %q "$head") names no note"
 done
 
 # A note Changesets cannot read, or that names a package outside the
@@ -263,7 +285,9 @@ refused "Changesets cannot read a note" "an earlier note the head makes unreadab
 # Changesets reads every note pending at the head, as `changeset version`
 # will: a note whose name git quotes is read and counts; a package renamed
 # while an earlier note names it by its old name is refused, naming the
-# head's notes, and passes once that note is renamed with it.
+# head's notes; once that note is renamed with it, Changesets reads them,
+# and the head's note is refused only as one on a package no release
+# publishes.
 branch quoted-name
 put packages/engine/src/Engine.ts "second"
 put .changeset/café.md "$patch_note"
@@ -283,7 +307,9 @@ refused "Changesets cannot read a note pending at HEAD" "a package renamed while
 grep -qxF '  ".changeset/renamed.md"' "$work/stderr" || fail "the refusal of a rename does not name the head's note"
 put .changeset/content.md "$(note $'"@xrio-ai/page-content": patch\n')"
 commit "the earlier note renamed with the package"
-passes "a package renamed with the earlier note that names it" with-content-note
+refused "names @xrio-ai/page-content, which no release publishes" \
+  "a package renamed with the earlier note that names it" with-content-note
+! grep -qF "Changesets cannot read a note" "$work/stderr" || fail "Changesets did not read the renamed notes"
 
 # Changesets lists the packages changed since its configuration's base
 # branch, so a base branch that is no commit stops the check.

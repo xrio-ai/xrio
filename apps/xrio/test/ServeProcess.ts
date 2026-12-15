@@ -46,7 +46,8 @@ export type Where = {
 /**
  * The environment a test's `xrio` runs with: this process's, without its
  * `XRIO_` and `OTEL_` variables, with `where`'s folders, the browser
- * `XRIO_BROWSER_PATH` names and no Content workers.
+ * `XRIO_BROWSER_PATH` names, no Content workers and the release check off,
+ * so that no test reads the public release list.
  */
 export const environmentFor = (where: Where): Record<string, string> => ({
   ...Object.fromEntries(
@@ -65,7 +66,8 @@ export const environmentFor = (where: Where): Record<string, string> => ({
   XRIO_CONFIG: where.configFile,
   XDG_CACHE_HOME: where.cacheFolder,
   XRIO_BROWSER_PATH: executablePath ?? "",
-  XRIO_CONTENT_WORKERS: "0"
+  XRIO_CONTENT_WORKERS: "0",
+  XRIO_RELEASE_CHECK: "false"
 })
 
 /** How a test starts `xrio serve`: how many lines it waits for, and the variables it sets beside its own. */

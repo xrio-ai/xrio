@@ -44,6 +44,15 @@ describe("the packages' names", () => {
     )
   })
 
+  it("leave each package published on npm publishable, its manifest not private", () => {
+    const published = workspace().filter(({ folder }) => npmNames[folder] !== undefined)
+    assert.sameMembers(published.map(({ folder }) => folder), Object.keys(npmNames))
+    assert.deepStrictEqual(
+      published.filter(({ manifest }) => manifest.private === true).map(({ folder }) => folder),
+      []
+    )
+  })
+
   it("leave every other package private, those under apps/ and packages/ in the scope that is ours", () => {
     const others = workspace().filter(({ folder }) => npmNames[folder] === undefined)
     // The Engine, the driver and the content package at least, so that an empty list does not pass.

@@ -384,7 +384,8 @@ def engine(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Engine]:
     own, which names the location database, lifts the politeness limits,
     since the tests' pages share one Site, and pins ``PINNED_SITE`` to
     ``headed``, so that its Playbook has a pinned Mode, and every ``XRIO_`` variable but
-    the browser is left out. It may fetch 127.0.0.1, where the site is.
+    the browser is left out. Its release check is off, so that it reads no public
+    release list. It may fetch 127.0.0.1, where the site is.
     """
     browser = _needs("XRIO_BROWSER_PATH")
     location_database = _needs("XRIO_LOCATION_DATABASE")
@@ -405,6 +406,7 @@ def engine(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Engine]:
         "XRIO_CONFIG": str(config),
         "XDG_CACHE_HOME": str(folder / "cache"),
         "XRIO_BROWSER_PATH": browser,
+        "XRIO_RELEASE_CHECK": "false",
     }
     with (folder / "serve.log").open("wb") as log:
         process = subprocess.Popen(

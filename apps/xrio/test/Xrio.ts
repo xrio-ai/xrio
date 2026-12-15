@@ -54,6 +54,11 @@ interface XrioOptions {
    * of the run's own, so that no test reads a developer's `xrio.yaml`, and
    * `XRIO_BROWSER_DIRECTORY` an empty folder of the run's own, so that no
    * test runs a build a developer installed with `xrio browser update`.
+   * `XRIO_RELEASE_CHECK` is `false`, and `XRIO_RELEASE_LIST` an address on
+   * this machine's loopback, on port 1, which no test listens on, so that no
+   * test reads the public release list, and a command that reads a list no
+   * test named fails there; a test of their defaults gives them as
+   * `undefined`.
    */
   readonly env?: Readonly<Record<string, string | undefined>>
   /**
@@ -254,6 +259,8 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
       XRIO_STATE_DIRECTORY: stateDirectory,
       XRIO_CONFIG: configFile,
       XRIO_BROWSER_DIRECTORY: browserDirectory,
+      XRIO_RELEASE_CHECK: "false",
+      XRIO_RELEASE_LIST: "http://127.0.0.1:1/release-list.json",
       ...options.env
     }
     const env = Object.fromEntries(

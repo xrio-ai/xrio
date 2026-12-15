@@ -667,10 +667,13 @@ export const browserDirectoryOf = Effect.fn("Settings.browserDirectoryOf")(funct
 /**
  * What `xrio fetch`, `xrio serve` and `xrio browser path` say when no setting
  * names a browser and none is installed for this release: where to name one,
- * or how to install one.
+ * or how to install one. `xrio browser install`, since it installs the build
+ * this release pins whether or not that build fixed a security issue, where
+ * `xrio browser update` installs only a newer security build, and a release
+ * whose own build fixed none would find nothing to install.
  */
 export const nameTheBrowser = "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or "
-  + "install one for this release with xrio browser update"
+  + "install the build this release pins with xrio browser install"
 
 /** A setting with a flag that the Engine, or nothing, gives a value to when no flag, variable or file does. */
 const optional = <A>(definition: FlaggedDefinition<A>): Flagged<Option.Option<A>> =>
@@ -681,6 +684,23 @@ const withDefault = <A>(
   definition: FlaggedDefinition<A>,
   fallback: Effect.Effect<A, SettingProblem>
 ): Flagged<A> => flagged(definition, (found) => found, fallback)
+
+/**
+ * The release list `xrio` reads where no setting names another: the one file
+ * of the public repository's `release-list` branch, which holds the signed
+ * list of the newest published browser release. A release file's own URL
+ * cannot serve, since GitHub answers it with a redirect, which the list's
+ * read refuses.
+ */
+export const builtInReleaseList = "https://raw.githubusercontent.com/xrio-ai/xrio/release-list/release-list.json"
+
+/** A default of `xrio`'s own, `value`, as `schema` gives it. */
+const decodeBuiltIn = <A>(schema: Schema.Codec<A, unknown>, value: unknown, what: string) =>
+  Schema.decodeUnknownEffect(schema)(value).pipe(
+    Effect.mapError((error) =>
+      new SettingProblem({ message: `xrio's built-in ${what} cannot be read: ${error.message}` })
+    )
+  )
 
 /** A default of the Engine's, `value`, as `schema` gives it. */
 const engineDefault = <A>(schema: Schema.Codec<A, unknown>, value: unknown, what: string) =>
@@ -1004,8 +1024,9 @@ const flaggedSettings = {
     schema: Schema.Boolean,
     description: "Whether the Engine reads the release list once a day, over this machine's own "
       + "connection, and warns while it names a security build of Xrio Browser newer than the one it runs: true or "
-      + "false, false by default until the first release"
-  }, Effect.succeed(false)),
+      + "false, true by default. The read is one GET of the list's URL, at most once a day among the Engines on one "
+      + "state directory, with no header but the host's and the connection's; false turns it off"
+  }, Effect.succeed(true)),
   autoUpdate: withDefault({
     key: ["autoUpdate"],
     flag: "auto-update",
@@ -1023,7 +1044,7 @@ const flaggedSettings = {
       + "the location database the list gives that build, as xrio browser update does, where no setting names the "
       + "location database; a database it cannot fetch leaves the build installed"
   }, Effect.succeed(false)),
-  releaseList: optional({
+  releaseList: withDefault({
     key: ["releaseList"],
     flag: "release-list",
     kind: "destination",
@@ -1031,9 +1052,10 @@ const flaggedSettings = {
     metavar: "string",
     schema: ReleaseList.ReleaseListUrl.check(noControlCharacter),
     jsonSchema: { pattern: httpUrlPattern },
-    description: "The release list, the public list of Xrio Browser builds the release check reads: an https URL, or "
-      + "an http one to this machine's loopback address, without a user name or password; none by default"
-  }),
+    description: "The release list, the public list of Xrio Browser builds the release check, xrio browser install "
+      + "and xrio browser update read: an https URL, or an http one to this machine's loopback address, without a "
+      + `user name or password; ${builtInReleaseList} by default`
+  }, decodeBuiltIn(ReleaseList.ReleaseListUrl, builtInReleaseList, "release list")),
   minFreeBytes: withDefault({
     key: ["minFreeBytes"],
     flag: "min-free-bytes",
@@ -1922,13 +1944,7 @@ export const readSettings = Effect.fn("Settings.read")(
           ),
           Effect.mapError((error) => new SettingProblem({ message: error.message }))
         )
-    const { autoUpdate, releaseCheck, releaseList, siteHonorRetryAfter, siteMaxRetryAfterMs } = reads
-    if (releaseCheck.value && Option.isNone(releaseList.value)) {
-      return yield* new SettingProblem({
-        message: `${describeSource(releaseCheck.names, releaseCheck.source)} turns the release check on, and no `
-          + "release list is named for it to read: --release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml"
-      })
-    }
+    const { autoUpdate, releaseCheck, siteHonorRetryAfter, siteMaxRetryAfterMs } = reads
     // Refused, rather than left to install nothing, so that a user who turns it on learns that it would not.
     if (autoUpdate.value && !releaseCheck.value) {
       return yield* new SettingProblem({
@@ -2167,9 +2183,7 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
   locationDatabase: settings.locationDatabase,
   stateDirectory: settings.stateDirectory,
   // Only when the check is on: a list named alone asks nothing.
-  ...(settings.releaseCheck && Option.isSome(settings.releaseList)
-    ? { releaseCheck: { list: settings.releaseList.value } }
-    : {}),
+  ...(settings.releaseCheck ? { releaseCheck: { list: settings.releaseList } } : {}),
   maxAgeMs: settings.maxAge * 1_000,
   ...Option.match(settings.keepCachedForMs, {
     onNone: () => ({}),

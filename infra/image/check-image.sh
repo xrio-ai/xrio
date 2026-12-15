@@ -53,7 +53,8 @@
 #   the limit alone stops it;
 # - with one and no core size limit (--ulimit core=-1), it listens on
 #   0.0.0.0, and the Engine runs as the image's user with a core size limit
-#   of 1 byte, soft and hard.
+#   of 1 byte, soft and hard; with the release check off, so that the check
+#   of the image's own start asks nothing of the public release list.
 # Every container it makes is named xrio-image-check-<its PID>-<n>, made
 # with docker create, so that its ID is known before it starts, and removed
 # by that ID on every exit the shell sees, as is the folder it copies files
@@ -280,8 +281,9 @@ status="$(ended "$limited" "the image at a hard core size limit of 0")"
   fail "the image at a hard core size limit of 0 ended with $status, without asking for --ulimit core=1: $(logs_of "$limited")"
 [[ $(logs_of "$limited") != *"http://"* ]] || fail "the image at a hard core size limit of 0 started xrio serve"
 
-# With the key and no core size limit: the Engine must run at 1 byte.
-create --env XRIO_API_KEY --ulimit core=-1 "$image"
+# With the key and no core size limit: the Engine must run at 1 byte. The release check off, so that the Engine
+# reads no list off this machine.
+create --env XRIO_API_KEY --env XRIO_RELEASE_CHECK=false --ulimit core=-1 "$image"
 serving=$made
 docker start "$serving" > /dev/null
 for _ in $(seq 60); do

@@ -90,7 +90,7 @@
     },
     "releaseCheck": {
       "type": "boolean",
-      "description": "Whether the Engine reads the release list once a day, over this machine's own connection, and warns while it names a security build of Xrio Browser newer than the one it runs: true or false, false by default until the first release"
+      "description": "Whether the Engine reads the release list once a day, over this machine's own connection, and warns while it names a security build of Xrio Browser newer than the one it runs: true or false, true by default. The read is one GET of the list's URL, at most once a day among the Engines on one state directory, with no header but the host's and the connection's; false turns it off"
     },
     "autoUpdate": {
       "type": "boolean",
@@ -99,7 +99,7 @@
     "releaseList": {
       "type": "string",
       "pattern": "^(?![\\s\\S]*[\\u0000-\\u001f\\u007f])(?![\\s\\S]*\\s$)[Hh][Tt][Tt][Pp][Ss]?:[/\\\\]*(:?@)?[^/\\\\?#@]+([/\\\\?#]|$)",
-      "description": "The release list, the public list of Xrio Browser builds the release check reads: an https URL, or an http one to this machine's loopback address, without a user name or password; none by default"
+      "description": "The release list, the public list of Xrio Browser builds the release check, xrio browser install and xrio browser update read: an https URL, or an http one to this machine's loopback address, without a user name or password; https://raw.githubusercontent.com/xrio-ai/xrio/release-list/release-list.json by default"
     },
     "minFreeBytes": {
       "type": "integer",

@@ -39,6 +39,7 @@ import {
   usageError
 } from "../src/ExitCode.ts"
 import { jsonLine, printableLine, valueCut } from "../src/Output.ts"
+import { builtInReleaseList } from "../src/Settings.ts"
 import { namings } from "./BackendNames.ts"
 import { nameRefused } from "./HeaderReasons.ts"
 import { pressed, quietTerminal, scriptedTerminal, typed, xrio } from "./Xrio.ts"
@@ -64,10 +65,9 @@ const readsLinuxPlaces = process.platform !== "win32"
 
 // What `xrio` tells a user with no location database to do, which no cut of the line may take away.
 const locationDatabaseAdvice = "No location database. Where no setting names one, xrio browser install fetches the "
-  + "one this release was tested with, from the release list named by --release-list, XRIO_RELEASE_LIST or "
-  + "releaseList in xrio.yaml, and makes the build this release pins the default browser. After an xrio browser "
-  + "update that installed a newer build, run xrio browser update again instead, which fetches that build's and "
-  + "keeps it. Or name any MaxMind DB file with city records with --location-database."
+  + "one this release was tested with, from the release list, and makes the build this release pins the default "
+  + "browser. After an xrio browser update that installed a newer build, run xrio browser update again instead, "
+  + "which fetches that build's and keeps it. Or name any MaxMind DB file with city records with --location-database."
 
 // Whether a headed browser can start here, as the command reads it: anywhere but on Linux without Xvfb.
 const headedStarts = process.platform !== "linux" || await Effect.runPromise(
@@ -1329,31 +1329,36 @@ describe("xrio's settings", () => {
       }
     }))
 
-  it.effect("reads the release check as true or false, off by default, and refuses it on with no list to read", () =>
+  it.effect("reads the release check as true or false, on by default with the built-in list, and off by flag, variable or xrio.yaml", () =>
     Effect.gen(function*() {
-      const list = ["--release-list", "https://releases.test/browsers.json"]
-      const shown = yield* xrio(["config", "show", ...list])
+      // Without the values the tests run with, so that the defaults show.
+      const unset = { env: { XRIO_RELEASE_CHECK: undefined, XRIO_RELEASE_LIST: undefined } }
+      const shown = yield* xrio(["config", "show"], unset)
       assert.strictEqual(shown.code, 0, shown.stderr)
-      assert.deepStrictEqual(shownRow(shown.stdout, "releaseCheck"), { source: "default", value: "false" })
+      assert.deepStrictEqual(shownRow(shown.stdout, "releaseCheck"), { source: "default", value: "true" })
       assert.deepStrictEqual(shownRow(shown.stdout, "releaseList"), {
+        source: "default",
+        value: JSON.stringify(builtInReleaseList)
+      })
+      const named = yield* xrio(["config", "show", "--release-list", "https://releases.test/browsers.json"], unset)
+      assert.deepStrictEqual(shownRow(named.stdout, "releaseList"), {
         source: "--release-list",
         value: "\"https://releases.test/browsers.json\""
       })
-      const on = yield* xrio(["config", "show", ...list], { env: { XRIO_RELEASE_CHECK: "true" } })
-      assert.deepStrictEqual(shownRow(on.stdout, "releaseCheck"), { source: "XRIO_RELEASE_CHECK", value: "true" })
+      const byFlag = yield* xrio(["config", "show", "--release-check", "false"], unset)
+      assert.deepStrictEqual(shownRow(byFlag.stdout, "releaseCheck"), { source: "--release-check", value: "false" })
+      const byVariable = yield* xrio(["config", "show"], { env: { XRIO_RELEASE_CHECK: "false" } })
+      assert.deepStrictEqual(shownRow(byVariable.stdout, "releaseCheck"), {
+        source: "XRIO_RELEASE_CHECK",
+        value: "false"
+      })
+      const file = yield* configFile("releaseCheck: false\n")
+      const byFile = yield* xrio(["config", "show", "--config", file], unset)
+      assert.strictEqual(shownRow(byFile.stdout, "releaseCheck")?.value, "false")
       for (const value of ["yes", "1", "TRUE"]) {
         const ran = yield* xrio(["config", "show", "--release-check", value])
         assert.strictEqual(ran.code, usageError, value)
         assert.include(ran.stderr, "--release-check cannot be used: Expected \"true\" | \"false\"")
-      }
-      for (const args of [["config", "show"], ["fetch", "https://example.com/", ...noBrowser]]) {
-        const ran = yield* xrio([...args, "--release-check", "true"])
-        assert.strictEqual(ran.code, usageError)
-        assert.include(
-          ran.stderr,
-          "--release-check turns the release check on, and no release list is named for it to read: --release-list, "
-            + "XRIO_RELEASE_LIST or releaseList in xrio.yaml"
-        )
       }
     }))
 
@@ -1591,8 +1596,14 @@ describe("xrio's settings", () => {
       const directory = yield* tempFolder
       const home = yield* tempFolder
       const path = join(directory, "xrio.yaml")
-      // Neither --config nor XRIO_CONFIG; a home folder of the test's own, whatever system runs it.
-      const env = { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined }
+      // Neither --config nor XRIO_CONFIG; a home folder of the test's own, whatever system runs it; and neither of
+      // the release check's variables the tests run with, which would win over the file's key.
+      const env = {
+        XRIO_CONFIG: undefined,
+        XDG_CONFIG_HOME: undefined,
+        XRIO_RELEASE_CHECK: undefined,
+        XRIO_RELEASE_LIST: undefined
+      }
       const place = { workingDirectory: directory, platform: process.platform, home }
       const proxy = "http://user-session-a:secret@127.0.0.1:8000"
       // The secret's base64 part, after its prefix, which no run may write, refused or shown, and the secret.
@@ -1866,8 +1877,8 @@ describe("xrio's settings", () => {
       assert.strictEqual(ran.code, usageError)
       assert.include(
         ran.stderr,
-        "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or install one for this release "
-          + "with xrio browser update"
+        "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or install the build this "
+          + "release pins with xrio browser install"
       )
     }))
 

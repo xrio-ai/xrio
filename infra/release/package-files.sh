@@ -32,9 +32,8 @@
 # Into <out>, a new folder, it writes files/, the five packages and
 # SHA256SUMS, which names each of them, and notes.md, the draft's text: the
 # browser release the packages pin, then that version's release notes. Nothing
-# is published. The npm packages keep their manifests' private flag until
-# it is removed on main for launch. The archives this script checks are
-# the archives a release will publish, byte for byte.
+# is published. The archives this script checks are the archives a release
+# will publish, byte for byte.
 set -euo pipefail
 
 die() {

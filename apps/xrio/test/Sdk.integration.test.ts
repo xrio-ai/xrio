@@ -30,7 +30,8 @@ const nowhere = `http://127.0.0.1:${unusedPort}/`
  * Starts `xrio serve` with `args` as a process of its own, on a new state
  * directory of the test's own, with the browser `XRIO_BROWSER_PATH` names,
  * a location database of the test's own named by a config file of its own,
- * and no other `XRIO_` or `OTEL_` variable of this process's, so that a
+ * the release check off, so that it reads no public release list, and no
+ * other `XRIO_` or `OTEL_` variable of this process's, so that a
  * developer's own settings change nothing. Gives the URL it writes once it
  * listens and its state directory; it fails the test if the process ends
  * first, and is stopped when the scope closes.
@@ -55,7 +56,8 @@ const serve = (args: ReadonlyArray<string>) =>
           XRIO_CONFIG: configFile,
           XDG_CACHE_HOME: join(folder, "cache"),
           XRIO_BROWSER_PATH: executablePath ?? "",
-          XRIO_CONTENT_WORKERS: "0"
+          XRIO_CONTENT_WORKERS: "0",
+          XRIO_RELEASE_CHECK: "false"
         }
       })
     )

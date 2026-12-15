@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds release-pr.yml to the rules its header gives:
-// 1. it is off: it starts only when a person starts it, with `open` as its
-//    one input, a boolean off by default, and on no other event, a pull
-//    request's among them; turning it on is the two lines `  # push:` and
-//    `  #   branches: [main]` under `on:` made `  push:` and
-//    `    branches: [main]`, after which it starts on a push to main alone,
-//    or by a person, and every other rule still holds;
+// 1. it starts on a push to main alone, or when a person starts it, with
+//    `open` as its one input, a boolean off by default, and on no other
+//    event, a pull request's among them;
 // 2. the workflow gives no permission; it has two jobs, write, which can
 //    read the repository's contents and nothing else, and push, which needs
 //    write and can write the repository's contents and pull requests and
@@ -42,8 +39,6 @@ import { stringsOf } from "./fixtures/workflow-values.mjs"
 
 const path = fileURLToPath(new URL("../../.github/workflows/release-pr.yml", import.meta.url))
 const source = readFileSync(path, "utf8")
-const off = "on:\n  # push:\n  #   branches: [main]\n  workflow_dispatch:\n"
-const turnedOn = "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"
 const dispatch = {
   inputs: {
     open: {
@@ -148,8 +143,8 @@ const stepsHold = (steps, name, keys) =>
   steps.length === expectedSteps[name].length
   && steps.every((step, index) => same(picked(step, keys), picked(expectedSteps[name][index], keys)))
 
-// The rules each broken in <text>, read as the workflow off, or with <on> as turned on.
-const problems = (text, on = false) => {
+// The rules each broken in <text>.
+const problems = (text) => {
   const found = []
   let workflow
   try {
@@ -160,16 +155,9 @@ const problems = (text, on = false) => {
   const jobs = workflow.jobs ?? {}
   const stepsOf = (name) => (Array.isArray(jobs[name]?.steps) ? jobs[name].steps : [])
 
-  // 1. Off, and on by two lines.
-  if (on) {
-    if (!same(workflow.on, { push: { branches: ["main"] }, workflow_dispatch: dispatch })) {
-      found.push("1: turned on, it starts on another event than a push to main or a person")
-    }
-  } else {
-    if (!same(workflow.on, { workflow_dispatch: dispatch })) {
-      found.push("1: it starts on another event than a person starting it, or with other inputs")
-    }
-    if (!text.includes(off)) found.push("1: turning it on is not the two push lines under `on:`")
+  // 1. A push to main, or a person.
+  if (!same(workflow.on, { push: { branches: ["main"] }, workflow_dispatch: dispatch })) {
+    found.push("1: it starts on another event than a push to main or a person, or with other inputs")
   }
 
   // 2. No permission but each job's own, push after write.
@@ -262,10 +250,13 @@ const problems = (text, on = false) => {
 // Each edit, as the rule it must break, the text it replaces and its
 // replacement, each replacing the first place its text is found.
 const edits = [
-  ["1", "  # push:\n  #   branches: [main]\n", "  push:\n    branches: [main]\n"],
-  ["1", "  # push:\n", "  pull_request:\n"],
-  ["1", "  # push:\n", "  pull_request_target:\n"],
-  ["1", "  # push:\n  #   branches: [main]\n", ""],
+  ["1", "  push:\n    branches: [main]\n", "  # push:\n  #   branches: [main]\n"],
+  ["1", "  push:\n    branches: [main]\n", "  pull_request:\n"],
+  ["1", "  push:\n    branches: [main]\n", "  pull_request_target:\n"],
+  ["1", "  push:\n    branches: [main]\n", ""],
+  ["1", "    branches: [main]\n", ""],
+  ["1", "    branches: [main]\n", "    branches: [main, changeset-release/main]\n"],
+  ["1", "    branches: [main]\n", "    branches: [main]\n    tags: [\"v*\"]\n"],
   ["1", "        default: false\n", "        default: true\n"],
   ["1", "        type: boolean\n", "        type: string\n"],
   ["2", "permissions: {}\n", "permissions:\n  contents: write\n"],
@@ -351,12 +342,6 @@ const edits = [
 ]
 
 const failures = problems(source).map((problem) => `release-pr.yml: ${problem}`)
-if (!source.includes(off)) {
-  failures.push("release-pr.yml: its `on:` is not followed by the two push lines, commented")
-} else {
-  const on = source.replace(off, turnedOn)
-  failures.push(...problems(on, true).map((problem) => `release-pr.yml, turned on: ${problem}`))
-}
 for (const [index, [rule, from, to]] of edits.entries()) {
   const named = `edit ${index + 1}, for rule ${rule}, of ${JSON.stringify(from)}`
   if (!source.includes(from)) {
@@ -373,5 +358,5 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `release-pr.yml holds its seven rules, off and turned on, and each of ${edits.length} edits breaks the one it is written to\n`
+  `release-pr.yml holds its seven rules, and each of ${edits.length} edits breaks the one it is written to\n`
 )
