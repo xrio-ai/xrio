@@ -1005,14 +1005,9 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
-  it.live("asks for the release list, and installs this release's first build when none is installed or named", () =>
+  it.live("installs this release's first build when none is installed or named", () =>
     Effect.gen(function*() {
       const { contents, currentFile, directory, update } = yield* setUp
-      const noList = yield* xrio(["browser", "update", "--browser-directory", directory], {
-        env: { XRIO_BROWSER_PATH: undefined, ...ownDatabase }
-      })
-      assert.strictEqual(noList.code, usageError)
-      assert.include(noList.stderr, "Name the release list to update from: --release-list, XRIO_RELEASE_LIST")
       const archive = yield* buildOf(library)
       const { list } = yield* releasesHere([{ version: library, archive }])
       const ran = yield* update(list)
@@ -2880,19 +2875,12 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
-  it.effect("names what it needs, before asking for anything: a list, a pin, one for this platform, one it can read", () =>
+  it.effect("names what it needs, before asking for anything: a pin, one for this platform, one it can read", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const archive = yield* archiveOf(library)
       const { asked, list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
       const { contents, directory } = yield* setUp
-      // Asked for where the pinned build is to be downloaded, as here, where none is installed.
-      const noList = yield* xrio(["browser", "install", "--browser-directory", directory], {
-        env: { XRIO_BROWSER_PATH: undefined },
-        pinFile: yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
-      })
-      assert.strictEqual(noList.code, usageError, noList.stderr)
-      assert.include(noList.stderr, "Name the release list to install from: --release-list, XRIO_RELEASE_LIST")
       // The test helper's own pin file, which does not exist, as for xrio run from a checkout where no build was
       // given a release list.
       const noPin = yield* install(directory, list, undefined)
@@ -3758,7 +3746,7 @@ describe.skipIf(process.platform === "win32")("xrio browser install's location d
       assert.strictEqual(databaseAsks(asked).length, 1)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("reads the list for an older database beside a build installed already, and fails with none named", () =>
+  it.effect("reads the list for an older database beside a build installed already", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { bytes, packed } = databaseOf()
@@ -3773,16 +3761,6 @@ describe.skipIf(process.platform === "win32")("xrio browser install's location d
       assert.strictEqual((yield* installAt(home, directory, list, pin)).code, 0)
       const old = databaseOf(buildEpoch - day).bytes
       yield* fileSystem.writeFile(file, old)
-      const noList = yield* installAt(home, directory, undefined, pin)
-      assert.strictEqual(noList.code, databaseNotFetched, noList.stderr)
-      // The browser's outcome stands, said before the database's.
-      assert.strictEqual(noList.stdout, pinnedAlreadyLine(directory, library))
-      assert.strictEqual(
-        noList.stderr,
-        `xrio: The location database was not fetched, and ${file} is as it was: no release list is named: `
-          + "--release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml\n"
-      )
-      assert.deepStrictEqual(yield* fileSystem.readFile(file), old)
       const ran = yield* installAt(home, directory, list, pin)
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.strictEqual(

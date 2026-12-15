@@ -15,6 +15,10 @@ Node `^24.22.1 || >=26.12.1`, the range the workspace, the `xrio` command, the c
 
 A manifest's range cannot name a system, so it does not state the macOS and Windows minimum.
 
+## The release check
+
+An Engine reads the list of Xrio Browser releases once a day at most, among the Engines on one state directory, and warns while it names a security build newer than the browser the Engine runs. The read is one `GET` of `https://raw.githubusercontent.com/xrio-ai/xrio/release-list/release-list.json`, or of the list `--release-list` names, over this machine's own connection, not through the browser, a Session or the Proxy Source, with no header but the host's and the connection's: the list's host sees this machine's address. It is on by default; `--release-check false`, `XRIO_RELEASE_CHECK=false` or `releaseCheck: false` in `xrio.yaml` turns it off.
+
 ## Contributing
 
 Outside contributions aren't accepted yet. Issues are welcome, and outside pull requests are closed with thanks; [CONTRIBUTING.md](CONTRIBUTING.md) says more.

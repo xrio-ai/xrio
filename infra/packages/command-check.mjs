@@ -44,8 +44,9 @@
 // settings from or writes to, so that no settings of the machine's reach it,
 // and with nothing else of this process's environment but PATH, by which its
 // `#!/usr/bin/env node` finds the Node it is checked on. The site answers
-// the Exit IP lookup itself, so that no request leaves the machine, and the
-// location database every fetch reads is an empty one written for the check.
+// the Exit IP lookup itself, and the release check is off, so that no request
+// leaves the machine, and the location database every fetch reads is an empty
+// one written for the check.
 //
 // usage: node command-check.mjs <folder of the install> <package name> <browser>
 import { execFile } from "node:child_process"
@@ -131,7 +132,8 @@ const environment = {
   XDG_CONFIG_HOME: join(home, "config"),
   XDG_DATA_HOME: join(home, "data"),
   XDG_CACHE_HOME: join(home, "cache"),
-  XDG_STATE_HOME: join(home, "state")
+  XDG_STATE_HOME: join(home, "state"),
+  XRIO_RELEASE_CHECK: "false"
 }
 const locationDatabase = join(folder, "location.mmdb")
 writeFileSync(locationDatabase, maxMindDb([]))

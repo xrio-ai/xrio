@@ -15,6 +15,7 @@ import { parse } from "yaml"
 import { Place } from "../src/ConfigFile.ts"
 import {
   allowFromText,
+  builtInReleaseList,
   collectorHeadersOf,
   engineOptions,
   engineOptionsFor,
@@ -46,9 +47,9 @@ const settings: Settings = {
   otlpEndpoint: Option.none(),
   otlpHeaders: Option.none(),
   metricSites: Telemetry.defaultMetricSites,
-  releaseCheck: false,
+  releaseCheck: true,
   autoUpdate: false,
-  releaseList: Option.none(),
+  releaseList: Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(builtInReleaseList),
   minFreeBytes: Engine.defaultMinFreeBytes,
   browserCheckIntervalMs: 10_000,
   browserAnswerTimeoutMs: 30_000,
@@ -115,6 +116,32 @@ const partitionFor = (args: ReadonlyArray<string>, workingDirectory: string, pat
   }).pipe(
     Effect.provideService(Place, { workingDirectory, platform: process.platform, home }),
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+    Effect.provide(NodeServices.layer)
+  )
+
+/**
+ * The release check `xrio` gives the Engine for the command line `args`,
+ * with the variables `env` and no config file, as every command reads the
+ * settings, or none where it is off.
+ */
+const releaseCheckFor = (args: ReadonlyArray<string>, env: Record<string, string> = {}) =>
+  Effect.gen(function*() {
+    const found: Array<Engine.EngineOptions["releaseCheck"]> = []
+    const probe = Command.make(
+      "probe",
+      { settings: settingsFlags },
+      ({ settings: flags }) =>
+        Effect.gen(function*() {
+          found.push(
+            engineOptions(valuesOf((yield* readSettings(Option.none(), flags)).reads), browser).releaseCheck
+          )
+        })
+    )
+    yield* Command.runWith(probe, { version: "test" })(args)
+    return found
+  }).pipe(
+    Effect.provideService(Place, { workingDirectory: home, platform: process.platform, home }),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
     Effect.provide(NodeServices.layer)
   )
 
@@ -361,14 +388,17 @@ describe("engineOptions", () => {
 
   it("gives the Engine the release check only when it is on, with the list it reads", () => {
     const list = Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)("https://releases.test/browsers.json")
-    assert.deepStrictEqual(
-      engineOptions({ ...settings, releaseCheck: true, releaseList: Option.some(list) }, browser).releaseCheck,
-      { list }
-    )
-    // Off, as by default until the first release, a list named alone asks nothing.
-    assert.notProperty(engineOptions({ ...settings, releaseList: Option.some(list) }, browser), "releaseCheck")
-    assert.notProperty(engineOptions(settings, browser), "releaseCheck")
+    assert.deepStrictEqual(engineOptions({ ...settings, releaseList: list }, browser).releaseCheck, { list })
+    // Off, a list named alone asks nothing.
+    assert.notProperty(engineOptions({ ...settings, releaseCheck: false, releaseList: list }, browser), "releaseCheck")
   })
+
+  it.effect("reads the built-in release list once a day by default, and nothing once a setting turns the check off", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* releaseCheckFor([]), [{ list: settings.releaseList }])
+      assert.deepStrictEqual(yield* releaseCheckFor(["--release-check", "false"]), [undefined])
+      assert.deepStrictEqual(yield* releaseCheckFor([], { XRIO_RELEASE_CHECK: "false" }), [undefined])
+    }))
 
   it("gives the Engine the Search Backend the settings name, and none when they name none, so that the Engine keeps its own", () => {
     assert.deepStrictEqual(
