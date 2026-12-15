@@ -93,6 +93,17 @@ source_set("session_webgl") {
   ]
 }
 
+# Dawn's pipelines for loading a multisampled attachment, compiled for the
+# whole device before any Session draws.
+source_set("expand_resolve") {
+  sources = [
+    "expand_resolve.cc",
+    "expand_resolve.h",
+  ]
+  public_deps = [ "//third_party/dawn/include/dawn:cpp_headers" ]
+  deps = [ "//base" ]
+}
+
 # What a Session's WebGPU contexts present, for the WebGPU decoder.
 source_set("session_webgpu") {
   sources = [
