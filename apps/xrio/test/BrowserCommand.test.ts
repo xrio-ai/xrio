@@ -1835,6 +1835,39 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
       assert.strictEqual(databaseAsks(asked).length, 1)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  // On Linux alone, where tar unpacks an xz archive with the xz command.
+  it.effect.skipIf(process.platform !== "linux")(
+    "fetches no database, not even the kept build's, where xz cannot run",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        // The list gives each build a database of its own, the older one's among them, which none is here.
+        const { asked, list } = yield* releases([
+          {
+            version: older,
+            archive: yield* archiveOf(older),
+            database: {
+              packed: databaseOf(buildEpoch - day).packed,
+              buildEpoch: buildEpoch - day,
+              file: "older.mmdb.gz"
+            }
+          },
+          { version: library, archive: yield* archiveOf(library), database: { packed: databaseOf().packed } }
+        ])
+        const { directory, file, update } = yield* databaseSetUp
+        installedBefore(directory, older, { build: listedBuild, sha256: "a".repeat(64) })
+        const ran = yield* withVariable("PATH", yield* fileSystem.makeTempDirectoryScoped(), update(list))
+        assert.strictEqual(ran.code, notUpdated, ran.stderr)
+        assert.strictEqual(
+          ran.stderr,
+          `xrio: Xrio Browser ${library} was not installed, and the build xrio ran is kept: ${BrowserBuilds.xzMissing}\n`
+        )
+        assert.strictEqual(ran.stdout, "")
+        assert.deepStrictEqual(asked, ["/releases.json"])
+        assert.isFalse(yield* fileSystem.exists(file))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
   it.effect("fetches no database where another install made another build the default after this update's", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -2908,17 +2941,24 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         const archive = yield* archiveOf(library)
         const { asked, list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
         const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
-        const { contents, directory } = yield* setUp
+        const { browser, contents, directory } = yield* setUp
         // A PATH that holds no xz, as on a minimal image such as Ubuntu's for containers.
-        const ran = yield* withVariable(
-          "PATH",
-          yield* fileSystem.makeTempDirectoryScoped(),
-          install(directory, list, pin)
-        )
+        const noXz = yield* fileSystem.makeTempDirectoryScoped()
+        const ran = yield* withVariable("PATH", noXz, install(directory, list, pin))
         assert.strictEqual(ran.code, notInstalled, ran.stderr)
         assert.strictEqual(ran.stderr, `xrio: Xrio Browser ${library} was not installed: ${BrowserBuilds.xzMissing}\n`)
         assert.include(ran.stderr, "xz-utils on Debian and Ubuntu, or xz on Fedora and Alpine")
         assert.deepStrictEqual(asked, ["/releases.json"])
+        assert.deepStrictEqual(yield* contents(), [])
+        // A browser a setting names whose file is gone is none xrio ran; one that is there is kept, and said so.
+        const gone = yield* withVariable("PATH", noXz, install(directory, list, pin, "--browser", `${browser}-gone`))
+        assert.strictEqual(gone.stderr, `xrio: Xrio Browser ${library} was not installed: ${BrowserBuilds.xzMissing}\n`)
+        const named = yield* withVariable("PATH", noXz, install(directory, list, pin, "--browser", browser))
+        assert.strictEqual(
+          named.stderr,
+          `xrio: Xrio Browser ${library} was not installed, and the build xrio ran is kept: ${BrowserBuilds.xzMissing}\n`
+        )
+        assert.deepStrictEqual(asked, ["/releases.json", "/releases.json", "/releases.json"])
         assert.deepStrictEqual(yield* contents(), [])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
@@ -2938,10 +2978,11 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
         const missing = (libraries: string) =>
           `xrio: Xrio Browser ${library} was not installed: its browser cannot start: this system lacks the shared `
-          + `libraries it needs: ${libraries}. Desktop systems have them; on Debian and Ubuntu, install them with: sudo `
-          + `apt-get install --no-install-recommends ${
+          + `libraries it needs: ${libraries}. Desktop systems have them; on Ubuntu 24.04, install them as root with: `
+          + `apt-get update && apt-get install -y --no-install-recommends ${
             BrowserBuilds.browserPackages.join(" ")
-          }. On a server, the Docker image ghcr.io/xrio-ai/xrio brings them\n`
+          }. Other systems may name some of these packages otherwise. On a server, the Docker image `
+          + "ghcr.io/xrio-ai/xrio brings them\n"
         // The system's own ldd, which lists nothing of the stand-in, a script: the loader's library alone.
         {
           const { contents, directory } = yield* setUp
@@ -4408,6 +4449,11 @@ describe("a browser's version", () => {
   )
 })
 
+/** A shared library's name, as the loader and ldd write one: `libnss3.so`, `libX11.so.6`, `libatk-1.0.so.0`. */
+const LibraryName = Schema.String.check(
+  Schema.isPattern(/^lib[A-Za-z0-9_+-]{1,16}(?:-\d\.\d)?\.so(?:\.\d{1,3}){0,3}$/u)
+)
+
 describe("a browser's missing libraries", () => {
   it("reads the library glibc's loader names, and nothing from other words", () => {
     assert.strictEqual(
@@ -4420,6 +4466,30 @@ describe("a browser's missing libraries", () => {
     assert.isUndefined(BrowserBuilds.loaderMissing("[1:2:ERROR:gpu_init.cc(1)] Passthrough is not supported\n"))
     assert.isUndefined(BrowserBuilds.loaderMissing(""))
   })
+
+  it.prop(
+    "reads any library's name from the loader's line, whatever program and lines come around it",
+    [LibraryName, Schema.String.check(Schema.isPattern(/^\/[\w./-]{0,40}$/u)), Schema.String, Schema.String],
+    ([name, program, before, after]) => {
+      const line = `${program}: error while loading shared libraries: ${name}: cannot open shared object file: No such `
+        + "file or directory"
+      assert.strictEqual(BrowserBuilds.loaderMissing(`${before.replaceAll(/[\r\n]/gu, "")}\n${line}\n${after}`), name)
+    }
+  )
+
+  it.prop(
+    "lists the libraries ldd finds missing, in its order, and none it resolves",
+    [Schema.Array(Schema.Struct({ name: LibraryName, missing: Schema.Boolean, tab: Schema.Literals(["\t", "  "]) }))],
+    ([entries]) => {
+      const stdout = entries.map(({ missing, name, tab }) =>
+        missing ? `${tab}${name} => not found\n` : `${tab}${name} => /lib/x86_64-linux-gnu/${name} (0x00007f00)\n`
+      ).join("")
+      assert.deepStrictEqual(
+        BrowserBuilds.lddMissing(`\tlinux-vdso.so.1 (0x00007ffc)\n${stdout}\t/lib64/ld-linux-x86-64.so.2 (0x7f)\n`),
+        entries.filter(({ missing }) => missing).map(({ name }) => name)
+      )
+    }
+  )
 
   it("names the packages of the libraries Xrio's Docker image installs for the browser", () => {
     // The image's last stage, whose first install is of the libraries the browser links against, with Xvfb and tini.

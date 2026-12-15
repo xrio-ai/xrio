@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-ai/engine"
-import { Effect, Match, Option, Result } from "effect"
+import { Effect, FileSystem, Match, Option, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
 import { InvalidRequest } from "xrio-contract"
@@ -363,7 +363,8 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
             Option.none()
           )
       ),
-      Effect.catch((error) => failedThenDatabase(saidOf(error)))
+      // Stopped before anything was downloaded, as unpacking needs xz: no database is fetched either.
+      Effect.catch((error) => error._tag === "XzMissing" ? failed(error) : failedThenDatabase(saidOf(error)))
     )
     if (Option.isNone(outcome)) {
       passedOver.add(usable.success.download.build)
@@ -510,9 +511,14 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
       listForDatabase
     )
   }
-  // Whether xrio ran a browser before, which a failure keeps, and says so: the default, or one a setting names.
-  const running = Option.isSome(installed) ||
-    (reads.browser.source._tag !== "Default" && Option.isSome(reads.browser.value))
+  // Whether xrio ran a browser before, which a failure keeps, and says so: the default, or one a setting names whose
+  // file is there, as one removed since is none.
+  const named = reads.browser.source._tag === "Default" ? Option.none<string>() : reads.browser.value
+  const fileSystem = yield* FileSystem.FileSystem
+  const running = Option.isSome(installed) || (Option.isSome(named) && (yield* browserFileOf(named.value).pipe(
+    Effect.flatMap((file) => fileSystem.exists(file)),
+    Effect.orElseSucceed(() => false)
+  )))
   const replacing = Option.match(installed, {
     onNone: () => "",
     onSome: (other) => `, in place of ${other.version === version ? "another build of it" : other.version}`

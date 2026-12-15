@@ -739,9 +739,10 @@ class LibrariesMissing extends Schema.TaggedError<LibrariesMissing>()("Libraries
   /** Which libraries are missing, and how to get them, as the end of a line that names the browser before it. */
   get reason() {
     return `this system lacks the shared libraries it needs: ${this.libraries.join(", ")}. Desktop systems have them; `
-      + `on Debian and Ubuntu, install them with: sudo apt-get install --no-install-recommends ${
+      + `on Ubuntu 24.04, install them as root with: apt-get update && apt-get install -y --no-install-recommends ${
         browserPackages.join(" ")
-      }. On a server, the Docker image ghcr.io/xrio-ai/xrio brings them`
+      }. Other systems may name some of these packages otherwise. On a server, the Docker image ghcr.io/xrio-ai/xrio `
+      + "brings them"
   }
 
   override get message() {
@@ -787,6 +788,10 @@ export const browserPackages = [
 export const loaderMissing = (stderr: string) =>
   /error while loading shared libraries: ([^\s:]+): cannot open shared object file/u.exec(stderr)?.[1]
 
+/** The libraries `ldd`'s output, `stdout`, lists as missing, `<name> => not found`, in its order. */
+export const lddMissing = (stdout: string) =>
+  Array.from(stdout.matchAll(/^\s*(\S+) => not found$/gmu), (match) => match[1]).filter((name) => name !== undefined)
+
 /**
  * Every library the program at `executablePath` links against that this
  * system lacks, `first`, the one the loader named, before the rest, as `ldd`
@@ -808,9 +813,9 @@ const missingLibraries = Effect.fn("BrowserBuilds.missingLibraries")(function*(e
     const [stdout] = yield* Effect.all([handle.stdout.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode], {
       concurrency: 2
     })
-    return Array.from(stdout.matchAll(/^\s*(\S+) => not found$/gmu), (match) => match[1] ?? "")
+    return lddMissing(stdout)
   })).pipe(Effect.timeoutOption(versionLimit), Effect.map(Option.getOrElse(() => [])), Effect.orElseSucceed(() => []))
-  return [...new Set([first, ...listed.filter((name) => name !== "")])]
+  return [...new Set([first, ...listed])]
 })
 
 /**
@@ -867,8 +872,24 @@ const unpack = Effect.fn("BrowserBuilds.unpack")(function*(archive: string, fold
  * Why an install stops, before it downloads anything, where the `xz` command
  * cannot run on Linux (`xzRuns`).
  */
-export const xzMissing = "its archive is unpacked with the xz command, which is not on PATH: install the package "
+export const xzMissing = "its archive is unpacked with the xz command, which could not run: install the package "
   + "xz-utils on Debian and Ubuntu, or xz on Fedora and Alpine, and run the command again"
+
+/**
+ * An install stopped before it made or downloaded anything, as the `xz`
+ * command could not run on Linux (`xzRuns`): its own error, so that
+ * `xrio browser update` ends at once, fetching no location database either.
+ */
+class XzMissing extends Schema.TaggedError<XzMissing>()("XzMissing", {
+  /** The version of the build not installed. */
+  version: Schema.String,
+  /** Whether `xrio` ran a browser before, which the install kept (`InstallOptions.running`). */
+  running: Schema.Boolean
+}) {
+  override get message() {
+    return notInstalled(this.version, xzMissing, this.running)
+  }
+}
 
 /**
  * Whether the `xz` command runs, as `tar` runs it to unpack a build's archive
@@ -1295,7 +1316,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
   }
   const running = options.running ?? true
   // Before anything is made or downloaded: unpacking needs it.
-  if (!(yield* xzRuns())) return yield* problem(notInstalled(version, xzMissing, running))
+  if (!(yield* xzRuns())) return yield* new XzMissing({ version, running })
   // Resolved once: refused if others may write in it, before it is made private, or on Windows unless it is.
   const resolved = yield* openForBuilds(directory)
   const archive = joinedAsWritten(resolved, OwnFiles.scratchName("download"))
