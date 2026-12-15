@@ -48,6 +48,13 @@ const root = fileURLToPath(new URL("../", import.meta.url))
 const generatedFiles: ReadonlySet<string> = new Set(["pnpm-lock.yaml", "sdks/python/uv.lock"])
 
 /**
+ * The Xrio logo, which needs no SPDX line: the Xrio name and logo are not
+ * covered by the repository's licenses, as the README says, so the file
+ * states none.
+ */
+const logo = ".github/assets/xrio.svg"
+
+/**
  * The `LICENSE` files of Xrio's own, by their paths from the root: the
  * repository's, that of each package Xrio publishes, and the copy Xrio
  * Browser's credits show. Any other is another project's.
@@ -282,7 +289,7 @@ const licenseLineFaults = (
     if (basename(file) === "LICENSE" && !ownLicenseFiles.has(file)) {
       return unnamed(file, "the license text of another project's")
     }
-    if (generatedFiles.has(file)) return []
+    if (generatedFiles.has(file) || file === logo) return []
     const kind = kindOf(file, text)
     if (kind === "unknown") {
       return [`${file}: of a kind this test does not know; add its extension or name to a list`]
@@ -358,6 +365,9 @@ describe("license lines", () => {
       "notes.md": "No line is needed here.\n",
       "data.unknown": "A kind the test does not know.\n",
       "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      [logo]: "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n",
+      "src/stated.svg": "<!-- SPDX-License-Identifier: MIT -->\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n",
+      "src/unstated.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n",
       [detectorManifest]: JSON.stringify({
         files: {
           "copied/LICENSE": {},
@@ -431,6 +441,7 @@ describe("license lines", () => {
       "src/slashed.html: does not start with an SPDX-License-Identifier line",
       "src/starred.h: does not start with an SPDX-License-Identifier line",
       "src/unlisted.ts: does not start with an SPDX-License-Identifier line",
+      "src/unstated.svg: does not start with an SPDX-License-Identifier line",
       "src/unstated.ts: does not start with an SPDX-License-Identifier line",
       "tests/reference/detectors/copied/capture.js: does not start with an SPDX-License-Identifier line",
       "tests/reference/detectors/unlicensed/lib.js: does not start with an SPDX-License-Identifier line",
