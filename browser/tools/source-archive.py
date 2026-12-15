@@ -18,7 +18,8 @@ from typing import NamedTuple
 
 from pack import PROFILE_HEADS
 from source_inputs import ANGLE_METAL_CACHE, BUILD_RECORD, MANIFEST, REPOSITORY, SOURCE_FILES
-from source_inputs import SourceArchiveError, digest_file, git, pinned_profiles, prepare_source_manifest, record_source_manifest
+from source_inputs import SourceArchiveError, digest_file, git, object_members, pinned_profiles, prepare_source_manifest
+from source_inputs import record_source_manifest
 
 
 PROFILE_DIRECTORIES = ("/chrome/build/pgo_profiles/", "/v8/tools/builtins-pgo/profiles/")
@@ -143,8 +144,8 @@ GN's and Siso's records cover declared inputs, dependency logs and
 filegroups. The manifest also checks existing absolute and output-relative
 paths explicitly named as command arguments or option values. Other action
 reads are covered when the files are tracked in a compiled repository, or
-belong to a dependency `DEPS` fetches from Cloud Storage into one, such as
-DevTools' `node_modules`, which the archive holds whole.
+belong to DevTools' `node_modules`, which its `DEPS` fetches from Cloud
+Storage and the archive holds whole.
 """
 
 
@@ -155,7 +156,7 @@ class ArchivePlan(NamedTuple):
     additions: dict
     expected: dict
     modes: dict
-    downloaded: dict
+    downloads: dict
     links: dict
 
 
@@ -426,6 +427,19 @@ def write_build_blob(tar, name, blob, size, contents, build_digest, checkout):
         archive_member(tar, name, os.fstat(contents.fileno()).st_size, mode, contents)
 
 
+def write_download(tar, directory, kept, digest, modes):
+    """Write a downloaded dependency's files and links from the object the capture kept."""
+    if digest_file(kept) != digest:
+        raise SourceArchiveError(f"the kept object for {directory} differs from the one recorded")
+    # The check after packing compares each member with what the builds recorded.
+    for member, relative, contents in object_members(kept):
+        name = f"src/{directory}/{relative}"
+        if member.issym():
+            archive_link(tar, name, member.linkname)
+        elif contents is not None:
+            archive_member(tar, name, member.size, modes.get(name, 0o644), contents)
+
+
 def write_git_tree(tar, root, entries, expected, checkout):
     """Write the full Git tree, using the recorded bytes for build inputs."""
     with subprocess.Popen(["git", "cat-file", "--batch"], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as blobs:
@@ -473,18 +487,22 @@ def require_mode(modes, name, mode):
         raise SourceArchiveError(f"builds disagree on the executable mode for {name}")
 
 
-def plan_downloads(manifest, expected, modes, downloaded, links):
-    """Take each downloaded dependency whole, at its path in the source tree."""
+def plan_downloads(folder, manifest, expected, modes, downloads, links):
+    """Take each downloaded dependency whole, from the object its capture kept."""
     # Captures recorded before downloads were classified have none.
     for directory, download in manifest.get("downloads", {}).items():
-        names = [*download["files"], *download["links"]]
+        names = [*download["files"], *download["links"], download["archive"]]
         if not safe_name(directory) or not all(safe_name(name) and name.startswith(f"{directory}/") for name in names):
             raise SourceArchiveError(f"invalid download record: {directory}")
+        if not re.fullmatch("[0-9a-f]{64}", download["sha256"]):
+            raise SourceArchiveError(f"invalid download record: {directory}")
+        kept = downloads.setdefault(directory, (folder / SOURCE_FILES / download["archive"], download["sha256"]))
+        if kept[1] != download["sha256"]:
+            raise SourceArchiveError(f"builds downloaded different objects for {directory}")
         for name, metadata in download["files"].items():
             entry = f"src/{name}"
             require_digest(expected, entry, metadata["sha256"])
             require_mode(modes, entry, metadata["mode"])
-            downloaded[entry] = name
         for name, target in download["links"].items():
             if links.setdefault(f"src/{name}", target) != target:
                 raise SourceArchiveError(f"builds expect different links for src/{name}")
@@ -493,7 +511,7 @@ def plan_downloads(manifest, expected, modes, downloaded, links):
 def archive_plan(folders, build_tools=REPOSITORY):
     """Name the Git trees, added files and checksums needed by the builds."""
     trees, additions, expected, modes, platforms = {}, {}, {}, {}, set()
-    downloaded, links = {}, {}
+    downloads, links = {}, {}
     for folder in folders:
         manifest = build_manifest(folder)
         system = manifest["target"]
@@ -523,7 +541,7 @@ def archive_plan(folders, build_tools=REPOSITORY):
             additions[name] = build_tools / name
             require_digest(expected, name, metadata["sha256"])
             require_mode(modes, name, metadata["mode"])
-        plan_downloads(manifest, expected, modes, downloaded, links)
+        plan_downloads(folder, manifest, expected, modes, downloads, links)
         for name in (MANIFEST, BUILD_RECORD, "args.gn"):
             entry = f"{platform}/{name}"
             additions[entry] = folder / name
@@ -539,7 +557,7 @@ def archive_plan(folders, build_tools=REPOSITORY):
             additions[name] = file
             require_digest(expected, name, digest_file(file))
     expected["REBUILDING.md"] = hashlib.sha256(REBUILDING.encode("utf-8")).hexdigest()
-    return ArchivePlan(trees, additions, expected, modes, downloaded, links)
+    return ArchivePlan(trees, additions, expected, modes, downloads, links)
 
 
 def pack_archive(path, src, folders, build_tools):
@@ -557,11 +575,8 @@ def pack_archive(path, src, folders, build_tools):
                 with tarfile.open(fileobj=compressor.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tar:
                     for root, entries in repositories.items():
                         write_git_tree(tar, root, entries, plan.expected, checkout)
-                    # The check below compares these with the bytes and modes each build recorded.
-                    for entry, name in sorted(plan.downloaded.items()):
-                        add_file(tar, entry, src / name)
-                    for entry, target in sorted(plan.links.items()):
-                        archive_link(tar, entry, target)
+                    for directory, (kept, digest) in sorted(plan.downloads.items()):
+                        write_download(tar, directory, kept, digest, plan.modes)
                     for name, file in sorted(plan.additions.items()):
                         add_file(tar, name, file)
                     guide = REBUILDING.encode("utf-8")
