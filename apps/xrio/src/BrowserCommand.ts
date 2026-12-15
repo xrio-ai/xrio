@@ -3,6 +3,8 @@ import { ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-ai/engin
 import { Effect, FileSystem, Match, Option, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
+import { constants } from "node:fs"
+import { access } from "node:fs/promises"
 import { InvalidRequest } from "xrio-contract"
 import * as AppArmorProfile from "./AppArmorProfile.ts"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
@@ -516,9 +518,19 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   const named = reads.browser.source._tag === "Default" ? Option.none<string>() : reads.browser.value
   const fileSystem = yield* FileSystem.FileSystem
   const running = Option.isSome(installed) || (Option.isSome(named) && (yield* browserFileOf(named.value).pipe(
-    Effect.flatMap((file) => fileSystem.stat(file)),
-    // A file it could run: not a folder, as an unpacked Chrome's, nor one without an execute bit off Windows.
-    Effect.map((info) => info.type === "File" && (process.platform === "win32" || (info.mode & 0o111) !== 0)),
+    // A file it could run: not a folder, as an unpacked Chrome's, nor, off Windows, one this user may not run, by
+    // Node's own access check, as the `FileSystem` service checks reading and writing but not running.
+    Effect.flatMap((file) =>
+      fileSystem.stat(file).pipe(
+        Effect.flatMap((info) =>
+          info.type !== "File"
+            ? Effect.succeed(false)
+            : process.platform === "win32"
+            ? Effect.succeed(true)
+            : Effect.tryPromise(() => access(file, constants.X_OK)).pipe(Effect.as(true))
+        )
+      )
+    ),
     Effect.orElseSucceed(() => false)
   )))
   const replacing = Option.match(installed, {

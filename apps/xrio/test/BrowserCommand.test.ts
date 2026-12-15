@@ -2951,8 +2951,13 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         assert.deepStrictEqual(asked, ["/releases.json"])
         assert.deepStrictEqual(yield* contents(), [])
         // A browser a setting names whose file is gone is none xrio ran; one it could run is kept, and said so.
-        // So is a folder, as an unpacked Chrome's named in place of its executable.
-        for (const notRun of [`${browser}-gone`, noXz]) {
+        // So is a folder, as an unpacked Chrome's named in place of its executable, and, but for root, who may run
+        // any file with an execute bit, a file whose group may run it but not its owner, this user.
+        const groupOnly = `${browser}-group-only`
+        copyFileSync(browser, groupOnly)
+        chmodSync(groupOnly, 0o070)
+        const notRuns = process.getuid?.() === 0 ? [`${browser}-gone`, noXz] : [`${browser}-gone`, noXz, groupOnly]
+        for (const notRun of notRuns) {
           const refused = yield* withVariable("PATH", noXz, install(directory, list, pin, "--browser", notRun))
           assert.strictEqual(
             refused.stderr,
@@ -2964,7 +2969,7 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
           named.stderr,
           `xrio: Xrio Browser ${library} was not installed, and the build xrio ran is kept: ${BrowserBuilds.xzMissing}\n`
         )
-        assert.deepStrictEqual(asked, ["/releases.json", "/releases.json", "/releases.json", "/releases.json"])
+        assert.deepStrictEqual(asked, Array.from({ length: notRuns.length + 2 }, () => "/releases.json"))
         assert.deepStrictEqual(yield* contents(), [])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
