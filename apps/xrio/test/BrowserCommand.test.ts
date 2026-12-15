@@ -2826,7 +2826,8 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         assert.match(
           ran.stderr,
           new RegExp(
-            `^xrio: Xrio Browser ${library.replaceAll(".", "\\.")} was not installed, and the build xrio ran is kept: `
+            // With no build installed before, none kept to name.
+            `^xrio: Xrio Browser ${library.replaceAll(".", "\\.")} was not installed: `
               + "its Persona library is not one this release of xrio can use: [^ ]+\\.json: this release cannot read it: "
           )
         )
@@ -3148,6 +3149,8 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
       const why = `xrio: Xrio Browser ${library} was not installed, and the build xrio ran is kept: its SHA-256 is not `
         + "the one the list gives\n"
+      // Where no build was installed before, there is none kept to name.
+      const noneKept = `xrio: Xrio Browser ${library} was not installed: its SHA-256 is not the one the list gives\n`
       // A directory with a build installed before, of the pinned version but another build, which stays the default.
       const { contents, currentFile, directory } = yield* setUp
       installedBefore(directory, library, { build: rebuiltBuild })
@@ -3162,12 +3165,12 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       // left private; nothing of the download is left in either.
       const scratch = yield* fileSystem.makeTempDirectoryScoped()
       const missing = yield* install(`${scratch}/above/browsers`, list, pin)
-      assert.strictEqual(missing.stderr, why)
+      assert.strictEqual(missing.stderr, noneKept)
       assert.deepStrictEqual(yield* fileSystem.readDirectory(`${scratch}/above/browsers`), [])
       mkdirSync(`${scratch}/readable`, { mode: 0o755 })
       chmodSync(`${scratch}/readable`, 0o755)
       const readable = yield* install(`${scratch}/readable`, list, pin)
-      assert.strictEqual(readable.stderr, why)
+      assert.strictEqual(readable.stderr, noneKept)
       assert.deepStrictEqual(yield* fileSystem.readDirectory(`${scratch}/readable`), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
