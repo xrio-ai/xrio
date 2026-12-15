@@ -241,13 +241,11 @@ for head in $'"xrio-ai": minor\n' $'"xrio-sdk": patch\n' $'xrio-contract: patch\
   commit "a note"
   passes "a note whose head holds $(printf %q "$head")"
 done
-for head in $'"xrio-ai": none\n'; do
-  branch not-counted
-  put packages/engine/src/Engine.ts "second"
-  put .changeset/formed.md "$(note "$head")"
-  commit "a note"
-  refused "$no_note" "a note whose head holds $(printf %q "$head")"
-done
+branch not-counted
+put packages/engine/src/Engine.ts "second"
+put .changeset/formed.md "$(note $'"xrio-ai": none\n')"
+commit "a note"
+refused "$no_note" "a note whose every bump is none"
 
 # A note that names a package no release publishes, of the release's own
 # group or not, is refused, naming the note and what to name instead: the
