@@ -263,8 +263,9 @@ def metadata_terms(checkout, path, *, contributes=False):
         if path == HUNSPELL and license == "MPL-1.1":
             # Chromium's shorthand omits the alternatives that upstream grants
             # to its whole library, including headers with no individual terms.
-            readme = checkout.contents(path.parent / "README.md")
-            grant = checkout.contents(path.parent / "license.hunspell")
+            # Chromium keeps the upstream copy, with those files, under src/.
+            readme = checkout.contents(path.parent / "src/README.md")
+            grant = checkout.contents(path.parent / "src/license.hunspell")
             if (b"licensed under LGPL/GPL/MPL tri-license" in readme
                     and "LGPL-2.1-or-later" in header_terms(leading_comment(grant))):
                 license = "MPL-1.1 OR LGPL-2.1-or-later"

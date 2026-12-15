@@ -2,7 +2,8 @@
 
 """Capture the source paths and tool inputs known to GN and Siso.
 
-The archive includes tracked files in each compiled repository. This is the
+The archive includes tracked files in each compiled repository, and every
+file of DevTools' npm packages, which its DEPS fetches from Cloud Storage. This is the
 only coverage for action inputs absent from the graph, dependency log,
 filegroups and explicit command arguments. The recorder uses no syscall trace.
 """
@@ -14,10 +15,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shlex
 import shutil
 import subprocess
+import tarfile
 import tempfile
 from zipfile import BadZipFile, ZipFile
 
@@ -41,6 +44,13 @@ COPIED_INPUTS = frozenset((
     "skia/ext/skia_commit_hash.h",
 ))
 COPIED_DIRECTORIES = ("xrio/", "third_party/rust-toolchain/lib/rustlib/src/rust/library/")
+# Directories gclient extracts from a Cloud Storage object, by the repository
+# whose DEPS pins it and the key there. DevTools' npm packages were tracked
+# until Chromium 159. The archive takes the whole extraction, as it takes a
+# tracked directory, so that the source stays complete without the bucket.
+DOWNLOADED_DIRECTORIES = {
+    "third_party/devtools-frontend/src/node_modules": ("third_party/devtools-frontend/src", "node_modules"),
+}
 
 
 class SourceArchiveError(ValueError):
@@ -390,20 +400,26 @@ def is_cipd_instance_id(version):
     return bool(re.fullmatch(r"[A-Za-z0-9_-]{44}", version)) and urlsafe_b64decode(version)[-1] == 2
 
 
-def angle_metal_dependency(src, digest):
-    """Read the pinned package for the binary cache copied into the macOS app."""
-    dependency = "src/" + str(Path(ANGLE_METAL_CACHE).parent)
-    parsed = ast.parse((src / "DEPS").read_text(encoding="utf-8"))
+def deps_entries(text, dependency):
+    """Read each literal entry for a dependency in a DEPS file's deps dictionary."""
+    parsed = ast.parse(text)
     for statement in parsed.body:
         if not (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Dict)
                 and any(isinstance(name, ast.Name) and name.id == "deps" for name in statement.targets)):
             continue
         for key, entry in zip(statement.value.keys, statement.value.values):
             if isinstance(key, ast.Constant) and key.value == dependency:
-                for package in ast.literal_eval(entry).get("packages", ()):
-                    pin = package.get("version")
-                    if package.get("package") == ANGLE_METAL_PACKAGE and is_cipd_instance_id(pin):
-                        return {"package": ANGLE_METAL_PACKAGE, "pin": pin, "sha256": digest}
+                yield ast.literal_eval(entry)
+
+
+def angle_metal_dependency(src, digest):
+    """Read the pinned package for the binary cache copied into the macOS app."""
+    dependency = "src/" + str(Path(ANGLE_METAL_CACHE).parent)
+    for entry in deps_entries((src / "DEPS").read_text(encoding="utf-8"), dependency):
+        for package in entry.get("packages", ()):
+            pin = package.get("version")
+            if package.get("package") == ANGLE_METAL_PACKAGE and is_cipd_instance_id(pin):
+                return {"package": ANGLE_METAL_PACKAGE, "pin": pin, "sha256": digest}
     raise SourceArchiveError("DEPS does not pin the macOS ANGLE shader cache")
 
 
@@ -426,6 +442,89 @@ def verify_angle_metal_cache(src, dependency):
             raise SourceArchiveError("pinned macOS ANGLE shader package is not a valid ZIP archive") from error
     if digest != dependency["sha256"]:
         raise SourceArchiveError("macOS ANGLE shader cache differs from the pinned CIPD instance")
+
+
+def downloaded_directory(name):
+    """Return the downloaded directory that holds a source path, if any."""
+    return next((directory for directory in DOWNLOADED_DIRECTORIES if name.startswith(f"{directory}/")), None)
+
+
+def cloud_storage_pin(text, dependency):
+    """Read the one Cloud Storage object a DEPS file pins for a dependency."""
+    entries = [entry for entry in deps_entries(text, dependency)
+               if isinstance(entry, dict) and entry.get("dep_type") == "gcs"]
+    objects = entries[0].get("objects") if len(entries) == 1 else None
+    pinned = objects[0] if isinstance(objects, list) and len(objects) == 1 and isinstance(objects[0], dict) else {}
+    output = pinned.get("output_file")
+    if not (isinstance(pinned.get("sha256sum"), str) and re.fullmatch(r"[0-9a-f]{64}", pinned["sha256sum"])
+            and isinstance(pinned.get("object_name"), str) and pinned["object_name"]
+            and isinstance(output, str) and re.fullmatch(r"[^/\\]+", output) and output not in (".", "..")):
+        raise SourceArchiveError(f"DEPS does not pin one Cloud Storage object for {dependency}")
+    return {"bucket": entries[0].get("bucket"), "object": pinned["object_name"],
+            "sha256": pinned["sha256sum"], "archive": output}
+
+
+def object_members(path):
+    """Read a Cloud Storage object's members by the paths gclient extracts them to."""
+    with tarfile.open(path, "r|*") as archive:
+        for member in archive:
+            relative = member.name
+            while relative.startswith("./") and len(relative) > 2:
+                relative = relative[2:]
+            if not member.isdir() and (relative.startswith("/") or "\\" in relative
+                                       or posixpath.normpath(relative) != relative or ".." in relative.split("/")):
+                raise SourceArchiveError(f"{path.name} holds an invalid path: {member.name}")
+            if not (member.isdir() or member.issym() or member.isfile()):
+                raise SourceArchiveError(f"{path.name} holds an unsupported member: {member.name}")
+            yield member, relative, archive.extractfile(member) if member.isfile() else None
+
+
+def downloaded_dependency(src, directory, revisions):
+    """Check a Cloud Storage extraction against its pinned object and gclient's list of it."""
+    repository, key = DOWNLOADED_DIRECTORIES[directory]
+    if repository not in revisions:
+        raise SourceArchiveError(f"no recorded revision of {repository} pins {directory}")
+    # The pin comes from the recorded tree, whose DEPS is the one the archive holds.
+    pin = cloud_storage_pin(git(src / repository, "show", f"{revisions[repository]}:DEPS"), key)
+    root = src / directory
+    output = pin["archive"]
+    # gclient keeps the object it verified beside what it extracted.
+    if digest_file(root / output) != pin["sha256"]:
+        raise SourceArchiveError(f"{directory}/{output} differs from the object {repository}/DEPS pins")
+    # gclient lists what it extracted in a file named after the object, beside
+    # its other records of the download.
+    prefix = "." + re.sub(r"[/\\.]", "_", pin["object"])
+    marker = f"{prefix}_content_names"
+    records = {output, marker, f"{prefix}_hash", f"{prefix}_is_first_class_gcs"}
+    listed = json.loads((root / marker).read_text(encoding="utf-8"))
+    names, files, links = [], {}, {}
+    for member, relative, contents in object_members(root / output):
+        names.append(member.name)
+        path = root / relative
+        name = f"{directory}/{relative}"
+        if member.issym():
+            if not path.is_symlink() or os.readlink(path) != member.linkname:
+                raise SourceArchiveError(f"downloaded link differs from its object: {name}")
+            links[name] = member.linkname
+        elif contents is not None:
+            digest = hashlib.sha256()
+            for block in iter(lambda: contents.read(1 << 20), b""):
+                digest.update(block)
+            mode = 0o755 if member.mode & 0o111 else 0o644
+            if path.is_symlink() or not path.is_file() or digest_file(path) != digest.hexdigest() \
+                    or executable_mode(path) != mode:
+                raise SourceArchiveError(f"downloaded file differs from its object: {name}")
+            files[name] = {"sha256": digest.hexdigest(), "mode": mode}
+    if names != listed:
+        raise SourceArchiveError(f"{directory}/{marker} does not list the object's contents")
+    # A file added after the download would build without being archived.
+    for parent, folders, leaves in os.walk(root):
+        for leaf in [*leaves, *(folder for folder in folders if (Path(parent) / folder).is_symlink())]:
+            name = (Path(parent) / leaf).relative_to(src).as_posix()
+            if name not in files and name not in links and (parent != str(root) or leaf not in records):
+                raise SourceArchiveError(f"{directory} holds a file its object does not list: {name}")
+    # The capture keeps the object, so a later sync of the checkout cannot change what is packed.
+    return {"from": f"{repository}/DEPS", **pin, "archive": f"{directory}/{output}", "files": files, "links": links}
 
 
 def source_manifest(src, out, record, system, targets):
@@ -461,7 +560,7 @@ def source_manifest(src, out, record, system, targets):
     require_build_revisions(record, revisions)
     build_digests = siso_source_digests(src, out, siso)
     profile_names, profile_digests = pinned_profiles()
-    archived, copied, profiles, builder_profiles, fetched = {}, {}, {}, {}, {}
+    archived, copied, profiles, builder_profiles, fetched, downloads = {}, {}, {}, {}, {}, {}
     tools, origins, unknown = defaultdict(dict), {}, []
     matched_siso = 0
     for path in sorted(files):
@@ -488,6 +587,12 @@ def source_manifest(src, out, record, system, targets):
             verify_angle_metal_cache(src, dependency)
             fetched[name] = dependency
         elif name in tracked:
+            archived[name] = digest
+        elif directory := downloaded_directory(name):
+            if directory not in downloads:
+                downloads[directory] = downloaded_dependency(src, directory, revisions)
+            if downloads[directory]["files"].get(name, {}).get("sha256") != digest:
+                raise SourceArchiveError(f"build input is not in the object {directory} was extracted from: {name}")
             archived[name] = digest
         elif name.startswith(COPIED_DIRECTORIES) or name in COPIED_INPUTS:
             if before["files"].get(name) != digest:
@@ -529,6 +634,7 @@ def source_manifest(src, out, record, system, targets):
         "files": archived,
         "copied": copied,
         "fetched": fetched,
+        "downloads": downloads,
         "profiles": profiles,
         "builderProfiles": builder_profiles,
         "tools": tool_records,
@@ -549,6 +655,12 @@ def record_source_manifest(src, out, record, system, targets):
             shutil.copy(src / name, destination)
             if digest_file(destination) != digest:
                 raise SourceArchiveError(f"source input changed while it was recorded: {name}")
+        for download in result["downloads"].values():
+            destination = copies / download["archive"]
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(src / download["archive"], destination)
+            if digest_file(destination) != download["sha256"]:
+                raise SourceArchiveError(f"downloaded object changed while it was recorded: {download['archive']}")
         with (staging / MANIFEST).open("w", encoding="utf-8") as file:
             json.dump(result, file, sort_keys=True, indent=2)
             file.write("\n")

@@ -724,6 +724,23 @@ class PackTest(unittest.TestCase):
         with self.assertRaisesRegex(pack.PackError, "CDDL-1.0.*wrapper.h"):
             self.fixture.pack()
 
+    def test_release_pack_reads_hunspell_tri_license_from_its_upstream_copy(self):
+        # Chromium keeps the upstream files under src/, beside its own metadata.
+        root = "third_party/hunspell"
+        self.capture_license_inputs({
+            f"{root}/README.chromium": b"Name: hunspell\nLicense: MPL-1.1\nLicense File: src/COPYING.MPL\nShipped: yes\n",
+            f"{root}/src/COPYING.MPL": b"Mozilla Public License Version 1.1\n",
+            f"{root}/src/README.md": b"Hunspell is a spell checker licensed under LGPL/GPL/MPL tri-license.\n",
+            f"{root}/src/license.hunspell": (
+                b"/* The contents of this file are subject to the Mozilla Public License Version 1.1.\n"
+                b" * Alternatively, the contents of this file may be used under the terms of\n"
+                b" * either the GNU General Public License Version 2 or later (the \"GPL\"), or\n"
+                b" * the GNU Lesser General Public License Version 2.1 or later (the \"LGPL\").\n */\n"
+            ),
+            f"{root}/src/hunspell/affentry.cxx": b"int affix;\n",
+        })
+        self.assertTrue(self.fixture.pack().is_file())
+
     def test_release_pack_reads_mpl_secondary_license_restriction_with_spdx(self):
         self.capture_license_inputs({
             "embedded/parser.h": b"// SPDX-License-Identifier: MPL-2.0\n// Incompatible With Secondary Licenses\n",

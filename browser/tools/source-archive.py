@@ -18,7 +18,8 @@ from typing import NamedTuple
 
 from pack import PROFILE_HEADS
 from source_inputs import ANGLE_METAL_CACHE, BUILD_RECORD, MANIFEST, REPOSITORY, SOURCE_FILES
-from source_inputs import SourceArchiveError, digest_file, git, pinned_profiles, prepare_source_manifest, record_source_manifest
+from source_inputs import SourceArchiveError, digest_file, git, object_members, pinned_profiles, prepare_source_manifest
+from source_inputs import record_source_manifest
 
 
 PROFILE_DIRECTORIES = ("/chrome/build/pgo_profiles/", "/v8/tools/builtins-pgo/profiles/")
@@ -142,8 +143,21 @@ record. Then run
 GN's and Siso's records cover declared inputs, dependency logs and
 filegroups. The manifest also checks existing absolute and output-relative
 paths explicitly named as command arguments or option values. Other action
-reads are covered when the files are tracked in a compiled repository.
+reads are covered when the files are tracked in a compiled repository, or
+belong to DevTools' `node_modules`, which its `DEPS` fetches from Cloud
+Storage and the archive holds whole.
 """
+
+
+class ArchivePlan(NamedTuple):
+    """What the archive holds beside the Git trees, and what the builds recorded of it."""
+
+    trees: dict
+    additions: dict
+    expected: dict
+    modes: dict
+    downloads: dict
+    links: dict
 
 
 class GitBlob(NamedTuple):
@@ -204,18 +218,20 @@ def refuse_excluded(name, profile_names):
         raise SourceArchiveError(f"archive holds an optimization profile: {name}")
 
 
-def check_archive(path, expected=None, tracked=None, modes=None, checkout=None):
+def check_archive(path, expected=None, tracked=None, modes=None, checkout=None, links=None):
     """Check restrictions and, when supplied, compare the build input digests."""
     profile_names, profile_digests = pinned_profiles()
     missing = dict(expected or {})
     tree_files = dict(tracked or {})
+    downloaded_links = dict(links or {})
     with ExitStack() as cleanup, subprocess.Popen(["xz", "-dc", "--", str(path)], stdout=subprocess.PIPE) as decompress:
         read_tar(TarStream(decompress.stdout), profile_names, profile_digests, missing, tree_files,
-                 tracked is not None, modes or {}, checkout or CheckoutFiles(cleanup))
+                 tracked is not None, modes or {}, checkout or CheckoutFiles(cleanup), downloaded_links)
         if decompress.wait():
             raise SourceArchiveError("XZ end-of-stream validation failed")
-    if missing or tree_files:
-        raise SourceArchiveError("archive is missing source files:\n" + "\n".join(sorted(missing.keys() | tree_files.keys())))
+    if missing or tree_files or downloaded_links:
+        absent = missing.keys() | tree_files.keys() | downloaded_links.keys()
+        raise SourceArchiveError("archive is missing source files:\n" + "\n".join(sorted(absent)))
 
 
 class TarStream:
@@ -250,7 +266,8 @@ class TarStream:
             raise SourceArchiveError("archive is missing tar end blocks")
 
 
-def read_tar(uncompressed, profile_names, profile_digests, missing, tree_files, comparing, modes, checkout):
+def read_tar(uncompressed, profile_names, profile_digests, missing, tree_files, comparing, modes, checkout,
+             downloaded_links):
     """Validate the tar payload and drain the decompressor through the physical end."""
     with tarfile.open(fileobj=uncompressed, mode="r|") as archive:
         members = set()
@@ -267,7 +284,8 @@ def read_tar(uncompressed, profile_names, profile_digests, missing, tree_files, 
             if member.isdir():
                 continue
             git_file = tree_files.pop(name, None)
-            if comparing and git_file is None and name not in missing:
+            downloaded_link = downloaded_links.pop(name, None)
+            if comparing and git_file is None and downloaded_link is None and name not in missing:
                 raise SourceArchiveError(f"archive holds a file outside the recorded trees: {name}")
             if member.issym():
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname))
@@ -275,12 +293,17 @@ def read_tar(uncompressed, profile_names, profile_digests, missing, tree_files, 
                     raise SourceArchiveError(f"link leaves the source archive: {name}")
                 refuse_excluded(target, profile_names)
                 links.add(name)
-                if comparing:
+                if comparing and downloaded_link is not None:
+                    if git_file is not None or name in missing or downloaded_link != member.linkname:
+                        raise SourceArchiveError(f"archive link differs from the download: {name}")
+                elif comparing:
                     link = os.fsencode(member.linkname)
                     checksum = hashlib.sha1(f"blob {len(link)}\0".encode("ascii") + link).hexdigest()
                     if git_file is None or git_file.mode != "120000" or git_file.object_id != checksum or name in missing:
                         raise SourceArchiveError(f"archive link differs from Git: {name}")
                 continue
+            if downloaded_link is not None:
+                raise SourceArchiveError(f"archive link differs from the download: {name}")
             if not member.isfile():
                 raise SourceArchiveError(f"archive holds an unsupported member: {name}")
             if name in modes and modes[name] != member.mode:
@@ -342,6 +365,14 @@ def archive_member(tar, name, size, mode, contents):
     tar.addfile(member, contents)
 
 
+def archive_link(tar, name, target):
+    """Write a symbolic link with no host data."""
+    member = tarfile.TarInfo(name)
+    member.type = tarfile.SYMTYPE
+    member.linkname = target
+    tar.addfile(member)
+
+
 def add_file(tar, name, path):
     """Write a build record, script or captured source file to the archive."""
     with path.open("rb") as contents:
@@ -396,6 +427,19 @@ def write_build_blob(tar, name, blob, size, contents, build_digest, checkout):
         archive_member(tar, name, os.fstat(contents.fileno()).st_size, mode, contents)
 
 
+def write_download(tar, directory, kept, digest, modes):
+    """Write a downloaded dependency's files and links from the object the capture kept."""
+    if digest_file(kept) != digest:
+        raise SourceArchiveError(f"the kept object for {directory} differs from the one recorded")
+    # The check after packing compares each member with what the builds recorded.
+    for member, relative, contents in object_members(kept):
+        name = f"src/{directory}/{relative}"
+        if member.issym():
+            archive_link(tar, name, member.linkname)
+        elif contents is not None:
+            archive_member(tar, name, member.size, modes.get(name, 0o644), contents)
+
+
 def write_git_tree(tar, root, entries, expected, checkout):
     """Write the full Git tree, using the recorded bytes for build inputs."""
     with subprocess.Popen(["git", "cat-file", "--batch"], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as blobs:
@@ -407,10 +451,7 @@ def write_git_tree(tar, root, entries, expected, checkout):
                 raise SourceArchiveError(f"Git could not read the source blob for {name}")
             size = int(header[2])
             if blob.mode == "120000":
-                member = tarfile.TarInfo(name)
-                member.type = tarfile.SYMTYPE
-                member.linkname = os.fsdecode(blobs.stdout.read(size))
-                tar.addfile(member)
+                archive_link(tar, name, os.fsdecode(blobs.stdout.read(size)))
             elif name in expected:
                 write_build_blob(tar, name, blob, size, blobs.stdout, expected[name], checkout)
             else:
@@ -440,9 +481,37 @@ def require_digest(expected, name, digest):
         raise SourceArchiveError(f"builds expect different contents for {name}")
 
 
+def require_mode(modes, name, mode):
+    """Require a portable mode that every build using the path agrees on."""
+    if mode not in (0o644, 0o755) or modes.setdefault(name, mode) != mode:
+        raise SourceArchiveError(f"builds disagree on the executable mode for {name}")
+
+
+def plan_downloads(folder, manifest, expected, modes, downloads, links):
+    """Take each downloaded dependency whole, from the object its capture kept."""
+    # Captures recorded before downloads were classified have none.
+    for directory, download in manifest.get("downloads", {}).items():
+        names = [*download["files"], *download["links"], download["archive"]]
+        if not safe_name(directory) or not all(safe_name(name) and name.startswith(f"{directory}/") for name in names):
+            raise SourceArchiveError(f"invalid download record: {directory}")
+        if not re.fullmatch("[0-9a-f]{64}", download["sha256"]):
+            raise SourceArchiveError(f"invalid download record: {directory}")
+        kept = downloads.setdefault(directory, (folder / SOURCE_FILES / download["archive"], download["sha256"]))
+        if kept[1] != download["sha256"]:
+            raise SourceArchiveError(f"builds downloaded different objects for {directory}")
+        for name, metadata in download["files"].items():
+            entry = f"src/{name}"
+            require_digest(expected, entry, metadata["sha256"])
+            require_mode(modes, entry, metadata["mode"])
+        for name, target in download["links"].items():
+            if links.setdefault(f"src/{name}", target) != target:
+                raise SourceArchiveError(f"builds expect different links for src/{name}")
+
+
 def archive_plan(folders, build_tools=REPOSITORY):
     """Name the Git trees, added files and checksums needed by the builds."""
     trees, additions, expected, modes, platforms = {}, {}, {}, {}, set()
+    downloads, links = {}, {}
     for folder in folders:
         manifest = build_manifest(folder)
         system = manifest["target"]
@@ -471,9 +540,8 @@ def archive_plan(folders, build_tools=REPOSITORY):
                 raise SourceArchiveError(f"invalid build tool path: {name}")
             additions[name] = build_tools / name
             require_digest(expected, name, metadata["sha256"])
-            mode = metadata["mode"]
-            if mode not in (0o644, 0o755) or modes.setdefault(name, mode) != mode:
-                raise SourceArchiveError(f"builds disagree on the executable mode for {name}")
+            require_mode(modes, name, metadata["mode"])
+        plan_downloads(folder, manifest, expected, modes, downloads, links)
         for name in (MANIFEST, BUILD_RECORD, "args.gn"):
             entry = f"{platform}/{name}"
             additions[entry] = folder / name
@@ -489,15 +557,15 @@ def archive_plan(folders, build_tools=REPOSITORY):
             additions[name] = file
             require_digest(expected, name, digest_file(file))
     expected["REBUILDING.md"] = hashlib.sha256(REBUILDING.encode("utf-8")).hexdigest()
-    return trees, additions, expected, modes
+    return ArchivePlan(trees, additions, expected, modes, downloads, links)
 
 
 def pack_archive(path, src, folders, build_tools):
     """Write the archive, compare it with the builds, then publish it."""
     if path.exists() or path.is_symlink():
         raise SourceArchiveError(f"archive already exists: {path}")
-    trees, additions, expected, modes = archive_plan(folders, build_tools)
-    repositories = git_entries(src, trees)
+    plan = archive_plan(folders, build_tools)
+    repositories = git_entries(src, plan.trees)
     tracked = {name: entry for entries in repositories.values() for name, entry in entries.items()}
     with tempfile.TemporaryDirectory(dir=path.parent) as directory, ExitStack() as cleanup:
         checkout = CheckoutFiles(cleanup)
@@ -506,15 +574,17 @@ def pack_archive(path, src, folders, build_tools):
             with subprocess.Popen(["xz", "-T8", "-9", "-c"], stdin=subprocess.PIPE, stdout=destination) as compressor:
                 with tarfile.open(fileobj=compressor.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tar:
                     for root, entries in repositories.items():
-                        write_git_tree(tar, root, entries, expected, checkout)
-                    for name, file in sorted(additions.items()):
+                        write_git_tree(tar, root, entries, plan.expected, checkout)
+                    for directory, (kept, digest) in sorted(plan.downloads.items()):
+                        write_download(tar, directory, kept, digest, plan.modes)
+                    for name, file in sorted(plan.additions.items()):
                         add_file(tar, name, file)
                     guide = REBUILDING.encode("utf-8")
                     archive_member(tar, "REBUILDING.md", len(guide), 0o644, io.BytesIO(guide))
                 compressor.stdin.close()
                 if compressor.wait():
                     raise SourceArchiveError("xz could not compress the source archive")
-        check_archive(staged, expected, tracked, modes, checkout)
+        check_archive(staged, plan.expected, tracked, plan.modes, checkout, plan.links)
         os.link(staged, path)
 
 
@@ -547,16 +617,17 @@ def main():
         if args.command == "check":
             if bool(args.build) != bool(args.src):
                 raise SourceArchiveError("--src and --build are required together")
-            expected, tracked, modes = {}, None, {}
+            expected, tracked, modes, links = {}, None, {}, {}
             if args.build:
-                trees, _, expected, modes = archive_plan(args.build)
-                repositories = git_entries(args.src, trees)
+                plan = archive_plan(args.build)
+                expected, modes, links = plan.expected, plan.modes, plan.links
+                repositories = git_entries(args.src, plan.trees)
                 tracked = {name: entry for entries in repositories.values() for name, entry in entries.items()}
             for system, digest in args.record:
                 if system not in ("linux", "mac", "win") or not re.fullmatch("[0-9a-f]{64}", digest):
                     raise SourceArchiveError("--record requires linux, mac or win and a SHA-256 digest")
                 require_digest(expected, f"platforms/{system}/{BUILD_RECORD}", digest)
-            check_archive(args.archive, expected, tracked, modes)
+            check_archive(args.archive, expected, tracked, modes, links=links)
         elif args.command == "pack":
             pack_archive(args.archive, args.src, args.build, args.build_tools)
         elif args.command == "prepare":

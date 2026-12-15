@@ -17,10 +17,28 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
-from source_inputs import SourceArchiveError, angle_metal_dependency, explicit_paths
+from source_inputs import SourceArchiveError, angle_metal_dependency, cloud_storage_pin, explicit_paths
 
 
 TOOLS = Path(__file__).resolve().parent
+DEVTOOLS = "third_party/devtools-frontend/src"
+NODE_MODULES = f"{DEVTOOLS}/node_modules"
+
+
+def node_modules_deps(digest, size=1):
+    """DevTools' DEPS entry for its npm packages, as Chromium 159 pins them."""
+    return (
+        "use_relative_paths = True\n"
+        "deps = {'node_modules': {'dep_type': 'gcs', 'bucket': 'chromium-nodejs', 'condition': 'non_git_source',\n"
+        f"  'objects': [{{'object_name': 'devtools-frontend/{digest}', 'sha256sum': '{digest}',\n"
+        f"    'size_bytes': {size}, 'generation': 1, 'output_file': 'node_modules.tar.gz'}}]}}}}\n"
+    )
+
+
+def commit_all(repository, message):
+    subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repository), "-c", "user.email=test@example.invalid", "-c", "user.name=Fixture",
+                    "commit", "-qm", message], check=True)
 
 
 class SourceArchiveTests(unittest.TestCase):
@@ -557,6 +575,153 @@ class SourceArchiveTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(f"archive input differs from the build: {name}", refused.stderr)
         self.assertFalse(invalid.exists())
+
+    def node_modules_fixture(self, pinned=None):
+        """Lay out DevTools' npm packages as gclient leaves a Cloud Storage dependency."""
+        src, out, record, _ = self.build_fixture()
+        root = src / NODE_MODULES
+        for name, content, mode in (
+            ("lib/index.js", b"export const value = 1;\n", 0o644),
+            ("lib/cli.js", b"#!/usr/bin/env node\n", 0o755),
+            ("lib/unread.md", b"Read by no build step.\n", 0o644),
+        ):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(content)
+            (root / name).chmod(mode)
+        (root / ".bin").mkdir()
+        (root / ".bin/cli").symlink_to("../lib/cli.js")
+        package = self.root / "node_modules.tar.gz"
+        with tarfile.open(package, "w:gz") as archive:
+            for name in ("lib", "lib/index.js", "lib/cli.js", "lib/unread.md", ".bin", ".bin/cli"):
+                archive.add(root / name, arcname=name, recursive=False)
+            listed = archive.getnames()
+        digest = sha256(package.read_bytes()).hexdigest()
+        shutil.copy(package, root / "node_modules.tar.gz")
+        (root / f".devtools-frontend_{digest}_content_names").write_text(json.dumps(listed), encoding="utf-8")
+        (root / f".devtools-frontend_{digest}_hash").write_text(digest, encoding="utf-8")
+        # DevTools is a repository of its own, which does not track the download.
+        devtools = src / DEVTOOLS
+        deps = devtools / "DEPS"
+        deps.write_text(node_modules_deps(pinned or digest, package.stat().st_size), encoding="utf-8")
+        (devtools / ".gitignore").write_text("/node_modules\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(devtools)], check=True)
+        commit_all(devtools, "DevTools")
+        deps.write_text(node_modules_deps(digest, package.stat().st_size), encoding="utf-8")
+        (out / ".siso_filegroups").write_text(
+            json.dumps({"filegroups": {"devtools": [f"{NODE_MODULES}/lib/index.js", f"{NODE_MODULES}/.bin/cli"]}}),
+            encoding="utf-8",
+        )
+        return src, out, record, root
+
+    def test_packs_downloaded_devtools_packages_whole_from_their_pinned_object(self):
+        src, out, record, _ = self.node_modules_fixture()
+        captured = self.capture(src, out, record)
+        self.assertEqual(captured.returncode, 0, captured.stderr)
+        manifest = json.loads((out / "xrio-source-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["files"][f"{NODE_MODULES}/lib/index.js"],
+                         sha256(b"export const value = 1;\n").hexdigest())
+        self.assertEqual(manifest["downloads"][NODE_MODULES]["links"], {f"{NODE_MODULES}/.bin/cli": "../lib/cli.js"})
+
+        # The capture keeps the object, so packing needs nothing of the download a later sync replaces.
+        shutil.rmtree(src / NODE_MODULES)
+        packed = self.run_source_tool("pack", self.archive, src, "--build", out)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        with tarfile.open(self.archive, "r:xz") as archive:
+            prefix = f"src/{NODE_MODULES}"
+            self.assertEqual(archive.extractfile(f"{prefix}/lib/unread.md").read(), b"Read by no build step.\n")
+            self.assertEqual(archive.getmember(f"{prefix}/lib/cli.js").mode, 0o755)
+            self.assertEqual(archive.getmember(f"{prefix}/lib/index.js").mode, 0o644)
+            self.assertEqual(archive.getmember(f"{prefix}/.bin/cli").linkname, "../lib/cli.js")
+            self.assertFalse([name for name in archive.getnames() if name.startswith(f"{prefix}/node_modules.tar.gz")
+                              or name.startswith(f"{prefix}/.devtools-frontend_")])
+            shortened = self.root / "shortened.tar.xz"
+            with tarfile.open(shortened, "w:xz") as incomplete:
+                for member in archive:
+                    if member.name != f"{prefix}/.bin/cli":
+                        incomplete.addfile(member, archive.extractfile(member) if member.isfile() else None)
+        checked = self.run_source_tool("check", self.archive, "--src", src, "--build", out)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        refused = self.run_source_tool("check", shortened, "--src", src, "--build", out)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(f"archive is missing source files:\n{prefix}/.bin/cli", refused.stderr)
+
+    def test_refuses_downloaded_devtools_packages_that_differ_from_their_pin(self):
+        def unlisted_input(src, out, root):
+            (root / "lib/extra.js").write_bytes(b"installed by hand\n")
+            (out / ".siso_filegroups").write_text(
+                json.dumps({"filegroups": {"devtools": [f"{NODE_MODULES}/lib/extra.js"]}}), encoding="utf-8"
+            )
+
+        def edited_file(src, out, root):
+            (root / "lib/unread.md").write_bytes(b"Edited after the download.\n")
+
+        def short_list(src, out, root):
+            marker = next(root.glob(".devtools-frontend_*_content_names"))
+            marker.write_text(json.dumps(json.loads(marker.read_text(encoding="utf-8"))[:-1]), encoding="utf-8")
+
+        def unchanged(src, out, root):
+            pass
+
+        for change, pinned, message in (
+            (unlisted_input, None, f"{NODE_MODULES} holds a file its object does not list: {NODE_MODULES}/lib/extra.js"),
+            (edited_file, None, f"downloaded file differs from its object: {NODE_MODULES}/lib/unread.md"),
+            # The checkout's DEPS names this download, but the recorded tree pins another object.
+            (unchanged, "0" * 64, f"{NODE_MODULES}/node_modules.tar.gz differs from the object {DEVTOOLS}/DEPS pins"),
+            (short_list, None, "_content_names does not list the object's contents"),
+        ):
+            with self.subTest(change=change.__name__, pinned=pinned):
+                shutil.rmtree(self.root / "chromium", ignore_errors=True)
+                src, out, record, root = self.node_modules_fixture(pinned)
+                change(src, out, root)
+                recorded = self.capture(src, out, record)
+                self.assertNotEqual(recorded.returncode, 0)
+                self.assertIn(message, recorded.stderr)
+                self.assertFalse((out / "xrio-source-manifest.json").exists())
+
+    def test_reads_only_one_unambiguous_cloud_storage_pin_across_deps_layouts(self):
+        random = Random(159)
+        for _ in range(32):
+            digest = random.randbytes(32).hex()
+            pinned = {"object_name": f"devtools-frontend/{digest}", "sha256sum": digest,
+                      "size_bytes": random.randrange(1, 1 << 30), "generation": random.randrange(1 << 50),
+                      "output_file": "node_modules.tar.gz"}
+            other = {**pinned, "sha256sum": random.randbytes(32).hex()}
+            layouts = {
+                "pinned": ("gcs", [pinned], True),
+                "two objects": ("gcs", [pinned, other], False),
+                "no object": ("gcs", [], False),
+                "not gcs": ("cipd", [pinned], False),
+                "short digest": ("gcs", [{**pinned, "sha256sum": digest[:40]}], False),
+                "uppercase digest": ("gcs", [{**pinned, "sha256sum": digest.upper()}], False),
+                "no output": ("gcs", [{key: value for key, value in pinned.items() if key != "output_file"}], False),
+                "output in a folder": ("gcs", [{**pinned, "output_file": "../node_modules.tar.gz"}], False),
+                "no object name": ("gcs", [{**pinned, "object_name": ""}], False),
+            }
+            for layout, (kind, objects, accepted) in layouts.items():
+                fields = [f"'dep_type': {kind!r}", "'bucket': 'chromium-nodejs'", f"'objects': {objects!r}",
+                          "'condition': 'non_git_source'"]
+                random.shuffle(fields)
+                separator = random.choice((" ", "\n  ", "  # entry\n    "))
+                entries = [
+                    "'node_modules': {" + ("," + separator).join(fields) + "}",
+                    f"'third_party/esbuild': {{'dep_type': 'gcs', 'objects': [{other!r}]}}",
+                    "'unrelated': Var('some_revision')",
+                    f"'node_modules_extra': {{'dep_type': 'gcs', 'objects': [{pinned!r}]}}",
+                ]
+                random.shuffle(entries)
+                text = "vars = {'some_revision': 'abc'}\ndeps = {" + separator + ("," + separator).join(entries) + "}\n"
+                with self.subTest(layout=layout, deps=text):
+                    if accepted:
+                        self.assertEqual(cloud_storage_pin(text, "node_modules"), {
+                            "bucket": "chromium-nodejs", "object": pinned["object_name"],
+                            "sha256": digest, "archive": "node_modules.tar.gz",
+                        })
+                    else:
+                        with self.assertRaisesRegex(SourceArchiveError, "does not pin one Cloud Storage object"):
+                            cloud_storage_pin(text, "node_modules")
+        twice = "deps = {'node_modules': {'dep_type': 'gcs', 'objects': []}}\ndeps = {'node_modules': {'dep_type': 'gcs'}}\n"
+        with self.assertRaisesRegex(SourceArchiveError, "does not pin one Cloud Storage object"):
+            cloud_storage_pin(twice, "node_modules")
 
     def test_refuses_a_generated_input_changed_after_compilation(self):
         src, out, record, _ = self.build_fixture()
