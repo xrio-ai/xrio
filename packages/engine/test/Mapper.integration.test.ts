@@ -174,7 +174,8 @@ describe.skipIf(executablePath === undefined)("Mapper with a browser", () => {
           assert.deepStrictEqual(pages.map(({ path }) => path).toSorted(), ["/", "/1", "/2", "/3"])
           assert.strictEqual(starts.length, pages.length)
           for (let index = 0; index < pages.length; index++) {
-            // No page reaches the site before a start of its own.
+            // The nth page to reach the site comes after the nth start, so none
+            // reaches it before as many requests have started.
             assert.isAtLeast(pages[index]?.at ?? 0, starts[index] ?? Number.POSITIVE_INFINITY, `${index}`)
             // A span ends a moment after the start it times.
             if (index > 0) assert.isAtLeast((starts[index] ?? 0) - (starts[index - 1] ?? 0), 990, `${index}`)
