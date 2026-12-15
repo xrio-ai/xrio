@@ -123,6 +123,7 @@ const sourceExtensions: ReadonlyMap<string, CommentSyntax> = new Map([
   [".ps1", hashComments],
   [".py", hashComments],
   [".sh", hashComments],
+  [".svg", markupComments],
   [".toml", hashComments],
   [".ts", cComments],
   [".yaml", hashComments],
