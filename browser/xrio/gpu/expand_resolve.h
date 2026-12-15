@@ -4,7 +4,6 @@
 
 #include <cstdint>
 
-#include "base/functional/callback.h"
 #include "third_party/dawn/include/dawn/webgpu_cpp.h"
 
 namespace xrio {
@@ -24,17 +23,6 @@ namespace xrio {
 // draws paths single-sampled (`sample_count` 1).
 void WarmExpandResolvePipelines(const wgpu::Device& device,
                                 uint32_t sample_count);
-
-// Runs `WarmExpandResolvePipelines` on a worker of the thread pool, which
-// keeps `device` until it is done, then runs `done`, if given, on the calling
-// sequence, which must have a task runner of its own. The GPU
-// process's main thread goes on meanwhile, waiting only where it calls into
-// the device while Dawn compiles under the device's lock, which Chromium's
-// devices take for every call. Sessions draw long after a GPU process starts,
-// so the warm has ended before any Session's first draw.
-void StartWarmingExpandResolvePipelines(wgpu::Device device,
-                                        uint32_t sample_count,
-                                        base::OnceClosure done = {});
 
 }  // namespace xrio
 

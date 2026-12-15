@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "xrio/gpu/expand_resolve.h"
 
-#include <utility>
-
-#include "base/functional/bind.h"
-#include "base/location.h"
-#include "base/task/thread_pool.h"
 #include "base/trace_event/trace_event.h"
 
 namespace xrio {
@@ -80,25 +75,6 @@ void WarmExpandResolvePipelines(const wgpu::Device& device,
     encoder.BeginRenderPass(&pass).End();
   }
   encoder.Finish();
-}
-
-void StartWarmingExpandResolvePipelines(wgpu::Device device,
-                                        uint32_t sample_count,
-                                        base::OnceClosure done) {
-  constexpr base::TaskTraits kTraits = {
-      base::TaskPriority::USER_BLOCKING, base::MayBlock(),
-      base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN};
-  base::OnceClosure warm = base::BindOnce(
-      [](wgpu::Device device, uint32_t sample_count) {
-        WarmExpandResolvePipelines(device, sample_count);
-      },
-      std::move(device), sample_count);
-  if (done) {
-    base::ThreadPool::PostTaskAndReply(FROM_HERE, kTraits, std::move(warm),
-                                       std::move(done));
-  } else {
-    base::ThreadPool::PostTask(FROM_HERE, kTraits, std::move(warm));
-  }
 }
 
 }  // namespace xrio

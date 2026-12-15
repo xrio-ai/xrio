@@ -37,7 +37,7 @@ index 4d9db3e81772240545a3b79dc9078f7a45319618..a60669d630405449eece6843efe2c356
      "//xrio/gpu:session_webgpu",
      "//xrio/gpu:shader_cache",
 diff --git a/gpu/command_buffer/service/dawn_context_provider.cc b/gpu/command_buffer/service/dawn_context_provider.cc
-index 33fffd969c826b0d0f199b579912ecc7a24d7e84..2098e44757516e11b2f84af9dd6db58d2ca364ee 100644
+index 33fffd969c826b0d0f199b579912ecc7a24d7e84..c122ccd08728ce1a0d08ecceccb1434987fd0df0 100644
 --- a/gpu/command_buffer/service/dawn_context_provider.cc
 +++ b/gpu/command_buffer/service/dawn_context_provider.cc
 @@ -53,6 +53,7 @@
@@ -52,7 +52,7 @@ index 33fffd969c826b0d0f199b579912ecc7a24d7e84..2098e44757516e11b2f84af9dd6db58d
      if (!graphite_context) {
        return nullptr;
      }
-+    xrio::StartWarmingExpandResolvePipelines(
++    xrio::WarmExpandResolvePipelines(
 +        device_, static_cast<uint32_t>(options.fInternalMultisampleCount));
  
      return std::make_unique<GraphiteSharedContext>(
