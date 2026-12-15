@@ -164,6 +164,9 @@ export const measuredWindows: ReadonlyArray<MeasuredWindow> = [
  * Persona's graphics change them: the vendor's name, the description and
  * device id in the renderer string, `MAX_SAMPLES` and the sample counts, three
  * uniform limits on NVIDIA, and the WebGPU adapter's info and features.
+ * From Chromium 159, WebGL 2 also offers `WEBGL_shader_pixel_local_storage`
+ * wherever ANGLE has it, as its Direct3D 11 backend has from feature level
+ * 11_0 (`renderer11_utils.cpp`); that extension is from source.
  */
 export const windowsGraphics = {
   webgl: {
@@ -379,6 +382,7 @@ export const windowsGraphics = {
       "WEBGL_multi_draw",
       "WEBGL_polygon_mode",
       "WEBGL_provoking_vertex",
+      "WEBGL_shader_pixel_local_storage",
       "WEBGL_stencil_texturing"
     ]
   },
@@ -689,7 +693,12 @@ interface SchemeColors {
  * install image holds the same default colors and new-user template as the
  * laptop's Windows 11 26H2, and a new Windows 10 profile is inferred to
  * replace the template's older `Hilight` with the default, as Windows 11's did.
- * Chrome 154 derives these in the same code, from the same values.
+ * Chrome 154 derives these in the same code, from the same values. From
+ * Chromium 159, a canvas and an OffscreenCanvas take `AccentColor` and
+ * `AccentColorText` too, which earlier versions refused: Chrome's default
+ * accent and white, as the keywords give, outside an installed web app
+ * (`StyleColor::IsSystemColorIncludingDeprecated`), as Chrome for Testing 159
+ * reads on Linux; on Windows, from source.
  */
 export const windowsSystemColors = {
   light: {
@@ -738,8 +747,8 @@ export const windowsSystemColors = {
       WindowText: "rgb(0, 0, 0)"
     },
     canvas: {
-      AccentColor: null,
-      AccentColorText: null,
+      AccentColor: "#0075ff",
+      AccentColorText: "#ffffff",
       ActiveText: "#0066cc",
       ButtonBorder: "#000000",
       ButtonFace: "#f0f0f0",
@@ -829,8 +838,8 @@ export const windowsSystemColors = {
       WindowText: "rgb(255, 255, 255)"
     },
     canvas: {
-      AccentColor: null,
-      AccentColorText: null,
+      AccentColor: "#0075ff",
+      AccentColorText: "#ffffff",
       ActiveText: "#ff0000",
       ButtonBorder: "#ffffff",
       ButtonFace: "#6b6b6b",
@@ -875,8 +884,8 @@ export const windowsSystemColors = {
     controls: { select: "rgb(59, 59, 59)", range: "rgb(255, 255, 255)", button: "rgb(107, 107, 107)" }
   },
   offscreenCanvas: {
-    AccentColor: null,
-    AccentColorText: null,
+    AccentColor: "#0075ff",
+    AccentColorText: "#ffffff",
     ActiveText: "#ff0000",
     ButtonBorder: "#767676",
     ButtonFace: "#efefef",

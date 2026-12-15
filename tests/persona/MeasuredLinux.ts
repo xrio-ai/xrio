@@ -38,6 +38,10 @@ import type { PersonaLinuxDesktop } from "xrio-contract"
  * WebGL as Chrome reports it on Linux, by display server and GPU driver:
  * ANGLE's OpenGL ES backend under Wayland, desktop OpenGL under X11. The
  * laptop under X11 was measured under XWayland, in Google Chrome 155 only.
+ * From Chromium 159, WebGL 2 also offers `WEBGL_shader_pixel_local_storage`
+ * wherever ANGLE has it, as its OpenGL backend has on desktop OpenGL 4.2 and
+ * on OpenGL ES 3.1 with fragment images (`renderergl_utils.cpp`), as all
+ * three drivers here are; that extension is from source.
  */
 export const linuxGraphics = {
   /** The laptop's Intel GPU under Wayland, through Mesa's OpenGL ES. */
@@ -286,6 +290,7 @@ export const linuxGraphics = {
         "WEBGL_debug_shaders",
         "WEBGL_lose_context",
         "WEBGL_multi_draw",
+        "WEBGL_shader_pixel_local_storage",
         "WEBGL_stencil_texturing"
       ],
       "extensionParameters": {
@@ -692,6 +697,7 @@ export const linuxGraphics = {
         "WEBGL_multi_draw",
         "WEBGL_polygon_mode",
         "WEBGL_provoking_vertex",
+        "WEBGL_shader_pixel_local_storage",
         "WEBGL_stencil_texturing"
       ],
       "extensionParameters": {
@@ -1053,6 +1059,7 @@ export const linuxGraphics = {
         "WEBGL_multi_draw",
         "WEBGL_polygon_mode",
         "WEBGL_provoking_vertex",
+        "WEBGL_shader_pixel_local_storage",
         "WEBGL_stencil_texturing"
       ],
       "extensionParameters": {
@@ -1739,7 +1746,9 @@ export const usKeyboardLayout: ReadonlyArray<readonly [string, string]> = [
  * orange with black text, under X11 the accent itself with white, as Ubuntu
  * 24.04's GNOME on Xorg gave and the laptop's XWayland did too. Mint-Y-Aqua
  * is Mint 22.3's, under Cinnamon, and Adwaita Debian 13's, under GNOME 48 on
- * Wayland.
+ * Wayland. From Chromium 159, a canvas and an OffscreenCanvas take
+ * `AccentColor` and `AccentColorText` too, as Chrome's default accent and
+ * white, which Chrome for Testing 159 reads; earlier versions refused them.
  */
 const linuxThemeColors = {
   yaru: {
@@ -1790,8 +1799,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(0, 0, 0)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#000000",
           "ButtonFace": "#efefef",
@@ -1885,8 +1894,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(255, 255, 255)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#ffffff",
           "ButtonFace": "#6b6b6b",
@@ -1980,8 +1989,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(0, 0, 0)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#000000",
           "ButtonFace": "#efefef",
@@ -2031,8 +2040,8 @@ const linuxThemeColors = {
       }
     },
     "offscreenCanvas": {
-      "AccentColor": null,
-      "AccentColorText": null,
+      "AccentColor": "#0075ff",
+      "AccentColorText": "#ffffff",
       "ActiveText": "#ff0000",
       "ButtonBorder": "#767676",
       "ButtonFace": "#efefef",
@@ -2075,8 +2084,8 @@ const linuxThemeColors = {
       "WindowText": "#000000"
     },
     "workerOffscreenCanvas": {
-      "AccentColor": null,
-      "AccentColorText": null,
+      "AccentColor": "#0075ff",
+      "AccentColorText": "#ffffff",
       "ActiveText": "#ff0000",
       "ButtonBorder": "#767676",
       "ButtonFace": "#efefef",
@@ -2167,8 +2176,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(0, 0, 0)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#000000",
           "ButtonFace": "#efefef",
@@ -2262,8 +2271,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(255, 255, 255)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#ffffff",
           "ButtonFace": "#6b6b6b",
@@ -2357,8 +2366,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(0, 0, 0)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#000000",
           "ButtonFace": "#efefef",
@@ -2408,8 +2417,8 @@ const linuxThemeColors = {
       }
     },
     "offscreenCanvas": {
-      "AccentColor": null,
-      "AccentColorText": null,
+      "AccentColor": "#0075ff",
+      "AccentColorText": "#ffffff",
       "ActiveText": "#ff0000",
       "ButtonBorder": "#767676",
       "ButtonFace": "#efefef",
@@ -2452,8 +2461,8 @@ const linuxThemeColors = {
       "WindowText": "#000000"
     },
     "workerOffscreenCanvas": {
-      "AccentColor": null,
-      "AccentColorText": null,
+      "AccentColor": "#0075ff",
+      "AccentColorText": "#ffffff",
       "ActiveText": "#ff0000",
       "ButtonBorder": "#767676",
       "ButtonFace": "#efefef",
@@ -2544,8 +2553,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(0, 0, 0)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#000000",
           "ButtonFace": "#efefef",
@@ -2639,8 +2648,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(255, 255, 255)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#ffffff",
           "ButtonFace": "#6b6b6b",
@@ -2734,8 +2743,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(0, 0, 0)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#000000",
           "ButtonFace": "#efefef",
@@ -2785,8 +2794,8 @@ const linuxThemeColors = {
       }
     },
     "offscreenCanvas": {
-      "AccentColor": null,
-      "AccentColorText": null,
+      "AccentColor": "#0075ff",
+      "AccentColorText": "#ffffff",
       "ActiveText": "#ff0000",
       "ButtonBorder": "#767676",
       "ButtonFace": "#efefef",
@@ -2829,8 +2838,8 @@ const linuxThemeColors = {
       "WindowText": "#000000"
     },
     "workerOffscreenCanvas": {
-      "AccentColor": null,
-      "AccentColorText": null,
+      "AccentColor": "#0075ff",
+      "AccentColorText": "#ffffff",
       "ActiveText": "#ff0000",
       "ButtonBorder": "#767676",
       "ButtonFace": "#efefef",
@@ -2921,8 +2930,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(0, 0, 0)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#000000",
           "ButtonFace": "#efefef",
@@ -3016,8 +3025,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(255, 255, 255)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#ffffff",
           "ButtonFace": "#6b6b6b",
@@ -3111,8 +3120,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(0, 0, 0)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#000000",
           "ButtonFace": "#efefef",
@@ -3162,8 +3171,8 @@ const linuxThemeColors = {
       }
     },
     "offscreenCanvas": {
-      "AccentColor": null,
-      "AccentColorText": null,
+      "AccentColor": "#0075ff",
+      "AccentColorText": "#ffffff",
       "ActiveText": "#ff0000",
       "ButtonBorder": "#767676",
       "ButtonFace": "#efefef",
@@ -3206,8 +3215,8 @@ const linuxThemeColors = {
       "WindowText": "#000000"
     },
     "workerOffscreenCanvas": {
-      "AccentColor": null,
-      "AccentColorText": null,
+      "AccentColor": "#0075ff",
+      "AccentColorText": "#ffffff",
       "ActiveText": "#ff0000",
       "ButtonBorder": "#767676",
       "ButtonFace": "#efefef",
@@ -3298,8 +3307,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(0, 0, 0)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#000000",
           "ButtonFace": "#efefef",
@@ -3393,8 +3402,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(255, 255, 255)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#ffffff",
           "ButtonFace": "#6b6b6b",
@@ -3488,8 +3497,8 @@ const linuxThemeColors = {
           "WindowText": "rgb(0, 0, 0)"
         },
         "canvas": {
-          "AccentColor": null,
-          "AccentColorText": null,
+          "AccentColor": "#0075ff",
+          "AccentColorText": "#ffffff",
           "ActiveText": "#ff0000",
           "ButtonBorder": "#000000",
           "ButtonFace": "#efefef",
@@ -3539,8 +3548,8 @@ const linuxThemeColors = {
       }
     },
     "offscreenCanvas": {
-      "AccentColor": null,
-      "AccentColorText": null,
+      "AccentColor": "#0075ff",
+      "AccentColorText": "#ffffff",
       "ActiveText": "#ff0000",
       "ButtonBorder": "#767676",
       "ButtonFace": "#efefef",
@@ -3583,8 +3592,8 @@ const linuxThemeColors = {
       "WindowText": "#000000"
     },
     "workerOffscreenCanvas": {
-      "AccentColor": null,
-      "AccentColorText": null,
+      "AccentColor": "#0075ff",
+      "AccentColorText": "#ffffff",
       "ActiveText": "#ff0000",
       "ButtonBorder": "#767676",
       "ButtonFace": "#efefef",
