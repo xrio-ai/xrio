@@ -2953,9 +2953,9 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         // A browser a setting names whose file is gone is none xrio ran; one it could run is kept, and said so.
         // So is a folder, as an unpacked Chrome's named in place of its executable.
         for (const notRun of [`${browser}-gone`, noXz]) {
-          const ran = yield* withVariable("PATH", noXz, install(directory, list, pin, "--browser", notRun))
+          const refused = yield* withVariable("PATH", noXz, install(directory, list, pin, "--browser", notRun))
           assert.strictEqual(
-            ran.stderr,
+            refused.stderr,
             `xrio: Xrio Browser ${library} was not installed: ${BrowserBuilds.xzMissing}\n`
           )
         }
