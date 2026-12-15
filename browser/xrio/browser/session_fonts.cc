@@ -254,13 +254,60 @@ std::string_view HanScript(std::string_view locale) {
   return "Hans";
 }
 
+// Whether Blink writes a language's Arabic text in Nastaliq, as
+// LocaleToScriptCodeForFontSelection finds it: by the last script subtag that
+// names a script, else by Urdu and Kashmiri. The renderer sends either the
+// page's language or the name Blink gives its font manager, "und-Aran".
+bool WritesNastaliq(std::string_view locale) {
+  const auto subtags = base::SplitStringPiece(
+      locale, "-_", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  if (subtags.empty()) {
+    return false;
+  }
+  for (size_t i = subtags.size() - 1; i > 0; --i) {
+    if (subtags[i].size() != 4) {
+      continue;
+    }
+    const std::string name(subtags[i]);
+    const int32_t code = u_getPropertyValueEnum(UCHAR_SCRIPT, name.c_str());
+    if (code != UCHAR_INVALID_CODE && code != USCRIPT_UNKNOWN) {
+      return code == USCRIPT_ARABIC_NASTALIQ;
+    }
+  }
+  const std::string language = base::ToLowerASCII(subtags[0]);
+  return language == "ur" || language == "ks";
+}
+
 // The four-letter script code of a character, as Chrome on Windows chooses
 // fallback families by it. Han characters take the writing of their
-// language; symbols, which belong to no script, the block they are in.
+// language, and Arabic characters Nastaliq's in a language written in it;
+// characters of no script, the script of the block they are in, or, for
+// symbols, the block itself.
 std::string ScriptOf(uint32_t character, std::string_view locale) {
   UErrorCode error = U_ZERO_ERROR;
-  const UScriptCode script =
+  UScriptCode script =
       uscript_getScript(static_cast<UChar32>(character), &error);
+  if (U_FAILURE(error) || script <= USCRIPT_INHERITED) {
+    // As Chrome infers a script from the block (GetScriptBasedOnUnicodeBlock),
+    // for Arabic's blocks.
+    switch (ublock_getCode(static_cast<UChar32>(character))) {
+      case UBLOCK_ARABIC:
+      case UBLOCK_ARABIC_SUPPLEMENT:
+      case UBLOCK_ARABIC_EXTENDED_A:
+      case UBLOCK_ARABIC_EXTENDED_B:
+      case UBLOCK_ARABIC_EXTENDED_C:
+      case UBLOCK_ARABIC_PRESENTATION_FORMS_A:
+      case UBLOCK_ARABIC_PRESENTATION_FORMS_B:
+        error = U_ZERO_ERROR;
+        script = USCRIPT_ARABIC;
+        break;
+      default:
+        break;
+    }
+  }
+  if (U_SUCCESS(error) && script == USCRIPT_ARABIC && WritesNastaliq(locale)) {
+    return "Aran";
+  }
   if (U_SUCCESS(error) &&
       (script == USCRIPT_HAN || script == USCRIPT_BOPOMOFO)) {
     return std::string(script == USCRIPT_BOPOMOFO ? "Hant" : HanScript(locale));

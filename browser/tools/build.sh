@@ -116,13 +116,20 @@ done
 # A build outside Google takes the macOS SDK of the Xcode that DEVELOPER_DIR
 # or xcode-select names, whichever version that is. A newer SDK changes which
 # system interfaces the browser compiles against, so builds take the one the
-# release names for its official builds.
+# release names for its official builds. XRIO_MAC_SDK names one other SDK
+# version a build may take in its place, for a builder with no Xcode that has
+# the official one: the build still targets the macOS versions Chromium's
+# deployment target names, and says which SDK it took.
 if building_for_mac; then
   official=$(sed -n 's/^ *mac_sdk_official_version = "\([0-9.]*\)"$/\1/p' "$src/build/config/mac/mac_sdk.gni")
   [[ -n $official ]] || die "build/config/mac/mac_sdk.gni names no official macOS SDK version"
   sdk=$(xcrun --sdk macosx --show-sdk-version) || die "xcrun finds no macOS SDK: install Xcode"
-  [[ $sdk == "$official" ]] ||
-    die "the selected Xcode's macOS SDK is $sdk, and $version builds with $official: select an Xcode that has it, as with DEVELOPER_DIR=/Applications/<Xcode>.app/Contents/Developer"
+  if [[ -n ${XRIO_MAC_SDK:-} && $sdk == "$XRIO_MAC_SDK" && $sdk != "$official" ]]; then
+    echo "== building with macOS SDK $sdk in place of $official, the official one, as XRIO_MAC_SDK asks"
+  else
+    [[ $sdk == "$official" ]] ||
+      die "the selected Xcode's macOS SDK is $sdk, and $version builds with $official: select an Xcode that has it, as with DEVELOPER_DIR=/Applications/<Xcode>.app/Contents/Developer, or name $sdk in XRIO_MAC_SDK to build with it instead"
+  fi
 fi
 if [[ $target_os == win ]]; then
   # shellcheck source=win-toolchain.sh

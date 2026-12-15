@@ -20,10 +20,10 @@ Verified-By: pnpm test:persona (SessionContext); pnpm test:parity (SessionContex
  8 files changed, 24 insertions(+)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 2e37595c253520d188c72ea94d04dcee517834a8..00127a35f766c6b27fbcc2baf5df62ee831b53f8 100644
+index a496f2d61264b7988751c29e52a3664628ddec3c..3e8b8fcb77a3f2d095e164a4e58f7ddf01d987a6 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -398,6 +398,7 @@ source_set("browser") {
+@@ -412,6 +412,7 @@ source_set("browser") {
      "//ui/base/dragdrop/mojom:mojom_headers",
      "//ui/base/mojom:ui_base_types",
      "//xrio/browser:proxy_lookup",
@@ -31,7 +31,7 @@ index 2e37595c253520d188c72ea94d04dcee517834a8..00127a35f766c6b27fbcc2baf5df62ee
    ]
  
    sources = [
-@@ -465,6 +466,8 @@ source_set("browser") {
+@@ -479,6 +480,8 @@ source_set("browser") {
      "$target_gen_dir/devtools/protocol/tracing.h",
      "$target_gen_dir/devtools/protocol/web_mcp.cc",
      "$target_gen_dir/devtools/protocol/web_mcp.h",
@@ -40,7 +40,7 @@ index 2e37595c253520d188c72ea94d04dcee517834a8..00127a35f766c6b27fbcc2baf5df62ee
      "about_url_loader_factory.cc",
      "about_url_loader_factory.h",
      "accessibility/accessibility_tree_formatter_blink.cc",
-@@ -2385,6 +2388,10 @@ source_set("browser") {
+@@ -2408,6 +2411,10 @@ source_set("browser") {
  
    # A public browser dependency would cycle back to this implementation.
    sources += [
@@ -52,10 +52,10 @@ index 2e37595c253520d188c72ea94d04dcee517834a8..00127a35f766c6b27fbcc2baf5df62ee
      "//xrio/browser/session_speech.h",
    ]
 diff --git a/content/browser/devtools/BUILD.gn b/content/browser/devtools/BUILD.gn
-index 87ef4a2cfc4b59f0b75de911f05a55c377265755..8c8547b38755da0edf1d84533b76388199f4397b 100644
+index 2def115ffe43c28035fa11c5a0e871c340910b2a..8c021e2fe12fb73db91397e16f0c3cad83a174fe 100644
 --- a/content/browser/devtools/BUILD.gn
 +++ b/content/browser/devtools/BUILD.gn
-@@ -170,6 +170,8 @@ inspector_protocol_generate("protocol_sources") {
+@@ -174,6 +174,8 @@ inspector_protocol_generate("protocol_sources") {
      "protocol/tracing.h",
      "protocol/web_mcp.cc",
      "protocol/web_mcp.h",
@@ -96,7 +96,7 @@ index 719a5c9ad689706b0c1c447e08c6743e8e34d4bb..aa79b27cfee846d81dcdf590ce171a80
 +
 +#include "xrio/browser/session_context_tests.inc"
 diff --git a/content/browser/devtools/protocol_config.json b/content/browser/devtools/protocol_config.json
-index d5ffdcfd662a795102ffe0e0f830305292a7a8ca..6b5984403312fb9203016c385d23cfc571a94daa 100644
+index 9b4df36bb0fb4c578661ddada686bba55ceede5c..4c247506cdac1eba060135cc09312b06e52651a9 100644
 --- a/content/browser/devtools/protocol_config.json
 +++ b/content/browser/devtools/protocol_config.json
 @@ -200,6 +200,10 @@
@@ -111,10 +111,10 @@ index d5ffdcfd662a795102ffe0e0f830305292a7a8ca..6b5984403312fb9203016c385d23cfc5
                  "domain": "Target",
                  "async": ["createBrowserContext", "disposeBrowserContext", "setAutoAttach", "autoAttachRelated", "exposeDevToolsProtocol" ]
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 910c07439720342be4375cdd3226a1923e1f8b48..50ad8cfcc49739c6f74b091fee8f46b41edf03e6 100644
+index 534ff7223c55a473d976de245a1e04b5856765ea..6dc2eeabee5619f888305d62ecc9d262552fa34f 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3082,6 +3082,7 @@ test("content_unittests") {
+@@ -3126,6 +3126,7 @@ test("content_unittests") {
      "../renderer/skia_benchmarking_extension_unittest.cc",
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",
@@ -122,7 +122,7 @@ index 910c07439720342be4375cdd3226a1923e1f8b48..50ad8cfcc49739c6f74b091fee8f46b4
      "//xrio/browser/session_speech_tests.inc",
      "navigation_simulator_unittest.cc",
      "test_page_unittest.cc",
-@@ -3295,6 +3296,7 @@ test("content_unittests") {
+@@ -3341,6 +3342,7 @@ test("content_unittests") {
      "//components/variations",
      "//components/variations:test_support",
      "//components/variations/net",
@@ -130,7 +130,7 @@ index 910c07439720342be4375cdd3226a1923e1f8b48..50ad8cfcc49739c6f74b091fee8f46b4
      "//components/viz/client",
      "//components/viz/common",
      "//components/viz/host",
-@@ -3420,6 +3422,7 @@ test("content_unittests") {
+@@ -3467,6 +3469,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",

@@ -14,11 +14,11 @@ Co-Authored-By: Codex <noreply@openai.com>
  2 files changed, 8 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index f812b1ff4308b3c7cf2c5674a74c48f7ddc6c814..d89a0d9ea2459eddfa5acc4e7cdfb4740e905493 100644
+index d53d42a72f939c331aaf2bc78af227a1090e102c..fd6a84ae349f3587fe05cb3a3ed4fe8f7af3e3ab 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -4133,7 +4133,11 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
-       }
+@@ -4189,7 +4189,11 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
+               : blink::mojom::PreferredColorScheme::kLight;
      }
    }
 -  return {preferred_color_scheme, preferred_root_scrollbar_color_scheme};
@@ -30,7 +30,7 @@ index f812b1ff4308b3c7cf2c5674a74c48f7ddc6c814..d89a0d9ea2459eddfa5acc4e7cdfb474
  }
  
  std::optional<SkColor> GetRootScrollbarThemeColor(WebContents* web_contents) {
-@@ -4975,6 +4979,8 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+@@ -5084,6 +5088,8 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
    if (headless::IsHeadlessMode()) {
      xrio::ApplyHeadlessDesktopInput(*web_prefs);
    }
@@ -40,10 +40,10 @@ index f812b1ff4308b3c7cf2c5674a74c48f7ddc6c814..d89a0d9ea2459eddfa5acc4e7cdfb474
    web_prefs->touch_drag_drop_enabled =
        base::FeatureList::IsEnabled(features::kTouchDragAndDrop);
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 4632e2c1207eed2e9edfbf0327ebbcab0fd8d2d9..b76ba0507d883d163d1fe659798e8d3157884c15 100644
+index 3b61c6289cbb70fde41ebe93026b689bf4f8d973..dfa34e9a8351f00e1d0ebe7b9208662c6d384176 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3086,6 +3086,7 @@ test("content_unittests") {
+@@ -3130,6 +3130,7 @@ test("content_unittests") {
      "//xrio/browser/session_battery_unittest.cc",
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_media_devices_unittest.cc",

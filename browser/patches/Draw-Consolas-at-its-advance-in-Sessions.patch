@@ -18,10 +18,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 7 insertions(+)
 
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 5c20f900f3fcf15d62e7a257eec909f5bd5d37c8..e3b9957c5416d6b9ffd2bfce1ac01d8e42dc8c86 100644
+index 9b7b54b5bef4257b7282d73df0c0cdf0b2d95267..949c4f217c39a640ff024a267b24a8fbe91e10b3 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3817,6 +3817,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3883,6 +3883,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
                                                 *command_line);
    xrio::SessionSettings::AppendFieldTrialSwitches(*GetBrowserContext(),
                                                   *command_line);
@@ -31,19 +31,19 @@ index 5c20f900f3fcf15d62e7a257eec909f5bd5d37c8..e3b9957c5416d6b9ffd2bfce1ac01d8e
                                              *command_line);
    xrio::SessionSettings::AppendMediaDevicesSwitch(*GetBrowserContext(),
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index 11e8869fdf49256682d99425f02dee881c77d11a..2eab4e08b207831ac392b4202cf155ed2c392ed0 100644
+index 821c90324ea50076de5b73ffeb3a87985c480d5e..7bda5b7149613a26c2294ecd8efdd3f406176b30 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1883,6 +1883,7 @@ component("platform") {
-     "//ui/gl:buildflags",
+@@ -1920,6 +1920,7 @@ component("platform") {
      "//ui/native_theme",
+     "//v8/src/inspector:inspector_headers",
      "//xrio/common:session_audio",
 +    "//xrio/common:session_fonts",
      "//xrio/renderer:webgpu_canvas_readback",
    ]
  
 diff --git a/third_party/blink/renderer/platform/fonts/font_platform_data.cc b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
-index a1db0415e01f3e8939707417ad47198a03b9d9f6..e4de5eca2ba6218287860bf6d43263c8b10dbd27 100644
+index 0e169232a1515b0453a3fba774055b75ee4cd6a6..ef31218a447f659b4153c26a3a8fe6aff82b58aa 100644
 --- a/third_party/blink/renderer/platform/fonts/font_platform_data.cc
 +++ b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
 @@ -43,6 +43,7 @@
@@ -54,7 +54,7 @@ index a1db0415e01f3e8939707417ad47198a03b9d9f6..e4de5eca2ba6218287860bf6d43263c8
  
  #if BUILDFLAG(IS_MAC)
  #include "third_party/skia/include/ports/SkTypeface_mac.h"
-@@ -264,6 +265,9 @@ SkFont FontPlatformData::CreateSkFont(const FontDescription*) const {
+@@ -267,6 +268,9 @@ SkFont FontPlatformData::CreateSkFont(const FontDescription*) const {
  
    const float ts = text_size_ >= 0 ? text_size_ : 12;
    font.setSize(SkFloatToScalar(ts));

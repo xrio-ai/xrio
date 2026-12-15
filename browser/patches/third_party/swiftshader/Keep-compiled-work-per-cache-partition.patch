@@ -528,10 +528,10 @@ index 23d40c7ed39926cd159f3985a412af257d844fcb..3b98f0893a3911a6548886ff5be0a9c6
  	routine.descriptorDynamicOffsets = data + OFFSET(DrawData, descriptorDynamicOffsets);
  	routine.pushConstants = data + OFFSET(DrawData, pushConstants);
 diff --git a/src/Vulkan/BUILD.gn b/src/Vulkan/BUILD.gn
-index 852068cade0a9d3f400bd18cce29e909193fc8d6..051c81b5072d0e465e25730a7899499de9d7e372 100644
+index 03ec350950f26155b06d87cf190a145be0938162..0aaa07078d46341a72ecb6b03fec0480337e474b 100644
 --- a/src/Vulkan/BUILD.gn
 +++ b/src/Vulkan/BUILD.gn
-@@ -113,7 +113,11 @@ swiftshader_source_set("swiftshader_libvulkan_headers") {
+@@ -114,7 +114,11 @@ swiftshader_source_set("swiftshader_libvulkan_headers") {
      "VkStructConversion.hpp",
      "VkTimelineSemaphore.hpp",
      "VulkanPlatform.hpp",
@@ -543,7 +543,7 @@ index 852068cade0a9d3f400bd18cce29e909193fc8d6..051c81b5072d0e465e25730a7899499d
    if (is_linux || is_chromeos || is_android) {
      sources += [
        "VkDeviceMemoryExternalLinux.hpp",
-@@ -164,6 +168,9 @@ swiftshader_source_set("_swiftshader_libvulkan") {
+@@ -165,6 +169,9 @@ swiftshader_source_set("_swiftshader_libvulkan") {
      "libVulkan.cpp",
      "main.cpp",
      "resource.h",
@@ -647,7 +647,7 @@ index f6ff70f4c8da9ea0c0648ec04add5b3499165deb..084f9ea892ab88560713eeeb23296ef2
  
  	marl::mutex imageViewSetMutex;
 diff --git a/src/Vulkan/VkGetProcAddress.cpp b/src/Vulkan/VkGetProcAddress.cpp
-index 0d6615cac478d0e15bcde8473ab6ac6f8da9eb6c..26fc7d25bd678420b0953d29f11628d825794f43 100644
+index e9c328bed9e28951854cd7f106eb265b65eac89a..c908a684a86890d1daae1c50752f4b2fa49e46f0 100644
 --- a/src/Vulkan/VkGetProcAddress.cpp
 +++ b/src/Vulkan/VkGetProcAddress.cpp
 @@ -14,6 +14,7 @@
@@ -816,7 +816,7 @@ index 7c970e31a22e5783cb16fc64a6e5f244663389d9..e571d447b09e180b92bc09377b47ed33
  	{
  		// Keep all arrays 8-byte aligned, so that an odd number of `VkPipelineStageFlags` does not break the
 diff --git a/src/Vulkan/libVulkan.cpp b/src/Vulkan/libVulkan.cpp
-index 6e4dad027e2b9da127fb9f151e5165bb0667e0a5..ded35905e1099b6c1ecafed553b7e2f2704cd4f6 100644
+index 1cd4b5709df29aabf2c60926f1dbddc1364bf090..83a3bb57559a246a5c4736568b274ec5015c586d 100644
 --- a/src/Vulkan/libVulkan.cpp
 +++ b/src/Vulkan/libVulkan.cpp
 @@ -51,6 +51,7 @@
@@ -827,7 +827,7 @@ index 6e4dad027e2b9da127fb9f151e5165bb0667e0a5..ded35905e1099b6c1ecafed553b7e2f2
  
  #if defined(VK_USE_PLATFORM_METAL_EXT) || defined(VK_USE_PLATFORM_MACOS_MVK)
  #	include "WSI/MetalSurface.hpp"
-@@ -2408,7 +2409,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(VkDevice device, VkPipe
+@@ -2419,7 +2420,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(VkDevice device, VkPipe
  
  		if(result == VK_SUCCESS)
  		{
@@ -840,7 +840,7 @@ index 6e4dad027e2b9da127fb9f151e5165bb0667e0a5..ded35905e1099b6c1ecafed553b7e2f2
  			if(result != VK_SUCCESS)
  			{
  				vk::destroy(pPipelines[i], pAllocator);
-@@ -2455,7 +2460,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(VkDevice device, VkPipel
+@@ -2466,7 +2471,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(VkDevice device, VkPipel
  
  		if(result == VK_SUCCESS)
  		{

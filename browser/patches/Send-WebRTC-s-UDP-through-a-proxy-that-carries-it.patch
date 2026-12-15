@@ -27,10 +27,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 33 insertions(+), 5 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index eb2cf639b2e571a659f89fa8995de938e0a6dd32..2ff5eba30e20549e4a13974ce2959c946c9248e0 100644
+index f7b74289d97f34b8a071fc97899b61970418b102..bdffd6268a256549ace43c63bb0cc954af2d9bda 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -415,6 +415,7 @@ source_set("browser") {
+@@ -429,6 +429,7 @@ source_set("browser") {
      "//xrio/common:session_platform",
      "//xrio/common:session_timezone",
      "//xrio/common:session_timezone_validation",
@@ -39,10 +39,10 @@ index eb2cf639b2e571a659f89fa8995de938e0a6dd32..2ff5eba30e20549e4a13974ce2959c94
  
    sources = [
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 65919cf99c6c583284a7eb7f38beaf130bafe561..5e3fb4756d92dd8ece68e6f4298dab31f4b7b443 100644
+index 4b7434f2aaddad805977052e38ce2e2b7ae706e2..e0a9f76d10eec29788566aa91a157a340c47edc8 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3107,6 +3107,7 @@ test("content_unittests") {
+@@ -3151,6 +3151,7 @@ test("content_unittests") {
      "//xrio/gpu/shader_cache_unittest.cc",
      "//xrio/gpu/swiftshader/partition_registry_unittest.cc",
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
@@ -50,8 +50,8 @@ index 65919cf99c6c583284a7eb7f38beaf130bafe561..5e3fb4756d92dd8ece68e6f4298dab31
      "//xrio/network/proxied_name_resolver_unittest.cc",
      "//xrio/renderer/name_refusing_socket_factory_unittest.cc",
      "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
-@@ -3121,6 +3122,8 @@ test("content_unittests") {
-     "FirstPartySetFuzzer.ParsesSetsCorrectly",
+@@ -3164,6 +3165,8 @@ test("content_unittests") {
+     "ActionsParserFuzzTest.ParsesJSONCorrectly",
      "IndexedDbLevelDbCodingFuzzTest.CompareHandlesAnyInput",
      "ClearSiteDataHandlerFuzzerTest.ParseHeader",
 +    "AssociationReaderTest.ReadsAnyBytes",
@@ -59,7 +59,7 @@ index 65919cf99c6c583284a7eb7f38beaf130bafe561..5e3fb4756d92dd8ece68e6f4298dab31
    ]
  
    if (is_mac) {
-@@ -3484,6 +3487,7 @@ test("content_unittests") {
+@@ -3531,6 +3534,7 @@ test("content_unittests") {
      "//xrio/gpu:session_webgl",
      "//xrio/gpu:shader_cache",
      "//xrio/gpu:webgpu_on_software_gl",
@@ -68,10 +68,10 @@ index 65919cf99c6c583284a7eb7f38beaf130bafe561..5e3fb4756d92dd8ece68e6f4298dab31
      "//xrio/renderer:name_refusing_socket_factory",
      "//xrio/renderer:session_local_fonts",
 diff --git a/services/network/BUILD.gn b/services/network/BUILD.gn
-index bc26785c66ade7614ce983121e1a9b58c9af0bd1..a04e9a636e463d8d47cf81c3f469ba47744a63ba 100644
+index 6a13abdaf61e31a8cdb7dc8712e4d424f0cebc35..5fa11c22a64c99a55bfef391eecffc6e22cd1b98 100644
 --- a/services/network/BUILD.gn
 +++ b/services/network/BUILD.gn
-@@ -426,6 +426,7 @@ component("network_service") {
+@@ -433,6 +433,7 @@ component("network_service") {
      deps += [
        "//services/network/public/cpp:cpp_p2p",
        "//third_party/webrtc_overrides:webrtc_component",
@@ -80,10 +80,10 @@ index bc26785c66ade7614ce983121e1a9b58c9af0bd1..a04e9a636e463d8d47cf81c3f469ba47
      ]
    }
 diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socket_manager.cc
-index fdca7d011dc2bc00165e4354848f1a2740ad05b0..c0d40e8becbe768962607951c4be155d81ead045 100644
+index 15f55ecfc872090ee02cf16564b7ef3a9fe8adb7..9dc42707945f3751278317795afb14552757b696 100644
 --- a/services/network/p2p/socket_manager.cc
 +++ b/services/network/p2p/socket_manager.cc
-@@ -32,10 +32,12 @@
+@@ -33,10 +33,12 @@
  #include "net/url_request/url_request_context.h"
  #include "net/url_request/url_request_context_getter.h"
  #include "services/network/p2p/socket.h"
@@ -96,7 +96,7 @@ index fdca7d011dc2bc00165e4354848f1a2740ad05b0..c0d40e8becbe768962607951c4be155d
  #include "xrio/network/proxied_name_resolver.h"
  
  namespace network {
-@@ -462,11 +464,31 @@ void P2PSocketManager::CreateSocket(
+@@ -486,11 +488,31 @@ void P2PSocketManager::CreateSocket(
      LOG(ERROR) << "Too many sockets created";
      return;
    }

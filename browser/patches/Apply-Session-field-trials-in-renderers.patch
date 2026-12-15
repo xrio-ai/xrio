@@ -20,10 +20,10 @@ Verified-By: tests/parity/FieldTrialState.test.ts; tests/persona/FieldTrials.tes
  5 files changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index a42b771f843f4144ec12d76d39e4e17b53318d05..24233ce31ea31f2c46a3c9b67a559444d681a773 100644
+index 41f147f95cd7371ae92a04773c1c3aeeeeb27832..de9388db5bd5236ac8a0d805761aab7f86698e43 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -400,6 +400,7 @@ source_set("browser") {
+@@ -414,6 +414,7 @@ source_set("browser") {
      "//xrio/browser:proxy_lookup",
      "//xrio/browser:session_settings",
      "//xrio/common:persona",
@@ -32,10 +32,10 @@ index a42b771f843f4144ec12d76d39e4e17b53318d05..24233ce31ea31f2c46a3c9b67a559444
      "//xrio/common:session_hardware_validation",
      "//xrio/common:session_locale",
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index a404d40f43b62c87d018012618162c9b35648b64..5e19621dfb1f27311978a94c12fb9b428f551759 100644
+index d1cba541f1b00d107aa0d8652e750f33ec3608c2..c675e1066d25d333c008270018f932bbd97fb710 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3813,6 +3813,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3879,6 +3879,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
                                                *command_line);
    xrio::SessionSettings::AppendHardwareSwitches(*GetBrowserContext(),
                                                 *command_line);
@@ -45,10 +45,10 @@ index a404d40f43b62c87d018012618162c9b35648b64..5e19621dfb1f27311978a94c12fb9b42
                                                *command_line);
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 6ed85b2b595343f2fcd5be8629347c8dabadfdbd..a25411ed67bf20daffbe2a8b19a8611585f46adb 100644
+index a029ebc964b9b96bd60a4961286328b7dcc46eb2..04e8c3f33cc040d437c9ff11f2b173949598b734 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3427,6 +3427,7 @@ test("content_unittests") {
+@@ -3474,6 +3474,7 @@ test("content_unittests") {
      "//url",
      "//xrio/browser:field_trial_state",
      "//xrio/common:persona",
@@ -57,17 +57,17 @@ index 6ed85b2b595343f2fcd5be8629347c8dabadfdbd..a25411ed67bf20daffbe2a8b19a86115
      "//xrio/common:session_hardware_validation",
    ]
 diff --git a/services/network/public/cpp/BUILD.gn b/services/network/public/cpp/BUILD.gn
-index 5810434e1b65df27cead7c2cf33046cac8edfa39..1d71c8ad2b3fb088c71fd6f8d059b8a009982de2 100644
+index 6d31522049c08018fd4d1114cfd0d47ce30547e9..c501492f97cd7f8acadebfbdab62d717d9bcce23 100644
 --- a/services/network/public/cpp/BUILD.gn
 +++ b/services/network/public/cpp/BUILD.gn
-@@ -507,6 +507,7 @@ component("web_platform") {
+@@ -496,6 +496,7 @@ component("web_platform") {
      "//services/network/public/mojom:url_loader_base_shared",
      "//url",
    ]
 +  deps = [ "//xrio/common:session_field_trials" ]
-   configs += [ "//build/config/compiler:wexit_time_destructors" ]
    defines = [ "IS_NETWORK_CPP_WEB_PLATFORM_IMPL" ]
  }
+ 
 diff --git a/services/network/public/cpp/permissions_policy/permissions_policy_features_internal.cc b/services/network/public/cpp/permissions_policy/permissions_policy_features_internal.cc
 index 9b20ffe958340ef9954a23b47c2af007c11d1979..154259959f365a19bb6e3ba825a156c6a6669c4c 100644
 --- a/services/network/public/cpp/permissions_policy/permissions_policy_features_internal.cc

@@ -31,12 +31,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 5 insertions(+), 3 deletions(-)
 
 diff --git a/chrome/browser/component_updater/screen_ai_component_installer.cc b/chrome/browser/component_updater/screen_ai_component_installer.cc
-index 11a0fa3343c344323f612624af6ea6459af5c860..7d2cabdd2bdca9bd95efa39d7eeff10470f5cce4 100644
+index 2ccfe5488347c96a694dec35dbfd48f52ece5e53..ab2daaa701241f55e58190c2bbc3c18bbe6e7542 100644
 --- a/chrome/browser/component_updater/screen_ai_component_installer.cc
 +++ b/chrome/browser/component_updater/screen_ai_component_installer.cc
 @@ -146,9 +146,11 @@ void RegisterScreenAIComponent(ComponentUpdateService* cus) {
-   screen_ai::ScreenAIInstallState::GetInstance()->SetState(
-       screen_ai::ScreenAIInstallState::State::kDownloading);
+   }
+   install_state->SetState(screen_ai::ScreenAIInstallState::State::kDownloading);
  
 -  auto installer = base::MakeRefCounted<ComponentInstaller>(
 -      std::make_unique<ScreenAIComponentInstallerPolicy>());

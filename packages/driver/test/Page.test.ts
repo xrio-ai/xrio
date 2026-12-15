@@ -291,6 +291,32 @@ const quietAfterStep = (stepMs: number, waitMs: number) =>
 /** Chrome's answer to a navigation that failed on its TLS handshake, or after it. */
 const tlsFailure = { frameId: "F1", loaderId: "L1", errorText: "net::ERR_SSL_PROTOCOL_ERROR" }
 
+/**
+ * How long a navigation, held or not, given `wait`, takes to fail by the
+ * test's clock when the browser answers it with `answer` and a busy renderer
+ * answers no read of the page's frames, with its error. Once the navigation
+ * has its answer, the clock moves by a command's whole time.
+ */
+const failedBehindBusyRenderer = (held: boolean, answer: object, wait: Duration.Input) =>
+  Effect.gen(function*() {
+    const { browser, page } = yield* openPage({ navigate: answer, unanswered: ["Page.getFrameTree"] })
+    // Only its failure is read.
+    const navigation: Effect.Effect<
+      void,
+      Effect.Error<ReturnType<typeof Page.navigate>> | Effect.Error<ReturnType<typeof Page.navigateHeld>>
+    > = held
+      ? Effect.asVoid(
+        Page.navigateHeld(page, "https://a.test/", { maxWait: wait, maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
+      : Effect.asVoid(Page.navigate(page, "https://a.test/", { maxWait: wait }))
+    const fiber = yield* Effect.forkChild(Effect.timed(Effect.flip(navigation)))
+    yield* browser.waitFor("Page.navigate")
+    yield* drain
+    yield* TestClock.adjust(Connection.defaultTimeout)
+    const [took, error] = yield* Fiber.join(fiber)
+    return [Duration.toMillis(took), error] as const
+  })
+
 /** Whether a navigation that fails after the browser sent `reports` says a server may have read its request. */
 const requestSentAfter = (reports: ReadonlyArray<{ readonly method: string; readonly params: object }>) =>
   Effect.gen(function*() {
@@ -1268,6 +1294,36 @@ describe("Page.navigate", () => {
       })
       const error = yield* Effect.flip(Page.navigate(page, "https://a.test/report.pdf", { maxWait }))
       assert.isTrue(error._tag === "NavigationError" && error.download)
+    }))
+
+  it.effect("fails a navigation that became a download at once, without waiting for a busy renderer", () =>
+    Effect.gen(function*() {
+      const download = { frameId: "F1", loaderId: "L1", errorText: "net::ERR_ABORTED", isDownload: true }
+      for (const held of [false, true]) {
+        const [took, error] = yield* failedBehindBusyRenderer(held, download, maxWait)
+        assert.deepStrictEqual([took, error._tag === "NavigationError" && error.download], [0, true])
+      }
+    }))
+
+  it.effect("waits for a busy renderer after an aborted navigation no longer than its time leaves", () =>
+    Effect.gen(function*() {
+      for (const held of [false, true]) {
+        const [took, error] = yield* failedBehindBusyRenderer(
+          held,
+          { frameId: "F1", loaderId: "L1", errorText: "net::ERR_ABORTED" },
+          "10 seconds"
+        )
+        assert.deepStrictEqual([took, error], [
+          10_000,
+          new Page.NavigationError({
+            url: "https://a.test/",
+            reason: "net::ERR_ABORTED",
+            download: false,
+            requestSent: false,
+            loaderId: "L1"
+          })
+        ])
+      }
     }))
 
   it.effect("refuses URLs other than http and https without navigating", () =>

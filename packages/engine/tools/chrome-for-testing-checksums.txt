@@ -14,5 +14,5 @@
 # test-fetch-chrome-for-testing.sh checks that both pins name the same archive,
 # and that this file pins browser/chromium_version.txt's version for linux64
 # and mac-arm64.
-156.0.8078.80 linux64 b711c720f774be355197f32edf37e0651418ba036d92446ee2da19ac017540a7
-156.0.8078.80 mac-arm64 8bc590d1b1acac042a000234c768f31830f25a3983a83ed5e067114c87c4cad1
+159.0.8154.59 linux64 90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423
+159.0.8154.59 mac-arm64 f5ee4cd641f1c3b0b15ec3f5126881fc08a9bf61a35c84b869379c842b6da0b4

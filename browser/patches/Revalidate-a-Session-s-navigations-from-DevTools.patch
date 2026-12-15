@@ -26,10 +26,10 @@ Verified-By: tests/reference/Parity.test.ts, "finds nothing a page or server see
  1 file changed, 18 insertions(+)
 
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index bd8f3bea6c8b24c1ee12862b8d5bc2957f6c1c4d..86c4480ab358cced573af290b73b2933a95c416e 100644
+index 354d660745ef3cb4641568c03cb51ec111a80bae..62f3b11ed8af793e45f3c67bbd3e52b4a26d7ec5 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -253,6 +253,7 @@
+@@ -256,6 +256,7 @@
  #include "ui/android/window_android_compositor.h"
  #endif
  
@@ -37,9 +37,9 @@ index bd8f3bea6c8b24c1ee12862b8d5bc2957f6c1c4d..86c4480ab358cced573af290b73b2933
  #include "xrio/browser/session_settings.h"
  
  namespace content {
-@@ -2043,6 +2044,23 @@ NavigationRequest::NavigationRequest(
-                                 common_params_->navigation_type,
-                                 common_params_->method == "POST");
+@@ -2161,6 +2162,23 @@ NavigationRequest::NavigationRequest(
+   begin_params_->load_flags =
+       load_flags | (begin_params_->load_flags & kAllowedBeginParamsLoadFlags);
  
 +  // A Session's top-level navigation that starts through an API, which in a
 +  // Session is DevTools and so the Engine's own, revalidates as a reload

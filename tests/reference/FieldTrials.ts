@@ -6,14 +6,15 @@
  * Chromium's defaults, so the reference gets this state by switches, and the
  * harness compares like with like. It is chosen again for each milestone.
  */
-export const fieldTrialMilestone = 156
+export const fieldTrialMilestone = 159
 
 /**
- * The hosts on which every user's Chrome denies `unload` handlers by default,
- * through the permissions policy. Chrome also denies them on the rollout's
- * share of other hosts, which each Persona carries and which is every host in
- * this milestone. Without one, Xrio Browser takes the rollout's defaults, which
- * deny them on every host too, and so does the reference.
+ * The hosts on which Chrome denied `unload` handlers, through the permissions
+ * policy, before it denied them on every host. Chrome now denies them on the
+ * rollout's share of hosts, which each Persona carries and which is every host
+ * in this milestone, so the list adds none. A Persona with a smaller share
+ * still denies them here. Without one, Xrio Browser takes the rollout's
+ * defaults, which deny them on every host too, and so does the reference.
  */
 const unloadHosts = [
   "a.com",
@@ -82,28 +83,6 @@ const unloadHosts = [
   "www.apple.com"
 ]
 
-/** The origins whose service workers may start a Background Fetch. */
-const backgroundFetchOrigins = [
-  "https://cuutruyen.net",
-  "https://www.mon.emg-u.com",
-  "https://eki.ecuakaraoke.com.ec",
-  "https://hetcuutruyen.net",
-  "https://illusorium.aquarium.app",
-  "https://intranet.vzo.ch",
-  "https://my.duaux.com",
-  "https://nxg-prod-cvag.innotix.com",
-  "https://nxg-prod-heagmobilo.innotix.com",
-  "https://nxg-prod-rlg.innotix.com",
-  "https://whatpwacando.today",
-  "https://www.apkz.com",
-  "https://k-bibel.de",
-  "https://connect.cmcv.ac.in",
-  "https://filmtor.com",
-  "https://mozaic.fm",
-  "https://www.haeuserlexikon.de",
-  "https://www.youthconnektburkina.bf"
-]
-
 /**
  * A feature parameter's value as `--enable-features` takes it, with the
  * characters it separates by, `%:/.,`, escaped.
@@ -112,24 +91,20 @@ export const featureParameter = (value: string) =>
   value.replace(/[%:/.,]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
 
 /**
- * The features this state turns off: Protected Audience, Topics and
- * Attribution Reporting, and the Rust parser for XML that is not XSLT's.
+ * The features this state turns off: fenced frames, and HTTPS-First's
+ * balanced mode turning itself on, which Chromium does by default from 159
+ * and Xrio Browser does not, so that a fetch of an HTTP-only site gets no
+ * warning page.
  */
-const disabledFeatures: ReadonlyArray<string> = [
-  "AdInterestGroupAPI",
-  "Fledge",
-  "BrowsingTopics",
-  "ConversionMeasurement",
-  "XMLRustForNonXslt"
-]
+const disabledFeatures: ReadonlyArray<string> = ["FencedFrames", "HttpsFirstBalancedModeAutoEnable"]
 
 /**
- * The features this state turns on or sets: the origins allowed Background
- * Fetch, and `unload` denied on the listed hosts and on the rollout's share of
- * the others.
+ * The features this state turns on or sets: `navigator.globalPrivacyControl`,
+ * and `unload` denied on the listed hosts and on the rollout's share of the
+ * others.
  */
 const enabledFeatures: ReadonlyArray<string> = [
-  `RestrictBackgroundFetchFromServiceWorker:allowlist/${featureParameter(backgroundFetchOrigins.join(","))}`,
+  "GlobalPrivacyControlApi",
   "DeprecateUnload",
   `DeprecateUnloadByAllowList:allowlist/${featureParameter(unloadHosts.join(","))}`,
   "DeprecateUnloadByBucket"

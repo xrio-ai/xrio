@@ -24,10 +24,10 @@ Verified-By: tests/parity/SessionHardware.test.ts; content_unittests --gtest_fil
  11 files changed, 30 insertions(+), 7 deletions(-)
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 288ec495354ff2cd39c0c879ea6f7b0333e83dcf..f812b1ff4308b3c7cf2c5674a74c48f7ddc6c814 100644
+index bd25b4e844c9a045c05f78c3b5a4ce2c3e46deab..d53d42a72f939c331aaf2bc78af227a1090e102c 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -460,6 +460,7 @@
+@@ -478,6 +478,7 @@
  #include "xrio/browser/input_preferences.h"
  #include "url/third_party/mozilla/url_parse.h"
  #include "url/url_constants.h"
@@ -35,7 +35,7 @@ index 288ec495354ff2cd39c0c879ea6f7b0333e83dcf..f812b1ff4308b3c7cf2c5674a74c48f7
  
  #if BUILDFLAG(IS_WIN)
  #include "base/files/file_util.h"
-@@ -9734,6 +9735,10 @@ bool ChromeContentBrowserClient::ShouldSkipBeforeUnloadDialog(
+@@ -10025,6 +10026,10 @@ bool ChromeContentBrowserClient::ShouldSkipBeforeUnloadDialog(
  std::optional<int> ChromeContentBrowserClient::GetCpuPerformanceTierOverride(
      content::BrowserContext* browser_context) {
    if (browser_context) {
@@ -47,10 +47,10 @@ index 288ec495354ff2cd39c0c879ea6f7b0333e83dcf..f812b1ff4308b3c7cf2c5674a74c48f7
          Profile::FromBrowserContext(browser_context)->GetPrefs();
      if (int value = prefs->GetInteger(prefs::kCpuPerformanceTierOverride);
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 256ec1251eef97a9ee1641ddcf9eab80d25a1d7a..c3148f9ec7e1586d8cf47b09ab2c8fb136a962ea 100644
+index 6fcd401ac39efd9a0209b98f7b40d526761b03f3..7ebf29a1b2407e7361cbbe4f712605ace7a9481f 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -400,6 +400,8 @@ source_set("browser") {
+@@ -414,6 +414,8 @@ source_set("browser") {
      "//xrio/browser:proxy_lookup",
      "//xrio/browser:session_settings",
      "//xrio/common:persona",
@@ -60,7 +60,7 @@ index 256ec1251eef97a9ee1641ddcf9eab80d25a1d7a..c3148f9ec7e1586d8cf47b09ab2c8fb1
      "//xrio/common:session_timezone",
      "//xrio/common:session_timezone_validation",
 diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
-index 1eae0a9aa962fd81483d0a0e754e32700e6709ac..972cc0eab94b87face0891d9675419a2ccaa4ccc 100644
+index ce04834fe1c089d44fd0ab2f17acaa3206f47421..46952ac667cd6f7a25b897551ea2430e353fd186 100644
 --- a/content/browser/client_hints/client_hints.cc
 +++ b/content/browser/client_hints/client_hints.cc
 @@ -61,6 +61,7 @@
@@ -71,7 +71,7 @@ index 1eae0a9aa962fd81483d0a0e754e32700e6709ac..972cc0eab94b87face0891d9675419a2
  
  namespace content {
  
-@@ -238,11 +239,12 @@ void RemoveClientHintHeader(WebClientHintsType client_hint_type,
+@@ -237,11 +238,12 @@ void RemoveClientHintHeader(WebClientHintsType client_hint_type,
  }
  
  void AddDeviceMemoryHeader(net::HttpRequestHeaders* headers,
@@ -100,10 +100,10 @@ index 1eae0a9aa962fd81483d0a0e754e32700e6709ac..972cc0eab94b87face0891d9675419a2
    if (ShouldAddClientHint(data, WebClientHintsType::kDpr_DEPRECATED)) {
      AddDPRHeader(headers, context, url, /*use_deprecated_version*/ true);
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index ca09bf42239736acbe54c67a4413a0afb9f3e33f..173efb144d731c7d69d6113eb39ef7c4eaa5ea58 100644
+index c39e6364f2101966f30c7589ffa797e2716e9814..9e9cf0053b21b69f08a37788a5eef7b699717559 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3806,6 +3806,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3872,6 +3872,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
        *base::CommandLine::ForCurrentProcess();
    PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
  
@@ -113,10 +113,10 @@ index ca09bf42239736acbe54c67a4413a0afb9f3e33f..173efb144d731c7d69d6113eb39ef7c4
                                                *command_line);
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 50ad8cfcc49739c6f74b091fee8f46b41edf03e6..f32fe7064e62f9e5830bc3b9aec136ecb268e3cd 100644
+index 6dc2eeabee5619f888305d62ecc9d262552fa34f..b1fd43e963bf40ccd34f7c7a9fe432f26ea19428 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3084,6 +3084,8 @@ test("content_unittests") {
+@@ -3128,6 +3128,8 @@ test("content_unittests") {
      "../renderer/worker/worker_thread_registry_unittest.cc",
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_speech_tests.inc",
@@ -125,7 +125,7 @@ index 50ad8cfcc49739c6f74b091fee8f46b41edf03e6..f32fe7064e62f9e5830bc3b9aec136ec
      "navigation_simulator_unittest.cc",
      "test_page_unittest.cc",
      "test_render_frame_host_unittest.cc",
-@@ -3423,6 +3425,8 @@ test("content_unittests") {
+@@ -3470,6 +3472,8 @@ test("content_unittests") {
      "//ui/webui:test_support",
      "//url",
      "//xrio/common:persona",
@@ -135,7 +135,7 @@ index 50ad8cfcc49739c6f74b091fee8f46b41edf03e6..f32fe7064e62f9e5830bc3b9aec136ec
  
    if (is_chromeos) {
 diff --git a/gin/BUILD.gn b/gin/BUILD.gn
-index ac87f68f7ed7cb3eb20d505a59b5edb9f74b4280..4a54d14ec862f9d219fcacad5f1c23fe415b28ca 100644
+index 6f77e78807aba80eeebdcb47ebbd77a2a617a4eb..3ad914a99b0fb477dc3a7c0498ab29ab9d8558fd 100644
 --- a/gin/BUILD.gn
 +++ b/gin/BUILD.gn
 @@ -109,6 +109,7 @@ component("gin") {
@@ -169,17 +169,17 @@ index 9157a6b0208b0758df92b3323c0f379b0adc109f..46acb362513c9387386427184fd8e379
    params->array_buffer_allocator = g_array_buffer_allocator;
    params->allow_atomics_wait = true;
 diff --git a/third_party/blink/common/BUILD.gn b/third_party/blink/common/BUILD.gn
-index 8e635b0da327aae8377bf2260113f395c835fa85..71aeb56bae8aa8b19497e43c56898f048db6f060 100644
+index debd85e08711c5eb377dbe01554f92cccc872792..4e3abb601c4e01731b4434253ed8ea363eb38044 100644
 --- a/third_party/blink/common/BUILD.gn
 +++ b/third_party/blink/common/BUILD.gn
-@@ -327,6 +327,7 @@ source_set("common") {
+@@ -330,6 +330,7 @@ source_set("common") {
      "//ui/events:events_base",
      "//ui/events/mojom:event_latency_metadata_mojom",
      "//ui/latency/mojom:shared_mojom_traits",
 +    "//xrio/common:session_hardware",
    ]
  
-   # If use_blink is used then it needs to depend on //media
+   if (is_android) {
 diff --git a/third_party/blink/common/device_memory/approximated_device_memory.cc b/third_party/blink/common/device_memory/approximated_device_memory.cc
 index 7fd53ebba0dc53be6e085620010edc962de37f9e..c09f25cee5b8ca545d41328d74d8f2d035c0a7fd 100644
 --- a/third_party/blink/common/device_memory/approximated_device_memory.cc
@@ -202,10 +202,10 @@ index 7fd53ebba0dc53be6e085620010edc962de37f9e..c09f25cee5b8ca545d41328d74d8f2d0
  
  // static
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
-index 5e0c46cff0da82faa5b1906b0430ece9ad589d76..b985331640ee4f6c8392e555bf9a4c22ef06dfdc 100644
+index 8b9e60727ae29e0ca08fa1acaddb380ec9f4d552..ea190978d40c8c13a1947d039a6a853b7443ad1d 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
 +++ b/third_party/blink/renderer/core/BUILD.gn
-@@ -444,6 +444,7 @@ component("core") {
+@@ -446,6 +446,7 @@ component("core") {
      "//ui/gfx/geometry",
      "//ui/gfx/geometry:geometry_skia",
      "//ui/strings",

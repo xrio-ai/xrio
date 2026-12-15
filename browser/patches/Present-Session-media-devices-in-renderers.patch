@@ -23,10 +23,10 @@ Verified-By: tests/persona/Media.test.ts; content_unittests --gtest_filter=Sessi
  6 files changed, 29 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 81a591557c4ef4f07f6bd121ff3ec94a70bb47a7..5912665de5a0ea2de703700d07f8e748b9895794 100644
+index a396abca66c86e9e729ab739b6caa97c6b0b0aea..524fe79ef4edec8a0bd3e5df158c33cc1426e2ca 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -405,6 +405,7 @@ source_set("browser") {
+@@ -419,6 +419,7 @@ source_set("browser") {
      "//xrio/common:session_hardware",
      "//xrio/common:session_hardware_validation",
      "//xrio/common:session_locale",
@@ -35,10 +35,10 @@ index 81a591557c4ef4f07f6bd121ff3ec94a70bb47a7..5912665de5a0ea2de703700d07f8e748
      "//xrio/common:session_timezone",
      "//xrio/common:session_timezone_validation",
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 5e19621dfb1f27311978a94c12fb9b428f551759..eb6f366a49ec18363655784d47fefd1ea89f5299 100644
+index c675e1066d25d333c008270018f932bbd97fb710..52d70ef5abce419c57913f471c55aafa301ef546 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3815,6 +3815,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3881,6 +3881,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
                                                 *command_line);
    xrio::SessionSettings::AppendFieldTrialSwitches(*GetBrowserContext(),
                                                   *command_line);
@@ -48,10 +48,10 @@ index 5e19621dfb1f27311978a94c12fb9b428f551759..eb6f366a49ec18363655784d47fefd1e
                                                *command_line);
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index e12db78956d3736e1c45bcb50e172f6cf7975804..b01ac20bd3065dbb61e1064ff080ac2307d1aa0e 100644
+index 7514d0f008b7e0dcb0d3df2e6ce26d1f142c11e1..ecee535685b19fa72fbaff499eecfa0ea776df06 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3085,6 +3085,7 @@ test("content_unittests") {
+@@ -3129,6 +3129,7 @@ test("content_unittests") {
      "//xrio/browser/field_trial_state_unittest.cc",
      "//xrio/browser/session_battery_unittest.cc",
      "//xrio/browser/session_context_tests.inc",
@@ -59,7 +59,7 @@ index e12db78956d3736e1c45bcb50e172f6cf7975804..b01ac20bd3065dbb61e1064ff080ac23
      "//xrio/browser/session_speech_tests.inc",
      "//xrio/browser/session_window_tests.inc",
      "//xrio/common/session_hardware_unittest.cc",
-@@ -3433,6 +3434,7 @@ test("content_unittests") {
+@@ -3480,6 +3481,7 @@ test("content_unittests") {
      "//xrio/common:session_field_trials",
      "//xrio/common:session_hardware",
      "//xrio/common:session_hardware_validation",
@@ -80,7 +80,7 @@ index baae392cd4e6051e4142478f1e0f560b2eba3e95..38407b947216b279e9fb8a01a582cf73
    allow_circular_includes_from =
        [ "//third_party/blink/renderer/modules/imagecapture:imagecapture" ]
 diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/third_party/blink/renderer/modules/mediastream/media_devices.cc
-index cbdf6f2c9b6b4161a9a62d584daa048b6f5aeaca..e4a9d16e77e41a8526c4ff50ebfe010613ff7525 100644
+index 55281de4893b7de7c8067fa0f6f9195508336d7d..a1b39dec4084feb975bad2d990575690513b6e3e 100644
 --- a/third_party/blink/renderer/modules/mediastream/media_devices.cc
 +++ b/third_party/blink/renderer/modules/mediastream/media_devices.cc
 @@ -71,6 +71,7 @@
@@ -118,10 +118,10 @@ index cbdf6f2c9b6b4161a9a62d584daa048b6f5aeaca..e4a9d16e77e41a8526c4ff50ebfe0106
                         audio_input_capabilities);
  
 diff --git a/third_party/blink/renderer/modules/mediastream/user_media_processor.cc b/third_party/blink/renderer/modules/mediastream/user_media_processor.cc
-index fea395bd22bade54c77a65bfec31e89b1d6d22a7..a72d1a490d615c21967b840bfb04d51abe75d07e 100644
+index 8c7b78d523b60a012a4a5fc857ce5a4ed3160432..2b87add11114ce9c9a2637e0cc71aa874aad78ea 100644
 --- a/third_party/blink/renderer/modules/mediastream/user_media_processor.cc
 +++ b/third_party/blink/renderer/modules/mediastream/user_media_processor.cc
-@@ -68,6 +68,7 @@
+@@ -67,6 +67,7 @@
  #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
  #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
  #include "ui/gfx/geometry/size.h"
@@ -129,7 +129,7 @@ index fea395bd22bade54c77a65bfec31e89b1d6d22a7..a72d1a490d615c21967b840bfb04d51a
  
  namespace blink {
  
-@@ -748,6 +749,14 @@ void UserMediaProcessor::ProcessRequest(UserMediaRequest* request,
+@@ -747,6 +748,14 @@ void UserMediaProcessor::ProcessRequest(UserMediaRequest* request,
                           current_request_info_->request_id(),
                           current_request_info_->request()->Audio(),
                           current_request_info_->request()->Video()));

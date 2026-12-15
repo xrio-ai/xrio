@@ -15,7 +15,10 @@ constexpr char kProbeVertexShader[] =
     "attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}";
 
 // What Chrome 154 on Windows 11 gave for that shader on an Intel UHD Graphics
-// (0x4688), in WebGL 1 and 2, for a program it loaded from its program cache.
+// (0x4688), in WebGL 1 and 2, for a program it loaded from its program cache,
+// with the names ANGLE's translator gives from Chrome 159 on: "_u" before an
+// attribute's, a uniform's, a varying's and a struct field's name, where
+// earlier versions wrote "_".
 constexpr char kWindowsCachedTranslation[] = R"hlsl(// INITIAL HLSL BEGIN
 
 #pragma warning( disable: 3081 3556 3557 3571 )
@@ -31,7 +34,7 @@ float4 vec4_ctor(float2 x0, float x1, float x2)
 #define FLATTEN
 #endif
 // Attributes
-static float2 _p = {0, 0};
+static float2 _up = {0, 0};
 
 static float4 gl_Position = float4(0, 0, 0, 0);
 
@@ -51,7 +54,7 @@ cbuffer DriverConstants : register(b1)
 VS_OUTPUT main(VS_INPUT input){
 @@ MAIN PROLOGUE @@
 (gl_Position = float4(0.0, 0.0, 0.0, 0.0));
-(gl_Position = vec4_ctor(_p, 0.0, 1.0));
+(gl_Position = vec4_ctor(_up, 0.0, 1.0));
 return generateOutput(input);
 }
 
@@ -143,43 +146,43 @@ constexpr char kTranslatorProbeWebGl2[] =
 
 // What Chrome 156 on Windows 11 gave for those shaders, in programs it loaded
 // from its program cache, on an Intel UHD Graphics (0x4688) and an RTX 4070
-// Laptop GPU alike.
+// Laptop GPU alike, with Chrome 159's names, as above.
 constexpr char kTranslatorProbeCachedWebGl1[] = R"hlsl(// INITIAL HLSL BEGIN
 
 #pragma warning( disable: 3081 3556 3557 3571 )
 struct ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct rm_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 struct std_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct std_rm_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 struct std_fp_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct std_rm_fp_ss3006_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 // Uniforms
 
-uniform float4 _used : register(c0);
+uniform float4 _uused : register(c0);
 #ifdef ANGLE_ENABLE_LOOP_FLATTEN
 #define LOOP [loop]
 #define FLATTEN [flatten]
@@ -205,7 +208,7 @@ cbuffer DriverConstants : register(b1)
 
 PS_OUTPUT main(@@ PIXEL MAIN PARAMETERS @@){
 @@ MAIN PROLOGUE @@
-(gl_Color[0] = _used);
+(gl_Color[0] = _uused);
 return generateOutput();
 }
 
@@ -220,37 +223,37 @@ constexpr char kTranslatorProbeCachedWebGl2[] = R"hlsl(// INITIAL HLSL BEGIN
 #pragma warning( disable: 3081 3556 3557 3571 )
 struct ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct rm_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 struct std_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct std_rm_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 struct std_fp_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(row_major)
 struct std_rm_fp_ss3010_Inactive_0
 {
-    float4 _value;
+    float4 _uvalue;
 };
 #pragma pack_matrix(column_major)
 // Uniforms
 
-uniform float4 _used : register(c0);
+uniform float4 _uused : register(c0);
 #ifdef ANGLE_ENABLE_LOOP_FLATTEN
 #define LOOP [loop]
 #define FLATTEN [flatten]
@@ -273,7 +276,7 @@ static float3 sbc0 = {0, 0, 0};
 
 PS_OUTPUT main(@@ PIXEL MAIN PARAMETERS @@){
 @@ MAIN PROLOGUE @@
-(sbc0 = _used.xyz);
+(sbc0 = _uused.xyz);
 {
 (out_color.xyz = sbc0);
 (out_color.w = 0.0);
@@ -289,7 +292,7 @@ return generateOutput();
 )hlsl";
 
 TEST(Direct3D11HlslTest,
-     GivesWhatChrome156OnWindowsGivesForTheTranslatorProbe) {
+     GivesWhatChromeOnWindowsGivesForTheTranslatorProbe) {
   for (const SessionGraphics& graphics :
        {IntelUhdGraphics(), Rtx4070LaptopGpu()}) {
     for (const auto& extensions : {gfx::ExtensionSet(), ProbeExtensions()}) {

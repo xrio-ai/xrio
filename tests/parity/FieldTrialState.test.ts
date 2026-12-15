@@ -3,10 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio-ai/driver"
 import { Effect, Schema } from "effect"
-import { createHash, X509Certificate } from "node:crypto"
-import { readFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { createServer as createHttpsServer } from "node:https"
 import { unloadDenied } from "../persona/FieldTrials.ts"
 import { windowsSession } from "../persona/Sessions.ts"
 import { launch } from "./Launch.ts"
@@ -14,8 +11,8 @@ import { listen } from "./Server.ts"
 import { personasHere, withoutPersonas } from "./Skips.ts"
 
 /**
- * The parity tests for the field-trial state Chrome 156's stable
- * configuration gives every Windows and Linux user, which Xrio Browser
+ * The parity tests for the field-trial state Chrome's stable configuration
+ * gives every Windows and Linux user, which Xrio Browser
  * presents itself, and for each Session's `unload` bucket and rollout
  * percent. Each control restores Chromium's default with a launch switch,
  * which keeps precedence over the state, and so shows the test notices it
@@ -54,10 +51,9 @@ const openIn = Effect.fn("FieldTrialState.openIn")(function*(
 /** Opens `url` in a fresh BrowserContext of a browser started with `settings`. */
 const open = Effect.fn("FieldTrialState.open")(function*(
   url: string,
-  settings: Browser.RequestSettings = Browser.requestSettings,
-  extraSwitches: ReadonlyArray<string> = []
+  settings: Browser.RequestSettings = Browser.requestSettings
 ) {
-  return yield* openIn(yield* launch(extraSwitches, undefined, {}, settings), url)
+  return yield* openIn(yield* launch([], undefined, {}, settings), url)
 })
 
 const Policy = Schema.Struct({ page: Schema.Boolean, frame: Schema.Boolean })
@@ -98,14 +94,13 @@ const launchAndReadPolicy = Effect.fn("FieldTrialState.launchAndReadPolicy")(fun
 })
 
 /**
- * What a page on 127.0.0.1 can see of the state's other features: which of the
- * APIs it removes exist, and the error text of the XML parser it chooses.
+ * What a page on 127.0.0.1 can see of the state's other features: whether
+ * fenced frames exist, and what `navigator.globalPrivacyControl` reads,
+ * `absent` when it does not exist.
  */
 const PageFeatures = Schema.Struct({
-  hasProtectedAudience: Schema.Boolean,
-  hasTopics: Schema.Boolean,
-  hasAttributionReporting: Schema.Boolean,
-  xmlError: Schema.String
+  hasFencedFrames: Schema.Boolean,
+  globalPrivacyControl: Schema.String
 })
 
 /** What a page reads of those features in a browser started with `settings`. */
@@ -119,94 +114,68 @@ const readPageFeatures = Effect.fn("FieldTrialState.readPageFeatures")(function*
     yield* evaluate(
       page,
       `({
-      hasProtectedAudience: "joinAdInterestGroup" in navigator && "runAdAuction" in navigator,
-      hasTopics: "browsingTopics" in document,
-      hasAttributionReporting: "attributionSrc" in HTMLAnchorElement.prototype,
-      xmlError: new DOMParser().parseFromString("<a><b></a>", "text/xml").querySelector("parsererror").textContent
+      hasFencedFrames: "HTMLFencedFrameElement" in window || "FencedFrameConfig" in window || "fence" in window,
+      globalPrivacyControl: "globalPrivacyControl" in navigator ? String(navigator.globalPrivacyControl) : "absent"
     })`
     )
   )
 })
 
-const certificate = readFileSync(new URL("./fixtures/loopback-test-only.pem", import.meta.url))
-const publicKeyHash = createHash("sha256")
-  .update(new X509Certificate(certificate).publicKey.export({ type: "spki", format: "der" }))
-  .digest("base64")
+/**
+ * A name on a public suffix, which HTTPS-First's balanced mode would warn
+ * before, where it skips IP addresses, localhost and names no public suffix
+ * holds; no HSTS rule covers it, so an upgrade is tried and fails.
+ */
+const httpOnlyHost = "http-only.example.com"
 
 /**
- * What happens when a service worker on `https://<host>`, served from
- * loopback, starts a Background Fetch: `refused` when its origin is off the
- * list of those allowed to, `started` when the fetch starts, or the error it
- * failed with otherwise.
+ * Navigates a page, in an off-the-record browser context, as a Session is one,
+ * of a browser started with `settings`, to a site that answers only over
+ * HTTP, by its name on the default port. The name maps
+ * both ports to one HTTP server, so the upgrade to HTTPS fails its
+ * handshake, and Chrome falls back to HTTP; in balanced mode it holds the
+ * fallback for HTTPS-First's warning, which ends the navigation as blocked
+ * before the site gets its request. Gives how the navigation ended, its
+ * status or its error, the page's title, and the site's HTTP requests.
  */
-const backgroundFetch = Effect.fn("FieldTrialState.backgroundFetch")(function*(
-  host: string,
-  settings?: Browser.RequestSettings
-) {
-  const server = createHttpsServer({ key: certificate, cert: certificate }, (request, response) => {
-    if (request.url === "/worker.js") {
-      response.writeHead(200, { "content-type": "text/javascript" }).end(`
-addEventListener("message", (event) => {
-  event.waitUntil(self.registration.backgroundFetch.fetch("fixture", ["/resource"]).then(
-    () => "started",
-    (error) => error.name === "NotAllowedError" && error.message.includes("service worker environments")
-      ? "refused" : error.name + ": " + error.message
-  ).then((outcome) => event.source.postMessage(outcome)));
-});`)
-      return
-    }
-    response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(`<!doctype html><script>
-window.report = (async () => {
-  await navigator.serviceWorker.register("/worker.js");
-  const { active } = await navigator.serviceWorker.ready;
-  const outcome = new Promise((resolve) => navigator.serviceWorker.addEventListener("message", (event) => resolve(event.data)));
-  active.postMessage("fetch");
-  return outcome;
-})();
-</script>`)
+const readHttpsFirst = Effect.fn("FieldTrialState.readHttpsFirst")(function*(settings?: Browser.RequestSettings) {
+  const requests: Array<string> = []
+  const server = createServer((request, response) => {
+    requests.push(request.url ?? "")
+    response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>http-only</title>")
   })
   const port = yield* listen(server)
-  const page = yield* open(`https://${host}/`, settings, [
-    `--host-resolver-rules=MAP ${host} 127.0.0.1:${port}`,
-    `--ignore-certificate-errors-spki-list=${publicKeyHash}`
-  ])
-  return yield* evaluate(page, "window.report")
+  const connection = yield* launch(
+    [`--host-resolver-rules=MAP ${httpOnlyHost} 127.0.0.1:${port}`],
+    undefined,
+    {},
+    settings
+  )
+  const page = yield* Page.open(yield* BrowserContext.make(connection, {}))
+  const ended = yield* Page.navigate(page, `http://${httpOnlyHost}/`, { maxWait: "30 seconds" }).pipe(
+    Effect.map((navigation) => String(navigation.response?.status)),
+    Effect.catchTag("NavigationError", (error) => Effect.succeed(error.reason))
+  )
+  const title = ended === "200" ? yield* evaluate(page, "document.title") : undefined
+  return { ended, title, requests }
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (it) => {
   // Patch "Present Chrome stable's field-trial state".
-  it.effect("Protected Audience, Topics and Attribution Reporting are gone from pages", () =>
+  it.effect("fenced frames are gone from pages, and navigator.globalPrivacyControl reads false", () =>
     Effect.gen(function*() {
       const features = yield* readPageFeatures()
-      assert.isFalse(features.hasProtectedAudience)
-      assert.isFalse(features.hasTopics)
-      assert.isFalse(features.hasAttributionReporting)
+      assert.isFalse(features.hasFencedFrames)
+      assert.strictEqual(features.globalPrivacyControl, "false")
     }))
 
-  // Patch "Present Chrome stable's field-trial state". The control.
-  it.effect("those APIs are back when the launch turns their features back on", () =>
+  // Patch "Present Chrome stable's field-trial state". The control: the
+  // launch restores Chromium's defaults for both.
+  it.effect("fenced frames are back, and navigator.globalPrivacyControl gone, when the launch restores the defaults", () =>
     Effect.gen(function*() {
-      const features = yield* readPageFeatures(
-        withFeatures(["AdInterestGroupAPI", "Fledge", "BrowsingTopics", "ConversionMeasurement"])
-      )
-      assert.isTrue(features.hasProtectedAudience)
-      assert.isTrue(features.hasTopics)
-      assert.isTrue(features.hasAttributionReporting)
-    }))
-
-  // Patch "Present Chrome stable's field-trial state". libxml's message, as
-  // Chrome for Testing 156.0.8078.80 gives it with the feature off.
-  it.effect("a page reads libxml's XML errors", () =>
-    Effect.gen(function*() {
-      assert.include((yield* readPageFeatures()).xmlError, "Opening and ending tag mismatch: b line 1 and a")
-    }))
-
-  // Patch "Present Chrome stable's field-trial state". The control: the Rust
-  // parser's message.
-  it.effect("a page reads the Rust parser's XML errors when the launch turns it back on", () =>
-    Effect.gen(function*() {
-      const { xmlError } = yield* readPageFeatures(withFeatures(["XMLRustForNonXslt"]))
-      assert.include(xmlError, "Unexpected closing tag: a != b")
+      const features = yield* readPageFeatures(withFeatures(["FencedFrames"], ["GlobalPrivacyControlApi"]))
+      assert.isTrue(features.hasFencedFrames)
+      assert.strictEqual(features.globalPrivacyControl, "absent")
     }))
 
   // Patch "Present Chrome stable's field-trial state". Without a Persona,
@@ -256,20 +225,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (i
       for (const policy of [outside, inside, withoutPersona]) assert.isFalse(policy.page, "127.0.0.1, on the list")
     }))
 
-  // Patch "Present Chrome stable's field-trial state".
-  it.effect("a listed origin's service worker may start a Background Fetch, and another may not", () =>
+  // Patch "Present Chrome stable's field-trial state". From Chromium 159,
+  // HTTPS-First's balanced mode is on for a profile whose HTTPS-First
+  // settings are unset, as an off-the-record context's, and so a Session's, are,
+  // unless the state turns it off.
+  it.effect("a site that answers only over HTTP loads with no HTTPS-First warning", () =>
     Effect.gen(function*() {
-      assert.strictEqual(yield* backgroundFetch("whatpwacando.today"), "started")
-      assert.strictEqual(yield* backgroundFetch("unlisted.test"), "refused")
+      const shown = yield* readHttpsFirst()
+      assert.strictEqual(shown.ended, "200")
+      assert.strictEqual(shown.title, "http-only")
     }))
 
   // Patch "Present Chrome stable's field-trial state". The control: the
-  // switch's empty allowlist, Chromium's default, lists no origin.
-  it.effect("a listed origin's service worker is refused when the launch sets Chromium's empty list", () =>
+  // launch restores Chromium's default, and the warning shows.
+  it.effect("the site gets HTTPS-First's warning when the launch turns balanced mode back on", () =>
     Effect.gen(function*() {
-      assert.strictEqual(
-        yield* backgroundFetch("whatpwacando.today", withFeatures(["RestrictBackgroundFetchFromServiceWorker"])),
-        "refused"
-      )
+      const shown = yield* readHttpsFirst(withFeatures(["HttpsFirstBalancedModeAutoEnable"]))
+      assert.strictEqual(shown.ended, "net::ERR_BLOCKED_BY_CLIENT")
+      assert.deepStrictEqual(shown.requests, [], "the warning holds the fallback to HTTP")
     }))
 })

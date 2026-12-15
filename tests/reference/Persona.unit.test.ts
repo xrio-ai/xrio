@@ -103,6 +103,23 @@ describe("the Persona pass", () => {
     )
   })
 
+  it("expects the brands Chromium seeds with the major version, as at 159", () => {
+    const expected = expectedBrands(
+      reading({ identity: { userAgentData: brands("159", "159.0.8154.59") } }),
+      "159.0.8154.59"
+    )
+    assert.deepStrictEqual(expected.get("page.main.identity.userAgentData.brands"), [
+      { brand: "Google Chrome", version: "159" },
+      { brand: "Not/A)Brand", version: "8" },
+      { brand: "Chromium", version: "159" }
+    ])
+    assert.deepStrictEqual(expected.get("page.main.identity.userAgentData.high.fullVersionList"), [
+      { brand: "Google Chrome", version: "159.0.8154.59" },
+      { brand: "Not/A)Brand", version: "8.0.0.0" },
+      { brand: "Chromium", version: "159.0.8154.59" }
+    ])
+  })
+
   it("expects Google Chrome's brands in the headers too, and the reference's full version", () => {
     const chrome =
       "\"Not:A-Brand\";v=\"8.0.0.0\", \"Chromium\";v=\"156.0.8078.80\", \"Google Chrome\";v=\"156.0.8078.80\""

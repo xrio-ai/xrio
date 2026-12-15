@@ -66,6 +66,10 @@ class ProxiedNameResolver {
                bool enable_mdns,
                Callback callback);
 
+  // The requests still open, so that the caller can bound them with its own
+  // lookups on the machine.
+  size_t open_requests() const { return requests_.size(); }
+
   class Request;
   // Called by a request once it has run its callback; destroys it.
   void Finish(base::PassKey<Request>, Request* request);

@@ -126,6 +126,9 @@ const decodeMouse = Schema.decodeUnknownOption(
   Schema.Struct({ type: Schema.String, button: Schema.optionalKey(Schema.String) })
 )
 const decodeNewTarget = Schema.decodeUnknownOption(Schema.Struct({ forTab: Schema.optionalKey(Schema.Boolean) }))
+const decodeRecording = Schema.decodeUnknownOption(
+  Schema.Struct({ captureArea: Schema.optionalKey(Schema.Literals(["target", "browserWindow"])) })
+)
 
 // What `serve` reads of the browser's events and answers: the fields that decide what the client may see,
 // decoded rather than trusted, since a wrong one would show the client another BrowserContext's target.
@@ -350,6 +353,8 @@ const screensRefused = "the screens are the whole browser's, which every browser
 const permissionRefused =
   "a page is granted only the permissions of its own storage and of the web here, none that reaches the machine"
 const tabRefused = "with forTab it opens a tab, and this connection is served pages, not tabs"
+const windowRecordingRefused =
+  "a recording of the browser's window holds its own UI and the window's other tabs, beyond the target"
 
 /**
  * The commands of the domains a target's channel takes that reach past it
@@ -394,8 +399,7 @@ const grantablePermissions: ReadonlySet<string> = new Set(
     "durableStorage",
     "paymentHandler",
     "periodicBackgroundSync",
-    "storageAccess",
-    "topLevelStorageAccess"
+    "storageAccess"
   ] satisfies ReadonlyArray<Browser.PermissionType>
 )
 
@@ -411,8 +415,7 @@ const grantableDescriptors: ReadonlySet<string> = new Set([
   "persistent-storage",
   "payment-handler",
   "periodic-background-sync",
-  "storage-access",
-  "top-level-storage-access"
+  "storage-access"
 ])
 
 /** Why granting the permission `name`, in `grantable`'s names, is refused, if it is. */
@@ -507,6 +510,11 @@ const refusalByParameters = (
       )
     case "Target.createTarget":
       return decodedOrRefused(decodeNewTarget(params), ({ forTab }) => forTab === true ? tabRefused : undefined)
+    case "Page.startScreenRecording":
+      return decodedOrRefused(
+        decodeRecording(params),
+        ({ captureArea }) => captureArea === "browserWindow" ? windowRecordingRefused : undefined
+      )
     case "Input.dispatchKeyEvent": {
       const key = decodeKey(params)
       // A Windows virtual key code is one byte: one with more, as modifiers beside it, is no key `pastes` reads.

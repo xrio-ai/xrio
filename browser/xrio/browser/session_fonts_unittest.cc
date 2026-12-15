@@ -346,6 +346,10 @@ TEST_F(SessionFontsTest, SetsChromesDefaultFontsOnWindows) {
   EXPECT_EQ(preferences.sans_serif_font_family_map["Hang"], u"Malgun Gothic");
   EXPECT_EQ(preferences.fixed_font_family_map["Hans"], u"NSimsun");
   EXPECT_EQ(preferences.sans_serif_font_family_map["Arab"], u"Segoe UI");
+  EXPECT_EQ(preferences.standard_font_family_map["Aran"], u"Segoe UI");
+  EXPECT_EQ(preferences.serif_font_family_map["Aran"], u"Segoe UI");
+  EXPECT_EQ(preferences.sans_serif_font_family_map["Aran"], u"Segoe UI");
+  EXPECT_FALSE(preferences.fixed_font_family_map.contains("Aran"));
   EXPECT_EQ(preferences.minimum_font_size, 0);
   EXPECT_EQ(preferences.minimum_logical_font_size, 6);
 
@@ -355,6 +359,12 @@ TEST_F(SessionFontsTest, SetsChromesDefaultFontsOnWindows) {
   EXPECT_EQ(japanese_pack.sans_serif_font_family_map["Jpan"], u"Meiryo");
   EXPECT_EQ(japanese_pack.serif_font_family_map["Jpan"], u"Yu Mincho");
   EXPECT_EQ(japanese_pack.fixed_font_family_map["Jpan"], u"BIZ UDGothic");
+
+  auto arabic = persona;
+  arabic.fonts.packs = {"arabic"};
+  blink::web_pref::WebPreferences arabic_pack;
+  Fonts(arabic)->ApplyWebPreferences(arabic_pack);
+  EXPECT_EQ(arabic_pack.sans_serif_font_family_map["Aran"], u"Aldhabi");
 
   // A Japanese browser sets its own script's fonts as every script's, leaves
   // Japanese unset, and keeps text at 10 pixels or more.
@@ -497,6 +507,37 @@ TEST_F(SessionFontsTest, FallsBackAsChromeOnWindowsDoes) {
   EXPECT_EQ(han("en-JP"), 0);
   EXPECT_EQ(han("en"), 2);
   EXPECT_EQ(han(""), 2);
+}
+
+TEST_F(SessionFontsTest, FallsBackToNastaliqForUrduAsChromeOnWindowsDoes) {
+  auto persona = WindowsPersona();
+  persona.fonts.packs = {"arabic"};
+  const auto fonts = Fonts(persona);
+  const auto first = [&](uint32_t character, std::string_view locale) {
+    const auto faces = fonts->FallbackFaces(character, locale);
+    return faces.empty() ? std::string() : faces.front()->family;
+  };
+  // Arabic text in Urdu or Kashmiri, by the page's language or the name
+  // Blink gives its font manager, tries the Nastaliq families first.
+  EXPECT_EQ(first(0x0628, "ur"), "Aldhabi");
+  EXPECT_EQ(first(0x0628, "ur-PK"), "Aldhabi");
+  EXPECT_EQ(first(0x0628, "ks"), "Aldhabi");
+  EXPECT_EQ(first(0x0628, "und-Aran"), "Aldhabi");
+  EXPECT_EQ(first(0x0628, "ar-Aran"), "Aldhabi");
+  // A script subtag that names another writing wins over the language.
+  EXPECT_EQ(first(0x0628, "ur-Arab"), "Tahoma");
+  EXPECT_EQ(first(0x0628, "ar"), "Tahoma");
+  EXPECT_EQ(first(0x0628, ""), "Tahoma");
+  // A character of no script in an Arabic block takes the block's script.
+  EXPECT_EQ(first(0x060C, "ar"), "Tahoma");
+  EXPECT_EQ(first(0x060C, "ur"), "Aldhabi");
+  EXPECT_EQ(first(0xFD3E, "ar"), "Tahoma");
+  // Other scripts are unchanged in Urdu.
+  EXPECT_EQ(first(0x0E01, "ur"), "Tahoma");
+  // Without the pack, the list goes on to Windows' own families.
+  const auto without_pack = Fonts(WindowsPersona());
+  EXPECT_EQ(without_pack->FallbackFaces(0x0628, "ur").front()->family,
+            "Tahoma");
 }
 
 // The bundled files, as build.sh installs them beside the test binary.

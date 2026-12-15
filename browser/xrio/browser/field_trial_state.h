@@ -2,9 +2,7 @@
 #ifndef XRIO_BROWSER_FIELD_TRIAL_STATE_H_
 #define XRIO_BROWSER_FIELD_TRIAL_STATE_H_
 
-namespace base {
-class FeatureList;
-}
+#include "base/feature_list.h"
 
 namespace xrio {
 
@@ -14,6 +12,14 @@ namespace xrio {
 // field-trial state. A feature already overridden, as by a command-line
 // switch, keeps that override, as it would over Chrome's own configuration.
 void RegisterFieldTrialState(base::FeatureList& feature_list);
+
+// Registers `feature` in `state` through a field trial of its own, as
+// RegisterFieldTrialState registers each of its features, for a feature of a
+// layer this code cannot depend on. A feature already overridden, as by a
+// command-line switch or another trial, keeps that override.
+void RegisterFeatureState(base::FeatureList& feature_list,
+                          const base::Feature& feature,
+                          base::FeatureList::OverrideState state);
 
 }  // namespace xrio
 

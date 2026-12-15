@@ -22,7 +22,7 @@ namespace xrio {
 namespace {
 
 // Copies `texture` into `image` with the canvas's device, as
-// GPUCanvasContext::CopyTextureToResourceProvider copies it into Chrome's
+// GPUCanvasContext::CopyTextureToSharedImage copies it into Chrome's
 // snapshot, and returns the sync token of the copy.
 gpu::SyncToken CopyTexture(gpu::webgpu::WebGPUInterface* webgpu,
                            const wgpu::Device& device,
@@ -182,11 +182,13 @@ sk_sp<SkImage> ReadWebGpuCanvasTexture(gpu::webgpu::WebGPUInterface* webgpu,
                   image_info.alpha_type, *image);
   // GL waits for the copy only once the GPU process has the WebGPU commands.
   webgpu->FlushCommands();
-  // The image is destroyed only after its last use, which a failed read may
-  // leave at the copy: otherwise its destruction could overtake the copy.
+  // The image is destroyed, as its last reference goes, only after its last
+  // use, which a failed read may leave at the copy: otherwise its destruction
+  // could overtake the copy.
   gpu::SyncToken last_use = copied;
   const bool read = ReadImage(gl, *image, copied, bitmap, &last_use);
-  shared_images->DestroySharedImage(last_use, std::move(image));
+  image->UpdateDestructionSyncToken(last_use);
+  image.reset();
   if (!read) {
     return nullptr;
   }

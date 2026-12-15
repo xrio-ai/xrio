@@ -39,12 +39,12 @@ Verified-By: none in CI, which builds no Windows browser; tests/parity/GpuRoutin
  src/libANGLE/renderer/d3d/DisplayD3D.h        |   4 +
  src/libANGLE/renderer/d3d/RendererD3D.h       |   9 +-
  src/libANGLE/renderer/d3d/d3d11/Context11.cpp |  15 ++-
- src/libANGLE/renderer/d3d/d3d11/Context11.h   |  18 +++-
+ src/libANGLE/renderer/d3d/d3d11/Context11.h   |  18 ++-
  .../renderer/d3d/d3d11/Framebuffer11.cpp      |   2 +-
- .../renderer/d3d/d3d11/Renderer11.cpp         | 101 +++++++++++-------
+ .../renderer/d3d/d3d11/Renderer11.cpp         | 107 +++++++++++-------
  src/libANGLE/renderer/d3d/d3d11/Renderer11.h  |  35 ++++--
  .../renderer/d3d/d3d11/TextureStorage11.cpp   |  10 +-
- 10 files changed, 145 insertions(+), 60 deletions(-)
+ 10 files changed, 148 insertions(+), 63 deletions(-)
 
 diff --git a/src/libANGLE/renderer/d3d/BUILD.gn b/src/libANGLE/renderer/d3d/BUILD.gn
 index 8351cbf2991f19b03e876c3244e7223b88bf003e..f8a566e7179c983ef2ead9c6528fa1f0dbaf1c64 100644
@@ -59,7 +59,7 @@ index 8351cbf2991f19b03e876c3244e7223b88bf003e..f8a566e7179c983ef2ead9c6528fa1f0
      public_configs = [ ":angle_d3d11_backend_config" ]
    }
 diff --git a/src/libANGLE/renderer/d3d/DisplayD3D.cpp b/src/libANGLE/renderer/d3d/DisplayD3D.cpp
-index 03fa2b93e275d3d7be7e97f06415c66e5e03e26b..bdc72c94d13ea05b584b0565280228ccd60bcf5a 100644
+index 7a3b78058f13945f0ec9107174e273454a1ccb4f..ae052fe15046256cddf721e59eee520ca5dbd12b 100644
 --- a/src/libANGLE/renderer/d3d/DisplayD3D.cpp
 +++ b/src/libANGLE/renderer/d3d/DisplayD3D.cpp
 @@ -160,7 +160,15 @@ rx::ContextImpl *DisplayD3D::createContext(const gl::State &state,
@@ -80,10 +80,10 @@ index 03fa2b93e275d3d7be7e97f06415c66e5e03e26b..bdc72c94d13ea05b584b0565280228cc
  
  StreamProducerImpl *DisplayD3D::createStreamProducerD3DTexture(
 diff --git a/src/libANGLE/renderer/d3d/DisplayD3D.h b/src/libANGLE/renderer/d3d/DisplayD3D.h
-index 922046f79bbd4a51c96545aa07669ee8f27dcda3..dc56cd1bf0074e347f006a824303b6afa34190ed 100644
+index 215de49ff7fc853d7090863a804666752263d156..062b8b32dc2c66b54e47d023fb87b864691fc1b6 100644
 --- a/src/libANGLE/renderer/d3d/DisplayD3D.h
 +++ b/src/libANGLE/renderer/d3d/DisplayD3D.h
-@@ -96,6 +96,10 @@ class DisplayD3D : public DisplayImpl, public d3d::Context, public ThreadSafeDis
+@@ -95,6 +95,10 @@ class DisplayD3D : public DisplayImpl, public d3d::Context, public ThreadSafeDis
  
      DeviceImpl *createDevice() override;
  
@@ -115,10 +115,10 @@ index 3c51ae84f80495ac3c03a96aa04b780f6cc64191..9fbf4676069a6d0388c3df6c0577b2d3
      virtual std::string getRendererDescription() const                  = 0;
      virtual std::string getVendorString() const                         = 0;
 diff --git a/src/libANGLE/renderer/d3d/d3d11/Context11.cpp b/src/libANGLE/renderer/d3d/d3d11/Context11.cpp
-index 74e98da0668f32d41fd31c41186658940eeea73e..6c899f9bdf1e6dabb6fd3cdb0051c43e61e70172 100644
+index 63836c1ae9af9160fa0a45b4c8f439ad3d621dcb..f573f9a7c18ecf03976454825a6cc9602c09470c 100644
 --- a/src/libANGLE/renderer/d3d/d3d11/Context11.cpp
 +++ b/src/libANGLE/renderer/d3d/d3d11/Context11.cpp
-@@ -120,15 +120,24 @@ bool IsSameExecutable(const gl::ProgramExecutable *a, const gl::ProgramExecutabl
+@@ -122,15 +122,24 @@ bool IsSameExecutable(const gl::ProgramExecutable *a, const gl::ProgramExecutabl
  }
  }  // anonymous namespace
  
@@ -214,7 +214,7 @@ index 347b4e48aab99d19dc884c9bfef82d913591051f..2cfb010284545e6ef6e7d977988caebe
      const gl::FramebufferAttachment *colorAttachment = mState.getFirstColorAttachment();
      if (clearParams.scissorEnabled == true && colorAttachment != nullptr &&
 diff --git a/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp b/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
-index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..229c50076d8ac8cad2a70803e972a649967137c6 100644
+index d886213b3b21424e4599437008cb5395c3899438..199c4e4a5642ad671249853719ef5b587ea62760 100644
 --- a/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
 +++ b/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
 @@ -69,6 +69,7 @@
@@ -250,7 +250,7 @@ index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..229c50076d8ac8cad2a70803e972a649
      const auto &attributes = mDisplay->getAttributeMap();
      // If automatic trim is enabled, DXGIDevice3::Trim( ) is called for the application
      // automatically when an application is suspended by the OS. This feature is currently
-@@ -2179,8 +2171,8 @@ void Renderer11::releaseDeviceResources()
+@@ -2232,8 +2224,8 @@ void Renderer11::releaseDeviceResources()
  
      SafeDelete(mLineLoopIB);
      SafeDelete(mTriangleFanIB);
@@ -261,7 +261,7 @@ index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..229c50076d8ac8cad2a70803e972a649
      SafeDelete(mTrim);
      SafeDelete(mPixelTransfer);
  
-@@ -2527,9 +2519,9 @@ angle::Result Renderer11::copyImageInternal(const gl::Context *context,
+@@ -2580,9 +2572,9 @@ angle::Result Renderer11::copyImageInternal(const gl::Context *context,
          ANGLE_TRY(allocateResource(GetImplAs<Context11>(context), viewDesc, tex.get(), &readSRV));
          ASSERT(readSRV.valid());
  
@@ -274,7 +274,7 @@ index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..229c50076d8ac8cad2a70803e972a649
  
          return angle::Result::Continue;
      }
-@@ -2540,9 +2532,9 @@ angle::Result Renderer11::copyImageInternal(const gl::Context *context,
+@@ -2593,9 +2585,9 @@ angle::Result Renderer11::copyImageInternal(const gl::Context *context,
      ANGLE_TRY(sourceRenderTarget->getBlitShaderResourceView(context, &source));
      ASSERT(source->valid());
  
@@ -287,7 +287,7 @@ index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..229c50076d8ac8cad2a70803e972a649
  
      return angle::Result::Continue;
  }
-@@ -2783,10 +2775,10 @@ angle::Result Renderer11::copyTexture(const gl::Context *context,
+@@ -2856,10 +2848,10 @@ angle::Result Renderer11::copyTexture(const gl::Context *context,
          // Use nearest filtering because source and destination are the same size for the direct
          // copy
          GLenum sourceFormat = source->getFormat(srcTarget, sourceLevel).info->format;
@@ -302,16 +302,22 @@ index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..229c50076d8ac8cad2a70803e972a649
      }
  
      destStorage11->markLevelDirty(destLevel);
-@@ -3506,7 +3498,7 @@ angle::Result Renderer11::readFromAttachment(const gl::Context *context,
-             gl::Box destGlBox(0, 0, 0, safeSize.width, safeSize.height, 1);
+@@ -3558,10 +3550,10 @@ angle::Result Renderer11::readFromAttachment(const gl::Context *context,
+             gl::Box destGlBox(0, 0, 0, stagingTextureSize.width, stagingTextureSize.height, 1);
  
              // Perform a copy to planeTexture as we cannot read directly from NV12 d3d11 textures.
--            ANGLE_TRY(mBlit->copyTexture(
+-            ANGLE_TRY(mBlit->copyTexture(context, srv, srcGlBox, stagingTextureSize, internalFormat,
+-                                         rtv, destGlBox, stagingTextureSize, nullptr,
+-                                         gl::GetUnsizedFormat(internalFormat), GL_NONE, GL_NEAREST,
+-                                         false, false, false));
 +            ANGLE_TRY(getBlitter(context)->copyTexture(
-                 context, srv, srcGlBox, safeSize, internalFormat, rtv, destGlBox, safeSize, nullptr,
-                 gl::GetUnsizedFormat(internalFormat), GL_NONE, GL_NEAREST, false, false, false));
++                context, srv, srcGlBox, stagingTextureSize, internalFormat, rtv, destGlBox,
++                stagingTextureSize, nullptr, gl::GetUnsizedFormat(internalFormat), GL_NONE,
++                GL_NEAREST, false, false, false));
  
-@@ -3876,22 +3868,22 @@ angle::Result Renderer11::blitRenderbufferRect(const gl::Context *context,
+             // Update clippedReadArea based on the destination.
+             clippedReadArea.x      = destGlBox.x;
+@@ -3936,22 +3928,22 @@ angle::Result Renderer11::blitRenderbufferRect(const gl::Context *context,
  
          if (depthBlit && stencilBlit)
          {
@@ -342,7 +348,7 @@ index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..229c50076d8ac8cad2a70803e972a649
          }
          else
          {
-@@ -3900,10 +3892,10 @@ angle::Result Renderer11::blitRenderbufferRect(const gl::Context *context,
+@@ -3960,10 +3952,10 @@ angle::Result Renderer11::blitRenderbufferRect(const gl::Context *context,
              // We don't currently support masking off any other channel than alpha
              bool maskOffAlpha = colorMaskingNeeded && colorMask.alpha;
              ASSERT(readSRV.valid());
@@ -357,7 +363,7 @@ index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..229c50076d8ac8cad2a70803e972a649
          }
      }
  
-@@ -3938,12 +3930,12 @@ angle::Result Renderer11::resolveMultisampledTexture(const gl::Context *context,
+@@ -3998,12 +3990,12 @@ angle::Result Renderer11::resolveMultisampledTexture(const gl::Context *context,
  {
      if (depth && !stencil)
      {
@@ -372,7 +378,7 @@ index f6b3ba29fd957af88bd8a22e7b761f7d1d8e5c04..229c50076d8ac8cad2a70803e972a649
      }
  
      const auto &formatSet = renderTarget->getFormatSet();
-@@ -4088,9 +4080,42 @@ DeviceImpl *Renderer11::createEGLDevice()
+@@ -4148,9 +4140,42 @@ DeviceImpl *Renderer11::createEGLDevice()
      return new Device11(mDevice.Get());
  }
  
@@ -494,19 +500,19 @@ index 00a10fcbe42b35a6341929d3113e4a348f299b8a..c056c8db7a0fd633f5a62856e6247d54
      Trim11 *mTrim;
  
 diff --git a/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.cpp b/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.cpp
-index 680ee21fc49beef3229ca049d91fa93c5aa3789a..4c32d2c02c112428a58b56df858bdd8a2ed9e29e 100644
+index a350958146498f43ff39088f0d52e3209badf1cb..c94959446090a587ece606e549731f79d1a6f54c 100644
 --- a/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.cpp
 +++ b/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.cpp
-@@ -495,7 +495,7 @@ angle::Result TextureStorage11::generateSwizzles(const gl::Context *context,
- 
-             gl::Extents size(getLevelWidth(level), getLevelHeight(level), getLevelDepth(level));
+@@ -532,7 +532,7 @@ angle::Result TextureStorage11::generateSwizzles(const gl::Context *context,
+                 isCubeMap() ? static_cast<int>(gl::kCubeFaceCount) : getLevelDepth(level);
+             gl::Extents size(getLevelWidth(level), getLevelHeight(level), depth);
  
 -            Blit11 *blitter = mRenderer->getBlitter();
 +            Blit11 *blitter = mRenderer->getBlitter(context);
  
              ANGLE_TRY(blitter->swizzleTexture(context, *sourceSRV, *destRTV, size, swizzleTarget));
  
-@@ -562,7 +562,7 @@ angle::Result TextureStorage11::updateSubresourceLevel(const gl::Context *contex
+@@ -599,7 +599,7 @@ angle::Result TextureStorage11::updateSubresourceLevel(const gl::Context *contex
      if (!fullCopy && mFormatInfo.dsvFormat != DXGI_FORMAT_UNKNOWN)
      {
          // CopySubresourceRegion cannot copy partial depth stencils, use the blitter instead
@@ -515,7 +521,7 @@ index 680ee21fc49beef3229ca049d91fa93c5aa3789a..4c32d2c02c112428a58b56df858bdd8a
          return blitter->copyDepthStencil(context, srcTexture, sourceSubresource, copyArea, texSize,
                                           *dstTexture, dstSubresource, copyArea, texSize, nullptr);
      }
-@@ -647,7 +647,7 @@ angle::Result TextureStorage11::updateSubresourceLevel(const gl::Context *contex
+@@ -684,7 +684,7 @@ angle::Result TextureStorage11::updateSubresourceLevel(const gl::Context *contex
  
          // Perform a copy to dstTexture from intermediate as we cannot copy directly to NV12 d3d11
          // textures.
@@ -524,7 +530,7 @@ index 680ee21fc49beef3229ca049d91fa93c5aa3789a..4c32d2c02c112428a58b56df858bdd8a
          ANGLE_TRY(blitter->copyTexture(context, srv, intermediateGlBox, srcSize, internalFormat,
                                         rtv, destGlBox, dstSize, nullptr,
                                         gl::GetUnsizedFormat(internalFormat), GL_NONE, GL_NEAREST,
-@@ -724,7 +724,7 @@ angle::Result TextureStorage11::generateMipmap(const gl::Context *context,
+@@ -761,7 +761,7 @@ angle::Result TextureStorage11::generateMipmap(const gl::Context *context,
      gl::Box destArea(0, 0, 0, dest->getWidth(), dest->getHeight(), dest->getDepth());
      gl::Extents destSize(dest->getWidth(), dest->getHeight(), dest->getDepth());
  
@@ -533,7 +539,7 @@ index 680ee21fc49beef3229ca049d91fa93c5aa3789a..4c32d2c02c112428a58b56df858bdd8a
      const gl::InternalFormat &sourceInternalFormat =
          gl::GetSizedInternalFormatInfo(source->getInternalFormat());
      GLenum format = sourceInternalFormat.format;
-@@ -924,7 +924,7 @@ angle::Result TextureStorage11::initDropStencilTexture(const gl::Context *contex
+@@ -961,7 +961,7 @@ angle::Result TextureStorage11::initDropStencilTexture(const gl::Context *contex
          UINT subresource = 0;
          ANGLE_TRY(getSubresourceIndex(context, index, &subresource));
  

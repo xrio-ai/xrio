@@ -21,10 +21,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 40 insertions(+), 4 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index aedc43cdd1c318ee8b205c94d1a328f5debfe447..6f9243df5eb413974e3db3e9833783b3ac91fabd 100644
+index 037cd9403c2faee8dbe1e27efe16427f8d84617c..ae345c9aa2668425f19af7ef39ffb6e9e4f72caf 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -405,6 +405,7 @@ source_set("browser") {
+@@ -419,6 +419,7 @@ source_set("browser") {
      "//xrio/common:persona",
      "//xrio/common:session_audio",
      "//xrio/common:session_field_trials",
@@ -32,7 +32,7 @@ index aedc43cdd1c318ee8b205c94d1a328f5debfe447..6f9243df5eb413974e3db3e9833783b3
      "//xrio/common:session_graphics",
      "//xrio/common:session_hardware",
      "//xrio/common:session_hardware_validation",
-@@ -2405,6 +2406,8 @@ source_set("browser") {
+@@ -2428,6 +2429,8 @@ source_set("browser") {
      "//xrio/browser/session_context.cc",
      "//xrio/browser/session_context_handler.cc",
      "//xrio/browser/session_context_handler.h",
@@ -41,7 +41,7 @@ index aedc43cdd1c318ee8b205c94d1a328f5debfe447..6f9243df5eb413974e3db3e9833783b3
      "//xrio/browser/session_settings.cc",
      "//xrio/browser/session_speech.cc",
      "//xrio/browser/session_speech.h",
-@@ -2414,6 +2417,8 @@ source_set("browser") {
+@@ -2437,6 +2440,8 @@ source_set("browser") {
      "//xrio/browser/session_window.h",
      "//xrio/browser/speech_connection.h",
      "//xrio/browser/window_geometry.cc",
@@ -50,7 +50,7 @@ index aedc43cdd1c318ee8b205c94d1a328f5debfe447..6f9243df5eb413974e3db3e9833783b3
    ]
  
    if (is_android) {
-@@ -2528,9 +2533,18 @@ source_set("browser") {
+@@ -2549,9 +2554,18 @@ source_set("browser") {
      }
      public_deps += [ "//components/services/font/public/mojom" ]
  
@@ -70,10 +70,10 @@ index aedc43cdd1c318ee8b205c94d1a328f5debfe447..6f9243df5eb413974e3db3e9833783b3
      ]
    }
 diff --git a/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc b/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc
-index eab79a9dd6396552b30fe5cd34d7240b57edeece..403ae09c01fe9484062466c68d18939996f09a20 100644
+index 203ededeac9e57fa17a3a068a5c0120cc1b11671..92b23c3040592e89f9a9a146a99b7e099cd7a291 100644
 --- a/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc
 +++ b/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc
-@@ -60,6 +60,7 @@
+@@ -62,6 +62,7 @@
  #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
  #include "components/services/font/public/mojom/font_service.mojom.h"  // nogncheck
  #include "content/browser/font_service.h"  // nogncheck
@@ -81,7 +81,7 @@ index eab79a9dd6396552b30fe5cd34d7240b57edeece..403ae09c01fe9484062466c68d189399
  #endif
  
  #if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
-@@ -334,6 +335,11 @@ void RenderProcessHostImpl::RegisterMojoInterfaces() {
+@@ -339,6 +340,11 @@ void RenderProcessHostImpl::RegisterMojoInterfaces() {
    // the last registration for the name allows us to easily override interfaces.
    GetContentClient()->browser()->ExposeInterfacesToRenderer(
        registry.get(), associated_interfaces_.get(), this);
@@ -93,7 +93,7 @@ index eab79a9dd6396552b30fe5cd34d7240b57edeece..403ae09c01fe9484062466c68d189399
  
    CHECK(child_host_pending_receiver_, base::NotFatalUntil::M154);
    io_thread_host_impl_.emplace(
-@@ -352,7 +358,10 @@ void RenderProcessHostImpl::IOThreadHostImpl::BindHostReceiver(
+@@ -357,7 +363,10 @@ void RenderProcessHostImpl::IOThreadHostImpl::BindHostReceiver(
    }
  
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -105,7 +105,7 @@ index eab79a9dd6396552b30fe5cd34d7240b57edeece..403ae09c01fe9484062466c68d189399
      if (auto font_data_receiver =
              receiver.As<font_data_service::mojom::FontDataService>()) {
        font_data_service::FontDataServiceImpl::ConnectToFontService(
-@@ -363,9 +372,11 @@ void RenderProcessHostImpl::IOThreadHostImpl::BindHostReceiver(
+@@ -368,9 +377,11 @@ void RenderProcessHostImpl::IOThreadHostImpl::BindHostReceiver(
  #endif
  
  #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -121,10 +121,10 @@ index eab79a9dd6396552b30fe5cd34d7240b57edeece..403ae09c01fe9484062466c68d189399
  #endif
  
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index e95d2e98e548a3dbf8b91d463cf685bf2f199b1f..d2a5d60489ff1db094ebff0f7c75cdd6647206de 100644
+index edc69c23920e381b1accb587844bd02063eaf305..a24c34a40e09846112705a0fb7813a490be40e3b 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -239,6 +239,7 @@
+@@ -237,6 +237,7 @@
  #include "ui/display/types/display_constants.h"
  #include "ui/events/base_event_utils.h"
  #include "ui/gfx/animation/animation.h"
@@ -132,7 +132,7 @@ index e95d2e98e548a3dbf8b91d463cf685bf2f199b1f..d2a5d60489ff1db094ebff0f7c75cdd6
  #include "xrio/browser/session_window.h"
  
  #if BUILDFLAG(IS_WIN)
-@@ -10100,6 +10101,8 @@ const blink::RendererPreferences& WebContentsImpl::GetRendererPrefs(
+@@ -10175,6 +10176,8 @@ const blink::RendererPreferences& WebContentsImpl::GetRendererPrefs(
      return guest->GetRendererPrefs();
    }
    RenderViewHostImpl::GetPlatformSpecificPrefs(&renderer_preferences_);
@@ -142,10 +142,10 @@ index e95d2e98e548a3dbf8b91d463cf685bf2f199b1f..d2a5d60489ff1db094ebff0f7c75cdd6
  }
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 8894411e4897a96663fbaa75faced75c9ae70cfd..d1ccf56912b3f4dc186bb9ecffda65edd6c63f88 100644
+index 826cd948f981a7fd0a8e3d3c9ab607f9e6e2bd5b..8ddb05eaad73c9c7f64aa05aed27e4ecbd2b17a5 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3237,6 +3237,13 @@ test("content_unittests") {
+@@ -3282,6 +3282,13 @@ test("content_unittests") {
      sources += [ "../browser/accessibility/browser_accessibility_state_impl_auralinux_unittest.cc" ]
    }
  
@@ -157,9 +157,9 @@ index 8894411e4897a96663fbaa75faced75c9ae70cfd..d1ccf56912b3f4dc186bb9ecffda65ed
 +  }
 +
    if (is_linux && enable_vr) {
-     sources += [ "../services/isolated_xr_device/xr_sandbox_hook_linux_unittest.cc" ]
-   }
-@@ -3456,6 +3463,7 @@ test("content_unittests") {
+     sources +=
+         [ "../services/isolated_xr_device/xr_sandbox_hook_linux_unittest.cc" ]
+@@ -3503,6 +3510,7 @@ test("content_unittests") {
      "//xrio/common:persona",
      "//xrio/common:session_audio",
      "//xrio/common:session_field_trials",

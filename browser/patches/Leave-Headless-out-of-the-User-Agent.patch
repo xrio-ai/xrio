@@ -23,10 +23,10 @@ Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
  1 file changed, 3 deletions(-)
 
 diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
-index e699a6a394fd7a41b441ff6edeb1a17bfe51bc85..321921da80635748ac4884e5f963394804e7687b 100644
+index 833293873f5e82151264c849bae2230c0b94904c..6a0ece8730f5e88830ad548c2c73c3ca4a437d29 100644
 --- a/components/embedder_support/user_agent_utils.cc
 +++ b/components/embedder_support/user_agent_utils.cc
-@@ -215,9 +215,6 @@ const blink::UserAgentBrandList GetUserAgentBrandFullVersionListInternal(
+@@ -446,9 +446,6 @@ std::string BuildUserAgentFromProduct(const std::string& product) {
  // depending on the Reduce User-Agent reduction phase features.
  std::string GetUserAgentInternal() {
    std::string product = GetProductAndVersion();

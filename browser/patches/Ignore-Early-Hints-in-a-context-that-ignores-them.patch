@@ -25,18 +25,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 10 insertions(+)
 
 diff --git a/content/browser/loader/navigation_url_loader_impl.cc b/content/browser/loader/navigation_url_loader_impl.cc
-index a2f89d5031187d20cfb941b97f28fe0e239008b6..5dab528e03613c12e398cc2c9a5b9f10051086e6 100644
+index 7d79122650cdf7334fcabf497c661ef19d5a591c..01574a377bd1aad4717a6ad885fbfb0d0b4fba2c 100644
 --- a/content/browser/loader/navigation_url_loader_impl.cc
 +++ b/content/browser/loader/navigation_url_loader_impl.cc
-@@ -122,6 +122,7 @@
- #include "third_party/blink/public/common/storage_key/storage_key.h"
+@@ -128,6 +128,7 @@
  #include "third_party/blink/public/mojom/service_worker/service_worker_router_rule.mojom.h"
  #include "url/origin.h"
+ #include "url/url_constants.h"
 +#include "xrio/browser/session_context.h"
  
  #if BUILDFLAG(IS_ANDROID)
  #include "content/browser/android/content_url_loader_factory.h"
-@@ -1385,6 +1386,12 @@ void NavigationURLLoaderImpl::OnReceiveEarlyHints(
+@@ -1446,6 +1447,12 @@ void NavigationURLLoaderImpl::OnReceiveEarlyHints(
    CHECK_NE(early_hints->ip_address_space,
             network::mojom::IPAddressSpace::kUnknown, base::NotFatalUntil::M160);
  
@@ -50,20 +50,20 @@ index a2f89d5031187d20cfb941b97f28fe0e239008b6..5dab528e03613c12e398cc2c9a5b9f10
    if (request_info_->common_params->request_destination ==
            network::mojom::RequestDestination::kEmbed ||
 diff --git a/content/browser/loader/navigation_url_loader_impl_unittest.cc b/content/browser/loader/navigation_url_loader_impl_unittest.cc
-index 87d42ca64e2dc916fff088d9f5d65ebb62953a82..e2602b4199191509763cd5a5bc56279f1adedc31 100644
+index d65f3dc82c7cba41b2ca55fda6a55537565eadf8..1d18a26d30f213673899e447f12e420d57a57074 100644
 --- a/content/browser/loader/navigation_url_loader_impl_unittest.cc
 +++ b/content/browser/loader/navigation_url_loader_impl_unittest.cc
-@@ -2023,3 +2023,5 @@ TEST_F(NavigationURLLoaderImplTest, ResponseWhileRedirectParseHeadersPending) {
- }
+@@ -2808,3 +2808,5 @@ TEST_F(NavigationURLLoaderImplTest, RedirectToAllowedContentUri) {
+ #endif  // BUILDFLAG(IS_ANDROID)
  
  }  // namespace content
 +
 +#include "xrio/browser/early_hints_tests.inc"
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index b6ab90f7df7f5b1eed0ed9b9911d880a03685dc7..1bb8d74060f2f17179a74fac0760c321c6871a17 100644
+index 92cfbea689efa154c373f18411d6c6f8d879c996..a4343ea1e04cdbf9a4f68ad5cb32594d7c9c3504 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3083,6 +3083,7 @@ test("content_unittests") {
+@@ -3127,6 +3127,7 @@ test("content_unittests") {
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",
      "//xrio/browser/account_list_unittest.cc",

@@ -26,17 +26,17 @@ Verified-By: tests/parity/SessionPermissions.test.ts, "a regular-page notificati
  2 files changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
-index 831aaa964eab5ee4d7fb40c60a101dcb4083478d..62128e041b63135cf0ca629375151bad2de73552 100644
+index fd4a1c2e2008ca3defc993befef944e6106f019c..8d5413173d9004535b6d0d571397ba1b031fbae3 100644
 --- a/chrome/browser/prefs/BUILD.gn
 +++ b/chrome/browser/prefs/BUILD.gn
-@@ -538,6 +538,7 @@ source_set("util_impl") {
+@@ -547,6 +547,7 @@ source_set("util_impl") {
      "//components/sync_preferences",
      "//components/ukm",
      "//components/url_formatter",
 +    "//xrio/browser:session_site_settings",
    ]
- }
  
+   if (is_chromeos) {
 diff --git a/chrome/browser/prefs/pref_service_syncable_util.cc b/chrome/browser/prefs/pref_service_syncable_util.cc
 index a8db727c168fbc313ecad49212f57f9f03b69e42..20261bb961e768e89bc5d2652539fabd1714abbf 100644
 --- a/chrome/browser/prefs/pref_service_syncable_util.cc

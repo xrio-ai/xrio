@@ -23,10 +23,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 33 insertions(+)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index d1ccf56912b3f4dc186bb9ecffda65edd6c63f88..1d572d15ab18975f596877506f4a6000faeb9dda 100644
+index 8ddb05eaad73c9c7f64aa05aed27e4ecbd2b17a5..07581bc7a3543c9d9d8eb4614eb7b354b608a0fe 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3472,6 +3472,7 @@ test("content_unittests") {
+@@ -3519,6 +3519,7 @@ test("content_unittests") {
      "//xrio/common:windows_log10f",
      "//xrio/gpu:session_webgl",
      "//xrio/gpu:webgpu_on_software_gl",
@@ -35,10 +35,10 @@ index d1ccf56912b3f4dc186bb9ecffda65edd6c63f88..1d572d15ab18975f596877506f4a6000
    ]
  
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
-index 052dc743fb761c9dc619fc5359a3cbe45f90026b..4039a807c99753b82284064a294fcb9f2fa0906c 100644
+index d93e046c200b68f7230d2fed31a89d6bc24c2c91..cd47a5b9fe48dbf383c0fb6e9f4d6a9e3e41fc99 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
 +++ b/third_party/blink/renderer/core/BUILD.gn
-@@ -444,6 +444,7 @@ component("core") {
+@@ -446,6 +446,7 @@ component("core") {
      "//ui/gfx/geometry",
      "//ui/gfx/geometry:geometry_skia",
      "//ui/strings",
@@ -47,7 +47,7 @@ index 052dc743fb761c9dc619fc5359a3cbe45f90026b..4039a807c99753b82284064a294fcb9f
      "//xrio/common:session_platform",
      "//xrio/common:session_timezone",
 diff --git a/third_party/blink/renderer/core/css/local_font_face_source.cc b/third_party/blink/renderer/core/css/local_font_face_source.cc
-index ab4e6a9bedfed3f638920641bd58b0a2f3b0e15f..abd5b8b52be7475c961b33981ccf65665359c63e 100644
+index 5cb31e23f769b29805540bd0d5f98d95b037b5ff..1162f576788ad10add29c7118f7c3bf08dd02d91 100644
 --- a/third_party/blink/renderer/core/css/local_font_face_source.cc
 +++ b/third_party/blink/renderer/core/css/local_font_face_source.cc
 @@ -19,6 +19,7 @@
@@ -58,7 +58,7 @@ index ab4e6a9bedfed3f638920641bd58b0a2f3b0e15f..abd5b8b52be7475c961b33981ccf6566
  
  namespace blink {
  
-@@ -138,6 +139,22 @@ const SimpleFontData* LocalFontFaceSource::CreateFontData(
+@@ -140,6 +141,22 @@ const SimpleFontData* LocalFontFaceSource::CreateFontData(
            font_description.Orientation(), font_description.VariationSettings(),
            font_description.GetFontPalette());
  
@@ -82,11 +82,11 @@ index ab4e6a9bedfed3f638920641bd58b0a2f3b0e15f..abd5b8b52be7475c961b33981ccf6566
        MakeGarbageCollected<FontPlatformData>(*platform_data);
  
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index 2eab4e08b207831ac392b4202cf155ed2c392ed0..0fdd7fbaedd1c9b58d2115798bfe18c3e9f91515 100644
+index 7bda5b7149613a26c2294ecd8efdd3f406176b30..0ebbce711f789c8d2321919d49c4a49c307c83d2 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1884,6 +1884,7 @@ component("platform") {
-     "//ui/native_theme",
+@@ -1921,6 +1921,7 @@ component("platform") {
+     "//v8/src/inspector:inspector_headers",
      "//xrio/common:session_audio",
      "//xrio/common:session_fonts",
 +    "//xrio/renderer:session_local_fonts",
@@ -94,7 +94,7 @@ index 2eab4e08b207831ac392b4202cf155ed2c392ed0..0fdd7fbaedd1c9b58d2115798bfe18c3
    ]
  
 diff --git a/third_party/blink/renderer/platform/fonts/linux/font_unique_name_lookup_linux.cc b/third_party/blink/renderer/platform/fonts/linux/font_unique_name_lookup_linux.cc
-index f53333da410197ee29ba547acf928dcc9aa8120e..8e8b81a0ba0b310e906ee5d8b35b1d2805684a0b 100644
+index 8aae082c76256635958e74715898647395539458..6654c03c9e9b2964d1c0be23f2fa3843beb2db60 100644
 --- a/third_party/blink/renderer/platform/fonts/linux/font_unique_name_lookup_linux.cc
 +++ b/third_party/blink/renderer/platform/fonts/linux/font_unique_name_lookup_linux.cc
 @@ -5,10 +5,12 @@

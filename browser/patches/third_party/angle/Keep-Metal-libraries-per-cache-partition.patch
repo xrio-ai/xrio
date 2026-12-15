@@ -41,8 +41,8 @@ License: AGPL-3.0-only
 Verified-By: none in CI, which builds no macOS browser; tests/parity/GpuRoutines.test.ts on macOS, "shader libraries another Session's live context compiled on Metal cost a Session what new ones do, and its renderers share them"
 ---
  src/libANGLE/renderer/metal/BUILD.gn          |  3 +++
- src/libANGLE/renderer/metal/ContextMtl.h      |  3 +++
- src/libANGLE/renderer/metal/ContextMtl.mm     | 16 +++++++++++++---
+ src/libANGLE/renderer/metal/ContextMtl.h      |  2 ++
+ src/libANGLE/renderer/metal/ContextMtl.mm     | 12 ++++++++++--
  src/libANGLE/renderer/metal/DisplayMtl.h      | 14 ++++++++++++--
  .../renderer/metal/ProgramExecutableMtl.mm    |  2 +-
  src/libANGLE/renderer/metal/ProgramMtl.mm     | 19 ++++++++++++-------
@@ -50,7 +50,7 @@ Verified-By: none in CI, which builds no macOS browser; tests/parity/GpuRoutines
  src/libANGLE/renderer/metal/mtl_common.mm     |  4 +++-
  .../renderer/metal/mtl_library_cache.h        |  8 ++++++++
  .../renderer/metal/mtl_library_cache.mm       | 15 +++++++++++++--
- 10 files changed, 80 insertions(+), 17 deletions(-)
+ 10 files changed, 76 insertions(+), 16 deletions(-)
 
 diff --git a/src/libANGLE/renderer/metal/BUILD.gn b/src/libANGLE/renderer/metal/BUILD.gn
 index 8e4c836b00abea1828257e3280390c552ee52e95..877347ac903dd29fedfa443a30e1cd7fa590f5f8 100644
@@ -67,32 +67,31 @@ index 8e4c836b00abea1828257e3280390c552ee52e95..877347ac903dd29fedfa443a30e1cd7f
  
    if (metal_internal_shader_compilation_supported) {
 diff --git a/src/libANGLE/renderer/metal/ContextMtl.h b/src/libANGLE/renderer/metal/ContextMtl.h
-index 9d0f561ed77399b5963e7d10edf55dc3805c9403..0bc39502000869617d56b6c1b160a501627f6a4d 100644
+index 2f299d30d0af3aeb9be3cf469cd76d775f1615b3..e0d5d61eb240dfd9f3c2bd3fae340a283752e6ed 100644
 --- a/src/libANGLE/renderer/metal/ContextMtl.h
 +++ b/src/libANGLE/renderer/metal/ContextMtl.h
-@@ -642,6 +642,9 @@ class ContextMtl : public ContextImpl, public mtl::Context
-     mtl::ContextDevice mContextDevice;
+@@ -654,6 +654,8 @@ class ContextMtl : public ContextImpl, public mtl::Context
  
-     bool mContextLost = false;
-+
+     mtl::BufferRef mOcclusionQueryResultBuffer;
+     bool mOcclusionQueryIsEnabledInRenderPass{false};
 +    // The cache partition whose library cache the context holds until it ends.
 +    const uint32_t mCachePartition;
  };
  
  }  // namespace rx
 diff --git a/src/libANGLE/renderer/metal/ContextMtl.mm b/src/libANGLE/renderer/metal/ContextMtl.mm
-index c8d76398b1b1fc0840db7b6c0d3d00402ea23aa4..959960f2febf066218d1d91fac4008f7c5bc5649 100644
+index 3b2b89e68f1168abf2a23eb999f3bc4e96b57c8a..11a9114aa3c6e0fb2a9d1a2e0b3168d9e38a3517 100644
 --- a/src/libANGLE/renderer/metal/ContextMtl.mm
 +++ b/src/libANGLE/renderer/metal/ContextMtl.mm
-@@ -39,6 +39,7 @@
- #include "libANGLE/renderer/metal/mtl_context_device.h"
+@@ -40,6 +40,7 @@
  #include "libANGLE/renderer/metal/mtl_format_utils.h"
  #include "libANGLE/renderer/metal/mtl_utils.h"
+ #include "libANGLE/trace.h"
 +#include "xrio/gpu/cache_partition.h"
  
  namespace rx
  {
-@@ -182,6 +183,11 @@ GLint GetOwnershipIdentity(const egl::AttributeMap &attribs)
+@@ -183,6 +184,11 @@ GLint GetOwnershipIdentity(const egl::AttributeMap &attribs)
      return attribs.getAsInt(EGL_CONTEXT_METAL_OWNERSHIP_IDENTITY_ANGLE, 0);
  }
  
@@ -104,7 +103,7 @@ index c8d76398b1b1fc0840db7b6c0d3d00402ea23aa4..959960f2febf066218d1d91fac4008f7
  }  // namespace
  
  ContextMtl::ContextMtl(const gl::State &state,
-@@ -189,7 +195,7 @@ ContextMtl::ContextMtl(const gl::State &state,
+@@ -190,7 +196,7 @@ ContextMtl::ContextMtl(const gl::State &state,
                         const egl::AttributeMap &attribs,
                         DisplayMtl *display)
      : ContextImpl(state, errorSet),
@@ -113,7 +112,7 @@ index c8d76398b1b1fc0840db7b6c0d3d00402ea23aa4..959960f2febf066218d1d91fac4008f7
        mCmdBuffer(&display->cmdQueue()),
        mRenderEncoder(&mCmdBuffer,
                       mOcclusionQueryPool,
-@@ -198,10 +204,14 @@ ContextMtl::ContextMtl(const gl::State &state,
+@@ -199,7 +205,8 @@ ContextMtl::ContextMtl(const gl::State &state,
        mComputeEncoder(&mCmdBuffer),
        mDriverUniforms{},
        mProvokingVertexHelper(this),
@@ -122,16 +121,17 @@ index c8d76398b1b1fc0840db7b6c0d3d00402ea23aa4..959960f2febf066218d1d91fac4008f7
 +      mCachePartition(GetCachePartition(attribs))
  {}
  
--ContextMtl::~ContextMtl() {}
-+ContextMtl::~ContextMtl()
-+{
+ ContextMtl::~ContextMtl()
+@@ -208,6 +215,7 @@ ContextMtl::~ContextMtl()
+     {
+         (*mBufferPools.begin())->destroy(this);
+     }
 +    getDisplay()->releaseLibraryCache(mCachePartition);
-+}
+ }
  
- angle::Result ContextMtl::initialize(const angle::ImageLoadContext &imageLoadContext)
- {
+ void ContextMtl::registerBufferPool(mtl::BufferPool *pool)
 diff --git a/src/libANGLE/renderer/metal/DisplayMtl.h b/src/libANGLE/renderer/metal/DisplayMtl.h
-index 8ace984134a3a72867c4b481616cf3bcd2703b55..c47e1f00381fbfca0530760bb310123072c0ab64 100644
+index 7d29fb422f8bdc56ccea79623f209c7df42450b7..10608394f49bd8ac03ad2530ac0c028fbf41946b 100644
 --- a/src/libANGLE/renderer/metal/DisplayMtl.h
 +++ b/src/libANGLE/renderer/metal/DisplayMtl.h
 @@ -22,6 +22,7 @@
@@ -142,7 +142,7 @@ index 8ace984134a3a72867c4b481616cf3bcd2703b55..c47e1f00381fbfca0530760bb3101230
  
  namespace egl
  {
-@@ -162,7 +163,14 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
+@@ -161,7 +162,14 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
      const mtl::FormatTable &getFormatTable() const { return mFormatTable; }
      mtl::RenderUtils &getUtils() { return *mUtils; }
      mtl::StateCache &getStateCache() { return mStateCache; }
@@ -158,7 +158,7 @@ index 8ace984134a3a72867c4b481616cf3bcd2703b55..c47e1f00381fbfca0530760bb3101230
      uint32_t getMaxColorTargetBits() { return mMaxColorTargetBits; }
      uint32_t getMaxVisibilityQueryOffset() const { return mMaxVisibilityQueryOffset; }
      bool hasFragmentMemoryBarriers() const { return mHasFragmentMemoryBarriers; }
-@@ -217,7 +225,9 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
+@@ -216,7 +224,9 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
  
      mutable mtl::FormatTable mFormatTable;
      mtl::StateCache mStateCache;
@@ -170,10 +170,10 @@ index 8ace984134a3a72867c4b481616cf3bcd2703b55..c47e1f00381fbfca0530760bb3101230
  
      // Built-in Shaders
 diff --git a/src/libANGLE/renderer/metal/ProgramExecutableMtl.mm b/src/libANGLE/renderer/metal/ProgramExecutableMtl.mm
-index 1495633157948a0c0b762d003027dd3e1d1a5223..1ac8f5608232317e60996e0f78a1b05180bb03ee 100644
+index 189e2a6e2542b44df9ecabf199d479336d6f723d..bbfbefba14c4a12a3b5250cfdf1e456a1aa1b1aa 100644
 --- a/src/libANGLE/renderer/metal/ProgramExecutableMtl.mm
 +++ b/src/libANGLE/renderer/metal/ProgramExecutableMtl.mm
-@@ -370,7 +370,7 @@ angle::Result CreateMslShaderLib(mtl::Context *context,
+@@ -369,7 +369,7 @@ angle::Result CreateMslShaderLib(mtl::Context *context,
  {
      ANGLE_MTL_OBJC_SCOPE
      {

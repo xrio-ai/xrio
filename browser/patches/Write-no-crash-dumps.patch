@@ -25,10 +25,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 11 insertions(+)
 
 diff --git a/components/crash/core/app/crashpad.cc b/components/crash/core/app/crashpad.cc
-index db68eaa22030aca74f31a9d8612b4952a3b25642..45fea3ad345694b9ae0da2541aa1520f9fb4143d 100644
+index 900b474c08649b09f492a0c22a27e7046cdcf6ee..faf2e7649b531d0b1b33ed9d2545f208c655001d 100644
 --- a/components/crash/core/app/crashpad.cc
 +++ b/components/crash/core/app/crashpad.cc
-@@ -114,6 +114,17 @@ bool InitializeCrashpadImpl(bool initial_client,
+@@ -116,6 +116,17 @@ bool InitializeCrashpadImpl(bool initial_client,
      return false;
    }
  

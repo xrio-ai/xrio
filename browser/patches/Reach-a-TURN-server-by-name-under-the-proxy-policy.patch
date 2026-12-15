@@ -31,10 +31,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 18 insertions(+), 1 deletion(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 046c9ed8f849e405818a849a9b0e2902d4755645..adc0946c0e9244c6ff4132882e9e2e7bafdf45cf 100644
+index b921727b5eaadf63fe640616f6240a515d775a4f..bbf86e70c1ff5e89d9bfe81ed70752816ba8fcad 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3107,6 +3107,7 @@ test("content_unittests") {
+@@ -3151,6 +3151,7 @@ test("content_unittests") {
      "//xrio/gpu/shader_cache_unittest.cc",
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
      "//xrio/network/proxied_name_resolver_unittest.cc",
@@ -42,7 +42,7 @@ index 046c9ed8f849e405818a849a9b0e2902d4755645..adc0946c0e9244c6ff4132882e9e2e7b
      "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
      "//xrio/renderer/session_audio_tests.inc",
      "navigation_simulator_unittest.cc",
-@@ -3482,6 +3483,7 @@ test("content_unittests") {
+@@ -3529,6 +3530,7 @@ test("content_unittests") {
      "//xrio/gpu:shader_cache",
      "//xrio/gpu:webgpu_on_software_gl",
      "//xrio/network:proxied_name_resolver",
@@ -51,10 +51,10 @@ index 046c9ed8f849e405818a849a9b0e2902d4755645..adc0946c0e9244c6ff4132882e9e2e7b
      "//xrio/renderer:webgpu_canvas_readback",
    ]
 diff --git a/third_party/blink/renderer/modules/peerconnection/BUILD.gn b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
-index 0feea6e564b94b879c95ebc040d1b9a98098a18b..519d486fe252a5042089ec0ba3cf15cfde411cf7 100644
+index 261d8764225ebe5718182d3e24f9cee95a0fed0a..ee6986e86b268b483ce7efc801d86893be4820ad 100644
 --- a/third_party/blink/renderer/modules/peerconnection/BUILD.gn
 +++ b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
-@@ -195,6 +195,7 @@ blink_modules_sources("peerconnection") {
+@@ -193,6 +193,7 @@ blink_modules_sources("peerconnection") {
      "//third_party/blink/renderer/modules/mediastream",
      "//third_party/blink/renderer/modules/permissions",
      "//third_party/blink/renderer/modules/webrtc",
@@ -63,7 +63,7 @@ index 0feea6e564b94b879c95ebc040d1b9a98098a18b..519d486fe252a5042089ec0ba3cf15cf
  
    allow_circular_includes_from =
 diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
-index b7b7c5a581dcbac01a9fba39c6a8d9ed82a75d51..62be0d3207686f14929d231702532f8f9b736ea1 100644
+index ba3d20ad79814c913338e35467f3f04e632b52e8..387469af92089cfee114d796771496c97d0f079e 100644
 --- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
 +++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
 @@ -134,6 +134,7 @@
@@ -74,7 +74,7 @@ index b7b7c5a581dcbac01a9fba39c6a8d9ed82a75d51..62be0d3207686f14929d231702532f8f
  
  namespace blink {
  
-@@ -901,6 +902,8 @@ void PeerConnectionDependencyFactory::InitializeSignalingThread(
+@@ -907,6 +908,8 @@ void PeerConnectionDependencyFactory::InitializeSignalingThread(
            WrapCrossThreadWeakPersistent(this)),
        p2p_socket_dispatcher_.Get(), traffic_annotation, /*batch_udp_packets=*/
        false);
@@ -83,7 +83,7 @@ index b7b7c5a581dcbac01a9fba39c6a8d9ed82a75d51..62be0d3207686f14929d231702532f8f
  
    gpu_factories_ = gpu_factories;
    // WrapCrossThreadWeakPersistent is safe below, because
-@@ -1128,8 +1131,14 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+@@ -1134,8 +1137,14 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
          std::make_unique<blink::EmptyNetworkManager>(network_manager_.get());
    }
  
@@ -99,7 +99,7 @@ index b7b7c5a581dcbac01a9fba39c6a8d9ed82a75d51..62be0d3207686f14929d231702532f8f
        std::make_unique<LocalNetworkAccessPermissionFactory>(this));
    if (IsValidPortRange(min_port, max_port))
      port_allocator->SetPortRange(min_port, max_port);
-@@ -1219,6 +1228,7 @@ void PeerConnectionDependencyFactory::ContextDestroyed() {
+@@ -1225,6 +1234,7 @@ void PeerConnectionDependencyFactory::ContextDestroyed() {
  void PeerConnectionDependencyFactory::CleanupPeerConnectionFactory() {
    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
    DVLOG(1) << "PeerConnectionDependencyFactory::CleanupPeerConnectionFactory()";

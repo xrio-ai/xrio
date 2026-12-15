@@ -30,10 +30,10 @@ Verified-By: tests/parity/SessionReferrer.test.ts, "a Session's navigation given
  2 files changed, 31 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/devtools/protocol/page_handler.cc b/content/browser/devtools/protocol/page_handler.cc
-index c750e9a4e2fb64cbf98e5969948a92e8e41b7896..696a78c78ccd1ec17b7a1259123b6149ed2d7d9f 100644
+index 5a2a450ea5a3f01d7bd21ef420ec0282dd7254a4..ff9be76e14f466d2923e1ed7ca03d2a482506db4 100644
 --- a/content/browser/devtools/protocol/page_handler.cc
 +++ b/content/browser/devtools/protocol/page_handler.cc
-@@ -89,6 +89,8 @@
+@@ -92,6 +92,8 @@
  #include "content/browser/renderer_host/compositor_impl_android.h"
  #endif
  
@@ -42,7 +42,7 @@ index c750e9a4e2fb64cbf98e5969948a92e8e41b7896..696a78c78ccd1ec17b7a1259123b6149
  namespace content {
  namespace protocol {
  
-@@ -1071,6 +1073,30 @@ void PageHandler::Navigate(const std::string& url,
+@@ -1098,6 +1100,30 @@ void PageHandler::Navigate(const std::string& url,
    params.referrer = Referrer(GURL(referrer.value_or("")), policy);
    params.transition_type = type;
    params.frame_tree_node_id = frame_tree_node->frame_tree_node_id();
@@ -74,10 +74,10 @@ index c750e9a4e2fb64cbf98e5969948a92e8e41b7896..696a78c78ccd1ec17b7a1259123b6149
      // When this agent has an initiator origin defined, ensure that its
      // navigations are considered renderer-initiated by that origin, such that
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 86c4480ab358cced573af290b73b2933a95c416e..32e03162b368066632f5c1dbcdb83ce02d63798d 100644
+index 62f3b11ed8af793e45f3c67bbd3e52b4a26d7ec5..dc2fd751826464891bc0251ba3ef3aae904b410d 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -2051,11 +2051,15 @@ NavigationRequest::NavigationRequest(
+@@ -2169,11 +2169,15 @@ NavigationRequest::NavigationRequest(
    // request of the navigation, including its redirects, carries a reload's
    // `Cache-Control: max-age=0`, and a service worker that controls the page
    // sees the cache mode a reload gives it. The page's own requests and

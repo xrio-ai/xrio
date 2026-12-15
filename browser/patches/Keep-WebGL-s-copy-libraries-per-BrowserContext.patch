@@ -20,10 +20,10 @@ Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipel
  1 file changed, 4 insertions(+)
 
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
-index 69b9333b2baf406724bee1e7139dac85740d43c3..11ff5e0e8fc36c417c1c75c4d16c86f920a8822a 100644
+index a73986f4cc705bd0cc5178134592a42708a93ec5..a13198e3a8f1399025b7359596640d7e1f73e512 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
-@@ -2175,6 +2175,10 @@ bool GLES2DecoderPassthroughImpl::LazySharedContextState::Initialize() {
+@@ -2355,6 +2355,10 @@ bool GLES2DecoderPassthroughImpl::LazySharedContextState::Initialize() {
    attribs.robust_buffer_access = true;
    attribs.allow_client_arrays = false;
    attribs.allow_es_version_fallback = true;

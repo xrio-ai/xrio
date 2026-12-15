@@ -17,10 +17,10 @@ Verified-By: tests/persona/Audio.test.ts; content_unittests --gtest_filter=Windo
  3 files changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index d161cf82c6d7fa00e5c0d1086cb5e1598fcd9559..ccb59494d2f5bd77638938acce763e084b63a72b 100644
+index 84c73bfcc78fb776c1af27e330698a8d320ade28..52605a7f550bc348eadbea7e16ff30d6ed31cdd3 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3096,6 +3096,7 @@ test("content_unittests") {
+@@ -3140,6 +3140,7 @@ test("content_unittests") {
      "//xrio/common/session_graphics_unittest.cc",
      "//xrio/common/session_hardware_unittest.cc",
      "//xrio/common/session_hardware_validation_unittest.cc",
@@ -28,7 +28,7 @@ index d161cf82c6d7fa00e5c0d1086cb5e1598fcd9559..ccb59494d2f5bd77638938acce763e08
      "//xrio/gpu/direct3d11_hlsl_unittest.cc",
      "//xrio/gpu/direct3d11_link_unittest.cc",
      "//xrio/gpu/image_limits_unittest.cc",
-@@ -3451,6 +3452,7 @@ test("content_unittests") {
+@@ -3498,6 +3499,7 @@ test("content_unittests") {
      "//xrio/common:session_hardware_validation",
      "//xrio/common:session_media_devices",
      "//xrio/common:session_platform",
@@ -37,30 +37,30 @@ index d161cf82c6d7fa00e5c0d1086cb5e1598fcd9559..ccb59494d2f5bd77638938acce763e08
    ]
  
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index 6101076273a181fea07fe49ade81946eca6a9b69..770773afb28e09cb5939a785423bd21cc6001d7d 100644
+index cab74e32a43477babaca1d7f99e5f81709537443..07d5df20b04c4fac655c16dfaa6df3a783914ae7 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1882,6 +1882,7 @@ component("platform") {
-     "//ui/gfx/mojom",
+@@ -1919,6 +1919,7 @@ component("platform") {
      "//ui/gl:buildflags",
      "//ui/native_theme",
+     "//v8/src/inspector:inspector_headers",
 +    "//xrio/common:session_audio",
    ]
  
    if (has_zstd_compression) {
 diff --git a/third_party/blink/renderer/platform/audio/audio_utilities.cc b/third_party/blink/renderer/platform/audio/audio_utilities.cc
-index 7a93027d272cb5df5640731f3f46a493df8889c0..2b5a898b5cf1f548a6a80526852abc56316fc6ac 100644
+index edaa81c871e2aa5e5b1e798381e1670ad2d3d538..1a4e2e021f6b1186cc3fa5fdc97c4244d6d408a0 100644
 --- a/third_party/blink/renderer/platform/audio/audio_utilities.cc
 +++ b/third_party/blink/renderer/platform/audio/audio_utilities.cc
-@@ -31,6 +31,7 @@
+@@ -34,6 +34,7 @@
  #include "third_party/blink/renderer/platform/wtf/math_extras.h"
  #include "third_party/blink/renderer/platform/wtf/vector.h"
  #include "third_party/fdlibm/ieee754.h"
 +#include "xrio/common/session_audio.h"
  
- namespace blink::audio_utilities {
- 
-@@ -41,7 +42,8 @@ float DecibelsToLinear(float decibels) {
+ #if defined(ARCH_CPU_X86_FAMILY)
+ #include <xmmintrin.h>
+@@ -50,7 +51,8 @@ float DecibelsToLinear(float decibels) {
  float LinearToDecibels(float linear) {
    DCHECK_GE(linear, 0);
  

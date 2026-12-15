@@ -5,7 +5,8 @@
 # a Chromium checkout: src, with one dependency as a gitlink as Chromium's are.
 # It needs no Chromium checkout. It also checks, without one, that the
 # repository's own list is well formed and names followers that exist, and that
-# each upstream file the Persona library cites has a line the library follows.
+# each upstream file the Persona library's entries or its rules cite has a line
+# with the citing follower.
 #
 #   browser/tools/test-followed-upstream.sh
 set -uo pipefail
@@ -28,17 +29,21 @@ while IFS= read -r line || [[ -n $line ]]; do
 done <"$browser_dir/followed_upstream.txt"
 if (( listed > 0 )); then pass "the list's $listed lines are well formed and name followers that exist"; else fail "the list has no lines"; fi
 
-# The Persona library's entries cite the upstream files their values come from
-# at a pinned revision. Each must be followed by the library, or a change to it
-# would leave the values as they are. A citation of Chromium, ANGLE or Dawn in
-# any other form is refused, since nothing could say which file of which
-# repository it holds to the list. Prints what it finds; the failures count in
-# the shell that runs it.
-check_library_citations() {
-  local library=$1 list=$2 url upstream file count cited='' refused=$failures
+# The Persona library's entries, and the rules in its source that judge them,
+# cite the upstream files their values come from at a pinned revision. Each
+# must be followed by what cites it, or a change to it would leave the values
+# as they are. A citation of Chromium, ANGLE or Dawn in any other form is
+# refused, since nothing could say which file of which repository it holds to
+# the list. A URL ends at a quote, a space, a comma or a closing parenthesis,
+# and without a sentence's last period, as a comment writes one. Prints what it
+# finds; the failures count in the shell that runs it.
+#   check_citations <follower> <list> <citing file>...
+check_citations() {
+  local follower=$1 list=$2 url upstream file count cited='' refused=$failures
+  shift 2
   local chromium='^https://chromium\.googlesource\.com/chromium/src/\+/refs/tags/[0-9.]+/([^#?]+)'
   local dawn='^https://dawn\.googlesource\.com/dawn/\+/[0-9a-f]{40}/([^#?]+)'
-  local citation='https?://(([a-z0-9.-]*googlesource\.com|source\.chromium\.org)/|github\.com/(chromium|google/dawn|google/angle)/)[^"]+'
+  local citation='https?://(([a-z0-9.-]*googlesource\.com|source\.chromium\.org)/|github\.com/(chromium|google/dawn|google/angle)/)[^"[:space:],)]+'
   while IFS= read -r url; do
     [[ -n $url ]] || continue
     if [[ $url =~ $chromium ]]; then
@@ -46,20 +51,21 @@ check_library_citations() {
     elif [[ $url =~ $dawn ]]; then
       upstream=third_party/dawn
     else
-      fail "the Persona library cites $url, in a form this test cannot read as a repository and a file"
+      fail "$follower cites $url, in a form this test cannot read as a repository and a file"
       continue
     fi
     file=${BASH_REMATCH[1]}
     cited+="$upstream $file"$'\n'
-    awk -v repository="$upstream" -v file="$file" '$1 == repository && $2 == file && $4 == "packages/engine/personas" { found = 1 } END { exit !found }' "$list" ||
-      fail "the Persona library cites $url, and no line of the list has packages/engine/personas as its follower for that file"
-  done <<<"$(cat "$library"/*.json | grep -oE "$citation" | LC_ALL=C sort -u || true)"
+    awk -v repository="$upstream" -v file="$file" -v follower="$follower" '$1 == repository && $2 == file && $4 == follower { found = 1 } END { exit !found }' "$list" ||
+      fail "$follower cites $url, and no line of the list has $follower as its follower for that file"
+  done <<<"$(cat "$@" | grep -oE "$citation" | sed 's/\.$//' | LC_ALL=C sort -u || true)"
   count=$(printf '%s' "$cited" | LC_ALL=C sort -u | grep -c . || true)
-  echo "the library cites $count upstream files this test can read"
+  echo "$follower cites $count upstream files this test can read"
   if (( failures > refused )); then return; fi
-  if (( count > 0 )); then pass "the list names each of them"; else fail "the Persona library cites no upstream file"; fi
+  if (( count > 0 )); then pass "the list names each file $follower cites"; else fail "$follower cites no upstream file"; fi
 }
-check_library_citations "$repository/packages/engine/personas" "$browser_dir/followed_upstream.txt"
+check_citations packages/engine/personas "$browser_dir/followed_upstream.txt" "$repository"/packages/engine/personas/*.json
+check_citations packages/engine/src/PersonaLibrary.ts "$browser_dir/followed_upstream.txt" "$repository/packages/engine/src/PersonaLibrary.ts"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -109,13 +115,37 @@ printf '{ "reference": "https://chromium.googlesource.com/chromium/src/+/refs/ta
 printf '{ "reference": "https://chromium.googlesource.com/angle/angle/+/%040d/src/Shader.cpp" }\n' 0 >"$stand_in/angle.json"
 printf '{ "reference": "https://source.chromium.org/chromium/chromium/src/+/refs/tags/1.2.3.4:lib/elsewhere.cc" }\n' >"$stand_in/elsewhere.json"
 printf 'third_party/dawn src/listed.cpp %040d packages/engine/personas\n' 0 >"$work/stand-in-list.txt"
-findings=$(check_library_citations "$stand_in" "$work/stand-in-list.txt")
+findings=$(check_citations packages/engine/personas "$work/stand-in-list.txt" "$stand_in"/*.json)
 for text in "angle/angle/+/.*in a form this test cannot read" "source.chromium.org/.*in a form this test cannot read" "lib/unlisted.cc, and no line of the list"; do
   if grep -q "$text" <<<"$findings"; then pass "the citation check reports $text"; else fail "the citation check does not report $text: $findings"; fi
 done
 if grep -q "src/listed.cpp.*no line" <<<"$findings"; then fail "the citation check refused a file with a line: $findings"; else pass "the citation check passes a file with a line"; fi
-if grep -q "the library cites 2 upstream files" <<<"$findings"; then pass "the citation check counts files, not URLs"; else fail "the citation check counts otherwise: $findings"; fi
-if grep -q "names each of them" <<<"$findings"; then fail "the citation check passed after refusing a citation: $findings"; else pass "the citation check does not pass after refusing a citation"; fi
+if grep -q "packages/engine/personas cites 2 upstream files" <<<"$findings"; then pass "the citation check counts files, not URLs"; else fail "the citation check counts otherwise: $findings"; fi
+if grep -q "names each file" <<<"$findings"; then fail "the citation check passed after refusing a citation: $findings"; else pass "the citation check does not pass after refusing a citation"; fi
+
+# The same check on a stand-in source file, whose comments end URLs with
+# punctuation, against a list whose lines name it or another follower.
+printf '%s\n' \
+  "// (https://dawn.googlesource.com/dawn/+/$(printf '%040d' 0)/src/listed.cpp)," \
+  "// as https://chromium.googlesource.com/chromium/src/+/refs/tags/1.2.3.4/lib/sentence.cc." \
+  "// (https://chromium.googlesource.com/chromium/src/+/refs/tags/1.2.3.4/lib/other.cc, and so on)" >"$work/Rules.ts"
+printf '%s\n' \
+  "third_party/dawn src/listed.cpp $(printf '%040d' 0) packages/Rules.ts" \
+  ". lib/sentence.cc $(printf '%040d' 0) packages/Rules.ts" \
+  ". lib/other.cc $(printf '%040d' 0) packages/Rules.ts" >"$work/source-list.txt"
+findings=$(check_citations packages/Rules.ts "$work/source-list.txt" "$work/Rules.ts")
+if grep -q "packages/Rules.ts cites 3 upstream files" <<<"$findings" && grep -q "names each file" <<<"$findings"; then
+  pass "the citation check reads a URL a comment's punctuation ends"
+else
+  fail "the citation check misreads a URL a comment's punctuation ends: $findings"
+fi
+sed -i.old 's#packages/Rules.ts$#packages/engine/personas#' "$work/source-list.txt" && rm -f "$work/source-list.txt.old"
+findings=$(check_citations packages/Rules.ts "$work/source-list.txt" "$work/Rules.ts")
+if grep -q "lib/sentence.cc, and no line of the list has packages/Rules.ts as its follower" <<<"$findings"; then
+  pass "the citation check refuses a file listed only for another follower"
+else
+  fail "the citation check passes a file listed only for another follower: $findings"
+fi
 
 # Moves the release tag to a new release of src and the dependency, in which
 # each given file changes, as a new Chromium version moves its pins.

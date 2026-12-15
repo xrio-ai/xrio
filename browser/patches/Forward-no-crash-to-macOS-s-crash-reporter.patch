@@ -26,10 +26,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 7 insertions(+), 17 deletions(-)
 
 diff --git a/components/crash/core/app/crashpad.cc b/components/crash/core/app/crashpad.cc
-index 45fea3ad345694b9ae0da2541aa1520f9fb4143d..5d73215bf33f681c30edfefe2f319c5f30f5f80b 100644
+index faf2e7649b531d0b1b33ed9d2545f208c655001d..3dc1711fba4720f09026ab35cb4f53028ab194cd 100644
 --- a/components/crash/core/app/crashpad.cc
 +++ b/components/crash/core/app/crashpad.cc
-@@ -126,23 +126,13 @@ bool InitializeCrashpadImpl(bool initial_client,
+@@ -128,23 +128,13 @@ bool InitializeCrashpadImpl(bool initial_client,
        crashpad::TriState::kDisabled);
  
  #if BUILDFLAG(IS_APPLE)

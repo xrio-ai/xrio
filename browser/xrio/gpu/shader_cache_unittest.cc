@@ -14,6 +14,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/memory_pressure_listener_registry.h"
 #include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory_coordinator/memory_pressure_source.h"
 #include "base/memory_coordinator/test_memory_consumer_registry.h"
 #include "base/memory_coordinator/utils.h"
 #include "base/run_loop.h"
@@ -377,6 +378,9 @@ class BrowserContextShaderCacheTest : public testing::Test {
   }
 
   base::test::SingleThreadTaskEnvironment task_environment_;
+  // The registry follows the process's pressure source, which must exist
+  // before it, as in a browser process.
+  base::MemoryPressureSource memory_pressure_source_;
   base::MemoryPressureListenerRegistry memory_pressure_listeners_;
   base::TestMemoryConsumerRegistry memory_consumers_;
   gpu::gles2::PassthroughProgramCache cache_{

@@ -390,12 +390,15 @@ const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
  *   belongs to content_shell and is ignored by Chrome.
  * - `--window-size`, `--screen-info`: the screen pages see, instead of the
  *   800x600 headless default.
+ * - `--use-angle=swiftshader-webgl`, on Linux, headless and with windows:
+ *   WebGL on SwiftShader, as every desktop Chrome a Session presents has
+ *   WebGL. Without it, headless Chrome turns the GPU off from Chromium 159
+ *   unless given `--enable-unsafe-swiftshader`, and Chrome on an X server
+ *   without a GPU turns WebGL off, so pages would get no WebGL and no WebGPU
+ *   adapter.
  * - With windows on Linux, on the X server `virtualDisplay` starts, as
  *   headless Chrome has it, so that pages read the same either way (the
  *   switch for the X server itself comes with it):
- *   - `--use-angle=swiftshader-webgl`: WebGL on SwiftShader, which headless
- *     Chrome chooses by itself. On an X server without a GPU, Chrome would
- *     otherwise turn WebGL off.
  *   - `--ui-toolkit=fallback`: neither GTK nor Qt, which headless Chrome
  *     does not load. Where the host has one, it would give pages the X
  *     server's keyboard layout, and its desktop settings to the browser.
@@ -422,7 +425,8 @@ export const switches = (
     ...(options.webRtcPolicy === "default" ? [] : [`--webrtc-ip-handling-policy=${options.webRtcPolicy}`]),
     `--window-size=${width},${height}`,
     ...(options.headless ? ["--headless", `--screen-info={${width}x${height}}`] : []),
-    ...(onVirtualDisplay(options, platform) ? ["--use-angle=swiftshader-webgl", "--ui-toolkit=fallback"] : []),
+    ...(platform === "linux" ? ["--use-angle=swiftshader-webgl"] : []),
+    ...(onVirtualDisplay(options, platform) ? ["--ui-toolkit=fallback"] : []),
     "about:blank"
   ]
 }

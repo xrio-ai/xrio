@@ -483,6 +483,23 @@ TEST_P(PresentedLinuxFontSetTest, KnowsWhichDefaultFamiliesTheSetHas) {
   }
 }
 
+// Chrome on Linux sets Noto Nastaliq Urdu for Arabic in Nastaliq, the script
+// Chromium 159 gives Urdu and Kashmiri (Aran), for its standard, serif and
+// sans-serif families, and no fixed one.
+TEST_F(LinuxFontSetTest, SetsChromesNastaliqDefaults) {
+  std::vector<GenericFamily> families;
+  for (const auto& entry : LinuxFontDefaults()) {
+    if (entry.script == "Aran") {
+      EXPECT_EQ(entry.value, "Noto Nastaliq Urdu");
+      families.push_back(entry.generic);
+    }
+  }
+  EXPECT_EQ(families,
+            (std::vector<GenericFamily>{GenericFamily::kStandard,
+                                        GenericFamily::kSerif,
+                                        GenericFamily::kSansSerif}));
+}
+
 constexpr PresentedSet kTestedSets[] = {
     {"debian-13-gnome", "DejaVu Sans", "DejaVu Serif", "Droid Sans Fallback",
      "Cantarell", gfx::FontRenderParams::SUBPIXEL_RENDERING_NONE},

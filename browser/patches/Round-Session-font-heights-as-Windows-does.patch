@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 3 insertions(+), 1 deletion(-)
 
 diff --git a/third_party/blink/renderer/platform/fonts/font_metrics.cc b/third_party/blink/renderer/platform/fonts/font_metrics.cc
-index 11f9a7e8fcdc5b02852867412f9c0ad1f93d3516..5359a51fbefdd12c8a1d49866faa1bccc3dc37c4 100644
+index 76b58297ea13e2b963afc17702768371bedc093f..99e31eed849fdbb541a9d4401bd2a894d840515c 100644
 --- a/third_party/blink/renderer/platform/fonts/font_metrics.cc
 +++ b/third_party/blink/renderer/platform/fonts/font_metrics.cc
 @@ -38,6 +38,7 @@
@@ -28,7 +28,7 @@ index 11f9a7e8fcdc5b02852867412f9c0ad1f93d3516..5359a51fbefdd12c8a1d49866faa1bcc
  
  namespace blink {
  
-@@ -123,9 +124,10 @@ void FontMetrics::AscentDescentWithHacks(
+@@ -126,9 +127,10 @@ void FontMetrics::AscentDescentWithHacks(
      // the descent part of the glyph may be truncated when displayed in a
      // 'overflow: hidden' container.  To avoid that, borrow 1 unit from the
      // ascent when possible.

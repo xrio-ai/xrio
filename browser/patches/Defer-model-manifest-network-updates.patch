@@ -36,29 +36,29 @@ require clean exit before demand and during pending initialization.
 License: AGPL-3.0-only
 Verified-By: tests/parity/ComponentUpdate.test.ts
 ---
- ...ization_guide_on_device_model_installer.cc | 23 ++++++++++++++-----
+ ...ization_guide_on_device_model_installer.cc | 38 +++++++++++++------
  chrome/browser/optimization_guide/BUILD.gn    |  1 +
- .../manifest_broker/manifest_broker_state.cc  |  4 ++++
- .../manifest_broker/manifest_monitor.h        |  3 +++
- 4 files changed, 25 insertions(+), 6 deletions(-)
+ .../manifest_asset_manager_delegate.h         |  3 ++
+ .../manifest_broker/manifest_broker_state.cc  |  4 ++
+ 4 files changed, 35 insertions(+), 11 deletions(-)
 
 diff --git a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
-index 6ff5dd326e476225cf4de9b8d8a4123bae80ed3d..dfa47fe8dadf663be7d95f451fd18a481786dcf8 100644
+index 23bcf6890233512031b98765061340fb70d712e6..8e579559a928d54fcc6e04bf09886195eafbb14e 100644
 --- a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
 +++ b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
-@@ -47,6 +47,7 @@
+@@ -51,6 +51,7 @@
  #include "components/update_client/update_client_errors.h"
  #include "content/public/browser/browser_thread.h"
- #include "crypto/sha2.h"
+ #include "crypto/hash.h"
 +#include "xrio/browser/model_manifest_update.h"
  
  namespace component_updater {
  
-@@ -372,6 +373,15 @@ class ManifestAssetManagerDelegateImpl final
+@@ -456,6 +457,15 @@ class ManifestProviderImpl final : public optimization_guide::ManifestProvider {
      return subscription;
    }
  
-+  void RequestManifestUpdate() override {
++  void RequestManifestUpdate() {
 +    // The broker constructs its monitor, which calls ListenForManifestReady
 +    // synchronously, before exposing either demand path. No helper here means
 +    // the update service was unavailable, not that discovery is still pending.
@@ -67,41 +67,63 @@ index 6ff5dd326e476225cf4de9b8d8a4123bae80ed3d..dfa47fe8dadf663be7d95f451fd18a48
 +    }
 +  }
 +
-   void GetFreeDiskSpace(base::OnceCallback<void(std::optional<base::ByteSize>)>
-                             callback) const override {
-     GetComponentFreeDiskSpace(GetComponentInstallDirectory(),
-@@ -468,12 +478,12 @@ class ManifestAssetManagerDelegateImpl final
-         std::make_unique<ManifestConfigInstallerPolicy>(base::BindRepeating(
-             &ManifestAssetManagerDelegateImpl::OnManifestReady,
-             weak_ptr_factory_.GetWeakPtr())));
+  private:
+   void MaybeRegisterManifestComponent() {
+     if (manifest_registered_ || !g_browser_process) {
+@@ -474,17 +484,18 @@ class ManifestProviderImpl final : public optimization_guide::ManifestProvider {
+                                 weak_ptr_factory_.GetWeakPtr()),
+             required_file_name_),
+         /*action_handler=*/nullptr, task_priority_);
 -    installer->Register(
--        cus, base::BindOnce([] {
--          OnDeviceModelUpdater::OnDemandInstall(
--              crx_file::id_util::GenerateIdFromHash(kManifestPublicKeySHA256),
--              OnDemandUpdater::Priority::FOREGROUND);
--        }));
+-        cus, base::BindOnce(
+-                 [](std::optional<OnDemandUpdater::Priority> priority) {
+-                   if (priority) {
+-                     OnDeviceModelUpdater::OnDemandInstall(
+-                         crx_file::id_util::GenerateIdFromHash(
+-                             kManifestPublicKeySHA256),
+-                         *priority);
+-                   }
+-                 },
+-                 on_demand_priority_));
 +    const std::string identifier =
 +        crx_file::id_util::GenerateIdFromHash(kManifestPublicKeySHA256);
 +    manifest_update_ = std::make_unique<xrio::ModelManifestUpdate>(
 +        *cus, installer, identifier,
-+        base::BindOnce(&OnDeviceModelUpdater::OnDemandInstall, identifier,
-+                       OnDemandUpdater::Priority::FOREGROUND));
++        base::BindOnce(
++            [](const std::string& identifier,
++               std::optional<OnDemandUpdater::Priority> priority) {
++              if (priority) {
++                OnDeviceModelUpdater::OnDemandInstall(identifier, *priority);
++              }
++            },
++            identifier, on_demand_priority_));
    }
  
    void OnManifestReady(base::FilePath install_dir) {
-@@ -483,6 +493,7 @@ class ManifestAssetManagerDelegateImpl final
- 
-   base::FilePath manifest_dir_;
+@@ -496,6 +507,7 @@ class ManifestProviderImpl final : public optimization_guide::ManifestProvider {
+   const base::TaskPriority task_priority_;
+   const std::optional<OnDemandUpdater::Priority> on_demand_priority_;
    bool manifest_registered_ = false;
 +  std::unique_ptr<xrio::ModelManifestUpdate> manifest_update_;
+   base::FilePath manifest_dir_;
    base::RepeatingCallbackList<void(base::FilePath)> manifest_ready_callbacks_;
-   base::WeakPtrFactory<ManifestAssetManagerDelegateImpl> weak_ptr_factory_{
-       this};
+   base::WeakPtrFactory<ManifestProviderImpl> weak_ptr_factory_{this};
+@@ -515,6 +527,10 @@ class ManifestAssetManagerDelegateImpl final
+     return manifest_provider_.ListenForManifestReady(std::move(on_ready));
+   }
+ 
++  void RequestManifestUpdate() override {
++    manifest_provider_.RequestManifestUpdate();
++  }
++
+   void GetFreeDiskSpace(base::OnceCallback<void(std::optional<base::ByteSize>)>
+                             callback) const override {
+     GetComponentFreeDiskSpace(GetComponentInstallDirectory(),
 diff --git a/chrome/browser/optimization_guide/BUILD.gn b/chrome/browser/optimization_guide/BUILD.gn
-index 4729e1faed70c38e9b67f245fe74753d781460b5..768544076420c705701f7c1e2b527894eb76c988 100644
+index bcf833e6acf81cac645770fd973ce3501369e2dc..63f78ec7844f12763e7ddd5c3b48a7fbcb2bdabb 100644
 --- a/chrome/browser/optimization_guide/BUILD.gn
 +++ b/chrome/browser/optimization_guide/BUILD.gn
-@@ -122,6 +122,7 @@ source_set("optimization_guide_on_device_model_installer") {
+@@ -126,6 +126,7 @@ source_set("optimization_guide_on_device_model_installer") {
      "//components/update_client",
      "//content/public/browser",
      "//crypto",
@@ -109,11 +131,25 @@ index 4729e1faed70c38e9b67f245fe74753d781460b5..768544076420c705701f7c1e2b527894
    ]
  }
  
+diff --git a/components/optimization_guide/core/model_execution/manifest_broker/manifest_asset_manager_delegate.h b/components/optimization_guide/core/model_execution/manifest_broker/manifest_asset_manager_delegate.h
+index a8c3644f863f62cf05182daa6ad6cd7e4960dd9f..5bdfa227c3fd2f14ad78967caf24b2561d6edd6d 100644
+--- a/components/optimization_guide/core/model_execution/manifest_broker/manifest_asset_manager_delegate.h
++++ b/components/optimization_guide/core/model_execution/manifest_broker/manifest_asset_manager_delegate.h
+@@ -32,6 +32,9 @@ class ManifestMonitorDelegate : public ManifestProvider {
+  public:
+   ~ManifestMonitorDelegate() override = default;
+ 
++  // Requests manifest updates when a model consumer needs them.
++  virtual void RequestManifestUpdate() {}
++
+   // Gets the available free disk space in the install directory on a
+   // background thread.
+   virtual void GetFreeDiskSpace(
 diff --git a/components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.cc b/components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.cc
-index 0cd4f8e7700c74e1ddf8f6234320cb435a66c3e9..30fc399135e91b2552ba49b8a9dcc8d637c6f601 100644
+index bf8ae97007bff9b0e3ed5980c2eccec6953a0c42..6e7ac298c12c50acf40483b14980188252f8ef07 100644
 --- a/components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.cc
 +++ b/components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.cc
-@@ -165,6 +165,7 @@ OnDeviceModelEligibilityReason ManifestBrokerState::GetOnDeviceModelEligibility(
+@@ -171,6 +171,7 @@ OnDeviceModelEligibilityReason ManifestBrokerState::GetOnDeviceModelEligibility(
    TRACE_EVENT("optimization_guide",
                "ManifestBrokerState::GetOnDeviceModelEligibility", "feature",
                base::ToString(feature));
@@ -121,27 +157,13 @@ index 0cd4f8e7700c74e1ddf8f6234320cb435a66c3e9..30fc399135e91b2552ba49b8a9dcc8d6
    // TODO(holte): We many want to flush factory to avoid kUnknown responses,
    // but we might not actually need to.  Things should be moving away from
    // this interface already.
-@@ -192,6 +193,9 @@ void ManifestBrokerState::GetOnDeviceModelEligibilityAsync(
+@@ -198,6 +199,9 @@ void ManifestBrokerState::GetOnDeviceModelEligibilityAsync(
  
  void ManifestBrokerState::EnsureInitialization(
-     ModelBrokerImpl::InitCallback callback) {
+     BrokerInit::TaskCallback callback) {
 +  if (features::IsOnDeviceExecutionEnabled()) {
 +    delegate_->RequestManifestUpdate();
 +  }
-   // Hurry the performance classifier.
+   // Hurry the performance classifier and manifest loading.
    performance_classifier_.EnsurePerformanceClassAvailable(base::DoNothing());
-   if (manifest_monitor_.manifest().has_value()) {
-diff --git a/components/optimization_guide/core/model_execution/manifest_broker/manifest_monitor.h b/components/optimization_guide/core/model_execution/manifest_broker/manifest_monitor.h
-index 1b468199d97783c8723cfde8da9974f04dbeac81..b0d5744d5d37ff4d307c7f4071dfa2a7991541a8 100644
---- a/components/optimization_guide/core/model_execution/manifest_broker/manifest_monitor.h
-+++ b/components/optimization_guide/core/model_execution/manifest_broker/manifest_monitor.h
-@@ -39,6 +39,9 @@ class ManifestMonitor {
-     virtual base::CallbackListSubscription ListenForManifestReady(
-         base::RepeatingCallback<void(base::FilePath)> on_ready) = 0;
- 
-+    // Requests manifest updates when a model consumer needs them.
-+    virtual void RequestManifestUpdate() {}
-+
-     // Gets the available free disk space in the install directory on a
-     // background thread.
-     virtual void GetFreeDiskSpace(
+   manifest_monitor_.RaiseLoadPriority();

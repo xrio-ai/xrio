@@ -8,31 +8,31 @@ Use BrowserContext-owned defaults for native identity and headers while retainin
 License: AGPL-3.0-only
 Verified-By: tests/parity/SessionOperatingSystem.test.ts
 ---
- .../net/profile_network_context_service.cc      |  2 ++
- .../prefetch/search_prefetch/BUILD.gn           |  1 +
- .../search_prefetch/search_prefetch_request.cc  |  4 +++-
- content/browser/BUILD.gn                        |  1 +
- content/browser/client_hints/client_hints.cc    | 11 +++++++----
- .../devtools/protocol/emulation_handler.cc      |  6 ++++++
- .../preloading/prefetch/prefetch_service.cc     |  5 ++++-
- .../browser/renderer_host/navigation_request.cc | 17 +++++++++++------
- .../renderer_host/render_process_host_impl.cc   |  9 +++++++--
- .../service_worker/service_worker_version.cc    |  8 ++++++++
- .../browser/worker_host/shared_worker_host.cc   | 10 ++++++++--
- .../static_http_user_agent_settings.h           |  6 +++++-
- services/network/network_context.cc             |  5 +++++
- services/network/network_context.h              |  1 +
- .../network/public/mojom/network_context.mojom  |  3 +++
- services/network/test/test_network_context.h    |  1 +
- third_party/blink/renderer/core/BUILD.gn        |  1 +
- .../core/execution_context/navigator_base.cc    |  4 ++++
- 18 files changed, 78 insertions(+), 17 deletions(-)
+ .../net/profile_network_context_service.cc    |  2 ++
+ .../prefetch/search_prefetch/BUILD.gn         |  1 +
+ .../search_prefetch_request.cc                |  4 +++-
+ content/browser/BUILD.gn                      |  1 +
+ content/browser/client_hints/client_hints.cc  | 11 ++++++----
+ .../devtools/protocol/emulation_handler.cc    |  6 ++++++
+ .../preloading/prefetch/prefetch_service.cc   |  5 ++++-
+ .../renderer_host/navigation_request.cc       | 20 ++++++++++++-------
+ .../renderer_host/render_process_host_impl.cc |  9 +++++++--
+ .../service_worker/service_worker_version.cc  |  8 ++++++++
+ .../browser/worker_host/shared_worker_host.cc | 10 ++++++++--
+ .../static_http_user_agent_settings.h         |  6 +++++-
+ services/network/network_context.cc           |  5 +++++
+ services/network/network_context.h            |  1 +
+ .../public/mojom/network_context.mojom        |  3 +++
+ services/network/test/test_network_context.h  |  1 +
+ third_party/blink/renderer/core/BUILD.gn      |  1 +
+ .../core/execution_context/navigator_base.cc  |  4 ++++
+ 18 files changed, 80 insertions(+), 18 deletions(-)
 
 diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
-index 732bd8a5234cea1004145be32200da482a577450..c908efe4281a0fd18c4e7d75be06ee0c99973755 100644
+index 156a82580f2f56afca804584e99b1f673b892241..e6e3c3a47e47f7ab3e155635062b7a16ea3b1b86 100644
 --- a/chrome/browser/net/profile_network_context_service.cc
 +++ b/chrome/browser/net/profile_network_context_service.cc
-@@ -1348,6 +1348,8 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+@@ -1353,6 +1353,8 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
    g_browser_process->system_network_context_manager()
        ->ConfigureDefaultNetworkContextParams(network_context_params);
  
@@ -42,22 +42,22 @@ index 732bd8a5234cea1004145be32200da482a577450..c908efe4281a0fd18c4e7d75be06ee0c
    network_context_params->enable_referrers = enable_referrers_.GetValue();
  
 diff --git a/chrome/browser/preloading/prefetch/search_prefetch/BUILD.gn b/chrome/browser/preloading/prefetch/search_prefetch/BUILD.gn
-index 57e6082124e9f65e85b20c4504ba995d5b60dcfa..e6c3794ce46780f1a28cfb5ef61e58fc5441ce47 100644
+index 7465be420b8f76eb3a3a09b10c627a0a8b60ea40..b2f21d27926082eee29e824e08ca1bf8973e85c4 100644
 --- a/chrome/browser/preloading/prefetch/search_prefetch/BUILD.gn
 +++ b/chrome/browser/preloading/prefetch/search_prefetch/BUILD.gn
-@@ -58,6 +58,7 @@ source_set("impl") {
-     "//chrome/browser/search_engines",
+@@ -59,6 +59,7 @@ source_set("impl") {
      "//components/embedder_support:user_agent",
      "//components/omnibox/browser",
+     "//components/universal_optout",
 +    "//xrio/browser:session_settings",
    ]
  
    if (is_android) {
 diff --git a/chrome/browser/preloading/prefetch/search_prefetch/search_prefetch_request.cc b/chrome/browser/preloading/prefetch/search_prefetch/search_prefetch_request.cc
-index a907b778507f9dc1031b49bda33c638d4c484498..2641173cf443137f88aaeba4df6d1b2d68f862ab 100644
+index b648cd2903f84789b245e0e25c133b258ff5b796..df9d54fc4d4990788011b16efc13acae04085531 100644
 --- a/chrome/browser/preloading/prefetch/search_prefetch/search_prefetch_request.cc
 +++ b/chrome/browser/preloading/prefetch/search_prefetch/search_prefetch_request.cc
-@@ -63,6 +63,7 @@
+@@ -66,6 +66,7 @@
  #include "third_party/blink/public/mojom/loader/resource_load_info.mojom-shared.h"
  #include "third_party/perfetto/include/perfetto/tracing/track.h"
  #include "url/origin.h"
@@ -65,7 +65,7 @@ index a907b778507f9dc1031b49bda33c638d4c484498..2641173cf443137f88aaeba4df6d1b2d
  
  #if BUILDFLAG(IS_ANDROID)
  #include "base/check_is_test.h"
-@@ -116,7 +117,8 @@ std::string GetUserAgentValue(const GURL& request_url,
+@@ -119,7 +120,8 @@ std::string GetUserAgentValue(const GURL& request_url,
        }
      }
    }
@@ -76,10 +76,10 @@ index a907b778507f9dc1031b49bda33c638d4c484498..2641173cf443137f88aaeba4df6d1b2d
  
  // Used for StateTransitions matching.
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index c3148f9ec7e1586d8cf47b09ab2c8fb136a962ea..e06803c9445dae56bad338e42ff41e498a6181de 100644
+index 7ebf29a1b2407e7361cbbe4f712605ace7a9481f..3f221d220bdeff7290bc6426bfef1da7848cdcb5 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -403,6 +403,7 @@ source_set("browser") {
+@@ -417,6 +417,7 @@ source_set("browser") {
      "//xrio/common:session_hardware",
      "//xrio/common:session_hardware_validation",
      "//xrio/common:session_locale",
@@ -88,10 +88,10 @@ index c3148f9ec7e1586d8cf47b09ab2c8fb136a962ea..e06803c9445dae56bad338e42ff41e49
      "//xrio/common:session_timezone_validation",
    ]
 diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
-index 972cc0eab94b87face0891d9675419a2ccaa4ccc..6802dc4c6e66ab81951c8308b5e221a4252edea7 100644
+index 46952ac667cd6f7a25b897551ea2430e353fd186..e302e3f07c08080133a0b4d4b196686f5515955c 100644
 --- a/content/browser/client_hints/client_hints.cc
 +++ b/content/browser/client_hints/client_hints.cc
-@@ -676,6 +676,7 @@ enum class ClientUaHeaderCallType {
+@@ -675,6 +675,7 @@ enum class ClientUaHeaderCallType {
  
  // Implementation of UpdateNavigationRequestClientUaHeaders().
  void UpdateNavigationRequestClientUaHeadersImpl(
@@ -131,10 +131,10 @@ index 972cc0eab94b87face0891d9675419a2ccaa4ccc..6802dc4c6e66ab81951c8308b5e221a4
        ftn_for_devtools_override);
  
 diff --git a/content/browser/devtools/protocol/emulation_handler.cc b/content/browser/devtools/protocol/emulation_handler.cc
-index 460a75585110db33866981cabcbdb9fe79e913b8..1cd1c4febb563874c5842df0041bb6f9334357ef 100644
+index 6b8efe2dadebe43a879da41a7ce1cc5006d7023c..1053b89aefea81a6ff0496b1c240b7afb6ffc787 100644
 --- a/content/browser/devtools/protocol/emulation_handler.cc
 +++ b/content/browser/devtools/protocol/emulation_handler.cc
-@@ -46,6 +46,8 @@
+@@ -47,6 +47,8 @@
  #include "ui/display/mojom/screen_orientation.mojom.h"
  #include "ui/events/gesture_detection/gesture_provider_config_helper.h"
  
@@ -143,7 +143,7 @@ index 460a75585110db33866981cabcbdb9fe79e913b8..1cd1c4febb563874c5842df0041bb6f9
  namespace content {
  namespace protocol {
  
-@@ -944,6 +946,10 @@ Response EmulationHandler::SetUserAgentOverride(
+@@ -953,6 +955,10 @@ Response EmulationHandler::SetUserAgentOverride(
    blink::UserAgentMetadata new_ua_metadata;
    blink::UserAgentMetadata default_ua_metadata =
        GetContentClient()->browser()->GetUserAgentMetadata();
@@ -155,10 +155,10 @@ index 460a75585110db33866981cabcbdb9fe79e913b8..1cd1c4febb563874c5842df0041bb6f9
    if (ua_metadata.HasBrands()) {
      for (const auto& bv : *ua_metadata.GetBrands(nullptr)) {
 diff --git a/content/browser/preloading/prefetch/prefetch_service.cc b/content/browser/preloading/prefetch/prefetch_service.cc
-index ab74868f15c84bee95e03cd5abdf48928a0cd970..7c9c20c64e11a06cea93115c6a2d067315e12ef6 100644
+index 5a54dcda38a92348fb70050ad2f9c44be4620f9d..aeb22968a453c488c1a4ae828c493ae1ce7ec437 100644
 --- a/content/browser/preloading/prefetch/prefetch_service.cc
 +++ b/content/browser/preloading/prefetch/prefetch_service.cc
-@@ -87,6 +87,8 @@
+@@ -86,6 +86,8 @@
  #include "url/origin.h"
  #include "url/url_constants.h"
  
@@ -178,10 +178,10 @@ index ab74868f15c84bee95e03cd5abdf48928a0cd970..7c9c20c64e11a06cea93115c6a2d0673
    // The verifier created here does not have the same parameters as used in the
    // profile (where additional parameters are added in
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 6baf465bd2106a85fbc045e2489746e69efc2d5f..bd8f3bea6c8b24c1ee12862b8d5bc2957f6c1c4d 100644
+index d19a504aa6a1f8b5742d5c70a13c4af973ea5985..354d660745ef3cb4641568c03cb51ec111a80bae 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -253,6 +253,8 @@
+@@ -256,6 +256,8 @@
  #include "ui/android/window_android_compositor.h"
  #endif
  
@@ -190,7 +190,7 @@ index 6baf465bd2106a85fbc045e2489746e69efc2d5f..bd8f3bea6c8b24c1ee12862b8d5bc295
  namespace content {
  
  namespace {
-@@ -368,7 +370,8 @@ bool NeedsHTTPOrigin(const std::string& method) {
+@@ -375,7 +377,8 @@ bool NeedsHTTPOrigin(const std::string& method) {
  // Computes the value that should be set for the User-Agent header, if
  // `user_agent_override` is non-empty, `user_agent_override` is returned as the
  // header value.
@@ -200,7 +200,7 @@ index 6baf465bd2106a85fbc045e2489746e69efc2d5f..bd8f3bea6c8b24c1ee12862b8d5bc295
    if (!user_agent_override.empty()) {
      base::UmaHistogramEnumeration("Navigation.UserAgentStringType",
                                    UserAgentStringType::kOverriden);
-@@ -382,7 +385,8 @@ std::string ComputeUserAgentValue(const std::string& user_agent_override) {
+@@ -389,7 +392,8 @@ std::string ComputeUserAgentValue(const std::string& user_agent_override) {
            ? UserAgentStringType::kReducedVersion
            : UserAgentStringType::kFullVersion);
  
@@ -210,16 +210,19 @@ index 6baf465bd2106a85fbc045e2489746e69efc2d5f..bd8f3bea6c8b24c1ee12862b8d5bc295
  }
  
  void AddAdditionalRequestHeaders(
-@@ -417,7 +421,7 @@ void AddAdditionalRequestHeaders(
+@@ -423,8 +427,9 @@ void AddAdditionalRequestHeaders(
+   // https://w3c.github.io/webappsec/specs/upgrade/#feature-detect
+   headers->SetHeaderIfMissing("Upgrade-Insecure-Requests", "1");
  
-   headers->SetHeaderIfMissing(
-       net::HttpRequestHeaders::kUserAgent,
--      ComputeUserAgentValue(user_agent_override));
+-  headers->SetHeaderIfMissing(net::HttpRequestHeaders::kUserAgent,
+-                              ComputeUserAgentValue(user_agent_override));
++  headers->SetHeaderIfMissing(
++      net::HttpRequestHeaders::kUserAgent,
 +      ComputeUserAgentValue(user_agent_override, browser_context));
  
    if (!render_prefs.enable_referrers) {
      *referrer =
-@@ -6497,7 +6501,7 @@ void NavigationRequest::OnRedirectChecksComplete(
+@@ -6916,7 +6921,7 @@ void NavigationRequest::OnRedirectChecksComplete(
      if (!devtools_user_agent_override_) {
        headers_update_params.modified_headers.SetHeader(
            net::HttpRequestHeaders::kUserAgent,
@@ -228,7 +231,7 @@ index 6baf465bd2106a85fbc045e2489746e69efc2d5f..bd8f3bea6c8b24c1ee12862b8d5bc295
      }
    }
  
-@@ -10941,8 +10945,9 @@ void NavigationRequest::SetIsOverridingUserAgent(bool override_ua) {
+@@ -11459,8 +11464,9 @@ void NavigationRequest::SetIsOverridingUserAgent(bool override_ua) {
          is_overriding_user_agent(), frame_tree_node_, &headers,
          common_params_->url);
    }
@@ -241,10 +244,10 @@ index 6baf465bd2106a85fbc045e2489746e69efc2d5f..bd8f3bea6c8b24c1ee12862b8d5bc295
    // |request_headers_| comes from |begin_params_|. Clear |request_headers_| now
    // so that if |request_headers_| are needed, they will be updated.
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 173efb144d731c7d69d6113eb39ef7c4eaa5ea58..a404d40f43b62c87d018012618162c9b35648b64 100644
+index 9e9cf0053b21b69f08a37788a5eef7b699717559..d1cba541f1b00d107aa0d8652e750f33ec3608c2 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -2050,8 +2050,11 @@ bool RenderProcessHostImpl::Init() {
+@@ -2083,8 +2083,11 @@ bool RenderProcessHostImpl::Init() {
    TRACE_EVENT("navigation", "RenderProcessHostImpl::Init",
                perfetto::Flow::Global(trace_id));
    GetRendererInterface()->InitializeRenderer(
@@ -258,7 +261,7 @@ index 173efb144d731c7d69d6113eb39ef7c4eaa5ea58..a404d40f43b62c87d018012618162c9b
        storage_partition_impl_->cors_exempt_header_list(),
        GetContentClient()->browser()->GetOriginTrialsSettings(), cpu_tier,
        trace_id);
-@@ -3806,6 +3809,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3872,6 +3875,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
        *base::CommandLine::ForCurrentProcess();
    PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
  
@@ -268,10 +271,10 @@ index 173efb144d731c7d69d6113eb39ef7c4eaa5ea58..a404d40f43b62c87d018012618162c9b
                                                 *command_line);
    xrio::SessionSettings::AppendTimezoneSwitch(*GetBrowserContext(),
 diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
-index f1305b444c578b9d3f67470ddac1258c8a3cd903..0a681d3232d338687e3d4ae6bd7f631b033b8206 100644
+index 47f5dc4add3355dd5685f0d34c5d2021e537178c..87729adea4a3b04f83148f05fd81235132b6c3e7 100644
 --- a/content/browser/service_worker/service_worker_version.cc
 +++ b/content/browser/service_worker/service_worker_version.cc
-@@ -78,6 +78,8 @@
+@@ -81,6 +81,8 @@
  #include "third_party/blink/public/mojom/service_worker/service_worker_ancestor_frame_type.mojom.h"
  #include "third_party/perfetto/include/perfetto/tracing/track.h"
  
@@ -280,7 +283,7 @@ index f1305b444c578b9d3f67470ddac1258c8a3cd903..0a681d3232d338687e3d4ae6bd7f631b
  namespace content {
  namespace {
  
-@@ -2794,6 +2796,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
+@@ -2864,6 +2866,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
    ContentBrowserClient* browser_client = GetContentClient()->browser();
    params->user_agent = browser_client->GetUserAgent();
    params->ua_metadata = browser_client->GetUserAgentMetadata();
@@ -294,10 +297,10 @@ index f1305b444c578b9d3f67470ddac1258c8a3cd903..0a681d3232d338687e3d4ae6bd7f631b
    params->script_url_to_skip_throttling = updated_script_url_;
    params->main_script_load_params = std::move(main_script_load_params_);
 diff --git a/content/browser/worker_host/shared_worker_host.cc b/content/browser/worker_host/shared_worker_host.cc
-index 4d2e7f749e26092e325341cfaf5d1d1c5b2630dc..bf6d1bd513541500e6579ff3faa2c090a5c6e9fe 100644
+index bff93b818355e06f1336651220a09527583f9df2..7efda4af48b0302e6fee612d643107c6a3925a7f 100644
 --- a/content/browser/worker_host/shared_worker_host.cc
 +++ b/content/browser/worker_host/shared_worker_host.cc
-@@ -70,6 +70,8 @@
+@@ -71,6 +71,8 @@
  #include "third_party/blink/public/mojom/worker/shared_worker_info.mojom.h"
  #include "third_party/blink/public/mojom/worker/worker_content_settings_proxy.mojom.h"
  
@@ -306,10 +309,10 @@ index 4d2e7f749e26092e325341cfaf5d1d1c5b2630dc..bf6d1bd513541500e6579ff3faa2c090
  namespace {
  
  // TODO(crbug.com/400473072): revisit the duration.
-@@ -489,8 +491,12 @@ void SharedWorkerHost::Start(
+@@ -484,8 +486,12 @@ void SharedWorkerHost::Start(
+       std::move(info), token_, instance_.creator_storage_key(),
        instance_.worker_storage_key().origin(),
-       creator_policy_container_host_ &&
-           creator_policy_container_host_->policies().is_web_secure_context,
+       creator_policy_container_host_->policies().is_web_secure_context,
 -      GetContentClient()->browser()->GetUserAgent(),
 -      GetContentClient()->browser()->GetUserAgentMetadata(),
 +      xrio::SessionSettings::GetUserAgent(
@@ -345,10 +348,10 @@ index 0ab8187b0db8ae6db46d81738f653a2bc4c566f6..eafadd6927cf302aa673ce59b302627c
  
  }  // namespace net
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index 66e2d0450518803f1531470045ffadc1412c497f..9b176856126b396c47528b9be63cc65b18ee57b6 100644
+index b8e4c44459884661aed637befeaa7ce481ab94bf..9cac604aeb4fce2f2d1b3f800d0e9832ee73da5d 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -1979,6 +1979,11 @@ void NetworkContext::SetAcceptLanguage(const std::string& new_accept_language) {
+@@ -2405,6 +2405,11 @@ void NetworkContext::SetAcceptLanguage(const std::string& new_accept_language) {
    user_agent_settings_->set_accept_language(new_accept_language);
  }
  
@@ -361,22 +364,22 @@ index 66e2d0450518803f1531470045ffadc1412c497f..9b176856126b396c47528b9be63cc65b
    // This may only be called on NetworkContexts created with the constructor
    // that calls MakeURLRequestContext().
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index ff3c2a037b5b2441d7c82c540cb0dcb7415bf5a6..c0640b90d24154832780d9d678f3688ddee9b469 100644
+index 3b9f6050b8424ef3f0a66008a68710b4fc545c32..6b2c3312febb605d682b8d8ad7dfd4ac2d9902e0 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
-@@ -354,6 +354,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
-       const base::UnguessableToken& throttling_client_id,
-       std::vector<mojom::MatchedNetworkConditionsPtr> conditions) override;
+@@ -381,6 +381,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+       const base::UnguessableToken& throttling_profile_id,
+       const GURL& url);
    void SetAcceptLanguage(const std::string& new_accept_language) override;
 +  void SetUserAgent(const std::string& user_agent) override;
    void SetEnableReferrers(bool enable_referrers) override;
  #if BUILDFLAG(IS_CT_SUPPORTED)
    void SetCTPolicy(mojom::CTPolicyPtr ct_policy) override;
 diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
-index 5eb7be85b1897244caed5096c5e58922e964aae1..4a3fe9f97fa2c92997e9e7d54ba7011f8d9f0fba 100644
+index 13555304ffcdc1decf9b5da8e86c09e75fa796e1..0d29a4a145610158aa1e13781a328cec54a6d0aa 100644
 --- a/services/network/public/mojom/network_context.mojom
 +++ b/services/network/public/mojom/network_context.mojom
-@@ -1439,6 +1439,9 @@ interface NetworkContext {
+@@ -1483,6 +1483,9 @@ interface NetworkContext {
    // Updates the Accept-Language header to be used for requests.
    SetAcceptLanguage(string new_accept_language);
  
@@ -387,22 +390,22 @@ index 5eb7be85b1897244caed5096c5e58922e964aae1..4a3fe9f97fa2c92997e9e7d54ba7011f
    SetEnableReferrers(bool enable_referrers);
  
 diff --git a/services/network/test/test_network_context.h b/services/network/test/test_network_context.h
-index cb0bb823df252231630d2e15e6ff428913b80cc4..1a75dbf241c47cdd42293c432d7d828d441db473 100644
+index 5d5bcca39ab69dd0c10ce81df692b83dc12390b6..beacb4e6c1803445ce95afc6eed4fbebd26522a8 100644
 --- a/services/network/test/test_network_context.h
 +++ b/services/network/test/test_network_context.h
-@@ -169,6 +169,7 @@ class TestNetworkContext : public mojom::NetworkContext {
-       const base::UnguessableToken& throttling_client_id,
-       std::vector<mojom::MatchedNetworkConditionsPtr>) override {}
+@@ -181,6 +181,7 @@ class TestNetworkContext : public mojom::NetworkContext {
+   void ClearSocketLayerNetworkConditions(
+       const base::UnguessableToken& throttling_profile_id) override {}
    void SetAcceptLanguage(const std::string& new_accept_language) override {}
 +  void SetUserAgent(const std::string& user_agent) override {}
    void SetEnableReferrers(bool enable_referrers) override {}
  #if BUILDFLAG(IS_CT_SUPPORTED)
    void SetCTPolicy(mojom::CTPolicyPtr ct_policy) override {}
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
-index b985331640ee4f6c8392e555bf9a4c22ef06dfdc..052dc743fb761c9dc619fc5359a3cbe45f90026b 100644
+index ea190978d40c8c13a1947d039a6a853b7443ad1d..d93e046c200b68f7230d2fed31a89d6bc24c2c91 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
 +++ b/third_party/blink/renderer/core/BUILD.gn
-@@ -445,6 +445,7 @@ component("core") {
+@@ -447,6 +447,7 @@ component("core") {
      "//ui/gfx/geometry:geometry_skia",
      "//ui/strings",
      "//xrio/common:session_hardware",

@@ -142,12 +142,6 @@ const queries = {
     embargo: "LoopbackNetwork"
   },
   "display-capture": { descriptor: { name: "display-capture" }, rules: [], embargo: "DisplayCapture" },
-  // The page asks about its own origin.
-  "top-level-storage-access": {
-    descriptor: { name: "top-level-storage-access", requestedOrigin: "" },
-    rules: [],
-    embargo: "TopLevelStorageAccess"
-  },
   // Background fetch reads automatic downloads only in a frame.
   "background-fetch": {
     descriptor: { name: "background-fetch" },
@@ -176,6 +170,16 @@ interface Guard {
   readonly blocked: string
 }
 
+/**
+ * How a blocked file picker settles. On macOS from Chromium 159, Chrome's own
+ * file pickers, Chrome for Testing's among them, refuse a blocked one with the
+ * `AbortError` a blank profile's headless picker also gives, where Chrome for
+ * Testing 156 gave `NotAllowedError`, as Chrome on Linux still does; so there
+ * the file pickers' outcomes cannot tell a block, and only the other guards'
+ * can.
+ */
+const blockedPicker = process.platform === "darwin" ? "AbortError" : "NotAllowedError"
+
 const guards = {
   "hid": {
     call: "navigator.hid.requestDevice({ filters: [] }).then(devices => 'devices ' + devices.length)",
@@ -199,19 +203,19 @@ const guards = {
     call: "showOpenFilePicker().then(() => 'file')",
     rules: ["file_system_read_guard"],
     blank: "AbortError",
-    blocked: "NotAllowedError"
+    blocked: blockedPicker
   },
   "save-file": {
     call: "showSaveFilePicker().then(() => 'file')",
     rules: ["file_system_write_guard"],
     blank: "AbortError",
-    blocked: "NotAllowedError"
+    blocked: blockedPicker
   },
   "edit-directory": {
     call: "showDirectoryPicker({ mode: 'readwrite' }).then(() => 'directory')",
     rules: ["file_system_read_guard", "file_system_write_guard"],
     blank: "AbortError",
-    blocked: "NotAllowedError"
+    blocked: blockedPicker
   },
   "fedcm": {
     call: "navigator.credentials.get({ identity: { providers: [{ configURL: location.origin + '/fedcm.json', " +
@@ -259,10 +263,9 @@ const askQueries = (report: string, frame: boolean) => {
         retry = setInterval(ask, 500);
       }).finally(() => clearInterval(retry));
     };
-    Promise.all(Object.entries(descriptors).map(([name, descriptor]) => {
-      if ('requestedOrigin' in descriptor) descriptor.requestedOrigin = location.origin;
-      return askUntilAnswered(descriptor).then(status => [name, status.state]);
-    })).then(states => parent.document.querySelector('#report')
+    Promise.all(Object.entries(descriptors).map(([name, descriptor]) =>
+      askUntilAnswered(descriptor).then(status => [name, status.state])
+    )).then(states => parent.document.querySelector('#report')
       .setAttribute('${report}', JSON.stringify(Object.fromEntries(states))));`
 }
 

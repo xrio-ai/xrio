@@ -16,7 +16,7 @@ Verified-By: tests/parity/Credits.test.ts
  1 file changed, 4 insertions(+)
 
 diff --git a/components/resources/BUILD.gn b/components/resources/BUILD.gn
-index fd2fb05219e396333661c94319545aa546191fb6..3accbe5221bb00f48c501a5b3967018b18a4db75 100644
+index 340f52c56f69357996baad42cc14521943bacb5a..abdddebc3c8a7bd0707f0f9107cfeda270ec0dbf 100644
 --- a/components/resources/BUILD.gn
 +++ b/components/resources/BUILD.gn
 @@ -17,6 +17,10 @@ declare_args() {

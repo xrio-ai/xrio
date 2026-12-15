@@ -22,10 +22,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 30 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 6f9243df5eb413974e3db3e9833783b3ac91fabd..d5e0715ba7b82d51acc0b36130ab10919a1d593c 100644
+index ae345c9aa2668425f19af7ef39ffb6e9e4f72caf..b0322fa560abf5456c236c8f46242a840131c8d0 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -402,6 +402,7 @@ source_set("browser") {
+@@ -416,6 +416,7 @@ source_set("browser") {
      "//xrio/browser:session_context",
      "//xrio/browser:session_media",
      "//xrio/browser:session_settings",
@@ -34,10 +34,10 @@ index 6f9243df5eb413974e3db3e9833783b3ac91fabd..d5e0715ba7b82d51acc0b36130ab1091
      "//xrio/common:session_audio",
      "//xrio/common:session_field_trials",
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index d2a5d60489ff1db094ebff0f7c75cdd6647206de..2ea9dceb6b6dda30f0c3fef2035454f7a868986a 100644
+index a24c34a40e09846112705a0fb7813a490be40e3b..c6bffec203a18253329da4056e835fe95d0626aa 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -9001,7 +9001,7 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps()
+@@ -9070,7 +9070,7 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps() {
      forced_colors = ui::ColorProviderKey::ForcedColors::kSystem;
    }
  
@@ -46,7 +46,7 @@ index d2a5d60489ff1db094ebff0f7c75cdd6647206de..2ea9dceb6b6dda30f0c3fef2035454f7
        color_mode_source->GetRendererColorMap(
            ui::ColorProviderKey::ColorMode::kLight,
            ui::ColorProviderKey::ForcedColors::kNone),
-@@ -9010,6 +9010,11 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps()
+@@ -9079,6 +9079,11 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps() {
            ui::ColorProviderKey::ForcedColors::kNone),
        forced_colors_source->GetRendererColorMap(
            forced_colors_source->GetColorMode(), forced_colors)};
@@ -59,10 +59,10 @@ index d2a5d60489ff1db094ebff0f7c75cdd6647206de..2ea9dceb6b6dda30f0c3fef2035454f7
  
  void WebContentsImpl::PrintCrossProcessSubframe(
 diff --git a/third_party/blink/renderer/core/layout/layout_theme_linux.cc b/third_party/blink/renderer/core/layout/layout_theme_linux.cc
-index caffc334eaf49a81654d9d816906cde353d9c924..b247a21e010df6477a31205fa2108ad85bd2da26 100644
+index 9614ac95a75348b1bc5683d22025409ebe4cbba5..f3a616838879390c7491d887182b09c5262f5ca7 100644
 --- a/third_party/blink/renderer/core/layout/layout_theme_linux.cc
 +++ b/third_party/blink/renderer/core/layout/layout_theme_linux.cc
-@@ -7,6 +7,9 @@
+@@ -8,6 +8,9 @@
  #include "third_party/blink/public/resources/grit/blink_resources.h"
  #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
  #include "third_party/blink/renderer/platform/data_resource_helper.h"
@@ -72,7 +72,7 @@ index caffc334eaf49a81654d9d816906cde353d9c924..b247a21e010df6477a31205fa2108ad8
  
  namespace blink {
  
-@@ -20,10 +23,27 @@ LayoutTheme& LayoutTheme::NativeTheme() {
+@@ -22,10 +25,27 @@ LayoutTheme& LayoutTheme::NativeTheme() {
  }
  
  String LayoutThemeLinux::ExtraDefaultStyleSheet() {

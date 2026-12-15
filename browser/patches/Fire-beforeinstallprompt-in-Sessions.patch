@@ -32,11 +32,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  6 files changed, 23 insertions(+), 4 deletions(-)
 
 diff --git a/chrome/browser/ui/tabs/BUILD.gn b/chrome/browser/ui/tabs/BUILD.gn
-index fa77a939373e4a4e03d681d05409f67d220ed8b8..9355d4ac2ffb8e8b261e331f9fad37f1c1eae4b6 100644
+index ef685bab09e4f8d58a5fba3470a1a72184e38689..bdef07200fe1bc0065fdff75a3ad61e5ce1b0b04 100644
 --- a/chrome/browser/ui/tabs/BUILD.gn
 +++ b/chrome/browser/ui/tabs/BUILD.gn
-@@ -680,6 +680,7 @@ if (!is_android) {
-       "//net",
+@@ -753,6 +753,7 @@ if (!is_android) {
+       "//printing/buildflags",
        "//ui/base/unowned_user_data",
        "//ui/webui",
 +      "//xrio/browser:session_context",
@@ -44,10 +44,10 @@ index fa77a939373e4a4e03d681d05409f67d220ed8b8..9355d4ac2ffb8e8b261e331f9fad37f1
  
      if (use_ozone) {
 diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
-index cdd4c62080fb19b145e427c1533ba082fc1cda8c..eafef753f75dc028b6204cff4b262e7ddb7226b3 100644
+index aaef65951a4b1dda3c098c4fd34d8b43e99d731f..05d2870879445145c1f1fd332307865b1a57847f 100644
 --- a/chrome/browser/ui/tabs/tab_features.cc
 +++ b/chrome/browser/ui/tabs/tab_features.cc
-@@ -202,6 +202,7 @@
+@@ -300,6 +300,7 @@
  #include "net/base/features.h"
  #include "ui/accessibility/accessibility_features.h"
  #include "ui/base/unowned_user_data/user_data_factory.h"
@@ -55,7 +55,7 @@ index cdd4c62080fb19b145e427c1533ba082fc1cda8c..eafef753f75dc028b6204cff4b262e7d
  
  #if BUILDFLAG(IS_CHROMEOS)
  #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"  // nogncheck
-@@ -287,8 +288,10 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+@@ -491,8 +492,10 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
  
    // Created before the page-action controllers below:
    // PwaInstallPageAction's constructor looks the manager up, and treats its
@@ -68,8 +68,8 @@ index cdd4c62080fb19b145e427c1533ba082fc1cda8c..eafef753f75dc028b6204cff4b262e7d
      app_banner_manager_ =
          GetUserDataFactory()
              .CreateInstanceWithFactoryMethod<webapps::AppBannerManagerDesktop,
-@@ -339,7 +342,11 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
-         tab, *page_action_controller_);
+@@ -553,7 +556,11 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+             tab, tab, *page_action_controller_);
    }
  
 -  if (page_action_controller_->ActionExists(kActionInstallPwa)) {
@@ -79,13 +79,13 @@ index cdd4c62080fb19b145e427c1533ba082fc1cda8c..eafef753f75dc028b6204cff4b262e7d
 +  if (page_action_controller_->ActionExists(kActionInstallPwa) &&
 +      !xrio::IsSessionContext(*profile)) {
      pwa_install_page_action_controller_ =
-         std::make_unique<PwaInstallPageActionController>(
-             tab, *page_action_controller_);
+         GetUserDataFactory().CreateInstance<PwaInstallPageActionController>(
+             tab, tab, *page_action_controller_);
 diff --git a/chrome/browser/webapps/BUILD.gn b/chrome/browser/webapps/BUILD.gn
-index a0a81c0ade22af7dc9b03f340c10f27b7c9ae94a..08e3ef4fb8d306fd46b4941eba4154aa83a0379c 100644
+index cf1916666204a07d838f177ce3d013b842c64c86..fb3d0573b7b0041aeb27a93cf966bbf9c1bfcdf4 100644
 --- a/chrome/browser/webapps/BUILD.gn
 +++ b/chrome/browser/webapps/BUILD.gn
-@@ -100,6 +100,7 @@ if (is_android) {
+@@ -101,6 +101,7 @@ if (is_android) {
        "//components/tabs:public",
        "//components/webapps/browser",
        "//content/public/browser",
@@ -94,18 +94,18 @@ index a0a81c0ade22af7dc9b03f340c10f27b7c9ae94a..08e3ef4fb8d306fd46b4941eba4154aa
    }
  }
 diff --git a/chrome/browser/webapps/webapps_client_desktop.cc b/chrome/browser/webapps/webapps_client_desktop.cc
-index 22d44055007dcd0f1f5211bcb375115cb2bb6cdc..4fee10dcd583b29041ac7071f50673cdc2983b95 100644
+index 2b990c9a709c842cb40768fafd56a6e5fbce690e..798314a79e447d0335f20eb860118609b51716c7 100644
 --- a/chrome/browser/webapps/webapps_client_desktop.cc
 +++ b/chrome/browser/webapps/webapps_client_desktop.cc
-@@ -26,6 +26,7 @@
- #include "components/webapps/browser/installable/installable_metrics.h"
+@@ -27,6 +27,7 @@
  #include "content/public/browser/web_contents.h"
+ #include "third_party/blink/public/common/manifest/manifest.h"
  #include "url/origin.h"
 +#include "xrio/browser/session_context.h"
  
  namespace webapps {
  
-@@ -35,6 +36,10 @@ bool CheckNewWebAppConflictsWithExistingInstallation(
+@@ -36,6 +37,10 @@ bool CheckNewWebAppConflictsWithExistingInstallation(
      const GURL& start_url,
      const ManifestId& manifest_id) {
    CHECK(browser_context);
@@ -117,7 +117,7 @@ index 22d44055007dcd0f1f5211bcb375115cb2bb6cdc..4fee10dcd583b29041ac7071f50673cd
    const AppId installing_app_id =
        web_app::GenerateAppIdFromManifestId(manifest_id);
 diff --git a/components/webapps/browser/BUILD.gn b/components/webapps/browser/BUILD.gn
-index b08a644bcfc21a5fda830097c71e9f856a36afae..34c7e199009f8d6937b6ce55b04501e88ff7e31a 100644
+index c7bb7e4c4857d0434afc36a3b0e57a9b6ac86965..7c78e7d69ce9a06872098e984183edcf63ee1212 100644
 --- a/components/webapps/browser/BUILD.gn
 +++ b/components/webapps/browser/BUILD.gn
 @@ -126,6 +126,7 @@ source_set("browser") {
@@ -129,10 +129,10 @@ index b08a644bcfc21a5fda830097c71e9f856a36afae..34c7e199009f8d6937b6ce55b04501e8
  
    public_deps = [
 diff --git a/components/webapps/browser/installable/installable_evaluator.cc b/components/webapps/browser/installable/installable_evaluator.cc
-index 6a7c2538f448890601afdd4192353501b69687bc..ed359570e2b53ff1967265807494ea4ea37e5fc6 100644
+index c162b36597fe01da4088401f92acf4ec0a300587..b995f166be29ef94390889f08620e52b83175a5a 100644
 --- a/components/webapps/browser/installable/installable_evaluator.cc
 +++ b/components/webapps/browser/installable/installable_evaluator.cc
-@@ -20,6 +20,7 @@
+@@ -22,6 +22,7 @@
  #include "third_party/blink/public/common/manifest/manifest_icon_selector.h"
  #include "third_party/blink/public/common/manifest/manifest_util.h"
  #include "third_party/blink/public/mojom/favicon/favicon_url.mojom.h"
@@ -140,7 +140,7 @@ index 6a7c2538f448890601afdd4192353501b69687bc..ed359570e2b53ff1967265807494ea4e
  
  namespace webapps {
  
-@@ -270,7 +271,10 @@ std::vector<InstallableStatusCode> InstallableEvaluator::CheckInstallability()
+@@ -269,7 +270,10 @@ std::vector<InstallableStatusCode> InstallableEvaluator::CheckInstallability()
  std::vector<InstallableStatusCode> InstallableEvaluator::CheckEligibility(
      content::WebContents* web_contents) const {
    std::vector<InstallableStatusCode> errors;

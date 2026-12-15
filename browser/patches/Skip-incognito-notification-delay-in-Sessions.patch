@@ -21,22 +21,22 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/notifications/BUILD.gn b/chrome/browser/notifications/BUILD.gn
-index db93a36d53d31736269edae2eb99c89a97f0ee67..05237448194a80707131f5bb269561bff68bf434 100644
+index e382933576deb541807a2a6426832953dbd6820b..01e38354e957ba25ec80a8def1c3f9f3b753673f 100644
 --- a/chrome/browser/notifications/BUILD.gn
 +++ b/chrome/browser/notifications/BUILD.gn
-@@ -218,6 +218,7 @@ source_set("impl") {
-     "//components/visibility_timer",
+@@ -215,6 +215,7 @@ source_set("impl") {
      "//ui/message_center",
+     "//ui/native_theme",
      "//ui/strings:ui_strings_grit",
 +    "//xrio/browser:session_context",
    ]
  
    if (is_android) {
 diff --git a/chrome/browser/notifications/notification_permission_context.cc b/chrome/browser/notifications/notification_permission_context.cc
-index 8158400ffd254bfe48867da269151467053a8a82..1bd27a4cdffadf60db83874351d3ecc990b1fd0d 100644
+index a2b8508b7e31392951a67d54dfeaa44f14d0fb8a..c2598470b5bd993a7a908d9fd263e199ce81e9ad 100644
 --- a/chrome/browser/notifications/notification_permission_context.cc
 +++ b/chrome/browser/notifications/notification_permission_context.cc
-@@ -33,6 +33,7 @@
+@@ -34,6 +34,7 @@
  #include "third_party/blink/public/common/permissions/permission_utils.h"
  #include "url/gurl.h"
  #include "url/origin.h"
@@ -44,7 +44,7 @@ index 8158400ffd254bfe48867da269151467053a8a82..1bd27a4cdffadf60db83874351d3ecc9
  
  #if BUILDFLAG(IS_ANDROID)
  #include "base/android/android_info.h"
-@@ -184,7 +185,10 @@ void NotificationPermissionContext::DecidePermission(
+@@ -195,7 +196,10 @@ void NotificationPermissionContext::DecidePermission(
    // INHERIT_IF_LESS_PERMISSIVE, and
    // PermissionMenuModel::PermissionMenuModel which prevents users from manually
    // allowing the permission.

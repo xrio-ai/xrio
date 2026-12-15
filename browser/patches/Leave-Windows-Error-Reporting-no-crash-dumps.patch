@@ -67,10 +67,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 34 insertions(+)
 
 diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
-index dd55730db9e4d90af42ff323ce5ace5f3c932208..636d8a1d126ca84eb0e11d29b2fa2fa80ee23ac2 100644
+index 24da747c09c3ed47a68bc2921a0b82e95d5a559b..882eede03b70e5178a3f85e200445a5464b63128 100644
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
-@@ -236,6 +236,7 @@ if (!is_android && !is_mac) {
+@@ -237,6 +237,7 @@ if (!is_android && !is_mac) {
          "//sandbox/policy",
          "//sandbox/policy/mojom",
          "//third_party/crashpad/crashpad/util",
@@ -87,12 +87,12 @@ index dd55730db9e4d90af42ff323ce5ace5f3c932208..636d8a1d126ca84eb0e11d29b2fa2fa8
  
      configs += [ "//build/config/win:delayloads" ]
 diff --git a/chrome/app/BUILD.gn b/chrome/app/BUILD.gn
-index eddd25c932ddba98c1a6985fc2810555c2463e45..974aa43290f364bd954c2c29fc2603a61ad07839 100644
+index 44867c782dbb8d2772ad1c2edb213e5e5de68161..c57b2dce6a0ff17b594bb26a1bb763d98662e319 100644
 --- a/chrome/app/BUILD.gn
 +++ b/chrome/app/BUILD.gn
-@@ -217,6 +217,7 @@ static_library("test_support") {
-       "//chrome/chrome_elf:test_stubs",
-       "//chrome/install_static:install_static_util",
+@@ -252,6 +252,7 @@ static_library("test_support") {
+       "//components/metrics:client_info",
+       "//components/version_info",
        "//sandbox/win:sandbox",
 +      "//xrio/common:windows_error_reporting_log",
      ]
@@ -137,7 +137,7 @@ index 5f9fa297f680b83b4c8757a56a928fc3380be1fb..4d221d86bc8179793920b26a9786bdd2
    enum class FiberStatus { kConvertFailed, kCreateFiberFailed, kSuccess };
    FiberStatus fiber_status = FiberStatus::kSuccess;
 diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
-index c6dfce70e64ea638269ef42597c219b920984f3d..52301665d39f6cf5d9a7628bd4de3db0a43bfe62 100644
+index 2a95c14be1b94fc7f4b2f8fd949c8aa215c4c6c9..d589bf6e8cf4826d3d9ac356435b44f8681fa058 100644
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
 @@ -117,6 +117,7 @@
@@ -148,7 +148,7 @@ index c6dfce70e64ea638269ef42597c219b920984f3d..52301665d39f6cf5d9a7628bd4de3db0
  #endif  // BUILDFLAG(IS_WIN)
  
  #if BUILDFLAG(IS_MAC)
-@@ -1740,6 +1741,9 @@ void ChromeMainDelegate::SandboxInitialized(const std::string& process_type) {
+@@ -1794,6 +1795,9 @@ void ChromeMainDelegate::SandboxInitialized(const std::string& process_type) {
  #if BUILDFLAG(IS_WIN)
    InitLogging(process_type);
    SuppressWindowsErrorDialogs();
@@ -159,10 +159,10 @@ index c6dfce70e64ea638269ef42597c219b920984f3d..52301665d39f6cf5d9a7628bd4de3db0
  
    // If this is a browser process, initialize the persistent histograms system
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index cd9afa77e4b29f3619d239c7177b61fb17079a34..a9f390b434288974937f8ff51d864295db84e943 100644
+index 08a130e88bca975c65935fc90222e5822c444dd9..c3cd0e6021d17bd77a229019bfff6bb4fd76394e 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3636,6 +3636,13 @@ test("content_unittests") {
+@@ -3694,6 +3694,13 @@ test("content_unittests") {
      }
    }
  

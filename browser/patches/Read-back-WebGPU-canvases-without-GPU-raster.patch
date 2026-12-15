@@ -37,10 +37,10 @@ Verified-By: tests/parity/SessionWebGpu.test.ts
  7 files changed, 97 insertions(+)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index e8adf7a8092b381ed00e2cf21d909795c613034b..8894411e4897a96663fbaa75faced75c9ae70cfd 100644
+index a73bcc54c4380a4912f586a2d5f6c0ad9a888162..826cd948f981a7fd0a8e3d3c9ab607f9e6e2bd5b 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3103,6 +3103,7 @@ test("content_unittests") {
+@@ -3147,6 +3147,7 @@ test("content_unittests") {
      "//xrio/gpu/image_limits_unittest.cc",
      "//xrio/gpu/linux_gl_unittest.cc",
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
@@ -48,7 +48,7 @@ index e8adf7a8092b381ed00e2cf21d909795c613034b..8894411e4897a96663fbaa75faced75c
      "//xrio/renderer/session_audio_tests.inc",
      "navigation_simulator_unittest.cc",
      "test_page_unittest.cc",
-@@ -3463,6 +3464,7 @@ test("content_unittests") {
+@@ -3510,6 +3511,7 @@ test("content_unittests") {
      "//xrio/common:windows_log10f",
      "//xrio/gpu:session_webgl",
      "//xrio/gpu:webgpu_on_software_gl",
@@ -69,18 +69,18 @@ index 616810a2a68bddc9fed7a47e7517ec5ed3752095..a430f5eac8eb0fceeef45358aa83c3b4
  
    if (use_dawn) {
 diff --git a/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.cc b/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.cc
-index bfdccb469768444012147ff347ecb30907d4bada..aa5e6c7693cc65e717c83299cd57de6798f40aef 100644
+index 72e633a3010d9d304b9000ca2eb924d69fbb05c4..5ef85c3f15a61c36dbaf7952aed3bd22daa6f189 100644
 --- a/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.cc
 +++ b/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.cc
-@@ -39,6 +39,7 @@
- #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
+@@ -41,6 +41,7 @@
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
  #include "third_party/skia/include/core/SkBitmap.h"
  #include "third_party/skia/include/core/SkImage.h"
 +#include "xrio/renderer/webgpu_canvas_readback.h"
  
  namespace blink {
  
-@@ -245,6 +246,10 @@ GPUCanvasContext::GetOrCreateCanvasNon2DResourceProvider() {
+@@ -275,6 +276,10 @@ GPUCanvasContext::GetOrCreateCanvasNon2DResourceProvider() {
  scoped_refptr<StaticBitmapImage>
  GPUCanvasContext::PaintRenderingResultsToSnapshot(
      SourceDrawingBuffer source_buffer) {
@@ -91,7 +91,7 @@ index bfdccb469768444012147ff347ecb30907d4bada..aa5e6c7693cc65e717c83299cd57de67
    if (!swap_buffers_) {
      return resource_provider_ ? resource_provider_->Snapshot() : nullptr;
    }
-@@ -300,6 +305,44 @@ GPUCanvasContext::PaintRenderingResultsToSnapshot(
+@@ -329,6 +334,44 @@ GPUCanvasContext::PaintRenderingResultsToSnapshot(
    return resource_provider->Snapshot();
  }
  
@@ -136,7 +136,7 @@ index bfdccb469768444012147ff347ecb30907d4bada..aa5e6c7693cc65e717c83299cd57de67
  bool GPUCanvasContext::CopyRenderingResultsToVideoFrame(
      WebGraphicsContext3DVideoFramePool* frame_pool,
      SourceDrawingBuffer src_buffer,
-@@ -1011,6 +1054,10 @@ bool GPUCanvasContext::CopyTextureToResourceProvider(
+@@ -1049,6 +1092,10 @@ std::optional<gpu::SyncToken> GPUCanvasContext::CopyTextureToSharedImage(
  
  scoped_refptr<StaticBitmapImage> GPUCanvasContext::SnapshotInternal(
      const wgpu::Texture& texture) const {
@@ -148,12 +148,12 @@ index bfdccb469768444012147ff347ecb30907d4bada..aa5e6c7693cc65e717c83299cd57de67
  
    // We tag the SharedImage inside the WebGPUImageProvider with display usages
 diff --git a/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h b/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h
-index dc897bdc4b9c45653a738ed39d78f0ef2381832f..d67c2e17af1b6366ef0be067a71c84ae4bbcd95a 100644
+index fc281fc25615c4b427d3d5d3ab427ed33fbc3588..70b868fb77c5c1f44fe662a645f2d12ae43f85dc 100644
 --- a/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h
 +++ b/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h
-@@ -135,6 +135,14 @@ class GPUCanvasContext : public ScriptWrappable,
-       const wgpu::Texture& texture,
-       CanvasNon2DResourceProvider* resource_provider) const;
+@@ -138,6 +138,14 @@ class GPUCanvasContext : public ScriptWrappable,
+       scoped_refptr<gpu::ClientSharedImage> dst_client_si,
+       const gpu::SyncToken& acquire_sync_token) const;
  
 +  // Where the renderer has no GPU raster context, as in a headless launch
 +  // where the GPU process runs no Skia, copies of the canvas read its texture
@@ -167,19 +167,19 @@ index dc897bdc4b9c45653a738ed39d78f0ef2381832f..d67c2e17af1b6366ef0be067a71c84ae
  
    viz::SharedImageFormat GetSharedImageFormat() const;
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index 770773afb28e09cb5939a785423bd21cc6001d7d..11e8869fdf49256682d99425f02dee881c77d11a 100644
+index 07d5df20b04c4fac655c16dfaa6df3a783914ae7..821c90324ea50076de5b73ffeb3a87985c480d5e 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1883,6 +1883,7 @@ component("platform") {
-     "//ui/gl:buildflags",
+@@ -1920,6 +1920,7 @@ component("platform") {
      "//ui/native_theme",
+     "//v8/src/inspector:inspector_headers",
      "//xrio/common:session_audio",
 +    "//xrio/renderer:webgpu_canvas_readback",
    ]
  
    if (has_zstd_compression) {
 diff --git a/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.cc b/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.cc
-index 86c882936137bf579737e4175b122c6904f5a710..d5b04969793d9f494d53508a30c97e8a766e0761 100644
+index 2a61fe46c5d4409c0f250d02f5c3566a152ce8ff..13a4fcd6cf7e22eaf788a2dc470beb8a727a3f2e 100644
 --- a/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.cc
 +++ b/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.cc
 @@ -16,13 +16,31 @@
@@ -219,10 +219,10 @@ index 86c882936137bf579737e4175b122c6904f5a710..d5b04969793d9f494d53508a30c97e8a
    }
    DestroyMappableBuffers();
 +  canvas_readback_.reset();
-   MarkContextLost();
  
-   // Destroy the WebGPU context.
-@@ -90,6 +109,14 @@ void DawnControlClientHolder::Destroy() {
+   // Disconnect the wire client synchronously so any trailing JavaScript that
+   // executes after `ContextDestroyed()` (e.g. in a frame that just removed
+@@ -97,6 +116,14 @@ void DawnControlClientHolder::Destroy() {
    }
  }
  
@@ -238,7 +238,7 @@ index 86c882936137bf579737e4175b122c6904f5a710..d5b04969793d9f494d53508a30c97e8a
  DawnControlClientHolder::GetContextProviderWeakPtr() const {
    if (!context_provider_) {
 diff --git a/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h b/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h
-index 697ba79b7af7ff02355fcebd5c281e31d8f3a7fe..44a63727ab3bb88f2f7186430f3a2addbbd4e416 100644
+index 9cb8b0596d139eb3221fee67704a95f36d78233d..219b5ad2118561ae4270a7b376de153f4ae643c9 100644
 --- a/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h
 +++ b/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h
 @@ -25,6 +25,10 @@ class SingleThreadTaskRunner;
@@ -252,7 +252,7 @@ index 697ba79b7af7ff02355fcebd5c281e31d8f3a7fe..44a63727ab3bb88f2f7186430f3a2add
  namespace blink {
  
  template <>
-@@ -92,6 +96,12 @@ class PLATFORM_EXPORT DawnControlClientHolder
+@@ -91,6 +95,12 @@ class PLATFORM_EXPORT DawnControlClientHolder
    void TrackMappableBuffer(const wgpu::Buffer& buffer);
    void UntrackMappableBuffer(const wgpu::Buffer& buffer);
  

@@ -22,6 +22,7 @@
 #include "base/values.h"
 #include "build/build_config.h"
 #include "components/embedder_support/user_agent_utils.h"
+#include "components/language/core/common/language_experiments.h"
 #include "components/version_info/version_info.h"
 #include "content/browser/devtools/devtools_session.h"
 #include "content/browser/devtools/devtools_agent_host_impl.h"
@@ -31,7 +32,6 @@
 #include "content/common/content_switches_internal.h"
 #include "content/common/features.h"
 #include "content/public/browser/devtools_agent_host.h"
-#include "content/public/browser/reduce_accept_language_utils.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
 #include "gpu/config/gpu_finch_features.h"
@@ -287,9 +287,10 @@ std::optional<std::string_view> ValidateLaunchApis() {
 }
 
 // A Session's graphics are presented over SwiftShader through ANGLE, which
-// headless Chrome names on the command line when the launch names no GL
-// implementation. Another one leaves pages no WebGL on a machine without a
-// GPU, and on one with a GPU would put that GPU under the Persona's values.
+// the driver names on the command line on Linux, since headless Chrome turns
+// the GPU off without a GL switch from Chromium 159. Another one leaves pages
+// no WebGL on a machine without a GPU, and on one with a GPU would put that
+// GPU under the Persona's values.
 std::optional<std::string_view> ValidateLaunchGraphics(const Persona& persona) {
   const auto& command_line = *base::CommandLine::ForCurrentProcess();
   if (command_line.HasSwitch(switches::kDisable3DAPIs) ||
@@ -786,9 +787,11 @@ void SessionContextHandler::CreateSessionContext(
         return;
       }
     }
-    const auto joined = base::JoinString(*language_list, ",");
-    if (content::ReduceAcceptLanguageUtils::GetLanguagesWithMaxCount(joined) !=
-        joined) {
+    // The limit language::GetLanguagesWithMaxCount cuts the list to.
+    const int max_count = language::kMaxAcceptLanguage.Get();
+    if (base::FeatureList::IsEnabled(language::kReduceAcceptLanguageCount) &&
+        max_count > 0 &&
+        language_list->size() > static_cast<size_t>(max_count)) {
       callback->sendFailure(Response::InvalidParams(
           "languages: exceeds the native language count limit"));
       return;

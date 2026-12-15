@@ -2,7 +2,7 @@
   "device": {
     "schemaVersion": 1,
     "id": "desktop-uhd630-cfl-1080p-debian13",
-    "browserVersion": "156.0.8078.80",
+    "browserVersion": "159.0.8154.59",
     "operatingSystem": {
       "name": "linux",
       "platformVersion": "",
@@ -105,14 +105,14 @@
       "covers": [
         "hardware"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/content/browser/cpu_performance/cpu_performance.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/content/browser/cpu_performance/cpu_performance.cc"
     },
     {
       "kind": "documented",
       "covers": [
         "hardware"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/third_party/blink/common/device_memory/approximated_device_memory.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/third_party/blink/common/device_memory/approximated_device_memory.cc"
     },
     {
       "kind": "measured",
@@ -281,7 +281,7 @@
       "covers": [
         "display.identity"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/ozone/platform/wayland/host/wayland_screen.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/ui/ozone/platform/wayland/host/wayland_screen.cc"
     },
     {
       "kind": "judged",

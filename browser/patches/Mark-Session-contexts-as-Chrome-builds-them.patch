@@ -20,10 +20,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 6 insertions(+)
 
 diff --git a/chrome/browser/profiles/BUILD.gn b/chrome/browser/profiles/BUILD.gn
-index 1c4ee4ac17e827a18dbb363f61aea886b5487bd2..fddfa320e4cf8531e8dd5e51b68bbf80c8e5f57d 100644
+index b4ba2767a973db62482bdae5c46f6767d24df25b..ef1ee824a653a1f57b0242ba2386e9c27e6cfdb5 100644
 --- a/chrome/browser/profiles/BUILD.gn
 +++ b/chrome/browser/profiles/BUILD.gn
-@@ -154,6 +154,7 @@ source_set("misc") {
+@@ -158,6 +158,7 @@ source_set("misc") {
      "//net",
      "//sql",
      "//ui/base",
@@ -32,10 +32,10 @@ index 1c4ee4ac17e827a18dbb363f61aea886b5487bd2..fddfa320e4cf8531e8dd5e51b68bbf80
  
    if (is_android) {
 diff --git a/chrome/browser/profiles/off_the_record_profile_impl.cc b/chrome/browser/profiles/off_the_record_profile_impl.cc
-index 21cb081cd448202654444cd4cafebfa91c68e763..4db9b3eabb8dcd37a3eefc734f00e1faf785ac15 100644
+index 3fe22ff4442d17fde2e0f569d0664671202475aa..9e6a29da683b10cb8ac179767d436780fbfee832 100644
 --- a/chrome/browser/profiles/off_the_record_profile_impl.cc
 +++ b/chrome/browser/profiles/off_the_record_profile_impl.cc
-@@ -90,6 +90,7 @@
+@@ -91,6 +91,7 @@
  #include "media/capabilities/in_memory_video_decode_stats_db_impl.h"
  #include "media/mojo/services/video_decode_perf_history.h"
  #include "net/http/transport_security_state.h"
@@ -43,7 +43,7 @@ index 21cb081cd448202654444cd4cafebfa91c68e763..4db9b3eabb8dcd37a3eefc734f00e1fa
  
  #if BUILDFLAG(IS_ANDROID)
  #include "components/prefs/scoped_user_pref_update.h"
-@@ -175,6 +176,10 @@ OffTheRecordProfileImpl::OffTheRecordProfileImpl(
+@@ -178,6 +179,10 @@ OffTheRecordProfileImpl::OffTheRecordProfileImpl(
    }
  
    if (otr_profile_id.IsDevTools()) {

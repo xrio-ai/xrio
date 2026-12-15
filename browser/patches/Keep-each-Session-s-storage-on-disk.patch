@@ -46,10 +46,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  13 files changed, 49 insertions(+), 14 deletions(-)
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index e1444347f40914f309b8fac2b946e90b5b275fbc..936de742be675b8924fb7d89b5fdd5a503e1cf09 100644
+index c8a4aca3d64e5b25a085f00ea0346bffb4bf4d0a..213c55f5e4a530f237a9892c16bc22a65b9bb459 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1265,6 +1265,7 @@ source_set("core") {
+@@ -1453,6 +1453,7 @@ source_set("core") {
      "//ui/webui/tracked_element",
      "//xrio/browser:field_trial_state",
      "//xrio/browser:input_preferences",
@@ -58,10 +58,10 @@ index e1444347f40914f309b8fac2b946e90b5b275fbc..936de742be675b8924fb7d89b5fdd5a5
    ]
  
 diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
-index b2619baa8f61dfc4699a27f17e44fc4a94dd94f7..bc24be76462d7266b82a894154773f284438a53d 100644
+index 41b28743dfe526afd45efe1dda643e3750b28a11..288d0d9158277443befdad308e4fa21d536d5f78 100644
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
-@@ -145,6 +145,7 @@
+@@ -146,6 +146,7 @@
  #include "ui/base/l10n/l10n_util.h"
  #include "ui/color/color_provider_manager.h"
  #include "ui/gl/gl_switches.h"
@@ -69,7 +69,7 @@ index b2619baa8f61dfc4699a27f17e44fc4a94dd94f7..bc24be76462d7266b82a894154773f28
  
  // Per-platform #include blocks, in alphabetical order.
  
-@@ -2162,6 +2163,11 @@ int ChromeBrowserMainParts::PreMainMessageLoopRunImpl() {
+@@ -2196,6 +2197,11 @@ int ChromeBrowserMainParts::PreMainMessageLoopRunImpl() {
    // is no main loop yet.
    browser_process_->profile_manager()->UnblockAsyncLoading();
  
@@ -82,10 +82,10 @@ index b2619baa8f61dfc4699a27f17e44fc4a94dd94f7..bc24be76462d7266b82a894154773f28
  
  #if BUILDFLAG(ENABLE_DOWNGRADE_PROCESSING)
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index d89a0d9ea2459eddfa5acc4e7cdfb4740e905493..c9744cd84929144f39223558a143202d574d6ee3 100644
+index fd6a84ae349f3587fe05cb3a3ed4fe8f7af3e3ab..7e273a871adbc4fbeafa6f5bce6d32db15721ce0 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -460,6 +460,7 @@
+@@ -478,6 +478,7 @@
  #include "xrio/browser/input_preferences.h"
  #include "url/third_party/mozilla/url_parse.h"
  #include "url/url_constants.h"
@@ -93,7 +93,7 @@ index d89a0d9ea2459eddfa5acc4e7cdfb4740e905493..c9744cd84929144f39223558a143202d
  #include "xrio/browser/session_settings.h"
  
  #if BUILDFLAG(IS_WIN)
-@@ -3907,6 +3908,10 @@ ChromeContentBrowserClient::GetGeneratedCodeCacheSettings(
+@@ -3957,6 +3958,10 @@ ChromeContentBrowserClient::GetGeneratedCodeCacheSettings(
        cache_path = disk_cache_dir.Append(cache_path.BaseName());
      }
    }
@@ -105,10 +105,10 @@ index d89a0d9ea2459eddfa5acc4e7cdfb4740e905493..c9744cd84929144f39223558a143202d
  }
  
 diff --git a/chrome/browser/net/BUILD.gn b/chrome/browser/net/BUILD.gn
-index ad8bf42b63e6151853bf475bdee0893ff5bca927..a88333c53561e53c70ad58f021ba128fd7941fc3 100644
+index d6361372df16f76e0073f3cc2561551647a9c616..08ac79f2518baf08d37ac89776339c8f9b7a74ed 100644
 --- a/chrome/browser/net/BUILD.gn
 +++ b/chrome/browser/net/BUILD.gn
-@@ -218,6 +218,7 @@ source_set("impl") {
+@@ -227,6 +227,7 @@ source_set("impl") {
      "//sandbox/policy",
      "//services/network:network_service",
      "//services/strings",
@@ -117,10 +117,10 @@ index ad8bf42b63e6151853bf475bdee0893ff5bca927..a88333c53561e53c70ad58f021ba128f
  
    if (enable_extensions_core) {
 diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
-index c908efe4281a0fd18c4e7d75be06ee0c99973755..28c262387a69116154ab69ba8fab1a3f29292e8b 100644
+index e6e3c3a47e47f7ab3e155635062b7a16ea3b1b86..575ee722c28ff86afd36ad29e529e1d02e9295e2 100644
 --- a/chrome/browser/net/profile_network_context_service.cc
 +++ b/chrome/browser/net/profile_network_context_service.cc
-@@ -99,6 +99,7 @@
+@@ -100,6 +100,7 @@
  #include "services/network/public/mojom/network_context.mojom.h"
  #include "services/network/public/mojom/network_service.mojom.h"
  #include "third_party/blink/public/common/features.h"
@@ -128,7 +128,7 @@ index c908efe4281a0fd18c4e7d75be06ee0c99973755..28c262387a69116154ab69ba8fab1a3f
  #include "xrio/browser/session_settings.h"
  
  #if BUILDFLAG(IS_CHROMEOS)
-@@ -1340,7 +1341,8 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+@@ -1345,7 +1346,8 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
    TRACE_EVENT0(
        "startup",
        "ProfileNetworkContextService::ConfigureNetworkContextParamsInternal");
@@ -138,7 +138,7 @@ index c908efe4281a0fd18c4e7d75be06ee0c99973755..28c262387a69116154ab69ba8fab1a3f
      in_memory = true;
    }
    base::FilePath path(GetPartitionPath(relative_partition_path));
-@@ -1390,6 +1392,10 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+@@ -1395,6 +1397,10 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
      if (!disk_cache_dir.empty()) {
        base_cache_path = disk_cache_dir.Append(base_cache_path.BaseName());
      }
@@ -149,7 +149,7 @@ index c908efe4281a0fd18c4e7d75be06ee0c99973755..28c262387a69116154ab69ba8fab1a3f
      const int disk_cache_size = local_state->GetInteger(prefs::kDiskCacheSize);
      network_context_params->http_cache_max_size = disk_cache_size;
      if (disk_cache_size > 0) {
-@@ -1621,7 +1627,7 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+@@ -1626,7 +1632,7 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
  
  base::FilePath ProfileNetworkContextService::GetPartitionPath(
      const base::FilePath& relative_partition_path) {
@@ -159,10 +159,10 @@ index c908efe4281a0fd18c4e7d75be06ee0c99973755..28c262387a69116154ab69ba8fab1a3f
      path = path.Append(relative_partition_path);
    }
 diff --git a/content/BUILD.gn b/content/BUILD.gn
-index cebc556587efb681906437c6ec07f5ef883c9c4a..1cda87e930a514252646f0505118ae4aa26a0eda 100644
+index 7003446f0ed1f9af5f20d153ee3fdba7de12ffda..2bfcce7b472b7237dba71e3ba5fb5d9b0b5f8bd5 100644
 --- a/content/BUILD.gn
 +++ b/content/BUILD.gn
-@@ -103,9 +103,10 @@ grit("content_resources") {
+@@ -102,9 +102,10 @@ grit("content_resources") {
  # This target exists to "hold" the content_export header so we can do proper
  # inclusion testing of it.
  source_set("export") {
@@ -175,10 +175,10 @@ index cebc556587efb681906437c6ec07f5ef883c9c4a..1cda87e930a514252646f0505118ae4a
    ]
    sources = [ "common/content_export.h" ]
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index d81658e4f3b87d10008167cf0797755fe11b1a9c..88486f60de1e5cc24f25969c535057419b31f026 100644
+index ca97b36519fe43844a31373b1c2c3d7fee7196e8..3d7aad9140020e88f5c81a11416ce0aa1ce4d3a1 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -399,6 +399,7 @@ source_set("browser") {
+@@ -413,6 +413,7 @@ source_set("browser") {
      "//ui/base/mojom:ui_base_types",
      "//xrio/browser:proxy_lookup",
      "//xrio/browser:session_battery",
@@ -186,7 +186,7 @@ index d81658e4f3b87d10008167cf0797755fe11b1a9c..88486f60de1e5cc24f25969c53505741
      "//xrio/browser:session_media",
      "//xrio/browser:session_settings",
      "//xrio/common:persona",
-@@ -2400,6 +2401,7 @@ source_set("browser") {
+@@ -2423,6 +2424,7 @@ source_set("browser") {
  
    # A public browser dependency would cycle back to this implementation.
    sources += [
@@ -239,7 +239,7 @@ index 3dd15f65f7847ee3c2c2cf062f007bd194010719..6977f1fde5f3e26d523f692a2fa1270c
                           std::move(file_task_runner)));
      }
 diff --git a/content/browser/browser_context.cc b/content/browser/browser_context.cc
-index a934630c6ef0de75dd175ec0cbedb4bfb12f797d..50054e37e7fe8f122d6cfa91ed1e94c89d3ae010 100644
+index ef1e76c8b91238f7025ab925e7f34146e149bfa3..3689e9f4233686d734d7effb8f32e0df00d2897e 100644
 --- a/content/browser/browser_context.cc
 +++ b/content/browser/browser_context.cc
 @@ -70,6 +70,7 @@
@@ -250,7 +250,7 @@ index a934630c6ef0de75dd175ec0cbedb4bfb12f797d..50054e37e7fe8f122d6cfa91ed1e94c8
  
  namespace content {
  
-@@ -144,7 +145,8 @@ StoragePartition* BrowserContext::GetStoragePartition(
+@@ -146,7 +147,8 @@ StoragePartition* BrowserContext::GetStoragePartition(
  StoragePartition* BrowserContext::GetStoragePartition(
      const StoragePartitionConfig& storage_partition_config,
      bool can_create) {
@@ -261,10 +261,10 @@ index a934630c6ef0de75dd175ec0cbedb4bfb12f797d..50054e37e7fe8f122d6cfa91ed1e94c8
      CHECK(storage_partition_config.in_memory());
    }
 diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
-index 8efd6fe771b3922b76071aa9d97b42044ab72280..66b95b01b4065c15c0f4743612ef4a3fdbbda2dd 100644
+index 5866d697034d2a2ac2c4d50ca3fd06ea9a6ac92a..dc8b69c667c94131cd100cc48ab2db313c26b593 100644
 --- a/content/browser/storage_partition_impl.cc
 +++ b/content/browser/storage_partition_impl.cc
-@@ -166,6 +166,7 @@
+@@ -169,6 +169,7 @@
  #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-shared.h"
  #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
  #include "url/scheme_host_port.h"
@@ -272,7 +272,7 @@ index 8efd6fe771b3922b76071aa9d97b42044ab72280..66b95b01b4065c15c0f4743612ef4a3f
  
  #if BUILDFLAG(IS_ANDROID)
  #include "content/public/browser/android/java_interfaces.h"
-@@ -1383,8 +1384,9 @@ std::unique_ptr<StoragePartitionImpl> StoragePartitionImpl::Create(
+@@ -1379,8 +1380,9 @@ std::unique_ptr<StoragePartitionImpl> StoragePartitionImpl::Create(
              !BrowserThread::IsThreadInitialized(BrowserThread::UI),
          base::NotFatalUntil::M159);
  
@@ -283,7 +283,7 @@ index 8efd6fe771b3922b76071aa9d97b42044ab72280..66b95b01b4065c15c0f4743612ef4a3f
  
    return base::WrapUnique(new StoragePartitionImpl(
        context, config, partition_path, relative_partition_path,
-@@ -3373,7 +3375,7 @@ std::optional<base::FilePath> StoragePartitionImpl::GetStoragePartitionPath()
+@@ -3426,7 +3428,7 @@ std::optional<base::FilePath> StoragePartitionImpl::GetStoragePartitionPath()
    if (is_in_memory()) {
      return std::nullopt;
    }
@@ -292,7 +292,7 @@ index 8efd6fe771b3922b76071aa9d97b42044ab72280..66b95b01b4065c15c0f4743612ef4a3f
  }
  
  // static
-@@ -3488,7 +3490,7 @@ void StoragePartitionImpl::GetQuotaSettings(
+@@ -3540,7 +3542,7 @@ void StoragePartitionImpl::GetQuotaSettings(
    }
  
    storage::GetNominalDynamicSettings(
@@ -302,10 +302,10 @@ index 8efd6fe771b3922b76071aa9d97b42044ab72280..66b95b01b4065c15c0f4743612ef4a3f
  }
  
 diff --git a/content/public/browser/BUILD.gn b/content/public/browser/BUILD.gn
-index 790d6657077abd23c475e8570668b24c5ca7729b..b19663db05334337f8358442c239166a576eb602 100644
+index 08510753e671aefae3e57b11b25ef7de999a68c5..2cbae3f2a817a54a928e11b690a2b82ff03ab5a4 100644
 --- a/content/public/browser/BUILD.gn
 +++ b/content/public/browser/BUILD.gn
-@@ -657,6 +657,7 @@ source_set("browser_sources") {
+@@ -655,6 +655,7 @@ source_set("browser_sources") {
      "//ui/events",
      "//ui/gl",
      "//ui/shell_dialogs",
@@ -348,10 +348,10 @@ index 794f4ba30701e304ca289d0e8148929b6261db4b..df3e0615cc5f62f37615a7dc7b01a8c7
  
  StoragePartitionConfig::StoragePartitionConfig(
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index c5dd7aeb081fb6627b76407ab09fb10e85242593..6152d92d8e58a1ce445d694b8a204e076e29d033 100644
+index a48a5015447e6bf6b698b688c1586183bc12b8de..4f0dd300bbacda122b30c118252bfb8f32a34132 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3090,6 +3090,7 @@ test("content_unittests") {
+@@ -3134,6 +3134,7 @@ test("content_unittests") {
      "//xrio/browser/session_media_unittest.cc",
      "//xrio/browser/session_preferences_unittest.cc",
      "//xrio/browser/session_speech_tests.inc",
@@ -359,7 +359,7 @@ index c5dd7aeb081fb6627b76407ab09fb10e85242593..6152d92d8e58a1ce445d694b8a204e07
      "//xrio/browser/session_voices_tests.inc",
      "//xrio/browser/session_window_tests.inc",
      "//xrio/common/session_graphics_unittest.cc",
-@@ -3438,6 +3439,7 @@ test("content_unittests") {
+@@ -3485,6 +3486,7 @@ test("content_unittests") {
      "//ui/webui:test_support",
      "//url",
      "//xrio/browser:field_trial_state",

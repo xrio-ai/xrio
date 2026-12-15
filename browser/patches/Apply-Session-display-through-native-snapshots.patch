@@ -15,10 +15,10 @@ Verified-By: tests/parity/SessionDisplay.test.ts
  2 files changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
-index 6802dc4c6e66ab81951c8308b5e221a4252edea7..700f8be9d85cc4d2aed4201cbc0cb926938d2260 100644
+index e302e3f07c08080133a0b4d4b196686f5515955c..4037d794fa80e1bba0e081f9d3696865bc5f0f43 100644
 --- a/content/browser/client_hints/client_hints.cc
 +++ b/content/browser/client_hints/client_hints.cc
-@@ -259,7 +259,8 @@ void AddDPRHeader(net::HttpRequestHeaders* headers,
+@@ -258,7 +258,8 @@ void AddDPRHeader(net::HttpRequestHeaders* headers,
                    bool use_deprecated_version = false) {
    CHECK(headers, base::NotFatalUntil::M160);
    CHECK(context, base::NotFatalUntil::M160);
@@ -29,10 +29,10 @@ index 6802dc4c6e66ab81951c8308b5e221a4252edea7..700f8be9d85cc4d2aed4201cbc0cb926
    SetHeaderToDouble(headers,
                      use_deprecated_version ? WebClientHintsType::kDpr_DEPRECATED
 diff --git a/content/browser/renderer_host/render_widget_host_view_base.cc b/content/browser/renderer_host/render_widget_host_view_base.cc
-index 0e173defd6266a884ce6704b8f1bdfbd3c1183bd..0d8273453f63d96dde0f3d67fb249b3659656272 100644
+index bf8351302045e233b73960d0fda6293a7e8a02cc..4b874b5cdfb6320cb82ce4fdaff91cc54d60154f 100644
 --- a/content/browser/renderer_host/render_widget_host_view_base.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_base.cc
-@@ -57,6 +57,7 @@
+@@ -58,6 +58,7 @@
  #include "ui/gfx/geometry/point_conversions.h"
  #include "ui/gfx/geometry/size_conversions.h"
  #include "ui/gfx/geometry/size_f.h"
@@ -40,7 +40,7 @@ index 0e173defd6266a884ce6704b8f1bdfbd3c1183bd..0d8273453f63d96dde0f3d67fb249b36
  
  #if BUILDFLAG(IS_OZONE)
  #include "ui/ozone/public/ozone_platform.h"
-@@ -988,6 +989,10 @@ display::ScreenInfos RenderWidgetHostViewBase::GetNewScreenInfosForUpdate() {
+@@ -1038,6 +1039,10 @@ display::ScreenInfos RenderWidgetHostViewBase::GetNewScreenInfosForUpdate() {
    // display.
    screen_infos.system_cursor_size = system_cursor_size_;
  

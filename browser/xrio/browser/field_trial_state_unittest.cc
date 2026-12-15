@@ -10,7 +10,6 @@
 #include "base/metrics/field_trial.h"
 #include "base/strings/string_split.h"
 #include "base/test/scoped_feature_list.h"
-#include "components/attribution_reporting/features.h"
 #include "services/network/public/cpp/features.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
@@ -47,20 +46,9 @@ class FieldTrialStateTest : public testing::Test {
 
 TEST_F(FieldTrialStateTest, PresentsChromeStableState) {
   Present();
-  EXPECT_FALSE(
-      base::FeatureList::IsEnabled(blink::features::kAdInterestGroupAPI));
-  EXPECT_FALSE(base::FeatureList::IsEnabled(blink::features::kFledge));
-  EXPECT_FALSE(base::FeatureList::IsEnabled(network::features::kBrowsingTopics));
-  EXPECT_FALSE(base::FeatureList::IsEnabled(
-      attribution_reporting::features::kConversionMeasurement));
-  EXPECT_FALSE(
-      base::FeatureList::IsEnabled(blink::features::kXMLRustForNonXslt));
-  EXPECT_TRUE(base::FeatureList::IsEnabled(
-      blink::features::kRestrictBackgroundFetchFromServiceWorker));
-  EXPECT_EQ(
-      Entries(blink::features::kBackgroundFetchFromServiceWorkerAllowListStr
-                  .GetWithoutCache()),
-      18u);
+  EXPECT_FALSE(base::FeatureList::IsEnabled(blink::features::kFencedFrames));
+  EXPECT_TRUE(
+      base::FeatureList::IsEnabled(blink::features::kGlobalPrivacyControlApi));
   EXPECT_TRUE(
       base::FeatureList::IsEnabled(network::features::kDeprecateUnload));
   EXPECT_TRUE(base::FeatureList::IsEnabled(
@@ -75,12 +63,12 @@ TEST_F(FieldTrialStateTest, PresentsChromeStableState) {
 }
 
 TEST_F(FieldTrialStateTest, LaunchSwitchesKeepPrecedence) {
-  Present("XMLRustForNonXslt", "DeprecateUnload");
-  EXPECT_TRUE(
-      base::FeatureList::IsEnabled(blink::features::kXMLRustForNonXslt));
+  Present("FencedFrames", "DeprecateUnload");
+  EXPECT_TRUE(base::FeatureList::IsEnabled(blink::features::kFencedFrames));
   EXPECT_FALSE(
       base::FeatureList::IsEnabled(network::features::kDeprecateUnload));
-  EXPECT_FALSE(base::FeatureList::IsEnabled(blink::features::kFledge));
+  EXPECT_TRUE(
+      base::FeatureList::IsEnabled(blink::features::kGlobalPrivacyControlApi));
   EXPECT_EQ(
       Entries(network::features::kDeprecateUnloadAllowlist.GetWithoutCache()),
       64u);

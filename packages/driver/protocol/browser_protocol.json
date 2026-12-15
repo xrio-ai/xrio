@@ -1876,7 +1876,8 @@
                         "FormModelContextMissingToolName",
                         "FormModelContextMissingToolDescription",
                         "FormModelContextRequiredParameterMissingName",
-                        "FormModelContextParameterMissingName"
+                        "FormModelContextParameterMissingName",
+                        "GeolocationPromptWithoutUserGesture"
                     ]
                 },
                 {
@@ -2975,7 +2976,7 @@
             "commands": [
                 {
                     "name": "trigger",
-                    "description": "Trigger autofill on a form identified by the fieldId.\nIf the field and related form cannot be autofilled, returns an error.",
+                    "description": "Trigger autofill on a form identified by the fieldId.\nIf the field and related form cannot be autofilled, returns an error.\nReturns once the values have been applied to the form fields.",
                     "parameters": [
                         {
                             "name": "fieldId",
@@ -3762,7 +3763,6 @@
                         "smartCard",
                         "speakerSelection",
                         "storageAccess",
-                        "topLevelStorageAccess",
                         "videoCapture",
                         "vr",
                         "wakeLockScreen",
@@ -4087,7 +4087,7 @@
                     "parameters": [
                         {
                             "name": "deviceId",
-                            "description": "Required non-empty identifier for the mock camera. This is mapped to an\ninternal virtual-device identifier and is not the MediaDeviceInfo.deviceId\nexposed to the page.",
+                            "description": "Required non-empty identifier for the mock camera within the current\nDevTools session. Different sessions can use the same identifier\nwithout replacing each other's cameras. This is not the\nMediaDeviceInfo.deviceId exposed to the page.",
                             "type": "string"
                         }
                     ]
@@ -5987,6 +5987,23 @@
                             "name": "forced",
                             "description": "Boolean indicating if this is on or off.",
                             "type": "boolean"
+                        }
+                    ]
+                },
+                {
+                    "name": "forcePositionTryOption",
+                    "description": "Forces a position-try option for the given node.",
+                    "parameters": [
+                        {
+                            "name": "nodeId",
+                            "description": "The element id for which to force the position-try option.",
+                            "$ref": "DOM.NodeId"
+                        },
+                        {
+                            "name": "index",
+                            "description": "The 1-based index of the position-try fallback option, 0 for base position (no fallback),\nor omitted to clear the forced state.",
+                            "optional": true,
+                            "type": "integer"
                         }
                     ]
                 },
@@ -13552,6 +13569,7 @@
                 {
                     "name": "resolveBlob",
                     "description": "Return UUID of Blob object specified by a remote object id.",
+                    "deprecated": true,
                     "parameters": [
                         {
                             "name": "objectId",
@@ -18328,7 +18346,8 @@
                         "PreProvisionedKeyAccessNotGranted",
                         "PreProvisionedKeyNotFound",
                         "AttestationCertificationError",
-                        "AttestationSigningError"
+                        "AttestationSigningError",
+                        "FederatedRegistrationRedirected"
                     ]
                 },
                 {
@@ -18406,7 +18425,8 @@
                                 "SigningQuotaExceeded",
                                 "RefreshedAsWaiter",
                                 "TransientSigningError",
-                                "InScopeRefreshNotYetNeeded"
+                                "InScopeRefreshNotYetNeeded",
+                                "Canceled"
                             ]
                         },
                         {
@@ -19438,6 +19458,13 @@
                             "name": "encodedDataLength",
                             "description": "Total number of bytes received for this request.",
                             "type": "number"
+                        },
+                        {
+                            "name": "encodedBodyLength",
+                            "description": "Size of the response body before removing content encodings.\nIncludes cached bodies, but excludes headers and transfer framing.",
+                            "experimental": true,
+                            "optional": true,
+                            "type": "number"
                         }
                     ]
                 },
@@ -19969,6 +19996,13 @@
                         },
                         {
                             "name": "IPAddress",
+                            "description": "Multicast group address.",
+                            "type": "string"
+                        },
+                        {
+                            "name": "sourceAddress",
+                            "description": "Source address of a source-specific multicast (SSM) membership. Absent\nfor any-source multicast (ASM) memberships.",
+                            "optional": true,
                             "type": "string"
                         }
                     ]
@@ -19983,6 +20017,13 @@
                         },
                         {
                             "name": "IPAddress",
+                            "description": "Multicast group address.",
+                            "type": "string"
+                        },
+                        {
+                            "name": "sourceAddress",
+                            "description": "Source address of a source-specific multicast (SSM) membership. Absent\nfor any-source multicast (ASM) memberships.",
+                            "optional": true,
                             "type": "string"
                         }
                     ]
@@ -22040,7 +22081,6 @@
                         "autofill",
                         "autoplay",
                         "bluetooth",
-                        "browsing-topics",
                         "camera",
                         "captured-surface-control",
                         "ch-dpr",
@@ -22094,7 +22134,6 @@
                         "hid",
                         "identity-credentials-get",
                         "idle-detection",
-                        "interest-cohort",
                         "keyboard-map",
                         "language-detector",
                         "language-model",
@@ -22118,9 +22157,8 @@
                         "publickey-credentials-remote-client-data-json",
                         "rewriter",
                         "screen-wake-lock",
+                        "semantic-embedder",
                         "serial",
-                        "shared-storage",
-                        "shared-storage-select-url",
                         "smart-card",
                         "speaker-selection",
                         "storage-access",
@@ -22129,6 +22167,7 @@
                         "sync-xhr",
                         "tools",
                         "translator",
+                        "unbounded-element",
                         "unload",
                         "usb",
                         "usb-unrestricted",
@@ -24004,6 +24043,26 @@
                     ]
                 },
                 {
+                    "name": "getSpellCheckCustomDictionary",
+                    "description": "Returns the words that the frame's document added to its spell check custom\ndictionary with `document.spellCheckCustomDictionary.addWords()`, sorted.\nPage script cannot read the dictionary back; this lets developers inspect\nit.",
+                    "experimental": true,
+                    "parameters": [
+                        {
+                            "name": "frameId",
+                            "$ref": "FrameId"
+                        }
+                    ],
+                    "returns": [
+                        {
+                            "name": "words",
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    ]
+                },
+                {
                     "name": "getFrameTree",
                     "description": "Returns present frame tree structure.",
                     "returns": [
@@ -24817,6 +24876,17 @@
                             "description": "Maximum frame rate in frames per second.",
                             "optional": true,
                             "type": "integer"
+                        },
+                        {
+                            "name": "captureArea",
+                            "description": "The area to record. Defaults to `target`.",
+                            "experimental": true,
+                            "optional": true,
+                            "type": "string",
+                            "enum": [
+                                "target",
+                                "browserWindow"
+                            ]
                         }
                     ],
                     "returns": [
@@ -25012,6 +25082,19 @@
                             "name": "content",
                             "description": "The annotated page content as a base64 encoded protobuf.\nThe format is defined by the `AnnotatedPageContent` message in\ncomponents/optimization_guide/proto/features/common_quality_data.proto (Encoded as a base64 string when passed over JSON)",
                             "type": "string"
+                        }
+                    ]
+                },
+                {
+                    "name": "setInputVisualization",
+                    "description": "Configures input visualization on the page.",
+                    "experimental": true,
+                    "parameters": [
+                        {
+                            "name": "clicks",
+                            "description": "Whether to enable click visualization.",
+                            "optional": true,
+                            "type": "boolean"
                         }
                     ]
                 }
@@ -26059,7 +26142,8 @@
                         "BrowsingDataRemoved",
                         "PrerenderHostReused",
                         "FormSubmitWhenPrerendering",
-                        "CrossDocumentRestart"
+                        "CrossDocumentRestart",
+                        "PrefetchFailedCrossOriginSubframe"
                     ]
                 },
                 {
@@ -30922,10 +31006,20 @@
                     ]
                 },
                 {
+                    "id": "ToolId",
+                    "description": "Unique identifier of a registered tool. A new identifier is created every time a tool is registered, so a tool that\nis unregistered and then registered again under the same name gets a different identifier. Clients should treat it\nas an opaque string.",
+                    "type": "string"
+                },
+                {
                     "id": "Tool",
                     "description": "Definition of a tool that can be invoked.",
                     "type": "object",
                     "properties": [
+                        {
+                            "name": "toolId",
+                            "description": "Tool identifier.",
+                            "$ref": "ToolId"
+                        },
                         {
                             "name": "name",
                             "description": "Tool name.",
@@ -30939,6 +31033,12 @@
                         {
                             "name": "inputSchema",
                             "description": "Schema for the tool's input parameters.",
+                            "optional": true,
+                            "type": "object"
+                        },
+                        {
+                            "name": "outputSchema",
+                            "description": "Schema for the tool's output structure.",
                             "optional": true,
                             "type": "object"
                         },
@@ -30973,6 +31073,11 @@
                     "type": "object",
                     "properties": [
                         {
+                            "name": "toolId",
+                            "description": "Identifier of the removed tool.",
+                            "$ref": "ToolId"
+                        },
+                        {
                             "name": "name",
                             "description": "Tool name.",
                             "type": "string"
@@ -30996,7 +31101,7 @@
                 },
                 {
                     "name": "invokeTool",
-                    "description": "Invokes a registered tool.",
+                    "description": "Invokes a registered tool. Exactly one of `toolId` and `toolName` must be specified; the command fails if both or\nneither are.",
                     "parameters": [
                         {
                             "name": "frameId",
@@ -31004,8 +31109,16 @@
                             "$ref": "Page.FrameId"
                         },
                         {
+                            "name": "toolId",
+                            "description": "Identifier of the tool to invoke, as reported in `Tool.toolId`. Invokes exactly that tool, and fails if it is no\nlonger registered, even if a different tool has since been registered under the same name.",
+                            "optional": true,
+                            "$ref": "ToolId"
+                        },
+                        {
                             "name": "toolName",
-                            "description": "Name of the tool to invoke.",
+                            "description": "Name of the tool to invoke. Deprecated: invokes whichever tool is registered under this name when the command\nis handled, which may not be the tool the client observed if the page has since replaced it. Use `toolId`\ninstead.",
+                            "deprecated": true,
+                            "optional": true,
                             "type": "string"
                         },
                         {
@@ -31068,11 +31181,6 @@
                     "description": "Event fired when a tool invocation starts.",
                     "parameters": [
                         {
-                            "name": "toolName",
-                            "description": "Name of the tool to invoke.",
-                            "type": "string"
-                        },
-                        {
                             "name": "frameId",
                             "description": "Frame id",
                             "$ref": "Page.FrameId"
@@ -31086,6 +31194,18 @@
                             "name": "input",
                             "description": "The input parameters used for the invocation.",
                             "type": "string"
+                        },
+                        {
+                            "name": "toolName",
+                            "description": "Name of the tool to invoke. Missing if the tool was invoked by its identifier, but could not be found (e.g.,\nit was already unregistered), so its name could not be recovered.",
+                            "optional": true,
+                            "type": "string"
+                        },
+                        {
+                            "name": "toolId",
+                            "description": "Identifier of the tool to invoke. Missing if the tool was invoked by name, but could not be found, so its\nidentifier could not be recovered.",
+                            "optional": true,
+                            "$ref": "ToolId"
                         }
                     ]
                 },

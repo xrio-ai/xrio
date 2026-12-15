@@ -18,10 +18,10 @@ Verified-By: tests/persona/Battery.test.ts; content_unittests --gtest_filter=Ses
  3 files changed, 9 insertions(+)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 24233ce31ea31f2c46a3c9b67a559444d681a773..6d54d52d2dd2c6b8e0f7d0e1898e2af54fd5f52f 100644
+index de9388db5bd5236ac8a0d805761aab7f86698e43..2d847805221c8ffe49da2abe7003cd1cce1e5d1d 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -398,6 +398,7 @@ source_set("browser") {
+@@ -412,6 +412,7 @@ source_set("browser") {
      "//ui/base/dragdrop/mojom:mojom_headers",
      "//ui/base/mojom:ui_base_types",
      "//xrio/browser:proxy_lookup",
@@ -30,10 +30,10 @@ index 24233ce31ea31f2c46a3c9b67a559444d681a773..6d54d52d2dd2c6b8e0f7d0e1898e2af5
      "//xrio/common:persona",
      "//xrio/common:session_field_trials",
 diff --git a/content/browser/browser_interface_binders.cc b/content/browser/browser_interface_binders.cc
-index 68a1a2fc2b49a483735350a5e63e877395cf22c3..6c9a0151121adbd60db30452c2e5905c5a54ac61 100644
+index 6f52a293d2203c5e860a53de8e54dcf9c7550a00..0aaee3f0c0c0417b0da9bef4b5eeb9cb7950e95a 100644
 --- a/content/browser/browser_interface_binders.cc
 +++ b/content/browser/browser_interface_binders.cc
-@@ -210,6 +210,8 @@
+@@ -216,6 +216,8 @@
  #include "third_party/blink/public/mojom/worker/shared_worker_connector.mojom.h"
  #include "third_party/blink/public/public_buildflags.h"
  #include "url/origin.h"
@@ -42,7 +42,7 @@ index 68a1a2fc2b49a483735350a5e63e877395cf22c3..6c9a0151121adbd60db30452c2e5905c
  
  #if BUILDFLAG(IS_ANDROID)
  #include "content/browser/android/text_suggestion_host_android.h"
-@@ -741,6 +743,10 @@ void BindBatteryMonitor(
+@@ -825,6 +827,10 @@ void BindBatteryMonitor(
                                  BIBI_BIND_BATTERY_MONITOR_FOR_FENCED_FRAME);
      return;
    }
@@ -54,10 +54,10 @@ index 68a1a2fc2b49a483735350a5e63e877395cf22c3..6c9a0151121adbd60db30452c2e5905c
  }
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index a25411ed67bf20daffbe2a8b19a8611585f46adb..aeaf9890f036920abf8c800a53e30cf2da4f9742 100644
+index 04e8c3f33cc040d437c9ff11f2b173949598b734..2fdd97ceb336d05cac9a45676b5b2908e5f29723 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3083,6 +3083,7 @@ test("content_unittests") {
+@@ -3127,6 +3127,7 @@ test("content_unittests") {
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",
      "//xrio/browser/field_trial_state_unittest.cc",
@@ -65,7 +65,7 @@ index a25411ed67bf20daffbe2a8b19a8611585f46adb..aeaf9890f036920abf8c800a53e30cf2
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_speech_tests.inc",
      "//xrio/common/session_hardware_unittest.cc",
-@@ -3426,6 +3427,7 @@ test("content_unittests") {
+@@ -3473,6 +3474,7 @@ test("content_unittests") {
      "//ui/webui:test_support",
      "//url",
      "//xrio/browser:field_trial_state",

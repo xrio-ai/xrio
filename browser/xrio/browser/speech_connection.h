@@ -4,7 +4,7 @@
 
 #include "base/compiler_specific.h"
 #include "base/memory/raw_ptr.h"
-#include "third_party/speech-dispatcher/libspeechd.h"
+#include "third_party/speech-dispatcher/src/libspeechd.h"
 
 namespace xrio {
 

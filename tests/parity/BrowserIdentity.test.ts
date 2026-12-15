@@ -105,7 +105,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser identity", (it
           assert.include(headerValue(rawHeaders, "user-agent") ?? "", `Chrome/${majorVersion}.0.0.0`)
           // WorkerFetchContext currently sends a UA without UA client hints.
           // Require page and frame hints, and validate worker hints if added later:
-          // https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/third_party/blink/renderer/core/loader/worker_fetch_context.cc
+          // https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/third_party/blink/renderer/core/loader/worker_fetch_context.cc
           if (where !== "worker" || fullVersion !== undefined) {
             assert.strictEqual(fullVersion, `"${version}"`, `${where}: full-version header`)
           }

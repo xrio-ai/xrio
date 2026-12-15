@@ -31,7 +31,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 6 insertions(+), 36 deletions(-)
 
 diff --git a/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc b/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
-index f2a10504550ef67a73d1dc863a61352ba9cd2142..89543a54993c07884c539699cbf02db11a5d3cf3 100644
+index db88601fb7e8a7aadd52b1bfd113f2c49ac4f33f..759f1282b1e547e19e45e74a9b4bed5d68dd6cf7 100644
 --- a/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
 +++ b/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
 @@ -292,42 +292,12 @@ void SpellcheckHunspellDictionary::DownloadDictionary(GURL url) {

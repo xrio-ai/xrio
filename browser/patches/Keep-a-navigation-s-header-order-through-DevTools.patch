@@ -27,13 +27,13 @@ Verified-By: packages/engine/test/Fetcher.integration.test.ts, "sends in http Mo
  1 file changed, 30 insertions(+), 4 deletions(-)
 
 diff --git a/content/browser/devtools/devtools_url_loader_interceptor.cc b/content/browser/devtools/devtools_url_loader_interceptor.cc
-index 3155d1948f3b8cc2d7070f3e1563598ed2f2c0a1..a864973df0f4a4f822b91cf88436e8f652582fd7 100644
+index baaf473771c32e7214f3cac61cd19fdf91fcd368..fb263c2ce7810df92fa41336a9c6567ef688b8b1 100644
 --- a/content/browser/devtools/devtools_url_loader_interceptor.cc
 +++ b/content/browser/devtools/devtools_url_loader_interceptor.cc
-@@ -631,6 +631,19 @@ class InterceptionJob : public network::mojom::URLLoaderClient,
-   // request paused event contains original headers. Previous headers
-   // are used on resume to compute the difference for the network stack.
-   std::unique_ptr<net::HttpRequestHeaders> headers_before_redirect_;
+@@ -636,6 +636,19 @@ class InterceptionJob : public network::mojom::URLLoaderClient,
+   // The Origin header set by the caller (e.g., CorsURLLoader) for this
+   // redirect hop. Forwarded unchanged in ProcessFollowRedirect().
+   std::optional<std::string> redirect_origin_header_;
 +  // The loader's own changes to the headers for the redirect being followed,
 +  // kept while no client of DevTools has overridden the request's headers.
 +  // Forwarded as they are, the network service applies them as it does
@@ -50,7 +50,7 @@ index 3155d1948f3b8cc2d7070f3e1563598ed2f2c0a1..a864973df0f4a4f822b91cf88436e8f6
  
    // These two are needed to build a Request and are prepared as needed when
    // sending Request for the first time. Both need to be cleared upon redirect.
-@@ -1467,10 +1480,18 @@ void InterceptionJob::ProcessFollowRedirect(
+@@ -1485,10 +1498,18 @@ void InterceptionJob::ProcessFollowRedirect(
      const net::HttpRequestHeaders& modified_cors_exempt_headers) {
    CHECK(headers_before_redirect_);
    network::HttpRequestHeadersUpdateParams headers_update_params;
@@ -72,11 +72,11 @@ index 3155d1948f3b8cc2d7070f3e1563598ed2f2c0a1..a864973df0f4a4f822b91cf88436e8f6
 +  loader_redirect_headers_.reset();
    headers_update_params.modified_cors_exempt_headers =
        modified_cors_exempt_headers;
-   // Never report Origin as a client modification. The diff above is taken
-@@ -1990,9 +2011,14 @@ void InterceptionJob::FollowRedirect(
-   // any client changes.
-   headers_before_redirect_ = std::make_unique<net::HttpRequestHeaders>(
+   // Exclude browser-synthesized Origin changes from client modifications to
+@@ -2008,9 +2029,14 @@ void InterceptionJob::FollowRedirect(
        create_loader_params_->request.headers);
+   redirect_origin_header_ = headers_update_params.modified_headers.GetHeader(
+       net::HttpRequestHeaders::kOrigin);
 +  loader_redirect_headers_.reset();
    if (headers_override_) {
      // Always revert to the first request in the chain.

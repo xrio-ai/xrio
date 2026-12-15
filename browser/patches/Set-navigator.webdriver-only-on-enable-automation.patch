@@ -25,10 +25,10 @@ Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
  1 file changed, 19 deletions(-)
 
 diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.cc
-index 399eb78185eb334c87aa1ad514266220b063951c..77925afc75a4546cd8a2391ca84a3ab4a0742e04 100644
+index f801a3361d6155046b9391a779ddd4c8f0a7096e..63f5952483b475f2cfa4d4c7743a69bdeabc1f7b 100644
 --- a/content/child/runtime_features.cc
 +++ b/content/child/runtime_features.cc
-@@ -339,8 +339,6 @@ void SetRuntimeFeaturesFromCommandLine(const base::CommandLine& command_line) {
+@@ -343,8 +343,6 @@ void SetRuntimeFeaturesFromCommandLine(const base::CommandLine& command_line) {
         switches::kDisableBackgroundTimerThrottling, false},
        // End of Stable Features
        {wrf::EnableAutomationControlled, switches::kEnableAutomation, true},
@@ -37,7 +37,7 @@ index 399eb78185eb334c87aa1ad514266220b063951c..77925afc75a4546cd8a2391ca84a3ab4
        {wrf::EnableFileSystem, switches::kDisableFileSystem, false},
        {wrf::EnableNetInfoDownlinkMax,
         switches::kEnableNetworkInformationDownlinkMax, true},
-@@ -380,23 +378,6 @@ void SetRuntimeFeaturesFromCommandLine(const base::CommandLine& command_line) {
+@@ -384,23 +382,6 @@ void SetRuntimeFeaturesFromCommandLine(const base::CommandLine& command_line) {
        mapping.feature_enabler(mapping.target_enabled_state);
      }
    }

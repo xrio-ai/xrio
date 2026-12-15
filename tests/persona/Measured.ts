@@ -164,6 +164,9 @@ export const measuredWindows: ReadonlyArray<MeasuredWindow> = [
  * Persona's graphics change them: the vendor's name, the description and
  * device id in the renderer string, `MAX_SAMPLES` and the sample counts, three
  * uniform limits on NVIDIA, and the WebGPU adapter's info and features.
+ * From Chromium 159, WebGL 2 also offers `WEBGL_shader_pixel_local_storage`
+ * wherever ANGLE has it, as its Direct3D 11 backend has from feature level
+ * 11_0 (`renderer11_utils.cpp`); that extension is from source.
  */
 export const windowsGraphics = {
   webgl: {
@@ -379,6 +382,7 @@ export const windowsGraphics = {
       "WEBGL_multi_draw",
       "WEBGL_polygon_mode",
       "WEBGL_provoking_vertex",
+      "WEBGL_shader_pixel_local_storage",
       "WEBGL_stencil_texturing"
     ]
   },
@@ -386,13 +390,15 @@ export const windowsGraphics = {
    * The HLSL that `WEBGL_debug_shaders` gave for the probe's vertex shader,
    * once its program was linked and drawn with, the same in WebGL 1 and 2, on
    * this Intel GPU: in full when the program was compiled, and without the
-   * compiler's input when Chrome loaded it from its program cache.
+   * compiler's input when Chrome loaded it from its program cache. The capture
+   * was Chrome 154's; its user names are written as ANGLE writes them from
+   * Chromium 159, `_u<name>` where 154 wrote `_<name>`.
    */
   translatedVertexShader: {
     compiled:
-      "// INITIAL HLSL BEGIN\n\n#pragma warning( disable: 3081 3556 3557 3571 )\nfloat4 vec4_ctor(float2 x0, float x1, float x2)\n{\n    return float4(x0, x1, x2);\n}\n#ifdef ANGLE_ENABLE_LOOP_FLATTEN\n#define LOOP [loop]\n#define FLATTEN [flatten]\n#else\n#define LOOP\n#define FLATTEN\n#endif\n// Attributes\nstatic float2 _p = {0, 0};\n\nstatic float4 gl_Position = float4(0, 0, 0, 0);\n\n// Varyings\n\ncbuffer DriverConstants : register(b1)\n{\n    float2 dx_ViewScale  : packoffset(c1);\n    float clipControlOrigin : packoffset(c1.z);\n    float clipControlZeroToOne : packoffset(c1.w);\n};\n\n@@ VERTEX ATTRIBUTES @@\n\n@@ VERTEX OUTPUT @@\n\nVS_OUTPUT main(VS_INPUT input){\n@@ MAIN PROLOGUE @@\n(gl_Position = float4(0.0, 0.0, 0.0, 0.0));\n(gl_Position = vec4_ctor(_p, 0.0, 1.0));\nreturn generateOutput(input);\n}\n\n// INITIAL HLSL END\n\n\n// COMPILER INPUT HLSL BEGIN\n\nstruct VS_OUTPUT\n{\n    float4 dx_Position : SV_Position;\n    float4 gl_Position : TEXCOORD0;\n    float4 gl_FragCoord : TEXCOORD1;\n};\n#pragma warning( disable: 3081 3556 3557 3571 )\nfloat4 vec4_ctor(float2 x0, float x1, float x2)\n{\n    return float4(x0, x1, x2);\n}\n#ifdef ANGLE_ENABLE_LOOP_FLATTEN\n#define LOOP [loop]\n#define FLATTEN [flatten]\n#else\n#define LOOP\n#define FLATTEN\n#endif\n// Attributes\nstatic float2 _p = {0, 0};\n\nstatic float4 gl_Position = float4(0, 0, 0, 0);\n\n// Varyings\n\ncbuffer DriverConstants : register(b1)\n{\n    float2 dx_ViewScale  : packoffset(c1);\n    float clipControlOrigin : packoffset(c1.z);\n    float clipControlZeroToOne : packoffset(c1.w);\n};\n\nstruct VS_INPUT\n{\n    float2 _p : TEXCOORD0;\n};\n\nvoid initAttributes(VS_INPUT input)\n{\n    _p = input._p;\n}\n\n\nVS_OUTPUT generateOutput(VS_INPUT input)\n{\n    VS_OUTPUT output;\n    output.gl_Position = gl_Position;\n    output.dx_Position.x = gl_Position.x;\n    output.dx_Position.y = clipControlOrigin * gl_Position.y;\n    if (clipControlZeroToOne)\n    {\n        output.dx_Position.z = gl_Position.z;\n    } else {\n        output.dx_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n    }\n    output.dx_Position.w = gl_Position.w;\n    output.gl_FragCoord = gl_Position;\n\n    return output;\n}\n\nVS_OUTPUT main(VS_INPUT input){\n    initAttributes(input);\n\n(gl_Position = float4(0.0, 0.0, 0.0, 0.0));\n(gl_Position = vec4_ctor(_p, 0.0, 1.0));\nreturn generateOutput(input);\n}\n\n// COMPILER INPUT HLSL END\n\n// VERTEX SHADER END\n",
+      "// INITIAL HLSL BEGIN\n\n#pragma warning( disable: 3081 3556 3557 3571 )\nfloat4 vec4_ctor(float2 x0, float x1, float x2)\n{\n    return float4(x0, x1, x2);\n}\n#ifdef ANGLE_ENABLE_LOOP_FLATTEN\n#define LOOP [loop]\n#define FLATTEN [flatten]\n#else\n#define LOOP\n#define FLATTEN\n#endif\n// Attributes\nstatic float2 _up = {0, 0};\n\nstatic float4 gl_Position = float4(0, 0, 0, 0);\n\n// Varyings\n\ncbuffer DriverConstants : register(b1)\n{\n    float2 dx_ViewScale  : packoffset(c1);\n    float clipControlOrigin : packoffset(c1.z);\n    float clipControlZeroToOne : packoffset(c1.w);\n};\n\n@@ VERTEX ATTRIBUTES @@\n\n@@ VERTEX OUTPUT @@\n\nVS_OUTPUT main(VS_INPUT input){\n@@ MAIN PROLOGUE @@\n(gl_Position = float4(0.0, 0.0, 0.0, 0.0));\n(gl_Position = vec4_ctor(_up, 0.0, 1.0));\nreturn generateOutput(input);\n}\n\n// INITIAL HLSL END\n\n\n// COMPILER INPUT HLSL BEGIN\n\nstruct VS_OUTPUT\n{\n    float4 dx_Position : SV_Position;\n    float4 gl_Position : TEXCOORD0;\n    float4 gl_FragCoord : TEXCOORD1;\n};\n#pragma warning( disable: 3081 3556 3557 3571 )\nfloat4 vec4_ctor(float2 x0, float x1, float x2)\n{\n    return float4(x0, x1, x2);\n}\n#ifdef ANGLE_ENABLE_LOOP_FLATTEN\n#define LOOP [loop]\n#define FLATTEN [flatten]\n#else\n#define LOOP\n#define FLATTEN\n#endif\n// Attributes\nstatic float2 _up = {0, 0};\n\nstatic float4 gl_Position = float4(0, 0, 0, 0);\n\n// Varyings\n\ncbuffer DriverConstants : register(b1)\n{\n    float2 dx_ViewScale  : packoffset(c1);\n    float clipControlOrigin : packoffset(c1.z);\n    float clipControlZeroToOne : packoffset(c1.w);\n};\n\nstruct VS_INPUT\n{\n    float2 _up : TEXCOORD0;\n};\n\nvoid initAttributes(VS_INPUT input)\n{\n    _up = input._up;\n}\n\n\nVS_OUTPUT generateOutput(VS_INPUT input)\n{\n    VS_OUTPUT output;\n    output.gl_Position = gl_Position;\n    output.dx_Position.x = gl_Position.x;\n    output.dx_Position.y = clipControlOrigin * gl_Position.y;\n    if (clipControlZeroToOne)\n    {\n        output.dx_Position.z = gl_Position.z;\n    } else {\n        output.dx_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n    }\n    output.dx_Position.w = gl_Position.w;\n    output.gl_FragCoord = gl_Position;\n\n    return output;\n}\n\nVS_OUTPUT main(VS_INPUT input){\n    initAttributes(input);\n\n(gl_Position = float4(0.0, 0.0, 0.0, 0.0));\n(gl_Position = vec4_ctor(_up, 0.0, 1.0));\nreturn generateOutput(input);\n}\n\n// COMPILER INPUT HLSL END\n\n// VERTEX SHADER END\n",
     cached:
-      "// INITIAL HLSL BEGIN\n\n#pragma warning( disable: 3081 3556 3557 3571 )\nfloat4 vec4_ctor(float2 x0, float x1, float x2)\n{\n    return float4(x0, x1, x2);\n}\n#ifdef ANGLE_ENABLE_LOOP_FLATTEN\n#define LOOP [loop]\n#define FLATTEN [flatten]\n#else\n#define LOOP\n#define FLATTEN\n#endif\n// Attributes\nstatic float2 _p = {0, 0};\n\nstatic float4 gl_Position = float4(0, 0, 0, 0);\n\n// Varyings\n\ncbuffer DriverConstants : register(b1)\n{\n    float2 dx_ViewScale  : packoffset(c1);\n    float clipControlOrigin : packoffset(c1.z);\n    float clipControlZeroToOne : packoffset(c1.w);\n};\n\n@@ VERTEX ATTRIBUTES @@\n\n@@ VERTEX OUTPUT @@\n\nVS_OUTPUT main(VS_INPUT input){\n@@ MAIN PROLOGUE @@\n(gl_Position = float4(0.0, 0.0, 0.0, 0.0));\n(gl_Position = vec4_ctor(_p, 0.0, 1.0));\nreturn generateOutput(input);\n}\n\n// INITIAL HLSL END\n\n\n\n// VERTEX SHADER END\n"
+      "// INITIAL HLSL BEGIN\n\n#pragma warning( disable: 3081 3556 3557 3571 )\nfloat4 vec4_ctor(float2 x0, float x1, float x2)\n{\n    return float4(x0, x1, x2);\n}\n#ifdef ANGLE_ENABLE_LOOP_FLATTEN\n#define LOOP [loop]\n#define FLATTEN [flatten]\n#else\n#define LOOP\n#define FLATTEN\n#endif\n// Attributes\nstatic float2 _up = {0, 0};\n\nstatic float4 gl_Position = float4(0, 0, 0, 0);\n\n// Varyings\n\ncbuffer DriverConstants : register(b1)\n{\n    float2 dx_ViewScale  : packoffset(c1);\n    float clipControlOrigin : packoffset(c1.z);\n    float clipControlZeroToOne : packoffset(c1.w);\n};\n\n@@ VERTEX ATTRIBUTES @@\n\n@@ VERTEX OUTPUT @@\n\nVS_OUTPUT main(VS_INPUT input){\n@@ MAIN PROLOGUE @@\n(gl_Position = float4(0.0, 0.0, 0.0, 0.0));\n(gl_Position = vec4_ctor(_up, 0.0, 1.0));\nreturn generateOutput(input);\n}\n\n// INITIAL HLSL END\n\n\n\n// VERTEX SHADER END\n"
   },
   /** Every shader's ranges and precision, the same in WebGL 1 and 2. */
   precision: {
@@ -687,7 +693,12 @@ interface SchemeColors {
  * install image holds the same default colors and new-user template as the
  * laptop's Windows 11 26H2, and a new Windows 10 profile is inferred to
  * replace the template's older `Hilight` with the default, as Windows 11's did.
- * Chrome 154 derives these in the same code, from the same values.
+ * Chrome 154 derives these in the same code, from the same values. From
+ * Chromium 159, a canvas and an OffscreenCanvas take `AccentColor` and
+ * `AccentColorText` too, which earlier versions refused: Chrome's default
+ * accent and white, as the keywords give, outside an installed web app
+ * (`StyleColor::IsSystemColorIncludingDeprecated`), as Chrome for Testing 159
+ * reads on Linux; on Windows, from source.
  */
 export const windowsSystemColors = {
   light: {
@@ -736,8 +747,8 @@ export const windowsSystemColors = {
       WindowText: "rgb(0, 0, 0)"
     },
     canvas: {
-      AccentColor: null,
-      AccentColorText: null,
+      AccentColor: "#0075ff",
+      AccentColorText: "#ffffff",
       ActiveText: "#0066cc",
       ButtonBorder: "#000000",
       ButtonFace: "#f0f0f0",
@@ -827,8 +838,8 @@ export const windowsSystemColors = {
       WindowText: "rgb(255, 255, 255)"
     },
     canvas: {
-      AccentColor: null,
-      AccentColorText: null,
+      AccentColor: "#0075ff",
+      AccentColorText: "#ffffff",
       ActiveText: "#ff0000",
       ButtonBorder: "#ffffff",
       ButtonFace: "#6b6b6b",
@@ -873,8 +884,8 @@ export const windowsSystemColors = {
     controls: { select: "rgb(59, 59, 59)", range: "rgb(255, 255, 255)", button: "rgb(107, 107, 107)" }
   },
   offscreenCanvas: {
-    AccentColor: null,
-    AccentColorText: null,
+    AccentColor: "#0075ff",
+    AccentColorText: "#ffffff",
     ActiveText: "#ff0000",
     ButtonBorder: "#767676",
     ButtonFace: "#efefef",

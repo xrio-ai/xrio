@@ -745,6 +745,9 @@ const startNavigation = Effect.fn("Page.startNavigation")(
  */
 const emptyHttpError = "net::ERR_HTTP_RESPONSE_CODE_FAILURE"
 
+/** Chrome's answer to a navigation cancelled, as by the page's close. */
+const aborted = "net::ERR_ABORTED"
+
 /**
  * How many tasks of Chrome's main thread bring in its report of a request it
  * wrote, all at the ordinary priority. The first, which takes the browser's
@@ -794,15 +797,45 @@ const watchSentRequests = Effect.fn("Page.watchSentRequests")(function*(page: Pa
  * so the request after it tells of none. A response for that page that a
  * server sent can only come after a site's own redirect, which tells of
  * its request first.
+ *
+ * A page the browser starts to close cancels its navigation, answered as
+ * `net::ERR_ABORTED`, before it ends: from Chromium 159, at the close's
+ * start, a round trip to the renderer for its unload handlers earlier
+ * (`RenderFrameHostImpl::ClosePage`). The browser sends the renderer the
+ * close right after it answers, on the channel that carries the page's
+ * DevTools session, so a read of the page's frames sent after the answer
+ * reaches the renderer after the close. A page that is closing then ends
+ * before that read is answered, and the navigation fails with
+ * `CdpTargetGone`, named as `Page.navigate`, as it does when the page ends
+ * before the browser answers. A page that goes while its reports are read
+ * fails it the same way. The read waits no longer than `left`, what is left
+ * of the navigation's `maxWait`, so that a busy renderer cannot hold a
+ * failure the browser has answered; a download, which the browser has told
+ * apart already, is not read at all.
  */
 const navigationFailure = Effect.fn("Page.navigationFailure")(function*(
   page: Page,
   url: string,
   answer: PageDomain.NavigateResult,
   sentRequests: SentRequests,
+  left: Effect.Effect<Duration.Duration>,
   through: Through | undefined
 ) {
-  for (let task = 0; task < reportTasks; task++) yield* page.send("Browser.getVersion")
+  const ended = () => page.ended("Page.navigate")
+  for (let task = 0; task < reportTasks; task++) {
+    yield* page.send("Browser.getVersion").pipe(Effect.catchTag("CdpTargetGone", ended))
+  }
+  const within = answer.errorText === aborted && answer.isDownload !== true ? yield* left : Duration.zero
+  if (Duration.isGreaterThan(within, Duration.zero)) {
+    // Any other failure of the read, as when a busy renderer does not
+    // answer it in time, leaves the browser's answer as it is.
+    yield* page.send("Page.getFrameTree", {}, { timeout: Duration.min(defaultTimeout, within) }).pipe(Effect.catchTags({
+      CdpTargetGone: ended,
+      CdpProtocolError: () => Effect.void,
+      CdpTimeout: () => Effect.void,
+      CdpMessageTooLarge: () => Effect.void
+    }))
+  }
   yield* Scope.close(sentRequests.scope, Exit.void)
   // The navigation's own request has the loader's id.
   const sent = sentRequests.reports.pipe(
@@ -893,7 +926,14 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     const started = answer.value
     const failure = started.errorText ?? ""
     if (failure !== "" && failure !== emptyHttpError) {
-      return yield* navigationFailure(page, url, started, sentRequests, options.through)
+      return yield* navigationFailure(
+        page,
+        url,
+        started,
+        sentRequests,
+        leftSince(options.maxWait, startedAt),
+        options.through
+      )
     }
     yield* Scope.close(sentRequests.scope, Exit.void)
     // Without a loader, the navigation stayed within the document, such as to an anchor.
@@ -1388,7 +1428,14 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
       if (heldBefore !== undefined) return Option.some(heldBefore)
       const { answer } = reached.value
       if (answer.errorText === undefined) return yield* new NotHeld({ url })
-      return yield* navigationFailure(page, url, answer, sentRequests, options.through)
+      return yield* navigationFailure(
+        page,
+        url,
+        answer,
+        sentRequests,
+        leftSince(options.maxWait, before),
+        options.through
+      )
     }
     // The failed response ends the navigation, which the browser answers at
     // once; within a command's usual time, and the hold's own, so that a

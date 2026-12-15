@@ -24,10 +24,10 @@ Verified-By: tests/parity/GpuRoutines.test.ts
  7 files changed, 38 insertions(+), 4 deletions(-)
 
 diff --git a/BUILD.gn b/BUILD.gn
-index d6969b427ed614ec861c338cdd127ba4717dad1d..9cc8221a22cbfe8db5c17216630e3ee2cd6f2d78 100644
+index 5e8714b9cd4f6b607b3f2d72d7c1718e094b1a33..4b8fb0cc4e5028abe5ae61d699c000e7051c8eeb 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -1145,6 +1145,7 @@ angle_source_set("libANGLE_no_vulkan") {
+@@ -1150,6 +1150,7 @@ angle_source_set("libANGLE_no_vulkan") {
    deps = [
      ":angle_compression",
      ":includes",
@@ -78,10 +78,10 @@ index 6175f004629c27ae430774a731fdca66ae58c1f9..7cdb246a74cdae71f09ffccf859a2e2f
      // CPU should be throttled to avoid mInFlightCommands from growing too fast. Important for
      // off-screen scenarios.
 diff --git a/src/libANGLE/renderer/vulkan/DisplayVk.cpp b/src/libANGLE/renderer/vulkan/DisplayVk.cpp
-index 072ab0b20f88f7b7858a9352a00c53b98b5c0cdb..011a7ea66966811c187fad60cdf68403855cb99a 100644
+index b18687ecf9dd9f7bc1bba81949eab8313a336df2..bef8c66d164c32ce98ca7eca34943131786909db 100644
 --- a/src/libANGLE/renderer/vulkan/DisplayVk.cpp
 +++ b/src/libANGLE/renderer/vulkan/DisplayVk.cpp
-@@ -25,6 +25,7 @@
+@@ -26,6 +26,7 @@
  #include "libANGLE/renderer/vulkan/VkImageImageSiblingVk.h"
  #include "libANGLE/renderer/vulkan/vk_helpers.h"
  #include "libANGLE/renderer/vulkan/vk_renderer.h"
@@ -102,7 +102,7 @@ index 072ab0b20f88f7b7858a9352a00c53b98b5c0cdb..011a7ea66966811c187fad60cdf68403
  
  StreamProducerImpl *DisplayVk::createStreamProducerD3DTexture(
 diff --git a/src/libANGLE/renderer/vulkan/vk_cache_utils.cpp b/src/libANGLE/renderer/vulkan/vk_cache_utils.cpp
-index 6db12404ee0e52de5695f1b3c2fb72593ce2901b..3cb5b3bd4cd7b29f06c96341d50b6abedd50d7a9 100644
+index f6bc814a03298b69f65f8d8c66c3d80f8b221781..914022c2a4d551d9d0b84285dd032c071c371b3f 100644
 --- a/src/libANGLE/renderer/vulkan/vk_cache_utils.cpp
 +++ b/src/libANGLE/renderer/vulkan/vk_cache_utils.cpp
 @@ -27,6 +27,7 @@
@@ -113,35 +113,35 @@ index 6db12404ee0e52de5695f1b3c2fb72593ce2901b..3cb5b3bd4cd7b29f06c96341d50b6abe
  
  #include <type_traits>
  
-@@ -7213,7 +7214,12 @@ VkResult PipelineCacheAccess::createGraphicsPipeline(vk::ErrorContext *context,
+@@ -7230,7 +7231,12 @@ VkResult PipelineCacheAccess::createGraphicsPipeline(vk::ErrorContext *context,
  {
      std::unique_lock<angle::SimpleMutex> lock = getLock();
  
--    return pipelineOut->initGraphics(context->getDevice(), createInfo, *mPipelineCache);
+-    return pipelineOut->initGraphics(context->getDevice(), createInfo, mPipelineCache);
 +    // A pipeline made for a context of a cache partition compiles in the partition's cache.
 +    VkCachePartitionInfoXRIO cachePartitionInfo;
 +    return pipelineOut->initGraphics(
 +        context->getDevice(),
 +        xrio::WithCachePartition(createInfo, context->getCachePartition(), &cachePartitionInfo),
-+        *mPipelineCache);
++        mPipelineCache);
  }
  
  VkResult PipelineCacheAccess::createComputePipeline(vk::ErrorContext *context,
-@@ -7222,7 +7228,11 @@ VkResult PipelineCacheAccess::createComputePipeline(vk::ErrorContext *context,
+@@ -7239,7 +7245,11 @@ VkResult PipelineCacheAccess::createComputePipeline(vk::ErrorContext *context,
  {
      std::unique_lock<angle::SimpleMutex> lock = getLock();
  
--    return pipelineOut->initCompute(context->getDevice(), createInfo, *mPipelineCache);
+-    return pipelineOut->initCompute(context->getDevice(), createInfo, mPipelineCache);
 +    VkCachePartitionInfoXRIO cachePartitionInfo;
 +    return pipelineOut->initCompute(
 +        context->getDevice(),
 +        xrio::WithCachePartition(createInfo, context->getCachePartition(), &cachePartitionInfo),
-+        *mPipelineCache);
++        mPipelineCache);
  }
  
  VkResult PipelineCacheAccess::getCacheData(vk::ErrorContext *context,
 diff --git a/src/libANGLE/renderer/vulkan/vk_utils.h b/src/libANGLE/renderer/vulkan/vk_utils.h
-index 7d9129b6ea8d00e3485b4aec9b34f6c473b5f038..641f5daf546f9d9612d56459d1c5b1b7618bd931 100644
+index ceb634b794b395cf7d148639da46d6663d8ac2b2..3ec232e1861f922027a8544e6e31518b14833351 100644
 --- a/src/libANGLE/renderer/vulkan/vk_utils.h
 +++ b/src/libANGLE/renderer/vulkan/vk_utils.h
 @@ -370,10 +370,16 @@ class ErrorContext : angle::NonCopyable
@@ -162,7 +162,7 @@ index 7d9129b6ea8d00e3485b4aec9b34f6c473b5f038..641f5daf546f9d9612d56459d1c5b1b7
  
  // Abstract global operations that are handled differently between EGL and OpenCL.
 diff --git a/src/libANGLE/validationEGL.cpp b/src/libANGLE/validationEGL.cpp
-index e143c7e8a757c0a81888d596040a9f1439041f9b..116642c0c0dbeb5971b65b8415ee78038ff208b4 100644
+index c62e8854c5e59eb8ad72ce16f992063e4b9783cd..0dced5272fe6c73af30cf028350be88e1f7c6360 100644
 --- a/src/libANGLE/validationEGL.cpp
 +++ b/src/libANGLE/validationEGL.cpp
 @@ -27,6 +27,8 @@
@@ -174,7 +174,7 @@ index e143c7e8a757c0a81888d596040a9f1439041f9b..116642c0c0dbeb5971b65b8415ee7803
  namespace egl
  {
  namespace
-@@ -2056,6 +2058,10 @@ bool ValidateCreateContextAttribute(const ValidationContext *val,
+@@ -2061,6 +2063,10 @@ bool ValidateCreateContextAttribute(const ValidationContext *val,
              }
              break;
  
@@ -185,7 +185,7 @@ index e143c7e8a757c0a81888d596040a9f1439041f9b..116642c0c0dbeb5971b65b8415ee7803
          default:
              val->setError(EGL_BAD_ATTRIBUTE, "Unknown attribute: 0x%04" PRIxPTR "X", attribute);
              return false;
-@@ -2077,6 +2083,7 @@ bool ValidateCreateContextAttributeValue(const ValidationContext *val,
+@@ -2082,6 +2088,7 @@ bool ValidateCreateContextAttributeValue(const ValidationContext *val,
          case EGL_CONTEXT_OPENGL_DEBUG:
          case EGL_CONTEXT_VIRTUALIZATION_GROUP_ANGLE:
          case EGL_CONTEXT_OPENGL_PROFILE_MASK_KHR:
