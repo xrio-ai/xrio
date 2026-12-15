@@ -53,6 +53,30 @@ const sandboxReader = Effect.fn("MacSandbox.sandboxReader")(function*() {
   })
 })
 
+/**
+ * How long a child is given to enter the sandbox once it is listed: some
+ * 250 times the longest it took on the Apple silicon Mac this was measured
+ * on, where a child that read as in no sandbox as it was listed read as in
+ * it 2 to 8 ms later.
+ */
+const enteringBound = "2 seconds"
+
+/**
+ * Whether a child process has entered macOS's sandbox, read again every 10
+ * ms while it reads as in none, for up to `enteringBound`, and once more
+ * after it. A child enters the sandbox in a static initializer of the first
+ * library it loads, before any code of Chromium's framework runs in it, as
+ * soon as it has read the policy the browser sends it after the spawn. The
+ * browser lists the process from the spawn on, so a reading taken in those
+ * first milliseconds finds it in no sandbox. A child that still reads so
+ * after the bound fails the case.
+ */
+const enteredSandbox = (sandboxed: (pid: number) => Effect.Effect<boolean, MacSandboxTestError>, pid: number) =>
+  sandboxed(pid).pipe(
+    Effect.repeat({ schedule: Schedule.spaced("10 millis"), until: (inSandbox) => inSandbox }),
+    Effect.timeoutOrElse({ duration: enteringBound, orElse: () => sandboxed(pid) })
+  )
+
 /** The types of process `SystemInfo.getProcessInfo` names that each run in the sandbox. */
 const sandboxedTypes = ["renderer", "GPU", "network.mojom.NetworkService"]
 
@@ -105,7 +129,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("MacSandbox", (it) => {
       assert.isFalse(yield* sandboxed(browserProcess.id), `the browser's own process reads as in no sandbox: ${listed}`)
       assert.isFalse(yield* sandboxed(process.pid), "this test's process reads as in no sandbox")
       for (const child of processes.filter((info) => sandboxedTypes.includes(info.type))) {
-        assert.isTrue(yield* sandboxed(child.id), `${child.type} ${child.id} runs in the sandbox: ${listed}`)
+        assert.isTrue(
+          yield* enteredSandbox(sandboxed, child.id),
+          `${child.type} ${child.id} runs in the sandbox: ${listed}`
+        )
       }
     }).pipe(Effect.scoped))
 })
