@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 09:18:27 +0000
+Subject: Warm Dawn's expand-resolve pipelines at start
+
+Where a multisampled pass draws over what its target holds, Graphite
+asks Dawn to load the attachment from the target, and Dawn's Metal
+backend does it with a pipeline of its own, compiled on the GPU main
+thread the first time a pass of the same formats and sample count needs
+it, and kept for the whole device. Every Session draws on that device,
+so a page's first path over its own canvas cost it the compile only
+when no page of another Session had drawn over a canvas of that format
+first.
+
+On macOS, Graphite's Dawn device now compiles those pipelines, for the
+8-bit and half-float formats a page's canvas can choose, when its
+context is made, before any Session draws, so that every Session finds
+them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; tests/parity/ExpandResolve.test.ts on macOS
+---
+ gpu/command_buffer/service/BUILD.gn                 | 1 +
+ gpu/command_buffer/service/dawn_context_provider.cc | 8 ++++++++
+ 2 files changed, 9 insertions(+)
+
+diff --git a/gpu/command_buffer/service/BUILD.gn b/gpu/command_buffer/service/BUILD.gn
+index 4d9db3e81772240545a3b79dc9078f7a45319618..a60669d630405449eece6843efe2c356273e4113 100644
+--- a/gpu/command_buffer/service/BUILD.gn
++++ b/gpu/command_buffer/service/BUILD.gn
+@@ -410,6 +410,7 @@ target(link_target_type, "gles2_sources") {
+     "//ui/gl:buildflags",
+     "//ui/gl:gl_headers",
+     "//ui/gl/init",
++    "//xrio/gpu:expand_resolve",
+     "//xrio/gpu:session_webgl",
+     "//xrio/gpu:session_webgpu",
+     "//xrio/gpu:shader_cache",
+diff --git a/gpu/command_buffer/service/dawn_context_provider.cc b/gpu/command_buffer/service/dawn_context_provider.cc
+index 33fffd969c826b0d0f199b579912ecc7a24d7e84..1eaa8ba82a7bf61ccbd45c15f87439e0c99e4ed6 100644
+--- a/gpu/command_buffer/service/dawn_context_provider.cc
++++ b/gpu/command_buffer/service/dawn_context_provider.cc
+@@ -54,6 +54,10 @@
+ #include "ui/gl/gl_features.h"
+ #include "ui/gl/gl_implementation.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "xrio/gpu/expand_resolve.h"
++#endif
++
+ #if BUILDFLAG(IS_WIN)
+ #include <d3d11_4.h>
+ #include <d3d11on12.h>
+@@ -648,6 +652,10 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
+     if (!graphite_context) {
+       return nullptr;
+     }
++#if BUILDFLAG(IS_MAC)
++    xrio::WarmExpandResolvePipelines(
++        device_, static_cast<uint32_t>(options.fInternalMultisampleCount));
++#endif
+ 
+     return std::make_unique<GraphiteSharedContext>(
+         std::move(graphite_context), use_shader_cache_shm_count, is_thread_safe,
