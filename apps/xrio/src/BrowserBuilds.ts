@@ -52,9 +52,12 @@ const problemAfter = (before: string, error: { readonly message: string; readonl
     ? problem(`${before}${error.message}`)
     : problemNaming([before, ...ownLineParts(error.line)])
 
-/** What `install` says of every failure: the build of `version` not installed, the one `xrio` ran kept, and `why`. */
-const notInstalled = (version: string, why: string) =>
-  `Xrio Browser ${version} was not installed, and the build xrio ran is kept: ${why}`
+/**
+ * What `install` says of every failure: the build of `version` not installed,
+ * the one `xrio` ran kept where `running` says it ran one, and `why`.
+ */
+const notInstalled = (version: string, why: string, running: boolean) =>
+  `Xrio Browser ${version} was not installed${running ? ", and the build xrio ran is kept" : ""}: ${why}`
 
 /**
  * A build was not installed because its archive's Persona library is not one
@@ -67,6 +70,8 @@ class BuildLibraryRefused extends Schema.TaggedError<BuildLibraryRefused>()("Bui
   version: Schema.String,
   /** Why its library cannot be used, naming the entry refused, in the Engine's words. */
   reason: Schema.String,
+  /** Whether `xrio` ran a browser before, which the install kept (`InstallOptions.running`). */
+  running: Schema.Boolean,
   /**
    * What the decoder said of the entry it could not read, which can quote the
    * file's own keys and values (`PersonaLibrary.PersonaLibraryError.content`).
@@ -88,12 +93,12 @@ class BuildLibraryRefused extends Schema.TaggedError<BuildLibraryRefused>()("Bui
    * be kept or exported by whoever runs the Engine.
    */
   override get message() {
-    return notInstalled(this.version, this.reason)
+    return notInstalled(this.version, this.reason, this.running)
   }
 
   /** The message with what the decoder said (`reasonForInstaller`), for `xrio`'s own output to the installer. */
   get messageForInstaller() {
-    return notInstalled(this.version, this.reasonForInstaller)
+    return notInstalled(this.version, this.reasonForInstaller, this.running)
   }
 }
 
@@ -655,22 +660,37 @@ const launchedFor = Effect.fn("BrowserBuilds.launchedFor")(function*<A, E, R>(
  * answer, but not its close, which runs after, so that a browser that
  * answers in time and closes slowly is not refused. A share that stalls
  * between that read and the start, which Node makes before it returns, is
- * waited for past the deadline.
+ * waited for past the deadline. On Linux, a browser the dynamic loader
+ * cannot start, for a shared library this system lacks, is refused with
+ * `LibrariesMissing`, naming each it lacks (`missingLibraries`).
  */
 export const versionOf = Effect.fn("BrowserBuilds.versionOf")(function*(executablePath: string) {
   const fileSystem = yield* FileSystem.FileSystem
+  const nothing: Said = { stdout: "", stderr: "" }
   const said = yield* Effect.scoped(
     Effect.gen(function*() {
       yield* fileSystem.access(executablePath)
-      return process.platform === "win32" ? yield* startedVersion(executablePath) : yield* askedVersion(executablePath)
+      return process.platform === "win32"
+        ? { stdout: yield* startedVersion(executablePath), stderr: "" }
+        : yield* askedVersion(executablePath)
     }).pipe(Effect.timeoutOption(versionLimit))
-  ).pipe(Effect.map(Option.getOrElse(() => "")), Effect.orElseSucceed(() => ""))
-  const version = /\b(\d+\.\d+\.\d+\.\d+)\b/u.exec(said)?.[1]
+  ).pipe(Effect.map(Option.getOrElse(() => nothing)), Effect.orElseSucceed(() => nothing))
+  const version = /\b(\d+\.\d+\.\d+\.\d+)\b/u.exec(said.stdout)?.[1]
   if (version === undefined || !Schema.is(ReleaseList.BuildVersion)(version)) {
+    const first = process.platform === "linux" ? loaderMissing(said.stderr) : undefined
+    if (first !== undefined) {
+      return yield* new LibrariesMissing({ executablePath, libraries: yield* missingLibraries(executablePath, first) })
+    }
     return yield* problem(`The browser ${executablePath} does not say its version`)
   }
   return version
 })
+
+/** What a browser asked for its version wrote: on standard output where it ended 0, and on standard error. */
+interface Said {
+  readonly stdout: string
+  readonly stderr: string
+}
 
 /**
  * What the browser at `executablePath` says over its pipes, started
@@ -682,22 +702,115 @@ const startedVersion = Effect.fn("BrowserBuilds.startedVersion")(function*(execu
   return browser.version.product
 })
 
-/** What the browser at `executablePath` writes when asked with `--version`, once it has ended 0, or nothing. */
+/**
+ * What the browser at `executablePath` writes when asked with `--version`:
+ * its standard output once it has ended 0, or nothing, and its standard
+ * error, where the system's dynamic loader says why it could not start it.
+ */
 const askedVersion = Effect.fn("BrowserBuilds.askedVersion")(function*(executablePath: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const handle = yield* spawner.spawn(
     ChildProcess.make(executablePath, ["--version"], {
       stdin: "ignore",
-      stderr: "ignore",
       env: Browser.environmentFrom(process.env),
       extendEnv: false
     })
   )
-  const [stdout, exitCode] = yield* Effect.all(
-    [handle.stdout.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode],
-    { concurrency: 2 }
+  const [stdout, stderr, exitCode] = yield* Effect.all(
+    [
+      handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
+      handle.stderr.pipe(Stream.decodeText(), Stream.mkString),
+      handle.exitCode
+    ],
+    { concurrency: 3 }
   )
-  return exitCode === 0 ? stdout : ""
+  return { stdout: exitCode === 0 ? stdout : "", stderr }
+})
+
+/**
+ * The browser at `executablePath` cannot start because this Linux system
+ * lacks shared libraries it links against, `libraries`, as server installs
+ * and container images do; desktop systems have them.
+ */
+export class LibrariesMissing extends Schema.TaggedError<LibrariesMissing>()("LibrariesMissing", {
+  executablePath: Schema.String,
+  libraries: Schema.Array(Schema.String)
+}) {
+  /** Which libraries are missing, and how to get them, as the end of a line that names the browser before it. */
+  get reason() {
+    return `this system lacks the shared libraries it needs: ${this.libraries.join(", ")}. Desktop systems have them; `
+      + `on Debian and Ubuntu, install them with: sudo apt-get install --no-install-recommends ${
+        browserPackages.join(" ")
+      }. On a server, the Docker image ghcr.io/xrio-ai/xrio brings them`
+  }
+
+  override get message() {
+    return `The browser ${this.executablePath} cannot start: ${this.reason}`
+  }
+}
+
+/**
+ * The Ubuntu 24.04 packages of the shared libraries Xrio Browser for Linux
+ * links against that a server or a container image may lack: the ones Xrio's
+ * Docker image installs, which a test holds to its Dockerfile.
+ */
+export const browserPackages = [
+  "libasound2t64",
+  "libatk-bridge2.0-0t64",
+  "libatk1.0-0t64",
+  "libatspi2.0-0t64",
+  "libcairo2",
+  "libcups2t64",
+  "libdbus-1-3",
+  "libexpat1",
+  "libgbm1",
+  "libglib2.0-0t64",
+  "libnspr4",
+  "libnss3",
+  "libpango-1.0-0",
+  "libx11-6",
+  "libxcb1",
+  "libxcomposite1",
+  "libxdamage1",
+  "libxext6",
+  "libxfixes3",
+  "libxkbcommon0",
+  "libxrandr2"
+]
+
+/**
+ * The library the dynamic loader says, in `stderr`, it could not load as it
+ * started a program, as glibc's says it: `error while loading shared
+ * libraries: libnss3.so: cannot open shared object file`. It names the first
+ * it found missing alone.
+ */
+export const loaderMissing = (stderr: string) =>
+  /error while loading shared libraries: ([^\s:]+): cannot open shared object file/u.exec(stderr)?.[1]
+
+/**
+ * Every library the program at `executablePath` links against that this
+ * system lacks, `first`, the one the loader named, before the rest, as `ldd`
+ * lists them (`name => not found`); `first` alone where `ldd` cannot run or
+ * lists none. `ldd` is the one `PATH` finds, given `PATH` alone, as `tar`
+ * is (`unpacker`).
+ */
+const missingLibraries = Effect.fn("BrowserBuilds.missingLibraries")(function*(executablePath: string, first: string) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const listed = yield* Effect.scoped(Effect.gen(function*() {
+    const handle = yield* spawner.spawn(
+      ChildProcess.make("ldd", [executablePath], {
+        stdin: "ignore",
+        stderr: "ignore",
+        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+        extendEnv: false
+      })
+    )
+    const [stdout] = yield* Effect.all([handle.stdout.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode], {
+      concurrency: 2
+    })
+    return Array.from(stdout.matchAll(/^\s*(\S+) => not found$/gmu), (match) => match[1] ?? "")
+  })).pipe(Effect.timeoutOption(versionLimit), Effect.map(Option.getOrElse(() => [])), Effect.orElseSucceed(() => []))
+  return [...new Set([first, ...listed.filter((name) => name !== "")])]
 })
 
 /**
@@ -748,6 +861,38 @@ const unpack = Effect.fn("BrowserBuilds.unpack")(function*(archive: string, fold
     Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound" ? "tar is not installed" : error.message))
   )
   return yield* (failure === undefined ? Effect.void : Effect.fail(problem(`it could not be unpacked: ${failure}`)))
+})
+
+/**
+ * Why an install stops, before it downloads anything, where the `xz` command
+ * cannot run on Linux (`xzRuns`).
+ */
+export const xzMissing = "its archive is unpacked with the xz command, which is not on PATH: install the package "
+  + "xz-utils on Debian and Ubuntu, or xz on Fedora and Alpine, and run the command again"
+
+/**
+ * Whether the `xz` command runs, as `tar` runs it to unpack a build's archive
+ * on Linux, where Xrio Browser's archives are xz archives and minimal images,
+ * such as Ubuntu's for containers, lack the command: the one `PATH` finds,
+ * with the environment `tar` is given (`unpacker`), asked its version.
+ * Elsewhere `tar` reads xz itself, and this is not asked.
+ */
+const xzRuns = Effect.fn("BrowserBuilds.xzRuns")(function*() {
+  if (process.platform !== "linux") return true
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const { env } = yield* unpacker()
+  return yield* Effect.scoped(Effect.gen(function*() {
+    const handle = yield* spawner.spawn(
+      ChildProcess.make("xz", ["--version"], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        env,
+        extendEnv: false
+      })
+    )
+    return (yield* handle.exitCode) === 0
+  })).pipe(Effect.orElseSucceed(() => false))
 })
 
 /**
@@ -926,6 +1071,12 @@ export interface InstallOptions {
    * from another install's of the same build, which leaves the same default.
    */
   readonly whenSwitched?: Effect.Effect<void> | undefined
+  /**
+   * Whether `xrio` ran a browser before, a default build or one a setting
+   * names, which the install leaves as it is: its failure says it kept that
+   * one only where there was one. Yes by default.
+   */
+  readonly running?: boolean | undefined
 }
 
 /**
@@ -1007,6 +1158,8 @@ export interface SelectOptions {
   readonly lockWait?: Duration.Duration | undefined
   /** Whether the build this release runs by default, read again while the lock is held, is kept in place of it. */
   readonly keeps: (installed: Default) => boolean
+  /** Whether `xrio` ran a browser before, which a failure keeps and says it kept (`InstallOptions.running`). */
+  readonly running?: boolean | undefined
 }
 
 /**
@@ -1054,7 +1207,12 @@ export const select = Effect.fn("BrowserBuilds.select")(function*(
   ).pipe(
     Effect.catchTag("PlatformError", (error) => Effect.fail(problem(error.message))),
     Effect.mapError((error) =>
-      problemAfter(`Xrio Browser ${record.version} was not made the default, and the build xrio ran is kept: `, error)
+      problemAfter(
+        `Xrio Browser ${record.version} was not made the default${
+          options.running === false ? "" : ", and the build xrio ran is kept"
+        }: `,
+        error
+      )
     )
   )
 })
@@ -1131,6 +1289,9 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
   if (defaultFile === undefined) {
     return yield* problem(`Xrio Browser ${version} was not installed: this release of xrio is made for no version`)
   }
+  const running = options.running ?? true
+  // Before anything is made or downloaded: unpacking needs it.
+  if (!(yield* xzRuns())) return yield* problem(notInstalled(version, xzMissing, running))
   // Resolved once: refused if others may write in it, before it is made private, or on Windows unless it is.
   const resolved = yield* openForBuilds(directory)
   const archive = joinedAsWritten(resolved, OwnFiles.scratchName("download"))
@@ -1173,7 +1334,13 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     // version is the one it says started, which `startsAs` checks, from an archive the list's SHA-256 holds.
     if (process.platform !== "win32") {
       const says = yield* versionOf(executable).pipe(
-        Effect.mapError(() => problem("its browser does not say its version"))
+        Effect.mapError((error) =>
+          problem(
+            error._tag === "LibrariesMissing"
+              ? `its browser cannot start: ${error.reason}`
+              : "its browser does not say its version"
+          )
+        )
       )
       if (says !== version) return yield* problem(`its browser says it is ${says}, where the list gives ${version}`)
     }
@@ -1186,7 +1353,8 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
             version,
             reason: `its Persona library is not one this release of xrio can use: ${basename(error.entry)}: `
               + error.reason,
-            content: error.content
+            content: error.content,
+            running
           })
         )
       )
@@ -1244,7 +1412,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
   }).pipe(
     Effect.catchTag("PlatformError", (error) => Effect.fail(problem(error.message))),
     Effect.mapError((error) =>
-      error._tag === "BuildLibraryRefused" ? error : problemAfter(notInstalled(version, ""), error)
+      error._tag === "BuildLibraryRefused" ? error : problemAfter(notInstalled(version, "", running), error)
     ),
     Effect.ensuring(Effect.gen(function*() {
       const scratch = [archive, unpacked]

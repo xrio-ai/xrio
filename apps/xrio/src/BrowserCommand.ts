@@ -349,7 +349,8 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       return yield* failedThenDatabase(`Xrio Browser ${next.version} cannot be installed: ${usable.failure}`)
     }
     const outcome = yield* BrowserBuilds.install(directory, next.version, usable.success, listUrl, runnable, {
-      order
+      order,
+      running: Option.isSome(installed) || Option.isSome(named)
     }).pipe(
       Effect.map(Option.some),
       // A library the list could not show unusable: said, and the build passed over for the next this release runs.
@@ -509,6 +510,9 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
       listForDatabase
     )
   }
+  // Whether xrio ran a browser before, which a failure keeps, and says so: the default, or one a setting names.
+  const running = Option.isSome(installed) ||
+    (reads.browser.source._tag !== "Default" && Option.isSome(reads.browser.value))
   const replacing = Option.match(installed, {
     onNone: () => "",
     onSome: (other) => `, in place of ${other.version === version ? "another build of it" : other.version}`
@@ -517,7 +521,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     Effect.orElseSucceed(() => Option.none())
   )
   if (Option.isSome(onDisk)) {
-    const made = yield* BrowserBuilds.select(directory, onDisk.value, runnable, { keeps: isPinned }).pipe(
+    const made = yield* BrowserBuilds.select(directory, onDisk.value, runnable, { keeps: isPinned, running }).pipe(
       Effect.catch((error) => notDone(saidOf(error)))
     )
     return yield* thenDatabase(
@@ -536,7 +540,8 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     return yield* notDone(`Xrio Browser ${version} cannot be installed: ${usable.failure}`)
   }
   const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
-    keeps: isPinned
+    keeps: isPinned,
+    running
   }).pipe(
     // What the decoder said of a refused library stays in, as this is the installer's own output about its files.
     Effect.catch((error) => notDone(error._tag === "BuildLibraryRefused" ? error.messageForInstaller : saidOf(error)))

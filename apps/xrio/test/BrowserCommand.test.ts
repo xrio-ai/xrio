@@ -1267,6 +1267,29 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  // On Linux alone, where tar unpacks an xz archive with the xz command.
+  it.live.skipIf(process.platform !== "linux")(
+    "stops before downloading where xz cannot run, and says it kept the browser a setting names",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { asked, list } = yield* releasesHere([{ version: library, archive: yield* buildOf(library) }])
+        const { browser, contents, update } = yield* setUp
+        const ran = yield* withVariable(
+          "PATH",
+          yield* fileSystem.makeTempDirectoryScoped(),
+          update(list, "--browser", browser)
+        )
+        assert.strictEqual(ran.code, notUpdated, ran.stderr)
+        assert.strictEqual(
+          ran.stderr,
+          `xrio: Xrio Browser ${library} was not installed, and the build xrio ran is kept: ${BrowserBuilds.xzMissing}\n`
+        )
+        assert.deepStrictEqual(asked, ["/releases.json"])
+        assert.deepStrictEqual(yield* contents(), [])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
   it.live("refuses, with code 2, a named browser that does not say its version, before asking for anything", () =>
     Effect.gen(function*() {
       const { contents, directory, update } = yield* setUp
@@ -2875,6 +2898,73 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
+  // On Linux alone, where tar unpacks an xz archive with the xz command.
+  it.effect.skipIf(process.platform !== "linux")(
+    "stops before downloading where xz cannot run, naming it and its package, and keeps no build it did not have",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const archive = yield* archiveOf(library)
+        const { asked, list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+        const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        const { contents, directory } = yield* setUp
+        // A PATH that holds no xz, as on a minimal image such as Ubuntu's for containers.
+        const ran = yield* withVariable(
+          "PATH",
+          yield* fileSystem.makeTempDirectoryScoped(),
+          install(directory, list, pin)
+        )
+        assert.strictEqual(ran.code, notInstalled, ran.stderr)
+        assert.strictEqual(ran.stderr, `xrio: Xrio Browser ${library} was not installed: ${BrowserBuilds.xzMissing}\n`)
+        assert.include(ran.stderr, "xz-utils on Debian and Ubuntu, or xz on Fedora and Alpine")
+        assert.deepStrictEqual(asked, ["/releases.json"])
+        assert.deepStrictEqual(yield* contents(), [])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  // On Linux alone, where the dynamic loader names a library it cannot load as glibc's does.
+  it.effect.skipIf(process.platform !== "linux")(
+    "names each library a build cannot start without, the apt line and the image, and keeps no build it did not have",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        // As glibc's loader ends a program it cannot load, naming the first library it found missing.
+        const archive = yield* archiveOf(library, {
+          script: "#!/bin/sh\necho \"$0: error while loading shared libraries: libnss3.so: cannot open shared object "
+            + "file: No such file or directory\" >&2\nexit 127\n"
+        })
+        const { list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+        const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        const missing = (libraries: string) =>
+          `xrio: Xrio Browser ${library} was not installed: its browser cannot start: this system lacks the shared `
+          + `libraries it needs: ${libraries}. Desktop systems have them; on Debian and Ubuntu, install them with: sudo `
+          + `apt-get install --no-install-recommends ${
+            BrowserBuilds.browserPackages.join(" ")
+          }. On a server, the Docker image ghcr.io/xrio-ai/xrio brings them\n`
+        // The system's own ldd, which lists nothing of the stand-in, a script: the loader's library alone.
+        {
+          const { contents, directory } = yield* setUp
+          const ran = yield* install(directory, list, pin)
+          assert.strictEqual(ran.code, notInstalled, ran.stderr)
+          assert.strictEqual(ran.stderr, missing("libnss3.so"))
+          assert.deepStrictEqual(yield* contents(), [])
+        }
+        // An ldd that lists each library missing, as it does for Xrio Browser's executable: each named, once.
+        const tools = yield* fileSystem.makeTempDirectoryScoped()
+        writeFileSync(
+          join(tools, "ldd"),
+          "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007ffc)\\n\\tlibnss3.so => not found\\n"
+            + "\\tlibatk-1.0.so.0 => not found\\n\\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f00)\\n'\n",
+          { mode: 0o755 }
+        )
+        const { contents, directory } = yield* setUp
+        const ran = yield* withVariable("PATH", `${tools}:${process.env["PATH"] ?? ""}`, install(directory, list, pin))
+        assert.strictEqual(ran.code, notInstalled, ran.stderr)
+        assert.strictEqual(ran.stderr, missing("libnss3.so, libatk-1.0.so.0"))
+        assert.deepStrictEqual(yield* contents(), [])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
   it.effect("names what it needs, before asking for anything: a pin, one for this platform, one it can read", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -4293,6 +4383,50 @@ describe("a browser's version", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 60_000 }
   )
+
+  // On Linux alone, where the dynamic loader names a library it cannot load as glibc's does.
+  it.live.skipIf(process.platform !== "linux")(
+    "names the library the loader could not load, for a browser that cannot start without it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const browser = join(yield* systemPath(yield* fileSystem.makeTempDirectoryScoped()), "chrome")
+        writeFileSync(
+          browser,
+          "#!/bin/sh\necho \"$0: error while loading shared libraries: libgbm.so.1: cannot open shared object file: No "
+            + "such file or directory\" >&2\nexit 127\n",
+          { mode: 0o755 }
+        )
+        const said = yield* Effect.flip(BrowserBuilds.versionOf(browser))
+        assert.strictEqual(said._tag, "LibrariesMissing")
+        assert.match(said.message, new RegExp(`^The browser ${browser} cannot start: this system lacks the shared `))
+        assert.include(said.message, "libraries it needs: libgbm.so.1. Desktop systems have them")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+})
+
+describe("a browser's missing libraries", () => {
+  it("reads the library glibc's loader names, and nothing from other words", () => {
+    assert.strictEqual(
+      BrowserBuilds.loaderMissing(
+        "/home/x/.xrio/browsers/159.0.8154.59/chrome: error while loading shared libraries: libnss3.so: cannot open "
+          + "shared object file: No such file or directory\n"
+      ),
+      "libnss3.so"
+    )
+    assert.isUndefined(BrowserBuilds.loaderMissing("[1:2:ERROR:gpu_init.cc(1)] Passthrough is not supported\n"))
+    assert.isUndefined(BrowserBuilds.loaderMissing(""))
+  })
+
+  it("names the packages of the libraries Xrio's Docker image installs for the browser", () => {
+    // The image's last stage, whose first install is of the libraries the browser links against, with Xvfb and tini.
+    const dockerfile = readFileSync(new URL("../../../infra/image/Dockerfile", import.meta.url), "utf8")
+    const last = dockerfile.slice(dockerfile.lastIndexOf("\nFROM base\n"))
+    const installed = /apt-get install -y --no-install-recommends([^&]+)&&/u.exec(last)?.[1] ?? ""
+    const libraries = installed.split(/[\s\\]+/u).filter((name) => name.startsWith("lib"))
+    assert.isAbove(libraries.length, 0, "the image installs no library")
+    assert.deepStrictEqual(BrowserBuilds.browserPackages, libraries)
+  })
 })
 
 /**
