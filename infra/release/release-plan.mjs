@@ -22,12 +22,20 @@
 // carries. Each added note that counts is written to standard output, ended
 // by a NUL.
 //
+// An added note that names a package other than those published on npm, as
+// Published.ts lists them, is refused: the release's notes are read from the
+// published packages' changelogs alone (package-notes.mjs), so the words of
+// a note on the Engine, the driver or the content package would move the
+// release and be in none of its notes. Such a change names xrio-ai, which
+// bundles all three.
+//
 // A plan that moves any package from below 1.0.0 to 1.0.0 or above is
 // refused, naming its notes, since no note chooses that version.
 //
 // It exits 1 when it refuses, saying why, and 2 when it cannot read its
 // files or no fixed group holds xrio-ai.
 import { readFileSync } from "node:fs"
+import { namesOn } from "../packages/Published.ts"
 import { releaseGroup } from "./fixed-group.mjs"
 
 const fail = (why) => {
@@ -55,9 +63,19 @@ if (released === undefined) {
   fail("no fixed group of .changeset/config.json holds xrio-ai, whose version is the release's")
 }
 
+const published = Object.values(namesOn("npm"))
 for (const id of added) {
   const note = plan.changesets.find((changeset) => changeset.id === id)
   if (note === undefined) continue
+  const unpublished = note.releases.map((release) => release.name).filter((name) => !published.includes(name))
+  if (unpublished.length > 0) {
+    refusals.push(
+      `${named(id)} names ${unpublished.join(", ")}, which no release publishes: name the published package that `
+        + `ships the change, ${published.join(", ")}; xrio-ai for the Engine, the driver and the content package, `
+        + "which it bundles"
+    )
+    continue
+  }
   if (
     note.releases.length === 0 || note.releases.some((release) => release.type !== "none" && released(release.name))
   ) {

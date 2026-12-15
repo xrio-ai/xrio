@@ -104,7 +104,7 @@ describe("comparable", () => {
         }
       }
       assert.strictEqual(settings.values["maxAge"], 5)
-      assert.strictEqual(settings.values["releaseCheck"], false)
+      assert.strictEqual(settings.values["releaseCheck"], true)
       // A count of Sites, not a list of them.
       assert.strictEqual(settings.values["metricSites"], 100)
       for (const name of ["echoEndpoint", "allow", "proxy", "webhookSecret", "locationDatabase"]) {
