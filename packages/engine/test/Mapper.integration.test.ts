@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { Effect, Fiber, Schema } from "effect"
+import { Effect, Fiber, Schema, Tracer } from "effect"
 import { createServer } from "node:http"
 import type { Socket } from "node:net"
 import { gzipSync } from "node:zlib"
@@ -142,10 +142,27 @@ describe.skipIf(executablePath === undefined)("Mapper with a browser", () => {
       it.effect("keeps its Site's spacing when it ignores robots.txt", () =>
         Effect.scoped(Effect.gen(function*() {
           const site = yield* makeTimedSite(3)
+          // When each request took its start among the Site's requests, on the
+          // site's clock: the browser takes its own time to send a request
+          // once it has started, on macOS up to about 200 ms for a page's first
+          // navigation, so arrivals alone can come closer than the interval.
+          const starts: Array<number> = []
+          const tracer = Tracer.make({
+            span(options) {
+              const span = Tracer.nativeTracer.span(options)
+              if (options.name !== "Politeness.start") return span
+              const end = span.end.bind(span)
+              span.end = (endTime, exit) => {
+                starts.push(performance.now())
+                end(endTime, exit)
+              }
+              return span
+            }
+          })
           const mapper = yield* Mapper.Mapper
           const response = yield* mapper.map(
             new MapRequest({ url: url(`${site.origin}/`), ignoreRobotsTxt: true, sources: "links" })
-          )
+          ).pipe(Effect.provideService(Tracer.Tracer, tracer))
           assert.deepStrictEqual(response.data.urls.map((found) => new URL(found.url).pathname), [
             "/",
             "/1",
@@ -155,9 +172,13 @@ describe.skipIf(executablePath === undefined)("Mapper with a browser", () => {
           // Robots.txt is ignored, and so not read for links alone.
           const pages = site.arrivals.filter(({ path }) => path !== "/favicon.ico")
           assert.deepStrictEqual(pages.map(({ path }) => path).toSorted(), ["/", "/1", "/2", "/3"])
-          for (let index = 1; index < pages.length; index++) {
-            // A request's start, as the Site's limits time it, comes a little before its arrival.
-            assert.isAtLeast((pages[index]?.at ?? 0) - (pages[index - 1]?.at ?? 0), 900, `${index}`)
+          assert.strictEqual(starts.length, pages.length)
+          for (let index = 0; index < pages.length; index++) {
+            // The nth page to reach the site comes after the nth start, so none
+            // reaches it before as many requests have started.
+            assert.isAtLeast(pages[index]?.at ?? 0, starts[index] ?? Number.POSITIVE_INFINITY, `${index}`)
+            // A span ends a moment after the start it times.
+            if (index > 0) assert.isAtLeast((starts[index] ?? 0) - (starts[index - 1] ?? 0), 990, `${index}`)
           }
         })), { timeout: 60_000 })
     }
