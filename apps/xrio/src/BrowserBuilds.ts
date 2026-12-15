@@ -732,7 +732,7 @@ const askedVersion = Effect.fn("BrowserBuilds.askedVersion")(function*(executabl
  * lacks shared libraries it links against, `libraries`, as server installs
  * and container images do; desktop systems have them.
  */
-export class LibrariesMissing extends Schema.TaggedError<LibrariesMissing>()("LibrariesMissing", {
+class LibrariesMissing extends Schema.TaggedError<LibrariesMissing>()("LibrariesMissing", {
   executablePath: Schema.String,
   libraries: Schema.Array(Schema.String)
 }) {
@@ -1225,6 +1225,9 @@ const startTimeout = Duration.seconds(30)
  * at, which the list at `listUrl` named, in `directory`, and makes it the
  * build `xrio` runs by default, only once all of it has been checked:
  *
+ * - On Linux, where `tar` unpacks the archive with the `xz` command, an
+ *   install where that command cannot run is refused before anything is
+ *   made or downloaded (`xzRuns`), naming the package that provides it.
  * - The browser directory is opened as the state directory is
  *   (`openForBuilds`), on one resolution: refused when it exists and is not
  *   this user's own, or other users may write in it, and otherwise made, if
@@ -1264,7 +1267,8 @@ const startTimeout = Duration.seconds(30)
  * `BuildLibraryRefused`, anything else with a problem that says why. Whatever
  * fails, or stops it, the archive and the unpacked folder are deleted, and so
  * is the folder this install placed if it never became current, while the
- * lock is still held; the build `xrio` ran is kept. Of the archive and the
+ * lock is still held; the build `xrio` ran is kept, which the failure says
+ * only where `options.running` says there was one. Of the archive and the
  * unpacked folder, each it cannot show gone, as a folder another program
  * still holds a file in on Windows, or one on a share that stopped answering,
  * a warning names, for the user to delete once no program holds it: no
