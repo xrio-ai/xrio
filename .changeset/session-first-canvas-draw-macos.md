@@ -2,4 +2,4 @@
 "xrio-ai": patch
 ---
 
-On macOS, a Session can no longer tell from the time its first path over a canvas takes whether another Session drew over a canvas of the same format first.
+On macOS, a Session's first path over a canvas no longer stalls about 100 ms only when no other Session drew over a canvas of that format first, a difference by which one Session could tell whether another had.
