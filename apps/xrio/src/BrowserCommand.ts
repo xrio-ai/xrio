@@ -511,12 +511,14 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
       listForDatabase
     )
   }
-  // Whether xrio ran a browser before, which a failure keeps, and says so: the default, or one a setting names whose
-  // file is there, as one removed since is none.
+  // Whether xrio ran a browser before, which a failure keeps, and says so: the default, or one a setting names that is
+  // a file it could run, as one removed since is none.
   const named = reads.browser.source._tag === "Default" ? Option.none<string>() : reads.browser.value
   const fileSystem = yield* FileSystem.FileSystem
   const running = Option.isSome(installed) || (Option.isSome(named) && (yield* browserFileOf(named.value).pipe(
-    Effect.flatMap((file) => fileSystem.exists(file)),
+    Effect.flatMap((file) => fileSystem.stat(file)),
+    // A file it could run: not a folder, as an unpacked Chrome's, nor one without an execute bit off Windows.
+    Effect.map((info) => info.type === "File" && (process.platform === "win32" || (info.mode & 0o111) !== 0)),
     Effect.orElseSucceed(() => false)
   )))
   const replacing = Option.match(installed, {

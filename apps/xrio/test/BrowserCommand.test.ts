@@ -2950,15 +2950,21 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         assert.include(ran.stderr, "xz-utils on Debian and Ubuntu, or xz on Fedora and Alpine")
         assert.deepStrictEqual(asked, ["/releases.json"])
         assert.deepStrictEqual(yield* contents(), [])
-        // A browser a setting names whose file is gone is none xrio ran; one that is there is kept, and said so.
-        const gone = yield* withVariable("PATH", noXz, install(directory, list, pin, "--browser", `${browser}-gone`))
-        assert.strictEqual(gone.stderr, `xrio: Xrio Browser ${library} was not installed: ${BrowserBuilds.xzMissing}\n`)
+        // A browser a setting names whose file is gone is none xrio ran; one it could run is kept, and said so.
+        // So is a folder, as an unpacked Chrome's named in place of its executable.
+        for (const notRun of [`${browser}-gone`, noXz]) {
+          const ran = yield* withVariable("PATH", noXz, install(directory, list, pin, "--browser", notRun))
+          assert.strictEqual(
+            ran.stderr,
+            `xrio: Xrio Browser ${library} was not installed: ${BrowserBuilds.xzMissing}\n`
+          )
+        }
         const named = yield* withVariable("PATH", noXz, install(directory, list, pin, "--browser", browser))
         assert.strictEqual(
           named.stderr,
           `xrio: Xrio Browser ${library} was not installed, and the build xrio ran is kept: ${BrowserBuilds.xzMissing}\n`
         )
-        assert.deepStrictEqual(asked, ["/releases.json", "/releases.json", "/releases.json"])
+        assert.deepStrictEqual(asked, ["/releases.json", "/releases.json", "/releases.json", "/releases.json"])
         assert.deepStrictEqual(yield* contents(), [])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
