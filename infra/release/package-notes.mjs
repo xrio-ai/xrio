@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { namesOn } from "../packages/Published.ts"
+import { notesForVersion } from "./ChangelogNotes.ts"
 import { releaseGroup } from "./fixed-group.mjs"
 
 const fail = (reason) => {
@@ -44,51 +45,6 @@ try {
   fail("the workspace release group could not be read")
 }
 if (changelogs.length === 0) fail("the workspace release group has no changelogs")
-
-// Changesets uses a level-two version heading. Markdown examples can use
-// the same spelling inside a backtick or tilde fence.
-const versionHeading = /^## ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?)\s*$/u
-const fenceLine = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u
-// A change section's heading, as `### Patch Changes`, and a line Changesets
-// writes for a package moved with its dependencies: a list item naming a
-// package at a version, at any depth, or the line it can put above them.
-const changeHeading = /^### /u
-const dependencyLine = /^\s*- (?:Updated dependencies(?: \[[^\]]*\])?|(?:@[\w.-]+\/)?[\w.-]+@[0-9]\S*)\s*$/u
-const notesForVersion = (contents, wantedVersion) => {
-  let fence
-  let collecting = false
-  const parts = [[]]
-  for (const line of contents.split("\n")) {
-    const marker = fenceLine.exec(line)
-    let outside = false
-    if (fence !== undefined) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && marker[2].trim() === "") {
-        fence = undefined
-      }
-    } else if (marker) {
-      fence = marker[1]
-    } else {
-      outside = true
-      const heading = versionHeading.exec(line)
-      if (heading) {
-        if (collecting) break
-        collecting = heading[1] === wantedVersion
-        continue
-      }
-    }
-    if (!collecting) continue
-    if (outside && changeHeading.test(line)) parts.push([])
-    parts.at(-1).push({ line, outside })
-  }
-  if (!collecting) return undefined
-  // The text before the first change section, and each section that holds anything but dependency lines.
-  const kept = parts.filter((part, index) => {
-    if (index === 0) return true
-    const body = part.slice(1).filter(({ line }) => line.trim() !== "")
-    return !body.every(({ line, outside }) => outside && dependencyLine.test(line))
-  })
-  return kept.flat().map(({ line }) => line).join("\n").trim()
-}
 
 const sections = []
 for (const changelog of changelogs) {

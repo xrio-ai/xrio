@@ -167,7 +167,7 @@ if (($(count "$work/read") > 0)); then
       "branch $base_branch at $1"
   if "$changeset" status --output="$work/plan.json" >"$work/status.log" 2>&1; then
     status=0
-    node "$here/release-plan.mjs" "$work/plan.json" .changeset/config.json "$work/added" >"$work/counted" || status=$?
+    node "$here/release-plan.mjs" "$work/plan.json" .changeset/config.json "$work/added" "$work/read" >"$work/counted" || status=$?
     case $status in
       0) ;;
       1) refused=1 ;;

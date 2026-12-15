@@ -393,7 +393,7 @@ describe("engineOptions", () => {
     assert.notProperty(engineOptions({ ...settings, releaseCheck: false, releaseList: list }, browser), "releaseCheck")
   })
 
-  it.effect("reads the built-in release list once a day by default, and nothing once a setting turns the check off", () =>
+  it.effect("gives the Engine the release check with the built-in list by default, and none with the check turned off", () =>
     Effect.gen(function*() {
       assert.deepStrictEqual(yield* releaseCheckFor([]), [{ list: settings.releaseList }])
       assert.deepStrictEqual(yield* releaseCheckFor(["--release-check", "false"]), [undefined])

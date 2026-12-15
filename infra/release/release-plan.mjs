@@ -4,11 +4,11 @@
 // release note, and for version-release.sh, the version the plan gives the
 // release; for both, whether the plan would make the release 1.0.0.
 //
-//   node release-plan.mjs <plan.json> <config.json> <added>
+//   node release-plan.mjs <plan.json> <config.json> <added> <changed>
 //   node release-plan.mjs --version <plan.json> <config.json>
 //
-// <added> is a file of the ids of the notes the head adds, each ended by a
-// NUL.
+// <added> is a file of the ids of the notes the head adds, and <changed> of
+// those it adds or changes, each ended by a NUL.
 //
 // With --version, it prints the version the plan moves the release's own
 // fixed group to, the one that holds xrio-ai, and prints nothing when the
@@ -22,7 +22,8 @@
 // carries. Each added note that counts is written to standard output, ended
 // by a NUL.
 //
-// An added note that names a package other than those published on npm, as
+// A note the head adds or changes that names a package other than those
+// published on npm, as
 // Published.ts lists them, is refused: the release's notes are read from the
 // published packages' changelogs alone (package-notes.mjs), so the words of
 // a note on the Engine, the driver or the content package would move the
@@ -43,14 +44,18 @@ const fail = (why) => {
   process.exit(2)
 }
 const versionOnly = process.argv[2] === "--version"
-const [planPath, configPath, addedPath] = process.argv.slice(versionOnly ? 3 : 2)
+const [planPath, configPath, addedPath, changedPath] = process.argv.slice(versionOnly ? 3 : 2)
 let plan
 let config
 let added = []
+let changed = []
 try {
   plan = JSON.parse(readFileSync(planPath, "utf8"))
   config = JSON.parse(readFileSync(configPath, "utf8"))
-  if (!versionOnly) added = readFileSync(addedPath, "utf8").split("\0").filter(Boolean)
+  if (!versionOnly) {
+    added = readFileSync(addedPath, "utf8").split("\0").filter(Boolean)
+    changed = readFileSync(changedPath, "utf8").split("\0").filter(Boolean)
+  }
 } catch (error) {
   fail(`the plan, the configuration or the list of notes could not be read: ${error.message}`)
 }
@@ -64,18 +69,23 @@ if (released === undefined) {
 }
 
 const published = Object.values(namesOn("npm"))
-for (const id of added) {
-  const note = plan.changesets.find((changeset) => changeset.id === id)
-  if (note === undefined) continue
-  const unpublished = note.releases.map((release) => release.name).filter((name) => !published.includes(name))
+const unpublishedIn = (id) =>
+  (plan.changesets.find((changeset) => changeset.id === id)?.releases ?? [])
+    .map((release) => release.name)
+    .filter((name) => !published.includes(name))
+for (const id of changed) {
+  const unpublished = unpublishedIn(id)
   if (unpublished.length > 0) {
     refusals.push(
       `${named(id)} names ${unpublished.join(", ")}, which no release publishes: name the published package that `
         + `ships the change, ${published.join(", ")}; xrio-ai for the Engine, the driver and the content package, `
         + "which it bundles"
     )
-    continue
   }
+}
+for (const id of added) {
+  const note = plan.changesets.find((changeset) => changeset.id === id)
+  if (note === undefined || unpublishedIn(id).length > 0) continue
   if (
     note.releases.length === 0 || note.releases.some((release) => release.type !== "none" && released(release.name))
   ) {

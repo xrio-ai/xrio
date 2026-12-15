@@ -1877,8 +1877,8 @@ describe("xrio's settings", () => {
       assert.strictEqual(ran.code, usageError)
       assert.include(
         ran.stderr,
-        "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or install one for this release "
-          + "with xrio browser update"
+        "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or install the build this "
+          + "release pins with xrio browser install"
       )
     }))
 

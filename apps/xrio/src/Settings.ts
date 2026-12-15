@@ -667,10 +667,13 @@ export const browserDirectoryOf = Effect.fn("Settings.browserDirectoryOf")(funct
 /**
  * What `xrio fetch`, `xrio serve` and `xrio browser path` say when no setting
  * names a browser and none is installed for this release: where to name one,
- * or how to install one.
+ * or how to install one. `xrio browser install`, since it installs the build
+ * this release pins whether or not that build fixed a security issue, where
+ * `xrio browser update` installs only a newer security build, and a release
+ * whose own build fixed none would find nothing to install.
  */
 export const nameTheBrowser = "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or "
-  + "install one for this release with xrio browser update"
+  + "install the build this release pins with xrio browser install"
 
 /** A setting with a flag that the Engine, or nothing, gives a value to when no flag, variable or file does. */
 const optional = <A>(definition: FlaggedDefinition<A>): Flagged<Option.Option<A>> =>

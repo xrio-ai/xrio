@@ -222,6 +222,14 @@ put packages/engine/src/Engine.ts "second"
 put .changeset/earlier.md "${patch_note}More."
 commit "a change and an edited note"
 refused "$no_note" "a note edited, not added" with-note
+# A note the head edits to name a package no release publishes is refused,
+# though the head changes nothing else: the release's notes would leave out
+# its words.
+branch edited-unpublished with-note
+put .changeset/earlier.md "$(note $'"@xrio-ai/engine": patch\n')"
+commit "an earlier note moved to the Engine"
+refused "names @xrio-ai/engine, which no release publishes" "an earlier note edited to name a package no release publishes" \
+  with-note
 
 # A note counts when it is empty or moves a published package of the
 # release: not one whose every bump is none.
