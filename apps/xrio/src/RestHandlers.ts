@@ -169,7 +169,7 @@ export const describedBrowser = (
     : { xrioBrowser: pool.xrioBrowser }
 
 /** The pool's last browser check (`SessionPool.lastBrowserCheck`), as `GET /v1/engine` gives it. */
-export const describedBrowserCheck = (check: SessionPool.BrowserCheck): BrowserCheck => ({
+const describedBrowserCheck = (check: SessionPool.BrowserCheck): BrowserCheck => ({
   at: DateTime.makeUnsafe(check.at),
   browser: check.headed ? "headed" : "headless",
   result: check.result
