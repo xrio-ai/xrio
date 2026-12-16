@@ -22,6 +22,11 @@ export type Answer =
     readonly shown: { readonly value: string; readonly unit: string }
     readonly hidden: { readonly value: string; readonly unit: string }
   }
+  | { readonly kind: "calculator"; readonly expression: string; readonly result: string }
+  /** An answer of a few words, as a height. */
+  | { readonly kind: "short"; readonly text: string }
+  /** A passage of a page that answers the query, shown above the results. */
+  | { readonly kind: "passage"; readonly text: string }
   | { readonly kind: "assistant"; readonly text: string }
 
 /**
@@ -115,6 +120,10 @@ const adHtml = (ad: ShownResult) =>
   `<div class="uEierd"><div class="v5yQqb"><a class="sVXRqc" href="${escaped(ad.url)}">`
   + `<div role="heading" aria-level="3"><span>${escaped(ad.title)}</span></div></a></div></div>`
 
+/** A temperature unit's label in the weather card, shown or hidden as the card's choice of unit has it. */
+const unitLabel = (unit: string, shown: boolean) =>
+  `<span class="wob_t" style="display:${shown ? "inline" : "none"}" role="button">${escaped(unit)}</span>`
+
 const answerHtml = (answer: Answer): string => {
   switch (answer.kind) {
     case "currency":
@@ -129,9 +138,20 @@ const answerHtml = (answer: Answer): string => {
       return "<div class=\"ULSxyf\"><div id=\"wob_wc\"><div class=\"Ab33Nc\" role=\"heading\"><div>"
         + `<span class="wob_t q8U8x" id="wob_tm" style="display:inline">${escaped(answer.shown.value)}</span>`
         + `<span class="wob_t" id="wob_ttm" style="display:none">${escaped(answer.hidden.value)}</span></div>`
-        + `<div class="vk_bk wob-unit"><span class="wob_t" style="display:inline">${escaped(answer.shown.unit)}</span>`
-        + `<span class="wob_t" style="display:none">${escaped(answer.hidden.unit)}</span></div></div>`
+        // Each unit's label, the one not chosen hidden, with an empty part between the two, as the engine writes them.
+        + `<div class="vk_bk wob-unit">${unitLabel(answer.hidden.unit, false)}<span class="Az4ne"></span>`
+        + `${unitLabel(answer.shown.unit, true)}</div></div>`
         + `<div id="wob_loc">Weather</div><span id="wob_dc">${escaped(answer.conditions)}</span></div></div>`
+    case "calculator":
+      return "<div class=\"ULSxyf\"><div class=\"card-section\"><div class=\"TIGsTb\">"
+        + `<span class="vUGUtc">${escaped(answer.expression)} =</span></div>`
+        + `<div class="z7BZJb"><span class="qv3Wpe" id="cwos">${escaped(answer.result)}</span></div></div></div>`
+    case "short":
+      return `<div class="ULSxyf"><div data-attrid="kc:/height"><div class="Z0LcW t2b5Cf">${escaped(answer.text)}</div>`
+        + "</div></div>"
+    case "passage":
+      return "<div class=\"ULSxyf\"><div class=\"xpdopen\"><div data-attrid=\"wa:/description\">"
+        + `<span class="hgKElc">${escaped(answer.text)}</span></div><a href="/goto?url=bb">The page</a></div></div>`
     default:
       // The assistant's overview, which streams in above the results.
       return "<div class=\"ULSxyf\"><div class=\"YzCcne\" data-q=\"the query\"><div data-subtree=\"mfc\">"

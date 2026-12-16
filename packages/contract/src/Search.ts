@@ -216,8 +216,8 @@ const resultUrlRule =
 /**
  * The mark of a result's or a sitelink's URL that is the search engine's own
  * redirect, not the page it leads to: present, and `true`, only then. Google's
- * results pages write each link as a redirect of Google's that holds no
- * destination, which only a request to Google reads, so a Search on `google`
+ * results pages write nearly every link as a redirect of Google's that holds
+ * no destination, which only a request to Google reads, so a Search on `google`
  * gives that redirect as it is, and follows none, which would ask Google once
  * for each result. A Fetch of the URL follows the redirect to the page. Such a
  * URL may lead to its page only for a while, and Google may answer a few such

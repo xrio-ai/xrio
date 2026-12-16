@@ -129,9 +129,9 @@ def test_refuses_an_option_given_none_at_the_top_of_a_batch_before_sending(optio
     asyncio.run(awaited())
 
 
-def test_refuses_a_search_on_google_before_sending_as_on_any_name_the_contract_does_not_list() -> None:
-    # Through each client, naming backend in the same words for google as for any other name, and nothing reaches
-    # the stand-in.
+def test_refuses_a_search_on_a_name_the_contract_does_not_list_before_sending_in_the_same_words_as_any_other() -> None:
+    # Through each client, naming backend in the same words for each name the contract does not list, and nothing
+    # reaches the stand-in.
     def refusals(backend: str) -> list[str]:
         options = cast("dict[str, Any]", {"backend": backend})
         with (

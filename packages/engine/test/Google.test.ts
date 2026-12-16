@@ -133,7 +133,7 @@ describe("The Google backend", () => {
     assert.strictEqual(read.results.length, 3)
   })
 
-  it("reads the answer above the results: a currency's conversion, or a weather reading in the unit it shows", () => {
+  it("reads the answer above the results: a conversion, the weather in the unit it shows, a calculation, a few words or a passage", () => {
     const answerOf = (answer: Answer) => {
       const read = reading({ results: onTopic(1), answer })
       return read._tag === "Results" ? read.extras.answerBox : read._tag
@@ -150,6 +150,22 @@ describe("The Google backend", () => {
         hidden: { value: "44", unit: "°F" }
       }),
       "Cloudy 7°C"
+    )
+    // In Fahrenheit, its label after the empty part between the two, which is not the unit.
+    assert.strictEqual(
+      answerOf({
+        kind: "weather",
+        conditions: "Cloudy",
+        shown: { value: "44", unit: "°F" },
+        hidden: { value: "7", unit: "°C" }
+      }),
+      "Cloudy 44°F"
+    )
+    assert.strictEqual(answerOf({ kind: "calculator", expression: "2 + 2", result: "4" }), "4")
+    assert.strictEqual(answerOf({ kind: "short", text: "330 m" }), "330 m")
+    assert.strictEqual(
+      answerOf({ kind: "passage", text: "The tower is 330 metres tall, about the height of an 81-storey building." }),
+      "The tower is 330 metres tall, about the height of an 81-storey building."
     )
     const plain = reading({ results: onTopic(1) })
     assert.isTrue(plain._tag === "Results" && plain.extras.answerBox === undefined)

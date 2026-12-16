@@ -113,30 +113,58 @@ const resultOf = (heading: Element): PageResult | undefined => {
 /** Whether `element` is drawn, as far as its own `style` says: not when it sets `display: none`. */
 const isShown = (element: Element) => !/display\s*:\s*none/.test(element.getAttribute("style") ?? "")
 
+/** The text of the first of `elements` the page shows and that holds text, as `textOf` gives it. */
+const shownTextOf = (elements: Iterable<Element>) => {
+  for (const element of elements) {
+    const text = isShown(element) ? textOf(element) : undefined
+    if (text !== undefined) return text
+  }
+  return undefined
+}
+
+/** A currency's conversion, its two amounts with their currencies' names, as "10 US Dollar = 9.18 Euro". */
+const conversionOf = (document: Document) => {
+  const converter = document.querySelector("#knowledge-currency__updatable-data-column")
+  if (converter === null) return undefined
+  const [fromAmount, toAmount] = [...converter.querySelectorAll(".DFlfde")].map((amount) => textOf(amount))
+  const [fromName, toName] = [...converter.querySelectorAll("[data-name]")].map((currency) =>
+    currency.getAttribute("data-name")?.trim()
+  )
+  return fromAmount && toAmount && fromName && toName ? `${fromAmount} ${fromName} = ${toAmount} ${toName}` : undefined
+}
+
+/**
+ * A weather reading: its conditions and its temperature in the unit the card
+ * shows, which holds both units and hides the one not chosen, as it hides
+ * its label, beside an empty part between the two labels.
+ */
+const weatherOf = (document: Document) => {
+  const weather = document.querySelector("#wob_wc")
+  if (weather === null) return undefined
+  const temperature = shownTextOf(weather.querySelectorAll("#wob_tm, #wob_ttm"))
+  const unit = shownTextOf(weather.querySelectorAll(".wob-unit > span"))
+  const parts = [
+    textOf(weather.querySelector("#wob_dc")),
+    temperature === undefined ? undefined : `${temperature}${unit ?? ""}`
+  ]
+    .filter((part) => part !== undefined)
+  return parts.length > 0 ? parts.join(" ") : undefined
+}
+
 /**
  * The answer the page shows above its results, as text: a currency's
- * conversion, as "10 US Dollar = 9.18 Euro", or a weather reading, its
- * conditions and its temperature in the unit the page shows. An overview the
+ * conversion; a weather reading; a calculator's result (`#cwos`); an answer
+ * of a few words, as a height (`.Z0LcW`); or a passage of a page that
+ * answers the query, shown above the results (`.hgKElc`). An overview the
  * engine's assistant writes is left out: it is generated text, not the
  * engine's answer to the query, and it streams in after the page loads.
  */
-const answerBoxOf = (document: Document): string | undefined => {
-  const converter = document.querySelector("#knowledge-currency__updatable-data-column")
-  if (converter !== null) {
-    const [fromAmount, toAmount] = [...converter.querySelectorAll(".DFlfde")].map((amount) => textOf(amount))
-    const [fromName, toName] = [...converter.querySelectorAll("[data-name]")].map((currency) =>
-      currency.getAttribute("data-name")?.trim()
-    )
-    if (fromAmount && toAmount && fromName && toName) return `${fromAmount} ${fromName} = ${toAmount} ${toName}`
-  }
-  const weather = document.querySelector("#wob_wc")
-  if (weather === null) return undefined
-  const temperature = [...weather.querySelectorAll("#wob_tm, #wob_ttm")].find(isShown)
-  const unit = [...weather.querySelectorAll(".wob-unit > span")].find(isShown)
-  const parts = [textOf(weather.querySelector("#wob_dc")), `${textOf(temperature) ?? ""}${textOf(unit) ?? ""}`]
-    .filter((part) => part !== undefined && part !== "")
-  return parts.length > 0 ? parts.join(" ") : undefined
-}
+const answerBoxOf = (document: Document): string | undefined =>
+  conversionOf(document)
+    ?? weatherOf(document)
+    ?? textOf(document.querySelector("#cwos"))
+    ?? textOf(document.querySelector(".Z0LcW"))
+    ?? textOf(document.querySelector(".hgKElc"))
 
 /**
  * The host of the engine's page that asks a visitor to accept or refuse its

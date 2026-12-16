@@ -126,7 +126,7 @@ layer(searchingEngine)("The MCP server's search tool", (it) => {
       )
     }))
 
-  it.effect("refuses a field a Search does not take, google among the backends, with invalid_request, quoting no part of the query", () =>
+  it.effect("refuses a field a Search does not take, or a backend no engine has, with invalid_request, quoting no part of the query", () =>
     Effect.gen(function*() {
       const refused = yield* inSession((session) =>
         Promise.all([

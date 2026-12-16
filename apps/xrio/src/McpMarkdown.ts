@@ -724,12 +724,15 @@ const boundedSpan = (text: string) => {
   return span.length <= maxUrlSpanLength ? span : undefined
 }
 
+/** What follows a result's or a sitelink's URL that is the search engine's own redirect. */
+const redirectMark = (link: { readonly redirect?: true | undefined }) => link.redirect === true ? " (redirect)" : ""
+
 /**
  * One result of a Search, as `searchSections` writes it: an item of its
  * place and title, then, each on a line of its own indented two spaces, so
  * that a reader keeps it in the item, its URL, followed by `(redirect)` when
- * it is the search engine's own redirect, which a Fetch of it follows, its site's name and the URL
- * or breadcrumb the page shows, its date and snippet, and its sitelinks,
+ * it is the search engine's own redirect, which a Fetch of it follows, its
+ * site's name and the URL or breadcrumb the page shows, its date and snippet, and its sitelinks,
  * each an item of its URL, then its title. The place is the item's text,
  * not an ordered list's number, whose marker would indent the item's lines
  * as far as its digits reach: four spaces or more from the tenth result on,
@@ -740,8 +743,6 @@ const boundedSpan = (text: string) => {
  * characters past the line's start (`partEnd`), so never in the span
  * (`maxUrlSpanLength`).
  */
-/** What follows a result's or a sitelink's URL that is the search engine's own redirect. */
-const redirectMark = (link: { readonly redirect?: true | undefined }) => link.redirect === true ? " (redirect)" : ""
 
 const resultLines = (result: SearchResult) => {
   const joined = (texts: ReadonlyArray<string | undefined>) => {
