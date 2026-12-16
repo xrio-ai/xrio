@@ -116,7 +116,7 @@ export const notFoundWithin = (
  * writes its log (`LogFile`), on standard output, as the terminal shows it.
  */
 export const logFileLine = (file: string) =>
-  printableLine(`An Engine xrio starts in the background writes its log to ${valueCut(file)}`)
+  printableLine(`An Engine started in the background writes its log to ${valueCut(file)}`)
 
 /** The running Engine on the state directory, on standard output, as the terminal shows it. */
 export const runningLine = (path: string, engine: { readonly pid: number; readonly url: string }) =>
