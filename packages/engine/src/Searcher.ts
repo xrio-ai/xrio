@@ -37,9 +37,17 @@ import {
   pageDeadlineBy
 } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
+import * as PageClient from "./PageClient.ts"
 import { type NoTurnInTime, Politeness } from "./Politeness.ts"
 import { backends, backendsByDefault } from "./search/Backends.ts"
-import type { PageDegradation, PageExtras, PageQuery, PageResult, SearchBackend } from "./search/SearchBackend.ts"
+import type {
+  PageDegradation,
+  PageExtras,
+  PageQuery,
+  PageResult,
+  ReadsWithoutBrowser,
+  SearchBackend
+} from "./search/SearchBackend.ts"
 import * as Topic from "./search/Topic.ts"
 import * as SearchSessions from "./SearchSessions.ts"
 import * as SessionPool from "./SessionPool.ts"
@@ -78,9 +86,22 @@ const sentPageShare = 1 / 5
 
 /**
  * How a results page is asked for: as the server sends it, read in `http`
- * Mode (`sent`), or as a browser builds it, in the backend's Mode (`built`).
+ * Mode (`sent`) or by the Engine's own client, without a browser
+ * (`direct`), or as a browser builds it, in the backend's Mode (`built`).
  */
-type Ask = "sent" | "built"
+type Ask = "sent" | "direct" | "built"
+
+/**
+ * A results page as its Fetch, or the Engine's own client, answered it:
+ * its HTML, its URL after any redirect, what its actions' scripts returned,
+ * and how it was read.
+ */
+interface AnsweredPage {
+  readonly html: string | undefined
+  readonly url: string
+  readonly scripts: ReadonlyArray<unknown>
+  readonly meta: Pick<FetchResponse["meta"], "status" | "verdict" | "mode" | "session" | "attempts">
+}
 
 /**
  * The Retry Rules of every results page: no action for a block of any kind,
@@ -345,6 +366,16 @@ export interface PageSessions {
    * so that a page its Fetch could not ask for takes no Session.
    */
   readonly checkHold: (site: Site.Site, until: Monotonic.Moment) => Effect.Effect<void, NoTurnInTime>
+}
+
+/**
+ * Where a Searcher reads a backend's first results page without a browser
+ * (`PageClient`), when the Engine's Sessions go Direct, and the rates that
+ * price what it carried, as a Fetch's are.
+ */
+export interface DirectPages {
+  readonly read: PageClient.PageClient["Service"]["read"]
+  readonly rates: Cost.Rates
 }
 
 const isResultUrl = Schema.is(SearchResult.fields.url)
@@ -627,13 +658,16 @@ const noStall: CheckNetworkServiceOf = () => Effect.succeed(undefined)
  * with the Engine's own error (`Fetcher.browserStalled`), not its timeout.
  * With `sessions`, each first page asked for as the server sends it takes
  * its backend's kept Session when one is free (`poolSessions`); without
- * them, every page takes a Fresh Session.
+ * them, every page takes a Fresh Session. With `direct`, such a page is
+ * first read without a browser, where its backend reads it so
+ * (`readDirect`).
  */
 export const make = Effect.fn("Searcher.make")(function*(
   fetch: FetchPage,
   settings: SearcherSettings = {},
   checkNetworkServiceOf: CheckNetworkServiceOf = noStall,
-  sessions?: PageSessions
+  sessions?: PageSessions,
+  direct?: DirectPages
 ) {
   const stoppedPages = yield* Effect.scope
 
@@ -691,7 +725,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     actions: ReadonlyArray<Action>,
     soFar: SoFar,
     { firstPageOnly, requestId, spent, time }: SearchRun,
-    ask: Ask,
+    ask: Exclude<Ask, "direct">,
     sent?: { readonly until: Monotonic.Moment; readonly timeoutMs: number; readonly session?: PageSession }
   ) {
     const asked = yield* Monotonic.nowExact
@@ -711,8 +745,6 @@ export const make = Effect.fn("Searcher.make")(function*(
     let redirected = false
     const askedMode = ask === "sent" ? "http" : backend.mode
     const unreadablePage = (reason: string, meta?: FailureMeta) => unreadable(backend.name, query.page, reason, meta)
-    const escalated = (reason: Escalation, attempts: number, status: number) =>
-      Effect.as(degraded(backend, query, ask, reason), { _tag: "Degraded" as const, reason, attempts, status })
     // Held to the Search's deadline, though the Fetch may be given more, so
     // that the Search ends as its time does, not once the stopped Fetch has
     // closed what it opened, and what the Fetch answers past it, a refusal as
@@ -808,37 +840,61 @@ export const make = Effect.fn("Searcher.make")(function*(
           }))
       )
     )
-    const { attempts, mode, session, status, verdict } = response.meta
     // The Session taken for the page, kept once the page read in it is clean,
     // unless the page came by a redirect: the browser keeps a client hint a
     // redirect asks for (`Accept-CH`) for its origin, as it does not one a
     // final response held as `http` Mode holds it asks for, and nothing that
     // readies the Session clears it.
-    const keep = sent?.session !== undefined && sent.session.readied() === session.id && !redirected
+    const keep = sent?.session !== undefined && sent.session.readied() === response.meta.session.id && !redirected
       ? sent.session.keep
       : Effect.void
+    return yield* readAnswered(backend, query, soFar, firstPageOnly, ask, {
+      html: response.data.rawHtml,
+      url: response.data.url,
+      scripts: (response.data.scripts ?? []).map((script) => script.value),
+      meta: response.meta
+    }, keep)
+  })
+
+  /**
+   * The results page of `query` on `backend` that its Fetch, or the Engine's
+   * own client, answered with `answer`, asked for as `ask` says, read: with
+   * the results it adds to the Search as it stands at `soFar`, as degraded,
+   * so that it is asked for once more, or, for a page a browser built, as no
+   * results page, with `UnreadableResultsPage`. `keep` runs for a page read
+   * clean, as `fetchPage` says.
+   */
+  const readAnswered = Effect.fn("Searcher.readAnswered")(function*(
+    backend: SearchBackend,
+    query: PageQuery,
+    soFar: SoFar,
+    firstPageOnly: boolean,
+    ask: Ask,
+    answer: AnsweredPage,
+    keep: Effect.Effect<void>
+  ) {
+    const { attempts, mode, session, status, verdict } = answer.meta
+    // Whether the page is read as the server sent it, by a Fetch in `http`
+    // Mode or by the Engine's own client.
+    const asSent = ask !== "built"
+    const escalated = (reason: Escalation) =>
+      Effect.as(degraded(backend, query, ask, reason), { _tag: "Degraded" as const, reason, attempts, status })
     // A page a browser built that is no results page ends the Search with
     // `UnreadableResultsPage`; one read as the server sent it is asked for
     // again as a browser builds it.
     const noResultsPage = (reason: string) =>
-      ask === "sent" ? escalated("unreadable", attempts, status) : Effect.fail(unreadablePage(reason))
+      asSent ? escalated("unreadable") : Effect.fail(unreadable(backend.name, query.page, reason))
     // The page's own URL, after any redirect: what its relative links
     // resolve against, and what can tell the backend how it answered.
-    const pageUrl = URL.parse(response.data.url)
+    const pageUrl = URL.parse(answer.url)
     if (pageUrl === null) return yield* noResultsPage("its URL is not one a URL parser reads")
-    const html = response.data.rawHtml
     // A page read as the server sent it is parsed as a browser with
     // scripting off shows it, and one a browser built, as that browser did.
-    const read = html === undefined
+    const read = answer.html === undefined
       ? undefined
-      : backend.read({
-        html,
-        url: pageUrl,
-        scripting: mode !== "http",
-        scripts: (response.data.scripts ?? []).map((script) => script.value)
-      }, query)
+      : backend.read({ html: answer.html, url: pageUrl, scripting: mode !== "http", scripts: answer.scripts }, query)
     const reading = read !== undefined && Result.isSuccess(read) ? read.success : undefined
-    if (reading?._tag === "Degraded") return yield* escalated(reading.reason, attempts, status)
+    if (reading?._tag === "Degraded") return yield* escalated(reading.reason)
     // A Fetch ends a block with `Blocked`, but answers with a page that is
     // no block and not `ok` either, as one with nothing to read or a site's
     // own error page, which is no results page.
@@ -861,7 +917,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     // measured, a page read as the server sent it said so for queries that
     // have results.
     if (reading._tag === "NoResults") {
-      if (mode === "http") return yield* escalated("unconfirmedNoResults", attempts, status)
+      if (mode === "http") return yield* escalated("unconfirmedNoResults")
       return { _tag: "Read" as const, reading, page, added: undefined }
     }
     const added = resultsAdded(backend, reading.results, pageUrl, soFar)
@@ -877,7 +933,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     const degradation = mode === "http" && added.returned.length > 0
       ? Topic.degradationOf(query, added.returned, soFar.wanted)
       : undefined
-    if (degradation !== undefined) return yield* escalated(degradation, attempts, status)
+    if (degradation !== undefined) return yield* escalated(degradation)
     // A page read as the server sent it answers only a Search it fills, or
     // one that reads no later page. It can hold other results than the page
     // a browser builds for the same query, as fewer, some of the next page's,
@@ -885,12 +941,79 @@ export const make = Effect.fn("Searcher.make")(function*(
     // builds: read after it, those would skip the results between the two,
     // or end the Search short. A Search that reads its first page alone
     // returns what that page shows, as a request with no `limit` asks.
-    if (ask === "sent" && !firstPageOnly && added.returned.length < soFar.wanted) {
+    if (asSent && !firstPageOnly && added.returned.length < soFar.wanted) {
       yield* keep
-      return yield* escalated("unfilled", attempts, status)
+      return yield* escalated("unfilled")
     }
     yield* keep
     return { _tag: "Read" as const, reading, page, added }
+  })
+
+  /**
+   * The first results page of `query` on `backend` read without a browser,
+   * by the Engine's own client (`direct`), within the share of the Search's
+   * time a page as sent has (`sentPageShare`), and read as `readAnswered`
+   * reads a page as sent. Its cost goes into the run's `spent`, whatever
+   * came of it. Gives the page read; or, for a page that holds fewer
+   * results than the Search wants, that it was set aside, so that the page
+   * a browser builds is asked for in its place, as for a page as sent in a
+   * Session; or nothing, so that the page is asked for in a Session as
+   * before, when the client could not read it, the site refused it, as with
+   * a status other than 200, or the page is degraded, says the search found
+   * nothing, or shows neither results nor that.
+   */
+  const readDirect = Effect.fn("Searcher.readDirect")(function*(
+    { read, rates }: DirectPages,
+    backend: SearchBackend,
+    reads: ReadsWithoutBrowser,
+    query: PageQuery,
+    url: HttpUrl,
+    soFar: SoFar,
+    run: SearchRun
+  ) {
+    const asked = yield* Monotonic.nowExact
+    const until = Monotonic.at(Math.min(run.time.deadline, asked + Math.floor(run.time.timeoutMs * sentPageShare)))
+    const answer = yield* Effect.result(read(url, { language: query.language, readEnd: reads.readEnd, until }))
+    const bytes = Result.isSuccess(answer) ? answer.success.bytes : answer.failure.bytes
+    run.spent.push(Cost.priced({ bytes, browserMs: 0 }, rates, { direct: true }))
+    const page = Result.isFailure(answer) ? undefined : yield* readAnswered(
+      backend,
+      query,
+      soFar,
+      run.firstPageOnly,
+      "direct",
+      {
+        html: answer.success.html,
+        url,
+        scripts: [],
+        meta: {
+          status: answer.success.status,
+          verdict: "ok",
+          mode: "http",
+          session: { id: answer.success.connection, os: PageClient.presents },
+          attempts: 1
+        }
+      },
+      Effect.void
+    )
+    const tookMs = Math.floor((yield* Monotonic.nowExact) - asked)
+    yield* Effect.annotateCurrentSpan({
+      "search.page.origin": new URL(url).origin,
+      "search.page.ended": page?._tag === "Read" ? "ok" : "fellBack",
+      "search.page.tookMs": tookMs
+    })
+    if (page !== undefined && (page._tag === "Read" || page.reason === "unfilled")) return page
+    // Told with what it cost, so that what a page read again in a Session
+    // spent first without one can be weighed.
+    yield* Effect.logInfo("A results page read without a browser is asked for in a Session").pipe(
+      Effect.annotateLogs({
+        backend: backend.name,
+        reason: Result.isFailure(answer) ? answer.failure.reason : page?._tag === "Degraded" ? page.reason : undefined,
+        bytes,
+        tookMs
+      })
+    )
+    return undefined
   })
 
   /**
@@ -1002,7 +1125,18 @@ export const make = Effect.fn("Searcher.make")(function*(
         }
       )
     )
-    const asked = sent ? yield* asSent : yield* built(0)
+    // The page as the server sends it, read first without a browser when the
+    // Engine's Sessions go Direct, the Search names no country, which a
+    // Direct Session cannot give it, and its backend reads the page for the
+    // query so.
+    const reads = sent && direct !== undefined && query.country === undefined && backend.readsSentPage &&
+        backend.readsWithoutBrowser !== undefined && !backend.readsWithoutBrowser.needsBrowser(query.query)
+      ? backend.readsWithoutBrowser
+      : undefined
+    const read = reads === undefined || direct === undefined
+      ? undefined
+      : yield* readDirect(direct, backend, reads, query, url, soFar, run)
+    const asked = read ?? (sent ? yield* asSent : yield* built(0))
     // A page as the server sent it that holds fewer results than the Search
     // wants is the site's clean answer, not a degraded one, and one whose
     // Fetch ended before an attempt began reached no site, so the page a
@@ -1248,7 +1382,9 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
  * Fetcher, each backend's page as the server sends it in that backend's
  * Session of the Session Pool's when its browser is Xrio Browser
  * (`poolSessions`), what that Session used priced by `rates`, as the
- * Fetcher's costs are.
+ * Fetcher's costs are; and, when the pool's Sessions go Direct, such a page
+ * read first without a browser by the Engine's own client (`PageClient`),
+ * which presents the pool's browser's version.
  */
 export const layer = (settings: SearcherSettings = {}, rates: Cost.Rates = {}) =>
   Layer.effect(
@@ -1256,11 +1392,15 @@ export const layer = (settings: SearcherSettings = {}, rates: Cost.Rates = {}) =
     Effect.gen(function*() {
       const fetcher = yield* Fetcher
       const pool = yield* SessionPool.SessionPool
+      // Only when Sessions go Direct: through a Proxy Source, a page leaves
+      // from the exit its Session was given, which the client has none of.
+      const client = pool.direct ? yield* PageClient.make({ browserVersion: pool.browserVersion }) : undefined
       return yield* make(
         fetcher.fetch,
         settings,
         pool.checkNetworkServiceOf,
-        yield* poolSessions(pool, yield* Politeness, rates)
+        yield* poolSessions(pool, yield* Politeness, rates),
+        client === undefined ? undefined : { read: client.read, rates }
       )
     })
   )

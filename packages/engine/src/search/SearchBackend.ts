@@ -148,11 +148,36 @@ export type SentPage =
      * than after a page as sent it cannot use.
      */
     readonly sentPageHolds: number
+    /**
+     * How its first page is read without a browser, by the Engine's own
+     * client (`PageClient`), when the Engine's Sessions go Direct: absent
+     * for a backend whose page that client is not asked for.
+     */
+    readonly readsWithoutBrowser?: ReadsWithoutBrowser
   }
   | {
     /** Its results page is asked for as a browser builds it, always. */
     readonly readsSentPage: false
   }
+
+/**
+ * How a backend's first results page is read without a browser: which
+ * queries still need the page a browser asks for, and where the page may
+ * stop being read.
+ */
+export interface ReadsWithoutBrowser {
+  /**
+   * Whether `query`'s page shows a part that only the page the backend sends
+   * a browser holds, as an answer box, so that it is asked for in a Session.
+   */
+  readonly needsBrowser: (query: string) => boolean
+  /**
+   * Where the page's reading may stop, once `html`, the page as received so
+   * far, holds every part the backend reads of it: the offset just past
+   * those parts, or `undefined` while they may still come.
+   */
+  readonly readEnd: (html: string) => number | undefined
+}
 
 /** The parts of a {@link SearchBackend} but whether its page is read as the server sends it. */
 export interface SearchBackendParts {

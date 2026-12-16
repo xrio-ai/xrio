@@ -842,7 +842,7 @@ export const layer = (
               Layer.provideMerge(Layer.merge(webhookOutbox, webhookPost(options.webhooks))),
               Layer.provide(jobQueue(settings, floor).pipe(Layer.provide(guard)))
             ),
-            Searcher.layer(options.search, rates),
+            Searcher.layer(options.search, rates).pipe(Layer.provide(guard)),
             Mapper.layer.pipe(Layer.provide(guard))
           ).pipe(
             Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor)),

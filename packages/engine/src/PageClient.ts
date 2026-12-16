@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Context, Duration, Effect, Layer, Option, Schema } from "effect"
+import { randomUUID } from "node:crypto"
+import { type ClientHttp2Session, type ClientHttp2Stream, connect, constants } from "node:http2"
+import type { Readable } from "node:stream"
+import { createGunzip } from "node:zlib"
+import type { HttpUrl, PersonaOs } from "xrio-contract"
+import { checkedLookup, Guard, resolveChecked, systemResolve } from "./Guard.ts"
+import * as Monotonic from "./Monotonic.ts"
+import { type NoTurnInTime, Politeness, type Turn } from "./Politeness.ts"
+import * as Site from "./Site.ts"
+
+/** A page the client could not read: refused, unanswered, unreadable or out of time, with the bytes it received. */
+export class PageClientFailed extends Schema.TaggedError<PageClientFailed>()("PageClientFailed", {
+  reason: Schema.String,
+  /** The body's bytes received before it failed, as they came over the connection. */
+  bytes: Schema.Int
+}) {}
+
+/** One page asked for: the languages to ask in, where its reading may stop, and when it must end. */
+export interface PageAsk {
+  /** A language, such as `en` or `pt-BR`, sent first in `accept-language`; `en-US` when none. */
+  readonly language?: string | undefined
+  /** The offset just past the parts of `html`, the page so far, that are read, or `undefined` while they may still come. */
+  readonly readEnd: (html: string) => number | undefined
+  /** When the page's reading must end, on the monotonic clock. */
+  readonly until: Monotonic.Moment
+}
+
+/** A page the client read: its HTML up to where its reading stopped, and what it took. */
+export interface ClientPage {
+  readonly html: string
+  /** The status of the site's response: 200, as no other is read. */
+  readonly status: number
+  /** The id of the connection it came on, which the client keeps across pages. */
+  readonly connection: string
+  /** The body's bytes received, as they came over the connection. */
+  readonly bytes: number
+}
+
+/**
+ * The operating system the client's `user-agent` presents, as a page's
+ * `meta` names a Session's.
+ */
+export const presents: PersonaOs = "windows"
+
+/**
+ * The Engine's own HTTP/2 client for a Search Backend's first results page,
+ * read without a browser when its Sessions go Direct. It keeps one connection
+ * to each origin across pages, as a browser keeps one, and makes a new one
+ * once that has closed. Each page:
+ *
+ * - takes a turn among its Site's requests, as a browser's page does
+ *   (`Politeness`), exempt from the interval when it goes on the connection
+ *   kept from a page before and no other request of its Site is in flight
+ *   (`Interval`), and tells the turn how the site answered;
+ * - connects only to addresses the Guard allows, its name resolved once and
+ *   checked, as a Direct Session's connections are;
+ * - sends one plain set of headers, a desktop Chrome's `user-agent`, any type
+ *   accepted, gzip and the page's language, and no cookie: what the server
+ *   sends back of state is thrown away;
+ * - reads a response of 200 alone, as it streams, decoded, until the page's
+ *   `readEnd` says the rest is not read, and then cancels the stream, so
+ *   that the page is read once its read parts have come rather than once all
+ *   of it has.
+ *
+ * The page's URL is the caller's text, so nothing here logs it or puts it on
+ * a span, and no error names it.
+ */
+export class PageClient extends Context.Service<PageClient, {
+  readonly read: (url: HttpUrl, ask: PageAsk) => Effect.Effect<ClientPage, PageClientFailed>
+}>()("xrio/engine/PageClient") {}
+
+/** How to build the client. */
+export interface PageClientOptions {
+  /** The browser's version, such as `159.0.8154.59`, whose major version its `user-agent` names. */
+  readonly browserVersion: string
+  /** Resolves a name to its addresses. Defaults to the system's resolver, as a Direct Session's Relay does. */
+  readonly resolve?: (host: string) => Effect.Effect<ReadonlyArray<string>>
+  /** Certificates to trust in place of the system's, for a test's site. */
+  readonly certificates?: string
+}
+
+/**
+ * The most characters of a page read: as measured, Bing's page for any type
+ * is about 120,000, and the page it sends a browser at most about 600,000;
+ * one far longer is no results page.
+ */
+const maxPageChars = 8 * 1024 * 1024
+
+/**
+ * A desktop Chrome's `user-agent` of the browser's major version, in the
+ * reduced form Chrome sends, so that the server serves the page it serves
+ * that browser's version.
+ */
+const userAgentOf = (browserVersion: string) =>
+  `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${
+    browserVersion.split(".")[0]
+  }.0.0.0 Safari/537.36`
+
+/**
+ * `accept-language` for `language`: it first, then its primary subtag, as a
+ * browser set to it sends them; `en-US` and `en` without one.
+ */
+const acceptLanguageOf = (language: string | undefined) => {
+  const [primary = "en"] = (language ?? "en-US").split("-")
+  return language === undefined || language === primary
+    ? language === undefined ? "en-US,en;q=0.9" : language
+    : `${language},${primary};q=0.9`
+}
+
+const failed = (reason: string) => new PageClientFailed({ reason, bytes: 0 })
+
+/** A connection kept to one origin, by its id. */
+interface Connection {
+  readonly id: string
+  readonly session: ClientHttp2Session
+}
+
+const isOpen = (connection: Connection | undefined): connection is Connection =>
+  connection !== undefined && !connection.session.closed && !connection.session.destroyed
+
+/** Builds the client, whose connections close with the scope. */
+export const make = Effect.fn("PageClient.make")(function*(options: PageClientOptions) {
+  const guard = yield* Guard
+  const politeness = yield* Politeness
+  const resolve = options.resolve ?? systemResolve
+  const userAgent = userAgentOf(options.browserVersion)
+  const connections = new Map<string, Connection>()
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      for (const { session } of connections.values()) session.destroy()
+      connections.clear()
+    })
+  )
+
+  /**
+   * A new connection to `url`'s origin, to the addresses its name resolves
+   * to once the Guard has checked them all, kept until it closes.
+   */
+  const open = Effect.fn("PageClient.open")(function*(url: URL) {
+    const host = yield* guard.checkHost(url.hostname)
+    const addresses = yield* resolveChecked(guard, resolve, host)
+    if (Option.isNone(addresses)) return yield* failed("its host does not resolve")
+    return yield* Effect.callback<Connection, PageClientFailed>((resume) => {
+      const session = connect(url.origin, {
+        lookup: checkedLookup(addresses.value),
+        ...(options.certificates === undefined ? {} : { ca: options.certificates })
+      })
+      const connection: Connection = { id: randomUUID(), session }
+      let connected = false
+      // Forgotten once it closes, fails or goes away, so that the next page
+      // makes another. Its listener for errors stays for its whole life, so
+      // that an error after it connected is never one with none.
+      const forget = () => {
+        if (connections.get(url.origin) === connection) connections.delete(url.origin)
+      }
+      session.on("error", (error) => {
+        forget()
+        if (!connected) resume(Effect.fail(failed(`it could not connect: ${error.message}`)))
+      })
+      session.once("goaway", forget)
+      session.once("close", forget)
+      session.once("connect", () => {
+        connected = true
+        connections.set(url.origin, connection)
+        resume(Effect.succeed(connection))
+      })
+      return Effect.sync(() => session.destroy())
+    })
+  }, Effect.mapError((error) => error._tag === "PageClientFailed" ? error : failed(`the Guard refuses it: ${error.reason}`)))
+
+  /** The response's headers to `url`'s page on `connection`, or why none came. */
+  const responseOf = (connection: Connection, url: URL, language: string | undefined) =>
+    Effect.callback<
+      { readonly stream: ClientHttp2Stream; readonly status: number; readonly headers: Record<string, unknown> },
+      PageClientFailed
+    >((resume) => {
+      const stream = connection.session.request({
+        ":method": "GET",
+        ":path": `${url.pathname}${url.search}`,
+        "user-agent": userAgent,
+        accept: "*/*",
+        "accept-language": acceptLanguageOf(language),
+        "accept-encoding": "gzip"
+      })
+      // Its listener for errors stays for the stream's whole life, so that
+      // closing it, which may end it with an error, never meets none.
+      let answered = false
+      stream.on("error", (error) => {
+        if (answered) return
+        answered = true
+        resume(Effect.fail(failed(`it got no answer: ${error.message}`)))
+      })
+      stream.once("response", (headers) => {
+        if (answered) return
+        answered = true
+        resume(Effect.succeed({ stream, status: Number(headers[":status"]), headers }))
+      })
+      return Effect.sync(() => stream.close(constants.NGHTTP2_CANCEL))
+    })
+
+  /**
+   * The body of `stream`, decoded, until `readEnd` says its rest is not read,
+   * or until it ends; counting its bytes as they come in `received`.
+   */
+  const bodyOf = (
+    stream: ClientHttp2Stream,
+    encoding: unknown,
+    readEnd: PageAsk["readEnd"],
+    received: { bytes: number }
+  ) =>
+    Effect.callback<string, PageClientFailed>((resume) => {
+      const gunzip = encoding === "gzip" ? createGunzip() : undefined
+      const decoded: Readable = gunzip === undefined ? stream : stream.pipe(gunzip)
+      const decoder = new TextDecoder()
+      let html = ""
+      let ended = false
+      const stop = () => {
+        stream.close(constants.NGHTTP2_CANCEL)
+        gunzip?.destroy()
+      }
+      const end = (result: Effect.Effect<string, PageClientFailed>) => {
+        if (ended) return
+        ended = true
+        stop()
+        resume(result)
+      }
+      stream.on("data", (chunk: Buffer) => {
+        received.bytes += chunk.length
+      })
+      decoded.on("data", (chunk: Buffer) => {
+        html += decoder.decode(chunk, { stream: true })
+        if (html.length > maxPageChars) return end(Effect.fail(failed("its page is too long")))
+        const at = readEnd(html)
+        if (at !== undefined) end(Effect.succeed(html.slice(0, at)))
+      })
+      const unreadable = (error: Error) => end(Effect.fail(failed(`its body could not be read: ${error.message}`)))
+      decoded.once("end", () => end(Effect.succeed(html + decoder.decode())))
+      decoded.on("error", unreadable)
+      gunzip?.on("error", unreadable)
+      stream.on("error", unreadable)
+      // A stream reset before its end, or closed before this read began, ends no body.
+      const cut = () => {
+        if (!stream.readableEnded) end(Effect.fail(failed("its stream closed before its body ended")))
+      }
+      if (stream.destroyed) cut()
+      else stream.once("close", cut)
+      return Effect.sync(stop)
+    })
+
+  /** Reads `url`'s page once its turn has started, telling the turn how the site answered. */
+  const ask = Effect.fn("PageClient.ask")(function*(
+    url: URL,
+    turn: Turn,
+    kept: Connection | undefined,
+    { language, readEnd }: PageAsk,
+    received: { bytes: number }
+  ) {
+    const connection = kept ?? (yield* open(url))
+    const response = yield* responseOf(connection, url, language).pipe(
+      Effect.tapError(() => turn.answered({ _tag: "NoResponse" }))
+    )
+    const retryAfter = response.headers["retry-after"]
+    yield* turn.answered({
+      _tag: "Responded",
+      status: response.status,
+      retryAfter: typeof retryAfter === "string" ? retryAfter : undefined
+    })
+    if (response.status !== 200) {
+      response.stream.close(constants.NGHTTP2_CANCEL)
+      return yield* failed(`the site answered ${response.status}`)
+    }
+    const html = yield* bodyOf(response.stream, response.headers["content-encoding"], readEnd, received)
+    return { html, status: response.status, connection: connection.id, bytes: received.bytes } satisfies ClientPage
+  })
+
+  const read = Effect.fn("PageClient.read")(function*(url: HttpUrl, page: PageAsk) {
+    const target = new URL(url)
+    const received = { bytes: 0 }
+    const left = page.until - (yield* Monotonic.now)
+    return yield* Effect.scoped(Effect.gen(function*() {
+      const kept = connections.get(target.origin)
+      const reused = isOpen(kept) ? kept : undefined
+      // Exempt from the interval only on the connection kept from a page
+      // before, as a person's next search goes on the connection their last
+      // one opened.
+      const turn = yield* politeness.turn(Site.of(url), page.until, "InFlight", reused === undefined ? "Kept" : "Exempt")
+      yield* turn.start
+      return yield* ask(target, turn, reused, page, received)
+    })).pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.millis(Math.max(0, left)),
+        orElse: () => Effect.fail(failed("it ran out of time"))
+      }),
+      Effect.mapError((error: PageClientFailed | NoTurnInTime) =>
+        new PageClientFailed({
+          reason: error._tag === "NoTurnInTime" ? `its Site's limits gave it no turn: ${error.reason}` : error.reason,
+          bytes: received.bytes
+        })
+      )
+    )
+  })
+
+  return PageClient.of({ read })
+})
+
+/** The client as a Layer, its connections closed with it. */
+export const layer = (options: PageClientOptions) => Layer.effect(PageClient, make(options))

@@ -170,12 +170,93 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
   }
 }
 
+/**
+ * A query's word, as `pattern` gives it, not inside a longer word: letters
+ * on neither side, so that a number may touch it, as in `100usd`.
+ */
+const word = (pattern: string) => new RegExp(String.raw`(?<!\p{L})(?:${pattern})(?!\p{L})`, "iu")
+
+/** A currency as people type it: its code, its name or its sign. */
+const currency = new RegExp(
+  String.raw`(?<!\p{L})(?:usd|eur|gbp|jpy|cny|rmb|inr|cad|aud|nzd|chf|sek|nok|dkk|pln|czk|huf|rub|brl|mxn|zar|krw|hkd|sgd|aed|sar|ils|egp|thb|idr|myr|php|vnd|btc|eth|dollars?|euros?|pounds?|yen|yuan|rupees?|pesos?|francs?|rubles?|roubles?|reais|lira|dirhams?|riyals?|shekels?|bitcoins?)(?!\p{L})|[$€£¥₹₽₩]`,
+  "giu"
+)
+
+/** A unit a conversion names. */
+const unit = word(
+  String.raw`km|kms|kilometers?|kilometres?|mi|miles?|m|meters?|metres?|cm|mm|ft|feet|foot|in|inch(?:es)?|yards?|yd|kg|kilograms?|g|grams?|lbs?|pounds?|oz|ounces?|stones?|l|liters?|litres?|ml|gallons?|gal|cups?|mph|kph|km/h|celsius|fahrenheit|kelvin|°[cf]|acres?|hectares?|ha`
+)
+
+/** "to" or "in", which a conversion asks with. */
+const into = word("to|in")
+
+const exchangeRate = word("exchange rate")
+const weatherWords = word("weather|forecast|temperature")
+const factWords = word(
+  String.raw`how (?:tall|old|far|big|long|high|deep)|height|population|capital|distance|elevation|age of|convert|time in|what time is it|time zone|timezone`
+)
+
+/**
+ * The kinds of answer box Bing's reader reads (`answerBoxOf`), each with the
+ * queries that ask for it: a currency's conversion, for an amount or a second
+ * currency, and "to" or "in"; a weather reading; and a fact card, for a
+ * measure, an age, a capital or a population, a conversion of units, or the
+ * time in a place.
+ */
+const answerKinds = {
+  currency: (query: string) =>
+    exchangeRate.test(query) ||
+    (into.test(query) && (query.match(currency)?.length ?? 0) >= (/\d/.test(query) ? 1 : 2)),
+  weather: (query: string) => weatherWords.test(query),
+  facts: (query: string) =>
+    factWords.test(query) || (/\d/.test(query) && into.test(query) && unit.test(query.replace(into, " ")))
+}
+
+/** An answer box Bing's page shows above its results, by the part of its page it is in. */
+export type AnswerKind = keyof typeof answerKinds
+
+/**
+ * The kind of answer box `query` asks for, as Bing's reader reads them, or
+ * none. As measured, the page Bing sends a client that asks for any type
+ * (`*\/*`) holds no answer box, while the page it sends a browser holds one
+ * for such queries, so these are asked for in a Session. A pure reading of
+ * the query alone, so that it costs no request: one it misses gets the page
+ * without the answer box, and one it takes wrongly only the browser's page.
+ */
+export const answerKindOf = (query: string): AnswerKind | undefined =>
+  (Object.keys(answerKinds) as Array<AnswerKind>).find((kind) => answerKinds[kind](query))
+
+/**
+ * Where the reading of a results page may stop: just past its results list,
+ * `#b_results`, which holds its results, its answers, its questions people
+ * also ask and its link to the next page, once the list's own `</ol>` has
+ * come. Lists within it, which a result can hold, are counted, so that the
+ * first `</ol>` after the list's start does not end it. The search box, which
+ * tells whether the page answered another query, comes before it.
+ */
+const resultsEnd = (html: string): number | undefined => {
+  const start = html.indexOf("id=\"b_results\"")
+  if (start === -1) return undefined
+  const lists = /<(\/?)ol\b[^>]*>/giu
+  lists.lastIndex = start
+  let depth = 1
+  for (let tag = lists.exec(html); tag !== null; tag = lists.exec(html)) {
+    depth += tag[1] === "/" ? -1 : 1
+    if (depth === 0) return tag.index + tag[0].length
+  }
+  return undefined
+}
+
 /** The backend of the search engine at `www.bing.com`. */
 export const bing: SearchBackend & { readonly name: "bing" } = {
   name: "bing",
   mode: "headless",
   readsSentPage: true,
   sentPageHolds: resultsPerPage,
+  readsWithoutBrowser: {
+    needsBrowser: (query) => answerKindOf(query) !== undefined,
+    readEnd: resultsEnd
+  },
   pageUrl: resultsPageUrl,
   read: readHtmlWith(readDocument),
   unwrap
