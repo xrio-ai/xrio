@@ -26,6 +26,7 @@
 #include "net/proxy_resolution/configured_proxy_resolution_service.h"
 #include "net/socket/client_socket_factory.h"
 #include "net/socket/datagram_client_socket.h"
+#include "net/socket/socket_test_util.h"
 #include "net/socket/ssl_client_socket.h"
 #include "net/socket/stream_socket.h"
 #include "net/socket/tcp_server_socket.h"
@@ -378,6 +379,34 @@ TEST_F(ProxiedDatagramSocketTest, EndsWhenTheProxyClosesTheContext) {
             net::OK);
   net::IPEndPoint peer;
   EXPECT_EQ(Receive(*socket, peer).first, net::ERR_CONNECTION_CLOSED);
+}
+
+// A reset of the association's connection, as a proxy that refuses the
+// connection sends, ends the socket for good. It reports that end as a closed
+// connection every time it is asked, never as a reset: a UDP socket reports a
+// reset for one datagram and reads on, and WebRTC's reader, told of one
+// again and again with no wait between, read forever on the network
+// service's thread.
+TEST_F(ProxiedDatagramSocketTest, EndsAsClosedWhenTheProxyResetsTheAssociation) {
+  FakeRelay relay(/*status=*/101, /*close_context=*/false, /*accept=*/false);
+  net::MockClientSocketFactory factory;
+  net::MockRead reads[] = {net::MockRead(net::ASYNC, net::ERR_CONNECTION_RESET)};
+  // The request is never taken, as a proxy that resets the connection takes none.
+  net::MockWrite writes[] = {net::MockWrite(net::SYNCHRONOUS, net::ERR_IO_PENDING)};
+  net::StaticSocketDataProvider data(reads, writes);
+  factory.AddSocketDataProvider(&data);
+  auto context = Context(&relay, &factory);
+  auto socket = Socket(*context);
+  ASSERT_EQ(socket->Listen(net::IPEndPoint(net::IPAddress::IPv4AllZeros(), 0)),
+            net::OK);
+  net::IPEndPoint peer;
+  EXPECT_EQ(Receive(*socket, peer).first, net::ERR_CONNECTION_CLOSED);
+  EXPECT_TRUE(data.AllReadDataConsumed());
+  // Asked again, as a reader that took the end for one datagram's would ask.
+  for (int again = 0; again < 2; ++again) {
+    EXPECT_EQ(Receive(*socket, peer).first, net::ERR_CONNECTION_CLOSED);
+    EXPECT_EQ(Send(*socket, "ping"), net::ERR_CONNECTION_CLOSED);
+  }
 }
 
 TEST_F(ProxiedDatagramSocketTest, OpensNothingOnceClosed) {

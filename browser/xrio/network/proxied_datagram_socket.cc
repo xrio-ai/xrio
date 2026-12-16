@@ -61,6 +61,20 @@ constexpr size_t kMaxWaiting = 64;
 constexpr size_t kMaxUnsent = 1024 * 1024;
 constexpr size_t kMaxReceived = 1024;
 
+// The errors a UDP socket reports for one datagram and goes on from, which
+// WebRTC's reader of a socket takes as such and reads again at once.
+// An association's end is no such error, whatever ended it: a reset of its
+// connection, as from a proxy that refuses it, ends it for good, and a
+// reader told of a reset again and again, with no wait between, reads
+// forever on the network service's thread, which then loads no page.
+bool IsDatagramError(int error) {
+  return error == net::ERR_ADDRESS_UNREACHABLE ||
+         error == net::ERR_ADDRESS_INVALID || error == net::ERR_ACCESS_DENIED ||
+         error == net::ERR_CONNECTION_RESET ||
+         error == net::ERR_OUT_OF_MEMORY ||
+         error == net::ERR_INTERNET_DISCONNECTED;
+}
+
 constexpr net::NetworkTrafficAnnotationTag kTrafficAnnotation =
     net::DefineNetworkTrafficAnnotation("xrio_webrtc_udp_association", R"(
       semantics {
@@ -543,7 +557,8 @@ void ProxiedDatagramSocket::Fail(int error) {
     return;
   }
   state_ = State::kClosed;
-  error_ = error;
+  // Reported as the association's end, never as one datagram's.
+  error_ = IsDatagramError(error) ? net::ERR_CONNECTION_CLOSED : error;
   proxy_request_.reset();
   connection_.reset();
   writing_ = nullptr;
