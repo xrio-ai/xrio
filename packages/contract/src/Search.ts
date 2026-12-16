@@ -112,7 +112,7 @@ const SearchQuery = Schema.String.check(
  * that holds fewer results than the Search wants is asked for as a browser
  * builds it. A Search answered so may lack the sitelinks of a navigational
  * query and the questions people also ask, has, on a query the classifier
- * doesn't recognise as an answer-box kind, no answer box, and its related
+ * doesn't recognize as an answer-box kind, no answer box, and its related
  * searches may be absent or empty: the page the site sends such a client
  * holds fewer of these than the page it sends a browser. That page's
  * `meta` names the client's connection as its Session, with the operating
