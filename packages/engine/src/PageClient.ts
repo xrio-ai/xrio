@@ -175,10 +175,15 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
   const politeness = yield* Politeness
   const resolve = options.resolve ?? systemResolve
   const userAgent = userAgentOf(options.browserVersion)
+  // The connection kept to each origin, and every connection open: two
+  // pages that find none kept open one each, and only the later is kept, so
+  // the other is closed with the client all the same.
   const connections = new Map<string, Connection>()
+  const opened = new Set<ClientHttp2Session>()
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
-      for (const { session } of connections.values()) session.destroy()
+      for (const session of opened) session.destroy()
+      opened.clear()
       connections.clear()
     })
   )
@@ -210,7 +215,11 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
           if (!connected) resume(Effect.fail(failed(`it could not connect: ${error.message}`)))
         })
         session.once("goaway", forget)
-        session.once("close", forget)
+        session.once("close", () => {
+          forget()
+          opened.delete(session)
+        })
+        opened.add(session)
         session.once("connect", () => {
           connected = true
           connections.set(url.origin, connection)

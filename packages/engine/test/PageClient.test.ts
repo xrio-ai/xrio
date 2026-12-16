@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Exit, Layer, Schema, Scope } from "effect"
 import {
   createSecureServer,
   type IncomingHttpHeaders,
@@ -157,6 +157,24 @@ describe("PageClient", () => {
         assert.isAtLeast((third?.at ?? 0) - (second?.at ?? 0), intervalMs - 50)
       }))
   )
+
+  it.live("closes, as it closes, every connection it opened, though two pages at once opened one each", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const site = yield* makeSite((stream) => {
+        stream.respond({ ":status": 200 })
+        stream.end(listed("<li>Night trains</li>"))
+      })
+      const scope = yield* Scope.make()
+      const { client } = yield* clientOf(site.certificates, { limits: { intervalMs: 0 } }).pipe(Scope.provide(scope))
+      const ask = yield* askWithin(5_000)
+      yield* Effect.all([client.read(urlAt(site.origin), ask), client.read(urlAt(site.origin), ask)], {
+        concurrency: 2
+      })
+      assert.strictEqual(site.sessions.length, 2)
+      yield* Scope.close(scope, Exit.void)
+      yield* Effect.sleep("300 millis")
+      assert.deepStrictEqual(site.sessions.map((session) => session.closed || session.destroyed), [true, true])
+    })))
 
   it.live("fails a page the site answers with another status than 200, and holds the Site by that answer", () =>
     Effect.scoped(Effect.gen(function*() {
