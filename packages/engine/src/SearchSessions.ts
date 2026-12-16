@@ -42,6 +42,14 @@ export interface Lender<S, E, C> {
    * to the one Search that made it, and closed after it.
    */
   readonly keepable: (session: S) => boolean
+  /**
+   * Waits until `session`'s browser takes no new Sessions, as when it is
+   * retired past its memory limit, after which the browser closes once its
+   * open Sessions end: the keeper then keeps `session` no longer, so that it
+   * holds no such browser open, and later Searches go to the browser that
+   * replaced it.
+   */
+  readonly retired: (session: S) => Effect.Effect<void>
 }
 
 /** A Session a Search made, with the scope that closes it, which its maker hands to the keeper (`Taken.adopt`). */
@@ -87,6 +95,8 @@ interface Held<S> {
   readonly until: Monotonic.Moment
   /** The Searches that used it so far. */
   served: number
+  /** Whether its browser takes no new Sessions (`Lender.retired`), after which it is not kept. */
+  browserRetired: boolean
 }
 
 /** One Search's taking of its backend's Session, from `take` until the keeper has done with it. */
@@ -130,8 +140,9 @@ const lentOut = { _tag: "Lent" } as const
  * own records of a host's transport security (HSTS), which no clearing of a
  * Session's pages removes. It is closed after a Search that does not keep
  * it, as one whose page was refused or degraded, after `searchesPerSession`
- * Searches, and once `keptForMs` has passed; the next Search then makes
- * another. As the keeper's scope closes, it closes the Sessions it holds and
+ * Searches, once `keptForMs` has passed, and once its browser takes no new
+ * Sessions (`Lender.retired`), at once while it waits and as it is given
+ * back while a Search uses it; the next Search then makes another. As the keeper's scope closes, it closes the Sessions it holds and
  * waits for the closes already started; a Session lent to a Search then is
  * closed as that Search gives it back.
  */
@@ -203,6 +214,21 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
     }))
   })
 
+  // A Session whose browser takes no new Sessions is kept no longer: closed
+  // at once while it waits, and as it is given back while a Search uses it.
+  const retire = Effect.fn("SearchSessions.retire")(function*(backend: SearchBackendName, held: Held<S>) {
+    yield* locked(Effect.gen(function*() {
+      held.browserRetired = true
+      const place = placeOf(backend)
+      if (place._tag !== "Ready" || place.held !== held) return
+      places.set(backend, empty)
+      yield* Effect.logDebug("A Search's Session's browser was retired while the Session waited, so it is closed").pipe(
+        Effect.annotateLogs({ backend })
+      )
+      yield* close(held)
+    }))
+  })
+
   // Readies the held Session for `lending`'s Search, in the Search's own
   // fiber; one whose readying fails or is stopped is closed.
   const ready = (lending: Lending<S>, from: Held<S>) =>
@@ -220,7 +246,7 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
 
   // Takes the Session `lending`'s Search made, held to its time from when the
   // Search took it, with the timer that closes it once that ends while it
-  // waits; closed at once when the Search has already given its Session
+  // waits, and the wait for its browser's retirement; closed at once when the Search has already given its Session
   // back, as after a Fetch stopped at its own time hands it over late.
   const adopt = (lending: Lending<S>) =>
     Effect.fn("SearchSessions.adopt")(function*(made: Made<S>) {
@@ -230,7 +256,8 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
           scope: made.scope,
           country: lending.country,
           until: Monotonic.after(lending.takenAt, keptForMs),
-          served: 0
+          served: 0,
+          browserRetired: false
         }
         if (lending.returned || lending.made !== undefined || shut) {
           yield* close(held)
@@ -241,6 +268,7 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
           Effect.andThen(Effect.sleep(Math.max(0, held.until - (yield* Monotonic.now))), expire(lending.backend, held)),
           held.scope
         )
+        yield* Effect.forkIn(Effect.andThen(lender.retired(held.session), retire(lending.backend, held)), held.scope)
       }))
     })
 
@@ -262,7 +290,7 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
       const timeEnded = shut || (yield* ended(used))
       used.served++
       const keepable = lender.keepable(used.session)
-      if (kept && keepable && used.served < searchesPerSession && !timeEnded) {
+      if (kept && keepable && used.served < searchesPerSession && !timeEnded && !used.browserRetired) {
         places.set(backend, { _tag: "Ready", held: used })
         return
       }
@@ -273,6 +301,8 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
             ? "not kept"
             : !keepable
             ? "not keepable"
+            : used.browserRetired
+            ? "browser retired"
             : used.served >= searchesPerSession
             ? "searches"
             : "time"
@@ -442,7 +472,8 @@ export const poolLender = (originOf: (backend: SearchBackendName) => string) => 
     // loads the subresources a held page's Early Hints name, whose responses
     // could leave state a later Search would carry. Read of each Session,
     // since the pool may start another browser than its first.
-    keepable: (session) => session.xrioBrowser
+    keepable: (session) => session.xrioBrowser,
+    retired: (session) => session.browserRetired
   }
   return lender
 }

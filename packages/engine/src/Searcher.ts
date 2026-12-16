@@ -1161,9 +1161,10 @@ export const make = Effect.fn("Searcher.make")(function*(
  * loads the subresources its Early Hints name, whose responses could leave
  * state a later Search would carry, so there it is none, and each page takes
  * a Fresh Session. Only when `pool`'s Sessions go Direct too: through a
- * Proxy Source, each Session leaves from an exit of its own, checked as it
- * is made, so each page takes a Fresh Session there, on a new exit, as
- * before Sessions were kept.
+ * Proxy Source, each Session asks the proxy for a sticky session of its own
+ * and checks its Exit IP as it is made, so each page takes a Fresh Session
+ * there, as before Sessions were kept. The proxy may still give two such
+ * sessions the same Exit IP.
  */
 export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
   pool: Pick<SessionPool.SessionPool["Service"], "xrioBrowser" | "direct">,

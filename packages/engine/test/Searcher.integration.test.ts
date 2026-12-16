@@ -1543,7 +1543,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     )
 
     it.effect.skipIf(process.platform === "win32")(
-      "asks each Search's first page as sent in a Fresh Session of its own, on an exit of its own, keeping none",
+      "asks each Search's first page as sent in a Fresh Session of its own, with a sticky proxy session of its own, keeping none",
       () =>
         Effect.gen(function*() {
           const queries = ["proxied trains one", "proxied trains two"] as const

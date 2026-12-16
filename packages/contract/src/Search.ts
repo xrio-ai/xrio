@@ -90,13 +90,14 @@ const SearchQuery = Schema.String.check(
  * the backend keeps across Searches, when the Engine runs Xrio Browser
  * without a proxy, its cookies and cache, and the storage of the results
  * page's origin, cleared before each page. Through a proxy, each such page
- * takes a Fresh Session, on an exit of its own. A page in the kept Session
- * waits for no interval since its Site's last request began, as one
- * person's searches, one after another, would not, but only when no other
- * request of its Site is in flight as it starts; it sets that interval for
- * the requests after it, and keeps to the Site's other limits. A page in a
- * Fresh Session keeps to every limit. What that Session
- * carries from one Search to the next is its open connections and the
+ * takes a Fresh Session, with a sticky proxy session and an Exit IP check of
+ * its own, which the proxy may answer with an earlier Session's Exit IP. A
+ * page in the kept Session waits for no interval since its Site's last
+ * request began, as one person's searches, one after another, would not,
+ * but only when no other request of its Site is in flight as it starts; it
+ * sets that interval for the requests after it, and keeps to the Site's
+ * other limits. A page in a Fresh Session keeps to every limit. What that
+ * Session carries from one Search to the next is its open connections and the
  * browser's record of each host's transport security (HSTS), which no
  * clearing removes: an `http://` redirect onto a host that set it on an
  * earlier Search's page goes over `https`, as in any returning browser. Its

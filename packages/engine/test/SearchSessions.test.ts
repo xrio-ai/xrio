@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { CdpProtocolError, type Page } from "@xrio-ai/driver"
-import { Clock, Effect, Exit, Fiber, Latch, Option, Schema, Scope } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, Latch, Option, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { CountryCode } from "xrio-contract"
 import * as SearchSessions from "../src/SearchSessions.ts"
@@ -37,7 +37,9 @@ type Count = (line: string) => void
  * when given, or failing while `failing` is set, and counted as stopped
  * when it is; `keepable` says which Sessions may be kept, every one unless
  * given. With it, `make` makes a Session as a Search's Fetch does, numbered
- * from 1, in a scope of its own. It records what was done.
+ * from 1, in a scope of its own, and `retireBrowser` retires a Session's
+ * browser, as the Session Pool does past its memory limit. It records what
+ * was done.
  */
 const keeper = Effect.fn("test.keeper")(function*(
   options: {
@@ -47,6 +49,8 @@ const keeper = Effect.fn("test.keeper")(function*(
   } = {}
 ) {
   const lent: Lent = { made: [], refreshed: [], closed: [], counted: [], stopped: 0 }
+  // Each Session's browser's retirement, by the Session's number.
+  const retirements = new Map<number, Deferred.Deferred<void>>()
   const lender: SearchSessions.Lender<number, string, Count> = {
     refresh: (id, _backend, count) =>
       Effect.gen(function*() {
@@ -62,13 +66,15 @@ const keeper = Effect.fn("test.keeper")(function*(
         count(`readied ${id}`)
         return id
       }),
-    keepable: (id) => options.keepable?.(id) ?? true
+    keepable: (id) => options.keepable?.(id) ?? true,
+    retired: (id) => Effect.suspend(() => Deferred.await(retirements.get(id) ?? Deferred.makeUnsafe<void>()))
   }
   const made = yield* SearchSessions.make(lender)
   const make = (country: CountryCode | undefined) =>
     Effect.gen(function*() {
       const id = lent.made.length + 1
       lent.made.push({ id, country })
+      retirements.set(id, Deferred.makeUnsafe<void>())
       const scope = yield* Scope.make()
       yield* Scope.addFinalizer(
         scope,
@@ -78,7 +84,12 @@ const keeper = Effect.fn("test.keeper")(function*(
       )
       return { session: id, scope }
     })
-  return { lent, take: made.take, make, count: (line: string) => lent.counted.push(line) }
+  const retireBrowser = (id: number) =>
+    Effect.suspend(() => {
+      const retirement = retirements.get(id)
+      return retirement === undefined ? Effect.void : Deferred.succeed(retirement, undefined).pipe(Effect.asVoid)
+    })
+  return { lent, take: made.take, make, retireBrowser, count: (line: string) => lent.counted.push(line) }
 })
 
 type Kept = Effect.Success<ReturnType<typeof keeper>>
@@ -178,6 +189,31 @@ describe("SearchSessions", () => {
       }))
       yield* settle
       assert.deepStrictEqual(kept.lent.closed, [1])
+    }))
+
+  it.effect("closes a Session whose browser is retired while it waits, closes one retired while a Search uses it as that Search gives it back, and lends neither again", () =>
+    Effect.gen(function*() {
+      const kept = yield* keeper()
+      yield* searchWith(kept, { keep: true })
+      // Its browser retired, as past its memory limit, while the Session waits: closed at once, so that it keeps
+      // that browser open no longer, and the next Search makes its own, on the browser that replaced it.
+      yield* kept.retireBrowser(1)
+      yield* settle
+      assert.deepStrictEqual(kept.lent.closed, [1])
+      assert.strictEqual(yield* searchWith(kept, { keep: true }), 2)
+      // Retired while a Search uses it: not closed under that Search, and closed once the Search gives it back,
+      // though the Search keeps it.
+      yield* Effect.scoped(Effect.gen(function*() {
+        const taken = yield* kept.take("bing", undefined)
+        if (Option.isSome(taken) && Option.isSome(taken.value.held)) yield* taken.value.held.value.ready(kept.count)
+        yield* kept.retireBrowser(2)
+        yield* settle
+        assert.deepStrictEqual(kept.lent.closed, [1])
+        if (Option.isSome(taken)) yield* taken.value.keep
+      }))
+      yield* settle
+      assert.deepStrictEqual(kept.lent.closed, [1, 2])
+      assert.strictEqual(yield* searchWith(kept, { keep: true }), 3)
     }))
 
   it.effect("closes the Session it holds for another country, and the Search for this one makes its own", () =>
