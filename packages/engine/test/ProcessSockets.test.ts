@@ -41,16 +41,24 @@ const engineEnds = Array.from({ length: 10 }, (_, index) => engineEnd(50001 + in
  * among them, and how many times the user's processes were listed. Each
  * process is the user's, started at its id's time, unless `identityOf` says
  * otherwise for the `nth` time its identity is read, counted from 0. Every
- * read is whole, but those of the processes `cutShort` names.
+ * read is whole, but those of the processes `cutShort` names, or, given as a
+ * function, those it says are cut short, by the process and the `nth` time
+ * its sockets are read, counted from 0.
  */
 const standIn = (
   processes: ReadonlyArray<readonly [number, ReadonlyArray<TcpSocket> | undefined]>,
   own: ReadonlyArray<TcpSocket> = engineEnds,
   identityOf: (pid: number, nth: number) => ProcessIdentity | undefined = (pid) => ({ user, started: pid }),
-  cutShort: ReadonlyArray<number> = []
+  cutShort: ReadonlyArray<number> | ((pid: number, nth: number) => boolean) = []
 ) => {
   const read: Array<number> = []
   const identities = new Map<number, number>()
+  const socketReads = new Map<number, number>()
+  const isCutShort = (pid: number) => {
+    const nth = socketReads.get(pid) ?? 0
+    socketReads.set(pid, nth + 1)
+    return typeof cutShort === "function" ? cutShort(pid, nth) : cutShort.includes(pid)
+  }
   let listed = 0
   const calls: Libproc = {
     processesOf: (listedUser) => {
@@ -60,7 +68,7 @@ const standIn = (
     tcpSocketsOf: (pid) => {
       read.push(pid)
       const sockets = pid === process.pid ? own : processes.find(([listedPid]) => listedPid === pid)?.[1]
-      return sockets === undefined ? undefined : { sockets, whole: !cutShort.includes(pid) }
+      return sockets === undefined ? undefined : { sockets, whole: !isCutShort(pid) }
     },
     processOf: (pid) => {
       const nth = identities.get(pid) ?? 0
@@ -209,14 +217,33 @@ describe("ProcessSockets.makeOwners", () => {
   // A read of a process's sockets that is not whole, as when a socket closes
   // between the list of its descriptors and the read of its record, is a race
   // that in a test only a stand-in gives on demand.
-  it.effect("cannot tell a connection's socket when the read of the Engine's own sockets is not whole, and says so", () =>
+  it.effect("cannot tell a connection's socket when no read of the Engine's own sockets is whole, and says so", () =>
     Effect.gen(function*() {
-      const { calls } = standIn([[10, [browserEnd(50001)]]], engineEnds, undefined, [process.pid])
+      const { calls, read } = standIn([[10, [browserEnd(50001)]]], engineEnds, undefined, [process.pid])
       const owners = yield* makeOwners(calls)
       assert.deepStrictEqual(
         yield* Effect.flip(owners.ownerOf(client(50001), relay)),
         new OwnerUnknown({ reason: "the Engine's own sockets could not all be read" })
       )
+      // Read three times, each time not whole, before it refuses.
+      assert.deepStrictEqual(read, [10, process.pid, process.pid, process.pid])
+    }))
+
+  // Each read lists the descriptors open as it is made, so the socket that
+  // closed during one read is not in the next: the race that cut it short
+  // does not hold for the read after it.
+  it.effect("reads the Engine's own sockets again when a read is not whole, and takes the first that is", () =>
+    Effect.gen(function*() {
+      for (const notWhole of [1, 2]) {
+        const { calls, read } = standIn(
+          [[10, [browserEnd(50001)]]],
+          engineEnds,
+          undefined,
+          (pid, nth) => pid === process.pid && nth < notWhole
+        )
+        assert.strictEqual(yield* (yield* makeOwners(calls)).ownerOf(client(50001), relay), user, `${notWhole}`)
+        assert.deepStrictEqual(read, [10, ...Array.from({ length: notWhole + 1 }, () => process.pid)], `${notWhole}`)
+      }
     }))
 
   // The browser's network process, which opens and closes sockets all the

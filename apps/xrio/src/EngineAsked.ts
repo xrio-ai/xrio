@@ -9,6 +9,7 @@
 import { Duration, Effect, Option, Redacted, Schema } from "effect"
 import { request } from "node:http"
 import {
+  BrowserCheck,
   EngineDescription,
   EngineDescriptionResponse,
   type EngineOutdated,
@@ -47,10 +48,26 @@ export const UnknownReleaseCheck = Schema.Struct({
 })
 export type UnknownReleaseCheck = typeof UnknownReleaseCheck.Type
 
-/** What the Engine says of itself as this `xrio` reads it: the contract's, with its release check's state read openly. */
+/**
+ * The Engine's last browser check as this `xrio` reads it: its browser and
+ * result as text, so that a value a newer Engine gives still reads, and
+ * `xrio status` says it as it is.
+ */
+export const ReadBrowserCheck = Schema.Struct({
+  ...BrowserCheck.fields,
+  browser: Schema.String,
+  result: Schema.String
+})
+export type ReadBrowserCheck = typeof ReadBrowserCheck.Type
+
+/**
+ * What the Engine says of itself as this `xrio` reads it: the contract's,
+ * with its release check's state and its last browser check read openly.
+ */
 export const ReadDescription = Schema.Struct({
   ...EngineDescription.fields,
-  releaseCheck: Schema.Union([ReleaseCheckState, UnknownReleaseCheck])
+  releaseCheck: Schema.Union([ReleaseCheckState, UnknownReleaseCheck]),
+  lastBrowserCheck: Schema.optionalKey(ReadBrowserCheck)
 })
 export type ReadDescription = typeof ReadDescription.Type
 

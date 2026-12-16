@@ -1083,9 +1083,10 @@ const flaggedSettings = {
     variable: "XRIO_BROWSER_ANSWER_TIMEOUT_MS",
     metavar: "integer",
     schema: Schema.toType(BrowserHealth.BrowserLimits.fields.answerTimeoutMs),
-    description: "How long, in milliseconds, a browser has to answer a check before it is taken to hang, and as long "
-      + "again each time it sent a piece of a long message meanwhile: 30000 by default, at least 1. A browser taken "
-      + "to hang is replaced at once, and its open Sessions fail"
+    description: "How long, in milliseconds, a browser, and then its network service, which loads every Session's "
+      + "pages, each have to answer a check before it is taken to hang, and as long again each time it sent a piece "
+      + "of a long message meanwhile: 30000 by default, at least 1. A browser taken to hang, or whose network "
+      + "service is, is replaced at once, and its open Sessions fail"
   }, browserLimit("answerTimeoutMs")),
   sessionsPerBrowser: withDefault({
     key: ["browserLimits", "sessionsPerBrowser"],

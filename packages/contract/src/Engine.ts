@@ -170,6 +170,42 @@ export const AutoUpdateInstall = Schema.Struct({
 })
 export type AutoUpdateInstall = typeof AutoUpdateInstall.Type
 
+/**
+ * What the last browser check found (`BrowserCheck`): `answered` when the
+ * browser and its network service, the process that loads every Session's
+ * pages, both answered; `grown` when the browser had grown past its memory
+ * limit, so that it takes no new Sessions; `unanswered` when the browser did
+ * not answer, and `networkServiceUnanswered` when its network service did
+ * not, either way replaced at once, so that the next request starts a new
+ * one; and `disconnected` when its connection had closed.
+ */
+export const browserCheckResults = [
+  "answered",
+  "grown",
+  "unanswered",
+  "networkServiceUnanswered",
+  "disconnected"
+] as const
+
+/**
+ * The last check of a browser the Engine started: the one it runs every
+ * `checkIntervalMs`, or one a request asked for when its page got no
+ * answer at all. It is as old as `at` says: a browser that stopped
+ * answering after it is found by the next check, or by the next request
+ * that gets no answer.
+ */
+export const BrowserCheck = Schema.Struct({
+  at: described(Schema.DateTimeUtcFromString, "When the check ended"),
+  browser: described(Schema.Literals(["headless", "headed"]), "Which of the Engine's two browsers it checked"),
+  result: described(
+    Schema.Literals(browserCheckResults),
+    "What it found: answered; grown, past the memory limit, so that the browser takes no new Sessions; unanswered "
+      + "or networkServiceUnanswered, when the browser or its network service did not answer, the browser replaced "
+      + "at once; or disconnected"
+  )
+})
+export type BrowserCheck = typeof BrowserCheck.Type
+
 /** The most lines `EngineDescription`'s `startWarnings` gives. */
 export const maxStartWarnings = 16
 
@@ -219,6 +255,13 @@ export const EngineDescription = Schema.Struct({
     "The browser the Engine started first, its headless one, which the release check compares with"
   ),
   releaseCheck: described(ReleaseCheckState, "What the Engine's release check has found"),
+  lastBrowserCheck: Schema.optionalKey(
+    described(
+      BrowserCheck,
+      "The last check of a browser the Engine started, given once one has run: whether the browser and its network "
+        + "service answered, as old as its time says"
+    )
+  ),
   lastAutoUpdate: Schema.optionalKey(
     described(
       AutoUpdateInstall,

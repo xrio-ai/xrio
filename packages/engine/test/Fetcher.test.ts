@@ -85,6 +85,7 @@ import {
   pauseBeforeJudging,
   pauseCreditedTo,
   type Recordings,
+  recordOnceAsked,
   recordWithin,
   RedirectStopped,
   type Refused,
@@ -297,6 +298,33 @@ describe("recordWithin", () => {
         }
         assert.strictEqual((yield* playbooks.show(site)).modes.http?.attempts, 1)
       }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // As an attempt that got no answer at all records once its browser's
+  // network service has answered, which can take a while on a healthy one.
+  it.effect("counts a late recording's time from when what it waits for answers, and records nothing when that refuses it", () =>
+    Effect.gen(function*() {
+      const { layer, reasons } = yield* unlearned
+      const directory = yield* newStateDirectory
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const playbooks = yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      const site = Site.make("example.com")
+      const recordings = yield* makeRecordings
+      for (const answer of [true, false]) {
+        // Its page's time has run out; the answer comes 100 ms later, past the time a late recording is given.
+        yield* Effect.flatMap(Monotonic.now, (now) =>
+          recordOnceAsked(
+            Effect.as(Effect.sleep("100 millis"), answer),
+            playbooks.record({ site, mode: "http", verdict: "timeout" }),
+            Monotonic.after(now, -1),
+            recordings
+          )).pipe(Effect.provide(layer))
+        yield* TestClock.adjust("100 millis")
+        yield* TestClock.adjust(Storage.longestLockRetrySleep)
+      }
+      // Recorded once, after the answer that let it, and nothing is logged.
+      assert.strictEqual((yield* playbooks.show(site)).modes.http?.attempts, 1)
+      assert.deepStrictEqual(yield* reasons, [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("starts no recording once the recordings' own close has begun", () =>

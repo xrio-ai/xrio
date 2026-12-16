@@ -808,28 +808,51 @@ export const recordWithin = Effect.fn("Fetcher.recordWithin")(function*(
   deadline: Monotonic.Moment,
   recordings: Recordings
 ) {
+  yield* recordOnceAsked(Effect.succeed(true), recording, deadline, recordings)
+})
+
+/**
+ * `recordWithin`, for a `recording` that runs only once `asked` has given
+ * `true`, as an attempt's that got no answer at all does once its browser's
+ * network service has answered: `asked` runs first among `recordings`, which
+ * the attempt does not wait for, and the recording comes when it has
+ * answered, so that its cut counts from then, and a slow answer of `asked`
+ * takes none of the time a late recording is given. A failure of `asked`
+ * records nothing, and is logged as the recording's would be.
+ */
+export const recordOnceAsked = Effect.fn("Fetcher.recordOnceAsked")(function*(
+  asked: Effect.Effect<boolean>,
+  recording: Effect.Effect<void, PlaybookFailed>,
+  deadline: Monotonic.Moment,
+  recordings: Recordings
+) {
   const pageCut = Monotonic.at(deadline - keptForAnswerMs)
-  const comes = yield* Monotonic.now
-  const late = comes >= pageCut
-  const cut = late ? Monotonic.after(comes, lateRecordingMs) : pageCut
-  const lockedOut = late ? lateCutBeforeRecorded : cutBeforeRecorded
+  // The recording, as it comes once `asked` has answered.
+  const comes = Effect.gen(function*() {
+    const now = yield* Monotonic.now
+    const late = now >= pageCut
+    const cut = late ? Monotonic.after(now, lateRecordingMs) : pageCut
+    const lockedOut = late ? lateCutBeforeRecorded : cutBeforeRecorded
+    yield* recording.pipe(
+      // A lock's failure at the cut is the cut's: the lock's wait for the
+      // recording ends there. Any other failure keeps its reason.
+      Effect.catchTag(
+        "PlaybookFailed",
+        (error) =>
+          Effect.flatMap(
+            Monotonic.now,
+            (failedAt) => logUnlearned(error.locked === true && failedAt >= cut ? lockedOut : error.reason)
+          )
+      ),
+      Effect.provideService(CurrentLockCutoff, cut)
+    )
+  })
   // A refusal is logged in the same uninterruptible step as the refusal, so
   // that no stop of the caller drops its warning.
   yield* Effect.uninterruptible(Effect.tap(
     recordings.start(
-      recording.pipe(
-        // A lock's failure at the cut is the cut's: the lock's wait for the
-        // recording ends there. Any other failure keeps its reason.
-        Effect.catchTag(
-          "PlaybookFailed",
-          (error) =>
-            Effect.flatMap(
-              Monotonic.now,
-              (now) => logUnlearned(error.locked === true && now >= cut ? lockedOut : error.reason)
-            )
-        ),
-        Effect.catchCause((cause) => logUnlearned("the recording failed", cause)),
-        Effect.provideService(CurrentLockCutoff, cut)
+      Effect.flatMap(asked, (go) => go ? comes : Effect.void).pipe(
+        Effect.catchCause((cause) => logUnlearned("the recording failed", cause))
       )
     ),
     (started) => started ? Effect.void : logUnlearned(closedBeforeRecorded)
@@ -2798,6 +2821,42 @@ interface Progress {
 
 const noProgress = (): Progress => ({ used: new Set(), began: undefined })
 
+/**
+ * Fails with `siteTimeout`, the Fetch's end when its last attempt's page got
+ * no answer at all, unless the network service of that attempt's browser
+ * does not answer either (`Session.checkNetworkService`): then the silence
+ * was the browser's, which gives every Session's page the same, in every
+ * Mode, and the Fetch fails with an error of the Engine's own that names no
+ * site as its cause, while the browser is replaced, so that the next
+ * request starts on a new one. Asked once the Fetch's time has run out, as
+ * the Fetch ends, so the request waits
+ * `BrowserHealth.networkServiceRecheck` past its time, or longer while a long
+ * message of the browser's is still arriving, as the browser check waits
+ * past one (`BrowserHealth.recheckNetworkService`); no attempt that
+ * began, as when none got its Session, leaves the site's timeout as it is.
+ */
+const siteSilentOrBrowserStalled = (
+  progress: Progress,
+  siteTimeout: Timeout
+): Effect.Effect<never, Timeout | Internal> =>
+  progress.began === undefined
+    ? Effect.fail(siteTimeout)
+    : Effect.flatMap(progress.began.session.checkNetworkService, (checked): Effect.Effect<never, Timeout | Internal> =>
+      checked._tag === "Answered"
+        ? Effect.fail(siteTimeout)
+        : Effect.fail(browserStalled(checked.reason)))
+
+/**
+ * The error of a request the Engine could not serve because its browser's
+ * network service stopped answering, for `reason`: the Engine's own, which
+ * names no site as the cause, as a timeout would.
+ */
+export const browserStalled = (reason: string) =>
+  new Internal({
+    message: `The Engine's browser stopped loading pages, whatever their site: ${reason}. `
+      + "It is replaced, and the next request starts on a new one"
+  })
+
 /** A Session as `meta` names it. */
 const metaSessionOf = (session: Session) => ({
   id: session.id,
@@ -4717,31 +4776,46 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * the Fetch goes on: its page is no worse for it. Its recording starts
    * nothing after `keptForAnswerMs` before `deadline`, the page's deadline,
    * or, for one that comes later, after `lateRecordingMs` from then, and the
-   * attempt does not wait for it (`recordWithin`).
+   * attempt does not wait for it (`recordWithin`). A page that got no answer
+   * at all is learned only once the network service of `session`'s browser
+   * has answered (`Session.checkNetworkService`), its recording's time
+   * counted from that answer (`recordOnceAsked`): one that stopped serving
+   * gives every Site's page that silence, which is the Engine's, and counts
+   * against no Site.
    */
   const learn = Effect.fn("Fetcher.learn")(function*(
     request: FetchRequest,
     deadline: Monotonic.Moment,
     mode: ResolvedMode,
+    session: Session,
     exit: Exit.Exit<Learned, { readonly _tag: string }>
   ) {
     const verdict = verdictOf(exit)
     if (verdict === undefined) return
     const site = Site.of(request.url)
-    yield* Telemetry.recordAttempt({ site, mode, verdict })
     const clearedAfterMs = Exit.isSuccess(exit) ? exit.value.clearedAfterMs : undefined
     // Every Mode shows a PDF or a text alike, so how much it shows tells nothing of which Mode works.
     const shownCharacters = Exit.isSuccess(exit) && !exit.value.pdf && exit.value.shownAsText === undefined
       ? exit.value.inspected?.signals.characters
       : undefined
-    yield* recordWithin(
-      playbooks.record({
-        site,
-        mode,
-        verdict,
-        ...(clearedAfterMs === undefined ? {} : { clearedAfterMs }),
-        ...(shownCharacters === undefined ? {} : { shownCharacters })
-      }),
+    const record = playbooks.record({
+      site,
+      mode,
+      verdict,
+      ...(clearedAfterMs === undefined ? {} : { clearedAfterMs }),
+      ...(shownCharacters === undefined ? {} : { shownCharacters })
+    })
+    if (siteAnswerOf(exit) !== "unanswered") {
+      yield* Telemetry.recordAttempt({ site, mode, verdict })
+      yield* recordWithin(record, deadline, recordings)
+      return
+    }
+    yield* recordOnceAsked(
+      Effect.flatMap(session.checkNetworkService, (checked) =>
+        checked._tag === "Answered"
+          ? Effect.as(Telemetry.recordAttempt({ site, mode, verdict }), true)
+          : Effect.succeed(false)),
+      record,
       deadline,
       recordings
     )
@@ -5054,7 +5128,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
         Effect.suspend(() => {
           if (learned) return Effect.void
           learned = true
-          return learn(request, deadline, mode, beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput))
+          return learn(
+            request,
+            deadline,
+            mode,
+            session,
+            beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput)
+          )
         })
       // Which of the actions has begun, whether it has sent its input, and whether all have ended.
       let running: number | undefined
@@ -5192,7 +5272,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     Effect.fn("Fetcher.heldPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const held = yield* whileSetUp(session, holdIn(request, session, turn, deadline, plan, refused))
       const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held, keep, plan.refused)).pipe(
-        Effect.onExit((exit) => learn(request, deadline, "http", exit))
+        Effect.onExit((exit) => learn(request, deadline, "http", session, exit))
       )
       return fetched
     })
@@ -5475,16 +5555,19 @@ export const make = Effect.fn("Fetcher.make")(function*(
       ),
       Effect.catchTags({
         NoAnswer: (error) =>
-          Effect.fail(
-            new Timeout({
-              // Whether the site answered, by the fact the Retry Rules read, and nothing of what came after a
-              // redirect, which rests on the order of the browser's reports.
-              message: error.answered
-                ? `${UrlNaming.named(error.url)} answered, but its page did not come in time`
-                : `${UrlNaming.named(error.url)} did not answer in time`,
-              timeoutMs
-            })
-          ),
+          error.answered
+            ? Effect.fail(
+              new Timeout({
+                // Whether the site answered, by the fact the Retry Rules read, and nothing of what came after a
+                // redirect, which rests on the order of the browser's reports.
+                message: `${UrlNaming.named(error.url)} answered, but its page did not come in time`,
+                timeoutMs
+              })
+            )
+            : siteSilentOrBrowserStalled(
+              progress,
+              new Timeout({ message: `${UrlNaming.named(error.url)} did not answer in time`, timeoutMs })
+            ),
         // The first attempt had no time left for its page.
         NotBegun: (error) => Effect.fail(new Timeout({ message: error.message, timeoutMs })),
         // The first attempt's Session was not prepared in the page's time.

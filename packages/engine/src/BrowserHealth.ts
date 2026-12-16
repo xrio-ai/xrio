@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BrowserMemory, Connection } from "@xrio-ai/driver"
+import { BrowserMemory, type CdpBrowserError, Connection } from "@xrio-ai/driver"
 import { Cause, Clock, Duration, Effect, Exit, Option, Schema } from "effect"
 
 const Milliseconds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
@@ -24,11 +24,12 @@ export const BrowserLimits = Schema.Struct({
   /** How often each browser is checked: every 10,000 ms by default. */
   checkIntervalMs: Milliseconds.pipe(Schema.withDecodingDefault(defaultCheckIntervalMs)),
   /**
-   * How long a browser has to answer a check before it is taken to hang:
-   * 30,000 ms by default, as long as any other command of the Engine's
-   * waits, and as long again each time it sent a piece of a long message
-   * meanwhile, which its answer comes after (see `check`). A browser taken
-   * to hang is replaced at once, and its open Sessions fail.
+   * How long a browser, and then its network service, each have to answer a
+   * check before it is taken to hang: 30,000 ms by default, as long as any
+   * other command of the Engine's waits, and as long again each time it sent
+   * a piece of a long message meanwhile, which its answer comes after (see
+   * `check`). A browser taken to hang, or whose network service is, is
+   * replaced at once, and its open Sessions fail.
    */
   answerTimeoutMs: Milliseconds.pipe(Schema.withDecodingDefault(defaultAnswerTimeoutMs)),
   /**
@@ -81,6 +82,12 @@ export type Health =
   | { readonly _tag: "Grown"; readonly bytes: number }
   /** It did not answer within the time it has. */
   | { readonly _tag: "Unanswered" }
+  /**
+   * It answered, and its network service did not, within the same time: the
+   * process that loads every Session's pages, which the browser's own
+   * answers say nothing of.
+   */
+  | { readonly _tag: "NetworkServiceUnanswered" }
   /** Its connection has closed, which the Session Pool sees by itself. */
   | { readonly _tag: "Disconnected" }
 
@@ -142,19 +149,80 @@ const longMessagesBound = 2 * 1024 * 1024 * 1024
  * Chrome sends to come at a few MiB a second, far slower than its pipe
  * goes, and short enough that a browser that drips one without end is
  * found. Each command waits this long, or its first ask's own time when
- * that is longer. A check of a browser's memory sends two commands one
- * after the other, its version and then its processes, each with that wait
- * of its own, so such a check can wait up to twice it: twenty minutes, or
- * thirty with a first ask of fifteen.
+ * that is longer. A check of a browser's memory sends three commands one
+ * after the other, its version, its network service's cookies and then its
+ * processes, each with that wait of its own, so such a check can wait up to
+ * three times it: thirty minutes, or forty-five with a first ask of fifteen.
  */
 const longMessagesTime = Duration.minutes(10)
+
+/**
+ * Asks the browser's network service, given how long it may take, for an
+ * answer only it gives: the cookies of the browser's default context, which
+ * no Session uses, so that the list is empty and asks the service for no
+ * work. The browser's own process answers `Browser.getVersion` while its
+ * network service, a process of its own on most systems, may not: one whose
+ * thread stopped serving left every Session's page waiting, the Exit IP
+ * check's among them, while the browser answered every check.
+ */
+const askNetworkService = (connection: Connection.Connection) => (within: Duration.Duration) =>
+  connection.send("Storage.getCookies", {}, { timeout: within })
 
 const isTimeout = (error: unknown) =>
   typeof error === "object" && error !== null && "_tag" in error && error._tag === "CdpTimeout"
 
 /**
+ * Whether the browser answered `ask` within `timeout`, asked again past
+ * long messages (`pastLongMessages`): `disconnected` once its connection
+ * has closed.
+ */
+const answerOf = (
+  connection: Connection.Connection,
+  timeout: Duration.Duration,
+  ask: (within: Duration.Duration) => Effect.Effect<unknown, CdpBrowserError>
+) =>
+  pastLongMessages(connection, timeout, ask).pipe(
+    Effect.as("answered" as const),
+    Effect.catchTags({
+      CdpTimeout: () => Effect.succeed("unanswered" as const),
+      CdpConnectionClosed: () => Effect.succeed("disconnected" as const),
+      // The browser answered, if only to refuse, or at a length past reading.
+      CdpProtocolError: () => Effect.succeed("answered" as const),
+      CdpMessageTooLarge: () => Effect.succeed("answered" as const)
+    })
+  )
+
+/**
+ * How long the network service has to answer when a request's page got no
+ * answer at all (`recheckNetworkService`): long enough for a service that
+ * works, which answers in a few milliseconds even while it loads many
+ * Sessions' pages, and short enough that a request it fails does not wait
+ * much past its own time.
+ */
+export const networkServiceRecheck = Duration.seconds(5)
+
+/**
+ * Asks the browser's network service again, outside the periodic check, as
+ * `check` does but within `networkServiceRecheck`: for a page that got no
+ * answer at all, which a network service that stopped serving gives every
+ * Session's page alike, so that the request can tell the browser's stall
+ * from the site's silence. How long it waited is in whole milliseconds on
+ * the monotonic clock, past long messages included.
+ */
+export const recheckNetworkService = Effect.fn("BrowserHealth.recheckNetworkService")(function*(
+  connection: Connection.Connection
+) {
+  const [took, answer] = yield* Effect.timed(
+    answerOf(connection, networkServiceRecheck, askNetworkService(connection))
+  )
+  return { answer, waitedMs: Math.round(Duration.toMillis(took)) }
+})
+
+/**
  * Checks the browser on `connection`: whether it answers within
- * `answerTimeoutMs`, and, given a `memory` reader, whether it has grown past
+ * `answerTimeoutMs`; whether its network service, which loads every
+ * Session's pages, answers within it too (`askNetworkService`); and, given a
+ * `memory` reader, whether it has grown past
  * `maxMemoryMiB`, reading only the processes that `counts`. Its list of
  * processes, which the memory is read from, must come within
  * `answerTimeoutMs` too. Each command is asked again, with as long again,
@@ -170,22 +238,16 @@ export const check = Effect.fn("BrowserHealth.check")(function*(
   memory: BrowserMemory.Reader | undefined
 ) {
   const timeout = Duration.millis(limits.answerTimeoutMs)
-  const answer = yield* pastLongMessages(
+  const answer = yield* answerOf(
     connection,
     timeout,
     (within) => connection.send("Browser.getVersion", {}, { timeout: within })
-  ).pipe(
-    Effect.as("answered" as const),
-    Effect.catchTags({
-      CdpTimeout: () => Effect.succeed("unanswered" as const),
-      CdpConnectionClosed: () => Effect.succeed("disconnected" as const),
-      // The browser answered, if only to refuse, or at a length past reading.
-      CdpProtocolError: () => Effect.succeed("answered" as const),
-      CdpMessageTooLarge: () => Effect.succeed("answered" as const)
-    })
   )
   if (answer === "unanswered") return { _tag: "Unanswered" } satisfies Health
   if (answer === "disconnected") return { _tag: "Disconnected" } satisfies Health
+  const networkAnswer = yield* answerOf(connection, timeout, askNetworkService(connection))
+  if (networkAnswer === "unanswered") return { _tag: "NetworkServiceUnanswered" } satisfies Health
+  if (networkAnswer === "disconnected") return { _tag: "Disconnected" } satisfies Health
   if (memory === undefined) return { _tag: "Healthy" } satisfies Health
   // The browser lists its processes as it answers any other command, so a
   // list that does not come in time is a hang too, found within the same

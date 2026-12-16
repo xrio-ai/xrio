@@ -167,6 +167,34 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
     + "Browser 156.0.8078.95, build 0123456789abcdef, the default at 2026-12-05T01:02:03.004Z"
   ],
   [
+    "the last browser check, which found the browser answering",
+    onStdout(Lines.browserCheckLine({
+      lastBrowserCheck: { at: DateTime.makeUnsafe("2026-12-16T14:20:01.002Z"), browser: "headless", result: "answered" }
+    })),
+    "Its last browser check, at 2026-12-16T14:20:01.002Z, found the headless browser: it and its network service "
+    + "answering"
+  ],
+  [
+    "the last browser check, which found the network service not answering",
+    onStdout(Lines.browserCheckLine({
+      lastBrowserCheck: {
+        at: DateTime.makeUnsafe("2026-12-16T14:20:01.002Z"),
+        browser: "headless",
+        result: "networkServiceUnanswered"
+      }
+    })),
+    "found the headless browser: its network service, which loads every page, not answering, so it was replaced, "
+    + "and the next request starts a new one"
+  ],
+  [
+    "the last browser check, with a result this xrio does not know",
+    onStdout(Lines.browserCheckLine({
+      lastBrowserCheck: { at: DateTime.makeUnsafe("2026-12-16T14:20:01.002Z"), browser: "headed", result: "later" }
+    })),
+    "found the headed browser: later, a result this xrio does not know"
+  ],
+  ["no browser check yet", onStdout(Lines.browserCheckLine({})), "It has run no browser check yet"],
+  [
     "what it runs, Xrio Browser, and a check that has read no list",
     onStdout(Lines.describedLine({
       browser: { product: "HeadlessChrome/156.0.8078.80", version: "156.0.8078.80", xrioBrowser: true },

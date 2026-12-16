@@ -67,11 +67,25 @@ interface Search {
   /**
    * The Engine's own ends at `local` of connections to `remote`, as a read
    * later than the read numbered `after` lists them: the search's read of
-   * the Engine's process when it is later, and a new one when it is not;
-   * undefined when that read is not whole, so that an end may be missing.
+   * the Engine's process when it is later, and a new one when it is not,
+   * read again while it is not whole, up to `ownReads` reads in all;
+   * undefined when none of them is whole, so that an end may be missing.
    */
   readonly ownEndsOf: (local: Endpoint, remote: Endpoint, after: number) => ReadonlyArray<TcpSocket> | undefined
 }
+
+/**
+ * How many reads of the Engine's own sockets a lookup makes, at most, for
+ * one that is whole. A read comes out not whole when any socket of the
+ * Engine's closes between the list of its descriptors and the read of that
+ * socket's record, a race with connections that are not the one checked,
+ * which an Engine serving busy pages meets often: one read alone refused the
+ * browser's own connections for it. Every read lists only the descriptors
+ * open as it is made, so a later read does not meet a socket that closed
+ * before it. When none of them is whole, the lookup refuses the connection,
+ * as it refuses on every other doubt.
+ */
+const ownReads = 3
 
 const searchOf = (libproc: Libproc, user: number, pids: ReadonlyArray<number>): Search => {
   const reads = new Map<number, Read>()
@@ -99,7 +113,10 @@ const searchOf = (libproc: Libproc, user: number, pids: ReadonlyArray<number>): 
   }
   const ownEndsOf = (local: Endpoint, remote: Endpoint, after: number) => {
     const known = reads.get(process.pid)
-    const read = known !== undefined && known.order > after ? known : readNow(process.pid)
+    let read = known !== undefined && known.order > after ? known : readNow(process.pid)
+    for (let reread = 1; reread < ownReads && read.held !== undefined && !read.held.whole; reread++) {
+      read = readNow(process.pid)
+    }
     if (read.held !== undefined && !read.held.whole) return undefined
     return read.held?.sockets.filter(isEndOf(local, remote)) ?? []
   }
@@ -158,10 +175,12 @@ const attempt = <A>(call: () => A) => attemptCall("the system's process records"
  *   the client's end tells apart from another user's half-close ("cannot read
  *   the user of a connection its client closed or shut for sending, and says
  *   so").
- * - A read of the Engine's own sockets that is not whole, so that its end of
- *   this connection may be the one missing: {@link OwnerUnknown} ("cannot
- *   tell a connection's socket when the read of the Engine's own sockets is
- *   not whole, and says so"). A read of a process of `user`'s that is not
+ * - Reads of the Engine's own sockets none of which is whole, of the few it
+ *   makes in a row (`ownReads`), so that its end of this connection may be
+ *   the one missing: {@link OwnerUnknown} ("cannot tell a connection's socket
+ *   when no read of the Engine's own sockets is whole, and says so"; "reads
+ *   the Engine's own sockets again when a read is not whole, and takes the
+ *   first that is"). A read of a process of `user`'s that is not
  *   whole is no doubt about a socket found in it: a record cut short is never
  *   read as a socket ("SocketCalls.parseSocket: reads nothing from a record
  *   of another kind of socket, or cut short"), so what is not whole is the

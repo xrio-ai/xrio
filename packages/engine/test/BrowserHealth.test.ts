@@ -19,6 +19,9 @@ const connectionAnswering = (answered: ReadonlyArray<string>) =>
 /** A command as the connection sends it. */
 const sentCommand = Schema.fromJsonString(Schema.Struct({ id: Schema.Number, method: Schema.String }))
 
+/** What a check asks the browser's network service, which `fed` answers at once. */
+const networkServiceAsk = "Storage.getCookies"
+
 const quickly = Effect.runSync(BrowserHealth.decodeLimits({ answerTimeoutMs: 50 }))
 
 /** A reader that gives each process 1 MiB, so that a check's sum is how many it read. */
@@ -40,7 +43,8 @@ const connectionListing = (listed: ReadonlyArray<string>) =>
 /**
  * A connection to a stand-in browser whose pipe the test writes (`write`),
  * which gives the ids of the commands sent to it, in order (`nextSent`), and
- * answers one when told (`answer`). With `readPast`, which waits until the
+ * answers one when told (`answer`), but for the network service's, which it
+ * answers at once, so that a case sees only the commands it is about. With `readPast`, which waits until the
  * connection has read `bytes` of long messages in all, a test on the test
  * clock orders a long message's pieces, an ask's timeout and an answer as
  * it means to.
@@ -54,7 +58,11 @@ const fed = Effect.gen(function*() {
     send: (message) =>
       Schema.decodeUnknownEffect(sentCommand)(message).pipe(
         Effect.orDie,
-        Effect.flatMap(({ id }) => Queue.offer(sent, id))
+        Effect.flatMap(({ id, method }) =>
+          method === networkServiceAsk
+            ? write(`{"id":${id},"result":{"cookies":[]}}\0`)
+            : Queue.offer(sent, id)
+        )
       )
   })
   const write = (text: string | Uint8Array) =>
@@ -398,10 +406,23 @@ describe("check", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
-  it.live("asks only whether it answers when its memory is not to be read", () =>
+  it.live("asks only whether it and its network service answer when its memory is not to be read", () =>
     Effect.gen(function*() {
-      const connection = yield* connectionAnswering(["Browser.getVersion"])
+      const connection = yield* connectionAnswering(["Browser.getVersion", networkServiceAsk])
       assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, undefined), { _tag: "Healthy" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // The browser's own process answers while its network service, which loads
+  // every Session's pages, does not, as when a thread of that service stops
+  // serving: the browser answers every other check, and every page waits.
+  it.live("takes a browser whose network service does not answer within its time to have a network service that hangs", () =>
+    Effect.gen(function*() {
+      for (const memory of [undefined, readsOneMiB]) {
+        const connection = yield* connectionAnswering(["Browser.getVersion", "SystemInfo.getProcessInfo"])
+        assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, memory), {
+          _tag: "NetworkServiceUnanswered"
+        })
+      }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   // A hang that began after the first answer is found in the same check,
@@ -410,7 +431,7 @@ describe("check", () => {
     "takes a browser that answers but does not list its processes within its time to hang",
     () =>
       Effect.gen(function*() {
-        const connection = yield* connectionAnswering(["Browser.getVersion"])
+        const connection = yield* connectionAnswering(["Browser.getVersion", networkServiceAsk])
         assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, readsOneMiB), { _tag: "Unanswered" })
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
@@ -419,7 +440,11 @@ describe("check", () => {
     "leaves a browser that lists no process it can read healthy",
     () =>
       Effect.gen(function*() {
-        const connection = yield* connectionAnswering(["Browser.getVersion", "SystemInfo.getProcessInfo"])
+        const connection = yield* connectionAnswering([
+          "Browser.getVersion",
+          networkServiceAsk,
+          "SystemInfo.getProcessInfo"
+        ])
         assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, readsOneMiB), { _tag: "Healthy" })
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )

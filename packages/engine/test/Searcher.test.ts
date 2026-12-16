@@ -36,9 +36,16 @@ import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
  * page's Fetch stopped at the end of the Search's time finishes stopping, so
  * that a test can hold it as a plain value.
  */
-const searcherOver = (fetch: Searcher.FetchPage, settings?: Searcher.SearcherSettings) => ({
+const searcherOver = (
+  fetch: Searcher.FetchPage,
+  settings?: Searcher.SearcherSettings,
+  checkNetworkServiceOf?: Searcher.CheckNetworkServiceOf
+) => ({
   search: (request: SearchRequest, options?: Searcher.SearchOptions) =>
-    Effect.flatMap(Searcher.make(fetch, settings), (searcher) => searcher.search(request, options))
+    Effect.flatMap(
+      Searcher.make(fetch, settings, checkNetworkServiceOf),
+      (searcher) => searcher.search(request, options)
+    )
 })
 
 /**
@@ -1272,6 +1279,39 @@ describe("Searcher", () => {
       assert.strictEqual(ended - started, 5_000)
       // The stopped Fetch still finished closing, after the Search had answered.
       assert.isTrue(closed)
+    }))
+
+  // A page's Fetch whose browser's network service stopped asks that service
+  // once its own time has run out, which the Search's deadline can cut short
+  // before it asks: the Search asks the headless browsers its pages run in.
+  it.effect("asks its pages' browsers at its time, and ends with the Engine's own error when one was found stalled since it started, and with Timeout otherwise", () =>
+    Effect.gen(function*() {
+      const reason = "The browser's network service did not answer in the 5003 ms its check waited"
+      for (const found of [reason, undefined]) {
+        const asked: Array<{ readonly headed: boolean; readonly since: number }> = []
+        const searcher = searcherOver(() => Effect.never, undefined, (options) =>
+          Effect.sync(() => {
+            asked.push(options)
+            return found
+          }))
+        const started = yield* Monotonic.now
+        const searching = yield* Effect.forkChild(
+          searcher.search(search({ timeoutMs: 5_000 })).pipe(Effect.flip, Effect.zip(Monotonic.now))
+        )
+        yield* TestClock.adjust("10 seconds")
+        const [error, ended] = yield* Fiber.join(searching)
+        assert.strictEqual(ended - started, 5_000)
+        assert.deepStrictEqual(asked, [{ headed: false, since: started }])
+        if (found === undefined) assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 5_000 })
+        else {
+          assert.strictEqual(error._tag, "Internal")
+          assert.strictEqual(
+            error._tag === "Internal" ? error.message : "",
+            `The Engine's browser stopped loading pages, whatever their site: ${reason}. It is replaced, and the next `
+              + "request starts on a new one"
+          )
+        }
+      }
     }))
 
   it.effect("ends with Timeout at its time, whatever a page's Fetch would answer after, at the first page or a later one", () =>
