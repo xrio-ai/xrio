@@ -465,7 +465,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
  * connection after the proof, a stated limit. It runs jobs, and its browsers
  * stay up from one request to the next. With `--log-file`, it also writes
  * its log to that file once it holds the state directory, size-capped with
- * one rotated copy (`LogFile.make`), as an Engine a client starts in the
+ * one rotated copy (`LogFile.layer`), as an Engine a client starts in the
  * background does (`Finder.findOrStart`). It reads the Engine's settings as
  * `xrio fetch` does, from a flag, a variable, the config file or a default;
  * its own, `--host`, `--port`, `--no-authentication` and `--cdp-port`, from

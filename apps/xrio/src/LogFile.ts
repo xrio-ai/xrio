@@ -41,6 +41,33 @@ const flushEvery = Duration.seconds(1)
 const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 /**
+ * `lines`, each with its line break, in runs to write in turn to a log file
+ * that holds `size` bytes, each run after the first to a new file, which
+ * starts before a line that would take the file past `limit`, unless the
+ * file is empty, so that a line longer than that is written whole; with the
+ * size of the last file once they are written. A first run can be empty,
+ * when the first line already starts a new file.
+ */
+const runsOf = (lines: ReadonlyArray<string>, size: number, limit: number) => {
+  const runs: Array<string> = []
+  let run = ""
+  let bytes = size
+  for (const line of lines) {
+    const text = `${line}\n`
+    const length = Buffer.byteLength(text)
+    if (bytes > 0 && bytes + length > limit) {
+      runs.push(run)
+      run = ""
+      bytes = 0
+    }
+    run += text
+    bytes += length
+  }
+  runs.push(run)
+  return { runs, last: bytes }
+}
+
+/**
  * A logger that writes each log line, JSON as on standard error
  * (`jsonLineLogger`), cleaned as standard error's lines are of a URL's query,
  * fragment and user info, a proxy's password among them, and of the command
@@ -59,7 +86,7 @@ const reasonOf = (error: unknown) => error instanceof Error ? error.message : St
  * logger warns once, through the loggers in place before it, and the Engine
  * goes on.
  */
-export const make = Effect.fnUntraced(function*(file: string, limit: number = maxBytes) {
+const make = Effect.fnUntraced(function*(file: string, limit: number = maxBytes) {
   const cut = yield* ArgumentsCut
   // The loggers before this one, standard error's, which the warning of a failed write goes to alone.
   const others = yield* Logger.CurrentLoggers
@@ -95,27 +122,6 @@ export const make = Effect.fnUntraced(function*(file: string, limit: number = ma
     await openFile()
   }
 
-  // The lines of one flush, appended in as few writes as the limit allows, each run of them before a rotation.
-  const writeLines = async (lines: ReadonlyArray<string>) => {
-    if (handle === undefined) await openFile()
-    let chunk = ""
-    let chunkBytes = 0
-    for (const line of lines) {
-      const text = `${line}\n`
-      const bytes = Buffer.byteLength(text)
-      if (size + chunkBytes > 0 && size + chunkBytes + bytes > limit) {
-        if (chunkBytes > 0) await handle?.appendFile(chunk)
-        await rotate()
-        chunk = ""
-        chunkBytes = 0
-      }
-      chunk += text
-      chunkBytes += bytes
-    }
-    if (chunkBytes > 0) await handle?.appendFile(chunk)
-    size += chunkBytes
-  }
-
   // A step on the file, which, once one has failed, is not tried again: the first failure warns, and no other does.
   const attempt = (step: () => Promise<void>) =>
     failed ? Effect.void : Effect.tryPromise({ try: step, catch: reasonOf }).pipe(
@@ -132,6 +138,17 @@ export const make = Effect.fnUntraced(function*(file: string, limit: number = ma
       })
     )
 
+  // The lines of one flush, in as few writes as the limit allows: each run after the first in a new file.
+  const writeLines = (lines: ReadonlyArray<string>) => {
+    const { runs, last } = runsOf(lines, size, limit)
+    return Effect.forEach(runs, (run, index) =>
+      attempt(async () => {
+        if (index > 0) await rotate()
+        if (run !== "") await handle?.appendFile(run)
+        if (index === runs.length - 1) size = last
+      }), { discard: true })
+  }
+
   // Opened now, so that the file is there once the Engine starts, whether or not it logs, and one that cannot be
   // written is told as it starts. The close is added before the batch's own finalizer, so that it runs after it: the
   // last lines are written, then the file closed.
@@ -139,7 +156,7 @@ export const make = Effect.fnUntraced(function*(file: string, limit: number = ma
   yield* Effect.addFinalizer(() => Effect.promise(() => close().catch(() => undefined)))
   return yield* Logger.batched(jsonLineLogger((line) => cleanedJsonLine(line, cut)), {
     window: flushEvery,
-    flush: (lines) => attempt(() => writeLines(lines))
+    flush: writeLines
   })
 })
 

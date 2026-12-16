@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
-import { Effect, FileSystem, Logger, Redacted, References } from "effect"
+import { Effect, FileSystem, Layer, Logger, Redacted, References } from "effect"
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { makeEngineKey } from "xrio-contract"
@@ -14,6 +14,13 @@ import { ArgumentsCut, argumentsCut } from "../src/Output.ts"
 /** The lines of the file at `file`, each read back as JSON. */
 const linesOf = (file: string): ReadonlyArray<{ readonly message: unknown; readonly level: string }> =>
   readFileSync(file, "utf8").split("\n").filter((line) => line !== "").map((line) => JSON.parse(line))
+
+/** The log's only logger, before the file's: one that keeps each message in `messages`. */
+const collecting = (messages: Array<unknown>) => Logger.layer([Logger.make(({ message }) => messages.push(message))])
+
+/** The first letter of each message of `lines`. */
+const first = (lines: ReadonlyArray<{ readonly message: unknown }>) =>
+  lines.map(({ message }) => String(message).slice(0, 1))
 
 /**
  * `effect` with its log written to `file` (`LogFile.layer`), at `level`,
@@ -26,8 +33,7 @@ const logging = <A, E, R>(
   { level = "Warn", limit }: { readonly level?: "Warn" | "Info"; readonly limit?: number } = {}
 ) =>
   effect.pipe(
-    Effect.provide(LogFile.layer(file, limit)),
-    Effect.provide(Logger.layer([])),
+    Effect.provide(Layer.provide(LogFile.layer(file, limit), Logger.layer([]))),
     Effect.provideService(References.MinimumLogLevel, level)
   )
 
@@ -72,8 +78,6 @@ describe("LogFile", () => {
       // Each line is about 420 bytes, so a limit of 1,300 takes three of them and no fourth.
       const words = ["a", "b", "c", "d", "e", "f", "g"]
       yield* logging(file, Effect.forEach(words, (word) => Effect.logWarning(word.repeat(300))), { limit: 1_300 })
-      const first = (lines: ReadonlyArray<{ readonly message: unknown }>) =>
-        lines.map(({ message }) => String(message).slice(0, 1))
       // Seven lines: three, then three in a second file that the third replaced as the copy, and the last.
       assert.deepStrictEqual(first(linesOf(rotated)), ["d", "e", "f"])
       assert.deepStrictEqual(first(linesOf(file)), ["g"])
@@ -131,8 +135,7 @@ describe("LogFile", () => {
           yield* Effect.logWarning("second")
           return "went on"
         }).pipe(
-          Effect.provide(LogFile.layer(file)),
-          Effect.provide(Logger.layer([Logger.make(({ message }) => others.push(message))])),
+          Effect.provide(Layer.provide(LogFile.layer(file), collecting(others))),
           Effect.provideService(References.MinimumLogLevel, "Warn")
         )
         assert.strictEqual(ended, "went on")
@@ -169,14 +172,13 @@ describe("LogFile", () => {
           yield* Effect.logWarning("c".repeat(300))
           return "went on"
         }).pipe(
-          Effect.provide(LogFile.layer(file, 500)),
-          Effect.provide(Logger.layer([Logger.make(({ message }) => others.push(message))])),
+          Effect.provide(Layer.provide(LogFile.layer(file, 500), collecting(others))),
           Effect.provideService(References.MinimumLogLevel, "Warn")
         )
         assert.strictEqual(ended, "went on")
         const warnings = others.filter((message) => String(message).includes("The log file cannot be written"))
         assert.strictEqual(warnings.length, 1, String(others))
-        assert.deepStrictEqual(linesOf(file).map(({ message }) => String(message).slice(0, 1)), ["a"])
+        assert.deepStrictEqual(first(linesOf(file)), ["a"])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     15_000
   )
