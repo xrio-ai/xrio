@@ -1237,7 +1237,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     if (browser.open === 0) yield* close(browser)
   })
 
-  /** Checks `browser` every `checkIntervalMs`, until it closes or stops answering. */
+  /** Checks `browser` every `checkIntervalMs`, until it closes or it, or its network service, stops answering. */
   const watch = (browser: Running) =>
     Effect.sleep(Duration.millis(limits.checkIntervalMs)).pipe(
       // Its memory only while it takes new Sessions: a retired browser only waits for its open ones.
@@ -1246,11 +1246,21 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         Effect.suspend(() => BrowserHealth.checkTimed(browser.connection, limits, browser.retired ? undefined : memory))
       ),
       Effect.tap(({ health, waitedMs }) =>
-        health._tag === "Unanswered"
-          ? Effect.logWarning("The browser stopped answering; replacing it and discarding its Sessions").pipe(
+        health._tag === "Unanswered" || health._tag === "NetworkServiceUnanswered"
+          ? Effect.logWarning(
+            health._tag === "Unanswered"
+              ? "The browser stopped answering; replacing it and discarding its Sessions"
+              : "The browser's network service stopped answering; replacing the browser and discarding its Sessions"
+          ).pipe(
             Effect.annotateLogs({ reason: `it ${BrowserHealth.unansweredReason(waitedMs)}` }),
             // So that closing it waits for no answer, its Sessions' included.
-            Effect.andThen(browser.connection.abandon(`The browser ${BrowserHealth.unansweredReason(waitedMs)}`)),
+            Effect.andThen(
+              browser.connection.abandon(
+                `${health._tag === "Unanswered" ? "The browser" : "The browser's network service"} ${
+                  BrowserHealth.unansweredReason(waitedMs)
+                }`
+              )
+            ),
             Effect.andThen(close(browser))
           )
           : health._tag === "Grown"
@@ -1262,7 +1272,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           )
           : Effect.void
       ),
-      Effect.repeat({ while: ({ health }) => health._tag !== "Unanswered" && health._tag !== "Disconnected" })
+      Effect.repeat({
+        while: ({ health }) =>
+          health._tag !== "Unanswered" && health._tag !== "NetworkServiceUnanswered" && health._tag !== "Disconnected"
+      })
     )
 
   /**

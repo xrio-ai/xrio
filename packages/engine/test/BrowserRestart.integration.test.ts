@@ -4,22 +4,27 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio-ai/content"
-import { Browser, Connection, Page } from "@xrio-ai/driver"
+import { Browser, BrowserContext, Connection, Page } from "@xrio-ai/driver"
 import { startOf } from "@xrio-ai/driver/test/Processes"
 import { Clock, Effect, Exit, Fiber, FileSystem, Layer, Logger, Path, Schedule, Schema, Scope } from "effect"
+import { spawnSync } from "node:child_process"
+import { createServer, type Socket } from "node:net"
 import { FetchRequest } from "xrio-contract"
 import type { BrowserLimitsSettings } from "../src/BrowserHealth.ts"
 import * as Engine from "../src/Engine.ts"
+import { personaLibraryFolder } from "../src/Files.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
+import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import { page } from "./BlockSite.ts"
 import { browserDirectory, isXrioBrowser } from "./Browsers.ts"
 import { folderForWrapper } from "./BuildFolder.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import { makeTextSite } from "./Servers.ts"
+import { personasHere } from "./Presenting.ts"
+import { eventually, listen, makeTextSite } from "./Servers.ts"
 import { signalDescendant } from "./Signals.ts"
 
 // The browser to test, usually a build of Xrio Browser.
@@ -46,6 +51,8 @@ const berlin = {
 
 const replacing = "Replacing the browser for new Sessions; it closes once its open ones end"
 const stoppedAnswering = "The browser stopped answering; replacing it and discarding its Sessions"
+const networkServiceStopped =
+  "The browser's network service stopped answering; replacing the browser and discarding its Sessions"
 const connectionClosed = "The browser connection closed; discarding its Sessions"
 
 /**
@@ -130,6 +137,61 @@ const running = (processId: number) =>
     Effect.orElseSucceed(() => false)
   )
 
+/**
+ * The network service of the browser whose main process is `browser`: the
+ * child of its that `ps` lists with the network service's utility type, its
+ * ID and its start, read as `ps` named it. None when there is no such child,
+ * as in a browser that runs its network service in its own process.
+ */
+const networkServiceOf = (browser: number) => {
+  const listed = spawnSync("ps", ["-eo", "pid=,ppid=,args="], { encoding: "utf8" })
+  for (const line of listed.status === 0 ? listed.stdout.split("\n") : []) {
+    const [pid, ppid, ...args] = line.trim().split(/\s+/)
+    if (Number(ppid) === browser && args.includes("--utility-sub-type=network.mojom.NetworkService")) {
+      const id = Number(pid)
+      return { id, started: startOf(id) }
+    }
+  }
+  return undefined
+}
+
+/**
+ * A proxy on the loopback that resets the connection of every request it
+ * gets, as the Relay resets a connection it refuses; with the first line of
+ * each request it reset.
+ */
+const resettingProxy = Effect.gen(function*() {
+  const reset: Array<string> = []
+  const server = createServer((socket: Socket) => {
+    socket.once("data", (chunk: Buffer) => {
+      reset.push(chunk.toString("latin1").split("\r\n")[0] ?? "")
+      socket.resetAndDestroy()
+    })
+    socket.on("error", () => socket.destroy())
+  })
+  const port = yield* listen(server, new Set())
+  return { proxyServer: `http://127.0.0.1:${port}`, reset }
+})
+
+/**
+ * A page in a context of its own of the browser on `connection`, made as
+ * the Engine makes a Session's, whose proxy, `proxyServer`, is said to carry
+ * UDP, with a Persona where the browser presents Personas: the first of the
+ * library's devices.
+ */
+const pageCarryingUdp = (connection: Connection.Connection, proxyServer: string) =>
+  Effect.gen(function*() {
+    const [first] = personasHere ? yield* PersonaLibrary.read(personaLibraryFolder) : []
+    const persona = first === undefined
+      ? undefined
+      : PersonaLibrary.complete(first[1].device, "en-US", "light", { unloadBucket: 0, unloadRolloutPercent: 80 })
+    const context = yield* BrowserContext.make(connection, {
+      proxyServer,
+      session: persona === undefined ? { proxyCarriesUdp: true } : { persona, proxyCarriesUdp: true }
+    })
+    return yield* Page.open(context)
+  })
+
 /** Waits until `directory` is gone, as a closed browser's user data directory goes. */
 const removed = (directory: string) =>
   Effect.gen(function*() {
@@ -195,6 +257,88 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool's browser 
           const next = yield* pool.fresh({ os: machine })
           assert.notStrictEqual(next.browserContext.connection, connection)
           assert.isTrue(yield* loads(next, origin))
+        })
+      )
+  )
+
+  // The browser's own process answers every check while its network service,
+  // which loads every Session's pages, answers nothing, as when a thread of
+  // that service stops serving. Stopped, the service answers nothing, and only
+  // the pool's close of the browser ends it.
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "replaces a browser whose network service stops answering, within its check's time, and serves the next Sessions",
+    () =>
+      withLog((logged) =>
+        Effect.gen(function*() {
+          const checkIntervalMs = 500
+          const answerTimeoutMs = 2_000
+          const { pool, origin } = yield* makePool({ checkIntervalMs, answerTimeoutMs })
+          const stopped = yield* pool.fresh({ os: machine })
+          const { connection } = stopped.browserContext
+          const directory = yield* browserDirectory(connection)
+          const browser = yield* browserProcess(connection)
+          const network = networkServiceOf(browser.id)
+          assert.isDefined(network, "the browser runs its network service in a process of its own")
+          const stoppedAt = yield* Clock.currentTimeMillis
+          assert.isTrue(
+            signalDescendant(network?.id ?? 0, { ancestor: browser.id, started: network?.started }, "SIGSTOP"),
+            "the network service is the browser's child of that start"
+          )
+          yield* removed(directory)
+          const found = logged.find((entry) => entry.message === networkServiceStopped)
+          assert.isDefined(found)
+          // One interval until the check its network service cannot answer,
+          // and its time, with a second's leeway for a loaded machine.
+          assert.isBelow((found?.at ?? Infinity) - stoppedAt, checkIntervalMs + answerTimeoutMs + 1_000)
+          const closed = yield* Effect.flip(stopped.openPage)
+          assert.strictEqual(closed._tag, "CdpConnectionClosed")
+          assert.match(
+            closed._tag === "CdpConnectionClosed" ? closed.reason : "",
+            /^The browser's network service did not answer in the \d+ ms its check waited/
+          )
+          const next = yield* pool.fresh({ os: machine })
+          assert.notStrictEqual(next.browserContext.connection, connection)
+          assert.isTrue(yield* loads(next, origin))
+        })
+      )
+  )
+
+  // A page's WebRTC UDP goes through its proxy in a connection the browser
+  // keeps for it. One the proxy resets, as the Relay resets one it refuses,
+  // left a build of Xrio Browser's network service reading that connection's
+  // end again and again, so that it loaded no page of any Session while the
+  // browser answered every other check. Whether or not the browser does, the
+  // pool serves the next Session within its check's time.
+  it.effect.skipIf(executablePath === undefined)(
+    "serves the next Sessions within its check's time after a proxy resets a page's WebRTC UDP",
+    () =>
+      withLog((logged) =>
+        Effect.gen(function*() {
+          const checkIntervalMs = 500
+          const answerTimeoutMs = 2_000
+          const { pool, origin } = yield* makePool({ checkIntervalMs, answerTimeoutMs })
+          const first = yield* pool.fresh({ os: machine })
+          const { connection } = first.browserContext
+          // Only Xrio Browser sends a page's WebRTC UDP through its proxy.
+          if (!(yield* isXrioBrowser(connection))) return
+          const proxy = yield* resettingProxy
+          const opened = yield* pageCarryingUdp(connection, proxy.proxyServer)
+          yield* opened.send("Runtime.evaluate", {
+            expression: "window.peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:3478' }] }); "
+              + "peer.createDataChannel('probe'); peer.createOffer().then((offer) => peer.setLocalDescription(offer))"
+          })
+          yield* eventually(() => proxy.reset.some((line) => line.includes("/.well-known/masque/udp/")), "10 seconds")
+          // One interval and a check's time for a check to find the network
+          // service stuck, if it is, with a second's leeway for a loaded
+          // machine: by then the next Session loads its page.
+          yield* Effect.sleep(checkIntervalMs + answerTimeoutMs + 1_000)
+          const next = yield* pool.fresh({ os: machine })
+          assert.isTrue(yield* loads(next, origin))
+          // The browser was replaced only if its network service stopped answering.
+          assert.strictEqual(
+            next.browserContext.connection !== connection,
+            logged.some((entry) => entry.message === networkServiceStopped)
+          )
         })
       )
   )

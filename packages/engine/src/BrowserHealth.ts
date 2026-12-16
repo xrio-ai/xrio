@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BrowserMemory, Connection } from "@xrio-ai/driver"
+import { BrowserMemory, type CdpBrowserError, Connection } from "@xrio-ai/driver"
 import { Cause, Clock, Duration, Effect, Exit, Option, Schema } from "effect"
 
 const Milliseconds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
@@ -81,6 +81,12 @@ export type Health =
   | { readonly _tag: "Grown"; readonly bytes: number }
   /** It did not answer within the time it has. */
   | { readonly _tag: "Unanswered" }
+  /**
+   * It answered, and its network service did not, within the same time: the
+   * process that loads every Session's pages, which the browser's own
+   * answers say nothing of.
+   */
+  | { readonly _tag: "NetworkServiceUnanswered" }
   /** Its connection has closed, which the Session Pool sees by itself. */
   | { readonly _tag: "Disconnected" }
 
@@ -149,12 +155,26 @@ const longMessagesBound = 2 * 1024 * 1024 * 1024
  */
 const longMessagesTime = Duration.minutes(10)
 
+/**
+ * Asks the browser's network service, given how long it may take, for an
+ * answer only it gives: the cookies of the browser's default context, which
+ * no Session uses, so that the list is empty and asks the service for no
+ * work. The browser's own process answers `Browser.getVersion` while its
+ * network service, a process of its own on most systems, may not: one whose
+ * thread stopped serving left every Session's page waiting, the Exit IP
+ * check's among them, while the browser answered every check.
+ */
+const askNetworkService = (connection: Connection.Connection) => (within: Duration.Duration) =>
+  connection.send("Storage.getCookies", {}, { timeout: within })
+
 const isTimeout = (error: unknown) =>
   typeof error === "object" && error !== null && "_tag" in error && error._tag === "CdpTimeout"
 
 /**
  * Checks the browser on `connection`: whether it answers within
- * `answerTimeoutMs`, and, given a `memory` reader, whether it has grown past
+ * `answerTimeoutMs`; whether its network service, which loads every
+ * Session's pages, answers within it too (`askNetworkService`); and, given a
+ * `memory` reader, whether it has grown past
  * `maxMemoryMiB`, reading only the processes that `counts`. Its list of
  * processes, which the memory is read from, must come within
  * `answerTimeoutMs` too. Each command is asked again, with as long again,
@@ -170,22 +190,23 @@ export const check = Effect.fn("BrowserHealth.check")(function*(
   memory: BrowserMemory.Reader | undefined
 ) {
   const timeout = Duration.millis(limits.answerTimeoutMs)
-  const answer = yield* pastLongMessages(
-    connection,
-    timeout,
-    (within) => connection.send("Browser.getVersion", {}, { timeout: within })
-  ).pipe(
-    Effect.as("answered" as const),
-    Effect.catchTags({
-      CdpTimeout: () => Effect.succeed("unanswered" as const),
-      CdpConnectionClosed: () => Effect.succeed("disconnected" as const),
-      // The browser answered, if only to refuse, or at a length past reading.
-      CdpProtocolError: () => Effect.succeed("answered" as const),
-      CdpMessageTooLarge: () => Effect.succeed("answered" as const)
-    })
-  )
+  const answerTo = (ask: (within: Duration.Duration) => Effect.Effect<unknown, CdpBrowserError>) =>
+    pastLongMessages(connection, timeout, ask).pipe(
+      Effect.as("answered" as const),
+      Effect.catchTags({
+        CdpTimeout: () => Effect.succeed("unanswered" as const),
+        CdpConnectionClosed: () => Effect.succeed("disconnected" as const),
+        // The browser answered, if only to refuse, or at a length past reading.
+        CdpProtocolError: () => Effect.succeed("answered" as const),
+        CdpMessageTooLarge: () => Effect.succeed("answered" as const)
+      })
+    )
+  const answer = yield* answerTo((within) => connection.send("Browser.getVersion", {}, { timeout: within }))
   if (answer === "unanswered") return { _tag: "Unanswered" } satisfies Health
   if (answer === "disconnected") return { _tag: "Disconnected" } satisfies Health
+  const networkAnswer = yield* answerTo(askNetworkService(connection))
+  if (networkAnswer === "unanswered") return { _tag: "NetworkServiceUnanswered" } satisfies Health
+  if (networkAnswer === "disconnected") return { _tag: "Disconnected" } satisfies Health
   if (memory === undefined) return { _tag: "Healthy" } satisfies Health
   // The browser lists its processes as it answers any other command, so a
   // list that does not come in time is a hang too, found within the same
