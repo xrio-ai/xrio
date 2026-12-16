@@ -38,14 +38,16 @@ type Count = (line: string) => void
  * when it is; `keepable` says which Sessions may be kept, every one unless
  * given. With it, `make` makes a Session as a Search's Fetch does, numbered
  * from 1, in a scope of its own, and `retireBrowser` retires a Session's
- * browser, as the Session Pool does past its memory limit. It records what
- * was done.
+ * browser, as the Session Pool does past its memory limit, which the
+ * keeper's wait for it learns a minute late with `watchLate`, as when that
+ * wait has not run yet. It records what was done.
  */
 const keeper = Effect.fn("test.keeper")(function*(
   options: {
     refreshGate?: Latch.Latch
     failing?: { on: boolean }
     keepable?: (id: number) => boolean
+    watchLate?: boolean
   } = {}
 ) {
   const lent: Lent = { made: [], refreshed: [], closed: [], counted: [], stopped: 0 }
@@ -67,7 +69,11 @@ const keeper = Effect.fn("test.keeper")(function*(
         return id
       }),
     keepable: (id) => options.keepable?.(id) ?? true,
-    retired: (id) => Effect.suspend(() => Deferred.await(retirements.get(id) ?? Deferred.makeUnsafe<void>()))
+    retired: (id) =>
+      Effect.suspend(() => Deferred.await(retirements.get(id) ?? Deferred.makeUnsafe<void>())).pipe(
+        Effect.delay(options.watchLate === true ? "1 minute" : "0 millis")
+      ),
+    isRetired: (id) => Effect.sync(() => Deferred.isDoneUnsafe(retirements.get(id) ?? Deferred.makeUnsafe<void>()))
   }
   const made = yield* SearchSessions.make(lender)
   const make = (country: CountryCode | undefined) =>
@@ -214,6 +220,43 @@ describe("SearchSessions", () => {
       yield* settle
       assert.deepStrictEqual(kept.lent.closed, [1, 2])
       assert.strictEqual(yield* searchWith(kept, { keep: true }), 3)
+    }))
+
+  it.effect("keeps no Session whose browser was retired before its Search handed it over, before its retirement is watched", () =>
+    Effect.gen(function*() {
+      const kept = yield* keeper()
+      // As with one Session a browser: the pool retires the browser as it starts the Search's Session.
+      yield* Effect.scoped(Effect.gen(function*() {
+        const taken = yield* kept.take("bing", undefined)
+        if (Option.isNone(taken)) return
+        const made = yield* kept.make(undefined)
+        yield* kept.retireBrowser(made.session)
+        yield* taken.value.adopt(made)
+        yield* taken.value.keep
+      }))
+      // The next Search, at once, before the keeper's watch of that browser has run: it makes its own.
+      const next = yield* Effect.scoped(Effect.gen(function*() {
+        const taken = yield* kept.take("bing", undefined)
+        return Option.isSome(taken) && Option.isSome(taken.value.held) ? "lent the retired one" : "makes its own"
+      }))
+      assert.strictEqual(next, "makes its own")
+      yield* settle
+      assert.deepStrictEqual(kept.lent.closed, [1])
+    }))
+
+  it.effect("lends no waiting Session whose browser was just retired, though the keeper's watch of it has not run", () =>
+    Effect.gen(function*() {
+      const kept = yield* keeper({ watchLate: true })
+      yield* searchWith(kept, { keep: true })
+      // Retired, and a Search takes at once, before the keeper's watch of that browser has run.
+      yield* kept.retireBrowser(1)
+      const next = yield* Effect.scoped(Effect.gen(function*() {
+        const taken = yield* kept.take("bing", undefined)
+        return Option.isSome(taken) && Option.isSome(taken.value.held) ? "lent the retired one" : "makes its own"
+      }))
+      assert.strictEqual(next, "makes its own")
+      yield* settle
+      assert.deepStrictEqual(kept.lent.closed, [1])
     }))
 
   it.effect("closes the Session it holds for another country, and the Search for this one makes its own", () =>
@@ -395,6 +438,8 @@ describe("SearchSessions.poolLender", () => {
       const session = {
         id: "S1",
         xrioBrowser: true,
+        browserRetired: Effect.never,
+        browserIsRetired: Effect.succeed(false),
         transferred: Effect.succeed(0),
         browserMs: Effect.sync(() => browserMs),
         targets: Effect.sync(() => [...open].map((targetId) => ({ targetId, type: "page" }))),
@@ -461,6 +506,8 @@ describe("SearchSessions.poolLender", () => {
         const session = {
           id: record.id,
           xrioBrowser: true,
+          browserRetired: Effect.never,
+          browserIsRetired: Effect.succeed(false),
           transferred: Effect.succeed(0),
           browserMs: Effect.succeed(0),
           targets: Effect.sync(() => [...record.open].map((targetId) => ({ targetId, type: "page" }))),

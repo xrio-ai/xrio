@@ -307,6 +307,8 @@ export interface Session extends SessionUsage {
    * is closed then, rather than keep that browser running.
    */
   readonly browserRetired: Effect.Effect<void>
+  /** Whether the Session's browser takes no new Sessions now, as `browserRetired` waits for. */
+  readonly browserIsRetired: Effect.Effect<boolean>
 }
 
 /** The route cannot choose the country asked for: Sessions go Direct, or the proxy's user name has no `-country-`. */
@@ -1292,7 +1294,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     served: number
     /** Whether it takes no new Sessions, and closes once its open ones end. */
     retired: boolean
-    /** Done once it is retired or closing (`Session.browserRetired`). */
+    /** Done once it is retired or closing (`Session.browserRetired`, `Session.browserIsRetired`). */
     readonly retiredSignal: Deferred.Deferred<void>
     closing: boolean
     /** Why it was replaced, when it, or its network service, did not answer a check. */
@@ -1903,7 +1905,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         follow: (follower) => targets.follow(browserContext, follower),
         openPage,
         checkNetworkService: Effect.suspend(() => checkNetworkService(entered)),
-        browserRetired: Deferred.await(entered.retiredSignal)
+        browserRetired: Deferred.await(entered.retiredSignal),
+        browserIsRetired: Deferred.isDone(entered.retiredSignal)
       }
       return session
     },

@@ -2739,6 +2739,8 @@ describe("Searcher with a Session taken for its page as sent", () => {
         const session = {
           id: `replaced ${sessions}`,
           xrioBrowser: false,
+          browserRetired: Effect.never,
+          browserIsRetired: Effect.succeed(false),
           transferred: Effect.succeed(0),
           browserMs: Effect.succeed(0),
           openPage: Effect.succeed(page)
