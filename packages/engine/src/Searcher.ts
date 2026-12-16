@@ -625,6 +625,9 @@ const noStall: CheckNetworkServiceOf = () => Effect.succeed(undefined)
  * headless ones for any other, as the Session Pool starts them. One found
  * not to answer, or replaced for it since the Search began, ends the Search
  * with the Engine's own error (`Fetcher.browserStalled`), not its timeout.
+ * With `sessions`, each first page asked for as the server sends it takes
+ * its backend's kept Session when one is free (`poolSessions`); without
+ * them, every page takes a Fresh Session.
  */
 export const make = Effect.fn("Searcher.make")(function*(
   fetch: FetchPage,
