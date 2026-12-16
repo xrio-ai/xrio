@@ -88,6 +88,7 @@ import { recorded, together } from "./Recorded.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import { remade } from "./Remade.ts"
 import * as Screenshot from "./Screenshot.ts"
+import type { PageLeftOpen } from "./SearchSessions.ts"
 import {
   type CountryUnavailable,
   type HeadedUnavailable,
@@ -97,7 +98,6 @@ import {
   SessionPool,
   type SessionUsage
 } from "./SessionPool.ts"
-import type { PageLeftOpen } from "./SearchSessions.ts"
 import * as Site from "./Site.ts"
 import * as Stopwatch from "./Stopwatch.ts"
 import { CurrentLockCutoff } from "./Storage.ts"

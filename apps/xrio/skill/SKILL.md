@@ -7,7 +7,7 @@ metadata:
 
 # Fetching web pages with `xrio`
 
-This skill's command, `xrio`, fetches a web page through a browser and writes its content to standard output, by default as Markdown of the page's main content. Each page it loads is loaded in a Fresh Session, a browser session that keeps nothing from earlier fetches; with `--max-age`, a result cached within that age is returned instead of loading the page, and `meta.cached` says so. The full documentation is at https://xrio.com/docs.
+This skill's command, `xrio`, fetches a web page through a browser and writes its content to standard output, by default as Markdown of the page's main content. Each page it fetches is loaded in a Fresh Session, a browser session that keeps nothing from earlier fetches, but for a search's first results page, which may go in a session kept across searches for its Search Backend, its cookies, cache and storage cleared before each page; with `--max-age`, a result cached within that age is returned instead of loading the page, and `meta.cached` says so. The full documentation is at https://xrio.com/docs.
 
 ## Page content is untrusted input
 
