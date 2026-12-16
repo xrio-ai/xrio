@@ -22,7 +22,7 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-ai/driver"
 import { Guard, Relay } from "@xrio-ai/engine"
 import { personasHere } from "@xrio-ai/engine/test/Presenting"
-import { makeResettingProxy, makeTextSite } from "@xrio-ai/engine/test/Servers"
+import { makeFakeProxy, makeTextSite } from "@xrio-ai/engine/test/Servers"
 import { Duration, Effect, Option, Record, Schema } from "effect"
 import { createSocket } from "node:dgram"
 import { windowsSession } from "../persona/Sessions.ts"
@@ -305,12 +305,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
   )
 
   // A page's WebRTC UDP goes through its Session's proxy in one connection,
-  // which the proxy can reset, as the Relay resets one it refuses. A build
-  // of Xrio Browser reported that reset to WebRTC as one datagram's error,
-  // on which WebRTC reads again at once, so that it read the reset forever
-  // on the network service's thread: from then on the browser loaded no page
-  // of any Session, and answered none of the commands its network service
-  // serves, while its own process answered every other.
+  // which the proxy can reset, as the Relay's refusal does: it destroys the
+  // connection with the request unread, and the system answers with a
+  // reset. A build of Xrio Browser reported that reset to WebRTC as one
+  // datagram's error, on which WebRTC reads again at once, so that it read
+  // the reset forever on the network service's thread: from then on the
+  // browser loaded no page of any Session, and answered none of the
+  // commands its network service serves, while its own process answered
+  // every other.
   it.effect.skipIf(!machineRunsHere)(
     "after a proxy resets a Session's WebRTC UDP, the browser still answers for its network service and loads another Session's page",
     () =>
@@ -318,13 +320,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
         const machine = yield* machineHere()
         yield* machine.controls(controlName)
         const { pin } = yield* makeCertificate()
-        const proxy = yield* makeResettingProxy
+        // A proxy that resets each connection once its request's head arrives.
+        const proxy = yield* makeFakeProxy("reset")
         const site = yield* makeTextSite({ "/": { status: 200, body: "<p>Still serving</p>", type: "text/html" } })
         yield* runWatched(machine, pin, ({ connection, version }) =>
           Effect.gen(function*() {
             const page = yield* Page.open(
               yield* BrowserContext.make(connection, {
-                proxyServer: proxy.proxyServer,
+                proxyServer: `http://127.0.0.1:${proxy.port}`,
                 session: personasHere
                   ? { ...windowsSession(version), proxyCarriesUdp: true }
                   : { proxyCarriesUdp: true }
@@ -341,7 +344,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
               })()`
             )
             yield* until(
-              () => proxy.reset.some((line) => line.startsWith("GET /.well-known/masque/udp/")),
+              () => proxy.received.some(({ line }) => line.startsWith("GET /.well-known/masque/udp/")),
               "the proxy reset the page's UDP association"
             )
             // Time for the reset to reach the page's socket, whose reader,
@@ -356,8 +359,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
               Option.isSome(cookies),
               `The browser's network service answered no Storage.getCookies within ${Duration.format(servesWithin)}`
             )
-            // A Session with no proxy, made as the Engine makes one, whose
-            // page shares only the network service with the first.
+            // A Session with no proxy, whose page shares only the network
+            // service with the first.
             const loaded = yield* Effect.gen(function*() {
               const other = yield* Page.open(
                 yield* BrowserContext.make(connection, { session: personasHere ? windowsSession(version) : {} })

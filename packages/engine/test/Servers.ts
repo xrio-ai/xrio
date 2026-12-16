@@ -645,25 +645,6 @@ export const makeFakeConnectUdpProxy = Effect.gen(function*() {
   return { port, received, open: () => connections.size }
 })
 
-/**
- * A stand-in for a proxy that refuses every request by resetting its
- * connection once the request arrives, as the Relay resets a connection it
- * refuses. It records the first line of each request it reset, such as a
- * browser's request for a UDP association.
- */
-export const makeResettingProxy = Effect.gen(function*() {
-  const reset: Array<string> = []
-  const server = createServer((socket) => {
-    socket.once("data", (chunk: Buffer) => {
-      reset.push(chunk.toString("latin1").split("\r\n")[0] ?? "")
-      socket.resetAndDestroy()
-    })
-    socket.on("error", () => socket.destroy())
-  })
-  const port = yield* listen(server, new Set())
-  return { proxyServer: `http://127.0.0.1:${port}`, reset }
-})
-
 /** A stand-in for a site behind a tunnel: echoes whatever it receives. */
 export const makeEchoServer = Effect.gen(function*() {
   const connections = new Set<Socket>()
