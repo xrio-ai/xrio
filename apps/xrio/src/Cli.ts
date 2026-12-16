@@ -25,7 +25,9 @@ import { version } from "./Version.ts"
  * `xrio`'s subcommands, in the order its help lists them, each by its name
  * and loaded from its own module only when it is needed
  * (`subcommandsFor`), so that a command line that runs one command loads
- * that command's modules and no other's.
+ * that command and the modules it imports, and no other command's but those:
+ * `xrio batch` and `xrio crawl` load the job command's module too, and
+ * `xrio serve` the fetch command's.
  */
 const subcommands = {
   fetch: () => import("./FetchCommand.ts").then((module) => module.fetchCommand),
@@ -56,7 +58,12 @@ const subcommandNames: ReadonlyArray<SubcommandName> = Struct.keys(subcommands)
 const isSubcommandName = (word: string | undefined): word is SubcommandName =>
   word !== undefined && Object.hasOwn(subcommands, word)
 
-/** The subcommand `name`, loaded from its module, in a span of its own, so that a trace shows what the load takes. */
+/**
+ * The subcommand `name`, loaded from its module, as Effect's named
+ * operation `Cli.loadCommand`, whose span a tracer in place as it runs sees,
+ * as a test's does. The collector `xrio`'s settings name does not receive
+ * it: a command installs that tracer as it runs, once it has been loaded.
+ */
 const loadCommand = Effect.fn("Cli.loadCommand")(function*(name: SubcommandName) {
   return yield* Effect.promise((): Promise<Subcommand> => subcommands[name]())
 })
@@ -541,9 +548,11 @@ const runCommandLine = (args: ReadonlyArray<string>, names = subcommandsFor(args
 const run = Effect.flatMap(Stdio.Stdio, (stdio) => stdio.args).pipe(
   Effect.flatMap((args) =>
     args[0] === "mcp"
-      ? Effect.flatMap(
-        Effect.promise(() => import("./McpCommand.ts")),
-        ({ withStandardStreams }) => withStandardStreams(() => runCommandLine(args))
+      // Loaded by its named load first, so that the import below, and the one the command line's run makes, find
+      // the module already loaded.
+      ? loadCommand("mcp").pipe(
+        Effect.andThen(Effect.promise(() => import("./McpCommand.ts"))),
+        Effect.flatMap(({ withStandardStreams }) => withStandardStreams(() => runCommandLine(args)))
       )
       : runCommandLine(args)
   ),

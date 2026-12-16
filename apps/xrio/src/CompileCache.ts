@@ -2,9 +2,12 @@
 /**
  * Node's compile cache for `xrio`'s own modules, so that a command after the
  * first does not compile them again: most of a short command's time is
- * otherwise spent compiling and evaluating them. It loads only Node's own
- * modules and the contract's rules for paths, which import nothing, since
- * nothing imported before the cache is on is cached.
+ * otherwise spent compiling and evaluating them. Nothing imported before the
+ * cache is on is cached, so in the package's bundle this module loads only
+ * Node's own modules and the contract's rules for paths, which import
+ * nothing. Run from the source, Node follows the contract's main entry
+ * instead, and loads the rest of the contract, Effect among it, before the
+ * cache is on.
  *
  * @module
  */
