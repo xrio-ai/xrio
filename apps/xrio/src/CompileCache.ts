@@ -57,8 +57,9 @@ export const compileCacheFolder = (
  * `env` and the home folder `lookUpHome` gives, which is asked only where
  * the folder is made from it; one it cannot give, as for an account the
  * system names no home for, leaves the cache off. Node writes the cache as
- * the process exits. Where the user set `NODE_COMPILE_CACHE`, or set
- * `NODE_DISABLE_COMPILE_CACHE` to anything, Node has read it as it started,
+ * the process exits. Where the user set `NODE_COMPILE_CACHE` to a value that
+ * is not empty, or set `NODE_DISABLE_COMPILE_CACHE` to anything, even empty,
+ * Node has read it as it started,
  * and this does nothing, so that a cache the user turned off, or named a
  * folder for that Node cannot use, is not written here instead. A folder
  * Node cannot make leaves the cache off, and the command runs as it would
