@@ -2446,4 +2446,15 @@ describe("these tests' eventually", () => {
       const holdsAt = Date.now() + 1_000
       yield* eventually(slowly(() => Date.now() >= holdsAt), "a condition that holds after a second", 3_000)
     }))
+
+  // On Windows, where a pause of 5 ms takes about 15 ms, its default wait is
+  // past what 1,000 looks take there, the count it once gave up after.
+  it.live.runIf(process.platform === "win32")(
+    "waits past 1,000 looks on Windows, for one that holds on the next 100",
+    () =>
+      Effect.gen(function*() {
+        let looks = 0
+        yield* eventually(() => ++looks > 1_100, "a condition that holds on its 1,101st look")
+      })
+  )
 })
