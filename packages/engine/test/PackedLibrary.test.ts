@@ -21,9 +21,9 @@ const inherited = Object.fromEntries(
   Object.entries(process.env).flatMap(([name, value]) => value === undefined ? [] : [[name, value]])
 )
 
-// On a hosted Windows runner the two programs took from 2.8 s to 47.8 s on
-// the same commit, so there the case may take 120 s; elsewhere it keeps the
-// run's limit.
+// On a hosted Windows runner the two programs took 6.7 s in one run and
+// 47.8 s in a later one of the same code, so there the case may take 120 s;
+// elsewhere it keeps the run's limit.
 const limit = process.platform === "win32" ? 120_000 : undefined
 
 layer(NodeServices.layer, { excludeTestServices: true })("the library an archive of this commit carries", (it) => {
