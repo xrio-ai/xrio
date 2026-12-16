@@ -3,7 +3,8 @@
  * `xrio` as `StartedEngines.placesWithEngine` runs it: `../src/main.ts`, after
  * one thing more in the Engine `xrio` starts in the background, which writes
  * to no output. `xrio` starts that Engine with its own script, this one, and
- * `serve` as its last argument, so there what the process writes to its
+ * `serve` as the command right after it, its log file's flags following, so
+ * there what the process writes to its
  * standard output and error is also appended to `<pid>.log` in the folder
  * `KEEP_ENGINE_OUTPUT` names, for a test to say why an Engine exited before
  * it was found. The variable reaches the Engine, as every variable but
@@ -13,7 +14,7 @@ import { appendFileSync } from "node:fs"
 import { join } from "node:path"
 
 const folder = process.env["KEEP_ENGINE_OUTPUT"]
-if (folder !== undefined && process.argv.at(-1) === "serve") {
+if (folder !== undefined && process.argv[2] === "serve") {
   const file = join(folder, `${process.pid}.log`)
   for (const stream of [process.stdout, process.stderr]) {
     // Bound here, so that the method wrapped is never called without its stream, whatever the call's receiver.

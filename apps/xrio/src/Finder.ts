@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Storage } from "@xrio-ai/engine"
-import { Duration, Effect, type FileSystem, Option, type Path, Predicate, Redacted, Schema } from "effect"
+import { Duration, Effect, type FileSystem, Option, Path, Predicate, Redacted, Schema } from "effect"
+import { GlobalFlag } from "effect/cli"
 import { spawn } from "node:child_process"
 import { request } from "node:http"
 import { debuglog } from "node:util"
@@ -9,6 +10,7 @@ import * as EngineProof from "./EngineProof.ts"
 import * as EngineRecord from "./EngineRecord.ts"
 import { engineRunning } from "./ExitCode.ts"
 import * as KeyFile from "./KeyFile.ts"
+import * as LogFile from "./LogFile.ts"
 import { fileProblem } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
 import { Port } from "./Settings.ts"
@@ -596,26 +598,43 @@ interface StartedEngine {
 }
 
 /**
- * Starts `xrio serve` in the background, with `environment`, which names
- * its state directory in `XRIO_STATE_DIRECTORY` (`engineEnvironment`):
+ * The arguments after `serve` of an Engine a client starts on
+ * `stateDirectory`, which has no standard error anyone reads: its log goes
+ * to `LogFile.fileName` there, at the level `--log-level` gave the caller's
+ * command, or `LogFile.defaultLevel` when it gave none. An Engine already
+ * running keeps the level it was started with.
+ */
+const serveArguments = Effect.fn("Finder.serveArguments")(function*(stateDirectory: string) {
+  const path = yield* Path.Path
+  const given = Option.flatten(yield* Effect.serviceOption(GlobalFlag.LogLevel))
+  const level = Option.getOrElse(given, () => LogFile.defaultLevel)
+  return ["--log-file", path.join(stateDirectory, LogFile.fileName), "--log-level", LogFile.levelWord(level)]
+})
+
+/**
+ * Starts `xrio serve` in the background on `stateDirectory`, with
+ * `environment`, which names it in `XRIO_STATE_DIRECTORY` (`engineEnvironment`):
  * detached, in a process group and a session of its own, so that neither
  * the caller's terminal nor the end of the caller's process group reaches
- * it, with no standard input, output or error, and not waited for. Gives how it stands,
- * read as the client waits, and when it ends, so that a look the client is
- * in ends with it.
+ * it, with no standard input, output or error, and not waited for, its log
+ * written to a file in the state directory instead (`serveArguments`).
+ * Gives how it stands, read as the client waits, and when it ends, so that
+ * a look the client is in ends with it.
  */
 const startEngine = Effect.fn("Finder.startEngine")(function*(
+  stateDirectory: string,
   environment: Readonly<Record<string, string | undefined>>,
   options: FindOptions
 ) {
   const xrio = options.xrio ?? thisXrio()
+  const serve = ["serve", ...yield* serveArguments(stateDirectory)]
   return yield* Effect.sync(() => {
     const [command = process.execPath, ...args] = xrio
     let state: Started = { _tag: "Running" }
     const { promise: ended, resolve: end } = Promise.withResolvers<void>()
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn(command, [...args, "serve"], {
+      child = spawn(command, [...args, ...serve], {
         detached: true,
         stdio: "ignore",
         env: environment
@@ -677,7 +696,8 @@ const failure = (state: Started | undefined) =>
  * too long for a child's environment are refused where an Engine would be
  * started (`VariableTooLong`), so that one already running is still found.
  * One that exits at once is told by its exit code, with `xrio serve` to run
- * in a terminal to see why: a stated limit, since its output goes nowhere.
+ * in a terminal to see why: a stated limit, since its output goes nowhere,
+ * and its log reaches its log file only once it holds the state directory.
  *
  * A stated limit: an Engine's state can change during a look, so the
  * finder's answer is of an instant within the call, and its deadline is kept
@@ -786,7 +806,7 @@ export const findOrStart = Effect.fn("Finder.findOrStart")(function*(
         )
       }
       // Started with the environment the checks above read, so that what they found holds of what is launched.
-      started = yield* startEngine(environment, options)
+      started = yield* startEngine(opened, environment, options)
       starts++
     }
     yield* pauseBefore(deadline)

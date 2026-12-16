@@ -17,12 +17,13 @@ import { fileURLToPath } from "node:url"
 import { vi } from "vitest"
 import { EngineOutdated, EngineProofRequest, EngineStopRequest, toErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
-import { runningLine, stoppedLine, storageLine } from "../src/EngineLines.ts"
+import { logFileLine, runningLine, stoppedLine, storageLine } from "../src/EngineLines.ts"
 import * as EngineProof from "../src/EngineProof.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineNotRunning, engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
+import * as LogFile from "../src/LogFile.ts"
 import { printableLine } from "../src/Output.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import { settingValue } from "../src/SettingsDigest.ts"
@@ -404,6 +405,9 @@ describe("xrio mcp with an Engine running", () => {
 const nameAndStop = (directory: string) =>
   Effect.gen(function*() {
     const { holder, received } = yield* standIn(directory, engineAnswer)
+    // The log file an Engine started in the background writes, which the status names last.
+    const logFile = join(directory, LogFile.fileName)
+    writeFileSync(logFile, "")
     const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
     assert.strictEqual(status.code, 0, status.stderr)
     assert.include(status.stdout, `An Engine runs on ${printableLine(directory)}: process ${holder.child.pid}`)
@@ -413,6 +417,7 @@ const nameAndStop = (directory: string) =>
       "\nIt runs Xrio Browser 156.0.8078.80; the release check warns: A newer security build of Xrio Browser, "
         + "156.0.8078.95, is available: this Engine runs 156.0.8078.80\n"
     )
+    assert.isTrue(status.stdout.endsWith(`\n${logFileLine(logFile)}\n`), status.stdout)
     // Its proof first, with no key; then what it says of itself, which carries the key on a new connection, a
     // stated limit.
     assert.deepStrictEqual(askedFor(received), ["POST /v1/engine/proof", "GET /v1/engine"])
@@ -497,6 +502,25 @@ describe("xrio status and xrio stop", () => {
       }
       assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
       assert.strictEqual((yield* fileSystem.stat(directory)).mode & 0o777, mode)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("xrio status names the log file an Engine started in the background left, with none running, and no folder of its name", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* stateDirectory
+      const before = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
+      assert.strictEqual(before.stdout, "", "no line before there is a log file")
+      const file = join(directory, LogFile.fileName)
+      // A folder of the log file's name, which the Engine writes no log to.
+      yield* fileSystem.makeDirectory(file)
+      const folder = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
+      assert.strictEqual(folder.stdout, "", "no line for a folder")
+      yield* fileSystem.remove(file, { recursive: true })
+      yield* fileSystem.writeFileString(file, "")
+      const ran = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
+      assert.strictEqual(ran.code, engineNotRunning)
+      assert.include(ran.stderr, printableLine(`No Engine runs on ${directory}`))
+      assert.strictEqual(ran.stdout.trim(), logFileLine(file))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live(
@@ -818,7 +842,7 @@ describe("xrio status and xrio stop", () => {
   )
 
   it.live.skipIf(process.getuid?.() === 0)(
-    "name a lock file they cannot read, rather than saying no Engine runs",
+    "name a lock file they cannot read, rather than saying no Engine runs, status naming the log file all the same",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -830,6 +854,8 @@ describe("xrio status and xrio stop", () => {
         // access list fails instead.
         if (process.platform !== "win32") yield* fileSystem.chmod(lockFile, 0o000)
         const why = process.platform === "win32" ? readFailedReason : "it cannot be read"
+        const logFile = join(directory, LogFile.fileName)
+        yield* fileSystem.writeFileString(logFile, "")
         for (const command of ["status", "stop"]) {
           const failed = { count: 0 }
           const ran = yield* xrio([command], {
@@ -840,6 +866,7 @@ describe("xrio status and xrio stop", () => {
           assert.include(ran.stderr, printableLine(`The Engine's file ${lockFile} cannot be used: `), command)
           assert.include(ran.stderr, why, command)
           assert.strictEqual(failed.count > 0, process.platform === "win32", command)
+          assert.strictEqual(ran.stdout.trim(), command === "status" ? logFileLine(logFile) : "", command)
         }
         // The lock file is still there, and its holder still holds it.
         assert.isTrue(yield* fileSystem.exists(lockFile))

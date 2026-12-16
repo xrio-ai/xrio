@@ -5,7 +5,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
 import { withWallTime } from "@xrio-ai/engine/test/WallClock"
-import { Cause, Clock, Duration, Effect, FileSystem, type Path, Redacted, Scope } from "effect"
+import { Cause, Clock, Duration, Effect, FileSystem, type LogLevel, Option, type Path, Redacted, Scope } from "effect"
+import { GlobalFlag } from "effect/cli"
 import { execFile, spawn } from "node:child_process"
 import { rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -14,6 +15,7 @@ import { vi } from "vitest"
 import { makeEngineKey } from "xrio-contract"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as Finder from "../src/Finder.ts"
+import * as LogFile from "../src/LogFile.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import * as FinderOptionsProcess from "./FinderOptionsProcess.ts"
 import { handClock, lateClock } from "./LateClock.ts"
@@ -120,6 +122,41 @@ describe("Finder.findOrStart", () => {
           // The Engine, which writes this file as it starts, was never started.
           assert.isFalse(yield* fileSystem.exists(written))
         }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "starts the Engine with its log in engine.log in the state directory, at the caller's --log-level or warnings by default",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        const directory = yield* openedStateDirectory
+        const written = join(folder, "arguments.json")
+        // A stand-in that writes the arguments it was started with and exits, which ends the wait at once.
+        const xrio = standIn(
+          `require("node:fs").writeFileSync(${JSON.stringify(written)}, JSON.stringify(process.argv.slice(1))); `
+            + "process.exit(2)"
+        )
+        const argumentsGiven = (level: Option.Option<LogLevel.LogLevel> | undefined) =>
+          Effect.gen(function*() {
+            const started = Effect.flip(Finder.findOrStart(directory, { xrio }))
+            yield* level === undefined ? started : started.pipe(Effect.provideService(GlobalFlag.LogLevel, level))
+            return JSON.parse(yield* fileSystem.readFileString(written))
+          })
+        const logFile = join(directory, LogFile.fileName)
+        // Outside a command, and in one given no --log-level, as `Command.run` gives it.
+        for (const level of [undefined, Option.none()]) {
+          assert.deepStrictEqual(yield* argumentsGiven(level), ["serve", "--log-file", logFile, "--log-level", "warn"])
+        }
+        assert.deepStrictEqual(yield* argumentsGiven(Option.some("Debug")), [
+          "serve",
+          "--log-file",
+          logFile,
+          "--log-level",
+          "debug"
+        ])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
   )
@@ -538,7 +575,8 @@ describe("the Engine a client starts", () => {
         const engine: unknown = JSON.parse(yield* fileSystem.readFileString(written))
         assert.deepStrictEqual(engine, {
           execArgv: [],
-          args: ["serve"],
+          // Its log in its state directory, at the default level, as the client's command gave none.
+          args: ["serve", "--log-file", join(directory, LogFile.fileName), "--log-level", "warn"],
           nodeOptions: null,
           serverVariables: ["XRIO_PORT"]
         })
