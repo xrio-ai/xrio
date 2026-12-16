@@ -6,7 +6,9 @@
  * server-reflexive candidate with the exit's address, with no address of the
  * machine in any candidate, its SDP or its statistics, and no socket of the
  * browser's off the loopback. A Session whose source carries no UDP reads no
- * candidate, as before.
+ * candidate, as before. And once a proxy has reset a Session's WebRTC UDP,
+ * the browser still answers for its network service and loads another
+ * Session's page.
  *
  * On Linux in a network namespace from `network.sh`; on macOS on the Mac's
  * own network, alone on it, with `Machine.ts`'s witnesses and their limits.
@@ -20,7 +22,8 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-ai/driver"
 import { Guard, Relay } from "@xrio-ai/engine"
 import { personasHere } from "@xrio-ai/engine/test/Presenting"
-import { Effect, Record, Schema } from "effect"
+import { makeFakeProxy, makeTextSite } from "@xrio-ai/engine/test/Servers"
+import { Duration, Effect, Option, Record, Schema } from "effect"
 import { createSocket } from "node:dgram"
 import { windowsSession } from "../persona/Sessions.ts"
 import { canonicalAddress, withAddressesShown } from "./Addresses.ts"
@@ -34,7 +37,8 @@ import {
   machineAddresses,
   makeCertificate,
   startAsTheEngine,
-  type Started
+  type Started,
+  until
 } from "./Fixtures.ts"
 import { type Machine, machineHere, machineRunsHere } from "./Machine.ts"
 import { asFindings, scopedPolling } from "./Poll.ts"
@@ -129,6 +133,14 @@ const setUp = Effect.fn("WebRtcUdp.setUp")(function*() {
   const { pin } = yield* makeCertificate()
   return { machine, stun, exit, withoutUdp, relay, pin }
 })
+
+/**
+ * How long the browser gets to answer a command its network service serves,
+ * and to load a page on the loopback, once a proxy has reset a page's WebRTC
+ * UDP. A browser that serves takes well under a second for either; one whose
+ * network service reads that reset forever never takes either.
+ */
+const servesWithin = Duration.seconds(5)
 
 /** What `setUp` stands up. */
 type StoodUp = Effect.Success<ReturnType<typeof setUp>>
@@ -288,6 +300,80 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
       Effect.gen(function*() {
         const stood = yield* setUp()
         yield* runWatched(stood.machine, stood.pin, (started) => readsNoUdp(stood, started))
+      }).pipe(Effect.scoped),
+    { timeout: 120_000 }
+  )
+
+  // A page's WebRTC UDP goes through its Session's proxy in one connection,
+  // which the proxy can reset, as the Relay's refusal does: it destroys the
+  // connection with the request unread, and the system answers with a
+  // reset. A build of Xrio Browser reported that reset to WebRTC as one
+  // datagram's error, on which WebRTC reads again at once, so that it read
+  // the reset forever on the network service's thread: from then on the
+  // browser loaded no page of any Session, and answered none of the
+  // commands its network service serves, while its own process answered
+  // every other.
+  it.effect.skipIf(!machineRunsHere)(
+    "after a proxy resets a Session's WebRTC UDP, the browser still answers for its network service and loads another Session's page",
+    () =>
+      Effect.gen(function*() {
+        const machine = yield* machineHere()
+        yield* machine.controls(controlName)
+        const { pin } = yield* makeCertificate()
+        // A proxy that resets each connection once its request's head arrives.
+        const proxy = yield* makeFakeProxy("reset")
+        const site = yield* makeTextSite({ "/": { status: 200, body: "<p>Still serving</p>", type: "text/html" } })
+        yield* runWatched(machine, pin, ({ connection, version }) =>
+          Effect.gen(function*() {
+            const page = yield* Page.open(
+              yield* BrowserContext.make(connection, {
+                proxyServer: `http://127.0.0.1:${proxy.port}`,
+                session: personasHere
+                  ? { ...windowsSession(version), proxyCarriesUdp: true }
+                  : { proxyCarriesUdp: true }
+              })
+            )
+            // No STUN server is needed: the proxy resets the association
+            // the page's socket asks for before any datagram leaves it.
+            yield* evaluate(
+              page,
+              `(async () => {
+                window.peer = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:${stunPort}" }] })
+                peer.createDataChannel("udp")
+                await peer.setLocalDescription(await peer.createOffer())
+              })()`
+            )
+            yield* until(
+              () => proxy.received.some(({ line }) => line.startsWith("GET /.well-known/masque/udp/")),
+              "the proxy reset the page's UDP association"
+            )
+            // Time for the reset to reach the page's socket, whose reader,
+            // were it to take the reset for one datagram's, would read
+            // forever from then on.
+            yield* Effect.sleep("1 second")
+
+            const cookies = yield* connection.send("Storage.getCookies", {}, { timeout: servesWithin }).pipe(
+              Effect.option
+            )
+            assert.isTrue(
+              Option.isSome(cookies),
+              `The browser's network service answered no Storage.getCookies within ${Duration.format(servesWithin)}`
+            )
+            // A Session with no proxy, whose page shares only the network
+            // service with the first.
+            const loaded = yield* Effect.gen(function*() {
+              const other = yield* Page.open(
+                yield* BrowserContext.make(connection, { session: personasHere ? windowsSession(version) : {} })
+              )
+              yield* Page.navigate(other, `${site.origin}/`, { maxWait: servesWithin })
+              return yield* Page.content(other)
+            }).pipe(Effect.timeoutOption(servesWithin))
+            assert.include(
+              Option.getOrElse(loaded, () => ""),
+              "Still serving",
+              `Another Session's page did not load within ${Duration.format(servesWithin)}`
+            )
+          }))
       }).pipe(Effect.scoped),
     { timeout: 120_000 }
   )
