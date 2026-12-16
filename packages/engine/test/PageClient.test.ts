@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, Layer, Schema, Scope } from "effect"
 import {
+  constants,
   createSecureServer,
   type IncomingHttpHeaders,
   type ServerHttp2Session,
@@ -79,8 +80,8 @@ const pastList = (html: string) => {
 
 const urlAt = (origin: string, path = "/search?q=night+trains") => Schema.decodeSync(HttpUrl)(`${origin}${path}`)
 
-const askWithin = (ms: number, language?: string) =>
-  Effect.map(Monotonic.now, (now) => ({ language, readEnd: pastList, until: Monotonic.after(now, ms) }))
+const askWithin = (ms: number, acceptLanguage = "en-US,en;q=0.9") =>
+  Effect.map(Monotonic.now, (now) => ({ acceptLanguage, readEnd: pastList, until: Monotonic.after(now, ms) }))
 
 describe("PageClient", () => {
   it.live(
@@ -102,7 +103,7 @@ describe("PageClient", () => {
         assert.strictEqual(page.html, "<html><body><ol id=\"b_results\"><li>Night trains</li></ol>")
         assert.strictEqual(page.status, 200)
         assert.isAbove(page.bytes, 0)
-        yield* client.read(urlAt(site.origin), yield* askWithin(5_000, "pt-BR"))
+        yield* client.read(urlAt(site.origin), yield* askWithin(5_000, "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"))
         const [first, second] = site.asked
         assert.strictEqual(first?.path, "/search?q=night+trains")
         assert.deepStrictEqual(
@@ -118,7 +119,7 @@ describe("PageClient", () => {
         assert.strictEqual(first?.headers["accept-language"], "en-US,en;q=0.9")
         // The cookie the site set is not sent back.
         assert.isUndefined(second?.headers.cookie)
-        assert.strictEqual(second?.headers["accept-language"], "pt-BR,pt;q=0.9")
+        assert.strictEqual(second?.headers["accept-language"], "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7")
       }))
   )
 
@@ -186,10 +187,22 @@ describe("PageClient", () => {
       const error = yield* Effect.flip(client.read(urlAt(site.origin), yield* askWithin(5_000)))
       assert.strictEqual(error._tag, "PageClientFailed")
       assert.strictEqual(error.reason, "the site answered 503")
+      assert.isFalse(error.unanswered)
       const held = yield* Effect.flip(
         politeness.checkHold(Site.of(urlAt(site.origin)), Monotonic.after(yield* Monotonic.now, 10_000))
       )
       assert.isTrue(held.bySiteLimits)
+    })))
+
+  it.live("tells a page the site never answered on the network apart, as one whose stream it reset", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const site = yield* makeSite((stream) => {
+        stream.close(constants.NGHTTP2_INTERNAL_ERROR)
+      })
+      const { client } = yield* clientOf(site.certificates)
+      const error = yield* Effect.flip(client.read(urlAt(site.origin), yield* askWithin(5_000)))
+      assert.match(error.reason, /^it got no answer: /)
+      assert.isTrue(error.unanswered)
     })))
 
   it.live("asks nothing of a host the Guard refuses", () =>
@@ -213,6 +226,7 @@ describe("PageClient", () => {
       const error = yield* Effect.flip(client.read(urlAt(site.origin), yield* askWithin(300)))
       assert.isBelow(performance.now() - started, 3_000)
       assert.strictEqual(error.reason, "it ran out of time")
+      assert.isFalse(error.unanswered)
       assert.strictEqual(site.asked.length, 1)
     })))
 })

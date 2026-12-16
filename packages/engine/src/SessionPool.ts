@@ -54,7 +54,7 @@ import {
 import * as ProcessMemory from "./ProcessMemory.ts"
 import { checkRoute, InvalidProxySource, Relay, type RelayPort, type RelayUnavailable, type Route } from "./Relay.ts"
 import type { Runnable } from "./ReleaseList.ts"
-import { sessionLanguages, windowsLocale } from "./SessionLanguages.ts"
+import { exitLanguages, windowsLocale } from "./SessionLanguages.ts"
 import * as Stopwatch from "./Stopwatch.ts"
 import * as Telemetry from "./Telemetry.ts"
 import * as UrlNaming from "./UrlNaming.ts"
@@ -1116,7 +1116,7 @@ const settingsIn = Effect.fn("SessionPool.settingsIn")(
   function*(drawn: DrawnDevice, country: CountryCode | undefined, timezone?: string) {
     const settings: BrowserContext.SessionSettings = {
       persona: yield* personaOf(drawn, country === undefined ? "en-US" : windowsLocale(country)),
-      languages: country === undefined ? ["en-US", "en"] : sessionLanguages(country),
+      languages: exitLanguages(country),
       ...(timezone === undefined ? {} : { timezone })
     }
     return settings

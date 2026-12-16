@@ -1,9 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import type { Page as DriverPage } from "@xrio-ai/driver"
-import { Arbitrary, Clock, Effect, Fiber, Layer, Logger, References, Result, Schema, Scope, Tracer } from "effect"
+import {
+  Arbitrary,
+  Clock,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  References,
+  Result,
+  Schema,
+  Scope,
+  Tracer
+} from "effect"
 import { TestClock } from "effect/testing"
-import { createSecureServer, type ServerHttp2Session } from "node:http2"
+import { constants, createSecureServer, type ServerHttp2Session } from "node:http2"
 import type { Socket } from "node:net"
 import { gzipSync } from "node:zlib"
 import {
@@ -27,6 +40,7 @@ import {
   Timeout,
   type Verdict
 } from "xrio-contract"
+import * as ExitLanguages from "../src/ExitLanguages.ts"
 import type { FetchError, FetchOptions, HeldPageOptions, RefusedPageOptions } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Monotonic from "../src/Monotonic.ts"
@@ -34,6 +48,7 @@ import * as PageClient from "../src/PageClient.ts"
 import * as Politeness from "../src/Politeness.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
+import { exitLanguages } from "../src/SessionLanguages.ts"
 import type { Session } from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
@@ -2842,10 +2857,13 @@ describe("Searcher with a Session taken for its page as sent", () => {
  * the backend's origin, as `Searcher.DirectPages`; with each request's path
  * and the connection it came on, from 1.
  */
-const directSite = (answer: () => { readonly status: number; readonly body: string }) =>
+const directSite = (
+  answer: () => { readonly status: number; readonly body: string },
+  learn: Effect.Effect<ExitLanguages.Learned> = Effect.succeed({ _tag: "Learned", languages: ["en-US", "en"] })
+) =>
   Effect.gen(function*() {
     const { cert, key } = yield* makeCertificate("127.0.0.1")
-    const asked: Array<{ readonly path: string; readonly connection: number }> = []
+    const asked: Array<{ readonly path: string; readonly connection: number; readonly acceptLanguage: unknown }> = []
     const sessions: Array<ServerHttp2Session> = []
     const server = createSecureServer({ key, cert })
     server.on("session", (session) => sessions.push(session))
@@ -2854,9 +2872,15 @@ const directSite = (answer: () => { readonly status: number; readonly body: stri
       stream.on("error", () => undefined)
       asked.push({
         path: String(headers[":path"]),
-        connection: sessions.findIndex((session) => session === stream.session) + 1
+        connection: sessions.findIndex((session) => session === stream.session) + 1,
+        acceptLanguage: headers["accept-language"]
       })
       const { body, status } = answer()
+      // A status of 0 stands for no answer: the stream is reset.
+      if (status === 0) {
+        stream.close(constants.NGHTTP2_INTERNAL_ERROR)
+        return
+      }
       stream.respond({ ":status": status, "content-encoding": "gzip", "content-type": "text/html" })
       stream.end(gzipSync(body))
     })
@@ -2872,6 +2896,7 @@ const directSite = (answer: () => { readonly status: number; readonly body: stri
         const page = new URL(url)
         return client.read(Schema.decodeSync(HttpUrl)(`${origin}${page.pathname}${page.search}`), ask)
       },
+      languages: yield* ExitLanguages.make(learn),
       rates: {}
     }
     return { asked, direct }
@@ -2962,6 +2987,61 @@ describe("A Search's first page read without a browser", () => {
       }))
   )
 
+  it.live("asks for the page in the languages a Session on the exit presents, a language asked for going in its URL", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const germany = Schema.decodeSync(CountryCode)("DE")
+      const site = yield* directSite(
+        ok({ results: results(10) }),
+        Effect.succeed({ _tag: "Learned", languages: exitLanguages(germany) })
+      )
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      yield* searcher.search(search())
+      yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("fr") }))
+      assert.strictEqual(requests.length, 0)
+      assert.deepStrictEqual(site.asked.map((asked) => asked.acceptLanguage), [
+        "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
+        "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"
+      ])
+      assert.strictEqual(new URLSearchParams(site.asked[1]?.path.split("?")[1]).get("setlang"), "fr")
+    })))
+
+  it.live("asks for the page in a Session until a check of the exit has learned its languages, which waits for none", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const learned = yield* Deferred.make<void>()
+      const site = yield* directSite(
+        ok({ results: results(10) }),
+        Effect.as(Deferred.await(learned), { _tag: "Learned", languages: ["en-US", "en"] })
+      )
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const first = yield* searcher.search(search())
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http"])
+      assert.strictEqual(first.data.results.length, 10)
+      assert.strictEqual(site.asked.length, 0)
+      yield* Deferred.succeed(learned, undefined)
+      yield* Effect.yieldNow
+      yield* searcher.search(search())
+      assert.strictEqual(requests.length, 1)
+      assert.strictEqual(site.asked.length, 1)
+    })))
+
+  it.live("checks the exit again, without waiting, after the site never answered the page on the network", () =>
+    Effect.scoped(Effect.gen(function*() {
+      let checks = 0
+      const site = yield* directSite(
+        () => ({ status: 0, body: "" }),
+        Effect.sync(() => {
+          checks++
+          return { _tag: "Learned", languages: ["en-US", "en"] }
+        })
+      )
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const { data } = yield* searcher.search(search())
+      assert.strictEqual(data.results.length, 10)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http"])
+      assert.strictEqual(site.asked.length, 1)
+      assert.strictEqual(checks, 2)
+    })))
+
   it.live("puts the query on no log line and no span, of the page read without a browser or of its fallback", () =>
     Effect.scoped(Effect.gen(function*() {
       const query = "privately chosen secluded wording"
@@ -3002,8 +3082,10 @@ describe("A Search's first page read without a browser", () => {
     Effect.scoped(
       Effect.gen(function*() {
         const browserVersion = "159.0.8154.59"
-        assert.isUndefined(yield* Searcher.directPages({ direct: false, browserVersion }))
-        assert.isDefined(yield* Searcher.directPages({ direct: true, browserVersion }))
+        // No Session is made until a Search asks for the exit's languages.
+        const fresh = () => Effect.die("no Session is made")
+        assert.isUndefined(yield* Searcher.directPages({ direct: false, browserVersion, fresh }))
+        assert.isDefined(yield* Searcher.directPages({ direct: true, browserVersion, fresh }))
       }).pipe(Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({}))))
     ))
 })

@@ -13,14 +13,20 @@ import * as Site from "./Site.ts"
 /** A page the client could not read: refused, unanswered, unreadable or out of time, with the bytes it received. */
 export class PageClientFailed extends Schema.TaggedError<PageClientFailed>()("PageClientFailed", {
   reason: Schema.String,
+  /**
+   * Whether the site never answered on the network: no connection, no
+   * response, or a stream cut before its body ended, as when the machine's
+   * network changed, which may have moved its exit too.
+   */
+  unanswered: Schema.Boolean,
   /** The body's bytes received before it failed, as they came over the connection. */
   bytes: Schema.Int
 }) {}
 
 /** One page asked for: the languages to ask in, where its reading may stop, and when it must end. */
 export interface PageAsk {
-  /** A language, such as `en` or `pt-BR`, sent first in `accept-language`; `en-US` when none. */
-  readonly language?: string | undefined
+  /** The `accept-language` to send, as a Session would. */
+  readonly acceptLanguage: string
   /** The offset just past the parts of `html`, the page so far, that are read, or `undefined` while they may still come. */
   readonly readEnd: (html: string) => number | undefined
   /** When the page's reading must end, on the monotonic clock. */
@@ -57,8 +63,8 @@ export const presents: PersonaOs = "windows"
  * - connects only to addresses the Guard allows, its name resolved once and
  *   checked, as a Direct Session's connections are;
  * - sends one plain set of headers, a desktop Chrome's `user-agent`, any type
- *   accepted, gzip and the page's language, and no cookie: what the server
- *   sends back of state is thrown away;
+ *   accepted, gzip and the `accept-language` its caller gives, and no
+ *   cookie: what the server sends back of state is thrown away;
  * - reads a response of 200 alone, as it streams, decoded, until the page's
  *   `readEnd` says the rest is not read, and then cancels the stream, so
  *   that the page is read once its read parts have come rather than once all
@@ -98,18 +104,10 @@ const userAgentOf = (browserVersion: string) =>
     browserVersion.split(".")[0]
   }.0.0.0 Safari/537.36`
 
-/**
- * `accept-language` for `language`: it first, then its primary subtag, as a
- * browser set to it sends them; `en-US` and `en` without one.
- */
-const acceptLanguageOf = (language: string | undefined) => {
-  const [primary = "en"] = (language ?? "en-US").split("-")
-  return language === undefined || language === primary
-    ? language === undefined ? "en-US,en;q=0.9" : language
-    : `${language},${primary};q=0.9`
-}
+const failed = (reason: string) => new PageClientFailed({ reason, unanswered: false, bytes: 0 })
 
-const failed = (reason: string) => new PageClientFailed({ reason, bytes: 0 })
+/** A page the site never answered on the network (`PageClientFailed.unanswered`). */
+const unanswered = (reason: string) => new PageClientFailed({ reason, unanswered: true, bytes: 0 })
 
 /**
  * The body of `stream`, decoded, until `readEnd` says its rest is not read,
@@ -146,14 +144,14 @@ const bodyOf = (
       const at = readEnd(html)
       if (at !== undefined) end(Effect.succeed(html.slice(0, at)))
     })
-    const unreadable = (error: Error) => end(Effect.fail(failed(`its body could not be read: ${error.message}`)))
+    const unreadable = (error: Error) => end(Effect.fail(unanswered(`its body could not be read: ${error.message}`)))
     decoded.once("end", () => end(Effect.succeed(html + decoder.decode())))
     decoded.on("error", unreadable)
     gunzip?.on("error", unreadable)
     stream.on("error", unreadable)
     // A stream reset before its end, or closed before this read began, ends no body.
     const cut = () => {
-      if (!stream.readableEnded) end(Effect.fail(failed("its stream closed before its body ended")))
+      if (!stream.readableEnded) end(Effect.fail(unanswered("its stream closed before its body ended")))
     }
     if (stream.destroyed) cut()
     else stream.once("close", cut)
@@ -212,7 +210,7 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
         }
         session.on("error", (error) => {
           forget()
-          if (!connected) resume(Effect.fail(failed(`it could not connect: ${error.message}`)))
+          if (!connected) resume(Effect.fail(unanswered(`it could not connect: ${error.message}`)))
         })
         session.once("goaway", forget)
         session.once("close", () => {
@@ -234,7 +232,7 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
   )
 
   /** The response's headers to `url`'s page on `connection`, or why none came. */
-  const responseOf = (connection: Connection, url: URL, language: string | undefined) =>
+  const responseOf = (connection: Connection, url: URL, acceptLanguage: string) =>
     Effect.callback<
       { readonly stream: ClientHttp2Stream; readonly status: number; readonly headers: Record<string, unknown> },
       PageClientFailed
@@ -244,7 +242,7 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
         ":path": `${url.pathname}${url.search}`,
         "user-agent": userAgent,
         accept: "*/*",
-        "accept-language": acceptLanguageOf(language),
+        "accept-language": acceptLanguage,
         "accept-encoding": "gzip"
       })
       // Its listener for errors stays for the stream's whole life, so that
@@ -253,7 +251,7 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
       stream.on("error", (error) => {
         if (answered) return
         answered = true
-        resume(Effect.fail(failed(`it got no answer: ${error.message}`)))
+        resume(Effect.fail(unanswered(`it got no answer: ${error.message}`)))
       })
       stream.once("response", (headers) => {
         if (answered) return
@@ -268,11 +266,11 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
     url: URL,
     turn: Turn,
     kept: Connection | undefined,
-    { language, readEnd }: PageAsk,
+    { acceptLanguage, readEnd }: PageAsk,
     received: { bytes: number }
   ) {
     const connection = kept ?? (yield* open(url))
-    const response = yield* responseOf(connection, url, language).pipe(
+    const response = yield* responseOf(connection, url, acceptLanguage).pipe(
       Effect.tapError(() => turn.answered({ _tag: "NoResponse" }))
     )
     const retryAfter = response.headers["retry-after"]
@@ -315,6 +313,7 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
       Effect.mapError((error: PageClientFailed | NoTurnInTime) =>
         new PageClientFailed({
           reason: error._tag === "NoTurnInTime" ? `its Site's limits gave it no turn: ${error.reason}` : error.reason,
+          unanswered: error._tag === "PageClientFailed" && error.unanswered,
           bytes: received.bytes
         })
       )
