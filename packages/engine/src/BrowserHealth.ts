@@ -149,10 +149,10 @@ const longMessagesBound = 2 * 1024 * 1024 * 1024
  * Chrome sends to come at a few MiB a second, far slower than its pipe
  * goes, and short enough that a browser that drips one without end is
  * found. Each command waits this long, or its first ask's own time when
- * that is longer. A check of a browser's memory sends two commands one
- * after the other, its version and then its processes, each with that wait
- * of its own, so such a check can wait up to twice it: twenty minutes, or
- * thirty with a first ask of fifteen.
+ * that is longer. A check of a browser's memory sends three commands one
+ * after the other, its version, its network service's cookies and then its
+ * processes, each with that wait of its own, so such a check can wait up to
+ * three times it: thirty minutes, or forty-five with a first ask of fifteen.
  */
 const longMessagesTime = Duration.minutes(10)
 
@@ -170,6 +170,53 @@ const askNetworkService = (connection: Connection.Connection) => (within: Durati
 
 const isTimeout = (error: unknown) =>
   typeof error === "object" && error !== null && "_tag" in error && error._tag === "CdpTimeout"
+
+/**
+ * Whether the browser answered `ask` within `timeout`, asked again past
+ * long messages (`pastLongMessages`): `disconnected` once its connection
+ * has closed.
+ */
+const answerOf = (
+  connection: Connection.Connection,
+  timeout: Duration.Duration,
+  ask: (within: Duration.Duration) => Effect.Effect<unknown, CdpBrowserError>
+) =>
+  pastLongMessages(connection, timeout, ask).pipe(
+    Effect.as("answered" as const),
+    Effect.catchTags({
+      CdpTimeout: () => Effect.succeed("unanswered" as const),
+      CdpConnectionClosed: () => Effect.succeed("disconnected" as const),
+      // The browser answered, if only to refuse, or at a length past reading.
+      CdpProtocolError: () => Effect.succeed("answered" as const),
+      CdpMessageTooLarge: () => Effect.succeed("answered" as const)
+    })
+  )
+
+/**
+ * How long the network service has to answer when a request's page got no
+ * answer at all (`recheckNetworkService`): long enough for a service that
+ * works, which answers in a few milliseconds even while it loads many
+ * Sessions' pages, and short enough that a request it fails does not wait
+ * much past its own time.
+ */
+export const networkServiceRecheck = Duration.seconds(5)
+
+/**
+ * Asks the browser's network service again, outside the periodic check, as
+ * `check` does but within `networkServiceRecheck`: for a page that got no
+ * answer at all, which a network service that stopped serving gives every
+ * Session's page alike, so that the request can tell the browser's stall
+ * from the site's silence. How long it waited is in whole milliseconds on
+ * the monotonic clock, past long messages included.
+ */
+export const recheckNetworkService = Effect.fn("BrowserHealth.recheckNetworkService")(function*(
+  connection: Connection.Connection
+) {
+  const [took, answer] = yield* Effect.timed(
+    answerOf(connection, networkServiceRecheck, askNetworkService(connection))
+  )
+  return { answer, waitedMs: Math.round(Duration.toMillis(took)) }
+})
 
 /**
  * Checks the browser on `connection`: whether it answers within
@@ -191,21 +238,14 @@ export const check = Effect.fn("BrowserHealth.check")(function*(
   memory: BrowserMemory.Reader | undefined
 ) {
   const timeout = Duration.millis(limits.answerTimeoutMs)
-  const answerTo = (ask: (within: Duration.Duration) => Effect.Effect<unknown, CdpBrowserError>) =>
-    pastLongMessages(connection, timeout, ask).pipe(
-      Effect.as("answered" as const),
-      Effect.catchTags({
-        CdpTimeout: () => Effect.succeed("unanswered" as const),
-        CdpConnectionClosed: () => Effect.succeed("disconnected" as const),
-        // The browser answered, if only to refuse, or at a length past reading.
-        CdpProtocolError: () => Effect.succeed("answered" as const),
-        CdpMessageTooLarge: () => Effect.succeed("answered" as const)
-      })
-    )
-  const answer = yield* answerTo((within) => connection.send("Browser.getVersion", {}, { timeout: within }))
+  const answer = yield* answerOf(
+    connection,
+    timeout,
+    (within) => connection.send("Browser.getVersion", {}, { timeout: within })
+  )
   if (answer === "unanswered") return { _tag: "Unanswered" } satisfies Health
   if (answer === "disconnected") return { _tag: "Disconnected" } satisfies Health
-  const networkAnswer = yield* answerTo(askNetworkService(connection))
+  const networkAnswer = yield* answerOf(connection, timeout, askNetworkService(connection))
   if (networkAnswer === "unanswered") return { _tag: "NetworkServiceUnanswered" } satisfies Health
   if (networkAnswer === "disconnected") return { _tag: "Disconnected" } satisfies Health
   if (memory === undefined) return { _tag: "Healthy" } satisfies Health

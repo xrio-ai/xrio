@@ -14,12 +14,13 @@ import {
   SessionPool,
   Site
 } from "@xrio-ai/engine"
-import { ByteSize, Cause, Deferred, Effect, Layer, Option, Redacted, Schema, Semaphore, Stream } from "effect"
+import { ByteSize, Cause, DateTime, Deferred, Effect, Layer, Option, Redacted, Schema, Semaphore, Stream } from "effect"
 import { HttpIncomingMessage, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, OpenApi } from "effect/http-api"
 import { IncomingMessage, ServerResponse } from "node:http"
 import {
   type AutoUpdateInstall,
+  type BrowserCheck,
   BrowserProduct,
   BuildVersion,
   decodeBatchRequest,
@@ -167,6 +168,13 @@ export const describedBrowser = (
     ? { product: pool.browserProduct, version: pool.browserVersion, xrioBrowser: pool.xrioBrowser }
     : { xrioBrowser: pool.xrioBrowser }
 
+/** The pool's last browser check (`SessionPool.lastBrowserCheck`), as `GET /v1/engine` gives it. */
+export const describedBrowserCheck = (check: SessionPool.BrowserCheck): BrowserCheck => ({
+  at: DateTime.makeUnsafe(check.at),
+  browser: check.headed ? "headed" : "headless",
+  result: check.result
+})
+
 /**
  * The parts of the Engine's description (`EngineDescription`,
  * `GET /v1/engine`) its server is given: the settings it runs with
@@ -274,11 +282,18 @@ const engineGroup = (describing: Describing, proving: Proving | undefined) =>
         .handle("describe", ({ request }) =>
           withRequestId("RestApi.describe", (requestId) =>
             Effect.map(
-              Effect.all([releaseCheck.current, describing.lastAutoUpdate ?? Effect.succeedNone]),
-              ([found, lastAutoUpdate]) => ({
+              Effect.all([
+                releaseCheck.current,
+                describing.lastAutoUpdate ?? Effect.succeedNone,
+                pool.lastBrowserCheck
+              ]),
+              ([found, lastAutoUpdate, lastBrowserCheck]) => ({
                 data: {
                   browser,
                   releaseCheck: found,
+                  ...(lastBrowserCheck === undefined
+                    ? {}
+                    : { lastBrowserCheck: describedBrowserCheck(lastBrowserCheck) }),
                   ...(Option.isSome(lastAutoUpdate) ? { lastAutoUpdate: lastAutoUpdate.value } : {}),
                   ...(describing.settings !== undefined && describing.showsSettings(request)
                     ? { settings: describing.settings }

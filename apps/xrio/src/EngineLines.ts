@@ -29,7 +29,7 @@
 import type { Storage } from "@xrio-ai/engine"
 import { DateTime, Duration, Schema } from "effect"
 import { type EngineDescription, ReleaseCheckState } from "xrio-contract"
-import type { ReadDescription, UnknownReleaseCheck } from "./EngineAsked.ts"
+import type { ReadBrowserCheck, ReadDescription, UnknownReleaseCheck } from "./EngineAsked.ts"
 import type { EngineRecordUnavailable } from "./EngineRecord.ts"
 import {
   type EngineNotFound,
@@ -171,6 +171,43 @@ export const describedLine = (described: Pick<ReadDescription, "browser" | "rele
     `It runs ${browserWords(described.browser)}; ${releaseCheckWords(described.releaseCheck)}`
       + lastAutoUpdateWords(described.lastAutoUpdate)
   )
+
+/** What the Engine's last browser check found, as `browserCheckLine` words it: a result this `xrio` does not know as it is. */
+const browserCheckFound = (result: string) => {
+  switch (result) {
+    case "answered":
+      return "it and its network service answering"
+    case "grown":
+      return "it past its memory limit, so it takes no new Sessions"
+    case "unanswered":
+      return "it not answering, so it was replaced, and the next request starts a new one"
+    case "networkServiceUnanswered":
+      return "its network service, which loads every page, not answering, so it was replaced, and the next request "
+        + "starts a new one"
+    case "disconnected":
+      return "its connection closed"
+    default:
+      return `${valueCut(result)}, a result this xrio does not know`
+  }
+}
+
+/**
+ * The running Engine's last browser check, as it says of itself
+ * (`GET /v1/engine`), on standard output after `describedLine`: when it
+ * ran, which browser it checked and what it found, or that none has run
+ * yet. It is as old as its time: a browser that stops answering after it
+ * is found by the next check, or by a request whose page gets no answer.
+ */
+export const browserCheckLine = (described: Pick<ReadDescription, "lastBrowserCheck">) =>
+  printableLine(
+    described.lastBrowserCheck === undefined
+      ? "It has run no browser check yet"
+      : browserCheckWords(described.lastBrowserCheck)
+  )
+
+const browserCheckWords = ({ at, browser, result }: ReadBrowserCheck) =>
+  `Its last browser check, at ${DateTime.formatIso(at)}, found the ${valueCut(browser)} browser: `
+  + browserCheckFound(result)
 
 /**
  * The warnings the running Engine gave as it started of what it found for

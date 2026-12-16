@@ -6,11 +6,11 @@ import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio-ai/content"
 import { Browser, BrowserContext, Connection, Page } from "@xrio-ai/driver"
 import { startOf } from "@xrio-ai/driver/test/Processes"
-import { Clock, Effect, Exit, Fiber, FileSystem, Layer, Logger, Path, Schedule, Schema, Scope } from "effect"
+import { Clock, Duration, Effect, Exit, Fiber, FileSystem, Layer, Logger, Path, Schedule, Schema, Scope } from "effect"
 import { spawnSync } from "node:child_process"
 import { createServer, type Socket } from "node:net"
 import { FetchRequest } from "xrio-contract"
-import type { BrowserLimitsSettings } from "../src/BrowserHealth.ts"
+import { type BrowserLimitsSettings, networkServiceRecheck } from "../src/BrowserHealth.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import { personaLibraryFolder } from "../src/Files.ts"
@@ -497,32 +497,49 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool's browser 
 
 const request = Schema.decodeUnknownEffect(FetchRequest)
 
+/**
+ * An Engine on the browser under test, with `browserLimits`, whose Guard
+ * opens loopback, where `origin` stands in for the echo endpoint and for
+ * sites, and whose requests in `auto` load in headless.
+ */
+const engineOn = (origin: string, browserLimits: BrowserLimitsSettings) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    return Engine.layer({
+      browser: {
+        executablePath: executablePath ?? "",
+        screen: { width: 1920, height: 1080 },
+        environment: Browser.environmentFrom(process.env)
+      },
+      locationDatabase: yield* temporaryFile(maxMindDb([["93.184.216.0/24", berlin]])),
+      stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+      echoEndpoint: `${origin}/trace`,
+      allow: ["127.0.0.1", "localhost"],
+      siteLimits: { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 },
+      // No request in auto probes http, so that each loads in headless, as these tests read it.
+      playbooks: { probeShare: 0 },
+      browserLimits
+    })
+  })
+
+/** A Fetch of `url` within `timeoutMs`, by the Engine's Fetcher. */
+const fetchWithin = (url: string, timeoutMs: number) =>
+  Effect.gen(function*() {
+    const fetcher = yield* Fetcher.Fetcher
+    return yield* fetcher.fetch(yield* request({ url, timeoutMs }))
+  })
+
 layer(NodeServices.layer, { excludeTestServices: true })("The Engine's browser limits", (it) => {
   it.effect.skipIf(executablePath === undefined)(
     "fails no Fetch when every Session's browser is replaced once it has started one",
     () =>
       Effect.gen(function*() {
         const { origin } = yield* site
-        const fileSystem = yield* FileSystem.FileSystem
         const replaced: Array<string> = []
         const logger = Logger.make((options) => {
           if (String(options.message) === replacing) replaced.push(String(options.message))
         })
-        const engine = Engine.layer({
-          browser: {
-            executablePath: executablePath ?? "",
-            screen: { width: 1920, height: 1080 },
-            environment: Browser.environmentFrom(process.env)
-          },
-          locationDatabase: yield* temporaryFile(maxMindDb([["93.184.216.0/24", berlin]])),
-          stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
-          echoEndpoint: `${origin}/trace`,
-          allow: ["127.0.0.1", "localhost"],
-          siteLimits: { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 },
-          // No request in auto probes http, so that each loads in headless, as these tests read it.
-          playbooks: { probeShare: 0 },
-          browserLimits: { sessionsPerBrowser: 1 }
-        })
+        const engine = yield* engineOn(origin, { sessionsPerBrowser: 1 })
         const results = yield* Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
           const fetch = Effect.flatMap(request({ url: `${origin}/article` }), (decoded) => fetcher.fetch(decoded))
@@ -530,6 +547,61 @@ layer(NodeServices.layer, { excludeTestServices: true })("The Engine's browser l
         }).pipe(Effect.provide(Layer.mergeAll(engine, Logger.layer([logger]))))
         for (const result of results) assert.include(result.data.markdown ?? "", "Rivers of Europe")
         assert.strictEqual(replaced.length, 6)
+      })
+  )
+
+  // A network service that stops serving gives every Session's page the
+  // silence of a site that does not answer, which only its own answer tells
+  // apart. The periodic check is far off, so that the Fetch alone finds it.
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "fails a Fetch whose network service stopped with the Engine's own error, within its time and the recheck, and serves the next on a new browser",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const engine = yield* engineOn(origin, { checkIntervalMs: 600_000 })
+        yield* Effect.gen(function*() {
+          const pool = yield* SessionPool.SessionPool
+          assert.include((yield* fetchWithin(`${origin}/article`, 10_000)).data.markdown ?? "", "Rivers of Europe")
+          const { connection } = (yield* pool.fresh({ os: machine })).browserContext
+          const browser = yield* browserProcess(connection)
+          const network = networkServiceOf(browser.id)
+          assert.isDefined(network, "the browser runs its network service in a process of its own")
+          assert.isTrue(
+            signalDescendant(network?.id ?? 0, { ancestor: browser.id, started: network?.started }, "SIGSTOP"),
+            "the network service is the browser's child of that start"
+          )
+          const timeoutMs = 5_000
+          const startedAt = yield* Clock.currentTimeMillis
+          const failed = yield* Effect.flip(fetchWithin(`${origin}/article`, timeoutMs))
+          const tookMs = (yield* Clock.currentTimeMillis) - startedAt
+          assert.strictEqual(failed._tag, "Internal")
+          assert.match(
+            failed._tag === "Internal" ? failed.message : "",
+            /^The Engine's browser stopped loading pages, whatever their site: The browser's network service did not answer in the \d+ ms its check waited\. It is replaced/
+          )
+          // Its own time and the recheck's, with a second's leeway for a loaded machine.
+          assert.isBelow(tookMs, timeoutMs + Duration.toMillis(networkServiceRecheck) + 1_000)
+          assert.strictEqual((yield* pool.lastBrowserCheck)?.result, "networkServiceUnanswered")
+          assert.include((yield* fetchWithin(`${origin}/article`, 10_000)).data.markdown ?? "", "Rivers of Europe")
+        }).pipe(Effect.provide(engine))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "keeps a page no site answers the site's timeout while the browser's network service answers",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        // Takes each connection and answers nothing on it.
+        const silent = yield* listen(createServer(() => {}), new Set())
+        const engine = yield* engineOn(origin, { checkIntervalMs: 600_000 })
+        yield* Effect.gen(function*() {
+          const pool = yield* SessionPool.SessionPool
+          const failed = yield* Effect.flip(fetchWithin(`http://127.0.0.1:${silent}/`, 5_000))
+          assert.strictEqual(failed._tag, "Timeout")
+          assert.match(failed._tag === "Timeout" ? failed.message : "", /did not answer in time$/)
+          assert.strictEqual((yield* pool.lastBrowserCheck)?.result, "answered")
+        }).pipe(Effect.provide(engine))
       })
   )
 })

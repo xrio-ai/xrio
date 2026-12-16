@@ -197,7 +197,8 @@ const askStop = Effect.fn("EngineCommands.askStop")(function*(engine: Finder.Fou
  * is named by the process it proved and its URL on standard output, and the
  * command exits 0. A second line says which browser it runs, what its
  * release check has found, and the build `autoUpdate` made the default,
- * while it is, where it gives one, as it says of itself
+ * while it is, where it gives one, and a third its last browser check, when
+ * it ran and what it found, as it says of itself
  * (`GET /v1/engine`), asked with the key on a new connection after the proof, a
  * stated limit, or that it did not say, with no such answer in time, which
  * leaves the exit code 0; or, for an Engine older than its state
@@ -223,6 +224,7 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
       if (asked._tag === "Outdated") return yield* endWith(asked.error.message, exitCodes.engine_outdated)
       if (asked._tag !== "Read") return yield* writeOwnOutput(Lines.notDescribed())
       yield* writeOwnOutput(Lines.describedLine(asked.description))
+      yield* writeOwnOutput(Lines.browserCheckLine(asked.description))
       // As given, escaped and not cleaned again: the Engine cut each path in them as it made them, and a second
       // cleaning, after the line's prefix, reads a path's `?` or `#` as a URL's and cuts the reason.
       return yield* Effect.forEach(Lines.startWarningLines(asked.description), writeOutput, { discard: true })
@@ -237,8 +239,8 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
     }
     return yield* endWith(Lines.notFoundWithin(opened, statusWait), engineUnavailable)
   })).pipe(Command.withDescription(
-    "Say whether an Engine runs on the state directory, with its process and URL, its browser, its release check, and "
-      + "what it found for its browsers to load as it started and did not load, and why"
+    "Say whether an Engine runs on the state directory, with its process and URL, its browser, its release check, its "
+      + "last browser check, and what it found for its browsers to load as it started and did not load, and why"
   ))
 
 /**

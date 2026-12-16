@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { listen } from "@xrio-ai/engine/test/Servers"
-import { Effect, Option, Redacted } from "effect"
+import { DateTime, Effect, Option, Redacted } from "effect"
 import { createServer, type IncomingMessage } from "node:http"
 import type { Socket } from "node:net"
 import { EngineOutdated, Internal, maxStartWarningLength, maxStartWarnings, toErrorBody } from "xrio-contract"
@@ -51,6 +51,28 @@ describe("EngineAsked.describe", () => {
       const later = { ...description, releaseCheck: { state: "later", warning: "A later warning" } }
       const { url } = yield* answering(200, JSON.stringify({ data: later, meta: { requestId: "r1" } }))
       assert.deepStrictEqual(yield* EngineAsked.describe({ url, pid: 1, key, instance: "" }), Option.some(later))
+    }).pipe(Effect.scoped))
+
+  it.live("reads the last browser check, a result or browser this xrio does not know openly", () =>
+    Effect.gen(function*() {
+      for (
+        const lastBrowserCheck of [
+          { at: "2026-12-16T14:20:01.002Z", browser: "headless", result: "networkServiceUnanswered" },
+          { at: "2026-12-16T14:20:01.002Z", browser: "later", result: "later" }
+        ]
+      ) {
+        const { url } = yield* answering(
+          200,
+          JSON.stringify({ data: { ...description, lastBrowserCheck }, meta: { requestId: "r1" } })
+        )
+        const said = Option.getOrUndefined(yield* EngineAsked.describe({ url, pid: 1, key, instance: "" }))
+        assert.strictEqual(said?.lastBrowserCheck?.result, lastBrowserCheck.result)
+        assert.strictEqual(said?.lastBrowserCheck?.browser, lastBrowserCheck.browser)
+        assert.strictEqual(
+          said?.lastBrowserCheck === undefined ? undefined : DateTime.formatIso(said.lastBrowserCheck.at),
+          lastBrowserCheck.at
+        )
+      }
     }).pipe(Effect.scoped))
 
   it.live("gives nothing for another status, a body past its bound, a body that is no description, or a known state with fields the contract refuses", () =>

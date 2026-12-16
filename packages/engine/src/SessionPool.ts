@@ -16,6 +16,7 @@ import {
   Timezones
 } from "@xrio-ai/driver"
 import {
+  Clock,
   Context,
   Duration,
   Effect,
@@ -192,6 +193,35 @@ export interface SessionUsage {
   readonly browserMs: Effect.Effect<number>
 }
 
+/**
+ * What a browser check found, as `lastBrowserCheck` gives it: `answered`
+ * when the browser and its network service answered, and its memory, when
+ * read, was within its limit; `grown` past that limit, so that the browser
+ * takes no new Sessions; `unanswered` when the browser did not answer, and
+ * `networkServiceUnanswered` when its network service did not, either way
+ * replaced at once; and `disconnected` once its connection had closed.
+ */
+export type BrowserCheckResult = "answered" | "grown" | "unanswered" | "networkServiceUnanswered" | "disconnected"
+
+/** The last check of a browser the pool started (`lastBrowserCheck`). */
+export interface BrowserCheck {
+  /** When it ended, in milliseconds since the epoch. */
+  readonly at: number
+  /** Whether it checked the headed browser, not the headless one. */
+  readonly headed: boolean
+  readonly result: BrowserCheckResult
+}
+
+/**
+ * What a Session's browser answered when its network service was asked
+ * again (`Session.checkNetworkService`): `Unanswered` with why, the
+ * browser replaced, when it did not answer, or had been replaced for not
+ * answering already.
+ */
+export type NetworkServiceCheck =
+  | { readonly _tag: "Answered" }
+  | { readonly _tag: "Unanswered"; readonly reason: string }
+
 /** A Session, ready for its pages, with what it has used. */
 export interface Session extends SessionUsage {
   /** The Session's own name, which is also the `-session-` value in its proxy's user name. */
@@ -252,6 +282,18 @@ export interface Session extends SessionUsage {
    * page sees (see `Timezones.Given`).
    */
   readonly openPage: Effect.Effect<Page.Page, CdpError, Scope.Scope>
+  /**
+   * Asks the network service of the Session's browser whether it serves,
+   * within `BrowserHealth.networkServiceRecheck`, for a page of the Session
+   * that got no answer at all: a network service that stopped serving gives
+   * every Session's page that silence, which only its own answer tells from
+   * the site's. One that does not answer has its browser replaced at once,
+   * as the periodic check does (`BrowserHealth.check`), its open Sessions
+   * failing. It can be asked after the Session has closed, while its browser
+   * runs; a browser closed for another reason, as its connection ending,
+   * gives `Answered`, since its pages failed by themselves.
+   */
+  readonly checkNetworkService: Effect.Effect<NetworkServiceCheck>
 }
 
 /** The route cannot choose the country asked for: Sessions go Direct, or the proxy's user name has no `-country-`. */
@@ -347,6 +389,15 @@ export class SessionPool extends Context.Service<SessionPool, {
    */
   readonly refuseOs: (os: PersonaOs | undefined) => Effect.Effect<void, OsUnavailable>
   /**
+   * The last check of any browser the pool started, the periodic one's
+   * (`BrowserHealth.check`) or one a request asked for
+   * (`Session.checkNetworkService`), as `xrio status` says it; none before
+   * the first. It is as old as the check: a browser that stops answering
+   * after it is found by the next check, or by a request that gets no
+   * answer.
+   */
+  readonly lastBrowserCheck: Effect.Effect<BrowserCheck | undefined>
+  /**
    * A Fresh Session: its own BrowserContext, behind its own port
    * on the Relay, with its Exit IP checked and its timezone taken
    * from where the Exit IP is. In Xrio Browser, which sets it itself, a
@@ -409,6 +460,24 @@ export class SessionPool extends Context.Service<SessionPool, {
     Scope.Scope
   >
 }>()("xrio/engine/SessionPool") {}
+
+/** A browser check's `Health` as `lastBrowserCheck` gives it. */
+const checkResultOf = (health: BrowserHealth.Health): BrowserCheckResult => {
+  switch (health._tag) {
+    case "Healthy":
+      return "answered"
+    case "Grown":
+      return "grown"
+    case "Unanswered":
+      return "unanswered"
+    case "NetworkServiceUnanswered":
+      return "networkServiceUnanswered"
+    case "Disconnected":
+      return "disconnected"
+    default:
+      return health satisfies never
+  }
+}
 
 /**
  * How many exits a Session through a Proxy Source tries, one after another,
@@ -1196,6 +1265,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     /** Whether it takes no new Sessions, and closes once its open ones end. */
     retired: boolean
     closing: boolean
+    /** Why it was replaced, when it, or its network service, did not answer a check. */
+    stoppedAnswering: string | undefined
   }
 
   /**
@@ -1237,6 +1308,38 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     if (browser.open === 0) yield* close(browser)
   })
 
+  // The last check of any browser, as `lastBrowserCheck` gives it.
+  let lastCheck: BrowserCheck | undefined
+  const recordCheck = (browser: Running, result: BrowserCheckResult) =>
+    Effect.map(Clock.currentTimeMillis, (at) => {
+      lastCheck = { at, headed: browser.slot.headed, result }
+    })
+
+  /**
+   * Replaces `browser`, which did not answer a check that waited `waitedMs`,
+   * or whose network service did not: its connection abandoned, so that
+   * closing it waits for no answer, its Sessions' included, and then closed,
+   * its open Sessions failing with why.
+   */
+  const replaceUnanswered = Effect.fn("SessionPool.replaceUnanswered")(function*(
+    browser: Running,
+    unanswered: "browser" | "networkService",
+    waitedMs: number
+  ) {
+    if (browser.closing) return
+    const reason = `${unanswered === "browser" ? "The browser" : "The browser's network service"} ${
+      BrowserHealth.unansweredReason(waitedMs)
+    }`
+    browser.stoppedAnswering = reason
+    yield* Effect.logWarning(
+      unanswered === "browser"
+        ? "The browser stopped answering; replacing it and discarding its Sessions"
+        : "The browser's network service stopped answering; replacing the browser and discarding its Sessions"
+    ).pipe(Effect.annotateLogs({ reason: `it ${BrowserHealth.unansweredReason(waitedMs)}` }))
+    yield* browser.connection.abandon(reason)
+    yield* close(browser)
+  })
+
   /** Checks `browser` every `checkIntervalMs`, until it closes or it, or its network service, stops answering. */
   const watch = (browser: Running) =>
     Effect.sleep(Duration.millis(limits.checkIntervalMs)).pipe(
@@ -1245,24 +1348,12 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       Effect.andThen(
         Effect.suspend(() => BrowserHealth.checkTimed(browser.connection, limits, browser.retired ? undefined : memory))
       ),
+      Effect.tap(({ health }) => recordCheck(browser, checkResultOf(health))),
       Effect.tap(({ health, waitedMs }) =>
-        health._tag === "Unanswered" || health._tag === "NetworkServiceUnanswered"
-          ? Effect.logWarning(
-            health._tag === "Unanswered"
-              ? "The browser stopped answering; replacing it and discarding its Sessions"
-              : "The browser's network service stopped answering; replacing the browser and discarding its Sessions"
-          ).pipe(
-            Effect.annotateLogs({ reason: `it ${BrowserHealth.unansweredReason(waitedMs)}` }),
-            // So that closing it waits for no answer, its Sessions' included.
-            Effect.andThen(
-              browser.connection.abandon(
-                `${health._tag === "Unanswered" ? "The browser" : "The browser's network service"} ${
-                  BrowserHealth.unansweredReason(waitedMs)
-                }`
-              )
-            ),
-            Effect.andThen(close(browser))
-          )
+        health._tag === "Unanswered"
+          ? replaceUnanswered(browser, "browser", waitedMs)
+          : health._tag === "NetworkServiceUnanswered"
+          ? replaceUnanswered(browser, "networkService", waitedMs)
           : health._tag === "Grown"
           ? retire(
             browser,
@@ -1277,6 +1368,26 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           health._tag !== "Unanswered" && health._tag !== "NetworkServiceUnanswered" && health._tag !== "Disconnected"
       })
     )
+
+  /** `Session.checkNetworkService` for a Session of `browser`. */
+  const checkNetworkService = Effect.fn("SessionPool.checkNetworkService")(function*(browser: Running) {
+    if (browser.stoppedAnswering !== undefined) {
+      return { _tag: "Unanswered", reason: browser.stoppedAnswering } satisfies NetworkServiceCheck
+    }
+    if (browser.closing) return { _tag: "Answered" } satisfies NetworkServiceCheck
+    const { answer, waitedMs } = yield* BrowserHealth.recheckNetworkService(browser.connection)
+    if (answer === "disconnected") return { _tag: "Answered" } satisfies NetworkServiceCheck
+    if (answer === "answered") {
+      yield* recordCheck(browser, "answered")
+      return { _tag: "Answered" } satisfies NetworkServiceCheck
+    }
+    yield* recordCheck(browser, "networkServiceUnanswered")
+    yield* replaceUnanswered(browser, "networkService", waitedMs)
+    return {
+      _tag: "Unanswered",
+      reason: browser.stoppedAnswering ?? "The browser's network service did not answer"
+    } satisfies NetworkServiceCheck
+  })
 
   /**
    * The browser of `slot` that takes new Sessions, launched if there is
@@ -1328,7 +1439,16 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       if (scope.state._tag === "Closed") return yield* Effect.interrupt
       yield* Telemetry.countBrowsers(1)
       yield* Scope.addFinalizer(scope, Telemetry.countBrowsers(-1))
-      const browser = counted({ ...started, slot, scope, open: 0, served: 0, retired: false, closing: false })
+      const browser = counted({
+        ...started,
+        slot,
+        scope,
+        open: 0,
+        served: 0,
+        retired: false,
+        closing: false,
+        stoppedAnswering: undefined
+      })
       slot.current = browser
       // Owned by the pool, so that closing the browser's scope never
       // interrupts the fiber doing its cleanup.
@@ -1682,7 +1802,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         targets: followed.targets,
         failed: followed.failed,
         follow: (follower) => targets.follow(browserContext, follower),
-        openPage
+        openPage,
+        checkNetworkService: Effect.suspend(() => checkNetworkService(entered))
       }
       return session
     },
@@ -1691,6 +1812,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   )
 
   return SessionPool.of({
+    lastBrowserCheck: Effect.sync(() => lastCheck),
     xrioBrowser,
     browserVersion,
     browserProduct,

@@ -2798,6 +2798,34 @@ interface Progress {
 
 const noProgress = (): Progress => ({ used: new Set(), began: undefined })
 
+/**
+ * Fails with `siteTimeout`, the Fetch's end when its last attempt's page got
+ * no answer at all, unless the network service of that attempt's browser
+ * does not answer either (`Session.checkNetworkService`): then the silence
+ * was the browser's, which gives every Session's page the same, in every
+ * Mode, and the Fetch fails with an error of the Engine's own that names no
+ * site as its cause, while the browser is replaced, so that the next
+ * request starts on a new one. Asked once the Fetch's time has run out, as
+ * the Fetch ends, so the request waits at most
+ * `BrowserHealth.networkServiceRecheck` past its time; no attempt that
+ * began, as when none got its Session, leaves the site's timeout as it is.
+ */
+const siteSilentOrBrowserStalled = (
+  progress: Progress,
+  siteTimeout: Timeout
+): Effect.Effect<never, Timeout | Internal> =>
+  progress.began === undefined
+    ? Effect.fail(siteTimeout)
+    : Effect.flatMap(progress.began.session.checkNetworkService, (checked): Effect.Effect<never, Timeout | Internal> =>
+      checked._tag === "Answered"
+        ? Effect.fail(siteTimeout)
+        : Effect.fail(
+          new Internal({
+            message: `The Engine's browser stopped loading pages, whatever their site: ${checked.reason}. `
+              + "It is replaced, and the next request starts on a new one"
+          })
+        ))
+
 /** A Session as `meta` names it. */
 const metaSessionOf = (session: Session) => ({
   id: session.id,
@@ -5475,16 +5503,19 @@ export const make = Effect.fn("Fetcher.make")(function*(
       ),
       Effect.catchTags({
         NoAnswer: (error) =>
-          Effect.fail(
-            new Timeout({
-              // Whether the site answered, by the fact the Retry Rules read, and nothing of what came after a
-              // redirect, which rests on the order of the browser's reports.
-              message: error.answered
-                ? `${UrlNaming.named(error.url)} answered, but its page did not come in time`
-                : `${UrlNaming.named(error.url)} did not answer in time`,
-              timeoutMs
-            })
-          ),
+          error.answered
+            ? Effect.fail(
+              new Timeout({
+                // Whether the site answered, by the fact the Retry Rules read, and nothing of what came after a
+                // redirect, which rests on the order of the browser's reports.
+                message: `${UrlNaming.named(error.url)} answered, but its page did not come in time`,
+                timeoutMs
+              })
+            )
+            : siteSilentOrBrowserStalled(
+              progress,
+              new Timeout({ message: `${UrlNaming.named(error.url)} did not answer in time`, timeoutMs })
+            ),
         // The first attempt had no time left for its page.
         NotBegun: (error) => Effect.fail(new Timeout({ message: error.message, timeoutMs })),
         // The first attempt's Session was not prepared in the page's time.
