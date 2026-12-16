@@ -17,6 +17,7 @@ import { engineRunning, engineUnavailable, usageError } from "./ExitCode.ts"
 import { startOutput, startProblem } from "./FetchCommand.ts"
 import * as Finder from "./Finder.ts"
 import * as KeyFile from "./KeyFile.ts"
+import * as LogFile from "./LogFile.ts"
 import { failToStart, valueCut, writeListening } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
 import { sendingRange } from "./RestHandlers.ts"
@@ -79,6 +80,15 @@ const serveFlags = {
         + "it; a request with an Origin header, which a browser adds to every request a page makes but a GET or a "
         + "HEAD, and one whose Host names no loopback address, are still refused; the raw CDP endpoint, when --cdp-port "
         + "turns it on, still takes the key file's key and its own checks (or XRIO_NO_AUTHENTICATION=true)"
+    )
+  ),
+  logFile: Flag.String("log-file").pipe(
+    Flag.optional,
+    Flag.withDescription(
+      "Also write the log to this file, as JSON lines at the level --log-level sets, once the Engine holds its state "
+        + "directory: readable by this user alone, and moved to the same name with .1 after it, replacing an older "
+        + `one, as it passes ${LogFile.maxBytes / 1024 / 1024} MB. An Engine xrio starts in the background writes `
+        + `${LogFile.fileName} in its state directory so. The log names the URLs the Engine fetches`
     )
   ),
   config: configFlag,
@@ -246,6 +256,13 @@ const engineOn = (given: string) =>
     return directory === undefined ? undefined : yield* EngineRecord.holder(directory)
   }).pipe(Effect.orElseSucceed(() => undefined))
 
+/**
+ * `effect` with its log also written to `file`, when one is given, beside
+ * standard error, in the same form and at the same level (`LogFile.layer`).
+ */
+const withLogFile = (file: Option.Option<string>) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Option.match(file, { onNone: () => effect, onSome: (path) => Effect.provide(effect, LogFile.layer(path)) })
+
 // No span lasts the Engine's life: under one, every request that carried no
 // trace context of its own, and every job, would be a span of a single trace,
 // whose root no collector receives while the Engine runs.
@@ -387,6 +404,9 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
   }).pipe(
     // The Engine starts first, so that the listeners take no request before it can answer, and stops last.
     Effect.provide(listeners.pipe(Layer.provideMerge(Engine.layer(options)))),
+    // Its log file, written only once this Engine holds the state directory, so that one that finds another holding
+    // it never rotates the other's file; set up before the Engine starts and closed after it stops.
+    withLogFile(input.logFile),
     Effect.catch((error) => {
       switch (error._tag) {
         case "Exit":
@@ -443,7 +463,10 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
  * stop send no key to what they have not proven; a request that does carry the
  * key, as `xrio status`'s for what the Engine says of itself, goes on a new
  * connection after the proof, a stated limit. It runs jobs, and its browsers
- * stay up from one request to the next. It reads the Engine's settings as
+ * stay up from one request to the next. With `--log-file`, it also writes
+ * its log to that file once it holds the state directory, size-capped with
+ * one rotated copy (`LogFile.make`), as an Engine a client starts in the
+ * background does (`Finder.findOrStart`). It reads the Engine's settings as
  * `xrio fetch` does, from a flag, a variable, the config file or a default;
  * its own, `--host`, `--port`, `--no-authentication` and `--cdp-port`, from
  * their flag or variable alone, so that no file moves or opens a listener; and

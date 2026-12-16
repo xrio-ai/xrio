@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Storage } from "@xrio-ai/engine"
-import { Duration, Effect, Option, Schema } from "effect"
+import { Duration, Effect, FileSystem, Option, Path, Schema } from "effect"
 import { Command } from "effect/cli"
 import { engineChallengePath, EngineChallengeResponse, engineStopPath, EngineStopResponse } from "xrio-contract"
 import { configFlag } from "./ConfigFile.ts"
@@ -9,6 +9,7 @@ import * as Lines from "./EngineLines.ts"
 import * as EngineProof from "./EngineProof.ts"
 import { engineNotRunning, engineUnavailable, exitCodes, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
+import * as LogFile from "./LogFile.ts"
 import { endWith, writeOutput, writeOwnOutput } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
 import { readSettings, settingsFlags, valuesOf } from "./Settings.ts"
@@ -191,6 +192,20 @@ const askStop = Effect.fn("EngineCommands.askStop")(function*(engine: Finder.Fou
 })
 
 /**
+ * Writes where an Engine started in the background on `stateDirectory`
+ * writes its log (`LogFile`), on standard output, when a log file is there,
+ * whether or not that Engine still runs: so that the log of one that hung or
+ * ended can be found. A file that cannot be looked at is taken for none.
+ */
+const writeLogFile = Effect.fnUntraced(function*(stateDirectory: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const file = (yield* Path.Path).join(stateDirectory, LogFile.fileName)
+  if (yield* fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false))) {
+    yield* writeOwnOutput(Lines.logFileLine(file))
+  }
+})
+
+/**
  * `xrio status`: whether an Engine runs on the state directory the settings
  * name. One that runs, and proves it holds the key and is its record's
  * process (`Finder.look`), to which no request of the look carries the key,
@@ -210,38 +225,46 @@ const askStop = Effect.fn("EngineCommands.askStop")(function*(engine: Finder.Fou
  * the command with `engineUnavailable`; so do a wait in which no look could
  * tell whether an Engine holds the state directory, a file of the Engine's
  * it cannot use, and, at once, an Engine in server mode on one address off
- * loopback, whose record names no loopback URL, which it sends nothing. It
- * writes nothing in the state directory.
+ * loopback, whose record names no loopback URL, which it sends nothing.
+ * Whatever the look found, it then names the log file an Engine it starts in the
+ * background writes, when there is one (`writeLogFile`), on standard output.
+ * It writes nothing in the state directory.
  */
 export const statusCommand = Command.make("status", engineFlags, (input) =>
   Effect.gen(function*() {
     // Each line cuts what it names by itself (`EngineLines`).
     const { opened, found } = yield* lookWithin(yield* stateDirectoryOf(input), statusWait)
-    if (found._tag === "Running") {
-      yield* writeOwnOutput(Lines.runningLine(opened, found.engine))
-      // What the Engine says of itself, asked with the key the look found, in one call.
-      const asked = yield* EngineAsked.ask(found.engine)
-      if (asked._tag === "Outdated") return yield* endWith(asked.error.message, exitCodes.engine_outdated)
-      if (asked._tag !== "Read") return yield* writeOwnOutput(Lines.notDescribed())
-      yield* writeOwnOutput(Lines.describedLine(asked.description))
-      yield* writeOwnOutput(Lines.browserCheckLine(asked.description))
-      // As given, escaped and not cleaned again: the Engine cut each path in them as it made them, and a second
-      // cleaning, after the line's prefix, reads a path's `?` or `#` as a URL's and cuts the reason.
-      return yield* Effect.forEach(Lines.startWarningLines(asked.description), writeOutput, { discard: true })
-    }
-    if (found._tag === "None") return yield* endWith(Lines.noEngine(opened), engineNotRunning)
-    if (found._tag === "Unknown") return yield* endWith(Lines.notTold(opened, statusWait), engineUnavailable)
-    if (found._tag === "NoLoopbackUrl") {
-      return yield* endWith(Lines.atNoLoopbackUrl(opened, found.pid), engineUnavailable)
-    }
-    if (found._tag === "Starting" && found.keyFile !== undefined) {
-      return yield* endWith(Lines.fileLine(found.keyFile), engineUnavailable)
-    }
-    return yield* endWith(Lines.notFoundWithin(opened, statusWait), engineUnavailable)
+    return yield* told(opened, found).pipe(Effect.ensuring(writeLogFile(opened).pipe(Effect.ignore)))
   })).pipe(Command.withDescription(
     "Say whether an Engine runs on the state directory, with its process and URL, its browser, its release check, its "
-      + "last browser check, and what it found for its browsers to load as it started and did not load, and why"
+      + "last browser check, what it found for its browsers to load as it started and did not load, and why, and where "
+      + "an Engine started in the background writes its log"
   ))
+
+/** What `xrio status` says of `found`, the look on the state directory `opened`. */
+const told = Effect.fnUntraced(function*(opened: string, found: Finder.Look) {
+  if (found._tag === "Running") {
+    yield* writeOwnOutput(Lines.runningLine(opened, found.engine))
+    // What the Engine says of itself, asked with the key the look found, in one call.
+    const asked = yield* EngineAsked.ask(found.engine)
+    if (asked._tag === "Outdated") return yield* endWith(asked.error.message, exitCodes.engine_outdated)
+    if (asked._tag !== "Read") return yield* writeOwnOutput(Lines.notDescribed())
+    yield* writeOwnOutput(Lines.describedLine(asked.description))
+    yield* writeOwnOutput(Lines.browserCheckLine(asked.description))
+    // As given, escaped and not cleaned again: the Engine cut each path in them as it made them, and a second
+    // cleaning, after the line's prefix, reads a path's `?` or `#` as a URL's and cuts the reason.
+    return yield* Effect.forEach(Lines.startWarningLines(asked.description), writeOutput, { discard: true })
+  }
+  if (found._tag === "None") return yield* endWith(Lines.noEngine(opened), engineNotRunning)
+  if (found._tag === "Unknown") return yield* endWith(Lines.notTold(opened, statusWait), engineUnavailable)
+  if (found._tag === "NoLoopbackUrl") {
+    return yield* endWith(Lines.atNoLoopbackUrl(opened, found.pid), engineUnavailable)
+  }
+  if (found._tag === "Starting" && found.keyFile !== undefined) {
+    return yield* endWith(Lines.fileLine(found.keyFile), engineUnavailable)
+  }
+  return yield* endWith(Lines.notFoundWithin(opened, statusWait), engineUnavailable)
+})
 
 /**
  * `xrio stop`: asks the Engine on the state directory the settings name to

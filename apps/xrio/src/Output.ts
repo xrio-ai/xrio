@@ -621,13 +621,18 @@ export const jsonLine = (value: unknown): string =>
 export const jsonText = (json: string) => escaped(json, leftRawByJson)
 
 /**
- * A logger that writes each log line, JSON, to `write`, cleaned by `clean`
- * first, as `Cli.running` cleans it of a URL's secrets (`cleanedJsonLine`),
- * and then with what JSON leaves raw escaped (`jsonText`), so that it reads
- * back as the same value and no format character in it reaches the terminal.
+ * A logger that gives each log line as JSON, cleaned by `clean` first, as
+ * `Cli.running` cleans it of a URL's secrets (`cleanedJsonLine`), and then
+ * with what JSON leaves raw escaped (`jsonText`), so that it reads back as
+ * the same value and no format character in it reaches the terminal: the
+ * one form of the log's lines, on standard error and in a log file.
  */
-export const jsonLogger = (write: (line: string) => void, clean: (line: string) => string = (line) => line) =>
-  Logger.make((options) => write(jsonText(clean(Logger.formatJson.log(options)))))
+export const jsonLineLogger = (clean: (line: string) => string = (line) => line) =>
+  Logger.make((options) => jsonText(clean(Logger.formatJson.log(options))))
+
+/** A logger that writes each log line, as {@link jsonLineLogger} gives it, to `write`. */
+export const jsonLogger = (write: (line: string) => void, clean?: (line: string) => string) =>
+  Logger.map(jsonLineLogger(clean), write)
 
 /**
  * `text` with each character `notOnOneLine` finds written as its JavaScript
