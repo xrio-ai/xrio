@@ -687,14 +687,20 @@ describe("xrio skill install", () => {
       // Under Node's permission model, without `--allow-net`, every socket and name lookup is refused, and so is
       // every write outside the folder `--allow-fs-write` names. `Denials.ts` reports each refusal, even one the
       // command caught and let go, so the run shows that it tried neither. Reading is allowed everywhere, since the
-      // lookup of the home folder reads each folder above it.
+      // lookup of the home folder reads each folder above it. Node's compile cache, which every command writes in the
+      // folder for caches in the home, is off, so that the home holds what the command itself writes; its own test
+      // is CompileCache.test.ts.
       const home = realpathSync(mkdtempSync(join(tmpdir(), "xrio-skill-")))
       chmodSync(home, 0o700)
       const underPermission = (args: ReadonlyArray<string>) =>
         spawnSync(
           process.execPath,
           ["--permission", "--allow-fs-read=*", `--allow-fs-write=${home}`, "--import", denials, ...args],
-          { cwd: home, env: { PATH: process.env["PATH"] ?? "", HOME: home }, encoding: "utf8" }
+          {
+            cwd: home,
+            env: { PATH: process.env["PATH"] ?? "", HOME: home, NODE_DISABLE_COMPILE_CACHE: "1" },
+            encoding: "utf8"
+          }
         )
       try {
         const ran = underPermission([main, "skill", "install"])
