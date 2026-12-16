@@ -188,8 +188,9 @@ export interface LentSession {
    * Fresh Session's preparation gives it. The attempt readies it where it
    * would prepare a Fresh Session, waits for it until its page's time ends,
    * and closes its page and nothing more of it. Its page's start, unlike a
-   * Fresh Session's, waits for no interval since its Site's last start,
-   * though it sets it (`Politeness.Interval`). One whose readying fails, as
+   * Fresh Session's, waits for no interval since its Site's last start
+   * when no other request of its Site is in flight then, though it sets it
+   * (`Politeness.Interval`). One whose readying fails, as
    * when its browser has gone or an earlier page of it is still open, leaves
    * the attempt to prepare a Fresh Session in the time left, which it hands
    * to `adopt`.
@@ -4369,8 +4370,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
         })
         const held = borrowed?.held
         // Whether the attempt's page is asked for in the Session its lender
-        // held, whose start waits for no interval (`Interval`): a Search
-        // Backend's Session, which asks for one page at a time.
+        // held, whose start is exempt from the interval (`Interval`): a
+        // Search Backend's Session, which asks for one page at a time.
         let inHeld = false
         const prepare = kept !== undefined
           ? Effect.succeed(kept.session)

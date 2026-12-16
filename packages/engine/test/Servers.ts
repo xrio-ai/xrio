@@ -682,6 +682,8 @@ export interface TextAnswer {
   readonly type?: string | null
   /** Each header's value, or its values, sent each on a line of its own. */
   readonly headers?: Readonly<Record<string, string | Array<string>>>
+  /** How long after the request the answer is sent: at once by default. */
+  readonly delayMs?: number
 }
 
 /**
@@ -718,11 +720,15 @@ const textAnswers = <R extends Asked>(
   received.push(asking)
   const given = answers[req.url ?? ""] ?? { status: 404, body: "not found" }
   const answer = "status" in given ? given : given[Math.min(asked, given.length - 1)] ?? given[0]
-  res.writeHead(answer.status, {
-    ...(answer.type === null ? {} : { "content-type": answer.type ?? "text/plain" }),
-    ...answer.headers
-  })
-  res.end(answer.body)
+  const send = () => {
+    res.writeHead(answer.status, {
+      ...(answer.type === null ? {} : { "content-type": answer.type ?? "text/plain" }),
+      ...answer.headers
+    })
+    res.end(answer.body)
+  }
+  if (answer.delayMs === undefined) send()
+  else setTimeout(send, answer.delayMs)
 }
 
 /**

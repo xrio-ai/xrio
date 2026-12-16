@@ -251,6 +251,21 @@ describe("Politeness", () => {
       assert.deepStrictEqual(yield* Fiber.join(fiber), [0, 200, 1_200])
     }))
 
+  it.effect("keeps a request exempt from the interval to it while another of its Site's requests is in flight", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ intervalMs: 1_000 })
+      const fiber = yield* Effect.forkChild(Effect.all([
+        // As another Search's page in a Fresh Session, in flight for 500 ms.
+        request(politeness, shop, { loadMs: 500 }),
+        // As a Search Backend's page in the Session it keeps, asked for while that page is in flight: it waits.
+        Effect.andThen(Effect.sleep("200 millis"), request(politeness, shop, { interval: "Exempt", loadMs: 100 })),
+        // Exempt again with nothing in flight, it starts at once, before the interval after the one before.
+        Effect.andThen(Effect.sleep("1500 millis"), request(politeness, shop, { interval: "Exempt" }))
+      ], { concurrency: "unbounded" }))
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* Fiber.join(fiber), [0, 1_000, 1_500])
+    }))
+
   it.effect("keeps a request exempt from the interval to its Site's places in flight and its holds", () =>
     Effect.gen(function*() {
       const politeness = yield* limits({ maxInFlight: 1, intervalMs: 1_000, backoffMs: 5_000 })

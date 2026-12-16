@@ -1251,7 +1251,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     )
 
     it.effect(
-      "asks a first page as sent in its backend's kept Session without waiting for the interval after the Search before, and keeps every other page to it",
+      "asks a first page as sent in its backend's kept Session without waiting for the interval after the Search before, and keeps every page to it while another of its Site's pages is in flight",
       () =>
         Effect.gen(function*() {
           const intervalMs = 3_000
@@ -1259,11 +1259,17 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             "spaced trains one",
             "spaced trains two",
             "spaced trains three",
-            "spaced trains four"
+            "spaced trains four",
+            "spaced trains five"
           ] as const
+          // The third and fourth Searches' pages stay in flight a while, each answered late.
+          const late: Readonly<Record<string, number>> = { [queries[2]]: 1_000, [queries[3]]: 2_000 }
           const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" } })
           const site = yield* makeTlsTextSite(
-            Object.fromEntries(queries.map((each) => [pathOf(0, each), pageAbout(each)])),
+            Object.fromEntries(queries.map((each) => {
+              const delayMs = late[each]
+              return [pathOf(0, each), delayMs === undefined ? pageAbout(each) : { ...pageAbout(each), delayMs }]
+            })),
             { http2: true }
           )
           const engine = yield* Layer.build(engineLayer({
@@ -1279,29 +1285,43 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           const keeps = Context.get(engine, SessionPool).xrioBrowser
           const searchFor = (searched: string) =>
             searcher.search(new SearchRequest({ query: searched, backend: "bing", timeoutMs: 30_000 }))
-          // One Search after another, the second in the Session the first made and kept; then two side by side,
-          // one in that Session and the other in a Fresh Session.
+          const arrivalOf = (searched: string) =>
+            site.received.find((received) => received.line.startsWith(`GET ${pathOf(0, searched)} `))?.at
+          // Until the site has received a Search's page, which is then in flight.
+          const arrived = (searched: string) =>
+            Effect.gen(function*() {
+              while (arrivalOf(searched) === undefined) yield* Effect.sleep("20 millis")
+            })
+          // One Search after another, the second and third in the Session the first made and kept. While the
+          // third's page is in flight, so holding that Session, the fourth takes a Fresh Session; while the
+          // fourth's page is in flight, the fifth takes the kept Session again.
           const one = yield* searchFor(queries[0])
           const two = yield* searchFor(queries[1])
-          const both = yield* Effect.all([searchFor(queries[2]), searchFor(queries[3])], { concurrency: "unbounded" })
-          const kept = one.meta.pages[0].session.id
-          const arrivals = [one, two, ...both].map((searched, index) => {
-            const asked = site.received.find((received) =>
-              received.line.startsWith(`GET ${pathOf(0, queries[index])} `)
+          const [three, [four, five]] = yield* Effect.all([
+            searchFor(queries[2]),
+            Effect.andThen(
+              arrived(queries[2]),
+              Effect.all([searchFor(queries[3]), Effect.andThen(arrived(queries[3]), searchFor(queries[4]))], {
+                concurrency: "unbounded"
+              })
             )
-            assert.isDefined(asked?.at)
-            return { at: asked?.at ?? 0, inKept: index > 0 && searched.meta.pages[0].session.id === kept }
-          }).toSorted((a, b) => a.at - b.at)
-          // The second Search and one of the two side by side took the kept Session in Xrio Browser, whose Sessions
-          // alone are kept.
-          assert.strictEqual(arrivals.filter((arrival) => arrival.inKept).length, keeps ? 2 : 0)
-          for (const [index, arrival] of arrivals.entries()) {
-            const before = arrivals[index - 1]
-            if (before === undefined) continue
-            const apartMs = arrival.at - before.at
-            // A page in the kept Session waits for no interval; every other page, in a Fresh Session, does, after
-            // a page in the kept Session too, less what its way to the site took apart from the page's before.
-            if (arrival.inKept) assert.isBelow(apartMs, intervalMs, `page ${index}`)
+          ], { concurrency: "unbounded" })
+          const kept = one.meta.pages[0].session.id
+          const searched = [one, two, three, four, five]
+          // In Xrio Browser, whose Sessions alone are kept.
+          assert.deepStrictEqual(
+            searched.map((each, index) => index > 0 && each.meta.pages[0].session.id === kept),
+            [false, keeps, keeps, false, keeps]
+          )
+          // Only the second and third pages, in the kept Session with nothing else of the Site's in flight, wait
+          // for no interval. Every other page waits for it after the page before, less what its way to the site
+          // took apart from that page's: the fifth too, in the kept Session but beside the fourth's page.
+          const exempt = [false, keeps, keeps, false, false]
+          const arrivals = queries.map((each) => arrivalOf(each) ?? Number.NaN)
+          for (const [index, at] of arrivals.entries()) {
+            if (index === 0) continue
+            const apartMs = at - (arrivals[index - 1] ?? Number.NaN)
+            if (exempt[index] === true) assert.isBelow(apartMs, intervalMs, `page ${index}`)
             else assert.isAtLeast(apartMs, intervalMs - 250, `page ${index}`)
           }
         }),
@@ -1518,6 +1538,48 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           // The page came from the exit the Session Pool went on with, which meta names, with the Fetch's warning.
           assert.strictEqual(meta.pages[0].session.exitCountry, "US")
           assert.include(warnings, "The Session's Exit IP is in another country than asked for")
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "asks each Search's first page as sent in a Fresh Session of its own, on an exit of its own, keeping none",
+      () =>
+        Effect.gen(function*() {
+          const queries = ["proxied trains one", "proxied trains two"] as const
+          const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=8.8.8.8\nloc=US\n" } })
+          const engineSite = yield* makeTlsTextSite(
+            Object.fromEntries(queries.map((each) => [pathOf(0, each), pageAbout(each)]))
+          )
+          const proxy = yield* makeFakeProxy({
+            tunnels: {
+              [`127.0.0.1:${echo.port}`]: echo.port,
+              [`127.0.0.1:${engineSite.port}`]: engineSite.port
+            }
+          })
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(executablePath ?? "", [
+              `--ignore-certificate-errors-spki-list=${echo.pin},${engineSite.pin}`
+            ]),
+            echoEndpoint: `${echo.origin}/trace`,
+            proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` }
+          }))
+          const searcher = yield* searcherOn(
+            Context.get(engine, Fetcher),
+            engineSite.origin,
+            yield* Searcher.poolSessions(Context.get(engine, SessionPool), yield* Politeness.make({}))
+          )
+          // One Search after another, as a kept Session would serve them.
+          const sessions: Array<string> = []
+          for (const searched of queries) {
+            const { meta } = yield* searcher.search(
+              new SearchRequest({ query: searched, backend: "bing", timeoutMs: 60_000 })
+            )
+            assert.deepStrictEqual(meta.pages.map((each) => each.mode), ["http"])
+            sessions.push(meta.pages[0].session.id)
+          }
+          // Each page in a Session of its own, whose name is its own sticky session at the proxy.
+          assert.strictEqual(new Set(sessions).size, queries.length)
         }),
       { timeout: 120_000 }
     )

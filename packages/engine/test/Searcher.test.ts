@@ -2746,7 +2746,7 @@ describe("Searcher with a Session taken for its page as sent", () => {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
         return { session: session as unknown as Session, scope: yield* Scope.make() }
       })
-      const kept = yield* Searcher.poolSessions({ xrioBrowser: true, direct: false }, yield* Politeness.make({}))
+      const kept = yield* Searcher.poolSessions({ xrioBrowser: true, direct: true }, yield* Politeness.make({}))
       const lent: Array<string> = []
       const searcher = searcherOver(
         (request, options) =>
@@ -2783,25 +2783,29 @@ describe("Searcher with a Session taken for its page as sent", () => {
       assert.strictEqual(new Set(lent).size, lent.length)
     }))
 
-  it.effect("keeps no Session in a browser other than Xrio Browser, as stock Chrome, and asks each page as sent in a Fresh Session", () =>
+  it.effect("keeps no Session in a browser other than Xrio Browser, as stock Chrome, nor through a Proxy Source, and asks each page as sent in a Fresh Session", () =>
     Effect.gen(function*() {
-      const sessions = yield* Searcher.poolSessions({ xrioBrowser: false, direct: false }, yield* Politeness.make({}))
-      assert.isUndefined(sessions)
-      const lent: Array<unknown> = []
-      const searcher = searcherOver(
-        (request, options) => {
-          lent.push(options?.session)
-          return Effect.succeed(answered(request, bingPage({ results: results(10) })))
-        },
-        undefined,
-        sessions
-      )
-      for (let searches = 0; searches < 2; searches++) {
-        const { meta } = yield* searcher.search(search())
-        assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http"])
+      // Stock Chrome on a direct connection, and Xrio Browser through a Proxy Source, where each Session leaves
+      // from an exit of its own.
+      for (const pool of [{ xrioBrowser: false, direct: true }, { xrioBrowser: true, direct: false }]) {
+        const sessions = yield* Searcher.poolSessions(pool, yield* Politeness.make({}))
+        assert.isUndefined(sessions, JSON.stringify(pool))
+        const lent: Array<unknown> = []
+        const searcher = searcherOver(
+          (request, options) => {
+            lent.push(options?.session)
+            return Effect.succeed(answered(request, bingPage({ results: results(10) })))
+          },
+          undefined,
+          sessions
+        )
+        for (let searches = 0; searches < 2; searches++) {
+          const { meta } = yield* searcher.search(search())
+          assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http"])
+        }
+        // Nothing lent to any page's Fetch, which prepares its Fresh Session and closes it, as without a keeper.
+        assert.deepStrictEqual(lent, [undefined, undefined])
       }
-      // Nothing lent to any page's Fetch, which prepares its Fresh Session and closes it, as without a keeper.
-      assert.deepStrictEqual(lent, [undefined, undefined])
     }))
 
   it.effect("takes no Session for a page a browser builds from the first, as for a query that uses search syntax", () =>
