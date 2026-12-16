@@ -42,6 +42,10 @@ const clientOf = (
     return { client, politeness }
   })
 
+/** A resolver that gives `localhost` 127.0.0.1, after `waitMs`, and every other name nothing. */
+const localhostAfter = (waitMs: number) => (host: string) =>
+  Effect.as(Effect.sleep(`${waitMs} millis`), host === "localhost" ? ["127.0.0.1"] : [])
+
 /** A page whose results list ends with `</ol>`, then holds `rest`. */
 const listed = (results: string, rest = "") => `<html><body><ol id="b_results">${results}</ol>${rest}</body></html>`
 
@@ -238,17 +242,15 @@ describe("PageClient", () => {
       }, "localhost")
       const intervalMs = 1_000
       const politeness = yield* Politeness.make({ intervalMs })
-      const at = (names: ReadonlyArray<string>, waitMs: number) => (host: string) =>
-        Effect.as(Effect.sleep(`${waitMs} millis`), host === "localhost" ? names : [])
       const slow = yield* clientOf(site.certificates, {
         allow: ["localhost"],
         politeness,
-        resolve: at(["127.0.0.1"], 600)
+        resolve: localhostAfter(600)
       })
       const ready = yield* clientOf(site.certificates, {
         allow: ["localhost"],
         politeness,
-        resolve: at(["127.0.0.1"], 0)
+        resolve: localhostAfter(0)
       })
       // The ready client keeps a connection, its page long enough ago that the interval has passed.
       yield* ready.client.read(urlAt(site.origin), yield* askWithin(5_000))

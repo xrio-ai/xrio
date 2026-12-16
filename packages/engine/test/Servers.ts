@@ -1618,16 +1618,16 @@ export const makeHttp2Site = (answer: (stream: ServerHttp2Stream, asked: Http2As
     const server = createSecureServer({ key, cert })
     server.on("session", (session) => sessions.push(session))
     server.on("stream", (stream, headers) => {
-      const request = {
+      const received = {
         path: String(headers[":path"]),
         headers,
         connection: sessions.findIndex((session) => session === stream.session) + 1,
         at: performance.now()
       }
-      asked.push(request)
+      asked.push(received)
       // A client cancels a stream once it has read what it reads, which ends the stream here with an error.
       stream.on("error", () => undefined)
-      answer(stream, request)
+      answer(stream, received)
     })
     const port = yield* listen(server, new Set<Socket>())
     return { origin: `https://${name}:${port}`, certificates: cert, asked, sessions }

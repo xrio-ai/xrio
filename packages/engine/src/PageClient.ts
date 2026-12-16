@@ -99,7 +99,7 @@ const maxPageChars = 8 * 1024 * 1024
  * from the package beside this module, which the release sets for every
  * package at once; `xrio/unknown` should none be found there.
  */
-export const userAgent = `xrio/${
+const userAgent = `xrio/${
   Option.getOrElse(
     Schema.decodeUnknownOption(Schema.Struct({ version: Schema.String }))(
       createRequire(import.meta.url)("../package.json")
