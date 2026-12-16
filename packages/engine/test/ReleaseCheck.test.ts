@@ -141,19 +141,29 @@ const reports = () => {
 /** A pause on the live clock, which a test clock does not hold, as while the server answers. */
 const pause = (ms: number) => Effect.promise(() => new Promise((resolve) => setTimeout(resolve, ms)))
 
+// How long eventually waits. On a hosted Windows runner, what one case waited
+// for once took longer than the 15 s its 1,000 looks then took, where a test
+// stalled for 54 s in another run, so there it waits up to 60 s.
+const waitLimit = process.platform === "win32" ? 60_000 : 5_000
+
 /**
- * Waits, on the live clock, until `holds` does, looking up to `tries` times
- * 5 ms apart, about 5 seconds, and fails the test after its last look,
- * naming `what` it waited for.
+ * Waits, on the live clock, until `holds` does, looking every 5 ms, and fails
+ * the test once `waitLimit` has passed since its first look, naming `what` it
+ * waited for. It waits by the time, not by a count of looks, since a 5 ms pause
+ * takes longer where the system's timers are coarser, as on Windows.
  */
-const eventually = (holds: () => boolean, what = "the condition", tries = 1_000): Effect.Effect<void> =>
-  Effect.suspend(() =>
-    holds()
-      ? Effect.void
-      : tries === 0
-      ? Effect.sync(() => assert.fail(`${what} never held, after its tries 5 ms apart`))
-      : Effect.andThen(pause(5), eventually(holds, what, tries - 1))
-  )
+const eventually = (holds: () => boolean, what = "the condition"): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    const deadline = Date.now() + waitLimit
+    const look: Effect.Effect<void> = Effect.suspend(() =>
+      holds()
+        ? Effect.void
+        : Date.now() >= deadline
+        ? Effect.sync(() => assert.fail(`${what} never held within ${waitLimit / 1_000} s`))
+        : Effect.andThen(pause(5), look)
+    )
+    return look
+  })
 
 /** A moment on the live clock, for whatever the server or the check would still do, were it to do anything. */
 const settle = pause(100)
