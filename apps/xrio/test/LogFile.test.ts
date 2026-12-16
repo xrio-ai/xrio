@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
+import { servedPipe } from "@xrio-ai/engine/test/ServedPipe"
 import { Effect, FileSystem, Layer, Logger, Redacted, References } from "effect"
 import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
@@ -101,10 +102,12 @@ describe("LogFile", () => {
       const key = makeEngineKey()
       const proxy = "http://user-session-1:proxy-secret-word@proxy.example:8080"
       // A token in the path, as a link that resets a password carries it, and one in the query; and tokens in the
-      // paths of an IPv6 host's URL and of a URL whose path has brackets, the second in brackets of its own.
+      // paths of an IPv6 host's URL, of a URL whose path has brackets, the second in brackets of its own, and of a
+      // URL whose path has an apostrophe, which a browser keeps as it is, in quotes of its own.
       const page = "https://example.com/reset/path-secret-word?token=query-secret-word"
       const others =
-        "http://[::1]:8080/reset/ipv6-secret-word and (https://example.com/tenant(acme)/paren-secret-word)."
+        "http://[::1]:8080/reset/ipv6-secret-word and (https://example.com/tenant(acme)/paren-secret-word),"
+        + " then 'https://example.com/o'brien/apostrophe-secret-word'."
       yield* logging(
         file,
         Effect.logWarning(`A tunnel through ${proxy} could not be opened, as ${others}`, key).pipe(
@@ -118,7 +121,7 @@ describe("LogFile", () => {
       assert.include(written, "proxy.example")
       assert.include(written, "https://example.com")
       // Each URL by its origin, the text's own closing marks kept.
-      assert.include(written, "http://[::1]:8080 and (https://example.com).")
+      assert.include(written, "http://[::1]:8080 and (https://example.com), then 'https://example.com'.")
       for (
         const secret of [
           "proxy-secret-word",
@@ -128,6 +131,8 @@ describe("LogFile", () => {
           "ipv6-secret-word",
           "paren-secret-word",
           "acme",
+          "brien",
+          "apostrophe-secret-word",
           Redacted.value(key)
         ]
       ) {
@@ -185,6 +190,30 @@ describe("LogFile", () => {
           Effect.provideService(References.MinimumLogLevel, "Warn")
         )
         assert.strictEqual(ended, "went on")
+        const warnings = others.filter((message) => String(message).includes("The log file cannot be written"))
+        assert.strictEqual(warnings.length, 1, String(others))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    10_000
+  )
+
+  // On Windows, a look at a pipe's name, as `\\.\pipe\<name>`, connects to whatever process serves it: the path is
+  // refused as a config file's is, before anything looks at it.
+  it.live.skipIf(process.platform !== "win32")(
+    "looks at no path Windows reads as a pipe's name, and warns once, the log going on",
+    () =>
+      Effect.gen(function*() {
+        const name = `xrio-log-file-${process.pid}-${Date.now()}`
+        const served = yield* servedPipe(name)
+        const others: Array<unknown> = []
+        const ended = yield* Effect.logWarning("first").pipe(
+          Effect.as("went on"),
+          Effect.provide(Layer.provide(LogFile.layer(`\\\\.\\pipe\\${name}`), collecting(others))),
+          Effect.provideService(References.MinimumLogLevel, "Warn")
+        )
+        assert.strictEqual(ended, "went on")
+        // Time for the pipe's server to take a connection anything made.
+        yield* Effect.sleep("1 second")
+        assert.strictEqual(served.connections(), 0)
         const warnings = others.filter((message) => String(message).includes("The log file cannot be written"))
         assert.strictEqual(warnings.length, 1, String(others))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Storage, SystemErrors } from "@xrio-ai/engine"
 import { Duration, Effect, Logger, type LogLevel, Schema } from "effect"
+import { constants } from "node:fs"
 import { type FileHandle, lstat, open, rename } from "node:fs/promises"
+import { nameOf } from "xrio-contract/windows"
 import { ArgumentsCut, cleanedJsonLine, jsonLineLogger } from "./Output.ts"
 
 /**
@@ -42,20 +44,46 @@ const flushEvery = Duration.seconds(1)
 class LogFileFailed extends Schema.TaggedError<LogFileFailed>()("LogFileFailed", { reason: Schema.String }) {}
 
 const failedWith = (error: unknown) =>
-  error instanceof LogFileFailed
-    ? error
-    : new LogFileFailed({ reason: error instanceof Error ? error.message : String(error) })
+  new LogFileFailed({ reason: error instanceof Error ? error.message : String(error) })
 
-/** A URL in a log line: from its scheme to the first space, quote or angle bracket. */
-const urlInText = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/giu
+/** `step` on the log file, an Effect that fails with `LogFileFailed`, which the logger turns into its one warning. */
+const onFile = <A>(step: () => Promise<A>) => Effect.tryPromise({ try: step, catch: failedWith })
+
+/** A step on the log file that found nothing at its path, which is no failure for a look or a move. */
+class NothingThere extends Schema.TaggedError<NothingThere>()("NothingThere", {}) {}
+
+/** `step` on the log file, a failure `LogFileFailed`; nothing at the path gives `undefined`. */
+const unlessMissing = <A>(step: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: step,
+    catch: (cause) => SystemErrors.isMissing(cause) ? new NothingThere() : failedWith(cause)
+  }).pipe(Effect.catchTag("NothingThere", () => Effect.succeed(undefined)))
+
+/**
+ * How the log file is opened: read too, for its last byte, appended to, made
+ * when it is not there, and never through a link at its path, which an open
+ * refuses itself, so that one swapped in after the path was looked at is
+ * refused as well (on Windows, where there is no such flag, the path is
+ * looked at alone).
+ */
+const appending = constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW
+
+/**
+ * A URL in a log line: from its scheme to the first space, double quote or
+ * angle bracket. An apostrophe is read as the URL's own, since a path may hold
+ * one, and one that closes the text around the URL is split from it after.
+ */
+const urlInText = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"<>]+/giu
 
 /** How many times `text` holds `character`. */
 const countOf = (text: string, character: string) => text.split(character).length - 1
 
 /**
  * `found`, a URL as `urlInText` matched it, split from the punctuation that
- * closes the text around it: a mark that ends a sentence, and a closing
- * bracket the URL opened none of, as the `)` of `(see https://a.example/b)`.
+ * closes the text around it: a mark that ends a sentence, an apostrophe, as
+ * the closing quote of `'https://a.example/b'`, and a closing bracket the URL
+ * opened none of, as the `)` of `(see https://a.example/b)`. Only these marks
+ * are split off, and the rest of the URL is cut to its origin all the same.
  */
 const splitClosing = (found: string) => {
   let url = found
@@ -64,7 +92,7 @@ const splitClosing = (found: string) => {
     const unopened = (last === ")" && countOf(url, ")") > countOf(url, "("))
       || (last === "]" && countOf(url, "]") > countOf(url, "["))
       || (last === "}" && countOf(url, "}") > countOf(url, "{"))
-    if (!".,;:!?".includes(last) && !unopened) break
+    if (!".,;:!?'".includes(last) && !unopened) break
     url = url.slice(0, -1)
   }
   return { url, after: found.slice(url.length) }
@@ -130,7 +158,9 @@ const runsOf = (lines: ReadonlyArray<string>, size: number, limit: number) => {
  * opened as the logger is made, so that it is there before anything is
  * logged. A path that names something other than a regular file, as a
  * folder, a named pipe, which an open could wait on, or a link, which is not
- * followed, is not opened; a file whose last line a write cut short, as on a
+ * followed, even one swapped in as the file is opened, is not opened, nor, on
+ * Windows, a path Windows reads as a pipe's or a device's name, refused as a
+ * config file's path is; a file whose last line a write cut short, as on a
  * full disk, has that line ended first. A file
  * that cannot be opened or written takes no more lines: the
  * logger warns once, through the loggers in place before it, and the Engine
@@ -144,82 +174,87 @@ const make = Effect.fn("LogFile.make")(function*(file: string, limit: number = m
   let size = 0
   let failed = false
 
-  const openFile = async () => {
-    // Not followed: a link, as one to another of this user's files, is refused like a folder or a named pipe.
-    const found = await lstat(file).catch((error: unknown) => {
-      if (SystemErrors.isMissing(error)) return undefined
-      throw error
-    })
-    if (found !== undefined && !found.isFile()) throw new LogFileFailed({ reason: "it is not a regular file" })
-    // Read too, for its last byte.
-    const opened = await open(file, "a+", Storage.privateFile)
-    try {
+  // The file opened, its handle given, with `size` set to its size.
+  const openFile = Effect.fn("LogFile.openFile")(function*() {
+    // On Windows, the path is first held to how Windows reads a file's path, as a config file's is, so that a pipe's
+    // or a device's name is refused before the look below, which opens what it names there.
+    const problem = yield* Storage.windowsProblemOf(file, nameOf)
+    if (problem !== undefined) return yield* new LogFileFailed({ reason: problem })
+    // A link, as one to another of this user's files, is refused like a folder or a named pipe, which an open could
+    // wait on; one swapped in after this look is refused by the open itself (`appending`).
+    const found = yield* unlessMissing(() => lstat(file))
+    if (found !== undefined && !found.isFile()) {
+      return yield* new LogFileFailed({ reason: "it is not a regular file" })
+    }
+    const opened = yield* onFile(() => open(file, appending, Storage.privateFile))
+    yield* Effect.gen(function*() {
       // A file made here has the mode, but for the umask; one already there is tightened, whatever it had.
-      if (process.platform !== "win32") await opened.chmod(Storage.privateFile)
-      size = (await opened.stat()).size
+      if (process.platform !== "win32") yield* onFile(() => opened.chmod(Storage.privateFile))
+      size = (yield* onFile(() => opened.stat())).size
       // A last line a write cut short, as on a full disk, is ended, so that the next line starts a line of its own.
       if (size > 0) {
         const last = Buffer.alloc(1)
-        await opened.read(last, 0, 1, size - 1)
+        yield* onFile(() => opened.read(last, 0, 1, size - 1))
         if (last[0] !== 0x0a) {
-          await opened.appendFile("\n")
+          yield* onFile(() => opened.appendFile("\n"))
           size += 1
         }
       }
-    } catch (error) {
-      await opened.close().catch(() => undefined)
-      throw error
-    }
-    handle = opened
-  }
+    }).pipe(Effect.onError(() => Effect.ignore(onFile(() => opened.close()))))
+    return opened
+  })
 
-  const close = async () => {
+  const close = Effect.suspend(() => {
     const closing = handle
     handle = undefined
-    await closing?.close()
-  }
+    return closing === undefined ? Effect.void : onFile(() => closing.close())
+  })
 
   // A file removed meanwhile, as by its user, leaves nothing to keep: a new one starts all the same.
-  const rotate = async () => {
-    await close()
-    await rename(file, rotatedPath(file)).catch((error: unknown) => {
-      if (!SystemErrors.isMissing(error)) throw error
-    })
-    await openFile()
-  }
+  const rotate = Effect.fn("LogFile.rotate")(function*() {
+    yield* close
+    yield* unlessMissing(() => rename(file, rotatedPath(file)))
+    handle = yield* openFile()
+  })
 
   // A step on the file, which, once one has failed, is not tried again: the first failure warns, and no other does.
-  const attempt = (step: () => Promise<void>) =>
-    failed ? Effect.void : Effect.tryPromise({ try: step, catch: failedWith }).pipe(
-      Effect.catchTag("LogFileFailed", ({ reason }) => {
-        failed = true
-        return Effect.promise(() => close().catch(() => undefined)).pipe(
-          Effect.andThen(
-            Effect.logWarning("The log file cannot be written, so the Engine writes no more of its log there").pipe(
-              Effect.annotateLogs({ file, reason }),
-              Effect.provideService(Logger.CurrentLoggers, others)
+  const attempt = (step: Effect.Effect<void, LogFileFailed>) =>
+    Effect.suspend(() =>
+      failed ? Effect.void : step.pipe(
+        Effect.catchTag("LogFileFailed", ({ reason }) => {
+          failed = true
+          return close.pipe(
+            Effect.ignore,
+            Effect.andThen(
+              Effect.logWarning("The log file cannot be written, so the Engine writes no more of its log there").pipe(
+                Effect.annotateLogs({ file, reason }),
+                Effect.provideService(Logger.CurrentLoggers, others)
+              )
             )
           )
-        )
-      })
+        })
+      )
     )
 
   // The lines of one flush, in as few writes as the limit allows: each run after the first in a new file.
   const writeLines = (lines: ReadonlyArray<string>) => {
     const { runs, last } = runsOf(lines, size, limit)
     return Effect.forEach(runs, (run, index) =>
-      attempt(async () => {
-        if (index > 0) await rotate()
-        if (run !== "") await handle?.appendFile(run)
+      attempt(Effect.gen(function*() {
+        if (index > 0) yield* rotate()
+        const writing = handle
+        if (run !== "" && writing !== undefined) yield* onFile(() => writing.appendFile(run))
         if (index === runs.length - 1) size = last
-      }), { discard: true })
+      })), { discard: true })
   }
 
   // Opened now, so that the file is there once the Engine starts, whether or not it logs, and one that cannot be
   // written is told as it starts. The close is added before the batch's own finalizer, so that it runs after it: the
   // last lines are written, then the file closed.
-  yield* attempt(openFile)
-  yield* Effect.addFinalizer(() => Effect.promise(() => close().catch(() => undefined)))
+  yield* attempt(Effect.map(openFile(), (opened) => {
+    handle = opened
+  }))
+  yield* Effect.addFinalizer(() => Effect.ignore(close))
   return yield* Logger.batched(jsonLineLogger((line) => cleanedJsonLine(line, (text) => withOriginsOnly(cut(text)))), {
     window: flushEvery,
     flush: writeLines
