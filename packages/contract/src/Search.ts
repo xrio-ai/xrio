@@ -10,9 +10,10 @@ import { isAtMostCodePoints } from "./Text.ts"
  * The search engines whose results pages a Search can read, each a Search
  * Backend, by name, in alphabetical order. The Engine has a backend of its
  * own that a Search takes when neither the request nor the Engine's settings
- * name one.
+ * name one; `google` is never it, and is searched only when a request or the
+ * Engine's settings name it.
  */
-export const SearchBackendName = Schema.Literals(["bing", "duckduckgo"])
+export const SearchBackendName = Schema.Literals(["bing", "duckduckgo", "google"])
 export type SearchBackendName = typeof SearchBackendName.Type
 
 /**
@@ -212,10 +213,30 @@ const ResultUrl = HttpUrl.check(
 const resultUrlRule =
   `${httpUrlRule}, written exactly as a WHATWG URL parser writes it, which is its href: its scheme and host in lower case, a host in another script encoded, no default port, and a / after the host`
 
+/**
+ * The mark of a result's or a sitelink's URL that is the search engine's own
+ * redirect, not the page it leads to: present, and `true`, only then. Google's
+ * results pages write each link as a redirect of Google's that holds no
+ * destination, which only a request to Google reads, so a Search on `google`
+ * gives that redirect as it is, and follows none, which would ask Google once
+ * for each result. A Fetch of the URL follows the redirect to the page. Such a
+ * URL may lead to its page only for a while, and Google may answer a few such
+ * Fetches in a row from one address with a page that checks its visitor
+ * instead.
+ */
+const redirectField = described(
+  Schema.Literal(true),
+  "Present, and true, when url is the search engine's own redirect, not the page it leads to: a Fetch of url follows it to the page. Only a Search on google gives one, and such a URL may lead to its page only for a while"
+)
+
 /** A link a result shows under its own: a page of the same site the search engine picked out. */
 export const Sitelink = Schema.Struct({
   title: described(Schema.String, "The link's text"),
-  url: described(ResultUrl, `Where the link leads, unwrapped from the search engine's redirect: ${resultUrlRule}`)
+  url: described(
+    ResultUrl,
+    `Where the link leads, unwrapped from the search engine's redirect unless redirect is true: ${resultUrlRule}`
+  ),
+  redirect: Schema.optionalKey(redirectField)
 })
 export type Sitelink = typeof Sitelink.Type
 
@@ -231,12 +252,14 @@ export const SearchResult = Schema.Struct({
    * redirect, so that it is the page's own: an absolute http or https URL
    * with no user name or password, written as the URL parser writes
    * it (`ResultUrl`). A result or a sitelink whose link leads
-   * anywhere else is left out.
+   * anywhere else is left out. The one exception is a redirect that holds
+   * no destination, which `redirect` marks: the URL is then the redirect.
    */
   url: described(
     ResultUrl,
-    `The page the result leads to, unwrapped from the search engine's redirect: ${resultUrlRule}`
+    `The page the result leads to, unwrapped from the search engine's redirect unless redirect is true: ${resultUrlRule}`
   ),
+  redirect: Schema.optionalKey(redirectField),
   title: described(Schema.String, "The result's title"),
   /** The URL or the breadcrumb the page shows for the result, which can differ from `url`. */
   displayedUrl: Schema.optionalKey(described(Schema.String, "The URL or breadcrumb the results page shows")),

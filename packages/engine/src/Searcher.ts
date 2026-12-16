@@ -282,11 +282,15 @@ const isResultUrl = Schema.is(SearchResult.fields.url)
 /**
  * The destination of `link`, unwrapped by `backend`, as the URL parser
  * writes it, when that is a URL a result may give: `http` or `https`,
- * without credentials, in the form the contract holds a result's URL to.
+ * without credentials, in the form the contract holds a result's URL to;
+ * with the mark `redirect` when it is the backend's own redirect instead.
  */
 const destinationOf = (backend: SearchBackend, link: string, pageUrl: URL) => {
-  const href = backend.unwrap(link, pageUrl)?.href
-  return href !== undefined && isResultUrl(href) ? href : undefined
+  const unwrapped = backend.unwrap(link, pageUrl)
+  if (unwrapped === undefined || !isResultUrl(unwrapped.href)) return undefined
+  return backend.redirects?.(unwrapped) === true
+    ? { url: unwrapped.href, redirect: true as const }
+    : { url: unwrapped.href }
 }
 
 /**
@@ -302,22 +306,23 @@ const resultOf = (
   position: number,
   seen: Set<string>
 ): SearchResult | "nowhere" | "seen" => {
-  const url = destinationOf(backend, found.link, pageUrl)
-  if (url === undefined) return "nowhere"
+  const destination = destinationOf(backend, found.link, pageUrl)
+  if (destination === undefined) return "nowhere"
+  const { url } = destination
   if (seen.has(url)) return "seen"
   seen.add(url)
   const sitelinks: Array<Sitelink> = []
   const sitelinkUrls = new Set<string>([url])
   for (const sitelink of found.sitelinks) {
-    const sitelinkUrl = destinationOf(backend, sitelink.link, pageUrl)
-    if (sitelinkUrl === undefined || sitelinkUrls.has(sitelinkUrl)) continue
-    sitelinkUrls.add(sitelinkUrl)
-    sitelinks.push({ title: sitelink.title, url: sitelinkUrl })
+    const sitelinkDestination = destinationOf(backend, sitelink.link, pageUrl)
+    if (sitelinkDestination === undefined || sitelinkUrls.has(sitelinkDestination.url)) continue
+    sitelinkUrls.add(sitelinkDestination.url)
+    sitelinks.push({ title: sitelink.title, ...sitelinkDestination })
   }
   const [firstSitelink, ...otherSitelinks] = sitelinks
   return {
     position,
-    url,
+    ...destination,
     title: found.title,
     ...(found.displayedUrl === undefined ? {} : { displayedUrl: found.displayedUrl }),
     ...(found.siteName === undefined ? {} : { siteName: found.siteName }),

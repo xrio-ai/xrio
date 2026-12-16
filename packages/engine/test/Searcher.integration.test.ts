@@ -33,6 +33,7 @@ import { browserWith } from "./Browsers.ts"
 import { folderForWrapper } from "./BuildFolder.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
+import { googlePage } from "./GooglePages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
 import { makeFakeProxy, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
@@ -358,7 +359,8 @@ const backendPathOf = (backend: SearchBackendName, searched: string) => {
 /** A results page of `count` results in each backend's markup, as the local site serves it. */
 const pageOn: { readonly [Name in SearchBackendName]: (count: number) => string } = {
   bing: (count) => bingPage({ results: results(count) }),
-  duckduckgo: (count) => pressedForMore(count)
+  duckduckgo: (count) => pressedForMore(count),
+  google: (count) => googlePage({ results: results(count).map((result) => ({ ...result, direct: true })) })
 }
 
 /** A refusal that asks for a CAPTCHA, as a search engine shows one to a client it does not trust. */

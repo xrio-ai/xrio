@@ -2,6 +2,7 @@
 import type { SearchBackendName } from "xrio-contract"
 import { bing } from "./Bing.ts"
 import { duckDuckGo } from "./DuckDuckGo.ts"
+import { google } from "./Google.ts"
 import type { SearchBackend } from "./SearchBackend.ts"
 
 /**
@@ -10,12 +11,14 @@ import type { SearchBackend } from "./SearchBackend.ts"
  */
 export const backends: { readonly [Name in SearchBackendName]: SearchBackend & { readonly name: Name } } = {
   bing,
-  duckduckgo: duckDuckGo
+  duckduckgo: duckDuckGo,
+  google
 }
 
 /**
  * The backends a Search takes when neither its request nor the Engine's
- * setting names one, in the order it takes them: the first, and the second
+ * setting names one, in the order it takes them, which leave out `google`,
+ * searched only when named: the first, and the second
  * once, when the first's site refuses the Search, its results page twice
  * does not answer the query, it cannot read that page as a browser builds
  * it, or the site's limits, as a refusal's `Retry-After`, hold that page

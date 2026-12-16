@@ -29,6 +29,7 @@ import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
 import { duckDuckGoPage } from "./DuckDuckGoPages.ts"
+import { googlePage, tokenRedirectUrl } from "./GooglePages.ts"
 import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
 
 /**
@@ -334,6 +335,53 @@ describe("The results a page adds", () => {
     assert.deepStrictEqual(added.returned.map((result) => result.url), results(5).map((result) => result.url))
     // Each of the five results' link and its sitelink, and none of the five after them.
     assert.strictEqual(unwrapped.length, 10)
+  })
+
+  it("gives a link that is the backend's own redirect as it is, marked as one, and every other link unmarked", () => {
+    const pageUrl = new URL("https://www.google.com/search?q=night+trains")
+    const read = backends.google.read({
+      html: googlePage({
+        results: [
+          {
+            title: "Redirected",
+            url: "https://example.com/1",
+            sitelinks: [{ title: "Fares", url: "https://example.com/fares" }, {
+              title: "Map",
+              url: "https://example.com/map",
+              direct: true
+            }]
+          },
+          { title: "Direct", url: "https://example.com/2", direct: true }
+        ]
+      }),
+      url: pageUrl,
+      scripting: true,
+      scripts: []
+    }, { query: "night trains", page: 0 })
+    if (Result.isFailure(read) || read.success._tag !== "Results") return assert.fail("a page of results")
+    const { returned } = Searcher.resultsAdded(backends.google, read.success.results, pageUrl, {
+      seen: new Set(),
+      count: 0,
+      wanted: 10
+    })
+    assert.deepStrictEqual(returned.map(({ redirect, sitelinks, url }) => ({ url, redirect, sitelinks })), [
+      {
+        url: tokenRedirectUrl("https://example.com/1"),
+        redirect: true,
+        sitelinks: [
+          { title: "Fares", url: tokenRedirectUrl("https://example.com/fares"), redirect: true },
+          { title: "Map", url: "https://example.com/map" }
+        ]
+      },
+      { url: "https://example.com/2", redirect: undefined, sitelinks: undefined }
+    ])
+    // The mark is absent, not false, on a backend whose links all hold their destination.
+    const bing = Searcher.resultsAdded(backends.bing, results(2).map((result) => ({
+      title: result.title,
+      link: result.url,
+      sitelinks: []
+    })), new URL("https://www.bing.com/search?q=night+trains"), { seen: new Set(), count: 0, wanted: 2 })
+    for (const result of bing.returned) assert.notProperty(result, "redirect")
   })
 })
 
@@ -1923,7 +1971,9 @@ describe("Searcher's page read as the server sent it", () => {
 /** Each backend's results page as a stand-in writes it, with `shown`, and a link to a next page where it has one. */
 const pageWriters: { readonly [Name in SearchBackendName]: (shown: ReadonlyArray<ShownResult>) => string } = {
   bing: (shown) => bingPage({ results: shown, next: true }),
-  duckduckgo: (shown) => duckDuckGoPage({ results: shown })
+  duckduckgo: (shown) => duckDuckGoPage({ results: shown }),
+  // Its results as the engine writes them for a browser that gets each page's own link.
+  google: (shown) => googlePage({ results: shown.map((result) => ({ ...result, direct: true })), next: true })
 }
 
 /** The backend whose results page `request` asks for, by its host. */

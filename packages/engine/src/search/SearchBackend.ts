@@ -191,4 +191,11 @@ export interface SearchBackendParts {
    * read as a URL, or a redirect link whose destination cannot.
    */
   readonly unwrap: (href: string, pageUrl: URL) => URL | undefined
+  /**
+   * Whether `url`, as `unwrap` gives it, is the search engine's own redirect
+   * rather than the page it leads to, which a result then gives as it is,
+   * marked as one: for a link of the engine's that holds no destination, which
+   * only a request to the engine would read. Never, if not given.
+   */
+  readonly redirects?: (url: URL) => boolean
 }

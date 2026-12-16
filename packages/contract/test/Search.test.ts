@@ -123,14 +123,14 @@ describe("SearchRequest", () => {
       })
   )
 
-  it("names two backends, bing and duckduckgo", () => {
-    assert.deepStrictEqual(SearchBackendName.literals, ["bing", "duckduckgo"])
+  it("names three backends, bing, duckduckgo and google", () => {
+    assert.deepStrictEqual(SearchBackendName.literals, ["bing", "duckduckgo", "google"])
   })
 
-  it.effect("refuses google as it refuses any name it does not list, in the same words", () =>
+  it.effect("refuses a name it does not list, in the same words as any other", () =>
     Effect.gen(function*() {
       assert.strictEqual(
-        yield* refusal({ query: "q", backend: "google" }),
+        yield* refusal({ query: "q", backend: "yahoo" }),
         yield* refusal({ query: "q", backend: "altavista" })
       )
     }))
