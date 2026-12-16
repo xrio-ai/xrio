@@ -2448,13 +2448,15 @@ describe("these tests' eventually", () => {
     }))
 
   // On Windows, where a pause of 5 ms takes about 15 ms, its default wait is
-  // past what 1,000 looks take there, the count it once gave up after.
+  // past what 1,000 looks take there, the count it once gave up after. The
+  // case may take as long as that wait, whatever limit the run gives others.
   it.live.runIf(process.platform === "win32")(
     "waits past 1,000 looks on Windows, for one that holds on the next 100",
     () =>
       Effect.gen(function*() {
         let looks = 0
         yield* eventually(() => ++looks > 1_100, "a condition that holds on its 1,101st look")
-      })
+      }),
+    waitLimit + 10_000
   )
 })
