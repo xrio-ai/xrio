@@ -404,14 +404,20 @@ export class SessionPool extends Context.Service<SessionPool, {
    */
   readonly lastBrowserCheck: Effect.Effect<BrowserCheck | undefined>
   /**
-   * Why a browser of the pool's was replaced for its network service, when
-   * one was at `since` or later, on the monotonic clock, or is found so by
-   * an ask a request started (`Session.checkNetworkService`), which this
-   * waits for: so that a caller whose own time ran out while such an ask
-   * was under way, as a Search's, can tell the browser's stall from the
-   * site's silence. Undefined when none was.
+   * Asks the network service of each running browser of one kind, headed
+   * or headless, as `Session.checkNetworkService` asks a Session's: joining
+   * an ask of a browser already under way, or starting one in a fiber of the
+   * pool's, which the caller only waits for. Gives why, when one of them did
+   * not answer, or a browser of that kind was replaced for its network
+   * service at `since` or later, on the monotonic clock; undefined when
+   * neither. For a caller whose own time ran out before its page's Fetch
+   * could ask, as a Search's at its deadline, so that it can tell the stall
+   * of the browser its pages run in from the site's silence, and never
+   * blames that on another kind's browser.
    */
-  readonly networkServiceStalledSince: (since: Monotonic.Moment) => Effect.Effect<string | undefined>
+  readonly checkNetworkServiceOf: (
+    options: { readonly headed: boolean; readonly since: Monotonic.Moment }
+  ) => Effect.Effect<string | undefined>
   /**
    * A Fresh Session: its own BrowserContext, behind its own port
    * on the Relay, with its Exit IP checked and its timezone taken
@@ -1290,16 +1296,33 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
    * Where new Sessions of one kind, headless or headed, go: the browser of
    * that kind that takes them, until it is retired or closed, when the next
    * such Session launches another, and the lock under which concurrent
-   * Sessions wait for that launch.
+   * Sessions wait for that launch. With every browser of that kind not yet
+   * closing, retired ones too, whose open Sessions still load pages, and the
+   * last of them replaced for its network service, when and why, as
+   * `checkNetworkServiceOf` reads them.
    */
   interface BrowserSlot {
     readonly headed: boolean
     current: Running | undefined
     readonly launching: Semaphore.Semaphore
+    readonly running: Set<Running>
+    lastNetworkServiceStall: { readonly at: Monotonic.Moment; readonly reason: string } | undefined
   }
   const slots: { readonly headless: BrowserSlot; readonly headed: BrowserSlot } = {
-    headless: { headed: false, current: undefined, launching: yield* Semaphore.make(1) },
-    headed: { headed: true, current: undefined, launching: yield* Semaphore.make(1) }
+    headless: {
+      headed: false,
+      current: undefined,
+      launching: yield* Semaphore.make(1),
+      running: new Set(),
+      lastNetworkServiceStall: undefined
+    },
+    headed: {
+      headed: true,
+      current: undefined,
+      launching: yield* Semaphore.make(1),
+      running: new Set(),
+      lastNetworkServiceStall: undefined
+    }
   }
 
   /**
@@ -1311,6 +1334,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     if (browser.closing) return
     browser.closing = true
     if (browser.slot.current === browser) browser.slot.current = undefined
+    browser.slot.running.delete(browser)
     yield* Scope.close(browser.scope, Exit.void).pipe(inPool, Effect.forkIn(owner))
   })
 
@@ -1327,10 +1351,6 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   // The last check of any browser, as `lastBrowserCheck` gives it.
   let lastCheck: BrowserCheck | undefined
-  // The last browser replaced for its network service, as `networkServiceStalledSince` reads it, and the asks of
-  // browsers' network services requests started, while they are under way.
-  let lastNetworkServiceStall: { readonly at: Monotonic.Moment; readonly reason: string } | undefined
-  const rechecks = new Set<Deferred.Deferred<NetworkServiceCheck>>()
   const recordCheck = (browser: Running, result: BrowserCheckResult) =>
     Effect.map(Clock.currentTimeMillis, (at) => {
       lastCheck = { at, headed: browser.slot.headed, result }
@@ -1352,7 +1372,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       BrowserHealth.unansweredReason(waitedMs)
     }`
     browser.stoppedAnswering = reason
-    if (unanswered === "networkService") lastNetworkServiceStall = { at: yield* Monotonic.now, reason }
+    if (unanswered === "networkService") browser.slot.lastNetworkServiceStall = { at: yield* Monotonic.now, reason }
     yield* Effect.logWarning(
       unanswered === "browser"
         ? "The browser stopped answering; replacing it and discarding its Sessions"
@@ -1425,15 +1445,14 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     if (browser.stoppedAnswering !== undefined || browser.closing) return checkedBefore(browser)
     const underWay = browser.recheck
     if (underWay !== undefined) return yield* Deferred.await(underWay)
-    const asked = yield* Deferred.make<NetworkServiceCheck>()
+    // Made and set in one step, so that a request asking meanwhile joins it.
+    const asked = Deferred.makeUnsafe<NetworkServiceCheck>()
     browser.recheck = asked
-    rechecks.add(asked)
     yield* recheck(browser).pipe(
       Effect.onExit((exit) =>
         Effect.andThen(
           Effect.sync(() => {
             if (browser.recheck === asked) browser.recheck = undefined
-            rechecks.delete(asked)
           }),
           Deferred.done(asked, exit)
         )
@@ -1444,14 +1463,14 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     return yield* Deferred.await(asked)
   })
 
-  const networkServiceStalledSince = Effect.fn("SessionPool.networkServiceStalledSince")(
-    function*(since: Monotonic.Moment) {
-      const underWay = yield* Effect.forEach([...rechecks], (asked) => Deferred.await(asked))
-      const found = underWay.find((checked) => checked._tag === "Unanswered")
+  const checkNetworkServiceOf = Effect.fn("SessionPool.checkNetworkServiceOf")(
+    function*({ headed, since }: { readonly headed: boolean; readonly since: Monotonic.Moment }) {
+      const slot = headed ? slots.headed : slots.headless
+      const checked = yield* Effect.forEach([...slot.running], checkNetworkService, { concurrency: "unbounded" })
+      const found = checked.find((check) => check._tag === "Unanswered")
       if (found?._tag === "Unanswered") return found.reason
-      return lastNetworkServiceStall !== undefined && lastNetworkServiceStall.at >= since
-        ? lastNetworkServiceStall.reason
-        : undefined
+      const last = slot.lastNetworkServiceStall
+      return last !== undefined && last.at >= since ? last.reason : undefined
     }
   )
 
@@ -1517,6 +1536,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         recheck: undefined
       })
       slot.current = browser
+      slot.running.add(browser)
       // Owned by the pool, so that closing the browser's scope never
       // interrupts the fiber doing its cleanup.
       yield* browser.connection.closed.pipe(
@@ -1880,7 +1900,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   return SessionPool.of({
     lastBrowserCheck: Effect.sync(() => lastCheck),
-    networkServiceStalledSince,
+    checkNetworkServiceOf,
     xrioBrowser,
     browserVersion,
     browserProduct,

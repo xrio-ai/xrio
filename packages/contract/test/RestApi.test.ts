@@ -219,6 +219,12 @@ describe("RestApi", () => {
     )
     assert.include(
       describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "timeoutMs"),
+      "A Search still running then ends with timeout, but for one with a results page still unanswered whose "
+        + "browser's network service, asked then, does not answer, or was replaced for not answering during the "
+        + "Search: that one ends with internal"
+    )
+    assert.include(
+      describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "timeoutMs"),
       "With 10 seconds or more, the Fetch of a first page read first as the server sends it, in http mode, is given "
         + "at most a fifth of the Search's time, and the page is read after it"
     )

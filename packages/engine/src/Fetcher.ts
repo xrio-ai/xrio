@@ -808,28 +808,51 @@ export const recordWithin = Effect.fn("Fetcher.recordWithin")(function*(
   deadline: Monotonic.Moment,
   recordings: Recordings
 ) {
+  yield* recordOnceAsked(Effect.succeed(true), recording, deadline, recordings)
+})
+
+/**
+ * `recordWithin`, for a `recording` that runs only once `asked` has given
+ * `true`, as an attempt's that got no answer at all does once its browser's
+ * network service has answered: `asked` runs first among `recordings`, which
+ * the attempt does not wait for, and the recording comes when it has
+ * answered, so that its cut counts from then, and a slow answer of `asked`
+ * takes none of the time a late recording is given. A failure of `asked`
+ * records nothing, and is logged as the recording's would be.
+ */
+export const recordOnceAsked = Effect.fn("Fetcher.recordOnceAsked")(function*(
+  asked: Effect.Effect<boolean>,
+  recording: Effect.Effect<void, PlaybookFailed>,
+  deadline: Monotonic.Moment,
+  recordings: Recordings
+) {
   const pageCut = Monotonic.at(deadline - keptForAnswerMs)
-  const comes = yield* Monotonic.now
-  const late = comes >= pageCut
-  const cut = late ? Monotonic.after(comes, lateRecordingMs) : pageCut
-  const lockedOut = late ? lateCutBeforeRecorded : cutBeforeRecorded
+  // The recording, as it comes once `asked` has answered.
+  const comes = Effect.gen(function*() {
+    const now = yield* Monotonic.now
+    const late = now >= pageCut
+    const cut = late ? Monotonic.after(now, lateRecordingMs) : pageCut
+    const lockedOut = late ? lateCutBeforeRecorded : cutBeforeRecorded
+    yield* recording.pipe(
+      // A lock's failure at the cut is the cut's: the lock's wait for the
+      // recording ends there. Any other failure keeps its reason.
+      Effect.catchTag(
+        "PlaybookFailed",
+        (error) =>
+          Effect.flatMap(
+            Monotonic.now,
+            (failedAt) => logUnlearned(error.locked === true && failedAt >= cut ? lockedOut : error.reason)
+          )
+      ),
+      Effect.provideService(CurrentLockCutoff, cut)
+    )
+  })
   // A refusal is logged in the same uninterruptible step as the refusal, so
   // that no stop of the caller drops its warning.
   yield* Effect.uninterruptible(Effect.tap(
     recordings.start(
-      recording.pipe(
-        // A lock's failure at the cut is the cut's: the lock's wait for the
-        // recording ends there. Any other failure keeps its reason.
-        Effect.catchTag(
-          "PlaybookFailed",
-          (error) =>
-            Effect.flatMap(
-              Monotonic.now,
-              (now) => logUnlearned(error.locked === true && now >= cut ? lockedOut : error.reason)
-            )
-        ),
-        Effect.catchCause((cause) => logUnlearned("the recording failed", cause)),
-        Effect.provideService(CurrentLockCutoff, cut)
+      Effect.flatMap(asked, (go) => go ? comes : Effect.void).pipe(
+        Effect.catchCause((cause) => logUnlearned("the recording failed", cause))
       )
     ),
     (started) => started ? Effect.void : logUnlearned(closedBeforeRecorded)
@@ -4755,7 +4778,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * or, for one that comes later, after `lateRecordingMs` from then, and the
    * attempt does not wait for it (`recordWithin`). A page that got no answer
    * at all is learned only once the network service of `session`'s browser
-   * has answered (`Session.checkNetworkService`): one that stopped serving
+   * has answered (`Session.checkNetworkService`), its recording's time
+   * counted from that answer (`recordOnceAsked`): one that stopped serving
    * gives every Site's page that silence, which is the Engine's, and counts
    * against no Site.
    */
@@ -4786,11 +4810,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
       yield* recordWithin(record, deadline, recordings)
       return
     }
-    yield* recordWithin(
+    yield* recordOnceAsked(
       Effect.flatMap(session.checkNetworkService, (checked) =>
         checked._tag === "Answered"
-          ? Effect.andThen(Telemetry.recordAttempt({ site, mode, verdict }), record)
-          : Effect.void),
+          ? Effect.as(Telemetry.recordAttempt({ site, mode, verdict }), true)
+          : Effect.succeed(false)),
+      record,
       deadline,
       recordings
     )

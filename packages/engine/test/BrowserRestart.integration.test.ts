@@ -16,12 +16,14 @@ import * as Fetcher from "../src/Fetcher.ts"
 import { personaLibraryFolder } from "../src/Files.ts"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
+import * as Monotonic from "../src/Monotonic.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as Playbook from "../src/Playbook.ts"
 import * as Relay from "../src/Relay.ts"
 import * as Searcher from "../src/Searcher.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
+import { bingPage } from "./BingPages.ts"
 import { page } from "./BlockSite.ts"
 import { browserDirectory, isXrioBrowser } from "./Browsers.ts"
 import { folderForWrapper } from "./BuildFolder.ts"
@@ -556,6 +558,13 @@ const headlessAttempts = (host: string) =>
     return hostSite === undefined ? 0 : (yield* playbooks.show(hostSite)).modes.headless?.attempts ?? 0
   })
 
+/** Ten results on example.com, as a results page shows them. */
+const tenResults = Array.from({ length: 10 }, (_, index) => ({
+  title: `River ${index + 1}`,
+  url: `https://example.com/rivers/${index + 1}`,
+  snippet: `About rivers, ${index + 1}.`
+}))
+
 /** A Fetch of `url` within `timeoutMs`, by the Engine's Fetcher. */
 const fetchWithin = (url: string, timeoutMs: number) =>
   Effect.gen(function*() {
@@ -622,10 +631,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("The Engine's browser l
       })
   )
 
-  // A Search's results page whose Fetch asks the network service once its own
-  // time has run out, which the Search's deadline cuts short.
+  // A Search's results page whose Fetch asks the network service only once its
+  // own time has run out: a page that starts late in the Search is given the
+  // least time a Fetch takes, which the Search's deadline cuts short before
+  // the Fetch asks, so the Search asks itself, of the headless browsers its
+  // pages run in, and of no headed one.
   it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
-    "fails a Search whose browser's network service stopped with the Engine's own error, within its time and the recheck",
+    "fails a Search whose browser's network service stopped before a late page with the Engine's own error, within its time and the recheck, and finds no stall in the headed browsers",
     () =>
       Effect.gen(function*() {
         const { origin } = yield* site
@@ -633,27 +645,58 @@ layer(NodeServices.layer, { excludeTestServices: true })("The Engine's browser l
         yield* Effect.gen(function*() {
           const pool = yield* SessionPool.SessionPool
           const fetcher = yield* Fetcher.Fetcher
-          // Every results page from the local site, whose pages the stopped service loads none of.
+          const timeoutMs = 5_000
+          let asked = 0
+          // The first results page answers 4.5 seconds in, with a page of 10
+          // results and a next one; every later one is fetched from the local
+          // site, whose pages the stopped service loads none of.
           const searcher = yield* Searcher.make(
-            (fetched, options) =>
-              fetcher.fetch(
-                Schema.decodeSync(FetchRequest)({
-                  ...Schema.encodeSync(FetchRequest)(fetched),
-                  url: `${origin}/article`
-                }),
-                options
-              ),
+            (fetched, options) => {
+              asked++
+              if (asked > 1) {
+                return fetcher.fetch(
+                  Schema.decodeSync(FetchRequest)({
+                    ...Schema.encodeSync(FetchRequest)(fetched),
+                    url: `${origin}/article`
+                  }),
+                  options
+                )
+              }
+              return Effect.as(Effect.sleep("4500 millis"), {
+                data: { url: fetched.url, rawHtml: bingPage({ results: tenResults, next: true }) },
+                meta: {
+                  requestId: "first page",
+                  status: 200,
+                  verdict: "ok" as const,
+                  mode: fetched.mode === "http" ? "http" as const : "headless" as const,
+                  session: { id: "first page's Session", os: machine },
+                  cached: false,
+                  attempts: 1,
+                  timingsMs: { total: 4_500 },
+                  cost: { bytes: 1_000, browserMs: 10, price: 0 }
+                }
+              })
+            },
             {},
-            pool.networkServiceStalledSince
+            pool.checkNetworkServiceOf
           )
           yield* stopNetworkService(pool)
-          const timeoutMs = 5_000
+          const since = yield* Monotonic.now
           const startedAt = yield* Clock.currentTimeMillis
-          const failed = yield* Effect.flip(searcher.search(new SearchRequest({ query: "rivers", timeoutMs })))
+          const failed = yield* Effect.flip(
+            searcher.search(new SearchRequest({ query: "rivers", backend: "bing", limit: 20, timeoutMs }))
+          )
           const tookMs = (yield* Clock.currentTimeMillis) - startedAt
+          assert.isAbove(asked, 1, "a page came after the first")
           assert.strictEqual(failed._tag, "Internal")
           assert.match(failed._tag === "Internal" ? failed.message : "", stalled)
           assert.isBelow(tookMs, timeoutMs + Duration.toMillis(networkServiceRecheck) + 1_000)
+          // The stall was the headless browser's: the headed ones had none.
+          assert.isUndefined(yield* pool.checkNetworkServiceOf({ headed: true, since }))
+          assert.match(
+            (yield* pool.checkNetworkServiceOf({ headed: false, since })) ?? "",
+            /network service did not answer/
+          )
           assert.include((yield* fetchWithin(`${origin}/article`, 10_000)).data.markdown ?? "", "Rivers of Europe")
         }).pipe(Effect.provide(engine))
       })
