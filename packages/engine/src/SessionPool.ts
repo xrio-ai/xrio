@@ -18,6 +18,7 @@ import {
 import {
   Clock,
   Context,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -40,6 +41,7 @@ import { countryCodeOf } from "./Country.ts"
 import * as ExitIp from "./ExitIp.ts"
 import { besideBuild, buildFileName, buildLibraryName, personaLibraryFolder } from "./Files.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
+import * as Monotonic from "./Monotonic.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
 import {
   drawDevice,
@@ -289,9 +291,13 @@ export interface Session extends SessionUsage {
    * every Session's page that silence, which only its own answer tells from
    * the site's. One that does not answer has its browser replaced at once,
    * as the periodic check does (`BrowserHealth.check`), its open Sessions
-   * failing. It can be asked after the Session has closed, while its browser
-   * runs; a browser closed for another reason, as its connection ending,
-   * gives `Answered`, since its pages failed by themselves.
+   * failing. Requests that ask while an ask of the same browser is under
+   * way wait for that one, which runs in a fiber of the pool's, so that a
+   * caller that stops waiting, as a Search whose time runs out, stops
+   * neither the ask nor the replacement. It can be asked after the Session
+   * has closed, while its browser runs; a browser closed for another reason,
+   * as its connection ending, gives `Answered`, since its pages failed by
+   * themselves.
    */
   readonly checkNetworkService: Effect.Effect<NetworkServiceCheck>
 }
@@ -397,6 +403,15 @@ export class SessionPool extends Context.Service<SessionPool, {
    * answer.
    */
   readonly lastBrowserCheck: Effect.Effect<BrowserCheck | undefined>
+  /**
+   * Why a browser of the pool's was replaced for its network service, when
+   * one was at `since` or later, on the monotonic clock, or is found so by
+   * an ask a request started (`Session.checkNetworkService`), which this
+   * waits for: so that a caller whose own time ran out while such an ask
+   * was under way, as a Search's, can tell the browser's stall from the
+   * site's silence. Undefined when none was.
+   */
+  readonly networkServiceStalledSince: (since: Monotonic.Moment) => Effect.Effect<string | undefined>
   /**
    * A Fresh Session: its own BrowserContext, behind its own port
    * on the Relay, with its Exit IP checked and its timezone taken
@@ -1267,6 +1282,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     closing: boolean
     /** Why it was replaced, when it, or its network service, did not answer a check. */
     stoppedAnswering: string | undefined
+    /** The ask of its network service a request started (`checkNetworkService`), while it is under way. */
+    recheck: Deferred.Deferred<NetworkServiceCheck> | undefined
   }
 
   /**
@@ -1310,6 +1327,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   // The last check of any browser, as `lastBrowserCheck` gives it.
   let lastCheck: BrowserCheck | undefined
+  // The last browser replaced for its network service, as `networkServiceStalledSince` reads it, and the asks of
+  // browsers' network services requests started, while they are under way.
+  let lastNetworkServiceStall: { readonly at: Monotonic.Moment; readonly reason: string } | undefined
+  const rechecks = new Set<Deferred.Deferred<NetworkServiceCheck>>()
   const recordCheck = (browser: Running, result: BrowserCheckResult) =>
     Effect.map(Clock.currentTimeMillis, (at) => {
       lastCheck = { at, headed: browser.slot.headed, result }
@@ -1331,6 +1352,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       BrowserHealth.unansweredReason(waitedMs)
     }`
     browser.stoppedAnswering = reason
+    if (unanswered === "networkService") lastNetworkServiceStall = { at: yield* Monotonic.now, reason }
     yield* Effect.logWarning(
       unanswered === "browser"
         ? "The browser stopped answering; replacing it and discarding its Sessions"
@@ -1369,25 +1391,69 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       })
     )
 
-  /** `Session.checkNetworkService` for a Session of `browser`. */
-  const checkNetworkService = Effect.fn("SessionPool.checkNetworkService")(function*(browser: Running) {
-    if (browser.stoppedAnswering !== undefined) {
-      return { _tag: "Unanswered", reason: browser.stoppedAnswering } satisfies NetworkServiceCheck
-    }
-    if (browser.closing) return { _tag: "Answered" } satisfies NetworkServiceCheck
+  /** What `browser` was replaced for, as `NetworkServiceCheck` gives it, or else that it answered. */
+  const checkedBefore = (browser: Running): NetworkServiceCheck =>
+    browser.stoppedAnswering === undefined
+      ? { _tag: "Answered" }
+      : { _tag: "Unanswered", reason: browser.stoppedAnswering }
+
+  /**
+   * One ask of `browser`'s network service, within
+   * `BrowserHealth.networkServiceRecheck`, the browser replaced when it does
+   * not answer. A connection that closes meanwhile gives what the browser
+   * was replaced for, as when another check found its network service
+   * stuck first and abandoned it, or else `Answered`.
+   */
+  const recheck = Effect.fn("SessionPool.recheck")(function*(browser: Running) {
     const { answer, waitedMs } = yield* BrowserHealth.recheckNetworkService(browser.connection)
-    if (answer === "disconnected") return { _tag: "Answered" } satisfies NetworkServiceCheck
+    if (answer === "disconnected") return checkedBefore(browser)
     if (answer === "answered") {
       yield* recordCheck(browser, "answered")
       return { _tag: "Answered" } satisfies NetworkServiceCheck
     }
     yield* recordCheck(browser, "networkServiceUnanswered")
     yield* replaceUnanswered(browser, "networkService", waitedMs)
-    return {
-      _tag: "Unanswered",
-      reason: browser.stoppedAnswering ?? "The browser's network service did not answer"
-    } satisfies NetworkServiceCheck
+    return checkedBefore(browser)
   })
+
+  /**
+   * `Session.checkNetworkService` for a Session of `browser`: the ask under
+   * way, if one is, or a new one in a fiber of the pool's, which the
+   * Session's caller only waits for.
+   */
+  const checkNetworkService = Effect.fn("SessionPool.checkNetworkService")(function*(browser: Running) {
+    if (browser.stoppedAnswering !== undefined || browser.closing) return checkedBefore(browser)
+    const underWay = browser.recheck
+    if (underWay !== undefined) return yield* Deferred.await(underWay)
+    const asked = yield* Deferred.make<NetworkServiceCheck>()
+    browser.recheck = asked
+    rechecks.add(asked)
+    yield* recheck(browser).pipe(
+      Effect.onExit((exit) =>
+        Effect.andThen(
+          Effect.sync(() => {
+            if (browser.recheck === asked) browser.recheck = undefined
+            rechecks.delete(asked)
+          }),
+          Deferred.done(asked, exit)
+        )
+      ),
+      inPool,
+      Effect.forkIn(owner)
+    )
+    return yield* Deferred.await(asked)
+  })
+
+  const networkServiceStalledSince = Effect.fn("SessionPool.networkServiceStalledSince")(
+    function*(since: Monotonic.Moment) {
+      const underWay = yield* Effect.forEach([...rechecks], (asked) => Deferred.await(asked))
+      const found = underWay.find((checked) => checked._tag === "Unanswered")
+      if (found?._tag === "Unanswered") return found.reason
+      return lastNetworkServiceStall !== undefined && lastNetworkServiceStall.at >= since
+        ? lastNetworkServiceStall.reason
+        : undefined
+    }
+  )
 
   /**
    * The browser of `slot` that takes new Sessions, launched if there is
@@ -1447,7 +1513,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         served: 0,
         retired: false,
         closing: false,
-        stoppedAnswering: undefined
+        stoppedAnswering: undefined,
+        recheck: undefined
       })
       slot.current = browser
       // Owned by the pool, so that closing the browser's scope never
@@ -1813,6 +1880,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   return SessionPool.of({
     lastBrowserCheck: Effect.sync(() => lastCheck),
+    networkServiceStalledSince,
     xrioBrowser,
     browserVersion,
     browserProduct,

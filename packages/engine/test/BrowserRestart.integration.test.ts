@@ -9,7 +9,7 @@ import { startOf } from "@xrio-ai/driver/test/Processes"
 import { Clock, Duration, Effect, Exit, Fiber, FileSystem, Layer, Logger, Path, Schedule, Schema, Scope } from "effect"
 import { spawnSync } from "node:child_process"
 import { createServer, type Socket } from "node:net"
-import { FetchRequest } from "xrio-contract"
+import { FetchRequest, SearchRequest } from "xrio-contract"
 import { type BrowserLimitsSettings, networkServiceRecheck } from "../src/BrowserHealth.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
@@ -17,8 +17,11 @@ import { personaLibraryFolder } from "../src/Files.ts"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
+import * as Playbook from "../src/Playbook.ts"
 import * as Relay from "../src/Relay.ts"
+import * as Searcher from "../src/Searcher.ts"
 import * as SessionPool from "../src/SessionPool.ts"
+import * as Site from "../src/Site.ts"
 import { page } from "./BlockSite.ts"
 import { browserDirectory, isXrioBrowser } from "./Browsers.ts"
 import { folderForWrapper } from "./BuildFolder.ts"
@@ -307,10 +310,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool's browser 
   // keeps for it. One the proxy resets, as the Relay resets one it refuses,
   // left a build of Xrio Browser's network service reading that connection's
   // end again and again, so that it loaded no page of any Session while the
-  // browser answered every other check. Whether or not the browser does, the
-  // pool serves the next Session within its check's time.
+  // browser answered every other check. Whether or not the browser does, a
+  // Session opened once one check's interval and time have passed loads its
+  // page, in the time the page's navigation is given.
   it.effect.skipIf(executablePath === undefined)(
-    "serves the next Sessions within its check's time after a proxy resets a page's WebRTC UDP",
+    "serves the next Sessions after a proxy resets a page's WebRTC UDP, once its check's time has passed",
     () =>
       withLog((logged) =>
         Effect.gen(function*() {
@@ -330,7 +334,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool's browser 
           yield* eventually(() => proxy.reset.some((line) => line.includes("/.well-known/masque/udp/")), "10 seconds")
           // One interval and a check's time for a check to find the network
           // service stuck, if it is, with a second's leeway for a loaded
-          // machine: by then the next Session loads its page.
+          // machine: a Session opened then loads its page.
           yield* Effect.sleep(checkIntervalMs + answerTimeoutMs + 1_000)
           const next = yield* pool.fresh({ os: machine })
           assert.isTrue(yield* loads(next, origin))
@@ -522,6 +526,36 @@ const engineOn = (origin: string, browserLimits: BrowserLimitsSettings) =>
     })
   })
 
+/**
+ * Stops the network service of the browser `pool` gives Sessions to now
+ * (SIGSTOP), which then answers nothing while the browser answers.
+ */
+const stopNetworkService = (pool: SessionPool.SessionPool["Service"]) =>
+  Effect.gen(function*() {
+    const { connection } = (yield* pool.fresh({ os: machine })).browserContext
+    const browser = yield* browserProcess(connection)
+    const network = networkServiceOf(browser.id)
+    assert.isDefined(network, "the browser runs its network service in a process of its own")
+    assert.isTrue(
+      signalDescendant(network?.id ?? 0, { ancestor: browser.id, started: network?.started }, "SIGSTOP"),
+      "the network service is the browser's child of that start"
+    )
+  })
+
+/** The error of a request the Engine could not serve for its browser's stopped network service. */
+const stalled =
+  /^The Engine's browser stopped loading pages, whatever their site: The browser's network service did not answer in the \d+ ms its check waited\. It is replaced/
+
+/** How many attempts `host`'s Playbook has in headless, a moment after the last request, which its recording follows. */
+const headlessAttempts = (host: string) =>
+  Effect.gen(function*() {
+    yield* Effect.sleep("500 millis")
+    const playbooks = yield* Playbook.Playbooks
+    const hostSite = Site.ofHost(host)
+    assert.isDefined(hostSite)
+    return hostSite === undefined ? 0 : (yield* playbooks.show(hostSite)).modes.headless?.attempts ?? 0
+  })
+
 /** A Fetch of `url` within `timeoutMs`, by the Engine's Fetcher. */
 const fetchWithin = (url: string, timeoutMs: number) =>
   Effect.gen(function*() {
@@ -554,34 +588,72 @@ layer(NodeServices.layer, { excludeTestServices: true })("The Engine's browser l
   // silence of a site that does not answer, which only its own answer tells
   // apart. The periodic check is far off, so that the Fetch alone finds it.
   it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
-    "fails a Fetch whose network service stopped with the Engine's own error, within its time and the recheck, and serves the next on a new browser",
+    "fails overlapping Fetches of two Sites whose network service stopped with the Engine's own error, within their time and the recheck, counts neither in a Playbook, and serves the next on a new browser",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const elsewhere = origin.replace("127.0.0.1", "localhost")
+        const engine = yield* engineOn(origin, { checkIntervalMs: 600_000 })
+        yield* Effect.gen(function*() {
+          const pool = yield* SessionPool.SessionPool
+          assert.include((yield* fetchWithin(`${origin}/article`, 10_000)).data.markdown ?? "", "Rivers of Europe")
+          assert.strictEqual(yield* headlessAttempts("127.0.0.1"), 1)
+          yield* stopNetworkService(pool)
+          const timeoutMs = 5_000
+          const startedAt = yield* Clock.currentTimeMillis
+          // Both reach their pages' end together, so both ask the network service while one ask is under way.
+          const failures = yield* Effect.all(
+            [`${origin}/article`, `${elsewhere}/article`].map((url) => Effect.flip(fetchWithin(url, timeoutMs))),
+            { concurrency: "unbounded" }
+          )
+          const tookMs = (yield* Clock.currentTimeMillis) - startedAt
+          for (const failed of failures) {
+            assert.strictEqual(failed._tag, "Internal")
+            assert.match(failed._tag === "Internal" ? failed.message : "", stalled)
+          }
+          // Their own time and the recheck's, with a second's leeway for a loaded machine.
+          assert.isBelow(tookMs, timeoutMs + Duration.toMillis(networkServiceRecheck) + 1_000)
+          assert.strictEqual((yield* pool.lastBrowserCheck)?.result, "networkServiceUnanswered")
+          // The stall was the Engine's: neither Site's Playbook counts it.
+          assert.strictEqual(yield* headlessAttempts("127.0.0.1"), 1)
+          assert.strictEqual(yield* headlessAttempts("localhost"), 0)
+          assert.include((yield* fetchWithin(`${origin}/article`, 10_000)).data.markdown ?? "", "Rivers of Europe")
+        }).pipe(Effect.provide(engine))
+      })
+  )
+
+  // A Search's results page whose Fetch asks the network service once its own
+  // time has run out, which the Search's deadline cuts short.
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "fails a Search whose browser's network service stopped with the Engine's own error, within its time and the recheck",
     () =>
       Effect.gen(function*() {
         const { origin } = yield* site
         const engine = yield* engineOn(origin, { checkIntervalMs: 600_000 })
         yield* Effect.gen(function*() {
           const pool = yield* SessionPool.SessionPool
-          assert.include((yield* fetchWithin(`${origin}/article`, 10_000)).data.markdown ?? "", "Rivers of Europe")
-          const { connection } = (yield* pool.fresh({ os: machine })).browserContext
-          const browser = yield* browserProcess(connection)
-          const network = networkServiceOf(browser.id)
-          assert.isDefined(network, "the browser runs its network service in a process of its own")
-          assert.isTrue(
-            signalDescendant(network?.id ?? 0, { ancestor: browser.id, started: network?.started }, "SIGSTOP"),
-            "the network service is the browser's child of that start"
+          const fetcher = yield* Fetcher.Fetcher
+          // Every results page from the local site, whose pages the stopped service loads none of.
+          const searcher = yield* Searcher.make(
+            (fetched, options) =>
+              fetcher.fetch(
+                Schema.decodeSync(FetchRequest)({
+                  ...Schema.encodeSync(FetchRequest)(fetched),
+                  url: `${origin}/article`
+                }),
+                options
+              ),
+            {},
+            pool.networkServiceStalledSince
           )
+          yield* stopNetworkService(pool)
           const timeoutMs = 5_000
           const startedAt = yield* Clock.currentTimeMillis
-          const failed = yield* Effect.flip(fetchWithin(`${origin}/article`, timeoutMs))
+          const failed = yield* Effect.flip(searcher.search(new SearchRequest({ query: "rivers", timeoutMs })))
           const tookMs = (yield* Clock.currentTimeMillis) - startedAt
           assert.strictEqual(failed._tag, "Internal")
-          assert.match(
-            failed._tag === "Internal" ? failed.message : "",
-            /^The Engine's browser stopped loading pages, whatever their site: The browser's network service did not answer in the \d+ ms its check waited\. It is replaced/
-          )
-          // Its own time and the recheck's, with a second's leeway for a loaded machine.
+          assert.match(failed._tag === "Internal" ? failed.message : "", stalled)
           assert.isBelow(tookMs, timeoutMs + Duration.toMillis(networkServiceRecheck) + 1_000)
-          assert.strictEqual((yield* pool.lastBrowserCheck)?.result, "networkServiceUnanswered")
           assert.include((yield* fetchWithin(`${origin}/article`, 10_000)).data.markdown ?? "", "Rivers of Europe")
         }).pipe(Effect.provide(engine))
       })
@@ -601,6 +673,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("The Engine's browser l
           assert.strictEqual(failed._tag, "Timeout")
           assert.match(failed._tag === "Timeout" ? failed.message : "", /did not answer in time$/)
           assert.strictEqual((yield* pool.lastBrowserCheck)?.result, "answered")
+          // The site's silence counts in its Playbook, as ever.
+          assert.strictEqual(yield* headlessAttempts("127.0.0.1"), 1)
         }).pipe(Effect.provide(engine))
       })
   )

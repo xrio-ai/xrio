@@ -2806,8 +2806,10 @@ const noProgress = (): Progress => ({ used: new Set(), began: undefined })
  * Mode, and the Fetch fails with an error of the Engine's own that names no
  * site as its cause, while the browser is replaced, so that the next
  * request starts on a new one. Asked once the Fetch's time has run out, as
- * the Fetch ends, so the request waits at most
- * `BrowserHealth.networkServiceRecheck` past its time; no attempt that
+ * the Fetch ends, so the request waits
+ * `BrowserHealth.networkServiceRecheck` past its time, or longer while a long
+ * message of the browser's is still arriving, as the browser check waits
+ * past one (`BrowserHealth.recheckNetworkService`); no attempt that
  * began, as when none got its Session, leaves the site's timeout as it is.
  */
 const siteSilentOrBrowserStalled = (
@@ -2819,12 +2821,18 @@ const siteSilentOrBrowserStalled = (
     : Effect.flatMap(progress.began.session.checkNetworkService, (checked): Effect.Effect<never, Timeout | Internal> =>
       checked._tag === "Answered"
         ? Effect.fail(siteTimeout)
-        : Effect.fail(
-          new Internal({
-            message: `The Engine's browser stopped loading pages, whatever their site: ${checked.reason}. `
-              + "It is replaced, and the next request starts on a new one"
-          })
-        ))
+        : Effect.fail(browserStalled(checked.reason)))
+
+/**
+ * The error of a request the Engine could not serve because its browser's
+ * network service stopped answering, for `reason`: the Engine's own, which
+ * names no site as the cause, as a timeout would.
+ */
+export const browserStalled = (reason: string) =>
+  new Internal({
+    message: `The Engine's browser stopped loading pages, whatever their site: ${reason}. `
+      + "It is replaced, and the next request starts on a new one"
+  })
 
 /** A Session as `meta` names it. */
 const metaSessionOf = (session: Session) => ({
@@ -4745,31 +4753,44 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * the Fetch goes on: its page is no worse for it. Its recording starts
    * nothing after `keptForAnswerMs` before `deadline`, the page's deadline,
    * or, for one that comes later, after `lateRecordingMs` from then, and the
-   * attempt does not wait for it (`recordWithin`).
+   * attempt does not wait for it (`recordWithin`). A page that got no answer
+   * at all is learned only once the network service of `session`'s browser
+   * has answered (`Session.checkNetworkService`): one that stopped serving
+   * gives every Site's page that silence, which is the Engine's, and counts
+   * against no Site.
    */
   const learn = Effect.fn("Fetcher.learn")(function*(
     request: FetchRequest,
     deadline: Monotonic.Moment,
     mode: ResolvedMode,
+    session: Session,
     exit: Exit.Exit<Learned, { readonly _tag: string }>
   ) {
     const verdict = verdictOf(exit)
     if (verdict === undefined) return
     const site = Site.of(request.url)
-    yield* Telemetry.recordAttempt({ site, mode, verdict })
     const clearedAfterMs = Exit.isSuccess(exit) ? exit.value.clearedAfterMs : undefined
     // Every Mode shows a PDF or a text alike, so how much it shows tells nothing of which Mode works.
     const shownCharacters = Exit.isSuccess(exit) && !exit.value.pdf && exit.value.shownAsText === undefined
       ? exit.value.inspected?.signals.characters
       : undefined
+    const record = playbooks.record({
+      site,
+      mode,
+      verdict,
+      ...(clearedAfterMs === undefined ? {} : { clearedAfterMs }),
+      ...(shownCharacters === undefined ? {} : { shownCharacters })
+    })
+    if (siteAnswerOf(exit) !== "unanswered") {
+      yield* Telemetry.recordAttempt({ site, mode, verdict })
+      yield* recordWithin(record, deadline, recordings)
+      return
+    }
     yield* recordWithin(
-      playbooks.record({
-        site,
-        mode,
-        verdict,
-        ...(clearedAfterMs === undefined ? {} : { clearedAfterMs }),
-        ...(shownCharacters === undefined ? {} : { shownCharacters })
-      }),
+      Effect.flatMap(session.checkNetworkService, (checked) =>
+        checked._tag === "Answered"
+          ? Effect.andThen(Telemetry.recordAttempt({ site, mode, verdict }), record)
+          : Effect.void),
       deadline,
       recordings
     )
@@ -5082,7 +5103,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
         Effect.suspend(() => {
           if (learned) return Effect.void
           learned = true
-          return learn(request, deadline, mode, beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput))
+          return learn(
+            request,
+            deadline,
+            mode,
+            session,
+            beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput)
+          )
         })
       // Which of the actions has begun, whether it has sent its input, and whether all have ended.
       let running: number | undefined
@@ -5220,7 +5247,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     Effect.fn("Fetcher.heldPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const held = yield* whileSetUp(session, holdIn(request, session, turn, deadline, plan, refused))
       const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held, keep, plan.refused)).pipe(
-        Effect.onExit((exit) => learn(request, deadline, "http", exit))
+        Effect.onExit((exit) => learn(request, deadline, "http", session, exit))
       )
       return fetched
     })

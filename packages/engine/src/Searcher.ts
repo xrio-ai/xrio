@@ -27,11 +27,12 @@ import {
   Timeout
 } from "xrio-contract"
 import * as Cost from "./Cost.ts"
-import { Fetcher, type FetchError } from "./Fetcher.ts"
+import { browserStalled, Fetcher, type FetchError } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { backends, backendsByDefault } from "./search/Backends.ts"
 import type { PageDegradation, PageExtras, PageQuery, PageResult, SearchBackend } from "./search/SearchBackend.ts"
 import * as Topic from "./search/Topic.ts"
+import * as SessionPool from "./SessionPool.ts"
 import * as TimeLimit from "./TimeLimit.ts"
 
 /** The least time a page's Fetch can be given (`FetchRequest.timeoutMs`). */
@@ -531,14 +532,30 @@ const timedOut = (time: SearchTime) =>
   new Timeout({ message: "The Search ran out of time before its results were read", timeoutMs: time.timeoutMs })
 
 /**
+ * Why a browser of the Engine's was replaced for its network service at
+ * `since` or later, if one was (`SessionPool.networkServiceStalledSince`).
+ */
+export type NetworkServiceStalledSince = (since: Monotonic.Moment) => Effect.Effect<string | undefined>
+
+/** No browser stall, as a Searcher over a stand-in Fetch has none to tell. */
+const noStall: NetworkServiceStalledSince = () => Effect.succeed(undefined)
+
+/**
  * The Searcher over `fetch`, as `settings` set it up. Given the Fetch apart
  * from the Fetcher, so that a test can answer each results page with a
  * page of its own, as a search engine would. A page's Fetch stopped at the
  * end of its Search's time finishes stopping in the scope it is made in, as
  * its pages and Sessions close, once the Search has answered, so that the
- * scope's close waits for them.
+ * scope's close waits for them. A Search whose time runs out while the
+ * Engine's browser was found, or is being found, to have a network service
+ * that stopped answering (`stalledSince`) ends with the Engine's own error
+ * (`Fetcher.browserStalled`), not its timeout.
  */
-export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, settings: SearcherSettings = {}) {
+export const make = Effect.fn("Searcher.make")(function*(
+  fetch: FetchPage,
+  settings: SearcherSettings = {},
+  stalledSince: NetworkServiceStalledSince = noStall
+) {
   const stoppedPages = yield* Effect.scope
 
   /** Records that a results page of `query` on `backend`, asked for as `ask` says, was degraded, and why. */
@@ -647,7 +664,14 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
             error._tag === "UnreadableResultsPage" || error._tag === "PageHeld" ? error : withoutPageUrl(error)
           )
         ),
-      () => Effect.fail(timedOut(time))
+      // A page that got no answer may have met a browser whose network
+      // service stopped, which its Fetch asks after its own time and the
+      // Search's deadline then cuts short: waited for, as the Fetch would.
+      () =>
+        Effect.flatMap(
+          stalledSince(Monotonic.at(time.deadline - time.timeoutMs)),
+          (reason) => Effect.fail(reason === undefined ? timedOut(time) : browserStalled(reason))
+        )
     ).pipe(
       // The page's Fetch, told that its URL is the caller's text, is not
       // traced, so this span stands for it, with the Engine's own values alone.
@@ -951,23 +975,27 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // The Search's last step, after all of its own work, the annotations
     // above among it, so that nothing it did past its time decides how it
     // ends: at its time or past it, it ends with `Timeout`, whatever it would
-    // have ended with. At it too, as a time limit counts an exit at its
-    // limit. Not rounded, as its start is not, so that its time is neither
-    // cut short nor drawn out by rounding. Only the closing of its span comes
-    // after.
-    if ((yield* Monotonic.nowExact) >= time.deadline) return yield* timedOut(time)
+    // have ended with, but for an error of the Engine's own, as its browser's
+    // stall found as its time ran out, which no time of the site's caused.
+    // At it too, as a time limit counts an exit at its limit. Not rounded, as
+    // its start is not, so that its time is neither cut short nor drawn out by
+    // rounding. Only the closing of its span comes after.
+    const engineFailed = Exit.isFailure(ended)
+      && Option.exists(Cause.findErrorOption(ended.cause), (error) => error._tag === "Internal")
+    if (!engineFailed && (yield* Monotonic.nowExact) >= time.deadline) return yield* timedOut(time)
     return yield* Effect.mapError(ended, (error) => error._tag === "PageHeld" ? error.timeout : error)
   })
 
   return Searcher.of({ search })
 })
 
-/** The Searcher, as `settings` set it up, fetching through the Engine's Fetcher. */
+/** The Searcher, as `settings` set it up, fetching through the Engine's Fetcher, on its Session Pool's browsers. */
 export const layer = (settings: SearcherSettings = {}) =>
   Layer.effect(
     Searcher,
     Effect.gen(function*() {
       const fetcher = yield* Fetcher
-      return yield* make(fetcher.fetch, settings)
+      const pool = yield* SessionPool.SessionPool
+      return yield* make(fetcher.fetch, settings, pool.networkServiceStalledSince)
     })
   )
