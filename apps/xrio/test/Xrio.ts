@@ -81,6 +81,12 @@ interface XrioOptions {
   /** Whether standard output is a terminal, where the prompts draw; true if left out, as for a person. */
   readonly stdoutIsTerminal?: boolean
   /**
+   * Whether `xrio` loads every subcommand, as for a command line that asks
+   * for help, rather than only those the command line needs
+   * (`Cli.subcommandsFor`); false if left out, as `xrio` runs.
+   */
+  readonly allSubcommands?: boolean
+  /**
    * The clock the run reads, a test clock for a case that moves time itself;
    * the live clock if left out.
    */
@@ -267,7 +273,7 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
       Object.entries(variables).filter((entry): entry is [string, string] => entry[1] !== undefined)
     )
     const exit = yield* Effect.exit(
-      runWith(args).pipe(
+      runWith(args, { allSubcommands: options.allSubcommands === true }).pipe(
         (effect) =>
           interruptedAt === undefined && interruptedAtStderr === undefined ? effect : Effect.gen(function*() {
             const running = yield* Effect.forkChild(effect)

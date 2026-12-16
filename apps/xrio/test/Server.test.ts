@@ -13,6 +13,7 @@ import { Socket } from "node:net"
 import { Duplex, PassThrough } from "node:stream"
 import { engineKeyForm, ErrorBody, HealthResponse, InvalidRequest, makeEngineKey, toErrorBody } from "xrio-contract"
 import { exitCodes } from "../src/ExitCode.ts"
+import * as Loopback from "../src/Loopback.ts"
 import * as Server from "../src/Server.ts"
 import { idleEngine, idleEngineWith } from "./IdleEngine.ts"
 import { logged } from "./Logged.ts"
@@ -948,18 +949,18 @@ describe("Server.namesLoopback", () => {
   })
 })
 
-describe("Server.isLoopback", () => {
+describe("Loopback.isLoopback", () => {
   it.prop(
     "takes an IPv4 address exactly when its first octet is 127",
     [Octet, Octet, Octet, Octet],
     ([a, b, c, d]) => {
-      assert.strictEqual(Server.isLoopback(`${a}.${b}.${c}.${d}`), a === 127)
+      assert.strictEqual(Loopback.isLoopback(`${a}.${b}.${c}.${d}`), a === 127)
     }
   )
 
   it("takes the loopback interface's addresses alone, and no name", () => {
     for (const host of ["127.0.0.1", "127.0.0.2", "127.255.255.254", "::1"]) {
-      assert.isTrue(Server.isLoopback(host), host)
+      assert.isTrue(Loopback.isLoopback(host), host)
     }
     for (
       const host of [
@@ -975,7 +976,7 @@ describe("Server.isLoopback", () => {
         "fe80::1"
       ]
     ) {
-      assert.isFalse(Server.isLoopback(host), host)
+      assert.isFalse(Loopback.isLoopback(host), host)
     }
   })
 })

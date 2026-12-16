@@ -5,12 +5,15 @@ import { Array as Arr, ConfigProvider, Effect, Exit as EffectExit, Option, Resul
 import { Command, CommandSpec, Flag, GlobalFlag } from "effect/cli"
 import { readFileSync } from "node:fs"
 import { parse as parseYaml } from "yaml"
-import { xrio } from "../src/Cli.ts"
+import { xrio as loadXrio } from "../src/Cli.ts"
 import { engineNotRunning, engineRunning, engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import { fileJsonSchema } from "../src/Settings.ts"
 import { skillFolders, skillSource, stamped, writtenBy, writtenUnchanged } from "../src/SkillCommand.ts"
 import { commandsOf, settingsFlagNames, typed } from "./CommandFlags.ts"
 import { xrio as runXrio } from "./Xrio.ts"
+
+/** The `xrio` command with all its subcommands. */
+const xrio = await Effect.runPromise(loadXrio)
 
 /**
  * The skill file against the command line as the parser itself has it, so

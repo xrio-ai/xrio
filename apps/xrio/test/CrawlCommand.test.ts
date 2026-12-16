@@ -17,7 +17,7 @@ import {
   maxDiscoveryRuleLength,
   maxDiscoveryRules
 } from "xrio-contract"
-import { xrio as xrioCommand } from "../src/Cli.ts"
+import { xrio as loadXrio } from "../src/Cli.ts"
 import { Place } from "../src/ConfigFile.ts"
 import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
 import { type Reads, readSettings, settingsFlags, webhookSecretUnset } from "../src/Settings.ts"
@@ -36,6 +36,9 @@ const readCrawl = Schema.decodeUnknownEffect(Schema.fromJsonString(CrawlResponse
 const readError = Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))
 // A part as the contract has a Crawl's.
 const readPart = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ data: CrawlPart })))
+
+/** The `xrio` command with all its subcommands. */
+const xrioCommand = await Effect.runPromise(loadXrio)
 
 /** A Crawl as the Engine answers its submission, its start URL's page queued. */
 const queued = {

@@ -55,6 +55,9 @@ const serve = (args: ReadonlyArray<string>) =>
           XRIO_STATE_DIRECTORY: stateDirectory,
           XRIO_CONFIG: configFile,
           XDG_CACHE_HOME: join(folder, "cache"),
+          // With Node's compile cache off, which `xrio` would otherwise write in the developer's own folder for caches
+          // on macOS and Windows.
+          NODE_DISABLE_COMPILE_CACHE: "1",
           XRIO_BROWSER_PATH: executablePath ?? "",
           XRIO_CONTENT_WORKERS: "0",
           XRIO_RELEASE_CHECK: "false"

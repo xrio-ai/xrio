@@ -29,7 +29,7 @@ import {
 import { HttpApiBuilder, HttpApiError } from "effect/http-api"
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
 import { createServer, IncomingMessage, maxHeaderSize, STATUS_CODES } from "node:http"
-import { BlockList, isIP } from "node:net"
+import { isIP } from "node:net"
 import type { Duplex } from "node:stream"
 import {
   type AutoUpdateInstall,
@@ -51,6 +51,7 @@ import {
   type WebhookSecret,
   type XrioError
 } from "xrio-contract"
+import { isLoopback } from "./Loopback.ts"
 import * as Mcp from "./Mcp.ts"
 import * as ReadTurn from "./ReadTurn.ts"
 import * as RestHandlers from "./RestHandlers.ts"
@@ -69,20 +70,6 @@ export type EngineServices =
 
 /** The address the Engine listens on unless its settings name another: this machine's own, over IPv4. */
 export const defaultHost = "127.0.0.1"
-
-const loopback = new BlockList()
-loopback.addSubnet("127.0.0.0", 8, "ipv4")
-loopback.addAddress("::1", "ipv6")
-
-/**
- * Whether `host` is an IP address of this machine's loopback interface, in
- * `127.0.0.0/8` or `::1`, which no other machine can reach. A name, even
- * `localhost`, is none: what it resolves to is up to the system.
- */
-export const isLoopback = (host: string): boolean => {
-  const family = isIP(host)
-  return family === 4 ? loopback.check(host, "ipv4") : family === 6 && loopback.check(host, "ipv6")
-}
 
 /**
  * The Engine was asked to listen on an address other machines may reach

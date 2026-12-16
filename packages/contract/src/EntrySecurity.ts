@@ -2,7 +2,7 @@
 import { Effect, Schema } from "effect"
 import { lstat } from "node:fs/promises"
 import { win32 } from "node:path"
-import { isFullyQualifiedOn } from "./StateDirectory.ts"
+import { isFullyQualifiedOn } from "./Paths.ts"
 
 // On Windows, through `node:ffi`, with no program started:
 // - an entry's kind, the number of its names, its owner and its access list,

@@ -28,7 +28,7 @@ import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 import { afterAll } from "vitest"
 import { ErrorBody, isFullyQualifiedOn, makeEngineKey, replacementMeaning, webhookSecretForm } from "xrio-contract"
-import { givesWizardValue } from "../src/Cli.ts"
+import { givesWizardValue, subcommandsFor } from "../src/Cli.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
 import {
   engineNotRunning,
@@ -2694,7 +2694,11 @@ describe("xrio fetch's messages of what it was given", () => {
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
       timeout: 30_000,
-      env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("XRIO_")))
+      // With Node's compile cache off, which `xrio` would otherwise write in the developer's own folder for caches.
+      env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("XRIO_"))),
+        NODE_DISABLE_COMPILE_CACHE: "1"
+      }
     })
     assert.include(ran.stderr, "Command wizard")
     assert.strictEqual(ran.stdout, "")
@@ -3154,6 +3158,59 @@ describe("the wizard's flag", () => {
           ran.stderr.includes("Invalid value for flag --wizard"),
           `${word}: ${ran.stderr}`
         )
+      }
+    }))
+})
+
+describe("the subcommands xrio loads", () => {
+  const every = subcommandsFor([])
+
+  it("loads the command a command line names first alone, and every command for help, the version, the wizard or completions", () => {
+    assert.deepStrictEqual(subcommandsFor(["search", "rivers"]), ["search"])
+    assert.deepStrictEqual(subcommandsFor(["mcp"]), ["mcp"])
+    assert.deepStrictEqual(subcommandsFor(["config", "show", "--", "--help"]), ["config"])
+    assert.includeMembers([...every], ["fetch", "search", "serve", "mcp", "config", "skill"])
+    for (
+      const args of [
+        [],
+        ["--version"],
+        ["search", "--help"],
+        ["search", "-h"],
+        ["search", "rivers", "-v"],
+        ["map", "--wizard"],
+        ["fetch", "--completions", "bash"],
+        ["--log-level", "debug", "search", "rivers"],
+        ["serch", "rivers"]
+      ]
+    ) {
+      assert.deepStrictEqual(subcommandsFor(args), every, args.join(" "))
+    }
+  })
+
+  it.effect("answers a command line that names its command first as it does with every command loaded", () =>
+    Effect.gen(function*() {
+      // Each refused before any Engine is reached, so that what the parser says of it is the whole answer.
+      for (
+        const args of [
+          ["search"],
+          ["search", "--limit", "many", "rivers"],
+          ["search", "--backend", "altavista", "rivers"],
+          ["search", "--limt", "2", "rivers"],
+          ["fetch", "--screenshot-area", "everything", "https://example.com/"],
+          ["fetch", "--formt", "markdown", "https://example.com/"],
+          ["map", "https://example.com/", "https://example.org/"],
+          ["crawl", "--include", "/a/**", "https://example.com/", "extra"],
+          ["config", "shwo"],
+          ["job", "reed"],
+          ["status", "now"],
+          ["browser", "instal"],
+          ["skill", "--bogus"]
+        ]
+      ) {
+        const loaded = yield* xrio(args)
+        const all = yield* xrio(args, { allSubcommands: true })
+        assert.deepStrictEqual(loaded, all, args.join(" "))
+        assert.notStrictEqual(loaded.code, 0, args.join(" "))
       }
     }))
 })

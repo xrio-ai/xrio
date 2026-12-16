@@ -1,20 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Cause, Console, Context, Effect, Logger, Option, References, Stdio, Terminal } from "effect"
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { Cause, Console, Context, Effect, Logger, Option, References, Stdio, Struct, Terminal } from "effect"
 import { CliError, CliOutput, Command } from "effect/cli"
 import { format } from "node:util"
-import { batchCommand } from "./BatchCommand.ts"
-import { browserCommand } from "./BrowserCommand.ts"
-import { configCommand } from "./ConfigCommand.ts"
-import { crawlCommand } from "./CrawlCommand.ts"
 import { ruleFlagNames } from "./DiscoveryFlags.ts"
-import { statusCommand, stopCommand } from "./EngineCommands.ts"
 import { EngineConnection } from "./EngineConnection.ts"
 import { Exit, exitCodes, usageError } from "./ExitCode.ts"
-import { fetchCommand } from "./FetchCommand.ts"
-import { jobCommand } from "./JobCommand.ts"
-import { keyCommand } from "./KeyCommand.ts"
-import { mapCommand } from "./MapCommand.ts"
-import { mcpCommand, withStandardStreams } from "./McpCommand.ts"
 import { checkNodeRelease } from "./NodeRelease.ts"
 import {
   ArgumentsCut,
@@ -24,40 +18,69 @@ import {
   valueCut,
   withFormatCharactersEscaped
 } from "./Output.ts"
-import { playbookCommand } from "./PlaybookCommand.ts"
 import * as RunningEngine from "./RunningEngine.ts"
-import { searchCommand } from "./SearchCommand.ts"
-import { serveCommand } from "./ServeCommand.ts"
-import { skillCommand } from "./SkillCommand.ts"
 import { version } from "./Version.ts"
 
-/** `xrio`'s subcommands, in the order its help lists them. */
-const subcommands = [
-  fetchCommand,
-  searchCommand,
-  mapCommand,
-  batchCommand,
-  crawlCommand,
-  jobCommand,
-  playbookCommand,
-  serveCommand,
-  statusCommand,
-  stopCommand,
-  mcpCommand,
-  configCommand,
-  browserCommand,
-  keyCommand,
-  skillCommand
-] as const
+/**
+ * `xrio`'s subcommands, in the order its help lists them, each by its name
+ * and loaded from its own module only when it is needed
+ * (`subcommandsFor`), so that a command line that runs one command loads
+ * that command and the modules it imports, and no other command's but those:
+ * `xrio batch` and `xrio crawl` load the job command's module too, and
+ * `xrio serve` the fetch command's.
+ */
+const subcommands = {
+  fetch: () => import("./FetchCommand.ts").then((module) => module.fetchCommand),
+  search: () => import("./SearchCommand.ts").then((module) => module.searchCommand),
+  map: () => import("./MapCommand.ts").then((module) => module.mapCommand),
+  batch: () => import("./BatchCommand.ts").then((module) => module.batchCommand),
+  crawl: () => import("./CrawlCommand.ts").then((module) => module.crawlCommand),
+  job: () => import("./JobCommand.ts").then((module) => module.jobCommand),
+  playbook: () => import("./PlaybookCommand.ts").then((module) => module.playbookCommand),
+  serve: () => import("./ServeCommand.ts").then((module) => module.serveCommand),
+  status: () => import("./EngineCommands.ts").then((module) => module.statusCommand),
+  stop: () => import("./EngineCommands.ts").then((module) => module.stopCommand),
+  mcp: () => import("./McpCommand.ts").then((module) => module.mcpCommand),
+  config: () => import("./ConfigCommand.ts").then((module) => module.configCommand),
+  browser: () => import("./BrowserCommand.ts").then((module) => module.browserCommand),
+  key: () => import("./KeyCommand.ts").then((module) => module.keyCommand),
+  skill: () => import("./SkillCommand.ts").then((module) => module.skillCommand)
+}
 
-/** The names of `xrio`'s subcommands. */
-const subcommandNames: ReadonlySet<string> = new Set(subcommands.map((command) => command.name))
+type SubcommandName = keyof typeof subcommands
 
-/** The `xrio` command and its subcommands, which the skill file describes. */
-export const xrio = Command.make("xrio").pipe(
-  Command.withDescription("Xrio: fetch pages through a coherent, current browser"),
-  Command.withSubcommands(subcommands)
-)
+type Subcommand = Awaited<ReturnType<(typeof subcommands)[SubcommandName]>>
+
+/** The names of `xrio`'s subcommands, in the order its help lists them. */
+const subcommandNames: ReadonlyArray<SubcommandName> = Struct.keys(subcommands)
+
+/** Whether `word` names one of `xrio`'s subcommands. */
+const isSubcommandName = (word: string | undefined): word is SubcommandName =>
+  word !== undefined && Object.hasOwn(subcommands, word)
+
+/**
+ * The subcommand `name`, loaded from its module, as Effect's named
+ * operation `Cli.loadCommand`, whose span a tracer in place as it runs sees,
+ * as a test's does. The collector `xrio`'s settings name does not receive
+ * it: a command installs that tracer as it runs, once it has been loaded.
+ */
+const loadCommand = Effect.fn("Cli.loadCommand")(function*(name: SubcommandName) {
+  return yield* Effect.promise((): Promise<Subcommand> => subcommands[name]())
+})
+
+/** The `xrio` command with `names`' subcommands, each loaded from its module. */
+const xrioWith = (names: ReadonlyArray<SubcommandName>) =>
+  Effect.forEach(names, loadCommand, { concurrency: "unbounded" }).pipe(
+    Effect.map((loaded) =>
+      Command.make("xrio").pipe(
+        Command.withDescription("Xrio: fetch pages through a coherent, current browser"),
+        Command.withSubcommands(loaded)
+      )
+    )
+  )
+
+/** The `xrio` command and all its subcommands, which the skill file describes. */
+export const xrio = xrioWith(subcommandNames)
 
 /**
  * Whether standard output is a terminal, where the wizard's prompts draw
@@ -171,7 +194,7 @@ const selectedSubcommand = (args: ReadonlyArray<string>) => {
   const flags = beforeOperands(args)
   for (let index = 0; index < flags.length; index++) {
     const arg = flags[index] ?? ""
-    if (isWord(arg)) return subcommandNames.has(arg) ? arg : undefined
+    if (isWord(arg)) return isSubcommandName(arg) ? arg : undefined
     const name = flagTakingNext(arg)
     const next = flags[index + 1]
     if (
@@ -327,7 +350,7 @@ export const running = <A, R>(args: ReadonlyArray<string>, program: Effect.Effec
       : wizardWithOtherWords(args)
       ? refuseUnread(
         `--wizard with ${
-          [...withholdingNames].map((name) => `${xrio.name} ${name}`).join(" or ")
+          [...withholdingNames].map((name) => `xrio ${name}`).join(" or ")
         } takes no other word than the command's name, since its previews could show one as given: give each value at its prompts`
       )
       : program
@@ -368,7 +391,7 @@ const withheld = "(not shown)"
  * rules and URL are the caller's own, and which a rule given where the
  * parser takes no value, as a second operand, would quote.
  */
-const withholdingNames: ReadonlySet<string> = new Set([searchCommand.name, mapCommand.name, crawlCommand.name])
+const withholdingNames: ReadonlySet<string> = new Set<SubcommandName>(["search", "map", "crawl"])
 
 /**
  * Whether the parser's refusals of `args` withhold its values: whenever any
@@ -494,6 +517,27 @@ const valuesCut = (
 const isExit = (error: unknown): error is Exit => error instanceof Exit
 
 /**
+ * The names of the subcommands `xrio` loads to run `args`: the one their
+ * first word names alone, when they ask for none of Effect's own actions,
+ * help, the version, the wizard or completions, whose output reads the
+ * whole command tree; otherwise every one. Effect's parser takes a first
+ * word that names a subcommand as that subcommand, with nothing of `xrio`'s
+ * own before it to read, so that, given that one alone, it reads the rest of
+ * the command line as it would given all of them.
+ */
+export const subcommandsFor = (args: ReadonlyArray<string>): ReadonlyArray<SubcommandName> => {
+  const first = args[0]
+  return isSubcommandName(first) && firstAction(args) === undefined ? [first] : subcommandNames
+}
+
+/**
+ * Runs `args` with `names`' subcommands, by default those they need
+ * (`subcommandsFor`), as `xrio` runs every command line.
+ */
+const runCommandLine = (args: ReadonlyArray<string>, names = subcommandsFor(args)) =>
+  running(args, Effect.flatMap(xrioWith(names), (command) => Command.runWith(command, { version })(args)))
+
+/**
  * Runs `xrio` with the command line it was started with: for `xrio mcp`, by
  * its first word, within the standard streams the command writes
  * (`McpCommand.withStandardStreams`), given before the command line is
@@ -501,14 +545,28 @@ const isExit = (error: unknown): error is Exit => error instanceof Exit
  * as it quotes what was given, cannot hold the process on standard error a
  * client keeps open and reads no more either; every other command as it is.
  */
-export const run = Effect.flatMap(Stdio.Stdio, (stdio) => stdio.args).pipe(
-  Effect.flatMap((args) => {
-    const command = running(args, Command.run(xrio, { version }))
-    return args[0] === "mcp" ? withStandardStreams(() => command) : command
-  }),
+const run = Effect.flatMap(Stdio.Stdio, (stdio) => stdio.args).pipe(
+  Effect.flatMap((args) =>
+    args[0] === "mcp"
+      // Loaded by its named load first, so that the import below, and the one the command line's run makes, find
+      // the module already loaded.
+      ? loadCommand("mcp").pipe(
+        Effect.andThen(Effect.promise(() => import("./McpCommand.ts"))),
+        Effect.flatMap(({ withStandardStreams }) => withStandardStreams(() => runCommandLine(args)))
+      )
+      : runCommandLine(args)
+  ),
   // The running Engine, found or started with each command's settings, for the commands that send it requests.
   Effect.provideService(EngineConnection, RunningEngine.connection)
 )
 
-/** Runs `xrio` with `args`, the command line without the program's name, as tests do. */
-export const runWith = (args: ReadonlyArray<string>) => running(args, Command.runWith(xrio, { version })(args))
+/**
+ * Runs `xrio` with `args`, the command line without the program's name, as
+ * tests do: with the subcommands it needs, as `xrio` runs it, or, with
+ * `allSubcommands`, with every one, as for a command line that asks for help.
+ */
+export const runWith = (args: ReadonlyArray<string>, options: { readonly allSubcommands?: boolean } = {}) =>
+  runCommandLine(args, options.allSubcommands === true ? subcommandNames : subcommandsFor(args))
+
+/** Runs `xrio` as the process's command, on Node's services, and ends the process as the command ends. */
+export const main = () => NodeRuntime.runMain(run.pipe(Effect.provide(NodeServices.layer)))
