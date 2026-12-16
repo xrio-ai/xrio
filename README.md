@@ -48,6 +48,7 @@ It prints the page's main content as Markdown. [Getting started](https://xrio.co
 - Linux x64 or macOS on Apple silicon; Windows comes later.
 - Node `^24.22.1 || >=26.12.1`, the range the packages declare, and 26.12.1 or later on macOS.
 - On Linux, `xz` and `libatomic.so.1`, which the installer checks for.
+- On a Linux server or in a container, also the shared libraries Xrio Browser links against, which desktop systems have; [Requirements](https://xrio.com/docs/install#requirements) lists them with the line that installs them, and the Docker image `ghcr.io/xrio-ai/xrio` brings them.
 
 [Requirements](https://xrio.com/docs/install#requirements) explains each.
 

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-ai/engine"
-import { Effect, Match, Option, Result } from "effect"
+import { Effect, FileSystem, Match, Option, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
+import { constants } from "node:fs"
+import { access } from "node:fs/promises"
 import { InvalidRequest } from "xrio-contract"
 import * as AppArmorProfile from "./AppArmorProfile.ts"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
@@ -349,7 +351,8 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       return yield* failedThenDatabase(`Xrio Browser ${next.version} cannot be installed: ${usable.failure}`)
     }
     const outcome = yield* BrowserBuilds.install(directory, next.version, usable.success, listUrl, runnable, {
-      order
+      order,
+      running: Option.isSome(installed) || Option.isSome(named)
     }).pipe(
       Effect.map(Option.some),
       // A library the list could not show unusable: said, and the build passed over for the next this release runs.
@@ -362,7 +365,8 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
             Option.none()
           )
       ),
-      Effect.catch((error) => failedThenDatabase(saidOf(error)))
+      // Stopped before anything was downloaded, as unpacking needs xz: no database is fetched either.
+      Effect.catch((error) => error._tag === "XzMissing" ? failed(error) : failedThenDatabase(saidOf(error)))
     )
     if (Option.isNone(outcome)) {
       passedOver.add(usable.success.download.build)
@@ -509,6 +513,26 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
       listForDatabase
     )
   }
+  // Whether xrio ran a browser before, which a failure keeps, and says so: the default, or one a setting names that is
+  // a file it could run, as one removed since is none.
+  const named = reads.browser.source._tag === "Default" ? Option.none<string>() : reads.browser.value
+  const fileSystem = yield* FileSystem.FileSystem
+  const running = Option.isSome(installed) || (Option.isSome(named) && (yield* browserFileOf(named.value).pipe(
+    // A file it could run: not a folder, as an unpacked Chrome's, nor, off Windows, one this user may not run, by
+    // Node's own access check, as the `FileSystem` service checks reading and writing but not running.
+    Effect.flatMap((file) =>
+      fileSystem.stat(file).pipe(
+        Effect.flatMap((info) =>
+          info.type !== "File"
+            ? Effect.succeed(false)
+            : process.platform === "win32"
+            ? Effect.succeed(true)
+            : Effect.tryPromise(() => access(file, constants.X_OK)).pipe(Effect.as(true))
+        )
+      )
+    ),
+    Effect.orElseSucceed(() => false)
+  )))
   const replacing = Option.match(installed, {
     onNone: () => "",
     onSome: (other) => `, in place of ${other.version === version ? "another build of it" : other.version}`
@@ -517,7 +541,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     Effect.orElseSucceed(() => Option.none())
   )
   if (Option.isSome(onDisk)) {
-    const made = yield* BrowserBuilds.select(directory, onDisk.value, runnable, { keeps: isPinned }).pipe(
+    const made = yield* BrowserBuilds.select(directory, onDisk.value, runnable, { keeps: isPinned, running }).pipe(
       Effect.catch((error) => notDone(saidOf(error)))
     )
     return yield* thenDatabase(
@@ -536,7 +560,8 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     return yield* notDone(`Xrio Browser ${version} cannot be installed: ${usable.failure}`)
   }
   const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
-    keeps: isPinned
+    keeps: isPinned,
+    running
   }).pipe(
     // What the decoder said of a refused library stays in, as this is the installer's own output about its files.
     Effect.catch((error) => notDone(error._tag === "BuildLibraryRefused" ? error.messageForInstaller : saidOf(error)))

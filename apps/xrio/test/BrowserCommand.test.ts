@@ -1267,6 +1267,29 @@ describe("xrio browser update", { timeout: caseLimit }, () => {
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  // On Linux alone, where tar unpacks an xz archive with the xz command.
+  it.live.skipIf(process.platform !== "linux")(
+    "stops before downloading where xz cannot run, and says it kept the browser a setting names",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { asked, list } = yield* releasesHere([{ version: library, archive: yield* buildOf(library) }])
+        const { browser, contents, update } = yield* setUp
+        const ran = yield* withVariable(
+          "PATH",
+          yield* fileSystem.makeTempDirectoryScoped(),
+          update(list, "--browser", browser)
+        )
+        assert.strictEqual(ran.code, notUpdated, ran.stderr)
+        assert.strictEqual(
+          ran.stderr,
+          `xrio: Xrio Browser ${library} was not installed, and the build xrio ran is kept: ${BrowserBuilds.xzMissing}\n`
+        )
+        assert.deepStrictEqual(asked, ["/releases.json"])
+        assert.deepStrictEqual(yield* contents(), [])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
   it.live("refuses, with code 2, a named browser that does not say its version, before asking for anything", () =>
     Effect.gen(function*() {
       const { contents, directory, update } = yield* setUp
@@ -1811,6 +1834,39 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
       )
       assert.strictEqual(databaseAsks(asked).length, 1)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // On Linux alone, where tar unpacks an xz archive with the xz command.
+  it.effect.skipIf(process.platform !== "linux")(
+    "fetches no database, not even the kept build's, where xz cannot run",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        // The list gives each build a database of its own, the older one's among them, which none is here.
+        const { asked, list } = yield* releases([
+          {
+            version: older,
+            archive: yield* archiveOf(older),
+            database: {
+              packed: databaseOf(buildEpoch - day).packed,
+              buildEpoch: buildEpoch - day,
+              file: "older.mmdb.gz"
+            }
+          },
+          { version: library, archive: yield* archiveOf(library), database: { packed: databaseOf().packed } }
+        ])
+        const { directory, file, update } = yield* databaseSetUp
+        installedBefore(directory, older, { build: listedBuild, sha256: "a".repeat(64) })
+        const ran = yield* withVariable("PATH", yield* fileSystem.makeTempDirectoryScoped(), update(list))
+        assert.strictEqual(ran.code, notUpdated, ran.stderr)
+        assert.strictEqual(
+          ran.stderr,
+          `xrio: Xrio Browser ${library} was not installed, and the build xrio ran is kept: ${BrowserBuilds.xzMissing}\n`
+        )
+        assert.strictEqual(ran.stdout, "")
+        assert.deepStrictEqual(asked, ["/releases.json"])
+        assert.isFalse(yield* fileSystem.exists(file))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect("fetches no database where another install made another build the default after this update's", () =>
     Effect.gen(function*() {
@@ -2803,7 +2859,8 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         assert.match(
           ran.stderr,
           new RegExp(
-            `^xrio: Xrio Browser ${library.replaceAll(".", "\\.")} was not installed, and the build xrio ran is kept: `
+            // With no build installed before, none kept to name.
+            `^xrio: Xrio Browser ${library.replaceAll(".", "\\.")} was not installed: `
               + "its Persona library is not one this release of xrio can use: [^ ]+\\.json: this release cannot read it: "
           )
         )
@@ -2872,6 +2929,92 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         const named = JSON.parse(yield* currentFile())
         assert.notStrictEqual(named.folder, undefined)
         assert.isAbove((yield* fileSystem.readDirectory(`${directory}/${named.folder}/personas`)).length, 0)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  // On Linux alone, where tar unpacks an xz archive with the xz command.
+  it.effect.skipIf(process.platform !== "linux")(
+    "stops before downloading where xz cannot run, naming it and its package, and keeps no build it did not have",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const archive = yield* archiveOf(library)
+        const { asked, list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+        const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        const { browser, contents, directory } = yield* setUp
+        // A PATH that holds no xz, as on a minimal image such as Ubuntu's for containers.
+        const noXz = yield* fileSystem.makeTempDirectoryScoped()
+        const ran = yield* withVariable("PATH", noXz, install(directory, list, pin))
+        assert.strictEqual(ran.code, notInstalled, ran.stderr)
+        assert.strictEqual(ran.stderr, `xrio: Xrio Browser ${library} was not installed: ${BrowserBuilds.xzMissing}\n`)
+        assert.include(ran.stderr, "xz-utils on Debian and Ubuntu, or xz on Fedora and Alpine")
+        assert.deepStrictEqual(asked, ["/releases.json"])
+        assert.deepStrictEqual(yield* contents(), [])
+        // A browser a setting names whose file is gone is none xrio ran; one it could run is kept, and said so.
+        // So is a folder, as an unpacked Chrome's named in place of its executable, and, but for root, who may run
+        // any file with an execute bit, a file whose group may run it but not its owner, this user.
+        const groupOnly = `${browser}-group-only`
+        copyFileSync(browser, groupOnly)
+        chmodSync(groupOnly, 0o070)
+        const notRuns = process.getuid?.() === 0 ? [`${browser}-gone`, noXz] : [`${browser}-gone`, noXz, groupOnly]
+        for (const notRun of notRuns) {
+          const refused = yield* withVariable("PATH", noXz, install(directory, list, pin, "--browser", notRun))
+          assert.strictEqual(
+            refused.stderr,
+            `xrio: Xrio Browser ${library} was not installed: ${BrowserBuilds.xzMissing}\n`
+          )
+        }
+        const named = yield* withVariable("PATH", noXz, install(directory, list, pin, "--browser", browser))
+        assert.strictEqual(
+          named.stderr,
+          `xrio: Xrio Browser ${library} was not installed, and the build xrio ran is kept: ${BrowserBuilds.xzMissing}\n`
+        )
+        assert.deepStrictEqual(asked, Array.from({ length: notRuns.length + 2 }, () => "/releases.json"))
+        assert.deepStrictEqual(yield* contents(), [])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  // On Linux alone, where the dynamic loader names a library it cannot load as glibc's does.
+  it.effect.skipIf(process.platform !== "linux")(
+    "names each library a build cannot start without, the apt line and the image, and keeps no build it did not have",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        // As glibc's loader ends a program it cannot load, naming the first library it found missing.
+        const archive = yield* archiveOf(library, {
+          script: "#!/bin/sh\necho \"$0: error while loading shared libraries: libnss3.so: cannot open shared object "
+            + "file: No such file or directory\" >&2\nexit 127\n"
+        })
+        const { list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+        const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        const missing = (libraries: string) =>
+          `xrio: Xrio Browser ${library} was not installed: its browser cannot start: this system lacks the shared `
+          + `libraries it needs: ${libraries}. Desktop systems have them; on Ubuntu 24.04, install them as root with: `
+          + `apt-get update && apt-get install -y --no-install-recommends ${
+            BrowserBuilds.browserPackages.join(" ")
+          }. Other systems may name some of these packages otherwise. On a server, the Docker image `
+          + "ghcr.io/xrio-ai/xrio brings them\n"
+        // The system's own ldd, which lists nothing of the stand-in, a script: the loader's library alone.
+        {
+          const { contents, directory } = yield* setUp
+          const ran = yield* install(directory, list, pin)
+          assert.strictEqual(ran.code, notInstalled, ran.stderr)
+          assert.strictEqual(ran.stderr, missing("libnss3.so"))
+          assert.deepStrictEqual(yield* contents(), [])
+        }
+        // An ldd that lists each library missing, as it does for Xrio Browser's executable: each named, once.
+        const tools = yield* fileSystem.makeTempDirectoryScoped()
+        writeFileSync(
+          join(tools, "ldd"),
+          "#!/bin/sh\nprintf '\\tlinux-vdso.so.1 (0x00007ffc)\\n\\tlibnss3.so => not found\\n"
+            + "\\tlibatk-1.0.so.0 => not found\\n\\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f00)\\n'\n",
+          { mode: 0o755 }
+        )
+        const { contents, directory } = yield* setUp
+        const ran = yield* withVariable("PATH", `${tools}:${process.env["PATH"] ?? ""}`, install(directory, list, pin))
+        assert.strictEqual(ran.code, notInstalled, ran.stderr)
+        assert.strictEqual(ran.stderr, missing("libnss3.so, libatk-1.0.so.0"))
+        assert.deepStrictEqual(yield* contents(), [])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
@@ -3058,6 +3201,8 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
       const why = `xrio: Xrio Browser ${library} was not installed, and the build xrio ran is kept: its SHA-256 is not `
         + "the one the list gives\n"
+      // Where no build was installed before, there is none kept to name.
+      const noneKept = `xrio: Xrio Browser ${library} was not installed: its SHA-256 is not the one the list gives\n`
       // A directory with a build installed before, of the pinned version but another build, which stays the default.
       const { contents, currentFile, directory } = yield* setUp
       installedBefore(directory, library, { build: rebuiltBuild })
@@ -3072,12 +3217,12 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       // left private; nothing of the download is left in either.
       const scratch = yield* fileSystem.makeTempDirectoryScoped()
       const missing = yield* install(`${scratch}/above/browsers`, list, pin)
-      assert.strictEqual(missing.stderr, why)
+      assert.strictEqual(missing.stderr, noneKept)
       assert.deepStrictEqual(yield* fileSystem.readDirectory(`${scratch}/above/browsers`), [])
       mkdirSync(`${scratch}/readable`, { mode: 0o755 })
       chmodSync(`${scratch}/readable`, 0o755)
       const readable = yield* install(`${scratch}/readable`, list, pin)
-      assert.strictEqual(readable.stderr, why)
+      assert.strictEqual(readable.stderr, noneKept)
       assert.deepStrictEqual(yield* fileSystem.readDirectory(`${scratch}/readable`), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -4293,6 +4438,79 @@ describe("a browser's version", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 60_000 }
   )
+
+  // On Linux alone, where the dynamic loader names a library it cannot load as glibc's does.
+  it.live.skipIf(process.platform !== "linux")(
+    "names the library the loader could not load, for a browser that cannot start without it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const browser = join(yield* systemPath(yield* fileSystem.makeTempDirectoryScoped()), "chrome")
+        writeFileSync(
+          browser,
+          "#!/bin/sh\necho \"$0: error while loading shared libraries: libgbm.so.1: cannot open shared object file: No "
+            + "such file or directory\" >&2\nexit 127\n",
+          { mode: 0o755 }
+        )
+        const said = yield* Effect.flip(BrowserBuilds.versionOf(browser))
+        assert.strictEqual(said._tag, "LibrariesMissing")
+        assert.match(said.message, new RegExp(`^The browser ${browser} cannot start: this system lacks the shared `))
+        assert.include(said.message, "libraries it needs: libgbm.so.1. Desktop systems have them")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+})
+
+/** A shared library's name, as the loader and ldd write one: `libnss3.so`, `libX11.so.6`, `libatk-1.0.so.0`. */
+const LibraryName = Schema.String.check(
+  Schema.isPattern(/^lib[A-Za-z0-9_+-]{1,16}(?:-\d\.\d)?\.so(?:\.\d{1,3}){0,3}$/u)
+)
+
+describe("a browser's missing libraries", () => {
+  it("reads the library glibc's loader names, and nothing from other words", () => {
+    assert.strictEqual(
+      BrowserBuilds.loaderMissing(
+        "/home/x/.xrio/browsers/159.0.8154.59/chrome: error while loading shared libraries: libnss3.so: cannot open "
+          + "shared object file: No such file or directory\n"
+      ),
+      "libnss3.so"
+    )
+    assert.isUndefined(BrowserBuilds.loaderMissing("[1:2:ERROR:gpu_init.cc(1)] Passthrough is not supported\n"))
+    assert.isUndefined(BrowserBuilds.loaderMissing(""))
+  })
+
+  it.prop(
+    "reads any library's name from the loader's line, whatever program and lines come around it",
+    [LibraryName, Schema.String.check(Schema.isPattern(/^\/[\w./-]{0,40}$/u)), Schema.String, Schema.String],
+    ([name, program, before, after]) => {
+      const line = `${program}: error while loading shared libraries: ${name}: cannot open shared object file: No such `
+        + "file or directory"
+      assert.strictEqual(BrowserBuilds.loaderMissing(`${before.replaceAll(/[\r\n]/gu, "")}\n${line}\n${after}`), name)
+    }
+  )
+
+  it.prop(
+    "lists the libraries ldd finds missing, in its order, and none it resolves",
+    [Schema.Array(Schema.Struct({ name: LibraryName, missing: Schema.Boolean, tab: Schema.Literals(["\t", "  "]) }))],
+    ([entries]) => {
+      const stdout = entries.map(({ missing, name, tab }) =>
+        missing ? `${tab}${name} => not found\n` : `${tab}${name} => /lib/x86_64-linux-gnu/${name} (0x00007f00)\n`
+      ).join("")
+      assert.deepStrictEqual(
+        BrowserBuilds.lddMissing(`\tlinux-vdso.so.1 (0x00007ffc)\n${stdout}\t/lib64/ld-linux-x86-64.so.2 (0x7f)\n`),
+        entries.filter(({ missing }) => missing).map(({ name }) => name)
+      )
+    }
+  )
+
+  it("names the packages of the libraries Xrio's Docker image installs for the browser", () => {
+    // The image's last stage, whose first install is of the libraries the browser links against, with Xvfb and tini.
+    const dockerfile = readFileSync(new URL("../../../infra/image/Dockerfile", import.meta.url), "utf8")
+    const last = dockerfile.slice(dockerfile.lastIndexOf("\nFROM base\n"))
+    const installed = /apt-get install -y --no-install-recommends([^&]+)&&/u.exec(last)?.[1] ?? ""
+    const libraries = installed.split(/[\s\\]+/u).filter((name) => name.startsWith("lib"))
+    assert.isAbove(libraries.length, 0, "the image installs no library")
+    assert.deepStrictEqual(BrowserBuilds.browserPackages, libraries)
+  })
 })
 
 /**
