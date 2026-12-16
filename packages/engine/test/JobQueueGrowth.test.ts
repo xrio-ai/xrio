@@ -1529,7 +1529,10 @@ describe("JobQueue, a job that grows", () => {
           assert.isAtMost(most(), Storage.writtenBytesOfRemoval(each * counted), `keys of ${length} bytes`)
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    60_000
+    // On a hosted Windows runner it took from 41 s to 54 s where it passed,
+    // and ran past 60 s in three runs of code that passed elsewhere, so there
+    // it may take 180 s.
+    process.platform === "win32" ? 180_000 : 60_000
   )
 
   // Skipped on Windows, where it ran past its limit of 120 s alone on a hosted runner; it takes 17 s on Linux. Why it
