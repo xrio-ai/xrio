@@ -115,7 +115,7 @@ describe("LogFile", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live(
-    "warns once through the other loggers when the file cannot be written, and the log goes on",
+    "warns once through the other loggers when the file cannot be opened, and the log goes on",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -148,5 +148,36 @@ describe("LogFile", () => {
         assert.isFalse(existsSync(LogFile.rotatedPath(file)))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
+  )
+
+  it.live(
+    "writes nothing more once a write fails, as a rotation the folder refuses, and warns once",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const file = join(yield* openedStateDirectory, LogFile.fileName)
+        // A folder with a file in it where the rotated copy goes, which no move of a file replaces.
+        yield* fileSystem.makeDirectory(LogFile.rotatedPath(file))
+        writeFileSync(join(LogFile.rotatedPath(file), "kept"), "")
+        const others: Array<unknown> = []
+        const ended = yield* Effect.gen(function*() {
+          yield* Effect.logWarning("a".repeat(300))
+          // Each past one flush: the first written, the second's rotation refused, the third not tried.
+          yield* Effect.sleep("1500 millis")
+          yield* Effect.logWarning("b".repeat(300))
+          yield* Effect.sleep("1500 millis")
+          yield* Effect.logWarning("c".repeat(300))
+          return "went on"
+        }).pipe(
+          Effect.provide(LogFile.layer(file, 500)),
+          Effect.provide(Logger.layer([Logger.make(({ message }) => others.push(message))])),
+          Effect.provideService(References.MinimumLogLevel, "Warn")
+        )
+        assert.strictEqual(ended, "went on")
+        const warnings = others.filter((message) => String(message).includes("The log file cannot be written"))
+        assert.strictEqual(warnings.length, 1, String(others))
+        assert.deepStrictEqual(linesOf(file).map(({ message }) => String(message).slice(0, 1)), ["a"])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    15_000
   )
 })

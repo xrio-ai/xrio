@@ -11,7 +11,7 @@ import { freePort, listen, unusedPort } from "@xrio-ai/engine/test/Servers"
 import { Duration, Effect, Exit, Fiber, FileSystem, Redacted, Schedule, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { execFileSync, spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { createServer } from "node:http"
 import type { Socket } from "node:net"
 import { delimiter, dirname, join, resolve, sep } from "node:path"
@@ -26,9 +26,11 @@ import {
   makeEngineKey,
   maxRequestBodyBytes
 } from "xrio-contract"
+import { logFileLine } from "../src/EngineLines.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineNotRunning, engineRunning, engineUnavailable } from "../src/ExitCode.ts"
 import * as KeyFile from "../src/KeyFile.ts"
+import * as LogFile from "../src/LogFile.ts"
 import { settingValue } from "../src/SettingsDigest.ts"
 import * as FinderProcess from "./FinderProcess.ts"
 import { inContainer, ownAddress } from "./Isolation.ts"
@@ -402,6 +404,30 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
       assert.include(written.stderr, `"http.method":"CONNECT"`)
       assert.notInclude(written.stderr, key)
       assert.strictEqual(written.stdout, `${url}\n`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("with --log-file, writes the lines of its log to that file too, with no key, for its user alone", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const where = yield* places
+      const logFile = join(where.stateDirectory, LogFile.fileName)
+      // At the level `serve` gives every Engine of these tests, all, which logs each request.
+      const { drained, handle, url } = yield* serve(where, ["--log-file", logFile])
+      const key = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
+      assert.strictEqual((yield* get(url, "/v1/health", `Bearer ${key}`)).status, 200)
+      yield* handle.kill({ killSignal: "SIGTERM" })
+      assert.strictEqual(yield* handle.exitCode, 130)
+      // Written whole as it stopped: each line JSON, and each one standard error has too.
+      const written = readFileSync(logFile, "utf8")
+      const lines = written.split("\n").filter((line) => line !== "")
+      assert.include(written, "Sent HTTP response")
+      assert.notInclude(written, key)
+      const stderr = new Set((yield* drained).stderr.split("\n"))
+      for (const line of lines) {
+        JSON.parse(line)
+        assert.isTrue(stderr.has(line), line)
+      }
+      if (process.platform !== "win32") assert.strictEqual(statSync(logFile).mode & 0o777, 0o600)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("opens a state directory given with .. after a symbolic link once, its database, its key file and its private folder one folder", () =>
@@ -879,6 +905,10 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
       const status = yield* runToEnd(where, main, ["status"])
       assert.strictEqual(status.code, 0, status.stderr)
       assert.include(status.stdout, `process ${engine.pid}, at ${engine.url}`)
+      // Its log goes to a file in its state directory, which only its user may read, and which the status names.
+      const logFile = join(yield* fileSystem.realPath(where.stateDirectory), LogFile.fileName)
+      assert.include(status.stdout, logFileLine(logFile))
+      if (process.platform !== "win32") assert.strictEqual(statSync(logFile).mode & 0o777, 0o600)
       const stopped = yield* runToEnd(where, main, ["stop"])
       assert.strictEqual(stopped.code, 0, stopped.stderr)
       assert.include(stopped.stdout, `process ${engine.pid}`)

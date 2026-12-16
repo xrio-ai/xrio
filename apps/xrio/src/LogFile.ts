@@ -45,8 +45,7 @@ const reasonOf = (error: unknown) => error instanceof Error ? error.message : St
  * (`jsonLineLogger`), cleaned as standard error's lines are of a URL's query,
  * fragment and user info, a proxy's password among them, and of the command
  * line's arguments (`cleanedJsonLine`, `ArgumentsCut`), to the file at
- * `file`, appended,
- * with the scope it is made in: lines are kept in memory and written once a
+ * `file`, appended, with the scope it is made in: lines are kept in memory and written once a
  * second, and once more as the scope closes, so that logging never waits on
  * the disk. The file is made readable and writable by this user alone,
  * `0600`, an older one tightened to it; on Windows it takes the access list
@@ -54,9 +53,11 @@ const reasonOf = (error: unknown) => error instanceof Error ? error.message : St
  * account's alone. A line that would take it past `limit` bytes
  * ({@link maxBytes} by default) first moves it to its rotated copy
  * ({@link rotatedPath}), replacing an older one, and starts a new one; a
- * single line longer than that is written whole to a new file. A file that
- * cannot be opened or written takes no more lines: the logger warns once,
- * through the loggers in place before it, and the Engine goes on.
+ * single line longer than that is written whole to a new file. The file is
+ * opened as the logger is made, so that it is there before anything is
+ * logged. A file that cannot be opened or written takes no more lines: the
+ * logger warns once, through the loggers in place before it, and the Engine
+ * goes on.
  */
 export const make = Effect.fnUntraced(function*(file: string, limit: number = maxBytes) {
   const cut = yield* ArgumentsCut
@@ -115,8 +116,9 @@ export const make = Effect.fnUntraced(function*(file: string, limit: number = ma
     size += chunkBytes
   }
 
-  const flush = (lines: ReadonlyArray<string>) =>
-    failed ? Effect.void : Effect.tryPromise({ try: () => writeLines(lines), catch: reasonOf }).pipe(
+  // A step on the file, which, once one has failed, is not tried again: the first failure warns, and no other does.
+  const attempt = (step: () => Promise<void>) =>
+    failed ? Effect.void : Effect.tryPromise({ try: step, catch: reasonOf }).pipe(
       Effect.catch((reason) => {
         failed = true
         return Effect.promise(() => close().catch(() => undefined)).pipe(
@@ -130,9 +132,15 @@ export const make = Effect.fnUntraced(function*(file: string, limit: number = ma
       })
     )
 
-  // Added before the batch's own finalizer, so that it runs after it: the last lines are written, then the file closed.
+  // Opened now, so that the file is there once the Engine starts, whether or not it logs, and one that cannot be
+  // written is told as it starts. The close is added before the batch's own finalizer, so that it runs after it: the
+  // last lines are written, then the file closed.
+  yield* attempt(openFile)
   yield* Effect.addFinalizer(() => Effect.promise(() => close().catch(() => undefined)))
-  return yield* Logger.batched(jsonLineLogger((line) => cleanedJsonLine(line, cut)), { window: flushEvery, flush })
+  return yield* Logger.batched(jsonLineLogger((line) => cleanedJsonLine(line, cut)), {
+    window: flushEvery,
+    flush: (lines) => attempt(() => writeLines(lines))
+  })
 })
 
 /**
