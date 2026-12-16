@@ -528,8 +528,8 @@ jobs:
     assert.isFalse(validate({ autoUpdate: "yes" }))
     assert.isFalse(validate({ releaseList: "https://user:secret@releases.test/browsers.json" }))
     // A Search Backend by its name, and no other name.
-    for (const backend of ["bing", "duckduckgo"]) assert.isTrue(validate({ search: { backend } }), backend)
-    assert.isFalse(validate({ search: { backend: "google" } }))
+    for (const backend of ["bing", "duckduckgo", "google"]) assert.isTrue(validate({ search: { backend } }), backend)
+    assert.isFalse(validate({ search: { backend: "yahoo" } }))
     assert.isFalse(validate({ search: { backend: "Bing" } }))
     assert.isFalse(validate({ search: { backend: "" } }))
     assert.isFalse(validate({ search: { engine: "bing" } }))

@@ -156,7 +156,10 @@ describe("The Google backend", () => {
   })
 
   it("leaves out the overview the engine's assistant writes, which is no answer of the engine's nor a question", () => {
-    const read = reading({ results: onTopic(1), answer: { kind: "assistant", text: "Generated words about the query." } })
+    const read = reading({
+      results: onTopic(1),
+      answer: { kind: "assistant", text: "Generated words about the query." }
+    })
     assert.strictEqual(read._tag, "Results")
     if (read._tag !== "Results") return
     assert.isUndefined(read.extras.answerBox)

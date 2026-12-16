@@ -95,12 +95,16 @@ const requestOf = (input: SearchInput) => (refuse: Refuse) =>
 /** `count` of `what`, a noun that takes an `s` for any number but one. */
 const counted = (count: number, what: string) => `${count} ${what}${count === 1 ? "" : "s"}`
 
+/** What follows a result's or a sitelink's URL that is the search engine's own redirect, which a Fetch of it follows. */
+const redirectMark = (link: { readonly redirect?: true | undefined }) => link.redirect === true ? " (redirect)" : ""
+
 /**
  * The lines a Search's answer is written as without `--json`: which Search
  * Backend answered and how many results it gave; the answer the results
  * page showed above them, when it showed one; each result, its place and
- * title, its URL, its date and snippet when the page showed them, and its
- * sitelinks; then the questions people also ask and the related searches.
+ * title, its URL, marked `(redirect)` when it is the search engine's own
+ * redirect rather than the page it leads to, its date and snippet when the
+ * page showed them, and its sitelinks, each URL marked so too; then the questions people also ask and the related searches.
  * Every text is written on one line, its controls escaped
  * (`printableLine`), and each URL as the URL parser writes it (`urlText`),
  * since a results page's text is a site's: none starts a line of its own,
@@ -114,11 +118,15 @@ function* answerLines(response: ReadSearchResponse): Iterable<string> {
     : `${counted(data.results.length, "result")} from ${backend}`
   if (data.answerBox !== undefined) yield* ["", `Answer: ${printableLine(data.answerBox)}`]
   for (const result of data.results) {
-    yield* ["", `${result.position}. ${printableLine(result.title)}`, `   ${urlText(result.url)}`]
+    yield* [
+      "",
+      `${result.position}. ${printableLine(result.title)}`,
+      `   ${urlText(result.url)}${redirectMark(result)}`
+    ]
     const about = [result.date, result.snippet].filter((text) => text !== undefined).map(printableLine)
     if (about.length > 0) yield `   ${about.join(" · ")}`
     for (const sitelink of result.sitelinks ?? []) {
-      yield `   - ${printableLine(sitelink.title)}: ${urlText(sitelink.url)}`
+      yield `   - ${printableLine(sitelink.title)}: ${urlText(sitelink.url)}${redirectMark(sitelink)}`
     }
   }
   for (

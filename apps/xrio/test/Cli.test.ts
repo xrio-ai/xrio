@@ -548,7 +548,7 @@ const unreadableRefusal =
  * Engine has a backend of its own, and not which.
  */
 const searchBackendDescription =
-  "The Search Backend a Search whose request names none searches on, and no other: bing or duckduckgo; "
+  "The Search Backend a Search whose request names none searches on, and no other: bing, duckduckgo or google; "
   + "without it, the Engine's own, in which case a Search its site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried once more on another backend"
 
 /** The line of a command's help that describes `--search-backend`, without its indent and the space before the text. */
@@ -666,7 +666,7 @@ describe("the Search Backend's setting", () => {
       const schema = JSON.parse((yield* xrio(["config", "schema"])).stdout)
       assert.deepStrictEqual(schema.properties.search.properties.backend, {
         type: "string",
-        enum: ["bing", "duckduckgo"],
+        enum: ["bing", "duckduckgo", "google"],
         description: searchBackendDescription
       })
       const flagLine =
@@ -677,18 +677,18 @@ describe("the Search Backend's setting", () => {
       assert.deepStrictEqual([refused.code, refused.stdout, refused.stderr], [
         usageError,
         "",
-        `xrio: --search-backend cannot be used: Expected "bing" | "duckduckgo"\n`
+        `xrio: --search-backend cannot be used: Expected "bing" | "duckduckgo" | "google"\n`
       ])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("refuses google by its flag, its variable and its key in xrio.yaml, in the words of any other name", () =>
+  it.effect("refuses a name it does not list by its flag, its variable and its key in xrio.yaml, in the words of any other", () =>
     Effect.gen(function*() {
-      const google = yield* backendRefusals("google")
-      assert.deepStrictEqual(google, yield* backendRefusals("altavista"))
-      assert.deepStrictEqual(google, [
-        `xrio: --search-backend cannot be used: Expected "bing" | "duckduckgo"\n`,
-        `xrio: XRIO_SEARCH_BACKEND cannot be used: Expected "bing" | "duckduckgo"\n`,
-        `xrio: search.backend in <file> cannot be used: Expected "bing" | "duckduckgo"\n`
+      const yahoo = yield* backendRefusals("yahoo")
+      assert.deepStrictEqual(yahoo, yield* backendRefusals("altavista"))
+      assert.deepStrictEqual(yahoo, [
+        `xrio: --search-backend cannot be used: Expected "bing" | "duckduckgo" | "google"\n`,
+        `xrio: XRIO_SEARCH_BACKEND cannot be used: Expected "bing" | "duckduckgo" | "google"\n`,
+        `xrio: search.backend in <file> cannot be used: Expected "bing" | "duckduckgo" | "google"\n`
       ])
     }).pipe(Effect.scoped))
 })

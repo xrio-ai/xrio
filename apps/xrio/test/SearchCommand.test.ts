@@ -166,13 +166,13 @@ describe("xrio search", () => {
         assert.strictEqual(ran.code, usageError, `${flag.join(" ")}: ${ran.stderr}`)
         assert.strictEqual(ran.stdout, "")
       }
-      // google as any other name the contract does not list, in the same words.
-      const [google, another] = [
-        yield* xrio(["search", "rivers", "--backend", "google"], { engine }),
+      // A name the contract does not list, in the same words as any other.
+      const [yahoo, another] = [
+        yield* xrio(["search", "rivers", "--backend", "yahoo"], { engine }),
         yield* xrio(["search", "rivers", "--backend", "altavista"], { engine })
       ]
-      assert.deepStrictEqual([google.code, google.stdout], [usageError, ""], google.stderr)
-      assert.strictEqual(google.stderr.replace("google", "altavista"), another.stderr)
+      assert.deepStrictEqual([yahoo.code, yahoo.stdout], [usageError, ""], yahoo.stderr)
+      assert.strictEqual(yahoo.stderr.replace("yahoo", "altavista"), another.stderr)
       for (const accepted of [["--limit", "1"], ["--limit", "50"], ["--timeout", "1"], ["--timeout", "290"]]) {
         // Read and sent: the Engine's absence, not the flag, ends it.
         const ran = yield* xrio(["search", "rivers", ...accepted], { engine })
@@ -387,10 +387,10 @@ describe("xrio search", () => {
         "--backend choice The Search Backend to search with, and no other; without it, the one --search-backend names, "
           + "and no other, or else the Engine's own, in which case a Search its site refuses, whose results page "
           + "cannot be read, or whose results page the site's limits, as a refusal's Retry-After, hold past the time "
-          + "it has left, is tried once more on another backend (choices: bing, duckduckgo)"
+          + "it has left, is tried once more on another backend (choices: bing, duckduckgo, google)"
       )
       // Each named in the lists of --backend and --search-backend, and nowhere else.
-      assert.deepStrictEqual(namings(help.stdout), [2, 2, 0])
+      assert.deepStrictEqual(namings(help.stdout), [2, 2, 2])
     }))
 
   layer(listening.pipe(Layer.provideMerge(searchingEngine)), { excludeTestServices: true })("of an Engine", (it) => {

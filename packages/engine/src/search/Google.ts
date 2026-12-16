@@ -187,7 +187,9 @@ const readDocument = (document: Document, { url }: FetchedPage): PageReading => 
   }
   const [first, ...rest] = results
   if (first === undefined) {
-    return document.querySelector("#botstuff .mnr-c") === null ? { _tag: "Unrecognized" } : { _tag: "NoResults", extras }
+    return document.querySelector("#botstuff .mnr-c") === null
+      ? { _tag: "Unrecognized" }
+      : { _tag: "NoResults", extras }
   }
   return {
     _tag: "Results",

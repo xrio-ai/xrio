@@ -160,16 +160,16 @@ layer(searchingEngine)("The REST API's Search", (it) => {
       assert.notInclude(oversized.text, "rivers")
     }))
 
-  it.effect("refuses a Search on google as on any name the contract does not list, in the same words", () =>
+  it.effect("refuses a Search on a name the contract does not list, in the same words as on any other", () =>
     Effect.gen(function*() {
-      const [google, another] = [
-        yield* searchOf("rivers", { backend: "google" }),
+      const [yahoo, another] = [
+        yield* searchOf("rivers", { backend: "yahoo" }),
         yield* searchOf("rivers", {
           backend: "altavista"
         })
       ]
-      const refusal = decodeError(jsonOf(google)).error
-      assert.deepStrictEqual([google.status, refusal.type], [400, "invalid_request"])
+      const refusal = decodeError(jsonOf(yahoo)).error
+      assert.deepStrictEqual([yahoo.status, refusal.type], [400, "invalid_request"])
       assert.strictEqual(refusal.message, decodeError(jsonOf(another)).error.message)
     }))
 
@@ -213,8 +213,7 @@ layer(searchingEngine)("The REST API's Search", (it) => {
       assert.sameMembers(lists, listPlaces)
       // Every other text of the whole document that `namesABackend` finds is a Fetch's referer's description, at its
       // own place, and is that description word for word: so no description, title, name or default anywhere else,
-      // and no sentence added to that description, says which backend a Search takes when nothing names one, or
-      // offers google as one.
+      // and no sentence added to that description, says which backend a Search takes when nothing names one.
       for (const { place, text } of texts.filter((each) => namesABackend(each.text))) {
         assert.include(refererPlaces, place, text)
         assert.strictEqual(text, refererDescription, place)

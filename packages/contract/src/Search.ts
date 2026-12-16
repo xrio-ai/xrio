@@ -226,7 +226,7 @@ const resultUrlRule =
  */
 const redirectField = described(
   Schema.Literal(true),
-  "Present, and true, when url is the search engine's own redirect, not the page it leads to: a Fetch of url follows it to the page. Only a Search on google gives one, and such a URL may lead to its page only for a while"
+  "Present, and true, when url is the search engine's own redirect, not the page it leads to: a Fetch of url follows it to the page. Only a backend whose results pages hold no destination for their links gives one, and such a URL may lead to its page only for a while"
 )
 
 /** A link a result shows under its own: a page of the same site the search engine picked out. */

@@ -24,6 +24,14 @@ export type Answer =
   }
   | { readonly kind: "assistant"; readonly text: string }
 
+/**
+ * A result of a hand-written page, as `ShownResult` but that a sitelink, too,
+ * may link to its page directly, as the engine writes some.
+ */
+type GoogleResult = Omit<ShownResult, "sitelinks"> & {
+  readonly sitelinks?: ReadonlyArray<{ readonly title: string; readonly url: string; readonly direct?: boolean }>
+}
+
 /** What a hand-written page shows. */
 export interface Page {
   /**
@@ -31,7 +39,7 @@ export interface Page {
    * no destination unless `direct`, as measured on every page a browser
    * built.
    */
-  readonly results?: ReadonlyArray<ShownResult>
+  readonly results?: ReadonlyArray<GoogleResult>
   /** Whether the pager links to a next page. */
   readonly next?: boolean
   /** Advertisements, shown above the results column as the engine shows them. */
@@ -66,7 +74,7 @@ export const tokenRedirectUrl = (url: string) => new URL(tokenRedirect(url), "ht
 const linkOf = (result: { readonly url: string; readonly direct?: boolean }) =>
   escaped(result.direct === true ? result.url : tokenRedirect(result.url))
 
-const resultHtml = (result: ShownResult, position: number) => {
+const resultHtml = (result: GoogleResult, position: number) => {
   const link = linkOf(result)
   const site = result.siteName === undefined && result.displayedUrl === undefined
     ? ""
@@ -145,7 +153,9 @@ const relatedHtml = (searches: ReadonlyArray<string>) =>
     // The engine bolds the words a related search adds to the query.
     const [first = "", ...rest] = search.split(" ")
     return `<div class="b2Rnsc"><a class="ngTNl" href="/search?q=${encodeURIComponent(search)}">`
-      + `<span class="dg6jd">${escaped(first)}${rest.length === 0 ? "" : ` <b>${escaped(rest.join(" "))}</b>`}</span></a></div>`
+      + `<span class="dg6jd">${escaped(first)}${
+        rest.length === 0 ? "" : ` <b>${escaped(rest.join(" "))}</b>`
+      }</span></a></div>`
   }).join("")
   + "</div></div>"
 

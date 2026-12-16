@@ -111,8 +111,8 @@ rule; ``tooLong``, past the longest URL taken; ``redirected``, to a URL the Craw
 SearchPageVerdict = Literal["ok"]
 """The Verdict of a results page a Search answers from."""
 
-SearchBackendName = Literal["bing", "duckduckgo"]
-"""A Search Backend: a search engine whose results pages a Search can read."""
+SearchBackendName = Literal["bing", "duckduckgo", "google"]
+"""A Search Backend: a search engine whose results pages a Search can read; ``google`` only when named."""
 
 DiscoveryScope = Literal["site", "host", "path"]
 """How far a Map reaches from its start URL: every host of its registrable domain, its host and port, or its path."""
@@ -726,7 +726,9 @@ class Sitelink(_Result):
     title: str
     """The link's text."""
     url: str
-    """Where the link leads, unwrapped from the search engine's redirect."""
+    """Where the link leads, unwrapped from the search engine's redirect unless ``redirect`` is set."""
+    redirect: Literal[True] | None = None
+    """``True`` when ``url`` is the search engine's own redirect, which a fetch of it follows; else ``None``."""
 
 
 class SearchResult(_Result):
@@ -735,7 +737,11 @@ class SearchResult(_Result):
     position: int
     """The result's place among the Search's results, from 1."""
     url: str
-    """The page the result leads to, unwrapped from the search engine's redirect."""
+    """The page the result leads to, unwrapped from the search engine's redirect unless ``redirect`` is set."""
+    redirect: Literal[True] | None = None
+    """``True`` when ``url`` is the search engine's own redirect, not the page it leads to: a fetch of ``url``
+    follows it to the page. Only a backend whose results pages hold no destination for their links, as
+    ``google``'s, gives one, and such a URL may lead to its page only for a while. Else ``None``."""
     title: str
     """The result's title."""
     displayed_url: str | None = None

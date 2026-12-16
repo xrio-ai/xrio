@@ -255,6 +255,40 @@ async def test_reads_a_search_answered_by_a_backend_it_does_not_know_as_its_text
         assert answer.data.related_searches == ["more examples"]
 
 
+async def test_reads_a_result_whose_url_is_the_search_engines_own_redirect_as_marked_and_any_other_as_not() -> None:
+    redirect = "https://www.google.com/goto?url=abc&gsessionid=def"
+    page = {"status": 200, "verdict": "ok", "mode": "headless", "session": {"id": "s", "os": "windows"}, "attempts": 1}
+    answered = {
+        "data": {
+            "results": [
+                {
+                    "position": 1,
+                    "url": redirect,
+                    "redirect": True,
+                    "title": "Redirected",
+                    "sitelinks": [{"title": "Fares", "url": redirect, "redirect": True}],
+                },
+                {"position": 2, "url": "https://example.com/", "title": "Direct"},
+            ],
+            "peopleAlsoAsk": [],
+            "relatedSearches": [],
+        },
+        "meta": {
+            "requestId": "r",
+            "backend": "google",
+            "pages": [page],
+            "timingsMs": {"total": 1.0},
+            "cost": {"bytes": 1, "browserMs": 0},
+        },
+    }
+    for answer in await searched(lambda _request: httpx.Response(200, json=answered)):
+        assert answer.meta.backend == "google"
+        redirected, direct = answer.data.results
+        assert (redirected.url, redirected.redirect) == (redirect, True)
+        assert [(link.url, link.redirect) for link in redirected.sitelinks or []] == [(redirect, True)]
+        assert (direct.url, direct.redirect) == ("https://example.com/", None)
+
+
 async def test_reads_a_map_that_found_a_url_a_way_it_does_not_know_and_ended_so_as_their_text() -> None:
     answered = {
         "data": {

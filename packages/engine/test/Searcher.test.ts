@@ -358,13 +358,13 @@ describe("The results a page adds", () => {
       scripting: true,
       scripts: []
     }, { query: "night trains", page: 0 })
-    if (Result.isFailure(read) || read.success._tag !== "Results") return assert.fail("a page of results")
+    if (Result.isFailure(read) || read.success._tag !== "Results") assert.fail("a page of results")
     const { returned } = Searcher.resultsAdded(backends.google, read.success.results, pageUrl, {
       seen: new Set(),
       count: 0,
       wanted: 10
     })
-    assert.deepStrictEqual(returned.map(({ redirect, sitelinks, url }) => ({ url, redirect, sitelinks })), [
+    assert.deepStrictEqual<unknown>(returned.map(({ redirect, sitelinks, url }) => ({ url, redirect, sitelinks })), [
       {
         url: tokenRedirectUrl("https://example.com/1"),
         redirect: true,
@@ -376,11 +376,16 @@ describe("The results a page adds", () => {
       { url: "https://example.com/2", redirect: undefined, sitelinks: undefined }
     ])
     // The mark is absent, not false, on a backend whose links all hold their destination.
-    const bing = Searcher.resultsAdded(backends.bing, results(2).map((result) => ({
-      title: result.title,
-      link: result.url,
-      sitelinks: []
-    })), new URL("https://www.bing.com/search?q=night+trains"), { seen: new Set(), count: 0, wanted: 2 })
+    const bing = Searcher.resultsAdded(
+      backends.bing,
+      results(2).map((result) => ({
+        title: result.title,
+        link: result.url,
+        sitelinks: []
+      })),
+      new URL("https://www.bing.com/search?q=night+trains"),
+      { seen: new Set(), count: 0, wanted: 2 }
+    )
     for (const result of bing.returned) assert.notProperty(result, "redirect")
   })
 })

@@ -727,7 +727,8 @@ const boundedSpan = (text: string) => {
 /**
  * One result of a Search, as `searchSections` writes it: an item of its
  * place and title, then, each on a line of its own indented two spaces, so
- * that a reader keeps it in the item, its URL, its site's name and the URL
+ * that a reader keeps it in the item, its URL, followed by `(redirect)` when
+ * it is the search engine's own redirect, which a Fetch of it follows, its site's name and the URL
  * or breadcrumb the page shows, its date and snippet, and its sitelinks,
  * each an item of its URL, then its title. The place is the item's text,
  * not an ordered list's number, whose marker would indent the item's lines
@@ -739,6 +740,9 @@ const boundedSpan = (text: string) => {
  * characters past the line's start (`partEnd`), so never in the span
  * (`maxUrlSpanLength`).
  */
+/** What follows a result's or a sitelink's URL that is the search engine's own redirect. */
+const redirectMark = (link: { readonly redirect?: true | undefined }) => link.redirect === true ? " (redirect)" : ""
+
 const resultLines = (result: SearchResult) => {
   const joined = (texts: ReadonlyArray<string | undefined>) => {
     const given = texts.filter((text) => text !== undefined).map(literal)
@@ -746,10 +750,12 @@ const resultLines = (result: SearchResult) => {
   }
   return [
     `- ${literal(`${result.position}.`)} ${literal(result.title)}`,
-    `  ${urlSpan(result.url)}`,
+    `  ${urlSpan(result.url)}${redirectMark(result)}`,
     ...joined([result.siteName, result.displayedUrl]),
     ...joined([result.date, result.snippet]),
-    ...(result.sitelinks ?? []).map((sitelink) => `  - ${urlSpan(sitelink.url)}: ${literal(sitelink.title)}`)
+    ...(result.sitelinks ?? []).map((sitelink) =>
+      `  - ${urlSpan(sitelink.url)}${redirectMark(sitelink)}: ${literal(sitelink.title)}`
+    )
   ].join("\n")
 }
 
