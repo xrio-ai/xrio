@@ -224,7 +224,8 @@ describe("SearchSessions", () => {
 
   it.effect("keeps no Session whose browser was retired before its Search handed it over, before its retirement is watched", () =>
     Effect.gen(function*() {
-      const kept = yield* keeper()
+      // The keeper's wait for the retirement held back, as when it has not run yet.
+      const kept = yield* keeper({ watchLate: true })
       // As with one Session a browser: the pool retires the browser as it starts the Search's Session.
       yield* Effect.scoped(Effect.gen(function*() {
         const taken = yield* kept.take("bing", undefined)
@@ -234,14 +235,15 @@ describe("SearchSessions", () => {
         yield* taken.value.adopt(made)
         yield* taken.value.keep
       }))
-      // The next Search, at once, before the keeper's watch of that browser has run: it makes its own.
+      // Closed as the Search gives it back, though it kept it, before any other Search takes.
+      yield* settle
+      assert.deepStrictEqual(kept.lent.closed, [1])
+      // The next Search makes its own.
       const next = yield* Effect.scoped(Effect.gen(function*() {
         const taken = yield* kept.take("bing", undefined)
         return Option.isSome(taken) && Option.isSome(taken.value.held) ? "lent the retired one" : "makes its own"
       }))
       assert.strictEqual(next, "makes its own")
-      yield* settle
-      assert.deepStrictEqual(kept.lent.closed, [1])
     }))
 
   it.effect("lends no waiting Session whose browser was just retired, though the keeper's watch of it has not run", () =>
