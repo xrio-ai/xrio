@@ -2,9 +2,10 @@
 import { Context, Duration, Effect, Option, Schema } from "effect"
 import { randomUUID } from "node:crypto"
 import { type ClientHttp2Session, type ClientHttp2Stream, connect, constants } from "node:http2"
+import { createRequire } from "node:module"
 import type { Readable } from "node:stream"
 import { createGunzip } from "node:zlib"
-import type { HttpUrl, PersonaOs } from "xrio-contract"
+import type { HttpUrl } from "xrio-contract"
 import { checkedLookup, Guard, resolveChecked, systemResolve } from "./Guard.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { type NoTurnInTime, Politeness, type Turn } from "./Politeness.ts"
@@ -19,6 +20,8 @@ export class PageClientFailed extends Schema.TaggedError<PageClientFailed>()("Pa
    * network changed, which may have moved its exit too.
    */
   unanswered: Schema.Boolean,
+  /** The status the site answered with, for a page it refused by answering with another than 200. */
+  status: Schema.optionalKey(Schema.Int),
   /** The body's bytes received before it failed, as they came over the connection. */
   bytes: Schema.Int
 }) {}
@@ -45,26 +48,25 @@ export interface ClientPage {
 }
 
 /**
- * The operating system the client's `user-agent` presents, as a page's
- * `meta` names a Session's.
- */
-export const presents: PersonaOs = "windows"
-
-/**
  * The Engine's own HTTP/2 client for a Search Backend's first results page,
  * read without a browser when its Sessions go Direct. It keeps one connection
  * to each origin across pages, as a browser keeps one, and makes a new one
  * once that has closed. Each page:
  *
  * - takes a turn among its Site's requests, as a browser's page does
- *   (`Politeness`), exempt from the interval when it goes on the connection
- *   kept from a page before and no other request of its Site is in flight
- *   (`Interval`), and tells the turn how the site answered;
+ *   (`Politeness`): its place in flight first, then its connection, the
+ *   kept one or a new one, its name resolved and its handshake made, then
+ *   its start, right before it is sent, so that the interval spaces the
+ *   requests as they go out; exempt from the interval only when it goes on
+ *   the connection kept from a page before, still open as it starts, and no
+ *   other request of its Site is in flight (`Interval`); and tells the turn
+ *   how the site answered;
  * - connects only to addresses the Guard allows, its name resolved once and
  *   checked, as a Direct Session's connections are;
- * - sends one plain set of headers, a desktop Chrome's `user-agent`, any type
- *   accepted, gzip and the `accept-language` its caller gives, and no
- *   cookie: what the server sends back of state is thrown away;
+ * - sends one plain set of headers, a `user-agent` that names it, `xrio/` and
+ *   its release's version, any type accepted, gzip and the `accept-language`
+ *   its caller gives, and no cookie: what the server sends back of state is
+ *   thrown away;
  * - reads a response of 200 alone, as it streams, decoded, until the page's
  *   `readEnd` says the rest is not read, and then cancels the stream, so
  *   that the page is read once its read parts have come rather than once all
@@ -79,8 +81,6 @@ export class PageClient extends Context.Service<PageClient, {
 
 /** How to build the client. */
 export interface PageClientOptions {
-  /** The browser's version, such as `159.0.8154.59`, whose major version its `user-agent` names. */
-  readonly browserVersion: string
   /** Resolves a name to its addresses. Defaults to the system's resolver, as a Direct Session's Relay does. */
   readonly resolve?: (host: string) => Effect.Effect<ReadonlyArray<string>>
   /** Certificates to trust in place of the system's, for a test's site. */
@@ -95,14 +95,18 @@ export interface PageClientOptions {
 const maxPageChars = 8 * 1024 * 1024
 
 /**
- * A desktop Chrome's `user-agent` of the browser's major version, in the
- * reduced form Chrome sends, so that the server serves the page it serves
- * that browser's version.
+ * The client's `user-agent`: Xrio's name and its release's version, read
+ * from the package beside this module, which the release sets for every
+ * package at once; `xrio/unknown` should none be found there.
  */
-const userAgentOf = (browserVersion: string) =>
-  `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${
-    browserVersion.split(".")[0]
-  }.0.0.0 Safari/537.36`
+export const userAgent = `xrio/${
+  Option.getOrElse(
+    Schema.decodeUnknownOption(Schema.Struct({ version: Schema.String }))(
+      createRequire(import.meta.url)("../package.json")
+    ).pipe(Option.map((found) => found.version)),
+    () => "unknown"
+  )
+}`
 
 const failed = (reason: string) => new PageClientFailed({ reason, unanswered: false, bytes: 0 })
 
@@ -111,7 +115,7 @@ const unanswered = (reason: string) => new PageClientFailed({ reason, unanswered
 
 /**
  * The body of `stream`, decoded, until `readEnd` says its rest is not read,
- * or until it ends; counting its bytes as they come in `received`.
+ * or until it ends; counting its bytes as they come in `received.bytes`.
  */
 const bodyOf = (
   stream: ClientHttp2Stream,
@@ -158,6 +162,13 @@ const bodyOf = (
     return Effect.sync(stop)
   })
 
+/** What became of one request: its body's bytes received, and whether it was sent and its headers came. */
+interface Sent {
+  bytes: number
+  dispatched: boolean
+  headers: boolean
+}
+
 /** A connection kept to one origin, by its id. */
 interface Connection {
   readonly id: string
@@ -172,7 +183,6 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
   const guard = yield* Guard
   const politeness = yield* Politeness
   const resolve = options.resolve ?? systemResolve
-  const userAgent = userAgentOf(options.browserVersion)
   // The connection kept to each origin, and every connection open: two
   // pages that find none kept open one each, and only the later is kept, so
   // the other is closed with the client all the same.
@@ -258,21 +268,33 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
         answered = true
         resume(Effect.succeed({ stream, status: Number(headers[":status"]), headers }))
       })
+      // The peer can close the stream, as by cancelling it, with neither an
+      // error nor a response.
+      stream.once("close", () => {
+        if (answered) return
+        answered = true
+        resume(Effect.fail(unanswered("its stream closed before its headers came")))
+      })
       return Effect.sync(() => stream.close(constants.NGHTTP2_CANCEL))
     })
 
-  /** Reads `url`'s page once its turn has started, telling the turn how the site answered. */
+  /**
+   * Reads `url`'s page on `connection` once its turn has started, telling the
+   * turn how the site answered, and `sent` that it was sent and whether its
+   * headers came.
+   */
   const ask = Effect.fn("PageClient.ask")(function*(
     url: URL,
     turn: Turn,
-    kept: Connection | undefined,
+    connection: Connection,
     { acceptLanguage, readEnd }: PageAsk,
-    received: { bytes: number }
+    sent: Sent
   ) {
-    const connection = kept ?? (yield* open(url))
+    sent.dispatched = true
     const response = yield* responseOf(connection, url, acceptLanguage).pipe(
       Effect.tapError(() => turn.answered({ _tag: "NoResponse" }))
     )
+    sent.headers = true
     const retryAfter = response.headers["retry-after"]
     yield* turn.answered({
       _tag: "Responded",
@@ -281,41 +303,59 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
     })
     if (response.status !== 200) {
       response.stream.close(constants.NGHTTP2_CANCEL)
-      return yield* failed(`the site answered ${response.status}`)
+      return yield* new PageClientFailed({
+        reason: `the site answered ${response.status}`,
+        unanswered: false,
+        status: response.status,
+        bytes: 0
+      })
     }
-    const html = yield* bodyOf(response.stream, response.headers["content-encoding"], readEnd, received)
-    return { html, status: response.status, connection: connection.id, bytes: received.bytes } satisfies ClientPage
+    const html = yield* bodyOf(response.stream, response.headers["content-encoding"], readEnd, sent)
+    return { html, status: response.status, connection: connection.id, bytes: sent.bytes } satisfies ClientPage
   })
 
   const read = Effect.fn("PageClient.read")(function*(url: HttpUrl, page: PageAsk) {
     const target = new URL(url)
-    const received = { bytes: 0 }
+    const sent: Sent = { bytes: 0, dispatched: false, headers: false }
     const left = page.until - (yield* Monotonic.now)
     return yield* Effect.scoped(Effect.gen(function*() {
+      const turn = yield* politeness.turn(Site.of(url), page.until)
+      // The connection once the request has its place: the kept one if still
+      // open, or a new one, set up before the start, so that its setup takes
+      // nothing of the interval.
       const kept = connections.get(target.origin)
-      const reused = isOpen(kept) ? kept : undefined
-      // Exempt from the interval only on the connection kept from a page
-      // before, as a person's next search goes on the connection their last
-      // one opened.
-      const turn = yield* politeness.turn(
-        Site.of(url),
-        page.until,
-        "InFlight",
-        reused === undefined ? "Kept" : "Exempt"
-      )
-      yield* turn.start
-      return yield* ask(target, turn, reused, page, received)
+      const connection = isOpen(kept) ? kept : yield* open(target)
+      // Exempt only on the connection kept from a page before, as a person's
+      // next search goes on the connection their last one opened.
+      yield* turn.startExemptWhen(() => connection === kept && isOpen(connection))
+      // One that closed while the request waited for its start takes nothing
+      // from the site: the page is asked for in a Session, as any this client
+      // could not read is, on a request that keeps the interval.
+      if (!isOpen(connection)) return yield* failed("its connection closed before the page was asked for")
+      return yield* ask(target, turn, connection, page, sent)
     })).pipe(
       Effect.timeoutOrElse({
         duration: Duration.millis(Math.max(0, left)),
-        orElse: () => Effect.fail(failed("it ran out of time"))
+        // Sent, but with no headers by its time, the request went unanswered;
+        // one that never got so far, as one its turn kept back, did not.
+        orElse: () =>
+          Effect.fail(
+            sent.dispatched && !sent.headers ? unanswered("it got no answer in time") : failed("it ran out of time")
+          )
       }),
       Effect.mapError((error: PageClientFailed | NoTurnInTime) =>
-        new PageClientFailed({
-          reason: error._tag === "NoTurnInTime" ? `its Site's limits gave it no turn: ${error.reason}` : error.reason,
-          unanswered: error._tag === "PageClientFailed" && error.unanswered,
-          bytes: received.bytes
-        })
+        error._tag === "NoTurnInTime"
+          ? new PageClientFailed({
+            reason: `its Site's limits gave it no turn: ${error.reason}`,
+            unanswered: false,
+            bytes: sent.bytes
+          })
+          : new PageClientFailed({
+            reason: error.reason,
+            unanswered: error.unanswered,
+            ...(error.status === undefined ? {} : { status: error.status }),
+            bytes: sent.bytes
+          })
       )
     )
   })

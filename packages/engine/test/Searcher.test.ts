@@ -16,8 +16,7 @@ import {
   Tracer
 } from "effect"
 import { TestClock } from "effect/testing"
-import { constants, createSecureServer, type ServerHttp2Session } from "node:http2"
-import type { Socket } from "node:net"
+import { constants } from "node:http2"
 import { gzipSync } from "node:zlib"
 import {
   Blocked,
@@ -49,11 +48,12 @@ import * as Politeness from "../src/Politeness.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
 import { exitLanguages } from "../src/SessionLanguages.ts"
+import * as SessionPool from "../src/SessionPool.ts"
 import type { Session } from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
 import { duckDuckGoPage } from "./DuckDuckGoPages.ts"
-import { listen, makeCertificate } from "./Servers.ts"
+import { makeHttp2Site } from "./Servers.ts"
 import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
 
 /**
@@ -2854,39 +2854,32 @@ describe("Searcher with a Session taken for its page as sent", () => {
 /**
  * A site over HTTP/2 at 127.0.0.1 that answers each request with the page
  * `answer` gives, gzipped, and the Engine's own client asking it in place of
- * the backend's origin, as `Searcher.DirectPages`; with each request's path
- * and the connection it came on, from 1.
+ * the backend's origin, as `Searcher.DirectPages`, its exit's languages
+ * learned by `learn` and its Site's limits `limits`; with each request the
+ * site received, the client's Site limits and the site's Site.
  */
 const directSite = (
-  answer: () => { readonly status: number; readonly body: string },
-  learn: Effect.Effect<ExitLanguages.Learned> = Effect.succeed({ _tag: "Learned", languages: ["en-US", "en"] })
+  answer: () => {
+    readonly status: number
+    readonly body: string
+    readonly headers?: Readonly<Record<string, string>>
+  },
+  learn: Effect.Effect<ExitLanguages.Learned> = Effect.succeed({ _tag: "Learned", languages: ["en-US", "en"] }),
+  limits: Politeness.SiteLimitsSettings = {}
 ) =>
   Effect.gen(function*() {
-    const { cert, key } = yield* makeCertificate("127.0.0.1")
-    const asked: Array<{ readonly path: string; readonly connection: number; readonly acceptLanguage: unknown }> = []
-    const sessions: Array<ServerHttp2Session> = []
-    const server = createSecureServer({ key, cert })
-    server.on("session", (session) => sessions.push(session))
-    server.on("stream", (stream, headers) => {
-      // The client cancels a stream once it has read the results list.
-      stream.on("error", () => undefined)
-      asked.push({
-        path: String(headers[":path"]),
-        connection: sessions.findIndex((session) => session === stream.session) + 1,
-        acceptLanguage: headers["accept-language"]
-      })
-      const { body, status } = answer()
+    const site = yield* makeHttp2Site((stream) => {
+      const { body, headers = {}, status } = answer()
       // A status of 0 stands for no answer: the stream is reset.
       if (status === 0) {
         stream.close(constants.NGHTTP2_INTERNAL_ERROR)
         return
       }
-      stream.respond({ ":status": status, "content-encoding": "gzip", "content-type": "text/html" })
+      stream.respond({ ":status": status, "content-encoding": "gzip", "content-type": "text/html", ...headers })
       stream.end(gzipSync(body))
     })
-    const origin = `https://127.0.0.1:${yield* listen(server, new Set<Socket>())}`
-    const politeness = yield* Politeness.make({})
-    const client = yield* PageClient.make({ browserVersion: "159.0.8154.59", certificates: cert }).pipe(
+    const politeness = yield* Politeness.make(limits)
+    const client = yield* PageClient.make({ certificates: site.certificates }).pipe(
       Effect.provide(
         Layer.merge(Guard.layer({ allow: ["127.0.0.1"] }), Layer.succeed(Politeness.Politeness, politeness))
       )
@@ -2894,12 +2887,12 @@ const directSite = (
     const direct: Searcher.DirectPages = {
       read: (url, ask) => {
         const page = new URL(url)
-        return client.read(Schema.decodeSync(HttpUrl)(`${origin}${page.pathname}${page.search}`), ask)
+        return client.read(Schema.decodeSync(HttpUrl)(`${site.origin}${page.pathname}${page.search}`), ask)
       },
       languages: yield* ExitLanguages.make(learn),
       rates: {}
     }
-    return { asked, direct }
+    return { asked: site.asked, direct, politeness, site: Site.of(Schema.decodeSync(HttpUrl)(site.origin)) }
   })
 
 const ok = (page: Page) => () => ({ status: 200, body: bingPage(page) })
@@ -2925,7 +2918,14 @@ describe("A Search's first page read without a browser", () => {
       assert.strictEqual(first.meta.backend, "bing")
       const connection = first.meta.pages[0].session.id
       assert.deepStrictEqual(first.meta.pages, [
-        { status: 200, verdict: "ok", mode: "http", session: { id: connection, os: "windows" }, attempts: 1 }
+        // The machine's own operating system: the client presents none.
+        {
+          status: 200,
+          verdict: "ok",
+          mode: "http",
+          session: { id: connection, os: SessionPool.machineOs },
+          attempts: 1
+        }
       ])
       assert.strictEqual(second.meta.pages[0].session.id, connection)
       assert.deepStrictEqual(site.asked.map((asked) => asked.connection), [1, 1])
@@ -3001,7 +3001,7 @@ describe("A Search's first page read without a browser", () => {
       yield* searcher.search(search())
       yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("fr") }))
       assert.strictEqual(requests.length, 0)
-      assert.deepStrictEqual(site.asked.map((asked) => asked.acceptLanguage), [
+      assert.deepStrictEqual(site.asked.map((asked) => asked.headers["accept-language"]), [
         "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
         "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"
       ])
@@ -3045,6 +3045,74 @@ describe("A Search's first page read without a browser", () => {
       assert.strictEqual(checks, 2)
     })))
 
+  it.live("ends with the site's 429 when its Retry-After holds the page in a Session past the Search's time", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const site = yield* directSite(
+        () => ({ status: 429, body: "slow down", headers: { "retry-after": "3600" } }),
+        undefined,
+        { honorRetryAfter: true }
+      )
+      // Each page in a Session keeps to the same Site's limits as the page read without a browser.
+      const requests: Array<FetchRequest> = []
+      const searcher = searcherOver(
+        (request, options) =>
+          Effect.gen(function*() {
+            requests.push(request)
+            const held = yield* Effect.result(
+              site.politeness.checkHold(site.site, Monotonic.after(yield* Monotonic.now, request.timeoutMs))
+            )
+            if (Result.isFailure(held)) {
+              return yield* heldBy(options, new Timeout({ message: "No turn in time", timeoutMs: request.timeoutMs }))
+            }
+            return answered(request, bingPage({ results: results(10) }))
+          }),
+        undefined,
+        undefined,
+        undefined,
+        site.direct
+      )
+      const error = yield* Effect.flip(searcher.search(search()))
+      assert.strictEqual(error._tag, "Blocked")
+      assert.strictEqual(error._tag === "Blocked" ? error.status : undefined, 429)
+      assert.strictEqual(site.asked.length, 1)
+    })))
+
+  it.effect("asks for first pages in a Session for a while after a page read without a browser was no results page", () =>
+    Effect.scoped(Effect.gen(function*() {
+      let challenged = true
+      const site = yield* directSite(() =>
+        challenged
+          ? { status: 200, body: "<!doctype html><html><body><p>One last step</p></body></html>" }
+          : { status: 200, body: bingPage({ results: results(10) }) }
+      )
+      // One Searcher for every Search, as the Engine has.
+      const requests: Array<FetchRequest> = []
+      const searcher = yield* Searcher.make(
+        (request) =>
+          Effect.sync(() => {
+            requests.push(request)
+            return answered(request, bingPage({ results: results(10) }))
+          }),
+        undefined,
+        undefined,
+        undefined,
+        site.direct
+      )
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 1)
+      challenged = false
+      // Within the hold, no page is asked for without a browser.
+      yield* TestClock.adjust(Searcher.directHeldForMs - 1)
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 1)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "http"])
+      // Past it, the next is.
+      yield* TestClock.adjust(1)
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 2)
+      assert.strictEqual(requests.length, 2)
+    })))
+
   it.live("puts the query on no log line and no span, of the page read without a browser or of its fallback", () =>
     Effect.scoped(Effect.gen(function*() {
       const query = "privately chosen secluded wording"
@@ -3084,9 +3152,8 @@ describe("A Search's first page read without a browser", () => {
   it.effect("gives the Engine's own client to Searches only when its Sessions go Direct", () =>
     Effect.scoped(
       Effect.gen(function*() {
-        const browserVersion = "159.0.8154.59"
-        assert.isUndefined(yield* Searcher.directPages({ direct: false, browserVersion, fresh: noSession }))
-        assert.isDefined(yield* Searcher.directPages({ direct: true, browserVersion, fresh: noSession }))
+        assert.isUndefined(yield* Searcher.directPages({ direct: false, fresh: noSession }))
+        assert.isDefined(yield* Searcher.directPages({ direct: true, fresh: noSession }))
       }).pipe(Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({}))))
     ))
 })

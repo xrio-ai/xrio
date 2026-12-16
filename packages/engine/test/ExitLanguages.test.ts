@@ -40,12 +40,12 @@ describe("ExitLanguages", () => {
     Effect.scoped(Effect.gen(function*() {
       const checks = gatedChecks([{ _tag: "Learned", languages: german }])
       const languages = yield* ExitLanguages.make(checks.learn)
-      assert.isUndefined(yield* languages.current)
-      assert.isUndefined(yield* languages.current)
+      assert.isUndefined(yield* languages.current())
+      assert.isUndefined(yield* languages.current())
       // One check at a time, though two Searches asked.
       assert.strictEqual(checks.began(), 1)
       yield* checks.end(0)
-      assert.deepStrictEqual(yield* languages.current, german)
+      assert.deepStrictEqual(yield* languages.current(), german)
       assert.strictEqual(checks.began(), 1)
     })))
 
@@ -56,28 +56,28 @@ describe("ExitLanguages", () => {
         languages: french
       }])
       const languages = yield* ExitLanguages.make(checks.learn)
-      yield* languages.current
+      yield* languages.current()
       yield* checks.end(0)
       yield* TestClock.adjust(ExitLanguages.maxAgeMs - 1)
-      assert.deepStrictEqual(yield* languages.current, german)
+      assert.deepStrictEqual(yield* languages.current(), german)
       assert.strictEqual(checks.began(), 1)
       yield* TestClock.adjust(1)
-      assert.deepStrictEqual(yield* languages.current, german)
+      assert.deepStrictEqual(yield* languages.current(), german)
       assert.strictEqual(checks.began(), 2)
       yield* checks.end(1)
-      assert.deepStrictEqual(yield* languages.current, french)
+      assert.deepStrictEqual(yield* languages.current(), french)
     })))
 
   it.effect("checks again when asked, as after a network error, and keeps what it learned when a check learns nothing", () =>
     Effect.scoped(Effect.gen(function*() {
       const checks = gatedChecks([{ _tag: "Learned", languages: german }, { _tag: "Unlearned" }])
       const languages = yield* ExitLanguages.make(checks.learn)
-      yield* languages.current
+      yield* languages.current()
       yield* checks.end(0)
-      yield* languages.recheck
+      yield* languages.recheck()
       assert.strictEqual(checks.began(), 2)
       yield* checks.end(1)
-      assert.deepStrictEqual(yield* languages.current, german)
+      assert.deepStrictEqual(yield* languages.current(), german)
       assert.strictEqual(checks.began(), 2)
     })))
 
@@ -85,11 +85,11 @@ describe("ExitLanguages", () => {
     Effect.scoped(Effect.gen(function*() {
       const checks = gatedChecks([{ _tag: "Unlearned" }, { _tag: "Learned", languages: german }])
       const languages = yield* ExitLanguages.make(checks.learn)
-      yield* languages.current
+      yield* languages.current()
       yield* checks.end(0)
-      assert.isUndefined(yield* languages.current)
+      assert.isUndefined(yield* languages.current())
       assert.strictEqual(checks.began(), 2)
       yield* checks.end(1)
-      assert.deepStrictEqual(yield* languages.current, german)
+      assert.deepStrictEqual(yield* languages.current(), german)
     })))
 })

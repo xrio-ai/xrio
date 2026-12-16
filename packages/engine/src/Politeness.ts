@@ -142,6 +142,15 @@ export interface Turn {
    */
   readonly checkHold: Effect.Effect<void, NoTurnInTime>
   /**
+   * Waits for the request to start as `start` does, but exempt from the
+   * interval, as `"Exempt"` makes a turn (`Interval`), when `exempt()` holds
+   * in the step that takes the start: for a request that is exempt only on a
+   * connection kept from the request before, which may close while it
+   * waits, so that a request that would go on a new one keeps the interval.
+   * Once per turn, `start` included.
+   */
+  readonly startExemptWhen: (exempt: () => boolean) => Effect.Effect<void, NoTurnInTime>
+  /**
    * Tells the Site's limits how the Site answered the request, once for each
    * response it gave, as when a page replaces itself. An answer of 429 or
    * 5xx, or none, is an error, which holds the Site's next request
@@ -563,7 +572,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     site: Site,
     state: SiteState,
     deadline: Monotonic.Moment,
-    interval: Interval,
+    interval: () => Interval,
     request: { started: boolean }
   ) {
     while (true) {
@@ -576,7 +585,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
           // An exempt start may come now, whatever the interval, which it still
           // sets below, but only with none of the Site's other requests in
           // flight: beside one, it is no follow-up of a Search before it.
-          const exempt = interval === "Exempt" && state.started === 0
+          const exempt = interval() === "Exempt" && state.started === 0
           const nextStart = exempt ? read.now : state.nextStart
           const step = {
             now: read.now,
@@ -683,7 +692,8 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
       if (place === "InFlight") yield* takePlace(site, state, deadline)
 
       return {
-        start: start(site, state, deadline, interval, request),
+        start: start(site, state, deadline, () => interval, request),
+        startExemptWhen: (exempt) => start(site, state, deadline, () => exempt() ? "Exempt" : interval, request),
         checkHold: checkHold(site, deadline),
         // One step, so that an interruption cannot count an error without its hold.
         answered: (answer) => Effect.uninterruptible(answered(site, state, answer))

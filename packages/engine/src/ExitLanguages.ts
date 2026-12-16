@@ -28,9 +28,9 @@ export interface ExitLanguages {
    * the last learned them `maxAgeMs` ago or more; what it learns serves the
    * Searches after.
    */
-  readonly current: Effect.Effect<ReadonlyArray<string> | undefined>
+  readonly current: () => Effect.Effect<ReadonlyArray<string> | undefined>
   /** Starts a check in the background, as after a network error that may have moved the exit. */
-  readonly recheck: Effect.Effect<void>
+  readonly recheck: () => Effect.Effect<void>
 }
 
 /**
@@ -43,10 +43,10 @@ export const make = Effect.fn("ExitLanguages.make")(function*(learn: Effect.Effe
   let kept: { readonly languages: ReadonlyArray<string> | undefined; readonly at: Monotonic.Moment } | undefined
   let checking = false
 
-  const recheck = Effect.suspend(() => {
-    if (checking) return Effect.void
+  const recheck = Effect.fn("ExitLanguages.recheck")(function*() {
+    if (checking) return
     checking = true
-    return learn.pipe(
+    yield* learn.pipe(
       Effect.flatMap((learned) =>
         learned._tag === "Unlearned"
           ? Effect.void
@@ -57,14 +57,13 @@ export const make = Effect.fn("ExitLanguages.make")(function*(learn: Effect.Effe
       Effect.ensuring(Effect.sync(() => {
         checking = false
       })),
-      Effect.forkIn(scope, { startImmediately: true }),
-      Effect.asVoid
+      Effect.forkIn(scope, { startImmediately: true })
     )
   })
 
-  const current = Effect.gen(function*() {
+  const current = Effect.fn("ExitLanguages.current")(function*() {
     const now = yield* Monotonic.now
-    if (kept === undefined || now - kept.at >= maxAgeMs) yield* recheck
+    if (kept === undefined || now - kept.at >= maxAgeMs) yield* recheck()
     return kept?.languages
   })
 

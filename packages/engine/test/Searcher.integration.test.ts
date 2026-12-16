@@ -1507,8 +1507,8 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           )
           assert.isDefined(direct, "a Direct pool gives the Engine's own client")
           // None before the check, which the first ask starts and waits for none of.
-          assert.isUndefined(yield* direct.languages.current)
-          const learned = yield* direct.languages.current.pipe(
+          assert.isUndefined(yield* direct.languages.current())
+          const learned = yield* direct.languages.current().pipe(
             Effect.flatMap((languages) => languages === undefined ? Effect.fail("not yet") : Effect.succeed(languages)),
             Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 600 })
           )
