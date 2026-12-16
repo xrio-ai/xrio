@@ -285,7 +285,8 @@ const withoutBrowser = (() => {
 })()
 
 /** `html` as the backend reads it as the server sent it, for night trains. */
-const readHtml = (html: string) => bing.read({ html, url: pageUrl, scripting: false, scripts: [] }, { query: "night trains", page: 0 })
+const readHtml = (html: string) =>
+  bing.read({ html, url: pageUrl, scripting: false, scripts: [] }, { query: "night trains", page: 0 })
 
 /** `html` cut where its reading may stop, read as the server sent it, beside the whole of it read so. */
 const cutAndWhole = (html: string) => {
@@ -317,11 +318,11 @@ const ShownPage = Schema.Struct({
 
 const pageOf = ({ results, ...rest }: typeof ShownPage.Type): Page => ({
   ...rest,
-  results: results.map((result, index): ShownResult => ({
+  results: results.map(({ sitelinks, ...result }, index): ShownResult => ({
     ...result,
     url: `https://example.com/lines/${index + 1}`,
-    ...(result.sitelinks === undefined ? {} : {
-      sitelinks: result.sitelinks.map((title, at) => ({ title, url: `https://example.com/lines/${index + 1}/${at}` }))
+    ...(sitelinks === undefined ? {} : {
+      sitelinks: sitelinks.map((title, at) => ({ title, url: `https://example.com/lines/${index + 1}/${at}` }))
     })
   }))
 })
@@ -359,7 +360,10 @@ describe("The Bing backend's page read without a browser", () => {
       ["10 best hikes in colorado", undefined],
       ["python list comprehension", undefined]
     ]
-    assert.deepStrictEqual(kinds.map(([query]) => [query, answerKindOf(query)]), kinds)
+    assert.deepStrictEqual(
+      kinds.map(([query]) => ({ query, kind: answerKindOf(query) })),
+      kinds.map(([query, kind]) => ({ query, kind }))
+    )
     assert.deepStrictEqual(
       kinds.map(([query]) => withoutBrowser.needsBrowser(query)),
       kinds.map(([, kind]) => kind !== undefined)

@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer, Schema } from "effect"
-import { createSecureServer, type IncomingHttpHeaders, type ServerHttp2Session, type ServerHttp2Stream } from "node:http2"
+import {
+  createSecureServer,
+  type IncomingHttpHeaders,
+  type ServerHttp2Session,
+  type ServerHttp2Stream
+} from "node:http2"
 import type { Socket } from "node:net"
 import { createGzip, gzipSync } from "node:zlib"
 import { HttpUrl } from "xrio-contract"
@@ -35,7 +40,7 @@ const makeSite = (answer: (stream: ServerHttp2Stream, asked: Asked) => void) =>
       const request = {
         path: String(headers[":path"]),
         headers,
-        connection: sessions.indexOf(stream.session as ServerHttp2Session) + 1,
+        connection: sessions.findIndex((session) => session === stream.session) + 1,
         at: performance.now()
       }
       asked.push(request)
@@ -101,7 +106,7 @@ describe("PageClient", () => {
         const [first, second] = site.asked
         assert.strictEqual(first?.path, "/search?q=night+trains")
         assert.deepStrictEqual(
-          Object.keys(first?.headers ?? {}).filter((name) => !name.startsWith(":")).sort(),
+          Object.keys(first?.headers ?? {}).filter((name) => !name.startsWith(":")).toSorted(),
           ["accept", "accept-encoding", "accept-language", "user-agent"]
         )
         assert.strictEqual(

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Context, Duration, Effect, Layer, Option, Schema } from "effect"
+import { Context, Duration, Effect, Option, Schema } from "effect"
 import { randomUUID } from "node:crypto"
 import { type ClientHttp2Session, type ClientHttp2Stream, connect, constants } from "node:http2"
 import type { Readable } from "node:stream"
@@ -111,6 +111,55 @@ const acceptLanguageOf = (language: string | undefined) => {
 
 const failed = (reason: string) => new PageClientFailed({ reason, bytes: 0 })
 
+/**
+ * The body of `stream`, decoded, until `readEnd` says its rest is not read,
+ * or until it ends; counting its bytes as they come in `received`.
+ */
+const bodyOf = (
+  stream: ClientHttp2Stream,
+  encoding: unknown,
+  readEnd: PageAsk["readEnd"],
+  received: { bytes: number }
+) =>
+  Effect.callback<string, PageClientFailed>((resume) => {
+    const gunzip = encoding === "gzip" ? createGunzip() : undefined
+    const decoded: Readable = gunzip === undefined ? stream : stream.pipe(gunzip)
+    const decoder = new TextDecoder()
+    let html = ""
+    let ended = false
+    const stop = () => {
+      stream.close(constants.NGHTTP2_CANCEL)
+      gunzip?.destroy()
+    }
+    const end = (result: Effect.Effect<string, PageClientFailed>) => {
+      if (ended) return
+      ended = true
+      stop()
+      resume(result)
+    }
+    stream.on("data", (chunk: Buffer) => {
+      received.bytes += chunk.length
+    })
+    decoded.on("data", (chunk: Buffer) => {
+      html += decoder.decode(chunk, { stream: true })
+      if (html.length > maxPageChars) return end(Effect.fail(failed("its page is too long")))
+      const at = readEnd(html)
+      if (at !== undefined) end(Effect.succeed(html.slice(0, at)))
+    })
+    const unreadable = (error: Error) => end(Effect.fail(failed(`its body could not be read: ${error.message}`)))
+    decoded.once("end", () => end(Effect.succeed(html + decoder.decode())))
+    decoded.on("error", unreadable)
+    gunzip?.on("error", unreadable)
+    stream.on("error", unreadable)
+    // A stream reset before its end, or closed before this read began, ends no body.
+    const cut = () => {
+      if (!stream.readableEnded) end(Effect.fail(failed("its stream closed before its body ended")))
+    }
+    if (stream.destroyed) cut()
+    else stream.once("close", cut)
+    return Effect.sync(stop)
+  })
+
 /** A connection kept to one origin, by its id. */
 interface Connection {
   readonly id: string
@@ -138,37 +187,42 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
    * A new connection to `url`'s origin, to the addresses its name resolves
    * to once the Guard has checked them all, kept until it closes.
    */
-  const open = Effect.fn("PageClient.open")(function*(url: URL) {
-    const host = yield* guard.checkHost(url.hostname)
-    const addresses = yield* resolveChecked(guard, resolve, host)
-    if (Option.isNone(addresses)) return yield* failed("its host does not resolve")
-    return yield* Effect.callback<Connection, PageClientFailed>((resume) => {
-      const session = connect(url.origin, {
-        lookup: checkedLookup(addresses.value),
-        ...(options.certificates === undefined ? {} : { ca: options.certificates })
+  const open = Effect.fn("PageClient.open")(
+    function*(url: URL) {
+      const host = yield* guard.checkHost(url.hostname)
+      const addresses = yield* resolveChecked(guard, resolve, host)
+      if (Option.isNone(addresses)) return yield* failed("its host does not resolve")
+      return yield* Effect.callback<Connection, PageClientFailed>((resume) => {
+        const session = connect(url.origin, {
+          lookup: checkedLookup(addresses.value),
+          ...(options.certificates === undefined ? {} : { ca: options.certificates })
+        })
+        const connection: Connection = { id: randomUUID(), session }
+        let connected = false
+        // Forgotten once it closes, fails or goes away, so that the next page
+        // makes another. Its listener for errors stays for its whole life, so
+        // that an error after it connected is never one with none.
+        const forget = () => {
+          if (connections.get(url.origin) === connection) connections.delete(url.origin)
+        }
+        session.on("error", (error) => {
+          forget()
+          if (!connected) resume(Effect.fail(failed(`it could not connect: ${error.message}`)))
+        })
+        session.once("goaway", forget)
+        session.once("close", forget)
+        session.once("connect", () => {
+          connected = true
+          connections.set(url.origin, connection)
+          resume(Effect.succeed(connection))
+        })
+        return Effect.sync(() => session.destroy())
       })
-      const connection: Connection = { id: randomUUID(), session }
-      let connected = false
-      // Forgotten once it closes, fails or goes away, so that the next page
-      // makes another. Its listener for errors stays for its whole life, so
-      // that an error after it connected is never one with none.
-      const forget = () => {
-        if (connections.get(url.origin) === connection) connections.delete(url.origin)
-      }
-      session.on("error", (error) => {
-        forget()
-        if (!connected) resume(Effect.fail(failed(`it could not connect: ${error.message}`)))
-      })
-      session.once("goaway", forget)
-      session.once("close", forget)
-      session.once("connect", () => {
-        connected = true
-        connections.set(url.origin, connection)
-        resume(Effect.succeed(connection))
-      })
-      return Effect.sync(() => session.destroy())
-    })
-  }, Effect.mapError((error) => error._tag === "PageClientFailed" ? error : failed(`the Guard refuses it: ${error.reason}`)))
+    },
+    Effect.mapError((error) =>
+      error._tag === "PageClientFailed" ? error : failed(`the Guard refuses it: ${error.reason}`)
+    )
+  )
 
   /** The response's headers to `url`'s page on `connection`, or why none came. */
   const responseOf = (connection: Connection, url: URL, language: string | undefined) =>
@@ -198,55 +252,6 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
         resume(Effect.succeed({ stream, status: Number(headers[":status"]), headers }))
       })
       return Effect.sync(() => stream.close(constants.NGHTTP2_CANCEL))
-    })
-
-  /**
-   * The body of `stream`, decoded, until `readEnd` says its rest is not read,
-   * or until it ends; counting its bytes as they come in `received`.
-   */
-  const bodyOf = (
-    stream: ClientHttp2Stream,
-    encoding: unknown,
-    readEnd: PageAsk["readEnd"],
-    received: { bytes: number }
-  ) =>
-    Effect.callback<string, PageClientFailed>((resume) => {
-      const gunzip = encoding === "gzip" ? createGunzip() : undefined
-      const decoded: Readable = gunzip === undefined ? stream : stream.pipe(gunzip)
-      const decoder = new TextDecoder()
-      let html = ""
-      let ended = false
-      const stop = () => {
-        stream.close(constants.NGHTTP2_CANCEL)
-        gunzip?.destroy()
-      }
-      const end = (result: Effect.Effect<string, PageClientFailed>) => {
-        if (ended) return
-        ended = true
-        stop()
-        resume(result)
-      }
-      stream.on("data", (chunk: Buffer) => {
-        received.bytes += chunk.length
-      })
-      decoded.on("data", (chunk: Buffer) => {
-        html += decoder.decode(chunk, { stream: true })
-        if (html.length > maxPageChars) return end(Effect.fail(failed("its page is too long")))
-        const at = readEnd(html)
-        if (at !== undefined) end(Effect.succeed(html.slice(0, at)))
-      })
-      const unreadable = (error: Error) => end(Effect.fail(failed(`its body could not be read: ${error.message}`)))
-      decoded.once("end", () => end(Effect.succeed(html + decoder.decode())))
-      decoded.on("error", unreadable)
-      gunzip?.on("error", unreadable)
-      stream.on("error", unreadable)
-      // A stream reset before its end, or closed before this read began, ends no body.
-      const cut = () => {
-        if (!stream.readableEnded) end(Effect.fail(failed("its stream closed before its body ended")))
-      }
-      if (stream.destroyed) cut()
-      else stream.once("close", cut)
-      return Effect.sync(stop)
     })
 
   /** Reads `url`'s page once its turn has started, telling the turn how the site answered. */
@@ -285,7 +290,12 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
       // Exempt from the interval only on the connection kept from a page
       // before, as a person's next search goes on the connection their last
       // one opened.
-      const turn = yield* politeness.turn(Site.of(url), page.until, "InFlight", reused === undefined ? "Kept" : "Exempt")
+      const turn = yield* politeness.turn(
+        Site.of(url),
+        page.until,
+        "InFlight",
+        reused === undefined ? "Kept" : "Exempt"
+      )
       yield* turn.start
       return yield* ask(target, turn, reused, page, received)
     })).pipe(
@@ -304,6 +314,3 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
 
   return PageClient.of({ read })
 })
-
-/** The client as a Layer, its connections closed with it. */
-export const layer = (options: PageClientOptions) => Layer.effect(PageClient, make(options))

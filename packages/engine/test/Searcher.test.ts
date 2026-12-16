@@ -2,10 +2,10 @@
 import { assert, describe, it } from "@effect/vitest"
 import type { Page as DriverPage } from "@xrio-ai/driver"
 import { Arbitrary, Clock, Effect, Fiber, Layer, Logger, References, Result, Schema, Scope, Tracer } from "effect"
+import { TestClock } from "effect/testing"
 import { createSecureServer, type ServerHttp2Session } from "node:http2"
 import type { Socket } from "node:net"
 import { gzipSync } from "node:zlib"
-import { TestClock } from "effect/testing"
 import {
   Blocked,
   CountryCode,
@@ -2854,7 +2854,7 @@ const directSite = (answer: () => { readonly status: number; readonly body: stri
       stream.on("error", () => undefined)
       asked.push({
         path: String(headers[":path"]),
-        connection: sessions.indexOf(stream.session as ServerHttp2Session) + 1
+        connection: sessions.findIndex((session) => session === stream.session) + 1
       })
       const { body, status } = answer()
       stream.respond({ ":status": status, "content-encoding": "gzip", "content-type": "text/html" })
@@ -2869,8 +2869,8 @@ const directSite = (answer: () => { readonly status: number; readonly body: stri
     )
     const direct: Searcher.DirectPages = {
       read: (url, ask) => {
-        const { pathname, search } = new URL(url)
-        return client.read(Schema.decodeSync(HttpUrl)(`${origin}${pathname}${search}`), ask)
+        const page = new URL(url)
+        return client.read(Schema.decodeSync(HttpUrl)(`${origin}${page.pathname}${page.search}`), ask)
       },
       rates: {}
     }
@@ -2910,7 +2910,10 @@ describe("A Search's first page read without a browser", () => {
 
   const fallbacks: ReadonlyArray<readonly [string, { readonly status: number; readonly body: string }]> = [
     ["refuses it", { status: 403, body: "Forbidden" }],
-    ["serves no results page", { status: 200, body: "<!doctype html><html><body><p>Verify you are human</p></body></html>" }],
+    ["serves no results page", {
+      status: 200,
+      body: "<!doctype html><html><body><p>Verify you are human</p></body></html>"
+    }],
     ["says the search found nothing", { status: 200, body: bingPage({ nothingFound: true }) }],
     ["answers another query", { status: 200, body: bingPage({ results: results(10), echo: "day trains" }) }]
   ]
@@ -2996,9 +2999,11 @@ describe("A Search's first page read without a browser", () => {
     })))
 
   it.effect("gives the Engine's own client to Searches only when its Sessions go Direct", () =>
-    Effect.scoped(Effect.gen(function*() {
-      const browserVersion = "159.0.8154.59"
-      assert.isUndefined(yield* Searcher.directPages({ direct: false, browserVersion }))
-      assert.isDefined(yield* Searcher.directPages({ direct: true, browserVersion }))
-    }).pipe(Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({}))))))
+    Effect.scoped(
+      Effect.gen(function*() {
+        const browserVersion = "159.0.8154.59"
+        assert.isUndefined(yield* Searcher.directPages({ direct: false, browserVersion }))
+        assert.isDefined(yield* Searcher.directPages({ direct: true, browserVersion }))
+      }).pipe(Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({}))))
+    ))
 })
