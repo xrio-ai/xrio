@@ -167,12 +167,12 @@ describe("xrio search", () => {
         assert.strictEqual(ran.stdout, "")
       }
       // A name the contract does not list, in the same words as any other.
-      const [yahoo, another] = [
-        yield* xrio(["search", "rivers", "--backend", "yahoo"], { engine }),
+      const [nosuchengine, another] = [
+        yield* xrio(["search", "rivers", "--backend", "nosuchengine"], { engine }),
         yield* xrio(["search", "rivers", "--backend", "altavista"], { engine })
       ]
-      assert.deepStrictEqual([yahoo.code, yahoo.stdout], [usageError, ""], yahoo.stderr)
-      assert.strictEqual(yahoo.stderr.replace("yahoo", "altavista"), another.stderr)
+      assert.deepStrictEqual([nosuchengine.code, nosuchengine.stdout], [usageError, ""], nosuchengine.stderr)
+      assert.strictEqual(nosuchengine.stderr.replace("nosuchengine", "altavista"), another.stderr)
       for (const accepted of [["--limit", "1"], ["--limit", "50"], ["--timeout", "1"], ["--timeout", "290"]]) {
         // Read and sent: the Engine's absence, not the flag, ends it.
         const ran = yield* xrio(["search", "rivers", ...accepted], { engine })

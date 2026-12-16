@@ -134,7 +134,7 @@ layer(searchingEngine)("The MCP server's search tool", (it) => {
           session.callTool("search", { query: "rivers", "rivers of the north": 1 }),
           session.callTool("search", { limit: 5 }),
           session.callTool("search", { query: "rivers", limit: 0 }),
-          session.callTool("search", { query: "rivers", backend: "yahoo" }),
+          session.callTool("search", { query: "rivers", backend: "nosuchengine" }),
           session.callTool("search", { query: "rivers", backend: "altavista" })
         ])
       )

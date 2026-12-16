@@ -683,9 +683,9 @@ describe("the Search Backend's setting", () => {
 
   it.effect("refuses a name it does not list by its flag, its variable and its key in xrio.yaml, in the words of any other", () =>
     Effect.gen(function*() {
-      const yahoo = yield* backendRefusals("yahoo")
-      assert.deepStrictEqual(yahoo, yield* backendRefusals("altavista"))
-      assert.deepStrictEqual(yahoo, [
+      const nosuchengine = yield* backendRefusals("nosuchengine")
+      assert.deepStrictEqual(nosuchengine, yield* backendRefusals("altavista"))
+      assert.deepStrictEqual(nosuchengine, [
         `xrio: --search-backend cannot be used: Expected "bing" | "duckduckgo" | "google"\n`,
         `xrio: XRIO_SEARCH_BACKEND cannot be used: Expected "bing" | "duckduckgo" | "google"\n`,
         `xrio: search.backend in <file> cannot be used: Expected "bing" | "duckduckgo" | "google"\n`

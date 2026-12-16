@@ -456,10 +456,10 @@ describe("A client's request", () => {
           assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
           return [refused.message, rejected instanceof XrioApiError ? rejected.message : ""]
         })
-      // @ts-expect-error yahoo is no Search Backend's name.
-      const yahoo = yield* refusals({ query: "rivers", backend: "yahoo" })
+      // @ts-expect-error nosuchengine is no Search Backend's name.
+      const nosuchengine = yield* refusals({ query: "rivers", backend: "nosuchengine" })
       // @ts-expect-error Nor is altavista.
-      assert.deepStrictEqual(yahoo, yield* refusals({ query: "rivers", backend: "altavista" }))
+      assert.deepStrictEqual(nosuchengine, yield* refusals({ query: "rivers", backend: "altavista" }))
       assert.deepStrictEqual(received, [])
     }).pipe(Effect.scoped))
 

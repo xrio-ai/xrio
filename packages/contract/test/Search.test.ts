@@ -130,7 +130,7 @@ describe("SearchRequest", () => {
   it.effect("refuses a name it does not list, in the same words as any other", () =>
     Effect.gen(function*() {
       assert.strictEqual(
-        yield* refusal({ query: "q", backend: "yahoo" }),
+        yield* refusal({ query: "q", backend: "nosuchengine" }),
         yield* refusal({ query: "q", backend: "altavista" })
       )
     }))

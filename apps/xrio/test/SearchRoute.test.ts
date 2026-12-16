@@ -162,14 +162,14 @@ layer(searchingEngine)("The REST API's Search", (it) => {
 
   it.effect("refuses a Search on a name the contract does not list, in the same words as on any other", () =>
     Effect.gen(function*() {
-      const [yahoo, another] = [
-        yield* searchOf("rivers", { backend: "yahoo" }),
+      const [nosuchengine, another] = [
+        yield* searchOf("rivers", { backend: "nosuchengine" }),
         yield* searchOf("rivers", {
           backend: "altavista"
         })
       ]
-      const refusal = decodeError(jsonOf(yahoo)).error
-      assert.deepStrictEqual([yahoo.status, refusal.type], [400, "invalid_request"])
+      const refusal = decodeError(jsonOf(nosuchengine)).error
+      assert.deepStrictEqual([nosuchengine.status, refusal.type], [400, "invalid_request"])
       assert.strictEqual(refusal.message, decodeError(jsonOf(another)).error.message)
     }))
 

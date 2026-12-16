@@ -155,7 +155,7 @@ def test_refuses_a_search_on_google_before_sending_as_on_any_name_the_contract_d
             for error in (refused.value, asyncio.run(awaited()))
         ]
 
-    assert refusals("yahoo") == refusals("altavista")
+    assert refusals("nosuchengine") == refusals("altavista")
 
 
 def test_refuses_one_url_given_as_the_list_of_several() -> None:
