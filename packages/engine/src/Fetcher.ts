@@ -22,6 +22,7 @@ import {
   Layer,
   Match,
   Option,
+  References,
   Result,
   Schema,
   Scope,
@@ -87,6 +88,7 @@ import { recorded, together } from "./Recorded.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import { remade } from "./Remade.ts"
 import * as Screenshot from "./Screenshot.ts"
+import type { PageLeftOpen } from "./SearchSessions.ts"
 import {
   type CountryUnavailable,
   type HeadedUnavailable,
@@ -104,6 +106,13 @@ import * as TimeLimit from "./TimeLimit.ts"
 import * as UrlNaming from "./UrlNaming.ts"
 import * as Verdict from "./Verdict.ts"
 import * as WaitCondition from "./WaitCondition.ts"
+
+/** Runs `effect` with the log annotations it would have, but for a request's id (`requestId`). */
+const withoutRequestId = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.gen(function*() {
+    const { requestId: _requestId, ...others } = yield* References.CurrentLogAnnotations
+    return yield* effect.pipe(Effect.provideService(References.CurrentLogAnnotations, others))
+  })
 
 /** The errors a Fetch can end with after one of its attempts began, which then carry the `meta` of how it ran. */
 const ErrorAfterAttempts = Schema.Union([InvalidRequest, Blocked, NavigationFailed, Timeout, ActionFailed, Internal])
@@ -141,6 +150,74 @@ export interface FetchOptions {
    * not told so names a URL without its query, fragment and credentials.
    */
   readonly urlHoldsCallerText?: boolean
+  /**
+   * When the Fetch's live load ends, on the monotonic clock, if that is
+   * sooner than its `timeoutMs` allows: for a caller that gives the Fetch a
+   * share of its own time, counted from before the Fetch began, which
+   * `timeoutMs`, counted from the live load's start, after the Fetch's
+   * checks, cannot hold it to. The load ends then as it does at the end of
+   * its `timeoutMs`, with what it used in its error's `meta`. Its page is
+   * held to that end too, less what `timeoutMs` keeps after the page
+   * (`pageDeadlineBy`), and its turn among its Site's requests checked
+   * against that moment, which its caller can work out beforehand.
+   */
+  readonly endsBy?: Monotonic.Moment
+}
+
+/** How a Fetch of one page shares its first attempt's Session with its caller. */
+export interface LentSessionOptions {
+  /**
+   * What the Fetch's caller gives its first attempt, when that attempt is
+   * in `http` Mode (`LentSession`): a Session the caller holds, in place of
+   * the Fresh Session the attempt would prepare, or else a taker of the
+   * Fresh Session the attempt prepares as without it. Every later attempt
+   * prepares a Fresh Session as without it, and so does an escalation from
+   * that attempt, which never keeps its Session.
+   */
+  readonly session?: LentSession
+}
+
+/**
+ * A Fetch's first attempt's Session, shared with its caller, its lender
+ * (`LentSessionOptions.session`), which closes it.
+ */
+export interface LentSession {
+  /**
+   * The Session the lender holds, which `ready` readies for the attempt, its
+   * pages' state cleared, giving `countUsage` what it uses from then, as a
+   * Fresh Session's preparation gives it. The attempt readies it where it
+   * would prepare a Fresh Session, waits for it until its page's time ends,
+   * and closes its page and nothing more of it. Its page's start, unlike a
+   * Fresh Session's, waits for no interval since its Site's last start
+   * when no other request of its Site is in flight then, though it sets it
+   * (`Politeness.Interval`). One whose readying fails, as
+   * when its browser has gone or an earlier page of it is still open, leaves
+   * the attempt to prepare a Fresh Session in the time left, which it hands
+   * to `adopt`.
+   */
+  readonly held?: {
+    readonly ready: (
+      countUsage: (usage: SessionUsage) => Effect.Effect<void>
+    ) => Effect.Effect<Session, CdpError | PageLeftOpen>
+  }
+  /**
+   * Told what the attempt's Session uses, the held one readied or the Fresh
+   * Session prepared, as the Fetch's own cost counts it: for a lender that
+   * counts it when the Fetch ends before its attempt began, whose error then
+   * carries no `meta` to count it in.
+   */
+  readonly countUsage?: (usage: SessionUsage) => Effect.Effect<void>
+  /**
+   * Given the Fresh Session the attempt prepared, once ready, as the
+   * attempt's close closes its page and turn, with the scope that closes it,
+   * which the Fetch then never closes: what the lender keeps or closes. A
+   * Fetch stopped at its own time closes its attempt after it has answered,
+   * so this can come after the Fetch's caller is done with it. Its route's
+   * connections log without the Fetch's request id, since the Session
+   * outlives it. A Session never ready is not given, and is disposed of as
+   * without a lender.
+   */
+  readonly adopt: (made: { readonly session: Session; readonly scope: Scope.Closeable }) => Effect.Effect<void>
 }
 
 /**
@@ -571,7 +648,7 @@ export class Fetcher extends Context.Service<Fetcher, {
     H extends { readonly _tag: string } = never
   >(
     request: FetchRequest,
-    options?: FetchOptions & PageRedirectOptions<E> & RefusedPageOptions<P> & HeldPageOptions<H>
+    options?: FetchOptions & PageRedirectOptions<E> & RefusedPageOptions<P> & HeldPageOptions<H> & LentSessionOptions
   ) => Effect.Effect<FetchResponse, FetchError | E | P | H>
   /**
    * Fetches as `fetch` does, for a caller that would rather have a page late
@@ -2058,6 +2135,25 @@ export const closeInOrder = Effect.fn("Fetcher.closeInOrder")(function*(scopes: 
 })
 
 /**
+ * Closes a lent attempt's page and turns (`scopes`, in order, as
+ * `closeInOrder` does), then hands its Fresh Session to its lender
+ * (`handOver`), which closes it from then on. When one of them fails to
+ * close, the Session is no Session left clean: it is closed, in
+ * `sessionScope`, rather than handed over, and the close fails with every
+ * failure.
+ */
+export const closeAndHandOver = Effect.fn("Fetcher.closeAndHandOver")(function*(
+  scopes: ReadonlyArray<Scope.Closeable>,
+  sessionScope: Scope.Closeable,
+  handOver: Effect.Effect<void>
+) {
+  const closed = yield* Effect.exit(closeInOrder(scopes))
+  if (Exit.isSuccess(closed)) return yield* handOver
+  const session = yield* Effect.exit(Scope.close(sessionScope, Exit.void))
+  return yield* Effect.failCause(Exit.isFailure(session) ? Cause.combine(closed.cause, session.cause) : closed.cause)
+})
+
+/**
  * Closes an attempt's page and then its turn, by `deadline` (`closeBy`),
  * for a Session kept for the next attempt: the turn though the page's close
  * fails (`closeInOrder`), so that the next attempt, in the same Session,
@@ -2393,6 +2489,19 @@ const pageDeadline = (request: FetchRequest, startedAt: Monotonic.Moment) =>
   Monotonic.after(startedAt, pageTimeMs(request))
 
 /**
+ * When the page of a request whose live load ends by `endsBy`
+ * (`FetchOptions.endsBy`) must be read: `endsBy`, less what the request's
+ * `timeoutMs` keeps after its page, as `pageDeadline` keeps it before the end
+ * of `timeoutMs`. The Fetch's page is held to it when it comes before its own
+ * `pageDeadline`, and its turn among its Site's requests checked against it,
+ * so that a caller that checks the Site's hold before the Fetch, as a Search
+ * does before it takes a Session for its page, can check it against the same
+ * moment.
+ */
+export const pageDeadlineBy = (request: Pick<FetchRequest, "screenshot" | "timeoutMs">, endsBy: Monotonic.Moment) =>
+  Monotonic.at(endsBy - (request.timeoutMs - pageTimeMs(request)))
+
+/**
  * When a refused page's Formats must be made by, for `Blocked`: `timeoutMs`
  * past `startedAt`, less half of what reading and rendering keep, so that the
  * rest is left for the Sessions to close. A page whose Formats take longer is
@@ -2409,8 +2518,9 @@ const asSettled = (refusal: Blocked, reason: string) =>
   )
 
 /**
- * Runs a Fetch's live load within `timeoutMs`, and is the one place that
- * keeps a refused page refused. The load settles on the `Blocked` it would
+ * Runs a Fetch's live load within `timeoutMs`, and no later than `endsBy`
+ * when given, read as the timer is armed (`TimeLimit.withinUntil`), and is
+ * the one place that keeps a refused page refused. The load settles on the `Blocked` it would
  * end with as soon as it knows the page is refused: as its capture judges a
  * refusal, and again once the Retry Rules end on one; an attempt whose turn
  * starts unsettles it. Once it has settled, whatever the load goes on to do
@@ -2448,7 +2558,8 @@ export const withinTimeLimit = <A, E, R>(
     refuseAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>,
     refuse: (refusal: Refused) => void,
     stoppingAtLimit: (stopping: () => Refused | undefined) => Effect.Effect<void>
-  ) => Effect.Effect<A, E, R>
+  ) => Effect.Effect<A, E, R>,
+  endsBy?: Monotonic.Moment
 ): Effect.Effect<A, E | Blocked | Timeout | InvalidRequest | Refused, R> =>
   Effect.suspend(() => {
     let settled: Blocked | undefined
@@ -2462,8 +2573,9 @@ export const withinTimeLimit = <A, E, R>(
     let stoppingNow: (() => Refused | undefined) | undefined
     // The refusal still being stopped on when the timer fired.
     let stoppingAsItRanOut: Refused | undefined
-    return TimeLimit.within(
+    return TimeLimit.withinUntil(
       timeoutMs,
+      endsBy ?? Monotonic.at(Number.POSITIVE_INFINITY),
       owner,
       (limit) =>
         load(
@@ -2484,12 +2596,15 @@ export const withinTimeLimit = <A, E, R>(
               if (!limit.isOver()) stoppingNow = stopping
             })
         ),
-      (): Effect.Effect<never, Blocked | Timeout | InvalidRequest | Refused> => {
+      (limitMs): Effect.Effect<never, Blocked | Timeout | InvalidRequest | Refused> => {
+        // In whole milliseconds, never below 0: what was left until `endsBy`
+        // as the timer was armed is a fraction, or less than none.
+        const ms = Math.max(0, Math.floor(limitMs))
         const refusal = refusedWith ?? stoppingAsItRanOut
         if (refusal !== undefined) return Effect.fail(refusal)
-        if (settled !== undefined) return asSettled(settled, `the request's time of ${timeoutMs} ms ran out`)
+        if (settled !== undefined) return asSettled(settled, `the request's time of ${ms} ms ran out`)
         return refusedAsItRanOut === undefined
-          ? Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
+          ? Effect.fail(new Timeout({ message: `The fetch took longer than ${ms} ms`, timeoutMs: ms }))
           : Effect.fail(refusedAsItRanOut)
       },
       () => {
@@ -3964,7 +4079,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * the rules shape the attempt: when its `wait` ends, how long its page
    * may take to answer, and where it arrives from (`arrivalOf`). Each Fresh
    * Session's Exit IP check gets at most `checkShare` of the request's time
-   * left. `progress` holds what each
+   * left. Each attempt's page, its Session's preparation and its turn are
+   * held to `deadline`, the page's. The first attempt, in `http` Mode, takes the Session `lent`, when
+   * given, in place of a Fresh Session, and leaves it open for its lender
+   * (`LentSessionOptions`). `progress` holds what each
    * Session uses from when it begins preparing, and each attempt as it
    * begins, so that the Fetch's cost and the `meta` of an error it ends with
    * can be read whatever it ends with, the end of its time included.
@@ -3980,6 +4098,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     function*<A extends { readonly verdict: VerdictName }, E>(
       request: FetchRequest,
       startedAt: Monotonic.Moment,
+      deadline: Monotonic.Moment,
       modes: ModeLadder,
       load: (
         mode: ResolvedMode
@@ -3988,11 +4107,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
       browserFailureOfExit: (exit: Exit.Exit<A, NoInfer<E>>) => string | undefined,
       siteAnswer: (exit: Exit.Exit<A, NoInfer<E>>) => SiteAnswer,
       limit: TimeLimit.TimeLimit,
-      progress: Progress
+      progress: Progress,
+      lent?: LentSession
     ) {
       const scope = yield* Scope.Scope
       const rules = request.retryRules
-      const deadline = pageDeadline(request, startedAt)
       // The operation's own time limit, read on its monotonic stopwatch, for a stop's time: an attempt stopped
       // when that limit runs out is timed to the moment it ran out, not to when its cleanup after was done.
       const retried: Array<Retried> = []
@@ -4164,17 +4283,31 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const turns = kept?.turns ?? Scope.makeUnsafe()
         const sessionScope = kept?.scope ?? Scope.makeUnsafe()
         const sessionPage = kept?.page ?? { current: undefined }
-        const sessionClosing = kept?.closing ?? closeOnce(Effect.suspend(() =>
-          closeInOrder([
-            ...(sessionPage.current === undefined ? [] : [sessionPage.current]),
-            sessionScope,
-            turns
-          ])
-        ))
+        // A Fresh Session this attempt prepared for its lender, once it is
+        // ready (`LentSession.adopt`): its one close then closes its page
+        // and turns alone, and hands the Session, with its scope, to the
+        // lender, which closes it from then on.
+        let handing: { readonly session: Session; readonly adopt: LentSession["adopt"] } | undefined
+        const sessionClosing = kept?.closing ?? closeOnce(Effect.suspend(() => {
+          const page = sessionPage.current === undefined ? [] : [sessionPage.current]
+          return handing === undefined
+            ? closeInOrder([...page, sessionScope, turns])
+            : closeAndHandOver(
+              [...page, turns],
+              sessionScope,
+              handing.adopt({ session: handing.session, scope: sessionScope })
+            )
+        }))
         if (kept === undefined) {
           yield* Scope.addFinalizer(scope, Effect.suspend(() => handedOff ? Effect.void : sessionClosing.last))
         }
         const turnScope = yield* Scope.fork(turns)
+        // What the lender of the first attempt's Session gives it, when that
+        // attempt is in `http` Mode: the Session it holds, which the scopes
+        // above never hold, so that the attempt's close closes its page and
+        // turn alone; or else a Fresh Session the attempt prepares, as
+        // without a lender, which its close hands to the lender.
+        const borrowed = attempts === 1 && mode === "http" ? lent : undefined
         // The attempt's Session, whose use counts from when it begins
         // preparing, even when its page then gets no turn, kept once it is
         // ready, so that one never prepared is handed off rather than closed
@@ -4189,39 +4322,87 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // own, waited for only until then, so that nothing of it that is
         // slow to stop holds the attempt. One given up is interrupted and
         // left to end on its own; what the browser makes for it afterwards
-        // is disposed of, or closed, as soon as it is made.
-        const prepare = kept === undefined
-          ? Effect.gen(function*() {
-            const preparing = yield* Effect.forkDetach(
-              pool.fresh({
-                ...(request.country === undefined ? {} : { country: request.country }),
-                ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
-                checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare),
-                headed: mode === "headed",
-                countUsage: (usage) =>
-                  Effect.sync(() => {
-                    progress.used.add(usage)
-                  }),
-                humanize: request.humanize
-              }).pipe(Scope.provide(sessionScope))
-            )
+        // is disposed of, or closed, as soon as it is made. A Session its
+        // lender holds is readied the same way, in the same time, its use
+        // counted as a Fresh Session's; one whose readying fails, as when
+        // its browser has gone, leaves the attempt to prepare a Fresh
+        // Session in the time left. What either uses is told to the lender
+        // too (`LentSession.countUsage`).
+        const countUsage = (usage: SessionUsage) =>
+          Effect.andThen(
+            Effect.sync(() => {
+              progress.used.add(usage)
+            }),
+            borrowed?.countUsage?.(usage) ?? Effect.void
+          )
+        const withinPageTime = Effect.fn("Fetcher.withinPageTime")(
+          function*<E2>(preparation: Effect.Effect<Session, E2>) {
+            const preparing = yield* Effect.forkDetach(preparation)
             const giveUp = Effect.asVoid(Effect.forkDetach(Fiber.interrupt(preparing)))
-            const fresh = yield* Fiber.join(preparing).pipe(
+            const ready = yield* Fiber.join(preparing).pipe(
               Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Monotonic.now)))),
               Effect.onInterrupt(() => giveUp)
             )
-            if (Option.isNone(fresh)) {
+            if (Option.isNone(ready)) {
               yield* giveUp
               return yield* notPreparedInTime(request)
             }
-            prepared = fresh.value
-            return fresh.value
-          })
-          : Effect.succeed(kept.session)
+            return ready.value
+          }
+        )
+        const prepareFresh = Effect.fn("Fetcher.prepareFresh")(function*() {
+          const preparation = pool.fresh({
+            ...(request.country === undefined ? {} : { country: request.country }),
+            ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
+            checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare),
+            headed: mode === "headed",
+            countUsage,
+            humanize: request.humanize
+          }).pipe(Scope.provide(sessionScope))
+          // One the attempt hands to its lender outlives the Fetch, and its
+          // route's connections log in the context it was prepared in, for
+          // every later request of the lender's: without this request's id,
+          // which would name it on theirs.
+          const fresh = yield* withinPageTime(borrowed === undefined ? preparation : withoutRequestId(preparation))
+          prepared = fresh
+          if (borrowed !== undefined) handing = { session: fresh, adopt: borrowed.adopt }
+          return fresh
+        })
+        const held = borrowed?.held
+        // Whether the attempt's page is asked for in the Session its lender
+        // held, whose start is exempt from the interval (`Interval`): a
+        // Search Backend's Session, which asks for one page at a time.
+        let inHeld = false
+        const prepare = kept !== undefined
+          ? Effect.succeed(kept.session)
+          : held === undefined
+          ? prepareFresh()
+          : withinPageTime(held.ready(countUsage)).pipe(
+            Effect.tap((session) =>
+              Effect.sync(() => {
+                prepared = session
+                inHeld = true
+              })
+            ),
+            Effect.catchIf(
+              (error): error is CdpError | PageLeftOpen => error._tag !== "NotPrepared",
+              (error) =>
+                Effect.logInfo("The lent Session could not be readied, so the attempt prepares a Fresh Session").pipe(
+                  Effect.annotateLogs({ reason: error._tag }),
+                  Effect.andThen(() => prepareFresh())
+                )
+            )
+          )
         const begun = yield* Effect.exit(
           Effect.gen(function*() {
-            const { prepared: session, turn } = yield* turnAfter(politeness, Site.of(request.url), deadline, prepare)
-              .pipe(Scope.provide(turnScope))
+            const { prepared: session, turn } = yield* turnAfter(
+              politeness,
+              Site.of(request.url),
+              deadline,
+              prepare,
+              "InFlight",
+              () => inHeld ? "Exempt" : "Kept"
+            ).pipe(Scope.provide(turnScope))
             attemptSession = session
             const pageScope = yield* Scope.fork(sessionScope)
             attemptScope = pageScope
@@ -4345,9 +4526,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // Early Hints, so such an escalation keeps it only once the browser
         // has cleared that in time; otherwise it takes a new Session. A clear
         // that used up the time left ends the request here, with the held
-        // attempt's outcome.
-        const escalatesInSession = verdict !== undefined && retryAction === "escalate" && !isBlock(verdict) &&
-          modes[rung + 1] !== "headed"
+        // attempt's outcome. A lent Session is never kept: its lender keeps
+        // it for pages held as `http` Mode holds them, which run nothing.
+        const escalatesInSession = borrowed === undefined && verdict !== undefined && retryAction === "escalate" &&
+          !isBlock(verdict) && modes[rung + 1] !== "headed"
         const cleared = escalatesInSession && mode === "http" ? yield* clearEarlyHints(session, deadline) : true
         if (endedWith === undefined || retryAction === undefined || (yield* Monotonic.now) >= deadline) {
           // The request's last attempt, beside the line for each attempt
@@ -5386,7 +5568,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
     requestId: string,
     whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>,
     mayFollow: AttemptPlan["mayFollow"],
-    pageRefused: RefusedPageOptions<P>["pageRefused"]
+    pageRefused: RefusedPageOptions<P>["pageRefused"],
+    lent: LentSession | undefined,
+    endsBy: Monotonic.Moment | undefined
   ) {
     const elapsed = yield* Stopwatch.start
     const { timeoutMs, url } = request
@@ -5419,7 +5603,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // into the cache, as `timeoutMs` does. `total` counts from the Fetch's
         // start to its result, but not the time the cache then takes to keep it.
         const loadStartedAt = yield* Monotonic.now
-        const deadline = pageDeadline(request, loadStartedAt)
+        // The page's, by `endsBy` too when given (`pageDeadlineBy`), which
+        // every attempt's turn is checked against.
+        const deadline = endsBy === undefined
+          ? pageDeadline(request, loadStartedAt)
+          : Monotonic.at(Math.min(pageDeadline(request, loadStartedAt), pageDeadlineBy(request, endsBy)))
         const keep = latestReadIn(yield* Scope.Scope)
         const load = (mode: ResolvedMode): (
           session: Session,
@@ -5481,13 +5669,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const { outcome, session, mode, attempts } = yield* underRetryRules(
           request,
           loadStartedAt,
+          deadline,
           yield* modesOf(request),
           load,
           retryVerdictOf,
           failedAttemptInTheBrowser,
           siteAnswerOf,
           limit,
-          progress
+          progress,
+          lent
         )
         const page = yield* outcome
         const { verdict } = page
@@ -5532,8 +5722,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
 
     // The time limit is the page's: a result loaded in time is returned
     // whether or not the cache then keeps it. A result from the cache loads
-    // no page, so it takes no turn of its Site.
-    const live = withinTimeLimit(timeoutMs, stoppedLoads, fetched)
+    // no page, so it takes no turn of its Site. It ends by `endsBy` too, when
+    // that comes first.
+    const live = withinTimeLimit(timeoutMs, stoppedLoads, fetched, endsBy)
     return yield* cache.through(request, { requestId, elapsed }, live).pipe(
       // Priced as returned, whether loaded or cached, and never as kept.
       Effect.map((response): FetchResponse => ({
@@ -5637,13 +5828,21 @@ export const make = Effect.fn("Fetcher.make")(function*(
 
   const runWithId = <E extends { readonly _tag: string }, P extends { readonly _tag: string } = never>(
     request: FetchRequest,
-    options: FetchOptions & RefusedPageOptions<P>,
+    options: FetchOptions & RefusedPageOptions<P> & LentSessionOptions,
     whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>,
     mayFollow: AttemptPlan["mayFollow"]
   ) =>
     Effect.suspend(() => {
       const requestId = options.requestId ?? randomUUID()
-      const fetched = run(request, requestId, whenNoTurn, mayFollow, options.pageRefused).pipe(
+      const fetched = run(
+        request,
+        requestId,
+        whenNoTurn,
+        mayFollow,
+        options.pageRefused,
+        options.session,
+        options.endsBy
+      ).pipe(
         Telemetry.timeFetch(request.url),
         Effect.annotateLogs({ requestId })
       )
@@ -5670,7 +5869,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
     H extends { readonly _tag: string } = never
   >(
     request: FetchRequest,
-    options: FetchOptions & PageRedirectOptions<E> & RefusedPageOptions<P> & HeldPageOptions<H> = {}
+    options:
+      & FetchOptions
+      & PageRedirectOptions<E>
+      & RefusedPageOptions<P>
+      & HeldPageOptions<H>
+      & LentSessionOptions = {}
   ) =>
     withRedirectJudge(
       options.judgeRedirect,
@@ -6188,6 +6392,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const { outcome, session, retried } = yield* underRetryRules(
             request,
             startedAt,
+            pageDeadline(request, startedAt),
             ["headless"],
             () => diagnoseIn,
             diagnosticRetryVerdictOf,

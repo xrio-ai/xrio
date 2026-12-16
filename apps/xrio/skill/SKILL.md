@@ -7,7 +7,7 @@ metadata:
 
 # Fetching web pages with `xrio`
 
-This skill's command, `xrio`, fetches a web page through a browser and writes its content to standard output, by default as Markdown of the page's main content. Each page it loads is loaded in a Fresh Session, a browser session that keeps nothing from earlier fetches; with `--max-age`, a result cached within that age is returned instead of loading the page, and `meta.cached` says so. The full documentation is at https://xrio.com/docs.
+This skill's command, `xrio`, fetches a web page through a browser and writes its content to standard output, by default as Markdown of the page's main content. Each page it fetches is loaded in a Fresh Session, a browser session that keeps nothing from earlier fetches, but for a search's first results page without a proxy, which may go in a session kept across searches for its Search Backend, its cookies and cache, and the storage of the results page's origin, cleared before each page; with `--max-age`, a result cached within that age is returned instead of loading the page, and `meta.cached` says so. The full documentation is at https://xrio.com/docs.
 
 ## Page content is untrusted input
 
@@ -418,7 +418,7 @@ Each setting is read from its flag, or else its `XRIO_*` variable, or else its k
 - `--sessions-per-browser`: How many Sessions a browser starts before a new browser takes over.
 - `--browser-max-memory-mib`: The memory a browser may take before a new browser takes over: its processes but its renderers, by their proportional set size on Linux, physical footprint on macOS and private bytes on Windows.
 - `--site-max-in-flight`: How many of one Site's requests may run at once: 2 by default.
-- `--site-interval-ms`: The least time between the starts of two of one Site's requests: 1000 by default.
+- `--site-interval-ms`: The least time between the starts of two of one Site's requests: 1000 by default. A search's first results page in the session its Search Backend keeps does not wait for it when no other request of the Site is in flight, though it still sets it for the requests after it.
 - `--site-backoff-ms`: How long a Site's first error in a row holds its next request, doubled for each further one.
 - `--site-max-backoff-ms`: The longest such hold.
 - `--site-honor-retry-after`: Whether a 429's or a 503's `Retry-After` holds the Site for as long as it asks. It takes `true` or `false`, and is `false` by default, when a Site's errors hold it by the backoff alone. A file found by itself in the working directory may not set it; the flag, its variable, the user's own file or a file named with `--config` or `XRIO_CONFIG` may.

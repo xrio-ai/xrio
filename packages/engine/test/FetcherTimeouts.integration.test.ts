@@ -2,16 +2,18 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Connection } from "@xrio-ai/driver"
-import { Clock, Duration, Effect, Exit, FileSystem, Option } from "effect"
+import { Clock, Context, Duration, Effect, Exit, FileSystem, Layer, Option, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import ChildProcess from "node:child_process"
 import { createServer } from "node:http"
 import { syncBuiltinESMExports } from "node:module"
 import { vi } from "vitest"
 import * as Fetcher from "../src/Fetcher.ts"
+import * as Monotonic from "../src/Monotonic.ts"
 import { ArticleSite, engineLayer as articleEngineLayer } from "./ArticleSite.ts"
 import { page } from "./BlockSite.ts"
 import {
+  engineLayer,
   executablePath,
   fetcherLayer,
   lateMs,
@@ -21,8 +23,9 @@ import {
   paragraph,
   request
 } from "./Fetchers.ts"
-import { listen } from "./Servers.ts"
+import { listen, makeStalledSite, makeTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
+import { withMonotonicTime } from "./WallClock.ts"
 
 // These cases cover the deadlines of a Fetch whose page is still running an
 // Action, reading its document or making its Formats.
@@ -40,6 +43,9 @@ import { timeScale } from "./TimeScale.ts"
  * of the timer gave 3.99 to 7 ms.
  */
 const answerLatenessMs = 2 * 7
+
+/** `url` on a local site, as localhost: a Site apart from the one its sites are as 127.0.0.1. */
+const asLocalhost = (url: string) => url.replace("127.0.0.1", "localhost")
 
 const spawn = ChildProcess.spawn
 const holdRender = new URL("./HoldFormatsRender.ts", import.meta.url).href
@@ -313,6 +319,93 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               assert.isAtMost(tookMs, timeoutMs + answerLatenessMs, label)
               assert.strictEqual(received.filter((url) => url === path).length, 1, label)
             }), { concurrency: "unbounded" })
+        }))
+
+      it.effect("ends its live load by the moment its caller gives, with what it used, when that comes before its own time", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, requests } = yield* makeStalledSite("Never more than this")
+          const endsByMs = 5_000 * timeScale
+          const endsBy = Monotonic.after(yield* Monotonic.now, endsByMs)
+          const error = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: origin, mode: "http", timeoutMs: 4 * endsByMs }), { endsBy })
+          )
+          const ended = yield* Monotonic.now
+          assert.strictEqual(error._tag, "Timeout")
+          assert.isAtMost(ended - endsBy, answerLatenessMs)
+          // Its attempt began, and the error counts it, with the Session it used.
+          assert.strictEqual(requests(), 1)
+          assert.isTrue(error._tag === "Timeout" && error.meta !== undefined && error.meta.attempts >= 1)
+        }))
+
+      it.effect("ends its live load by the moment its caller gives, though the thread is held between its reading of the clock and its timer", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeStalledSite("Never more than this")
+          // The Fetch's clock leaps a second as its live load's time limit begins, as when the thread is held there,
+          // before the timer is armed.
+          const leapMs = 1_000
+          const base = yield* Clock.Clock
+          let offset = 0n
+          const clock = withMonotonicTime(base, () => base.monotonicTimeNanosUnsafe() + offset)
+          const tracer = Tracer.make({
+            span(options) {
+              if (offset === 0n && options.name.startsWith("TimeLimit.")) offset = BigInt(leapMs) * 1_000_000n
+              return Tracer.nativeTracer.span(options)
+            }
+          })
+          const endsByMs = 5_000 * timeScale
+          const endsBy = Monotonic.after(yield* Monotonic.now, endsByMs)
+          const error = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: origin, mode: "http", timeoutMs: 4 * endsByMs }), { endsBy }).pipe(
+              Effect.provideService(Tracer.Tracer, tracer),
+              Effect.provideService(Clock.Clock, clock)
+            )
+          )
+          // Read on the Fetch's clock, past the leap, which counts against the moment it was given.
+          const ended = yield* Monotonic.now.pipe(Effect.provideService(Clock.Clock, clock))
+          assert.strictEqual(offset, BigInt(leapMs) * 1_000_000n)
+          assert.strictEqual(error._tag, "Timeout")
+          assert.isAtMost(ended - endsBy, answerLatenessMs)
+        }))
+
+      it.effect("checks its turn against the moment its caller gives, less what its time keeps after its page, and asks a Site held past it for nothing", () =>
+        Effect.gen(function*() {
+          const { origin, requests } = yield* makeStalledSite("Never more than this")
+          // Both as localhost, one Site apart from the echo endpoint's: one page holds it by its 429's Retry-After.
+          const endsByMs = 5_000 * timeScale
+          const retryAfterMs = Math.round(0.8 * endsByMs / 1_000) * 1_000
+          const site = yield* makeTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+            "/busy": {
+              status: 429,
+              body: "Too many requests",
+              headers: { "retry-after": String(retryAfterMs / 1_000) }
+            }
+          })
+          const engine = yield* Layer.build(engineLayer({
+            echoEndpoint: `${site.origin}/trace`,
+            siteLimits: { intervalMs: 0, backoffMs: 0, maxBackoffMs: 0, honorRetryAfter: true }
+          }))
+          const fetcher = Context.get(engine, Fetcher.Fetcher)
+          yield* Effect.flip(fetcher.fetch(
+            yield* request({ url: asLocalhost(`${site.origin}/busy`), mode: "http", retryRules: { maxAttempts: 1 } })
+          ))
+          // Its time, four times what is left until the moment given, keeps a tenth of it, two fifths of what is
+          // left, after its page, so that its turn is checked against three fifths of the way there; the Site is held
+          // until about four fifths of the way, between the two, and where its time alone would let its turn wait.
+          const startedAt = yield* Monotonic.now
+          const endsBy = Monotonic.after(startedAt, endsByMs)
+          const error = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: asLocalhost(origin), mode: "http", timeoutMs: 4 * endsByMs }), {
+              endsBy
+            })
+          )
+          const ended = yield* Monotonic.now
+          assert.strictEqual(error._tag, "Timeout")
+          // Ended at once, its page never asked for, nor its turn waited for.
+          assert.strictEqual(requests(), 0)
+          assert.isBelow(ended - startedAt, 0.6 * endsByMs)
         }))
 
       it.effect("ends within the request's time when a script leaves a loop behind that holds the renderer", () =>

@@ -25,8 +25,9 @@ const relative = (starts: ReadonlyArray<number>) => starts.map((start) => start 
 
 /**
  * One of `site`'s requests, in a place in flight unless `place` says it is
- * beside them: when its turn came, after which it stays in flight for
- * `loadMs` and the site answers with `answer`, if any.
+ * beside them, and kept to the interval unless `interval` exempts it: when
+ * its turn came, after which it stays in flight for `loadMs` and the site
+ * answers with `answer`, if any.
  */
 const request = (
   politeness: Politeness.Politeness["Service"],
@@ -36,10 +37,11 @@ const request = (
     readonly answer?: Politeness.Answer
     readonly deadline?: Monotonic.Moment
     readonly place?: Politeness.Place
+    readonly interval?: Politeness.Interval
   } = {}
 ) =>
   Effect.scoped(Effect.gen(function*() {
-    const turn = yield* politeness.turn(site, options.deadline ?? never, options.place)
+    const turn = yield* politeness.turn(site, options.deadline ?? never, options.place, options.interval)
     yield* turn.start
     const startedAt = yield* Clock.currentTimeMillis
     if (options.loadMs !== undefined) yield* Effect.sleep(Duration.millis(options.loadMs))
@@ -234,6 +236,52 @@ describe("Politeness", () => {
       ], { concurrency: "unbounded" }))
       yield* TestClock.adjust("1 minute")
       assert.deepStrictEqual(yield* Fiber.join(fiber), [0, 1_000, 6_500, 10_000, 15_000])
+    }))
+
+  it.effect("starts a request exempt from the interval at once, and still spaces the requests after it from its start", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ intervalMs: 1_000 })
+      const fiber = yield* Effect.forkChild(Effect.all([
+        request(politeness, shop, { loadMs: 100 }),
+        // As a Search Backend's next page in the Session it keeps, right after the one before.
+        Effect.andThen(Effect.sleep("200 millis"), request(politeness, shop, { interval: "Exempt", loadMs: 100 })),
+        Effect.andThen(Effect.sleep("300 millis"), request(politeness, shop))
+      ], { concurrency: "unbounded" }))
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* Fiber.join(fiber), [0, 200, 1_200])
+    }))
+
+  it.effect("keeps a request exempt from the interval to it while another of its Site's requests is in flight", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ intervalMs: 1_000 })
+      const fiber = yield* Effect.forkChild(Effect.all([
+        // As another Search's page in a Fresh Session, in flight for 500 ms.
+        request(politeness, shop, { loadMs: 500 }),
+        // As a Search Backend's page in the Session it keeps, asked for while that page is in flight: it waits.
+        Effect.andThen(Effect.sleep("200 millis"), request(politeness, shop, { interval: "Exempt", loadMs: 100 })),
+        // Exempt again with nothing in flight, it starts at once, before the interval after the one before.
+        Effect.andThen(Effect.sleep("1500 millis"), request(politeness, shop, { interval: "Exempt" }))
+      ], { concurrency: "unbounded" }))
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* Fiber.join(fiber), [0, 1_000, 1_500])
+    }))
+
+  it.effect("keeps a request exempt from the interval to its Site's places in flight and its holds", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ maxInFlight: 1, intervalMs: 1_000, backoffMs: 5_000 })
+      const fiber = yield* Effect.forkChild(Effect.all([
+        // A page that holds the Site's one place for 2 seconds.
+        request(politeness, shop, { loadMs: 2_000 }),
+        // Exempt, it waits for that place, then holds it for a second, and its 503 holds the Site until 8 seconds.
+        Effect.andThen(
+          Effect.sleep("100 millis"),
+          request(politeness, shop, { interval: "Exempt", loadMs: 1_000, answer: responded(503) })
+        ),
+        // Exempt too, it waits for the place and then for the hold.
+        Effect.andThen(Effect.sleep("200 millis"), request(politeness, shop, { interval: "Exempt" }))
+      ], { concurrency: "unbounded" }))
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* Fiber.join(fiber), [0, 2_000, 8_000])
     }))
 
   it.effect("counts every answer a turn is told, as when its page replaces itself", () =>

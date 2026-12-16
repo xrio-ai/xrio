@@ -300,6 +300,15 @@ export interface Session extends SessionUsage {
    * themselves.
    */
   readonly checkNetworkService: Effect.Effect<NetworkServiceCheck>
+  /**
+   * Waits until the Session's browser takes no new Sessions: retired, as past
+   * its memory limit or its number of Sessions, or closing. A retired browser
+   * closes once its open Sessions end, so a Session kept open for later work
+   * is closed then, rather than keep that browser running.
+   */
+  readonly browserRetired: Effect.Effect<void>
+  /** Whether the Session's browser takes no new Sessions now, as `browserRetired` waits for. */
+  readonly browserIsRetired: Effect.Effect<boolean>
 }
 
 /** The route cannot choose the country asked for: Sessions go Direct, or the proxy's user name has no `-country-`. */
@@ -1285,6 +1294,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     served: number
     /** Whether it takes no new Sessions, and closes once its open ones end. */
     retired: boolean
+    /** Done once it is retired or closing (`Session.browserRetired`, `Session.browserIsRetired`). */
+    readonly retiredSignal: Deferred.Deferred<void>
     closing: boolean
     /** Why it was replaced, when it, or its network service, did not answer a check. */
     stoppedAnswering: string | undefined
@@ -1333,6 +1344,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const close = Effect.fn("SessionPool.close")(function*(browser: Running) {
     if (browser.closing) return
     browser.closing = true
+    yield* Deferred.succeed(browser.retiredSignal, undefined)
     if (browser.slot.current === browser) browser.slot.current = undefined
     browser.slot.running.delete(browser)
     yield* Scope.close(browser.scope, Exit.void).pipe(inPool, Effect.forkIn(owner))
@@ -1342,6 +1354,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const retire = Effect.fn("SessionPool.retire")(function*(browser: Running, reason: string) {
     if (browser.retired) return
     browser.retired = true
+    yield* Deferred.succeed(browser.retiredSignal, undefined)
     if (browser.slot.current === browser) browser.slot.current = undefined
     yield* Effect.logInfo("Replacing the browser for new Sessions; it closes once its open ones end").pipe(
       Effect.annotateLogs({ reason, openSessions: browser.open })
@@ -1531,6 +1544,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         open: 0,
         served: 0,
         retired: false,
+        retiredSignal: Deferred.makeUnsafe<void>(),
         closing: false,
         stoppedAnswering: undefined,
         recheck: undefined
@@ -1890,7 +1904,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         failed: followed.failed,
         follow: (follower) => targets.follow(browserContext, follower),
         openPage,
-        checkNetworkService: Effect.suspend(() => checkNetworkService(entered))
+        checkNetworkService: Effect.suspend(() => checkNetworkService(entered)),
+        browserRetired: Deferred.await(entered.retiredSignal),
+        browserIsRetired: Deferred.isDone(entered.retiredSignal)
       }
       return session
     },
