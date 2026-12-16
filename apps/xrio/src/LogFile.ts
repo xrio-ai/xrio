@@ -72,9 +72,9 @@ const runsOf = (lines: ReadonlyArray<string>, size: number, limit: number) => {
  * (`jsonLineLogger`), cleaned as standard error's lines are of a URL's query,
  * fragment and user info, a proxy's password among them, and of the command
  * line's arguments (`cleanedJsonLine`, `ArgumentsCut`), to the file at
- * `file`, appended, with the scope it is made in: lines are kept in memory and written once a
- * second, and once more as the scope closes, so that logging never waits on
- * the disk. The file is made readable and writable by this user alone,
+ * `file`, appended, with the scope it is made in: lines are kept in memory
+ * and written once a second, and once more as the scope closes, so that
+ * logging never waits on the disk. The file is made readable and writable by this user alone,
  * `0600`, an older one tightened to it; on Windows it takes the access list
  * of its folder, which in the state directory, opened private, is this
  * account's alone. A line that would take it past `limit` bytes
