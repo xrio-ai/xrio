@@ -224,7 +224,8 @@ describe.runIf(process.platform === "win32")("an Engine's reads while it serves,
         assert.isBelow(answered.took, 5_000)
         assert.isTrue(answered.stillHeld)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    30_000
+    // On hosted Windows runners, where alone it runs, it took 21 s to 23 s in 28 runs, so it may take 60 s.
+    60_000
   )
 
   // On the live clock, since it listens on a socket and its limit is the Engine's own.

@@ -38,11 +38,16 @@ concurrency:
 # before it ended with, so that one run lists every failure, and the job
 # fails if any step did.
 #
-# A test may take 20 s rather than Vitest's default of 5 s: while the
-# repository is private, a hosted runner has two processors and 8 GiB of
-# memory, where our own runners share 96 processors, and three tests that pass
-# there ran past 5 s here, each in one run of three. A test that sets its own
-# limit keeps it.
+# A test that sets no limit of its own may take 120 s in the Engine's and the
+# CLI's steps, and 20 s in the driver's, the contract's and the TypeScript
+# SDK's, rather than Vitest's default of 5 s: a hosted runner is slow, and its
+# speed varies from run to run. In this workflow's runs from 2026-12-12 to
+# 2026-12-16, 28 or 29 of each job, such a test took at most 54 s in the
+# Engine's steps, a case that takes about 1 s in most runs, 17.5 s in the
+# CLI's, and under 5 s in the driver's, the contract's and the TypeScript
+# SDK's. A test that sets its own limit keeps it; where that limit is too
+# short on these runners, the test gives itself one there of at least twice
+# its slowest time in those runs.
 #
 # The files each step leaves out fail on Windows or on these runners today,
 # some only sometimes, each for the cause named above it, and come off the
@@ -117,7 +122,7 @@ jobs:
             packages/engine/test/ReleaseListWriter.test.ts
           )
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          node infra/ci-runner/vitest-except.mjs --project unit --project ratios --testTimeout=20000 --reporter=default --reporter=json --outputFile.json=vitest-engine.json packages/engine/ --except "${left_out[@]}"
+          node infra/ci-runner/vitest-except.mjs --project unit --project ratios --testTimeout=120000 --reporter=default --reporter=json --outputFile.json=vitest-engine.json packages/engine/ --except "${left_out[@]}"
           # The cases with another account ran and passed, not only were asked for.
           node infra/ci-runner/require-cases.mjs vitest-engine.json packages/engine/test/Relay.test.ts packages/engine/test/TcpTable.test.ts
       - name: Test who may connect to a Session's port, as a standard account
@@ -125,10 +130,10 @@ jobs:
         run: |
           status=0
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 XRIO_STANDARD_ACCOUNT -FolderFrom XRIO_STANDARD_ACCOUNT_FOLDER -Keep COMPUTERNAME -Keep XRIO_TEST_OTHER_ACCOUNT -Keep XRIO_TEST_OTHER_ACCOUNT_PASSWORD node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 --reporter=default --reporter=json --outputFile.json=vitest-relay-standard.json -t "Relay users" packages/engine/test/Relay.test.ts || status=1
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 XRIO_STANDARD_ACCOUNT -FolderFrom XRIO_STANDARD_ACCOUNT_FOLDER -Keep COMPUTERNAME -Keep XRIO_TEST_OTHER_ACCOUNT -Keep XRIO_TEST_OTHER_ACCOUNT_PASSWORD node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=120000 --reporter=default --reporter=json --outputFile.json=vitest-relay-standard.json -t "Relay users" packages/engine/test/Relay.test.ts || status=1
           node infra/ci-runner/require-cases.mjs vitest-relay-standard.json packages/engine/test/Relay.test.ts || status=1
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 XRIO_STANDARD_ACCOUNT -FolderFrom XRIO_STANDARD_ACCOUNT_FOLDER -Keep COMPUTERNAME -Keep XRIO_TEST_OTHER_ACCOUNT -Keep XRIO_TEST_OTHER_ACCOUNT_PASSWORD node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 --reporter=default --reporter=json --outputFile.json=vitest-tcptable-standard.json packages/engine/test/TcpTable.test.ts || status=1
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 XRIO_STANDARD_ACCOUNT -FolderFrom XRIO_STANDARD_ACCOUNT_FOLDER -Keep COMPUTERNAME -Keep XRIO_TEST_OTHER_ACCOUNT -Keep XRIO_TEST_OTHER_ACCOUNT_PASSWORD node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=120000 --reporter=default --reporter=json --outputFile.json=vitest-tcptable-standard.json packages/engine/test/TcpTable.test.ts || status=1
           node infra/ci-runner/require-cases.mjs vitest-tcptable-standard.json packages/engine/test/TcpTable.test.ts || status=1
           exit "$status"
       - name: Stop the listener watch
@@ -215,7 +220,7 @@ jobs:
       - name: Test the CLI
         run: |
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 apps/xrio/
+          node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=120000 apps/xrio/
       - name: Test the contract
         if: ${{ !cancelled() }}
         run: |

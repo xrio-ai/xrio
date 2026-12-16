@@ -4647,7 +4647,8 @@ describe("JobQueue", () => {
         // Past what a fresh database's first job writes: some submits split.
         assert.isAbove(most, 17 * 4_120)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    60_000
+    // On hosted Windows runners it took 6 s to 39 s in 28 runs, so there it may take 90 s.
+    process.platform === "win32" ? 90_000 : 60_000
   )
 
   it.effect("cancels, claims and ends items of large inputs writing a few pages to the log, not their inputs", () =>

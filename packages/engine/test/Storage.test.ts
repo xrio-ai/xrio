@@ -1271,10 +1271,10 @@ describe("Storage's room", () => {
 // The two figures' cases write to the disk at length: the row case 10,000
 // synced commits, each after a truncating checkpoint, and the batch case
 // 250,000 rows and two indexes built over them. On GitHub-hosted Windows
-// runners, in seven runs of main, the row case took 119 to 233 seconds and,
-// on one runner where both cases ran slower, more than 300; the batch case
-// took 37 to 111 seconds, and 140 on that runner.
-const figureLimit = process.platform === "win32" ? 600_000 : 300_000
+// runners, in 28 runs of windows.yml from 2026-12-12 to 2026-12-16, the row
+// case took 131 to 569 seconds, past 300 in ten of them, and the batch case
+// 32 to 116, so there each may take twice the slowest.
+const figureLimit = process.platform === "win32" ? 1_200_000 : 300_000
 
 describe("Storage's figure for a row of the cache's index", () => {
   it.effect(

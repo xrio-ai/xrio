@@ -9,6 +9,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  Exit,
   Fiber,
   Layer,
   Logger,
@@ -141,19 +142,30 @@ const reports = () => {
 /** A pause on the live clock, which a test clock does not hold, as while the server answers. */
 const pause = (ms: number) => Effect.promise(() => new Promise((resolve) => setTimeout(resolve, ms)))
 
+// How long eventually waits. On a hosted Windows runner, what one case waited
+// for once took longer than the 15 s its 1,000 looks then took, where a test
+// stalled for 54 s in another run, so there it waits up to 60 s.
+const waitLimit = process.platform === "win32" ? 60_000 : 5_000
+
 /**
- * Waits, on the live clock, until `holds` does, looking up to `tries` times
- * 5 ms apart, about 5 seconds, and fails the test after its last look,
- * naming `what` it waited for.
+ * Waits, on the live clock, until `holds` does, looking every 5 ms, and fails
+ * the test once `within` milliseconds have passed since its first look,
+ * naming `what` it waited for. It waits by the time, not by a count of looks,
+ * since a 5 ms pause takes longer where the system's timers are coarser, as on
+ * Windows.
  */
-const eventually = (holds: () => boolean, what = "the condition", tries = 1_000): Effect.Effect<void> =>
-  Effect.suspend(() =>
-    holds()
-      ? Effect.void
-      : tries === 0
-      ? Effect.sync(() => assert.fail(`${what} never held, after its tries 5 ms apart`))
-      : Effect.andThen(pause(5), eventually(holds, what, tries - 1))
-  )
+const eventually = (holds: () => boolean, what = "the condition", within = waitLimit): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    const deadline = Date.now() + within
+    const look: Effect.Effect<void> = Effect.suspend(() =>
+      holds()
+        ? Effect.void
+        : Date.now() >= deadline
+        ? Effect.sync(() => assert.fail(`${what} never held within ${within / 1_000} s`))
+        : Effect.andThen(pause(5), look)
+    )
+    return look
+  })
 
 /** A moment on the live clock, for whatever the server or the check would still do, were it to do anything. */
 const settle = pause(100)
@@ -1058,7 +1070,8 @@ describe("ReleaseCheck", () => {
         }
         assert.isDefined(firstSent, "no close came after the claim had begun")
       }),
-    { timeout: 120_000 }
+    // On hosted Windows runners it took 51 s to 60 s in 28 runs, so there it may take 150 s.
+    { timeout: process.platform === "win32" ? 150_000 : 120_000 }
   )
 
   it.effect(
@@ -2410,4 +2423,40 @@ describe("ReleaseCheck's autoUpdate", () => {
       assert.deepStrictEqual(handed, ["156.0.8078.90"])
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
+})
+
+// A look that takes 20 ms, as a pause of 5 ms and the look after it can on a
+// slow runner, so that 500 such looks take 12.5 s.
+const slowly = (holds: () => boolean) => () => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
+  return holds()
+}
+
+describe("these tests' eventually", () => {
+  it.live("gives up at its deadline, however long each look takes", () =>
+    Effect.gen(function*() {
+      const started = Date.now()
+      const exit = yield* Effect.exit(eventually(slowly(() => false), "a condition that never holds", 500))
+      assert.isTrue(Exit.isFailure(exit))
+      assert.isBelow(Date.now() - started, 2_000)
+    }))
+
+  it.live("waits for a condition that holds before its deadline, however long each look takes", () =>
+    Effect.gen(function*() {
+      const holdsAt = Date.now() + 1_000
+      yield* eventually(slowly(() => Date.now() >= holdsAt), "a condition that holds after a second", 3_000)
+    }))
+
+  // On Windows, where a pause of 5 ms takes about 15 ms, its default wait is
+  // past what 1,000 looks take there, the count it once gave up after. The
+  // case may take as long as that wait, whatever limit the run gives others.
+  it.live.runIf(process.platform === "win32")(
+    "waits past 1,000 looks on Windows, for one that holds on the next 100",
+    () =>
+      Effect.gen(function*() {
+        let looks = 0
+        yield* eventually(() => ++looks > 1_100, "a condition that holds on its 1,101st look")
+      }),
+    waitLimit + 10_000
+  )
 })
