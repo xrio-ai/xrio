@@ -576,7 +576,7 @@ describe("xrio's commands", () => {
       ...crawlFlagNames,
       ..."--screenshot --screenshot-area --in-process --language --backend --sources --urls-file --after --cursor"
         .split(" "),
-      ..."--host --port --cdp-port --no-authentication --tool --project --force".split(" ")
+      ..."--host --port --cdp-port --no-authentication --log-file --tool --project --force".split(" ")
     ])
   })
 })
