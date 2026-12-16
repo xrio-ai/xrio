@@ -1058,7 +1058,8 @@ describe("ReleaseCheck", () => {
         }
         assert.isDefined(firstSent, "no close came after the claim had begun")
       }),
-    { timeout: 120_000 }
+    // On hosted Windows runners it took 51 s to 60 s in 28 runs, so there it may take 150 s.
+    { timeout: process.platform === "win32" ? 150_000 : 120_000 }
   )
 
   it.effect(

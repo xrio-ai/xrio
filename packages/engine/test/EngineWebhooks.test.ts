@@ -237,7 +237,8 @@ describe("Engine, a Crawl's webhook", () => {
         assert.deepStrictEqual(summary, { settledThrough: 1, givenUp: 1, pending: false })
         assert.strictEqual(received.length, maxWebhookTries)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    // On hosted Windows runners it took 18 s to 35 s in 28 runs, so there it may take 90 s.
+    { timeout: process.platform === "win32" ? 90_000 : 60_000 }
   )
 
   it.effect(

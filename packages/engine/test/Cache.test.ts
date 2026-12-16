@@ -1151,7 +1151,8 @@ describe("Cache", () => {
         // The files of those passed over stay with their rows.
         assert.strictEqual(kept.files.length, 1_200)
       })),
-    60_000
+    // On hosted Windows runners it took 5 s to 50 s in 28 runs, so there it may take 120 s.
+    process.platform === "win32" ? 120_000 : 60_000
   )
 
   it.effect("removes what expired before it lowers the times of results kept longer, so the room that frees serves the lowering", () =>
