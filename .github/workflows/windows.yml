@@ -44,9 +44,9 @@ concurrency:
 # workflow's runs from 2026-12-12 to 2026-12-16, 28 or 29 of each job, such a
 # test took at most 54 s in the Engine's steps, a case that takes about 1 s in
 # most runs, 17.5 s in the CLI's, and under 5 s in the driver's, the
-# contract's and the SDKs'. A test that sets its own limit keeps it; where that
-# limit is too short on these runners, the test gives itself one there of at
-# least twice its slowest time in those runs.
+# contract's and the TypeScript SDK's. A test that sets its own limit keeps
+# it; where that limit is too short on these runners, the test gives itself one
+# there of at least twice its slowest time in those runs.
 #
 # The files each step leaves out fail on Windows or on these runners today,
 # some only sometimes, each for the cause named above it, and come off the

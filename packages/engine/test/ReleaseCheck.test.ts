@@ -9,6 +9,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  Exit,
   Fiber,
   Layer,
   Logger,
@@ -148,18 +149,19 @@ const waitLimit = process.platform === "win32" ? 60_000 : 5_000
 
 /**
  * Waits, on the live clock, until `holds` does, looking every 5 ms, and fails
- * the test once `waitLimit` has passed since its first look, naming `what` it
- * waited for. It waits by the time, not by a count of looks, since a 5 ms pause
- * takes longer where the system's timers are coarser, as on Windows.
+ * the test once `within` milliseconds have passed since its first look,
+ * naming `what` it waited for. It waits by the time, not by a count of looks,
+ * since a 5 ms pause takes longer where the system's timers are coarser, as on
+ * Windows.
  */
-const eventually = (holds: () => boolean, what = "the condition"): Effect.Effect<void> =>
+const eventually = (holds: () => boolean, what = "the condition", within = waitLimit): Effect.Effect<void> =>
   Effect.suspend(() => {
-    const deadline = Date.now() + waitLimit
+    const deadline = Date.now() + within
     const look: Effect.Effect<void> = Effect.suspend(() =>
       holds()
         ? Effect.void
         : Date.now() >= deadline
-        ? Effect.sync(() => assert.fail(`${what} never held within ${waitLimit / 1_000} s`))
+        ? Effect.sync(() => assert.fail(`${what} never held within ${within / 1_000} s`))
         : Effect.andThen(pause(5), look)
     )
     return look
@@ -2421,4 +2423,27 @@ describe("ReleaseCheck's autoUpdate", () => {
       assert.deepStrictEqual(handed, ["156.0.8078.90"])
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
+})
+
+// A look that takes 20 ms, as a pause of 5 ms and the look after it can on a
+// slow runner, so that 500 such looks take 12.5 s.
+const slowly = (holds: () => boolean) => () => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
+  return holds()
+}
+
+describe("these tests' eventually", () => {
+  it.live("gives up at its deadline, however long each look takes", () =>
+    Effect.gen(function*() {
+      const started = Date.now()
+      const exit = yield* Effect.exit(eventually(slowly(() => false), "a condition that never holds", 500))
+      assert.isTrue(Exit.isFailure(exit))
+      assert.isBelow(Date.now() - started, 2_000)
+    }))
+
+  it.live("waits for a condition that holds before its deadline, however long each look takes", () =>
+    Effect.gen(function*() {
+      const holdsAt = Date.now() + 1_000
+      yield* eventually(slowly(() => Date.now() >= holdsAt), "a condition that holds after a second", 3_000)
+    }))
 })
