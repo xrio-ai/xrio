@@ -91,8 +91,28 @@ const SearchQuery = Schema.String.check(
  * without a proxy, its cookies and cache, and the storage of the results
  * page's origin, cleared before each page. Through a proxy, each such page
  * takes a Fresh Session, with a sticky proxy session and an Exit IP check of
- * its own, which the proxy may answer with an earlier Session's Exit IP. A
- * page in the kept Session waits for no interval since its Site's last
+ * its own, which the proxy may answer with an earlier Session's Exit IP.
+ *
+ * Without a proxy, that first page is read first without a browser, by the
+ * Engine's own client, for a Search that names no country, on a backend
+ * whose page Xrio reads so (`bing`), and for a query whose page shows no
+ * currency's conversion, weather or fact card: the client keeps one
+ * connection to the backend's site across Searches, sends no cookie and
+ * keeps none, keeps to the Site's limits as a page in the kept Session
+ * does, and reads the page only up to the end of its results list. A page
+ * it reads that the site refuses, that cannot be read, that says the search
+ * found nothing or that does not answer the query asked is asked for in a
+ * Session, as above, in the same Search; one that holds fewer results than
+ * the Search wants is asked for as a browser builds it. A Search answered
+ * so may lack the sitelinks of a navigational query, the questions people
+ * also ask, and an answer box of another kind than those three, and its
+ * related searches may be absent or empty: the page the site sends such a
+ * client holds fewer of these than the page it sends a browser. That page's
+ * `meta` names the client's connection as its Session, with the operating
+ * system its `user-agent` presents, in `http` Mode, with one attempt, and
+ * `meta.cost` counts the bytes it read and no browser time.
+ *
+ * A page in the kept Session waits for no interval since its Site's last
  * request began, as one person's searches, one after another, would not,
  * but only when no other request of its Site is in flight as it starts; it
  * sets that interval for the requests after it, and keeps to the Site's
