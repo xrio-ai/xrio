@@ -842,7 +842,7 @@ describe("xrio status and xrio stop", () => {
   )
 
   it.live.skipIf(process.getuid?.() === 0)(
-    "name a lock file they cannot read, rather than saying no Engine runs",
+    "name a lock file they cannot read, rather than saying no Engine runs, status naming the log file all the same",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -854,6 +854,8 @@ describe("xrio status and xrio stop", () => {
         // access list fails instead.
         if (process.platform !== "win32") yield* fileSystem.chmod(lockFile, 0o000)
         const why = process.platform === "win32" ? readFailedReason : "it cannot be read"
+        const logFile = join(directory, LogFile.fileName)
+        yield* fileSystem.writeFileString(logFile, "")
         for (const command of ["status", "stop"]) {
           const failed = { count: 0 }
           const ran = yield* xrio([command], {
@@ -864,6 +866,7 @@ describe("xrio status and xrio stop", () => {
           assert.include(ran.stderr, printableLine(`The Engine's file ${lockFile} cannot be used: `), command)
           assert.include(ran.stderr, why, command)
           assert.strictEqual(failed.count > 0, process.platform === "win32", command)
+          assert.strictEqual(ran.stdout.trim(), command === "status" ? logFileLine(logFile) : "", command)
         }
         // The lock file is still there, and its holder still holds it.
         assert.isTrue(yield* fileSystem.exists(lockFile))

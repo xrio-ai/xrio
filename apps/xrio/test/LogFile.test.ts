@@ -6,7 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
 import { Effect, FileSystem, Layer, Logger, Redacted, References } from "effect"
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { makeEngineKey } from "xrio-contract"
 import * as LogFile from "../src/LogFile.ts"
@@ -100,11 +100,14 @@ describe("LogFile", () => {
       const file = join(yield* openedStateDirectory, LogFile.fileName)
       const key = makeEngineKey()
       const proxy = "http://user-session-1:proxy-secret-word@proxy.example:8080"
-      // A token in the path, as a link that resets a password carries it, and one in the query.
+      // A token in the path, as a link that resets a password carries it, and one in the query; and tokens in the
+      // paths of an IPv6 host's URL and of a URL whose path has brackets, the second in brackets of its own.
       const page = "https://example.com/reset/path-secret-word?token=query-secret-word"
+      const others =
+        "http://[::1]:8080/reset/ipv6-secret-word and (https://example.com/tenant(acme)/paren-secret-word)."
       yield* logging(
         file,
-        Effect.logWarning(`A tunnel through ${proxy} could not be opened`, key).pipe(
+        Effect.logWarning(`A tunnel through ${proxy} could not be opened, as ${others}`, key).pipe(
           Effect.annotateLogs({ proxy, page, key })
         )
       ).pipe(
@@ -114,15 +117,18 @@ describe("LogFile", () => {
       const written = readFileSync(file, "utf8")
       assert.include(written, "proxy.example")
       assert.include(written, "https://example.com")
+      // Each URL by its origin, the text's own closing marks kept.
+      assert.include(written, "http://[::1]:8080 and (https://example.com).")
       for (
         const secret of [
           "proxy-secret-word",
           "user-session-1",
           "path-secret-word",
           "query-secret-word",
-          Redacted.value(
-            key
-          )
+          "ipv6-secret-word",
+          "paren-secret-word",
+          "acme",
+          Redacted.value(key)
         ]
       ) {
         assert.notInclude(written, secret)
@@ -184,6 +190,40 @@ describe("LogFile", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
   )
+
+  // A link at the path, as one to another of this user's files in a shared folder, is not followed.
+  it.live.skipIf(process.platform === "win32")(
+    "writes nothing through a link at the path, and warns once, the log going on",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* openedStateDirectory
+        const target = join(directory, "another file")
+        writeFileSync(target, "kept\n", { mode: 0o644 })
+        const file = join(directory, LogFile.fileName)
+        symlinkSync(target, file)
+        const others: Array<unknown> = []
+        yield* Effect.logWarning("first").pipe(
+          Effect.provide(Layer.provide(LogFile.layer(file), collecting(others))),
+          Effect.provideService(References.MinimumLogLevel, "Warn")
+        )
+        assert.strictEqual(readFileSync(target, "utf8"), "kept\n")
+        assert.strictEqual(statSync(target).mode & 0o777, 0o644)
+        const warnings = others.filter((message) => String(message).includes("The log file cannot be written"))
+        assert.strictEqual(warnings.length, 1, String(others))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    10_000
+  )
+
+  it.effect("ends a last line a write cut short before it appends, so that each line after it reads as JSON", () =>
+    Effect.gen(function*() {
+      const file = join(yield* openedStateDirectory, LogFile.fileName)
+      // As a full disk leaves a line.
+      writeFileSync(file, "{\"message\":[\"cut sh")
+      yield* logging(file, Effect.logWarning("whole"))
+      const lines = readFileSync(file, "utf8").split("\n")
+      assert.deepStrictEqual(lines[0], "{\"message\":[\"cut sh")
+      assert.deepStrictEqual(JSON.parse(lines[1] ?? "").message, "whole")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live(
     "writes nothing more once a write fails, as a rotation the folder refuses, and warns once",

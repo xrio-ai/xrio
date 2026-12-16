@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Storage, SystemErrors } from "@xrio-ai/engine"
 import { Duration, Effect, Logger, type LogLevel, Schema } from "effect"
-import { type FileHandle, open, rename, stat } from "node:fs/promises"
+import { type FileHandle, lstat, open, rename } from "node:fs/promises"
 import { ArgumentsCut, cleanedJsonLine, jsonLineLogger } from "./Output.ts"
 
 /**
@@ -42,21 +42,45 @@ const flushEvery = Duration.seconds(1)
 class LogFileFailed extends Schema.TaggedError<LogFileFailed>()("LogFileFailed", { reason: Schema.String }) {}
 
 const failedWith = (error: unknown) =>
-  new LogFileFailed({ reason: error instanceof Error ? error.message : String(error) })
+  error instanceof LogFileFailed
+    ? error
+    : new LogFileFailed({ reason: error instanceof Error ? error.message : String(error) })
 
-/** A URL in a log line: from its scheme to the first space, quote or bracket. */
-const urlInText = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>()[\]{}]+/giu
+/** A URL in a log line: from its scheme to the first space, quote or angle bracket. */
+const urlInText = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/giu
+
+/** How many times `text` holds `character`. */
+const countOf = (text: string, character: string) => text.split(character).length - 1
 
 /**
- * `text` with each URL in it written as its origin alone, but for one that
- * has none, as a `data:` URL, and for its closing punctuation: a URL's path
- * can carry a token, as a link that resets a password does, and the log
- * file outlasts the Engine, so it names the sites the Engine reached and no
- * more of their URLs.
+ * `found`, a URL as `urlInText` matched it, split from the punctuation that
+ * closes the text around it: a mark that ends a sentence, and a closing
+ * bracket the URL opened none of, as the `)` of `(see https://a.example/b)`.
+ */
+const splitClosing = (found: string) => {
+  let url = found
+  for (;;) {
+    const last = url.at(-1) ?? ""
+    const unopened = (last === ")" && countOf(url, ")") > countOf(url, "("))
+      || (last === "]" && countOf(url, "]") > countOf(url, "["))
+      || (last === "}" && countOf(url, "}") > countOf(url, "{"))
+    if (!".,;:!?".includes(last) && !unopened) break
+    url = url.slice(0, -1)
+  }
+  return { url, after: found.slice(url.length) }
+}
+
+/**
+ * `text` with each URL in it written as its origin alone, an IPv6 host's
+ * brackets and a path's brackets read as the URL's own, but for one that has
+ * no origin, as a `data:` URL, and for the punctuation that closes the text
+ * around it: a URL's path can carry a token, as a link that resets a password
+ * does, and the log file outlasts the Engine, so it names the sites the Engine
+ * reached and no more of their URLs.
  */
 const withOriginsOnly = (text: string): string =>
   text.replace(urlInText, (found) => {
-    const [, url = found, after = ""] = /^(.*?)([.,;:!?]*)$/su.exec(found) ?? []
+    const { after, url } = splitClosing(found)
     const origin = URL.parse(url)?.origin
     return origin === undefined || origin === "null" ? found : `${origin}${after}`
   })
@@ -105,7 +129,9 @@ const runsOf = (lines: ReadonlyArray<string>, size: number, limit: number) => {
  * single line longer than that is written whole to a new file. The file is
  * opened as the logger is made, so that it is there before anything is
  * logged. A path that names something other than a regular file, as a
- * folder or a named pipe, which an open could wait on, is not opened. A file
+ * folder, a named pipe, which an open could wait on, or a link, which is not
+ * followed, is not opened; a file whose last line a write cut short, as on a
+ * full disk, has that line ended first. A file
  * that cannot be opened or written takes no more lines: the
  * logger warns once, through the loggers in place before it, and the Engine
  * goes on.
@@ -119,16 +145,27 @@ const make = Effect.fn("LogFile.make")(function*(file: string, limit: number = m
   let failed = false
 
   const openFile = async () => {
-    const found = await stat(file).catch((error: unknown) => {
+    // Not followed: a link, as one to another of this user's files, is refused like a folder or a named pipe.
+    const found = await lstat(file).catch((error: unknown) => {
       if (SystemErrors.isMissing(error)) return undefined
       throw error
     })
-    if (found !== undefined && !found.isFile()) throw new Error("it is not a regular file")
-    const opened = await open(file, "a", Storage.privateFile)
+    if (found !== undefined && !found.isFile()) throw new LogFileFailed({ reason: "it is not a regular file" })
+    // Read too, for its last byte.
+    const opened = await open(file, "a+", Storage.privateFile)
     try {
       // A file made here has the mode, but for the umask; one already there is tightened, whatever it had.
       if (process.platform !== "win32") await opened.chmod(Storage.privateFile)
       size = (await opened.stat()).size
+      // A last line a write cut short, as on a full disk, is ended, so that the next line starts a line of its own.
+      if (size > 0) {
+        const last = Buffer.alloc(1)
+        await opened.read(last, 0, 1, size - 1)
+        if (last[0] !== 0x0a) {
+          await opened.appendFile("\n")
+          size += 1
+        }
+      }
     } catch (error) {
       await opened.close().catch(() => undefined)
       throw error

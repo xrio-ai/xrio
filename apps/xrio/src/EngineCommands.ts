@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Storage } from "@xrio-ai/engine"
-import { Duration, Effect, FileSystem, Option, Path, Schema } from "effect"
+import { Duration, Effect, Option, Path, Schema } from "effect"
 import { Command } from "effect/cli"
+import { lstat } from "node:fs/promises"
 import { engineChallengePath, EngineChallengeResponse, engineStopPath, EngineStopResponse } from "xrio-contract"
 import { configFlag } from "./ConfigFile.ts"
 import * as EngineAsked from "./EngineAsked.ts"
@@ -196,13 +197,13 @@ const askStop = Effect.fn("EngineCommands.askStop")(function*(engine: Finder.Fou
  * writes its log (`LogFile`), on standard output, when a log file is there,
  * whether or not that Engine still runs: so that the log of one that hung or
  * ended can be found. A file that cannot be looked at is taken for none, and
- * so is anything there but a regular file, which the Engine writes no log to.
+ * so is anything there but a regular file, a link included, which the Engine
+ * writes no log to.
  */
 const writeLogFile = Effect.fn("EngineCommands.writeLogFile")(function*(stateDirectory: string) {
-  const fileSystem = yield* FileSystem.FileSystem
   const file = (yield* Path.Path).join(stateDirectory, LogFile.fileName)
-  const info = yield* fileSystem.stat(file).pipe(Effect.option)
-  if (Option.isSome(info) && info.value.type === "File") yield* writeOwnOutput(Lines.logFileLine(file))
+  const found = yield* Effect.tryPromise(() => lstat(file)).pipe(Effect.option)
+  if (Option.isSome(found) && found.value.isFile()) yield* writeOwnOutput(Lines.logFileLine(file))
 })
 
 /**
@@ -226,15 +227,19 @@ const writeLogFile = Effect.fn("EngineCommands.writeLogFile")(function*(stateDir
  * tell whether an Engine holds the state directory, a file of the Engine's
  * it cannot use, and, at once, an Engine in server mode on one address off
  * loopback, whose record names no loopback URL, which it sends nothing.
- * Whatever the look found, it then names the log file an Engine it starts in the
- * background writes, when there is one (`writeLogFile`), on standard output.
+ * Whatever the look found or ended with, as a lock file it cannot read, it
+ * then names the log file an Engine it starts in the background writes, when
+ * there is one (`writeLogFile`), on standard output.
  * It writes nothing in the state directory.
  */
 export const statusCommand = Command.make("status", engineFlags, (input) =>
   Effect.gen(function*() {
     // Each line cuts what it names by itself (`EngineLines`).
-    const { opened, found } = yield* lookWithin(yield* stateDirectoryOf(input), statusWait)
-    return yield* told(opened, found).pipe(Effect.ensuring(writeLogFile(opened).pipe(Effect.ignore)))
+    const given = yield* stateDirectoryOf(input)
+    return yield* lookWithin(given, statusWait).pipe(
+      Effect.flatMap(({ found, opened }) => told(opened, found)),
+      Effect.ensuring(writeLogFile(given).pipe(Effect.ignore))
+    )
   })).pipe(Command.withDescription(
     "Say whether an Engine runs on the state directory, with its process and URL, its browser, its release check, its "
       + "last browser check, what it found for its browsers to load as it started and did not load, and why, and where "
@@ -242,7 +247,7 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
   ))
 
 /** What `xrio status` says of `found`, the look on the state directory `opened`. */
-const told = Effect.fnUntraced(function*(opened: string, found: Finder.Look) {
+const told = Effect.fn("EngineCommands.told")(function*(opened: string, found: Finder.Look) {
   if (found._tag === "Running") {
     yield* writeOwnOutput(Lines.runningLine(opened, found.engine))
     // What the Engine says of itself, asked with the key the look found, in one call.

@@ -604,7 +604,7 @@ interface StartedEngine {
  * command, or `LogFile.defaultLevel` when it gave none. An Engine already
  * running keeps the level it was started with.
  */
-const serveArguments = Effect.fnUntraced(function*(stateDirectory: string) {
+const serveArguments = Effect.fn("Finder.serveArguments")(function*(stateDirectory: string) {
   const path = yield* Path.Path
   const given = Option.flatten(yield* Effect.serviceOption(GlobalFlag.LogLevel))
   const level = Option.getOrElse(given, () => LogFile.defaultLevel)

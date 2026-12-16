@@ -86,9 +86,11 @@ const serveFlags = {
     Flag.optional,
     Flag.withDescription(
       "Also write the log to this file, as JSON lines at the level --log-level sets, once the Engine holds its state "
-        + "directory: readable by this user alone, and moved to the same name with .1 after it, replacing an older "
-        + `one, as it passes ${LogFile.maxBytes / 1024 / 1024} MB. An Engine xrio starts in the background writes `
-        + `${LogFile.fileName} in its state directory so. The log names the URLs the Engine fetches`
+        + "directory: made readable by this user alone by its mode, and on Windows as its folder's access list gives, "
+        + "and moved to the same name with .1 after it, replacing an older "
+        + `one, as it passes ${LogFile.maxBytes / 1024 / 1024} MB; a link or anything but a regular file there is not `
+        + `written. An Engine xrio starts in the background writes ${LogFile.fileName} in its private state directory `
+        + "so. The log names the sites the Engine fetches from, each URL by its origin alone"
     )
   ),
   config: configFlag,
