@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { CdpError, Page } from "@xrio-ai/driver"
-import { Effect, Exit, Fiber, Option, Schema, Scope, Semaphore } from "effect"
+import { Effect, Exit, Fiber, Option, Schedule, Schema, Scope, Semaphore } from "effect"
 import type { CountryCode, SearchBackendName } from "xrio-contract"
 import * as Monotonic from "./Monotonic.ts"
 import type { Session, SessionUsage } from "./SessionPool.ts"
@@ -131,8 +131,9 @@ const lentOut = { _tag: "Lent" } as const
  * Session's pages removes. It is closed after a Search that does not keep
  * it, as one whose page was refused or degraded, after `searchesPerSession`
  * Searches, and once `keptForMs` has passed; the next Search then makes
- * another. Every Session lives until the keeper's scope closes, which
- * closes them all.
+ * another. As the keeper's scope closes, it closes the Sessions it holds and
+ * waits for the closes already started; a Session lent to a Search then is
+ * closed as that Search gives it back.
  */
 export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: Lender<S, E, C>) {
   const lock = yield* Semaphore.make(1)
@@ -346,6 +347,9 @@ export class PageLeftOpen extends Schema.TaggedError<PageLeftOpen>()("PageLeftOp
 /** How a pooled Session's use is counted: as a Fresh Session's preparation counts it (`FreshOptions.countUsage`). */
 type CountUsage = (usage: SessionUsage) => Effect.Effect<void>
 
+/** How often a page the browser answered it would close is read again, until it has gone. */
+const goneCheckMs = 10
+
 /**
  * Sessions of the Session Pool, made as Fresh Sessions by a Search's Fetch
  * and held by the keeper: each readied for its next Search with a new page
@@ -360,9 +364,10 @@ type CountUsage = (usage: SessionUsage) => Effect.Effect<void>
  * Search that made it counted all of it before, as a Fresh Session's.
  *
  * A Session is readied as a Fetch told that its URL is the caller's text is
- * run (`FetchOptions.urlHoldsCallerText`): not traced, and under a naming
- * that names its backend's results page's origin alone, so that nothing of
- * it names what a site chose.
+ * run (`FetchOptions.urlHoldsCallerText`): in a span of its own, which names
+ * nothing of it, with none of its steps traced, and under a naming that
+ * names its backend's results page's origin alone, so that nothing of it
+ * names what a site chose.
  */
 export const poolLender = (originOf: (backend: SearchBackendName) => string) => {
   // As a Fetch of the caller's text runs, for `backend`'s results page.
@@ -371,58 +376,68 @@ export const poolLender = (originOf: (backend: SearchBackendName) => string) => 
       Effect.withTracerEnabled(false),
       Effect.provideService(UrlNaming.Current, UrlNaming.callerText(originOf(backend)))
     )
-  const lender: Lender<Session, CdpError | PageLeftOpen, CountUsage> = {
-    refresh: (session, backend, countUsage) =>
-      Effect.gen(function*() {
-        // A page's close is asked of the browser without waiting for its
-        // answer, so an earlier Search's page may still be open, as when
-        // that close is still under way, or the browser refused it. Each is
-        // asked to close again, and its answer waited for: a page the browser
-        // closes, or no longer has, is gone. One it refuses to close, still
-        // there, keeps the Session from being lent again: the Search takes a
-        // Fresh Session, and this one is closed, its pages with it.
-        const pages = (yield* session.targets).filter((target) => target.type === "page")
-        for (const { targetId } of pages) {
-          const closed = yield* Effect.exit(
-            session.browserContext.connection.send("Target.closeTarget", { targetId })
-          )
-          if (Exit.isSuccess(closed)) continue
-          if ((yield* session.targets).some((target) => target.targetId === targetId)) {
+  const refresh = Effect.fn("SearchSessions.refresh")(
+    function*(session: Session, backend: SearchBackendName, countUsage: CountUsage) {
+      // Counted from here, so that the wait below for an earlier page to go
+      // is counted too.
+      const transferredFrom = yield* session.transferred
+      const browserMsFrom = yield* session.browserMs
+      yield* countUsage({
+        transferred: Effect.map(session.transferred, (now) => now - transferredFrom),
+        browserMs: Effect.map(session.browserMs, (now) => now - browserMsFrom)
+      })
+      // A page's close is asked of the browser without waiting for its
+      // answer, so an earlier Search's page may still be open, as when that
+      // close is still under way, or the browser refused it. Each is asked
+      // to close again. The browser answers before the page has gone, its
+      // unload and its detachment still to come, so the page is waited for
+      // until it has, as the driver's own close of a page waits, within the
+      // time the Search's Fetch gives the readying, after which the Session
+      // is closed. One the browser refuses to close, still there, keeps the
+      // Session from being lent again: the Search takes a Fresh Session, and
+      // this one is closed, its pages with it.
+      const pages = (yield* session.targets).filter((target) => target.type === "page")
+      for (const { targetId } of pages) {
+        const open = Effect.map(session.targets, (targets) => targets.some((target) => target.targetId === targetId))
+        const closed = yield* Effect.exit(session.browserContext.connection.send("Target.closeTarget", { targetId }))
+        if (Exit.isFailure(closed)) {
+          if (yield* open) {
             return yield* new PageLeftOpen({
               message: "The browser did not close a page of the kept Session's last Search, so it is not lent again"
             })
           }
+          continue
         }
-        const transferredFrom = yield* session.transferred
-        const browserMsFrom = yield* session.browserMs
-        yield* countUsage({
-          transferred: Effect.map(session.transferred, (now) => now - transferredFrom),
-          browserMs: Effect.map(session.browserMs, (now) => now - browserMsFrom)
+        yield* Effect.repeat(open, { while: (isOpen) => isOpen, schedule: Schedule.spaced(goneCheckMs) })
+      }
+      // The page, cleared, in a scope of its own, which the Fetch's page's
+      // scope closes once it takes it as its page.
+      const pageScope = yield* Scope.fork(yield* Scope.Scope)
+      const page: Page.Page = yield* session.openPage.pipe(
+        Scope.provide(pageScope),
+        Effect.onError(() => Scope.close(pageScope, Exit.void))
+      )
+      yield* Effect.gen(function*() {
+        yield* page.send("Network.clearBrowserCookies")
+        yield* page.send("Network.clearBrowserCache")
+        yield* page.send("Storage.clearDataForOrigin", { origin: originOf(backend), storageTypes: "all" })
+      }).pipe(Effect.onError(() => Scope.close(pageScope, Exit.void)))
+      let opened = false
+      const readied: Session = {
+        ...session,
+        openPage: Effect.gen(function*() {
+          if (opened) return yield* session.openPage
+          opened = true
+          yield* Effect.addFinalizer(() => Scope.close(pageScope, Exit.void))
+          return page
         })
-        // The page, cleared, in a scope of its own, which the Fetch's page's
-        // scope closes once it takes it as its page.
-        const pageScope = yield* Scope.fork(yield* Scope.Scope)
-        const page: Page.Page = yield* session.openPage.pipe(
-          Scope.provide(pageScope),
-          Effect.onError(() => Scope.close(pageScope, Exit.void))
-        )
-        yield* Effect.gen(function*() {
-          yield* page.send("Network.clearBrowserCookies")
-          yield* page.send("Network.clearBrowserCache")
-          yield* page.send("Storage.clearDataForOrigin", { origin: originOf(backend), storageTypes: "all" })
-        }).pipe(Effect.onError(() => Scope.close(pageScope, Exit.void)))
-        let opened = false
-        const readied: Session = {
-          ...session,
-          openPage: Effect.gen(function*() {
-            if (opened) return yield* session.openPage
-            opened = true
-            yield* Effect.addFinalizer(() => Scope.close(pageScope, Exit.void))
-            return page
-          })
-        }
-        return readied
-      }).pipe(asCallerText(backend)),
+      }
+      return readied
+    },
+    (effect, _session, backend) => asCallerText(backend)(effect)
+  )
+  const lender: Lender<Session, CdpError | PageLeftOpen, CountUsage> = {
+    refresh,
     // Only a Session of Xrio Browser's: another browser, as stock Chrome,
     // loads the subresources a held page's Early Hints name, whose responses
     // could leave state a later Search would carry. Read of each Session,

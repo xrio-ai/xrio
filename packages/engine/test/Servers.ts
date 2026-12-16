@@ -63,6 +63,8 @@ export interface Received {
   readonly headers: ReadonlyArray<string>
   /** The connection it came on, numbered from 1 as the site accepted them, where the site tells. */
   readonly connection?: number
+  /** When it came, in milliseconds on this process's monotonic clock, where the site tells. */
+  readonly at?: number
 }
 
 /** A request as a site received it: its request line, and its headers in order. */
@@ -711,7 +713,7 @@ const textAnswers = <R extends Asked>(
 ) =>
 (req: R, res: Answering) => {
   const connection = connectionOf(req)
-  const asking = { ...receivedOf(req), ...(connection === undefined ? {} : { connection }) }
+  const asking = { ...receivedOf(req), ...(connection === undefined ? {} : { connection }), at: performance.now() }
   const asked = received.filter((earlier) => earlier.line === asking.line).length
   received.push(asking)
   const given = answers[req.url ?? ""] ?? { status: 404, body: "not found" }

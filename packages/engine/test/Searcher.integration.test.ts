@@ -1251,6 +1251,104 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     )
 
     it.effect(
+      "asks a first page as sent in its backend's kept Session without waiting for the interval after the Search before, and keeps every other page to it",
+      () =>
+        Effect.gen(function*() {
+          const intervalMs = 3_000
+          const queries = [
+            "spaced trains one",
+            "spaced trains two",
+            "spaced trains three",
+            "spaced trains four"
+          ] as const
+          const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" } })
+          const site = yield* makeTlsTextSite(
+            Object.fromEntries(queries.map((each) => [pathOf(0, each), pageAbout(each)])),
+            { http2: true }
+          )
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${site.pin}`]),
+            echoEndpoint: `${echo.origin}/trace`,
+            siteLimits: { intervalMs }
+          }))
+          const searcher = yield* searcherOn(
+            Context.get(engine, Fetcher),
+            site.origin,
+            yield* Searcher.poolSessions(Context.get(engine, SessionPool), yield* Politeness.make({}))
+          )
+          const keeps = Context.get(engine, SessionPool).xrioBrowser
+          const searchFor = (searched: string) =>
+            searcher.search(new SearchRequest({ query: searched, backend: "bing", timeoutMs: 30_000 }))
+          // One Search after another, the second in the Session the first made and kept; then two side by side,
+          // one in that Session and the other in a Fresh Session.
+          const one = yield* searchFor(queries[0])
+          const two = yield* searchFor(queries[1])
+          const both = yield* Effect.all([searchFor(queries[2]), searchFor(queries[3])], { concurrency: "unbounded" })
+          const kept = one.meta.pages[0].session.id
+          const arrivals = [one, two, ...both].map((searched, index) => {
+            const asked = site.received.find((received) =>
+              received.line.startsWith(`GET ${pathOf(0, queries[index])} `)
+            )
+            assert.isDefined(asked?.at)
+            return { at: asked?.at ?? 0, inKept: index > 0 && searched.meta.pages[0].session.id === kept }
+          }).toSorted((a, b) => a.at - b.at)
+          // The second Search and one of the two side by side took the kept Session in Xrio Browser, whose Sessions
+          // alone are kept.
+          assert.strictEqual(arrivals.filter((arrival) => arrival.inKept).length, keeps ? 2 : 0)
+          for (const [index, arrival] of arrivals.entries()) {
+            const before = arrivals[index - 1]
+            if (before === undefined) continue
+            const apartMs = arrival.at - before.at
+            // A page in the kept Session waits for no interval; every other page, in a Fresh Session, does, after
+            // a page in the kept Session too, less what its way to the site took apart from the page's before.
+            if (arrival.inKept) assert.isBelow(apartMs, intervalMs, `page ${index}`)
+            else assert.isAtLeast(apartMs, intervalMs - 250, `page ${index}`)
+          }
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "counts the Fresh Session a page's Fetch prepared for its backend's keeper when the Fetch got no turn",
+      () =>
+        Effect.gen(function*() {
+          const site = yield* makeTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+            "/page": html(bingPage({ results: resultsAbout(query, 10) }))
+          })
+          const engine = yield* Layer.build(engineLayer({
+            echoEndpoint: `${site.origin}/trace`,
+            siteLimits: { maxInFlight: 1, intervalMs: 0 }
+          }))
+          const sessions = yield* Searcher.poolSessions(Context.get(engine, SessionPool), yield* Politeness.make({}))
+          // Only Xrio Browser's Sessions are kept.
+          assert.strictEqual(sessions !== undefined, Context.get(engine, SessionPool).xrioBrowser)
+          if (sessions === undefined) return
+          const fetcher = Context.get(engine, Fetcher)
+          // A page of the same Site, 127.0.0.1, that never ends, holds the Site's one place for as long as the
+          // page's Fetch runs, which so prepares its Fresh Session and then gets no turn, its error carrying no
+          // `meta` that counts that Session.
+          const stalled = yield* makeStalledSite("Loading")
+          yield* Effect.forkScoped(
+            fetcher.fetch(Schema.decodeSync(FetchRequest)({ url: stalled.origin, mode: "http", timeoutMs: 60_000 }))
+          )
+          for (let waited = 0; waited < 200 && stalled.requests() === 0; waited++) yield* Effect.sleep("50 millis")
+          assert.strictEqual(stalled.requests(), 1)
+          const taken = yield* sessions.take("bing", undefined)
+          assert.isDefined(taken)
+          if (taken === undefined) return
+          const error = yield* fetcher.fetch(
+            Schema.decodeSync(FetchRequest)({ url: `${site.origin}/page`, mode: "http", timeoutMs: 3_000 }),
+            taken.options
+          ).pipe(Effect.flip)
+          assert.isFalse("meta" in error && error.meta !== undefined)
+          // The Exit IP check's traffic, among what the Session used, which the Search counts for such a page.
+          assert.isAbove((yield* taken.cost).bytes, 0)
+        }).pipe(Effect.scoped),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
       "asks each first page as sent in the Session the Search before kept, on its connection and without its cookies, and in a new one after a degraded page",
       () =>
         Effect.gen(function*() {

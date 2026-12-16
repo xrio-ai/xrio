@@ -187,7 +187,9 @@ export interface LentSession {
    * pages' state cleared, giving `countUsage` what it uses from then, as a
    * Fresh Session's preparation gives it. The attempt readies it where it
    * would prepare a Fresh Session, waits for it until its page's time ends,
-   * and closes its page and nothing more of it. One whose readying fails, as
+   * and closes its page and nothing more of it. Its page's start, unlike a
+   * Fresh Session's, waits for no interval since its Site's last start,
+   * though it sets it (`Politeness.Interval`). One whose readying fails, as
    * when its browser has gone or an earlier page of it is still open, leaves
    * the attempt to prepare a Fresh Session in the time left, which it hands
    * to `adopt`.
@@ -197,6 +199,13 @@ export interface LentSession {
       countUsage: (usage: SessionUsage) => Effect.Effect<void>
     ) => Effect.Effect<Session, CdpError | PageLeftOpen>
   }
+  /**
+   * Told what the attempt's Session uses, the held one readied or the Fresh
+   * Session prepared, as the Fetch's own cost counts it: for a lender that
+   * counts it when the Fetch ends before its attempt began, whose error then
+   * carries no `meta` to count it in.
+   */
+  readonly countUsage?: (usage: SessionUsage) => Effect.Effect<void>
   /**
    * Given the Fresh Session the attempt prepared, once ready, as the
    * attempt's close closes its page and turn, with the scope that closes it,
@@ -4316,11 +4325,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // lender holds is readied the same way, in the same time, its use
         // counted as a Fresh Session's; one whose readying fails, as when
         // its browser has gone, leaves the attempt to prepare a Fresh
-        // Session in the time left.
+        // Session in the time left. What either uses is told to the lender
+        // too (`LentSession.countUsage`).
         const countUsage = (usage: SessionUsage) =>
-          Effect.sync(() => {
-            progress.used.add(usage)
-          })
+          Effect.andThen(
+            Effect.sync(() => {
+              progress.used.add(usage)
+            }),
+            borrowed?.countUsage?.(usage) ?? Effect.void
+          )
         const withinPageTime = Effect.fn("Fetcher.withinPageTime")(
           function*<E2>(preparation: Effect.Effect<Session, E2>) {
             const preparing = yield* Effect.forkDetach(preparation)
@@ -4355,6 +4368,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
           return fresh
         })
         const held = borrowed?.held
+        // Whether the attempt's page is asked for in the Session its lender
+        // held, whose start waits for no interval (`Interval`): a Search
+        // Backend's Session, which asks for one page at a time.
+        let inHeld = false
         const prepare = kept !== undefined
           ? Effect.succeed(kept.session)
           : held === undefined
@@ -4363,6 +4380,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             Effect.tap((session) =>
               Effect.sync(() => {
                 prepared = session
+                inHeld = true
               })
             ),
             Effect.catchIf(
@@ -4376,8 +4394,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
           )
         const begun = yield* Effect.exit(
           Effect.gen(function*() {
-            const { prepared: session, turn } = yield* turnAfter(politeness, Site.of(request.url), deadline, prepare)
-              .pipe(Scope.provide(turnScope))
+            const { prepared: session, turn } = yield* turnAfter(
+              politeness,
+              Site.of(request.url),
+              deadline,
+              prepare,
+              "InFlight",
+              () => inHeld ? "Exempt" : "Kept"
+            ).pipe(Scope.provide(turnScope))
             attemptSession = session
             const pageScope = yield* Scope.fork(sessionScope)
             attemptScope = pageScope

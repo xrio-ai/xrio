@@ -1178,9 +1178,9 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
         onNone: () => Effect.succeed(undefined),
         onSome: (taken) =>
           Effect.sync(() => {
-            // What the held Session used for this page once readied, kept for
-            // `cost` as well as given to the Fetch; and the id of the Session
-            // the page's Fetch used, held or made.
+            // What the Session the page's Fetch used, held or made, used for
+            // this page, from its readying or its preparation, for `cost`; and
+            // its id.
             const usages: Array<SessionPool.SessionUsage> = []
             let readiedId: string | undefined
             const lent: LentSession = {
@@ -1189,14 +1189,7 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
                 onSome: (held) => ({
                   held: {
                     ready: (countUsage: (usage: SessionPool.SessionUsage) => Effect.Effect<void>) =>
-                      held.ready((usage) =>
-                        Effect.andThen(
-                          Effect.sync(() => {
-                            usages.push(usage)
-                          }),
-                          countUsage(usage)
-                        )
-                      ).pipe(Effect.tap((session) =>
+                      held.ready(countUsage).pipe(Effect.tap((session) =>
                         Effect.sync(() => {
                           readiedId = session.id
                         })
@@ -1204,6 +1197,10 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
                   }
                 })
               }),
+              countUsage: (usage) =>
+                Effect.sync(() => {
+                  usages.push(usage)
+                }),
               adopt: (made) =>
                 Effect.andThen(
                   Effect.sync(() => {

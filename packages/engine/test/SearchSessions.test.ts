@@ -348,6 +348,58 @@ describe("SearchSessions", () => {
 })
 
 describe("SearchSessions.poolLender", () => {
+  it.live("readies a kept Session only once the page whose close the browser answered has gone, counting that wait", () =>
+    Effect.gen(function*() {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const page = { send: () => Effect.void } as unknown as Page.Page
+      // The Session's open pages; the pages open beside each page as it was opened; and its browser's time.
+      const open = new Set<string>()
+      const beside: Array<ReadonlyArray<string>> = []
+      let browserMs = 0
+      const session = {
+        id: "S1",
+        xrioBrowser: true,
+        transferred: Effect.succeed(0),
+        browserMs: Effect.sync(() => browserMs),
+        targets: Effect.sync(() => [...open].map((targetId) => ({ targetId, type: "page" }))),
+        browserContext: {
+          connection: {
+            // The browser answers a close at once, and the page goes 50 ms of its time later, as its unload runs
+            // and the driver's attachment to it ends.
+            send: (_method: string, params: { readonly targetId: string }) =>
+              Effect.as(
+                Effect.forkDetach(Effect.andThen(
+                  Effect.sleep("50 millis"),
+                  Effect.sync(() => {
+                    browserMs += 50
+                    open.delete(params.targetId)
+                  })
+                )),
+                { success: true }
+              )
+          }
+        },
+        openPage: Effect.sync(() => {
+          beside.push([...open])
+          open.add(`P${beside.length}`)
+          return page
+        })
+      }
+      // The last Search's page, still open as the next Search readies the Session.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const kept = session as unknown as Session
+      yield* Effect.scoped(kept.openPage)
+      const counted: Array<{ readonly browserMs: Effect.Effect<number> }> = []
+      yield* Effect.scoped(
+        SearchSessions.poolLender(() => "https://results.example").refresh(kept, "bing", (usage) =>
+          Effect.sync(() => {
+            counted.push(usage)
+          }))
+      )
+      assert.deepStrictEqual(beside, [[], []])
+      assert.deepStrictEqual(yield* Effect.forEach(counted, (usage) => usage.browserMs), [50])
+    }))
+
   it.effect("lends a kept Session again once the browser has closed its last Search's page, and closes one whose page the browser refuses to close", () =>
     Effect.gen(function*() {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion
