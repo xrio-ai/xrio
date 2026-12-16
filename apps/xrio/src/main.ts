@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
-// Imported by path: the package index also loads its Redis module, which needs
-// the `redis` client we leave out (see pnpm-workspace.yaml).
-import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
-import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Effect } from "effect"
-import { run } from "./Cli.ts"
+import * as CompileCache from "./CompileCache.ts"
 
-NodeRuntime.runMain(run.pipe(Effect.provide(NodeServices.layer)))
+// Node compiles a module as it is imported, so the cache is turned on before the rest of `xrio` is: the reason the
+// rest is imported here, and not above.
+CompileCache.enable()
+const { main } = await import("./Cli.ts")
+main()

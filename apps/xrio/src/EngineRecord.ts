@@ -5,8 +5,8 @@ import { randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 import { DatabaseSync } from "node:sqlite"
+import { isLoopback } from "./Loopback.ts"
 import * as PrivateFile from "./PrivateFile.ts"
-import { isLoopback } from "./Server.ts"
 import * as SteadyClock from "./SteadyClock.ts"
 
 /**
