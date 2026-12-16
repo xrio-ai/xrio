@@ -88,7 +88,12 @@ const SearchQuery = Schema.String.check(
  * Fetch is, under the politeness limits of the backend's Site, in a Fresh
  * Session, or, for a first page read as the server sends it, in a Session
  * the backend keeps across Searches, when the Engine runs Xrio Browser, its
- * cookies, cache and storage cleared before each page. What that Session
+ * cookies and cache, and the storage of the results page's origin, cleared
+ * before each page. Such a page waits for no interval since its Site's last
+ * request began, as one person's searches, one after another, would not,
+ * though it sets that interval for the requests after it, and keeps to the
+ * Site's other limits: a page in a Fresh Session, as of Searches run side
+ * by side, keeps to every limit. What that Session
  * carries from one Search to the next is its open connections and the
  * browser's record of each host's transport security (HSTS), which no
  * clearing removes: an `http://` redirect onto a host that set it on an
