@@ -3145,6 +3145,7 @@ describe("A Search's first page read without a browser", () => {
       assert.isTrue(lines.some((line) => line.includes("read without a browser is asked for in a Session")))
       assert.isTrue(spans.some((span) => span.name === "Searcher.readDirect"))
       assert.isTrue(spans.some((span) => span.name === "PageClient.read"))
+      assert.isTrue(spans.some((span) => span.name === "ExitLanguages.current"))
       const recorded = JSON.stringify([lines, spans.map((span) => [span.name, [...span.attributes]])])
       for (const word of query.split(" ")) assert.notInclude(recorded, word)
     })))
