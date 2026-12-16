@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Storage, SystemErrors } from "@xrio-ai/engine"
-import { Duration, Effect, Logger, type LogLevel } from "effect"
-import { type FileHandle, open, rename } from "node:fs/promises"
+import { Duration, Effect, Logger, type LogLevel, Schema } from "effect"
+import { type FileHandle, open, rename, stat } from "node:fs/promises"
 import { ArgumentsCut, cleanedJsonLine, jsonLineLogger } from "./Output.ts"
 
 /**
@@ -38,7 +38,28 @@ export const levelWord = (level: LogLevel.LogLevel) => level.toLowerCase()
  */
 const flushEvery = Duration.seconds(1)
 
-const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error)
+/** A step on the log file that failed, and why. */
+class LogFileFailed extends Schema.TaggedError<LogFileFailed>()("LogFileFailed", { reason: Schema.String }) {}
+
+const failedWith = (error: unknown) =>
+  new LogFileFailed({ reason: error instanceof Error ? error.message : String(error) })
+
+/** A URL in a log line: from its scheme to the first space, quote or bracket. */
+const urlInText = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>()[\]{}]+/giu
+
+/**
+ * `text` with each URL in it written as its origin alone, but for one that
+ * has none, as a `data:` URL, and for its closing punctuation: a URL's path
+ * can carry a token, as a link that resets a password does, and the log
+ * file outlasts the Engine, so it names the sites the Engine reached and no
+ * more of their URLs.
+ */
+const withOriginsOnly = (text: string): string =>
+  text.replace(urlInText, (found) => {
+    const [, url = found, after = ""] = /^(.*?)([.,;:!?]*)$/su.exec(found) ?? []
+    const origin = URL.parse(url)?.origin
+    return origin === undefined || origin === "null" ? found : `${origin}${after}`
+  })
 
 /**
  * `lines`, each with its line break, in runs to write in turn to a log file
@@ -71,7 +92,8 @@ const runsOf = (lines: ReadonlyArray<string>, size: number, limit: number) => {
  * A logger that writes each log line, JSON as on standard error
  * (`jsonLineLogger`), cleaned as standard error's lines are of a URL's query,
  * fragment and user info, a proxy's password among them, and of the command
- * line's arguments (`cleanedJsonLine`, `ArgumentsCut`), to the file at
+ * line's arguments (`cleanedJsonLine`, `ArgumentsCut`), and with each URL
+ * written as its origin alone ({@link withOriginsOnly}), to the file at
  * `file`, appended, with the scope it is made in: lines are kept in memory
  * and written once a second, and once more as the scope closes, so that
  * logging never waits on the disk. The file is made readable and writable by this user alone,
@@ -82,11 +104,13 @@ const runsOf = (lines: ReadonlyArray<string>, size: number, limit: number) => {
  * ({@link rotatedPath}), replacing an older one, and starts a new one; a
  * single line longer than that is written whole to a new file. The file is
  * opened as the logger is made, so that it is there before anything is
- * logged. A file that cannot be opened or written takes no more lines: the
+ * logged. A path that names something other than a regular file, as a
+ * folder or a named pipe, which an open could wait on, is not opened. A file
+ * that cannot be opened or written takes no more lines: the
  * logger warns once, through the loggers in place before it, and the Engine
  * goes on.
  */
-const make = Effect.fnUntraced(function*(file: string, limit: number = maxBytes) {
+const make = Effect.fn("LogFile.make")(function*(file: string, limit: number = maxBytes) {
   const cut = yield* ArgumentsCut
   // The loggers before this one, standard error's, which the warning of a failed write goes to alone.
   const others = yield* Logger.CurrentLoggers
@@ -95,6 +119,11 @@ const make = Effect.fnUntraced(function*(file: string, limit: number = maxBytes)
   let failed = false
 
   const openFile = async () => {
+    const found = await stat(file).catch((error: unknown) => {
+      if (SystemErrors.isMissing(error)) return undefined
+      throw error
+    })
+    if (found !== undefined && !found.isFile()) throw new Error("it is not a regular file")
     const opened = await open(file, "a", Storage.privateFile)
     try {
       // A file made here has the mode, but for the umask; one already there is tightened, whatever it had.
@@ -124,8 +153,8 @@ const make = Effect.fnUntraced(function*(file: string, limit: number = maxBytes)
 
   // A step on the file, which, once one has failed, is not tried again: the first failure warns, and no other does.
   const attempt = (step: () => Promise<void>) =>
-    failed ? Effect.void : Effect.tryPromise({ try: step, catch: reasonOf }).pipe(
-      Effect.catch((reason) => {
+    failed ? Effect.void : Effect.tryPromise({ try: step, catch: failedWith }).pipe(
+      Effect.catchTag("LogFileFailed", ({ reason }) => {
         failed = true
         return Effect.promise(() => close().catch(() => undefined)).pipe(
           Effect.andThen(
@@ -154,7 +183,7 @@ const make = Effect.fnUntraced(function*(file: string, limit: number = maxBytes)
   // last lines are written, then the file closed.
   yield* attempt(openFile)
   yield* Effect.addFinalizer(() => Effect.promise(() => close().catch(() => undefined)))
-  return yield* Logger.batched(jsonLineLogger((line) => cleanedJsonLine(line, cut)), {
+  return yield* Logger.batched(jsonLineLogger((line) => cleanedJsonLine(line, (text) => withOriginsOnly(cut(text)))), {
     window: flushEvery,
     flush: writeLines
   })

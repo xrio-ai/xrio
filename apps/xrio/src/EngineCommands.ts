@@ -195,14 +195,14 @@ const askStop = Effect.fn("EngineCommands.askStop")(function*(engine: Finder.Fou
  * Writes where an Engine started in the background on `stateDirectory`
  * writes its log (`LogFile`), on standard output, when a log file is there,
  * whether or not that Engine still runs: so that the log of one that hung or
- * ended can be found. A file that cannot be looked at is taken for none.
+ * ended can be found. A file that cannot be looked at is taken for none, and
+ * so is anything there but a regular file, which the Engine writes no log to.
  */
-const writeLogFile = Effect.fnUntraced(function*(stateDirectory: string) {
+const writeLogFile = Effect.fn("EngineCommands.writeLogFile")(function*(stateDirectory: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const file = (yield* Path.Path).join(stateDirectory, LogFile.fileName)
-  if (yield* fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false))) {
-    yield* writeOwnOutput(Lines.logFileLine(file))
-  }
+  const info = yield* fileSystem.stat(file).pipe(Effect.option)
+  if (Option.isSome(info) && info.value.type === "File") yield* writeOwnOutput(Lines.logFileLine(file))
 })
 
 /**

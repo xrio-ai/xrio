@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
 import { Effect, FileSystem, Layer, Logger, Redacted, References } from "effect"
+import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { makeEngineKey } from "xrio-contract"
@@ -94,12 +95,13 @@ describe("LogFile", () => {
       assert.deepStrictEqual(first(linesOf(file)), ["k"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("writes no proxy's password, no URL's query and no key held redacted", () =>
+  it.effect("writes no proxy's password, no URL's path or query and no key held redacted", () =>
     Effect.gen(function*() {
       const file = join(yield* openedStateDirectory, LogFile.fileName)
       const key = makeEngineKey()
       const proxy = "http://user-session-1:proxy-secret-word@proxy.example:8080"
-      const page = "https://example.com/account?token=query-secret-word"
+      // A token in the path, as a link that resets a password carries it, and one in the query.
+      const page = "https://example.com/reset/path-secret-word?token=query-secret-word"
       yield* logging(
         file,
         Effect.logWarning(`A tunnel through ${proxy} could not be opened`, key).pipe(
@@ -111,8 +113,18 @@ describe("LogFile", () => {
       )
       const written = readFileSync(file, "utf8")
       assert.include(written, "proxy.example")
-      assert.include(written, "example.com/account")
-      for (const secret of ["proxy-secret-word", "user-session-1", "query-secret-word", Redacted.value(key)]) {
+      assert.include(written, "https://example.com")
+      for (
+        const secret of [
+          "proxy-secret-word",
+          "user-session-1",
+          "path-secret-word",
+          "query-secret-word",
+          Redacted.value(
+            key
+          )
+        ]
+      ) {
         assert.notInclude(written, secret)
       }
       assert.strictEqual(linesOf(file).length, 1)
@@ -149,6 +161,26 @@ describe("LogFile", () => {
           ]
         )
         assert.isFalse(existsSync(LogFile.rotatedPath(file)))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    10_000
+  )
+
+  // A named pipe no program reads, as a log collector's that is down, which an open for writing would wait on.
+  it.live.skipIf(process.platform === "win32")(
+    "opens no path that is not a regular file, as a named pipe, and warns once, the log going on",
+    () =>
+      Effect.gen(function*() {
+        const file = join(yield* openedStateDirectory, LogFile.fileName)
+        assert.strictEqual(spawnSync("mkfifo", [file]).status, 0)
+        const others: Array<unknown> = []
+        const ended = yield* Effect.logWarning("first").pipe(
+          Effect.as("went on"),
+          Effect.provide(Layer.provide(LogFile.layer(file), collecting(others))),
+          Effect.provideService(References.MinimumLogLevel, "Warn")
+        )
+        assert.strictEqual(ended, "went on")
+        const warnings = others.filter((message) => String(message).includes("The log file cannot be written"))
+        assert.strictEqual(warnings.length, 1, String(others))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
   )

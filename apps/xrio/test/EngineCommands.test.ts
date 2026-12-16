@@ -504,13 +504,18 @@ describe("xrio status and xrio stop", () => {
       assert.strictEqual((yield* fileSystem.stat(directory)).mode & 0o777, mode)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("xrio status names the log file an Engine started in the background left, with none running", () =>
+  it.effect("xrio status names the log file an Engine started in the background left, with none running, and no folder of its name", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const directory = yield* stateDirectory
       const before = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
       assert.strictEqual(before.stdout, "", "no line before there is a log file")
       const file = join(directory, LogFile.fileName)
+      // A folder of the log file's name, which the Engine writes no log to.
+      yield* fileSystem.makeDirectory(file)
+      const folder = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
+      assert.strictEqual(folder.stdout, "", "no line for a folder")
+      yield* fileSystem.remove(file, { recursive: true })
       yield* fileSystem.writeFileString(file, "")
       const ran = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
       assert.strictEqual(ran.code, engineNotRunning)
