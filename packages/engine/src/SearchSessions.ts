@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { CdpError, Page } from "@xrio-ai/driver"
-import { Effect, Exit, Option, Scope, Semaphore } from "effect"
+import { Effect, Exit, Fiber, Option, Schema, Scope, Semaphore } from "effect"
 import type { CountryCode, SearchBackendName } from "xrio-contract"
 import * as Monotonic from "./Monotonic.ts"
 import type { Session, SessionUsage } from "./SessionPool.ts"
@@ -135,39 +135,55 @@ const lentOut = { _tag: "Lent" } as const
  * closes them all.
  */
 export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: Lender<S, E, C>) {
-  const scope = yield* Effect.scope
   const lock = yield* Semaphore.make(1)
   const places = new Map<SearchBackendName, Place<S>>()
   const placeOf = (backend: SearchBackendName): Place<S> => places.get(backend) ?? empty
   const locked = lock.withPermits(1)
-  // Whether the keeper's scope has closed, after which it keeps nothing.
+  // Whether the keeper has begun to stop, after which it keeps nothing and
+  // every close is waited for where it is asked.
   let shut = false
+  // The closes started before then and still running, which the keeper's
+  // stop waits for. They run outside its scope: a fiber forked into a scope
+  // that has begun closing never runs, and the Engine's stop can close that
+  // scope before the keeper's own finalizer runs, while other finalizers of
+  // the same scope still wait.
+  const closing = new Set<Fiber.Fiber<void>>()
 
-  // Closed in the keeper's scope, without waiting: closing a Session waits
-  // on the browser, which a Search's answer never does; once that scope has
-  // closed, closed and waited for. A close is not interrupted, so that the
-  // keeper's scope closing waits for one queued before it rather than drops
-  // it. Not traced, as a Fetch told that its URL is the caller's text closes
-  // its own Session untraced, so that nothing of a Session's life is in a
-  // trace but the keeper's own steps. Closing one twice closes it once.
-  const close = (held: Held<S>) => {
-    const closing = Scope.close(held.scope, Exit.void).pipe(Effect.withTracerEnabled(false))
-    return shut ? closing : Effect.asVoid(Effect.forkIn(closing, scope, { uninterruptible: true }))
-  }
+  // Started without waiting while the keeper runs, since closing a Session
+  // waits on the browser, which a Search's answer never does; once it has
+  // begun to stop, waited for. A close is not interrupted. Its Session's
+  // scope closes untraced, as a Fetch told that its URL is the caller's text
+  // closes its own Session untraced, so that nothing of a Session's life is
+  // in a trace but the keeper's own steps. Closing one twice closes it once.
+  const close = Effect.fn("SearchSessions.close")(function*(held: Held<S>) {
+    const closed = Scope.close(held.scope, Exit.void).pipe(Effect.withTracerEnabled(false))
+    if (shut) {
+      yield* closed
+      return
+    }
+    const fiber = yield* Effect.forkDetach(closed, { uninterruptible: true })
+    closing.add(fiber)
+    fiber.addObserver(() => closing.delete(fiber))
+  })
 
-  // The Sessions it holds closed as its scope closes, a Session a Search
-  // made living in a scope of the Search's Fetch's own; one lent to a Search
-  // then is closed as that Search gives it back.
+  // As the keeper's scope closes: from then on every close is waited for,
+  // the Sessions it holds are closed, and the closes already started are
+  // waited for. A Session lent to a Search then is closed as that Search
+  // gives it back, a Session a Search made living in a scope of the Search's
+  // Fetch's own until then.
   yield* Effect.addFinalizer(() =>
-    locked(Effect.gen(function*() {
+    Effect.gen(function*() {
       shut = true
-      for (const [backend, place] of places) {
-        if (place._tag === "Ready") {
-          places.set(backend, empty)
-          yield* close(place.held)
+      yield* locked(Effect.gen(function*() {
+        for (const [backend, place] of places) {
+          if (place._tag === "Ready") {
+            places.set(backend, empty)
+            yield* close(place.held)
+          }
         }
-      }
-    }))
+      }))
+      yield* Fiber.awaitAll(closing)
+    })
   )
 
   // Whether `held`'s time has ended (`keptForMs`).
@@ -319,6 +335,15 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
   return { take }
 })
 
+/**
+ * A kept Session that still holds a page or worker, as the page of an
+ * earlier Search whose close the browser refused or has not done yet: it is
+ * not lent again.
+ */
+export class PageLeftOpen extends Schema.TaggedError<PageLeftOpen>()("PageLeftOpen", {
+  message: Schema.String
+}) {}
+
 /** How a pooled Session's use is counted: as a Fresh Session's preparation counts it (`FreshOptions.countUsage`). */
 type CountUsage = (usage: SessionUsage) => Effect.Effect<void>
 
@@ -347,16 +372,20 @@ export const poolLender = (originOf: (backend: SearchBackendName) => string) => 
       Effect.withTracerEnabled(false),
       Effect.provideService(UrlNaming.Current, UrlNaming.callerText(originOf(backend)))
     )
-  // The page each held Session was last readied with, until a Fetch takes
-  // it, so that one no Fetch took, as when the Search's page got no turn, is
-  // closed as the Session is readied again.
-  const readiedPages = new WeakMap<Session, Scope.Closeable>()
-  const lender: Lender<Session, CdpError, CountUsage> = {
+  const lender: Lender<Session, CdpError | PageLeftOpen, CountUsage> = {
     refresh: (session, backend, countUsage) =>
       Effect.gen(function*() {
-        const left = readiedPages.get(session)
-        readiedPages.delete(session)
-        if (left !== undefined) yield* Scope.close(left, Exit.void)
+        // The browser is asked to close a page without waiting for it, so an
+        // earlier Search's page may still be open, and stays open when the
+        // browser refuses to close it. A Session with any page or worker left
+        // is not lent again: the Search takes a Fresh Session, and this one
+        // is closed, its pages with it.
+        const left = (yield* session.targets).length
+        if (left > 0) {
+          return yield* new PageLeftOpen({
+            message: `The kept Session still has ${left} page or worker targets open, so it is not lent again`
+          })
+        }
         const transferredFrom = yield* session.transferred
         const browserMsFrom = yield* session.browserMs
         yield* countUsage({
@@ -375,14 +404,12 @@ export const poolLender = (originOf: (backend: SearchBackendName) => string) => 
           yield* page.send("Network.clearBrowserCache")
           yield* page.send("Storage.clearDataForOrigin", { origin: originOf(backend), storageTypes: "all" })
         }).pipe(Effect.onError(() => Scope.close(pageScope, Exit.void)))
-        readiedPages.set(session, pageScope)
         let opened = false
         const readied: Session = {
           ...session,
           openPage: Effect.gen(function*() {
             if (opened) return yield* session.openPage
             opened = true
-            readiedPages.delete(session)
             yield* Effect.addFinalizer(() => Scope.close(pageScope, Exit.void))
             return page
           })

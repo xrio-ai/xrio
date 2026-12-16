@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import type { Page } from "@xrio-ai/driver"
 import { Clock, Effect, Exit, Fiber, Latch, Option, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { CountryCode } from "xrio-contract"
 import * as SearchSessions from "../src/SearchSessions.ts"
+import type { Session } from "../src/SessionPool.ts"
 import { withMonotonicTime } from "./WallClock.ts"
 
 // The keeper of Search's Sessions, on a stand-in lender whose Sessions are
@@ -310,6 +312,29 @@ describe("SearchSessions", () => {
       assert.deepStrictEqual(kept.lent.closed, [1])
     }))
 
+  it.effect("closes a Session a Search gives back once the keeper's scope has begun to close, before the keeper's own finalizer runs", () =>
+    Effect.gen(function*() {
+      const scope = yield* Scope.make()
+      const kept = yield* keeper().pipe(Scope.provide(scope))
+      yield* searchWith(kept, { keep: true })
+      // A finalizer of the same scope added after the keeper's, which runs first and holds the scope's close, as
+      // the Engine's other parts do as it stops.
+      const others = Latch.makeUnsafe(false)
+      yield* Scope.addFinalizer(scope, others.await)
+      // A Search holds the kept Session, readied, as the Engine begins to stop.
+      const search = yield* Scope.make()
+      const taken = Option.getOrThrow(yield* kept.take("bing", undefined).pipe(Scope.provide(search)))
+      yield* Option.getOrThrow(taken.held).ready(kept.count)
+      const stopping = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      yield* settle
+      // The Search ends without keeping it, so it is closed, while the keeper's scope is closing.
+      yield* Scope.close(search, Exit.void)
+      yield* settle
+      yield* Latch.open(others)
+      yield* Fiber.join(stopping)
+      assert.deepStrictEqual(kept.lent.closed, [1])
+    }))
+
   it.effect("closes every Session it holds as its scope closes", () =>
     Effect.gen(function*() {
       const scope = yield* Scope.make()
@@ -319,5 +344,83 @@ describe("SearchSessions", () => {
       yield* Scope.close(scope, Exit.void)
       yield* settle
       assert.deepStrictEqual(kept.lent.closed.toSorted((a, b) => a - b), [1, 2])
+    }))
+})
+
+describe("SearchSessions.poolLender", () => {
+  it.effect("lends a kept Session again only once its last Search's page has gone, and closes one whose page the browser left open", () =>
+    Effect.gen(function*() {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const page = { send: () => Effect.void } as unknown as Page.Page
+      // Each stand-in Session, by id, with the pages it holds open and whether it was closed. A page closes as its
+      // scope does, unless the browser refuses to close it.
+      const made: Array<{ readonly id: string; readonly open: Set<number>; closed: boolean }> = []
+      const browser = { refusesClose: false }
+      const makeSession = Effect.gen(function*() {
+        const record = { id: `S${made.length + 1}`, open: new Set<number>(), closed: false }
+        made.push(record)
+        let pages = 0
+        const scope = yield* Scope.make()
+        yield* Scope.addFinalizer(
+          scope,
+          Effect.sync(() => {
+            record.closed = true
+          })
+        )
+        // What the lender reads of a Session of the Session Pool's.
+        const session = {
+          id: record.id,
+          xrioBrowser: true,
+          transferred: Effect.succeed(0),
+          browserMs: Effect.succeed(0),
+          targets: Effect.sync(() => [...record.open]),
+          openPage: Effect.gen(function*() {
+            const opened = ++pages
+            record.open.add(opened)
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                if (!browser.refusesClose) record.open.delete(opened)
+              })
+            )
+            return page
+          })
+        }
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        return { session: session as unknown as Session, scope }
+      })
+      const kept = yield* SearchSessions.make(SearchSessions.poolLender(() => "https://results.example"))
+      // One Search, as its page's Fetch takes the Session: it readies the held one, or, when there is none or its
+      // readying fails, makes one and hands it over; then opens its page in it, which closes as the Search ends,
+      // before the Session is given back, and keeps it. The id of the Session it used.
+      const search = Effect.scoped(Effect.gen(function*() {
+        const taken = Option.getOrThrow(yield* kept.take("bing", undefined))
+        const readied = Option.isSome(taken.held)
+          ? yield* Effect.exit(taken.held.value.ready(() => Effect.void))
+          : undefined
+        let session: Session
+        if (readied !== undefined && Exit.isSuccess(readied)) {
+          session = readied.value
+        } else {
+          const fresh = yield* makeSession
+          yield* taken.adopt(fresh)
+          session = fresh.session
+        }
+        yield* session.openPage
+        yield* taken.keep
+        return session.id
+      })).pipe(Effect.tap(() => settle))
+      assert.strictEqual(yield* search, "S1")
+      assert.strictEqual(yield* search, "S1")
+      // The browser leaves this Search's page open.
+      browser.refusesClose = true
+      assert.strictEqual(yield* search, "S1")
+      browser.refusesClose = false
+      // The next Search finds that page still open: it takes a Fresh Session, and the kept one is closed.
+      assert.strictEqual(yield* search, "S2")
+      assert.deepStrictEqual(made.map(({ closed, id }) => ({ id, closed })), [
+        { id: "S1", closed: true },
+        { id: "S2", closed: false }
+      ])
+      assert.strictEqual(yield* search, "S2")
     }))
 })

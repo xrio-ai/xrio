@@ -97,6 +97,7 @@ import {
   SessionPool,
   type SessionUsage
 } from "./SessionPool.ts"
+import type { PageLeftOpen } from "./SearchSessions.ts"
 import * as Site from "./Site.ts"
 import * as Stopwatch from "./Stopwatch.ts"
 import { CurrentLockCutoff } from "./Storage.ts"
@@ -187,11 +188,14 @@ export interface LentSession {
    * Fresh Session's preparation gives it. The attempt readies it where it
    * would prepare a Fresh Session, waits for it until its page's time ends,
    * and closes its page and nothing more of it. One whose readying fails, as
-   * when its browser has gone, leaves the attempt to prepare a Fresh
-   * Session in the time left, which it hands to `adopt`.
+   * when its browser has gone or an earlier page of it is still open, leaves
+   * the attempt to prepare a Fresh Session in the time left, which it hands
+   * to `adopt`.
    */
   readonly held?: {
-    readonly ready: (countUsage: (usage: SessionUsage) => Effect.Effect<void>) => Effect.Effect<Session, CdpError>
+    readonly ready: (
+      countUsage: (usage: SessionUsage) => Effect.Effect<void>
+    ) => Effect.Effect<Session, CdpError | PageLeftOpen>
   }
   /**
    * Given the Fresh Session the attempt prepared, once ready, as the
@@ -4362,7 +4366,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               })
             ),
             Effect.catchIf(
-              (error): error is CdpError => error._tag !== "NotPrepared",
+              (error): error is CdpError | PageLeftOpen => error._tag !== "NotPrepared",
               (error) =>
                 Effect.logInfo("The lent Session could not be readied, so the attempt prepares a Fresh Session").pipe(
                   Effect.annotateLogs({ reason: error._tag }),
