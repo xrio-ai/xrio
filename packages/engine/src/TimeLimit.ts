@@ -58,7 +58,8 @@ const logRanOut = (limitMs: number, afterMs: number) =>
  * can time what the limit stopped to that moment, not to when the cleanup
  * ended. The line comes after any of the operation's cleanup that runs at once
  * as it is stopped, and before the rest of it ends; `afterMs` is the timer's
- * moment either way. Once the timer has fired, `orElse` gives the result, so
+ * moment either way. Once the timer has fired, `orElse` gives the result,
+ * given the limit in milliseconds, as the line logs it but not rounded, so
  * no logger can change it or let the operation go on, and a logger that fails
  * is ignored. An operation that ended within `ms`, read on the monotonic
  * clock as it ended, keeps its exit: a timer that wakes before that exit
@@ -85,7 +86,7 @@ export const within = Effect.fn("TimeLimit.within")(function*<A, E, R, E2>(
   ms: number,
   owner: Scope.Scope,
   operation: (limit: TimeLimit) => Effect.Effect<A, E, R>,
-  orElse: () => Effect.Effect<never, E2>,
+  orElse: (limitMs: number) => Effect.Effect<never, E2>,
   ranOut?: () => void
 ) {
   return yield* held(() => ms, owner, operation, orElse, ranOut)
@@ -105,10 +106,28 @@ export const until = Effect.fn("TimeLimit.until")(function*<A, E, R, E2>(
   deadline: Monotonic.Moment,
   owner: Scope.Scope,
   operation: (limit: TimeLimit) => Effect.Effect<A, E, R>,
-  orElse: () => Effect.Effect<never, E2>,
+  orElse: (limitMs: number) => Effect.Effect<never, E2>,
   ranOut?: () => void
 ) {
   return yield* held((startedAtMs) => deadline - startedAtMs, owner, operation, orElse, ranOut)
+})
+
+/**
+ * Runs `operation` as `within` does, within `ms` or until `deadline`,
+ * whichever ends first: what is left until `deadline` is read in the step
+ * that starts the stopwatch, as `until` reads it, so that a caller held
+ * between reading the clock and the call gives the operation no time past
+ * `deadline`.
+ */
+export const withinUntil = Effect.fn("TimeLimit.withinUntil")(function*<A, E, R, E2>(
+  ms: number,
+  deadline: Monotonic.Moment,
+  owner: Scope.Scope,
+  operation: (limit: TimeLimit) => Effect.Effect<A, E, R>,
+  orElse: (limitMs: number) => Effect.Effect<never, E2>,
+  ranOut?: () => void
+) {
+  return yield* held((startedAtMs) => Math.min(ms, deadline - startedAtMs), owner, operation, orElse, ranOut)
 })
 
 /**
@@ -120,7 +139,7 @@ const held = <A, E, R, E2>(
   limitMs: (startedAtMs: number) => number,
   owner: Scope.Scope,
   operation: (limit: TimeLimit) => Effect.Effect<A, E, R>,
-  orElse: () => Effect.Effect<never, E2>,
+  orElse: (limitMs: number) => Effect.Effect<never, E2>,
   ranOut?: () => void
 ) =>
   Effect.uninterruptibleMask((restore) =>
@@ -218,10 +237,10 @@ const held = <A, E, R, E2>(
         // rule on the clock would depend on when the stop is handled rather than when it came.
         Effect.onInterrupt(() => ranOutAfterMs === undefined ? Fiber.interrupt(operationFiber) : Effect.void)
       )
-      if (ranOutAfterMs !== undefined || Option.isNone(raced)) return yield* restore(orElse())
+      if (ranOutAfterMs !== undefined || Option.isNone(raced)) return yield* restore(orElse(ms))
       if (endedLateAfterMs !== undefined) {
         yield* logRanOut(ms, endedLateAfterMs)
-        return yield* restore(orElse())
+        return yield* restore(orElse(ms))
       }
       return yield* raced.value
     })

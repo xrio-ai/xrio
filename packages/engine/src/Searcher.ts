@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio-ai/content"
-import { Cause, Context, Effect, Exit, Layer, Option, Result, Schema } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Option, Result, Schema, type Scope } from "effect"
 import { randomUUID } from "node:crypto"
 import {
   type Action,
   ActionFailed,
   Blocked,
   type Cost as FetchCost,
+  type CountryCode,
   FailureMeta,
   FetchRequest,
   type FetchResponse,
@@ -27,16 +28,35 @@ import {
   Timeout
 } from "xrio-contract"
 import * as Cost from "./Cost.ts"
-import { browserStalled, Fetcher, type FetchError } from "./Fetcher.ts"
+import {
+  browserStalled,
+  Fetcher,
+  type FetchError,
+  type LentSession,
+  type LentSessionOptions,
+  pageDeadlineBy
+} from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
+import { type NoTurnInTime, Politeness } from "./Politeness.ts"
 import { backends, backendsByDefault } from "./search/Backends.ts"
 import type { PageDegradation, PageExtras, PageQuery, PageResult, SearchBackend } from "./search/SearchBackend.ts"
 import * as Topic from "./search/Topic.ts"
+import * as SearchSessions from "./SearchSessions.ts"
 import * as SessionPool from "./SessionPool.ts"
+import * as Site from "./Site.ts"
 import * as TimeLimit from "./TimeLimit.ts"
 
 /** The least time a page's Fetch can be given (`FetchRequest.timeoutMs`). */
 const minPageTimeMs = 1_000
+
+/**
+ * The `timeoutMs` of the Fetch of a page as the server sends it, asked for at
+ * `from`, which must end by `until`: what is left until then, rounded down so
+ * that the Fetch is given no more than its share, and at least the least
+ * time a Fetch can be given, which the Search's own time cuts short.
+ */
+const sentTimeoutMs = (until: Monotonic.Moment, from: Monotonic.Moment) =>
+  Math.max(Math.floor(until - from), minPageTimeMs)
 
 /**
  * The least time a Search needs for its first page to be asked for as the
@@ -181,7 +201,10 @@ export class Searcher extends Context.Service<Searcher, {
    * backend's Site and the Verdict of any Fetch, and the Retry Rules with no
    * action for a block of any kind, so that a page the site refused goes on
    * at once to the Search's next step below, rather than waiting in its own
-   * Fetch. It runs in a Fresh Session from `request.country`, read live,
+   * Fetch. It runs in a Fresh Session from `request.country` (a page asked
+   * for as the server sends it runs instead in its backend's Session from
+   * there, in a Searcher that keeps them, as `layer`'s does when its browser
+   * is Xrio Browser), read live,
    * never from the cache, with the actions its backend asks for, given how
    * many results the Search still wants, as a page that shows more results
    * as a button is pressed needs, and none for a request with no `limit`,
@@ -276,6 +299,53 @@ export class Searcher extends Context.Service<Searcher, {
 
 /** Fetches a results page, as `Fetcher.fetch` does. */
 export type FetchPage = Fetcher["Service"]["fetch"]
+
+/**
+ * A backend's Session, taken for a results page asked for as the server
+ * sends it, until the scope it was taken in closes (`SearchSessions`).
+ */
+export interface PageSession {
+  /**
+   * Its id, as a page's `meta` names the Session it was read in, once the
+   * page's Fetch has readied it, and none before.
+   */
+  readonly readied: () => string | undefined
+  /** What the page's Fetch is given to ask for it in this Session. */
+  readonly options: LentSessionOptions
+  /**
+   * Keeps it for its backend's next Search, for a page read clean in it;
+   * without it, it is closed, whatever ended the page: nothing is given back
+   * unused.
+   */
+  readonly keep: Effect.Effect<void>
+  /**
+   * What it has used while lent, its preparation included on its first
+   * Search, priced as a Fetch's cost is: for a page whose Fetch ended before
+   * any attempt began, whose error carries no `meta` to count it in.
+   */
+  readonly cost: Effect.Effect<FetchCost>
+}
+
+/**
+ * Takes `backend`'s Session for a page whose Search names `country`, when
+ * one is ready for it, and none otherwise, at once, as `SearchSessions`'s
+ * `take` does.
+ */
+export type TakeSession = (
+  backend: SearchBackendName,
+  country: CountryCode | undefined
+) => Effect.Effect<PageSession | undefined, never, Scope.Scope>
+
+/** Where a Searcher takes the Sessions of its pages as the server sends them (`poolSessions`). */
+export interface PageSessions {
+  readonly take: TakeSession
+  /**
+   * Fails as a page's Fetch fails before any attempt when its Site's limits
+   * hold `site` until `until` or later, as `Politeness`'s `checkHold` does,
+   * so that a page its Fetch could not ask for takes no Session.
+   */
+  readonly checkHold: (site: Site.Site, until: Monotonic.Moment) => Effect.Effect<void, NoTurnInTime>
+}
 
 const isResultUrl = Schema.is(SearchResult.fields.url)
 
@@ -559,7 +629,8 @@ const noStall: CheckNetworkServiceOf = () => Effect.succeed(undefined)
 export const make = Effect.fn("Searcher.make")(function*(
   fetch: FetchPage,
   settings: SearcherSettings = {},
-  checkNetworkServiceOf: CheckNetworkServiceOf = noStall
+  checkNetworkServiceOf: CheckNetworkServiceOf = noStall,
+  sessions?: PageSessions
 ) {
   const stoppedPages = yield* Effect.scope
 
@@ -600,6 +671,15 @@ export const make = Effect.fn("Searcher.make")(function*(
    * that uses search syntax (`Topic.usesSyntax`). A page asked for as the
    * server sends it is given as degraded, too, when it is no results page,
    * so that a browser builds it in its place.
+   *
+   * A page asked for as the server sends it has its Fetch end by its share
+   * of the Search's time, counted from when it is asked for, or from
+   * `sent.until`, counted from before a Session was taken for it, with the
+   * `timeoutMs` worked out then (`sentTimeoutMs`). One asked
+   * for in a Session taken for it (`sent.session`) is asked for in that
+   * Session, which is kept for the backend's next Search once the page read
+   * in it is clean: one read into results, or that holds fewer than the
+   * Search wants and is otherwise clean, and that came by no redirect.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
@@ -608,13 +688,24 @@ export const make = Effect.fn("Searcher.make")(function*(
     actions: ReadonlyArray<Action>,
     soFar: SoFar,
     { firstPageOnly, requestId, spent, time }: SearchRun,
-    ask: Ask
+    ask: Ask,
+    sent?: { readonly until: Monotonic.Moment; readonly timeoutMs: number; readonly session?: PageSession }
   ) {
     const asked = yield* Monotonic.nowExact
     const left = time.deadline - asked
     if (left <= 0) return yield* timedOut(time)
-    // The share rounded down, so that the Fetch is given no more than it.
-    const pageTimeMs = ask === "sent" ? Math.min(left, Math.floor(time.timeoutMs * sentPageShare)) : left
+    // When the page's Fetch must end: the Search's deadline, or for a page as
+    // sent its share's end, if sooner (`FetchOptions.endsBy`).
+    const pageUntil = ask === "sent"
+      ? Monotonic.at(Math.min(time.deadline, sent?.until ?? asked + Math.floor(time.timeoutMs * sentPageShare)))
+      : time.deadline
+    // At least the least time a Fetch takes, which the Search's own time cuts
+    // short, in the whole milliseconds a Fetch takes.
+    const fetchTimeMs = sent?.timeoutMs ??
+      (ask === "sent" ? sentTimeoutMs(pageUntil, asked) : Math.max(Math.ceil(left), minPageTimeMs))
+    // Whether the page came by a redirect, in any attempt of its Fetch, told
+    // by a judge that lets every redirect through, as without one.
+    let redirected = false
     const askedMode = ask === "sent" ? "http" : backend.mode
     const unreadablePage = (reason: string, meta?: FailureMeta) => unreadable(backend.name, query.page, reason, meta)
     const escalated = (reason: Escalation, attempts: number, status: number) =>
@@ -632,9 +723,7 @@ export const make = Effect.fn("Searcher.make")(function*(
             url,
             formats: ["rawHtml"],
             mode: askedMode,
-            // At least the least time a Fetch takes, which the Search's own
-            // time cuts short, in the whole milliseconds a Fetch takes.
-            timeoutMs: Math.max(Math.ceil(pageTimeMs), minPageTimeMs),
+            timeoutMs: fetchTimeMs,
             maxAgeMs: 0,
             // A page read as the server sent it arrives from no page: as
             // measured on Bing, one that arrived from Google's results came
@@ -661,11 +750,33 @@ export const make = Effect.fn("Searcher.make")(function*(
             pageHeld: (timeout) =>
               new PageHeld({
                 timeout: new Timeout({ message: withoutPageUrlIn(timeout.message), timeoutMs: timeout.timeoutMs })
-              })
+              }),
+            // A page as sent ends by its share's end, though its Fetch counts
+            // `timeoutMs` from its live load's start, after the checks before
+            // it, so that the pages a browser builds after it keep the rest of
+            // the Search's time.
+            ...(ask === "sent" ? { endsBy: pageUntil } : {}),
+            ...(sent?.session === undefined ? {} : {
+              ...sent.session.options,
+              judgeRedirect: () =>
+                Effect.sync(() => {
+                  redirected = true
+                })
+            })
           }
         ).pipe(
           Effect.tap((answer) => Effect.sync(() => spent.push(answer.meta.cost))),
-          Effect.tapError((error) => Effect.sync(() => spent.push(...costOf(error)))),
+          Effect.tapError((error) => {
+            const cost = costOf(error)
+            // A Fetch that ended before any attempt began carries no `meta`,
+            // as one whose page could not be set up in the Session lent to
+            // it, or one its Site's limits held: what that Session used is
+            // counted all the same, its readying or its preparation included,
+            // and it is closed, as nothing is given back unused.
+            return cost.length === 0 && sent?.session !== undefined
+              ? Effect.map(sent.session.cost, (used) => spent.push(used))
+              : Effect.sync(() => spent.push(...cost))
+          }),
           Effect.mapError((error) =>
             error._tag === "UnreadableResultsPage" || error._tag === "PageHeld" ? error : withoutPageUrl(error)
           )
@@ -695,6 +806,14 @@ export const make = Effect.fn("Searcher.make")(function*(
       )
     )
     const { attempts, mode, session, status, verdict } = response.meta
+    // The Session taken for the page, kept once the page read in it is clean,
+    // unless the page came by a redirect: the browser keeps a client hint a
+    // redirect asks for (`Accept-CH`) for its origin, as it does not one a
+    // final response held as `http` Mode holds it asks for, and nothing that
+    // readies the Session clears it.
+    const keep = sent?.session !== undefined && sent.session.readied() === session.id && !redirected
+      ? sent.session.keep
+      : Effect.void
     // A page a browser built that is no results page ends the Search with
     // `UnreadableResultsPage`; one read as the server sent it is asked for
     // again as a browser builds it.
@@ -764,8 +883,10 @@ export const make = Effect.fn("Searcher.make")(function*(
     // or end the Search short. A Search that reads its first page alone
     // returns what that page shows, as a request with no `limit` asks.
     if (ask === "sent" && !firstPageOnly && added.returned.length < soFar.wanted) {
+      yield* keep
       return yield* escalated("unfilled", attempts, status)
     }
+    yield* keep
     return { _tag: "Read" as const, reading, page, added }
   })
 
@@ -823,6 +944,36 @@ export const make = Effect.fn("Searcher.make")(function*(
       fetchPage(backend, query, url, actions, soFar, run, "built").pipe(
         Effect.catchTag("Blocked", (refusal) => Effect.fail(afterEarlierPages(refusal, earlier)))
       )
+    // The page as the server sends it, within its share of the Search's
+    // time, in its backend's Session when the Searcher keeps them and one is
+    // ready for it at once, and otherwise in a Fresh Session: it never waits
+    // for one lent to another Search or still being prepared. A page whose
+    // Site its limits hold past the moment its Fetch checks its turn against,
+    // by that share (`pageDeadlineBy`), takes none, so that its Fetch ends as
+    // such a page's does, having prepared no Session. The share is read from
+    // now rounded down, and ends in whole milliseconds, as the Fetch reads its
+    // own load's start, so that the moment checked here is never later than
+    // the Fetch's. The page's URL is
+    // the one a Fresh Session's would be: as measured, a Search that named no
+    // country, sent the country and language of its Session's exit, came back
+    // with results in that country's language, off topic for queries in
+    // another.
+    const sentPage = sessions === undefined
+      ? fetchPage(backend, query, url, actions, soFar, run, "sent")
+      : Effect.scoped(Effect.gen(function*() {
+        const now = yield* Monotonic.now
+        const until = Monotonic.at(
+          Math.floor(Math.min(run.time.deadline, now + Math.floor(run.time.timeoutMs * sentPageShare)))
+        )
+        const timeoutMs = sentTimeoutMs(until, now)
+        const turnBy = pageDeadlineBy({ timeoutMs }, until)
+        const held = Result.isFailure(yield* Effect.result(sessions.checkHold(Site.of(url), turnBy)))
+        const session = held ? undefined : yield* sessions.take(backend.name, query.country)
+        if (session === undefined) {
+          return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs })
+        }
+        return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs, session })
+      }))
     // A page read as the server sent it that the site refused, that its
     // Fetch refused to read, that its Fetch could not load, as when the
     // connection was reset, or whose Fetch ran out of its own time, its share
@@ -830,7 +981,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     // the Search's own deadline gave leaves the page a browser builds no time,
     // so that the Search ends with `Timeout` all the same. Any other error
     // ends the Search.
-    const asSent = fetchPage(backend, query, url, actions, soFar, run, "sent").pipe(
+    const asSent = sentPage.pipe(
       // Held by its Site's limits, it ran out of its own time as any other.
       Effect.catchTag("PageHeld", (held) => Effect.fail(held.timeout)),
       Effect.catchIf(
@@ -853,7 +1004,6 @@ export const make = Effect.fn("Searcher.make")(function*(
     // wants is the site's clean answer, not a degraded one, and one whose
     // Fetch ended before an attempt began reached no site, so the page a
     // browser builds in place of either has the retry a first page a browser
-    // builds has.
     const setAside = asked._tag === "Degraded" && (asked.reason === "unfilled" || asked.attempts === 0)
       ? asked
       : undefined
@@ -999,13 +1149,114 @@ export const make = Effect.fn("Searcher.make")(function*(
   return Searcher.of({ search })
 })
 
-/** The Searcher, as `settings` set it up, fetching through the Engine's Fetcher, on its Session Pool's browsers. */
-export const layer = (settings: SearcherSettings = {}) =>
+/**
+ * Each backend's Session of `pool`'s for its pages as the server sends them,
+ * made by a Search's own page and kept across Searches (`SearchSessions`),
+ * until the scope closes them, and none for a page whose Site `politeness`
+ * holds, what each used priced by `rates`. Only when `pool`'s browser is Xrio Browser:
+ * in another, as stock Chrome, a page held as `http` Mode holds it still
+ * loads the subresources its Early Hints name, whose responses could leave
+ * state a later Search would carry, so there it is none, and each page takes
+ * a Fresh Session.
+ */
+export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
+  pool: Pick<SessionPool.SessionPool["Service"], "xrioBrowser" | "direct">,
+  politeness: Pick<Politeness["Service"], "checkHold">,
+  rates: Cost.Rates = {}
+) {
+  if (!pool.xrioBrowser) return undefined
+  const keeper = yield* SearchSessions.make(
+    SearchSessions.poolLender((backend) => backends[backend].pageUrl({ query: "", page: 0 }).origin)
+  )
+  const takeSession: TakeSession = (backend, country) =>
+    Effect.flatMap(
+      keeper.take(backend, country),
+      Option.match({
+        onNone: () => Effect.succeed(undefined),
+        onSome: (taken) =>
+          Effect.sync(() => {
+            // What the held Session used for this page once readied, kept for
+            // `cost` as well as given to the Fetch; and the id of the Session
+            // the page's Fetch used, held or made.
+            const usages: Array<SessionPool.SessionUsage> = []
+            let readiedId: string | undefined
+            const lent: LentSession = {
+              ...Option.match(taken.held, {
+                onNone: () => ({}),
+                onSome: (held) => ({
+                  held: {
+                    ready: (countUsage: (usage: SessionPool.SessionUsage) => Effect.Effect<void>) =>
+                      held.ready((usage) =>
+                        Effect.andThen(
+                          Effect.sync(() => {
+                            usages.push(usage)
+                          }),
+                          countUsage(usage)
+                        )
+                      ).pipe(Effect.tap((session) =>
+                        Effect.sync(() => {
+                          readiedId = session.id
+                        })
+                      ))
+                  }
+                })
+              }),
+              adopt: (made) =>
+                Effect.andThen(
+                  Effect.sync(() => {
+                    readiedId = made.session.id
+                  }),
+                  taken.adopt(made)
+                )
+            }
+            const session: PageSession = {
+              readied: () => readiedId,
+              options: { session: lent },
+              keep: taken.keep,
+              cost: Effect.map(
+                Effect.forEach(usages, (usage) => Effect.all([usage.transferred, usage.browserMs])),
+                (used) =>
+                  Cost.priced(
+                    {
+                      bytes: used.reduce((sum, [bytes]) => sum + bytes, 0),
+                      browserMs: used.reduce((sum, [, browserMs]) => sum + browserMs, 0)
+                    },
+                    rates,
+                    { direct: pool.direct }
+                  )
+              )
+            }
+            return session
+          })
+      })
+    )
+  const sessions: PageSessions = {
+    take: takeSession,
+    // Not traced, as the page's Fetch, told that its URL is the caller's
+    // text, checks the same hold untraced.
+    checkHold: (site, until) => politeness.checkHold(site, until).pipe(Effect.withTracerEnabled(false))
+  }
+  return sessions
+})
+
+/**
+ * The Searcher, as `settings` set it up, fetching through the Engine's
+ * Fetcher, each backend's page as the server sends it in that backend's
+ * Session of the Session Pool's when its browser is Xrio Browser
+ * (`poolSessions`), what that Session used priced by `rates`, as the
+ * Fetcher's costs are.
+ */
+export const layer = (settings: SearcherSettings = {}, rates: Cost.Rates = {}) =>
   Layer.effect(
     Searcher,
     Effect.gen(function*() {
       const fetcher = yield* Fetcher
       const pool = yield* SessionPool.SessionPool
-      return yield* make(fetcher.fetch, settings, pool.checkNetworkServiceOf)
+      return yield* make(
+        fetcher.fetch,
+        settings,
+        pool.checkNetworkServiceOf,
+        yield* poolSessions(pool, yield* Politeness, rates)
+      )
     })
   )
