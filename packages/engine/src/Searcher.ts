@@ -1378,6 +1378,24 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
 })
 
 /**
+ * The Engine's own client for a backend's first page read without a browser
+ * (`PageClient`), presenting `pool`'s browser's version, what it carries
+ * priced by `rates`, closed with the scope; none unless `pool`'s Sessions go
+ * Direct: through a Proxy Source, each page leaves from the exit of the
+ * Session it is given, which the client has none of, so every page is asked
+ * for in a Session there, as before.
+ */
+export const directPages = Effect.fn("Searcher.directPages")(function*(
+  pool: Pick<SessionPool.SessionPool["Service"], "direct" | "browserVersion">,
+  rates: Cost.Rates = {}
+) {
+  if (!pool.direct) return undefined
+  const client = yield* PageClient.make({ browserVersion: pool.browserVersion })
+  const pages: DirectPages = { read: client.read, rates }
+  return pages
+})
+
+/**
  * The Searcher, as `settings` set it up, fetching through the Engine's
  * Fetcher, each backend's page as the server sends it in that backend's
  * Session of the Session Pool's when its browser is Xrio Browser
@@ -1392,15 +1410,12 @@ export const layer = (settings: SearcherSettings = {}, rates: Cost.Rates = {}) =
     Effect.gen(function*() {
       const fetcher = yield* Fetcher
       const pool = yield* SessionPool.SessionPool
-      // Only when Sessions go Direct: through a Proxy Source, a page leaves
-      // from the exit its Session was given, which the client has none of.
-      const client = pool.direct ? yield* PageClient.make({ browserVersion: pool.browserVersion }) : undefined
       return yield* make(
         fetcher.fetch,
         settings,
         pool.checkNetworkServiceOf,
         yield* poolSessions(pool, yield* Politeness, rates),
-        client === undefined ? undefined : { read: client.read, rates }
+        yield* directPages(pool, rates)
       )
     })
   )

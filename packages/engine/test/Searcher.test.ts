@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import type { Page as DriverPage } from "@xrio-ai/driver"
-import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Scope, Tracer } from "effect"
+import { Arbitrary, Clock, Effect, Fiber, Layer, Logger, References, Result, Schema, Scope, Tracer } from "effect"
+import { createSecureServer, type ServerHttp2Session } from "node:http2"
+import type { Socket } from "node:net"
+import { gzipSync } from "node:zlib"
 import { TestClock } from "effect/testing"
 import {
   Blocked,
@@ -25,7 +28,9 @@ import {
   type Verdict
 } from "xrio-contract"
 import type { FetchError, FetchOptions, HeldPageOptions, RefusedPageOptions } from "../src/Fetcher.ts"
+import * as Guard from "../src/Guard.ts"
 import * as Monotonic from "../src/Monotonic.ts"
+import * as PageClient from "../src/PageClient.ts"
 import * as Politeness from "../src/Politeness.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
@@ -33,6 +38,7 @@ import type { Session } from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
 import { duckDuckGoPage } from "./DuckDuckGoPages.ts"
+import { listen, makeCertificate } from "./Servers.ts"
 import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
 
 /**
@@ -44,11 +50,12 @@ const searcherOver = (
   fetch: Searcher.FetchPage,
   settings?: Searcher.SearcherSettings,
   checkNetworkServiceOf?: Searcher.CheckNetworkServiceOf,
-  sessions?: Searcher.PageSessions
+  sessions?: Searcher.PageSessions,
+  direct?: Searcher.DirectPages
 ) => ({
   search: (request: SearchRequest, options?: Searcher.SearchOptions) =>
     Effect.flatMap(
-      Searcher.make(fetch, settings, checkNetworkServiceOf, sessions),
+      Searcher.make(fetch, settings, checkNetworkServiceOf, sessions, direct),
       (searcher) => searcher.search(request, options)
     )
 })
@@ -100,7 +107,11 @@ type Answer = (Page & { readonly redirected?: boolean }) | FetchError
  * the Bing backend's pages are, and keeps the requests and options it was
  * given.
  */
-const searcherAnswering = (answer: (page: number, asked: number) => Answer, settings?: Searcher.SearcherSettings) => {
+const searcherAnswering = (
+  answer: (page: number, asked: number) => Answer,
+  settings?: Searcher.SearcherSettings,
+  direct?: Searcher.DirectPages
+) => {
   const requests: Array<FetchRequest> = []
   const options: Array<
     | (FetchOptions & RefusedPageOptions<{ readonly _tag: string }> & HeldPageOptions<{ readonly _tag: string }>)
@@ -117,7 +128,10 @@ const searcherAnswering = (answer: (page: number, asked: number) => Answer, sett
         answered(request, bingPage(page), page.redirected === true ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url)
       )
     },
-    settings
+    settings,
+    undefined,
+    undefined,
+    direct
   )
   return { options, requests, searcher }
 }
@@ -1432,8 +1446,8 @@ describe("Searcher", () => {
         Effect.provideService(References.MinimumLogLevel, "Debug"),
         Effect.provideService(Tracer.Tracer, tracer)
       )
-      // The Search's own lines and spans were seen: a page read logs one, and each page's read, Fetch and the
-      // time limit it is held to have a span, after the span of the Searcher's making.
+      // The Search's own lines and spans were seen: a page read logs one, and each page's read, Fetch, the
+      // time limit it is held to and its reading have a span, after the span of the Searcher's making.
       assert.strictEqual(lines.length, 2)
       assert.deepStrictEqual(spans.map((span) => span.name), [
         "Searcher.make",
@@ -1442,9 +1456,11 @@ describe("Searcher", () => {
         "Searcher.readPage",
         "Searcher.fetchPage",
         "TimeLimit.until",
+        "Searcher.readAnswered",
         "Searcher.readPage",
         "Searcher.fetchPage",
-        "TimeLimit.until"
+        "TimeLimit.until",
+        "Searcher.readAnswered"
       ])
       const recorded = JSON.stringify([lines, spans.map((span) => [span.name, [...span.attributes]])])
       for (const word of query.split(" ")) assert.notInclude(recorded, word)
@@ -2818,4 +2834,171 @@ describe("Searcher with a Session taken for its page as sent", () => {
       assert.deepStrictEqual(requests.map((request) => request.mode), ["headless"])
       assert.strictEqual(counted.taken, 0)
     }))
+})
+
+/**
+ * A site over HTTP/2 at 127.0.0.1 that answers each request with the page
+ * `answer` gives, gzipped, and the Engine's own client asking it in place of
+ * the backend's origin, as `Searcher.DirectPages`; with each request's path
+ * and the connection it came on, from 1.
+ */
+const directSite = (answer: () => { readonly status: number; readonly body: string }) =>
+  Effect.gen(function*() {
+    const { cert, key } = yield* makeCertificate("127.0.0.1")
+    const asked: Array<{ readonly path: string; readonly connection: number }> = []
+    const sessions: Array<ServerHttp2Session> = []
+    const server = createSecureServer({ key, cert })
+    server.on("session", (session) => sessions.push(session))
+    server.on("stream", (stream, headers) => {
+      // The client cancels a stream once it has read the results list.
+      stream.on("error", () => undefined)
+      asked.push({
+        path: String(headers[":path"]),
+        connection: sessions.indexOf(stream.session as ServerHttp2Session) + 1
+      })
+      const { body, status } = answer()
+      stream.respond({ ":status": status, "content-encoding": "gzip", "content-type": "text/html" })
+      stream.end(gzipSync(body))
+    })
+    const origin = `https://127.0.0.1:${yield* listen(server, new Set<Socket>())}`
+    const politeness = yield* Politeness.make({})
+    const client = yield* PageClient.make({ browserVersion: "159.0.8154.59", certificates: cert }).pipe(
+      Effect.provide(
+        Layer.merge(Guard.layer({ allow: ["127.0.0.1"] }), Layer.succeed(Politeness.Politeness, politeness))
+      )
+    )
+    const direct: Searcher.DirectPages = {
+      read: (url, ask) => {
+        const { pathname, search } = new URL(url)
+        return client.read(Schema.decodeSync(HttpUrl)(`${origin}${pathname}${search}`), ask)
+      },
+      rates: {}
+    }
+    return { asked, direct }
+  })
+
+const ok = (page: Page) => () => ({ status: 200, body: bingPage(page) })
+
+describe("A Search's first page read without a browser", () => {
+  it.live("answers from the page the Engine's own client read, on one connection kept across Searches, in no Session", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const site = yield* directSite(ok({ results: results(12), next: true }))
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const first = yield* searcher.search(search())
+      const second = yield* searcher.search(search())
+      assert.strictEqual(requests.length, 0)
+      assert.deepStrictEqual(first.data.results[0], {
+        position: 1,
+        url: Schema.decodeSync(HttpUrl)("https://example.com/1"),
+        title: "Result 1",
+        snippet: "About night trains, 1."
+      })
+      assert.strictEqual(first.data.results.length, 10)
+      assert.strictEqual(first.meta.backend, "bing")
+      const connection = first.meta.pages[0].session.id
+      assert.deepStrictEqual(first.meta.pages, [
+        { status: 200, verdict: "ok", mode: "http", session: { id: connection, os: "windows" }, attempts: 1 }
+      ])
+      assert.strictEqual(second.meta.pages[0].session.id, connection)
+      assert.deepStrictEqual(site.asked.map((asked) => asked.connection), [1, 1])
+      const url = backends.bing.pageUrl({ query: "night trains", page: 0 })
+      assert.strictEqual(site.asked[0]?.path, `${url.pathname}${url.search}`)
+      assert.strictEqual(first.meta.cost.browserMs, 0)
+      assert.isAbove(first.meta.cost.bytes, 0)
+      assert.isTrue(Schema.is(SearchResponse)(first))
+    })))
+
+  const fallbacks: ReadonlyArray<readonly [string, { readonly status: number; readonly body: string }]> = [
+    ["refuses it", { status: 403, body: "Forbidden" }],
+    ["serves no results page", { status: 200, body: "<!doctype html><html><body><p>Verify you are human</p></body></html>" }],
+    ["says the search found nothing", { status: 200, body: bingPage({ nothingFound: true }) }],
+    ["answers another query", { status: 200, body: bingPage({ results: results(10), echo: "day trains" }) }]
+  ]
+  for (const [served, answer] of fallbacks) {
+    it.live(`asks for the page as sent in a Session, in the same Search, when the site ${served} without a browser`, () =>
+      Effect.scoped(Effect.gen(function*() {
+        const site = yield* directSite(() => answer)
+        const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+        const { data, meta } = yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 1)
+        assert.deepStrictEqual(requests.map((request) => request.mode), ["http"])
+        assert.strictEqual(data.results.length, 10)
+        assert.strictEqual(meta.pages[0].session.id, `session of ${requests[0]?.url}`)
+        // The page read without a browser counts too, beside the Fetch's 1,000 bytes.
+        assert.strictEqual(meta.cost.bytes > 1_000, answer.status === 200)
+      })))
+  }
+
+  it.live("asks for the page a browser builds, as for a page as sent, when the page holds fewer results than wanted", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const site = yield* directSite(ok({ results: results(9) }))
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const { data, meta } = yield* searcher.search(search({ limit: 10 }))
+      assert.strictEqual(site.asked.length, 1)
+      assert.deepStrictEqual(requests.map((request) => request.mode), [backends.bing.mode])
+      assert.strictEqual(data.results.length, 10)
+      assert.strictEqual(meta.pages[0].mode, "headless")
+      assert.isAbove(meta.cost.bytes, 1_000)
+    })))
+
+  it.live(
+    "asks the Engine's own client for no page of DuckDuckGo, from a country, showing an answer box, or past the first page",
+    () =>
+      Effect.scoped(Effect.gen(function*() {
+        const site = yield* directSite(ok({ results: results(10), next: true }))
+        const { searcher } = searcherAnswering(() => ({ results: results(10), next: true }), undefined, site.direct)
+        yield* Effect.exit(searcher.search(search({ backend: "duckduckgo" })))
+        yield* Effect.exit(searcher.search(search({ country: Schema.decodeSync(CountryCode)("DE") })))
+        yield* Effect.exit(searcher.search(search({ query: "weather in paris" })))
+        yield* Effect.exit(searcher.search(search({ limit: 15 })))
+        yield* Effect.exit(searcher.search(search({ query: "\"night trains\"" })))
+        assert.strictEqual(site.asked.length, 0)
+        // The site answers the client all the same.
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 1)
+      }))
+  )
+
+  it.live("puts the query on no log line and no span, of the page read without a browser or of its fallback", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const query = "privately chosen secluded wording"
+      const lines: Array<string> = []
+      const logger = Logger.make((options) => {
+        lines.push(JSON.stringify([options.message, options.fiber.getRef(References.CurrentLogAnnotations)]))
+      })
+      const spans: Array<Tracer.Span> = []
+      const tracer = Tracer.make({
+        span(options) {
+          const span = Tracer.nativeTracer.span(options)
+          spans.push(span)
+          return span
+        }
+      })
+      const about = results(10).map((result) => ({ ...result, snippet: query }))
+      // A page read without a browser, then one the site refuses so, which is asked for in a Session.
+      let asked = 0
+      const site = yield* directSite(() =>
+        asked++ === 0 ? { status: 200, body: bingPage({ results: about }) } : { status: 403, body: query }
+      )
+      const { searcher } = searcherAnswering(() => ({ results: about }), undefined, site.direct)
+      const searched = searcher.search(search({ query })).pipe(
+        Effect.provide(Logger.layer([logger])),
+        Effect.provideService(References.MinimumLogLevel, "Debug"),
+        Effect.provideService(Tracer.Tracer, tracer)
+      )
+      yield* searched
+      yield* searched
+      assert.isTrue(lines.some((line) => line.includes("read without a browser is asked for in a Session")))
+      assert.isTrue(spans.some((span) => span.name === "Searcher.readDirect"))
+      assert.isTrue(spans.some((span) => span.name === "PageClient.read"))
+      const recorded = JSON.stringify([lines, spans.map((span) => [span.name, [...span.attributes]])])
+      for (const word of query.split(" ")) assert.notInclude(recorded, word)
+    })))
+
+  it.effect("gives the Engine's own client to Searches only when its Sessions go Direct", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const browserVersion = "159.0.8154.59"
+      assert.isUndefined(yield* Searcher.directPages({ direct: false, browserVersion }))
+      assert.isDefined(yield* Searcher.directPages({ direct: true, browserVersion }))
+    }).pipe(Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({}))))))
 })
