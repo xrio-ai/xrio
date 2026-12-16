@@ -98,11 +98,12 @@ const SearchQuery = Schema.String.check(
  * whose page Xrio reads so (`bing`), and for a query its classifier does not
  * take for one asking for a currency's conversion, the weather or a fact,
  * whose answer boxes only the page a browser gets holds: the client keeps
- * one connection to the backend's site across Searches, names itself in its
- * `user-agent` as `xrio` and the release's version, sends no cookie and
- * keeps none, keeps to the Site's limits as a page in the kept Session
- * does, its interval counted from the moment the request is sent, and reads
- * the page only up to the end of its results list. It asks
+ * one connection to the backend's site across Searches, sends a desktop
+ * Chrome's `user-agent` of the installed browser's version, its handshake
+ * and its HTTP/2 settings Node's, not a browser's, which a site can tell,
+ * sends no cookie and keeps none, keeps to the Site's limits as a page in
+ * the kept Session does, its interval counted from the moment the request is
+ * sent, and reads the page only up to the end of its results list. It asks
  * in the languages a Session on this machine's exit presents, which a check
  * of the exit, made in the background as a Session is made, learns and
  * keeps for five minutes, and makes again after the site did not answer on
@@ -119,8 +120,8 @@ const SearchQuery = Schema.String.check(
  * the classifier doesn't recognize as an answer-box kind, no answer box,
  * and its related searches may be absent or empty: the page the site sends
  * such a client holds fewer of these than the page it sends a browser. That
- * page's `meta` names the client's connection as its Session, with the
- * machine's own operating system, since the client presents none, and no
+ * page's `meta` names the client's connection as its Session, with
+ * `windows`, the operating system its `user-agent` presents, and no
  * `exitCountry`, in `http` Mode, with one attempt, and `meta.cost` counts no
  * browser time for it, and its bytes up to where reading stopped.
  *

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, Fiber, Layer, Schema, Scope } from "effect"
-import { readFileSync } from "node:fs"
 import { constants } from "node:http2"
 import { createGzip, gzipSync } from "node:zlib"
 import { HttpUrl } from "xrio-contract"
@@ -14,11 +13,6 @@ import { makeHttp2Site } from "./Servers.ts"
 
 // The Engine's own HTTP/2 client, against a site over HTTP/2 at 127.0.0.1
 // with a certificate made for the run.
-
-/** The release's version, as the package beside the client gives it. */
-const releaseVersion = Schema.decodeUnknownSync(Schema.Struct({ version: Schema.String }))(
-  JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
-).version
 
 /**
  * The client, trusting `certificates`, with a Guard that opens `allow`, the
@@ -36,7 +30,11 @@ const clientOf = (
 ) =>
   Effect.gen(function*() {
     const politeness = given ?? (yield* Politeness.make(limits))
-    const client = yield* PageClient.make({ certificates, ...(resolve === undefined ? {} : { resolve }) }).pipe(
+    const client = yield* PageClient.make({
+      browserVersion: "159.0.8154.59",
+      certificates,
+      ...(resolve === undefined ? {} : { resolve })
+    }).pipe(
       Effect.provide(Layer.merge(Guard.layer({ allow }), Layer.succeed(Politeness.Politeness, politeness)))
     )
     return { client, politeness }
@@ -62,7 +60,7 @@ const askWithin = (ms: number, acceptLanguage = "en-US,en;q=0.9") =>
 
 describe("PageClient", () => {
   it.live(
-    "asks for a page with one plain set of headers that names the client, and no cookie, and reads it decoded until the parts it reads have come",
+    "asks for a page with one plain set of headers, a browser's user agent and no cookie, and reads it decoded until the parts it reads have come",
     () =>
       Effect.scoped(Effect.gen(function*() {
         const site = yield* makeHttp2Site((stream) => {
@@ -87,8 +85,11 @@ describe("PageClient", () => {
           Object.keys(first?.headers ?? {}).filter((name) => !name.startsWith(":")).toSorted(),
           ["accept", "accept-encoding", "accept-language", "user-agent"]
         )
-        // Its own name and the release's version, as no browser's.
-        assert.strictEqual(first?.headers["user-agent"], `xrio/${releaseVersion}`)
+        // A desktop Chrome's of the browser's major version, in the reduced form Chrome sends.
+        assert.strictEqual(
+          first?.headers["user-agent"],
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+        )
         assert.strictEqual(first?.headers.accept, "*/*")
         assert.strictEqual(first?.headers["accept-encoding"], "gzip")
         assert.strictEqual(first?.headers["accept-language"], "en-US,en;q=0.9")

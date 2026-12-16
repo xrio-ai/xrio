@@ -48,7 +48,6 @@ import * as Politeness from "../src/Politeness.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
 import { exitLanguages } from "../src/SessionLanguages.ts"
-import * as SessionPool from "../src/SessionPool.ts"
 import type { Session } from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
@@ -2879,7 +2878,7 @@ const directSite = (
       stream.end(gzipSync(body))
     })
     const politeness = yield* Politeness.make(limits)
-    const client = yield* PageClient.make({ certificates: site.certificates }).pipe(
+    const client = yield* PageClient.make({ browserVersion: "159.0.8154.59", certificates: site.certificates }).pipe(
       Effect.provide(
         Layer.merge(Guard.layer({ allow: ["127.0.0.1"] }), Layer.succeed(Politeness.Politeness, politeness))
       )
@@ -2918,12 +2917,12 @@ describe("A Search's first page read without a browser", () => {
       assert.strictEqual(first.meta.backend, "bing")
       const connection = first.meta.pages[0].session.id
       assert.deepStrictEqual(first.meta.pages, [
-        // The machine's own operating system: the client presents none.
+        // The operating system its user agent presents.
         {
           status: 200,
           verdict: "ok",
           mode: "http",
-          session: { id: connection, os: SessionPool.machineOs },
+          session: { id: connection, os: "windows" },
           attempts: 1
         }
       ])
@@ -3153,8 +3152,9 @@ describe("A Search's first page read without a browser", () => {
   it.effect("gives the Engine's own client to Searches only when its Sessions go Direct", () =>
     Effect.scoped(
       Effect.gen(function*() {
-        assert.isUndefined(yield* Searcher.directPages({ direct: false, fresh: noSession }))
-        assert.isDefined(yield* Searcher.directPages({ direct: true, fresh: noSession }))
+        const browserVersion = "159.0.8154.59"
+        assert.isUndefined(yield* Searcher.directPages({ direct: false, browserVersion, fresh: noSession }))
+        assert.isDefined(yield* Searcher.directPages({ direct: true, browserVersion, fresh: noSession }))
       }).pipe(Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({}))))
     ))
 })

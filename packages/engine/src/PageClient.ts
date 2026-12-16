@@ -2,10 +2,9 @@
 import { Context, Duration, Effect, Option, Schema } from "effect"
 import { randomUUID } from "node:crypto"
 import { type ClientHttp2Session, type ClientHttp2Stream, connect, constants } from "node:http2"
-import { createRequire } from "node:module"
 import type { Readable } from "node:stream"
 import { createGunzip } from "node:zlib"
-import type { HttpUrl } from "xrio-contract"
+import type { HttpUrl, PersonaOs } from "xrio-contract"
 import { checkedLookup, Guard, resolveChecked, systemResolve } from "./Guard.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { type NoTurnInTime, Politeness, type Turn } from "./Politeness.ts"
@@ -63,10 +62,11 @@ export interface ClientPage {
  *   how the site answered;
  * - connects only to addresses the Guard allows, its name resolved once and
  *   checked, as a Direct Session's connections are;
- * - sends one plain set of headers, a `user-agent` that names it, `xrio/` and
- *   its release's version, any type accepted, gzip and the `accept-language`
- *   its caller gives, and no cookie: what the server sends back of state is
- *   thrown away;
+ * - sends one plain set of headers, a desktop Chrome's `user-agent` of the
+ *   installed browser's version, any type accepted, gzip and the
+ *   `accept-language` its caller gives, and no client hints, `sec-fetch-*` or
+ *   cookie: what the server sends back of state is thrown away. Its handshake
+ *   and its HTTP/2 settings are Node's, not Chrome's, which a site can tell;
  * - reads a response of 200 alone, as it streams, decoded, until the page's
  *   `readEnd` says the rest is not read, and then cancels the stream, so
  *   that the page is read once its read parts have come rather than once all
@@ -81,6 +81,8 @@ export class PageClient extends Context.Service<PageClient, {
 
 /** How to build the client. */
 export interface PageClientOptions {
+  /** The browser's version, such as `159.0.8154.59`, whose major version its `user-agent` names. */
+  readonly browserVersion: string
   /** Resolves a name to its addresses. Defaults to the system's resolver, as a Direct Session's Relay does. */
   readonly resolve?: (host: string) => Effect.Effect<ReadonlyArray<string>>
   /** Certificates to trust in place of the system's, for a test's site. */
@@ -95,18 +97,16 @@ export interface PageClientOptions {
 const maxPageChars = 8 * 1024 * 1024
 
 /**
- * The client's `user-agent`: Xrio's name and its release's version, read
- * from the package beside this module, which the release sets for every
- * package at once; `xrio/unknown` should none be found there.
+ * A desktop Chrome's `user-agent` of the browser's major version, in the
+ * reduced form Chrome sends: a normal browser's user agent.
  */
-const userAgent = `xrio/${
-  Option.getOrElse(
-    Schema.decodeUnknownOption(Schema.Struct({ version: Schema.String }))(
-      createRequire(import.meta.url)("../package.json")
-    ).pipe(Option.map((found) => found.version)),
-    () => "unknown"
-  )
-}`
+const userAgentOf = (browserVersion: string) =>
+  `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${
+    browserVersion.split(".")[0]
+  }.0.0.0 Safari/537.36`
+
+/** The operating system the client's `user-agent` presents, as a page's `meta` names a Session's. */
+export const presents: PersonaOs = "windows"
 
 const failed = (reason: string) => new PageClientFailed({ reason, unanswered: false, bytes: 0 })
 
@@ -183,6 +183,7 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
   const guard = yield* Guard
   const politeness = yield* Politeness
   const resolve = options.resolve ?? systemResolve
+  const userAgent = userAgentOf(options.browserVersion)
   // The connection kept to each origin, and every connection open: two
   // pages that find none kept open one each, and only the later is kept, so
   // the other is closed with the client all the same.

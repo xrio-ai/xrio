@@ -1020,7 +1020,7 @@ export const make = Effect.fn("Searcher.make")(function*(
           status: answer.success.status,
           verdict: "ok",
           mode: "http",
-          session: { id: answer.success.connection, os: SessionPool.machineOs },
+          session: { id: answer.success.connection, os: PageClient.presents },
           attempts: 1
         }
       },
@@ -1467,7 +1467,7 @@ const learnedExit = (pool: Pick<SessionPool.SessionPool["Service"], "fresh">) =>
 
 /**
  * The Engine's own client for a backend's first page read without a browser
- * (`PageClient`), what it carries
+ * (`PageClient`), presenting `pool`'s browser's version, what it carries
  * priced by `rates`, closed with the scope, with the languages of `pool`'s
  * exit, learned in the background (`learnedExit`); none unless `pool`'s
  * Sessions go Direct: through a Proxy Source, each page leaves from the exit
@@ -1475,11 +1475,11 @@ const learnedExit = (pool: Pick<SessionPool.SessionPool["Service"], "fresh">) =>
  * asked for in a Session there, as before.
  */
 export const directPages = Effect.fn("Searcher.directPages")(function*(
-  pool: Pick<SessionPool.SessionPool["Service"], "direct" | "fresh">,
+  pool: Pick<SessionPool.SessionPool["Service"], "direct" | "browserVersion" | "fresh">,
   rates: Cost.Rates = {}
 ) {
   if (!pool.direct) return undefined
-  const client = yield* PageClient.make({})
+  const client = yield* PageClient.make({ browserVersion: pool.browserVersion })
   const pages: DirectPages = { read: client.read, languages: yield* ExitLanguages.make(learnedExit(pool)), rates }
   return pages
 })
