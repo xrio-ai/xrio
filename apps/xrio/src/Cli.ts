@@ -47,6 +47,8 @@ const subcommands = {
 
 type SubcommandName = keyof typeof subcommands
 
+type Subcommand = Awaited<ReturnType<(typeof subcommands)[SubcommandName]>>
+
 /** The names of `xrio`'s subcommands, in the order its help lists them. */
 const subcommandNames: ReadonlyArray<SubcommandName> = Struct.keys(subcommands)
 
@@ -54,9 +56,14 @@ const subcommandNames: ReadonlyArray<SubcommandName> = Struct.keys(subcommands)
 const isSubcommandName = (word: string | undefined): word is SubcommandName =>
   word !== undefined && Object.hasOwn(subcommands, word)
 
+/** The subcommand `name`, loaded from its module, in a span of its own, so that a trace shows what the load takes. */
+const loadCommand = Effect.fn("Cli.loadCommand")(function*(name: SubcommandName) {
+  return yield* Effect.promise((): Promise<Subcommand> => subcommands[name]())
+})
+
 /** The `xrio` command with `names`' subcommands, each loaded from its module. */
 const xrioWith = (names: ReadonlyArray<SubcommandName>) =>
-  Effect.promise(() => Promise.all(names.map((name) => subcommands[name]()))).pipe(
+  Effect.forEach(names, loadCommand, { concurrency: "unbounded" }).pipe(
     Effect.map((loaded) =>
       Command.make("xrio").pipe(
         Command.withDescription("Xrio: fetch pages through a coherent, current browser"),

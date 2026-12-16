@@ -69,7 +69,11 @@ const ran = (
   options: { readonly held?: "stdout" | "stderr"; readonly closed?: "stderr" } = {}
 ) =>
   Effect.promise(() => {
-    const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] })
+    // With Node's compile cache off, which `xrio` would otherwise write in the developer's own folder for caches.
+    const child = spawn(process.execPath, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, NODE_DISABLE_COMPILE_CACHE: "1" }
+    })
     let stderr = ""
     for (const stream of ["stdout", "stderr"] as const) {
       if (stream === options.held) child[stream].pause()

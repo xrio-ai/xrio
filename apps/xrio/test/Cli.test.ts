@@ -2694,7 +2694,11 @@ describe("xrio fetch's messages of what it was given", () => {
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
       timeout: 30_000,
-      env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("XRIO_")))
+      // With Node's compile cache off, which `xrio` would otherwise write in the developer's own folder for caches.
+      env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("XRIO_"))),
+        NODE_DISABLE_COMPILE_CACHE: "1"
+      }
     })
     assert.include(ran.stderr, "Command wizard")
     assert.strictEqual(ran.stdout, "")
