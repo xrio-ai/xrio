@@ -411,7 +411,7 @@ Each setting is read from its flag, or else its `XRIO_*` variable, or else its k
 - `--release-list`: The release list's URL; by default, the signed list of the newest published browser release, which this release names.
 - `--min-free-bytes`: The free disk space the Engine keeps on its state directory's disk.
 - `--browser-check-interval-ms`: How often each browser is checked.
-- `--browser-answer-timeout-ms`: How long a browser has to answer a check before it is replaced.
+- `--browser-answer-timeout-ms`: How long a browser, and then its network service, which loads every Session's pages, each have to answer a check before the browser is replaced.
 - `--sessions-per-browser`: How many Sessions a browser starts before a new browser takes over.
 - `--browser-max-memory-mib`: The memory a browser may take before a new browser takes over: its processes but its renderers, by their proportional set size on Linux, physical footprint on macOS and private bytes on Windows.
 - `--site-max-in-flight`: How many of one Site's requests may run at once: 2 by default.

@@ -440,7 +440,11 @@ describe("check", () => {
     "leaves a browser that lists no process it can read healthy",
     () =>
       Effect.gen(function*() {
-        const connection = yield* connectionAnswering(["Browser.getVersion", networkServiceAsk, "SystemInfo.getProcessInfo"])
+        const connection = yield* connectionAnswering([
+          "Browser.getVersion",
+          networkServiceAsk,
+          "SystemInfo.getProcessInfo"
+        ])
         assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, readsOneMiB), { _tag: "Healthy" })
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )

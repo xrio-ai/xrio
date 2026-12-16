@@ -24,11 +24,12 @@ export const BrowserLimits = Schema.Struct({
   /** How often each browser is checked: every 10,000 ms by default. */
   checkIntervalMs: Milliseconds.pipe(Schema.withDecodingDefault(defaultCheckIntervalMs)),
   /**
-   * How long a browser has to answer a check before it is taken to hang:
-   * 30,000 ms by default, as long as any other command of the Engine's
-   * waits, and as long again each time it sent a piece of a long message
-   * meanwhile, which its answer comes after (see `check`). A browser taken
-   * to hang is replaced at once, and its open Sessions fail.
+   * How long a browser, and then its network service, each have to answer a
+   * check before it is taken to hang: 30,000 ms by default, as long as any
+   * other command of the Engine's waits, and as long again each time it sent
+   * a piece of a long message meanwhile, which its answer comes after (see
+   * `check`). A browser taken to hang, or whose network service is, is
+   * replaced at once, and its open Sessions fail.
    */
   answerTimeoutMs: Milliseconds.pipe(Schema.withDecodingDefault(defaultAnswerTimeoutMs)),
   /**
