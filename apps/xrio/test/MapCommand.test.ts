@@ -351,8 +351,8 @@ describe("xrio map", () => {
         ""
       assert.include(searchBackendLine, "without it, the Engine's own")
       // Each named once, in that line, and nowhere else.
-      assert.deepStrictEqual(namings(searchBackendLine), [1, 1, 0])
-      assert.deepStrictEqual(namings(help.stdout), [1, 1, 0])
+      assert.deepStrictEqual(namings(searchBackendLine), [1, 1, 1])
+      assert.deepStrictEqual(namings(help.stdout), [1, 1, 1])
     }))
 
   it.effect("says nothing in its help of a start URL's redirect, which only a Crawl's flags describe", () =>

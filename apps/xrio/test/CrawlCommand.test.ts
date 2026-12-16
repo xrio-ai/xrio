@@ -341,11 +341,11 @@ describe("xrio crawl", () => {
         ""
       assert.include(searchBackendLine, "without it, the Engine's own")
       // Each named once, in that line, and nowhere else; Google once more, in --referer's line alone, as the page a
-      // fetch arrives from by default, which is no Search Backend.
-      assert.deepStrictEqual(namings(searchBackendLine), [1, 1, 0])
+      // fetch arrives from by default, which says nothing of a Search.
+      assert.deepStrictEqual(namings(searchBackendLine), [1, 1, 1])
       const refererLine = help.stdout.split("\n").find((line) => line.trim().startsWith("--referer ")) ?? ""
       assert.deepStrictEqual(namings(refererLine), [0, 0, 1])
-      assert.deepStrictEqual(namings(help.stdout), [1, 1, 1])
+      assert.deepStrictEqual(namings(help.stdout), [1, 1, 2])
     }))
 
   it.effect("says in its help how the rules and --scope take the start URL, in each of their lines, and that a redirect to another Site ends the Crawl", () =>
