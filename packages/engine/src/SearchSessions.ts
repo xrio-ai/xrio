@@ -336,9 +336,8 @@ export const make = Effect.fn("SearchSessions.make")(function*<S, E, C>(lender: 
 })
 
 /**
- * A kept Session that still holds a page or worker, as the page of an
- * earlier Search whose close the browser refused or has not done yet: it is
- * not lent again.
+ * A kept Session that still holds the page of an earlier Search, whose close
+ * the browser refused: it is not lent again.
  */
 export class PageLeftOpen extends Schema.TaggedError<PageLeftOpen>()("PageLeftOpen", {
   message: Schema.String
@@ -375,16 +374,24 @@ export const poolLender = (originOf: (backend: SearchBackendName) => string) => 
   const lender: Lender<Session, CdpError | PageLeftOpen, CountUsage> = {
     refresh: (session, backend, countUsage) =>
       Effect.gen(function*() {
-        // The browser is asked to close a page without waiting for it, so an
-        // earlier Search's page may still be open, and stays open when the
-        // browser refuses to close it. A Session with any page or worker left
-        // is not lent again: the Search takes a Fresh Session, and this one
-        // is closed, its pages with it.
-        const left = (yield* session.targets).length
-        if (left > 0) {
-          return yield* new PageLeftOpen({
-            message: `The kept Session still has ${left} page or worker targets open, so it is not lent again`
-          })
+        // A page's close is asked of the browser without waiting for its
+        // answer, so an earlier Search's page may still be open, as when
+        // that close is still under way, or the browser refused it. Each is
+        // asked to close again, and its answer waited for: a page the browser
+        // closes, or no longer has, is gone. One it refuses to close, still
+        // there, keeps the Session from being lent again: the Search takes a
+        // Fresh Session, and this one is closed, its pages with it.
+        const pages = (yield* session.targets).filter((target) => target.type === "page")
+        for (const { targetId } of pages) {
+          const closed = yield* Effect.exit(
+            session.browserContext.connection.send("Target.closeTarget", { targetId })
+          )
+          if (Exit.isSuccess(closed)) continue
+          if ((yield* session.targets).some((target) => target.targetId === targetId)) {
+            return yield* new PageLeftOpen({
+              message: "The browser did not close a page of the kept Session's last Search, so it is not lent again"
+            })
+          }
         }
         const transferredFrom = yield* session.transferred
         const browserMsFrom = yield* session.browserMs

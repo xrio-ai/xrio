@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import type { Page } from "@xrio-ai/driver"
+import { CdpProtocolError, type Page } from "@xrio-ai/driver"
 import { Clock, Effect, Exit, Fiber, Latch, Option, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { CountryCode } from "xrio-contract"
@@ -348,16 +348,18 @@ describe("SearchSessions", () => {
 })
 
 describe("SearchSessions.poolLender", () => {
-  it.effect("lends a kept Session again only once its last Search's page has gone, and closes one whose page the browser left open", () =>
+  it.effect("lends a kept Session again once the browser has closed its last Search's page, and closes one whose page the browser refuses to close", () =>
     Effect.gen(function*() {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion
       const page = { send: () => Effect.void } as unknown as Page.Page
-      // Each stand-in Session, by id, with the pages it holds open and whether it was closed. A page closes as its
-      // scope does, unless the browser refuses to close it.
-      const made: Array<{ readonly id: string; readonly open: Set<number>; closed: boolean }> = []
-      const browser = { refusesClose: false }
+      // How the stand-in browser closes a Search's page: at once as the page's scope closes, as it usually does;
+      // later, the close still under way as the next Search asks for the Session, though it closes the page when
+      // asked again; or never, refusing every close.
+      const browser: { closes: "atOnce" | "later" | "never" } = { closes: "atOnce" }
+      // Each stand-in Session, by id, with the pages it holds open and whether it was closed.
+      const made: Array<{ readonly id: string; readonly open: Set<string>; closed: boolean }> = []
       const makeSession = Effect.gen(function*() {
-        const record = { id: `S${made.length + 1}`, open: new Set<number>(), closed: false }
+        const record = { id: `S${made.length + 1}`, open: new Set<string>(), closed: false }
         made.push(record)
         let pages = 0
         const scope = yield* Scope.make()
@@ -373,13 +375,24 @@ describe("SearchSessions.poolLender", () => {
           xrioBrowser: true,
           transferred: Effect.succeed(0),
           browserMs: Effect.succeed(0),
-          targets: Effect.sync(() => [...record.open]),
+          targets: Effect.sync(() => [...record.open].map((targetId) => ({ targetId, type: "page" }))),
+          browserContext: {
+            connection: {
+              send: (method: string, params: { readonly targetId: string }) =>
+                method === "Target.closeTarget" && browser.closes === "never"
+                  ? Effect.fail(new CdpProtocolError({ method, code: -32000, message: "Failed to close target" }))
+                  : Effect.sync(() => {
+                    record.open.delete(params.targetId)
+                    return { success: true }
+                  })
+            }
+          },
           openPage: Effect.gen(function*() {
-            const opened = ++pages
-            record.open.add(opened)
+            const targetId = `${record.id}-P${++pages}`
+            record.open.add(targetId)
             yield* Effect.addFinalizer(() =>
               Effect.sync(() => {
-                if (!browser.refusesClose) record.open.delete(opened)
+                if (browser.closes === "atOnce") record.open.delete(targetId)
               })
             )
             return page
@@ -411,12 +424,18 @@ describe("SearchSessions.poolLender", () => {
       })).pipe(Effect.tap(() => settle))
       assert.strictEqual(yield* search, "S1")
       assert.strictEqual(yield* search, "S1")
-      // The browser leaves this Search's page open.
-      browser.refusesClose = true
+      // This Search's page is still closing as the next Search comes, which the browser closes when asked again.
+      browser.closes = "later"
       assert.strictEqual(yield* search, "S1")
-      browser.refusesClose = false
-      // The next Search finds that page still open: it takes a Fresh Session, and the kept one is closed.
+      browser.closes = "atOnce"
+      assert.strictEqual(yield* search, "S1")
+      assert.deepStrictEqual(made[0]?.open, new Set())
+      // The browser refuses to close this Search's page, and refuses again as the next Search asks it to: that
+      // Search takes a Fresh Session, and the kept one is closed.
+      browser.closes = "never"
+      assert.strictEqual(yield* search, "S1")
       assert.strictEqual(yield* search, "S2")
+      browser.closes = "atOnce"
       assert.deepStrictEqual(made.map(({ closed, id }) => ({ id, closed })), [
         { id: "S1", closed: true },
         { id: "S2", closed: false }
