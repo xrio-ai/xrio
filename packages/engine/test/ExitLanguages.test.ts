@@ -12,7 +12,7 @@ const french = ["fr-FR", "fr", "en-US", "en"]
  * last for every check after, each once the test lets it end; with how many
  * checks began.
  */
-const gatedChecks = Effect.fn("gatedChecks")(function*(answers: ReadonlyArray<ExitLanguages.Learned>) {
+const gatedChecks = (answers: ReadonlyArray<ExitLanguages.Learned>) => {
   const gates: Array<Deferred.Deferred<void>> = []
   let began = 0
   const learn = Effect.gen(function*() {
@@ -33,12 +33,12 @@ const gatedChecks = Effect.fn("gatedChecks")(function*(answers: ReadonlyArray<Ex
           : Effect.andThen(Deferred.succeed(gate, undefined), Effect.yieldNow)
     )
   return { learn, end, began: () => began }
-})
+}
 
 describe("ExitLanguages", () => {
   it.effect("gives no languages before the first check has learned them, and starts it without waiting for it", () =>
     Effect.scoped(Effect.gen(function*() {
-      const checks = yield* gatedChecks([{ _tag: "Learned", languages: german }])
+      const checks = gatedChecks([{ _tag: "Learned", languages: german }])
       const languages = yield* ExitLanguages.make(checks.learn)
       assert.isUndefined(yield* languages.current)
       assert.isUndefined(yield* languages.current)
@@ -51,7 +51,7 @@ describe("ExitLanguages", () => {
 
   it.effect("checks again once what it learned is old, giving that meanwhile", () =>
     Effect.scoped(Effect.gen(function*() {
-      const checks = yield* gatedChecks([{ _tag: "Learned", languages: german }, {
+      const checks = gatedChecks([{ _tag: "Learned", languages: german }, {
         _tag: "Learned",
         languages: french
       }])
@@ -70,7 +70,7 @@ describe("ExitLanguages", () => {
 
   it.effect("checks again when asked, as after a network error, and keeps what it learned when a check learns nothing", () =>
     Effect.scoped(Effect.gen(function*() {
-      const checks = yield* gatedChecks([{ _tag: "Learned", languages: german }, { _tag: "Unlearned" }])
+      const checks = gatedChecks([{ _tag: "Learned", languages: german }, { _tag: "Unlearned" }])
       const languages = yield* ExitLanguages.make(checks.learn)
       yield* languages.current
       yield* checks.end(0)
@@ -83,7 +83,7 @@ describe("ExitLanguages", () => {
 
   it.effect("checks again at the next Search after a first check that learned nothing", () =>
     Effect.scoped(Effect.gen(function*() {
-      const checks = yield* gatedChecks([{ _tag: "Unlearned" }, { _tag: "Learned", languages: german }])
+      const checks = gatedChecks([{ _tag: "Unlearned" }, { _tag: "Learned", languages: german }])
       const languages = yield* ExitLanguages.make(checks.learn)
       yield* languages.current
       yield* checks.end(0)

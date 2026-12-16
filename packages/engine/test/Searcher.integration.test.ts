@@ -15,17 +15,20 @@ import {
   Layer,
   Logger,
   References,
+  Schedule,
   Schema,
   Scope,
   Tracer
 } from "effect"
 import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
+import * as Guard from "../src/Guard.ts"
 import * as Politeness from "../src/Politeness.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import { bing } from "../src/search/Bing.ts"
 import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
 import * as Searcher from "../src/Searcher.ts"
+import { exitLanguages } from "../src/SessionLanguages.ts"
 import { SessionPool } from "../src/SessionPool.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Telemetry from "../src/Telemetry.ts"
@@ -1486,6 +1489,31 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           assert.isTrue(hinted(`${pathOf(0, queries[0])}&hop=1`))
           assert.isFalse(hinted(pathOf(0, queries[1])))
           assert.isFalse(hinted(pathOf(0, queries[2])))
+        }),
+      { timeout: 120_000 }
+    )
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true })("and the languages of its Direct exit", (it) => {
+    it.effect(
+      "learns them in the background from a Session the pool makes as a Search's, its exit's country's languages",
+      () =>
+        Effect.gen(function*() {
+          // The test's location database places the echo's address in Germany.
+          const site = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" } })
+          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
+          const direct = yield* Searcher.directPages(Context.get(engine, SessionPool)).pipe(
+            Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({})))
+          )
+          assert.isDefined(direct, "a Direct pool gives the Engine's own client")
+          // None before the check, which the first ask starts and waits for none of.
+          assert.isUndefined(yield* direct.languages.current)
+          const learned = yield* direct.languages.current.pipe(
+            Effect.flatMap((languages) => languages === undefined ? Effect.fail("not yet") : Effect.succeed(languages)),
+            Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 600 })
+          )
+          assert.deepStrictEqual(learned, exitLanguages(Schema.decodeSync(CountryCode)("DE")))
+          assert.isTrue(site.received.some((received) => received.line.startsWith("GET /trace ")))
         }),
       { timeout: 120_000 }
     )

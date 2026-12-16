@@ -2904,6 +2904,9 @@ const directSite = (
 
 const ok = (page: Page) => () => ({ status: 200, body: bingPage(page) })
 
+/** A pool's `fresh` that no test asks: no Session is made until a Search asks for the exit's languages. */
+const noSession = () => Effect.die("no Session is made")
+
 describe("A Search's first page read without a browser", () => {
   it.live("answers from the page the Engine's own client read, on one connection kept across Searches, in no Session", () =>
     Effect.scoped(Effect.gen(function*() {
@@ -3082,10 +3085,8 @@ describe("A Search's first page read without a browser", () => {
     Effect.scoped(
       Effect.gen(function*() {
         const browserVersion = "159.0.8154.59"
-        // No Session is made until a Search asks for the exit's languages.
-        const fresh = () => Effect.die("no Session is made")
-        assert.isUndefined(yield* Searcher.directPages({ direct: false, browserVersion, fresh }))
-        assert.isDefined(yield* Searcher.directPages({ direct: true, browserVersion, fresh }))
+        assert.isUndefined(yield* Searcher.directPages({ direct: false, browserVersion, fresh: noSession }))
+        assert.isDefined(yield* Searcher.directPages({ direct: true, browserVersion, fresh: noSession }))
       }).pipe(Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({}))))
     ))
 })
