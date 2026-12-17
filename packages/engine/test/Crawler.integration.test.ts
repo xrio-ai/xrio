@@ -3,12 +3,13 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Effect, Exit, Fiber, FileSystem, Schema, Stream } from "effect"
+import { Effect, Exit, Fiber, FileSystem, Layer, Schema, Stream } from "effect"
 import { type CrawlPage, CrawlRequest, FetchRequest, type HttpUrl, JobId } from "xrio-contract"
 import { Crawler } from "../src/Crawler.ts"
 import { Fetcher } from "../src/Fetcher.ts"
 import { ArticleSite, engineLayer, makeArticleSite, unlimited } from "./ArticleSite.ts"
 import { start } from "./CrawlProcess.ts"
+import { closestOf, recordStarts } from "./PolitenessStarts.ts"
 import { eventually } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -110,8 +111,12 @@ describe.skipIf(executablePath === undefined)("Crawler with a browser", () => {
       }))
   })
 
-  // The per-Site limits as they are by default: none.
-  layer(engineLayer({ concurrency: 4, siteLimits: {} }), { excludeTestServices: true, timeout: 120_000 })(
+  // The per-Site limits as they are by default: none. The Engine's fibers record their requests' starts.
+  const crawlStarts = recordStarts()
+  layer(engineLayer({ concurrency: 4, siteLimits: {} }).pipe(Layer.provide(crawlStarts.layer)), {
+    excludeTestServices: true,
+    timeout: 120_000
+  })(
     "and the default per-Site limits",
     (it) => {
       it.effect("loads a Crawl's pages of one Site at once, with no interval and no limit in flight", () =>
@@ -131,6 +136,10 @@ describe.skipIf(executablePath === undefined)("Crawler with a browser", () => {
           assert.strictEqual(articles.length, 3)
           const firstAnswer = Math.min(...articles.map((visit) => visit.answeredAt ?? Infinity))
           for (const visit of articles) assert.isBelow(visit.arrivedAt, firstAnswer, visit.path)
+          // And with no second between the linked pages' starts: under the former interval, none came closer than
+          // 990 ms. The start page's comes first, before its links are known.
+          assert.strictEqual(crawlStarts.starts.length, 4)
+          assert.isBelow(closestOf(crawlStarts.starts.slice(1)), 900, JSON.stringify(crawlStarts.starts))
         }))
     }
   )

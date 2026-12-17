@@ -40,6 +40,7 @@ import { folderForWrapper } from "./BuildFolder.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
+import { closestOf, recordStarts } from "./PolitenessStarts.ts"
 import { makeFakeProxy, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -1348,12 +1349,13 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             site.origin,
             yield* Searcher.poolSessions(Context.get(engine, SessionPool), yield* Politeness.make({}))
           )
+          const { starts, tracer } = recordStarts()
           yield* Effect.all(
             queries.map((each) =>
               searcher.search(new SearchRequest({ query: each, backend: "bing", timeoutMs: 30_000 }))
             ),
             { concurrency: "unbounded" }
-          )
+          ).pipe(Effect.provideService(Tracer.Tracer, tracer))
           const arrivals = queries.map((each) =>
             site.received.find((received) => received.line.startsWith(`GET ${pathOf(0, each)} `))?.at ?? Number.NaN
           )
@@ -1361,6 +1363,9 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           // under the former defaults, two in flight at most, the third would
           // have waited for the first's answer, `delayMs` after it arrived.
           assert.isBelow(Math.max(...arrivals) - Math.min(...arrivals), delayMs - 1_000, JSON.stringify(arrivals))
+          // And with no second between their starts: under the former interval, none came closer than 990 ms.
+          assert.isAtLeast(starts.length, queries.length)
+          assert.isBelow(closestOf(starts), 900, JSON.stringify(starts))
         }),
       { timeout: 120_000 }
     )

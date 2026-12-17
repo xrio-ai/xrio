@@ -10,7 +10,7 @@ To keep the old limits, set all three. Use the flags:
 xrio serve --site-max-in-flight 2 --site-interval-ms 1000 --site-backoff-ms 1000
 ```
 
-or the variables `XRIO_SITE_MAX_IN_FLIGHT=2`, `XRIO_SITE_INTERVAL_MS=1000` and `XRIO_SITE_BACKOFF_MS=1000`, or your own `xrio.yaml`:
+or the variables `XRIO_SITE_MAX_IN_FLIGHT=2`, `XRIO_SITE_INTERVAL_MS=1000` and `XRIO_SITE_BACKOFF_MS=1000`, or your own config file, `~/.config/xrio/xrio.yaml` on Linux, or one named with `--config` (an `xrio.yaml` that is only found in the working directory may not set these keys):
 
 ```yaml
 siteLimits:
