@@ -68,6 +68,17 @@ describe("enable", () => {
   })
 })
 
+/**
+ * The time `xrio --version` has before it is killed: 30 s, or 45 s on
+ * Windows, about 5 times the slowest green time measured on a hosted Windows
+ * runner for a case that runs it once, 8.5 s, as a slow runner takes up to
+ * twice a quick one's time for the whole job, and one was killed at 30 s.
+ */
+const versionLimit = process.platform === "win32" ? 45_000 : 30_000
+
+/** The time a case has that runs `xrio --version` `runs` times: each run's limit, and 30 s more. */
+const caseLimit = (runs: number) => runs * versionLimit + 30_000
+
 /** Runs `xrio --version` as a person does, with `env` over its environment, the compile cache's variables left out. */
 const version = (env: Record<string, string>) => {
   const cacheVariables = new Set(["NODE_COMPILE_CACHE", "NODE_DISABLE_COMPILE_CACHE"])
@@ -76,7 +87,7 @@ const version = (env: Record<string, string>) => {
   )
   return spawnSync(process.execPath, [fileURLToPath(new URL("../src/main.ts", import.meta.url)), "--version"], {
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: versionLimit,
     env: { ...inherited, ...env }
   })
 }
@@ -102,7 +113,7 @@ describe("xrio's compile cache", () => {
     const releases = readdirSync(cacheOf(own))
     assert.lengthOf(releases, 1)
     assert.isNotEmpty(readdirSync(join(cacheOf(own), releases[0] ?? "")))
-  }, 60_000)
+  }, caseLimit(1))
 
   it(
     "is written where the user's NODE_COMPILE_CACHE names, and nowhere else, and not at all with NODE_DISABLE_COMPILE_CACHE",
@@ -116,7 +127,7 @@ describe("xrio's compile cache", () => {
       assert.strictEqual(version({ ...disabled.env, NODE_DISABLE_COMPILE_CACHE: "1" }).status, 0)
       assert.isFalse(existsSync(cacheOf(disabled)))
     },
-    60_000
+    caseLimit(2)
   )
 
   it("is written nowhere where the user's NODE_COMPILE_CACHE names a folder Node cannot use, as a file", () => {
@@ -126,5 +137,5 @@ describe("xrio's compile cache", () => {
     const ran = version({ ...unusable.env, NODE_COMPILE_CACHE: file })
     assert.strictEqual(ran.status, 0, ran.stderr)
     assert.isFalse(existsSync(cacheOf(unusable)))
-  }, 60_000)
+  }, caseLimit(1))
 })

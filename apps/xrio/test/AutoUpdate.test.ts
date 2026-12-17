@@ -113,9 +113,11 @@ const executable = onWindows ? "chrome.exe" : "chrome"
 type Variant = { readonly rebuilt?: true; readonly library?: (entry: EntryJson) => EntryJson }
 
 /**
- * The Windows builds' archives the tests serve, by version, and the library's
- * rebuilt, made once before them (`beforeAll` below): each stand-in is a Node
- * program, about 100 MB, which takes seconds to make and pack.
+ * The Windows builds' archives the tests serve, by version, made once before
+ * them (`beforeAll` below), and the library's rebuilt, made once by the first
+ * case that serves it (`archiveOf`), so that its making and its check fail
+ * that case alone: each stand-in is a Node program, about 100 MB, which takes
+ * seconds to make and pack.
  */
 const windowsBuilds = new Map<string, Buffer>()
 
@@ -126,12 +128,22 @@ const windowsKey = (version: string, variant: Variant) => variant.rebuilt === tr
  * A build's archive of `version` for this system: on Linux and macOS as
  * `ServedBuilds.archiveOf` makes it, a rebuild's stand-in with a line of its
  * own; on Windows a stand-in Windows build (`ServedBuilds.windowsArchiveOf`),
- * made before the tests, which carries no Persona library, as Sessions
- * present none there, though a Windows release's archive carries one.
+ * made before the tests, or, for a rebuild, by the first case that serves it,
+ * holding other resources than its build, as a rebuild's bytes differ. It
+ * carries no Persona library, as Sessions present none there, though a
+ * Windows release's archive carries one.
  */
 const archiveOf = Effect.fn("AutoUpdate.test.archiveOf")(function*(version: string, variant: Variant = {}) {
   if (onWindows) {
-    return windowsBuilds.get(windowsKey(version, variant)) ?? assert.fail(`no Windows build of ${version} was made`)
+    const key = windowsKey(version, variant)
+    const made = windowsBuilds.get(key)
+    if (made !== undefined || variant.rebuilt !== true) {
+      return made ?? assert.fail(`no Windows build of ${version} was made`)
+    }
+    const rebuilt = yield* Effect.scoped(windowsArchiveOf(version, "answers", undefined, "y".repeat(4_096)))
+    assert.isFalse(windowsBuilds.get(version)?.equals(rebuilt) ?? true, "the rebuild's archive is the build's")
+    windowsBuilds.set(key, rebuilt)
+    return rebuilt
   }
   return yield* archiveForLinuxOrMac(version, {
     ...(variant.rebuilt === true ? { script: `${browserScript(version)}// rebuilt\n` } : {}),
@@ -140,10 +152,21 @@ const archiveOf = Effect.fn("AutoUpdate.test.archiveOf")(function*(version: stri
 })
 
 /**
- * The time a case that installs a build has: 60 s, or 120 s on Windows, where
- * each install unpacks a build of about 100 MB.
+ * The time a case that installs a build has: 60 s, or 180 s on Windows, where
+ * each install unpacks a build of about 100 MB: about 5 times the slowest
+ * green time measured for such a case on a hosted runner, 31.0 s, as a slow
+ * runner takes up to twice a quick one's time for the whole job.
  */
-const caseLimit = onWindows ? 120_000 : 60_000
+const caseLimit = onWindows ? 180_000 : 60_000
+
+/**
+ * The time a case has that serves the library's rebuilt, which on Windows the
+ * first such case makes (`archiveOf`): `caseLimit`, and 60 s more there. No
+ * archive's making was timed alone: the four made before the tests took at
+ * most 42 s together at their slowest green time on a hosted runner, 10.5 s
+ * an archive on average, of which 60 s is about 5 times, an estimate.
+ */
+const rebuildCaseLimit = caseLimit + (onWindows ? 60_000 : 0)
 
 /** The list's builds served on 127.0.0.1, as `ServedBuilds.releases` serves them, each with this system's executable. */
 const releases = Effect.fn("AutoUpdate.test.releases")(
@@ -413,25 +436,16 @@ describe("autoUpdate", () => {
   // Each case that installs a build runs on the live clock. On Windows, an install waits out a rename the system
   // refuses while another program holds a file in the build's folder (`BrowserBuilds.renameWhenFree`), as a scanner
   // can just after the build has run, and its pauses would never end on the test clock `it.effect` gives.
-  // Windows' builds, made once: the library's, the older and the later build's, and the library's rebuilt, whose
-  // archive must differ from the library's, as a rebuild's does.
+  // Windows' builds, made once: the library's, the older and the later build's. The library's rebuilt is made by the
+  // first case that serves it (`archiveOf`).
   beforeAll(async () => {
     if (!onWindows) return
-    for (const [version, variant] of [[library, {}], [older, {}], [later, {}], [library, { rebuilt: true }]] as const) {
+    for (const version of [library, older, later]) {
       windowsBuilds.set(
-        windowsKey(version, variant),
-        await Effect.runPromise(
-          // A rebuild holds other resources than its build, as a rebuild's bytes differ.
-          windowsArchiveOf(version, "answers", undefined, "rebuilt" in variant ? "y".repeat(4_096) : undefined)
-            .pipe(Effect.scoped, Effect.provide(NodeServices.layer))
-        )
+        version,
+        await Effect.runPromise(windowsArchiveOf(version).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
       )
     }
-    const rebuilt = windowsBuilds.get(windowsKey(library, { rebuilt: true }))
-    assert.isFalse(
-      rebuilt === undefined || windowsBuilds.get(library)?.equals(rebuilt),
-      "the rebuild's archive is the build's"
-    )
   }, 600_000)
 
   beforeEach(({ onTestFinished }) => {
@@ -935,7 +949,7 @@ describe("autoUpdate", () => {
       // The build it replaces named by its identifier, as its version is the rebuild's.
       assert.deepStrictEqual(annotations[0], { version: library, build: rebuilt, replacedBuild: listedBuild })
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: caseLimit })
+  }, { timeout: rebuildCaseLimit })
 
   it.live("tries a rebuild of a version under a claim it tried another build of that version under already", () => {
     const { layer } = warnings()
@@ -971,7 +985,7 @@ describe("autoUpdate", () => {
       )
       assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.build, second)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
-  }, { timeout: caseLimit })
+  }, { timeout: rebuildCaseLimit })
 
   it.live(
     "keeps a later rebuild made the default meanwhile in place of an earlier one, and installs a later over an earlier",
@@ -1015,7 +1029,7 @@ describe("autoUpdate", () => {
           )
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: caseLimit }
+    { timeout: rebuildCaseLimit }
   )
 
   it.live("installs nothing, and keeps the default, where the download fails its check, and says why", () => {

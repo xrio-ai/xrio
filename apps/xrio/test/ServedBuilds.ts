@@ -89,8 +89,14 @@ export class WindowsProgramFailed extends Schema.TaggedError<WindowsProgramFaile
   message: Schema.String
 }) {}
 
-/** How long each program a Windows test's file is made with may take. */
-const windowsStep = Duration.seconds(60)
+/**
+ * How long each program a Windows test's file is made with may take: 200 s,
+ * about 5 times the slowest green time measured on a hosted runner for a whole
+ * case that makes its build's archive, 39 s, which bounds each of its steps.
+ * Making a stand-in with `node --build-sea` once ran past 60 s on a slow
+ * runner, where the same steps take a few seconds on a quick one.
+ */
+const windowsStep = Duration.seconds(200)
 
 /**
  * Runs `command` with `args`, stopped where the test is, failing typed where
@@ -273,8 +279,8 @@ ${hold === undefined ? "serve()" : holding(hold)}`
  * Persona library, as Sessions present none on Windows. Compressed at xz's
  * lowest preset: the stand-in is a copy of Node, about 100 MB, which xz's
  * default preset took 25 to 35 s to compress on a hosted runner with nothing
- * beside it, against under 5 s at the lowest, and once ran past `windowsStep`
- * beside other tests. The cases test what the install does with the archive,
+ * beside it, against under 5 s at the lowest, and once ran past the 60 s
+ * `windowsStep` then was beside other tests. The cases test what the install does with the archive,
  * not its size.
  */
 export const windowsArchiveOf = Effect.fn("ServedBuilds.windowsArchiveOf")(

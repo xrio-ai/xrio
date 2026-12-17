@@ -225,11 +225,14 @@ const onWindows = process.platform === "win32"
 const executableName = onWindows ? "chrome.exe" : "chrome"
 
 /**
- * The time a case that installs a build has: 60 s, or 120 s on Windows,
+ * The time a case that installs a build has: 60 s, or 300 s on Windows,
  * where each install unpacks a build of about 100 MB and each stand-in is
- * a copy of Node.
+ * a copy of Node: about 5 times the slowest green time measured for such a
+ * case on a hosted runner, 56.7 s, as a slow runner takes up to twice a
+ * quick one's time for the whole job, and a case once took 4.8 times its
+ * slowest green time.
  */
-const caseLimit = onWindows ? 120_000 : 60_000
+const caseLimit = onWindows ? 300_000 : 60_000
 
 /**
  * The folder Windows' stand-ins and archives are made in, once each
@@ -4406,7 +4409,22 @@ describe.runIf(process.platform === "win32")("the browser directory's own files 
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
+/**
+ * Reads the version of a browser with a limit of 10 s, as Linux's and
+ * macOS's, so that a case of what a limit does, on Windows too, where the
+ * limit is 30 s, waits out no more than that.
+ */
+const versionWithin10s = (executablePath: string) =>
+  BrowserBuilds.versionOf(executablePath).pipe(Effect.provideService(BrowserBuilds.VersionLimit, Duration.seconds(10)))
+
 describe("a browser's version", () => {
+  it("is given 30 s to be said on Windows, where reading it starts the browser, and 10 s elsewhere", () => {
+    assert.strictEqual(Duration.toMillis(BrowserBuilds.versionLimitOn("win32")), 30_000)
+    for (const system of ["linux", "darwin"] as const) {
+      assert.strictEqual(Duration.toMillis(BrowserBuilds.versionLimitOn(system)), 10_000)
+    }
+  })
+
   // On the live clock, as the version's limit is waited for on it.
   it.live(
     "says no version for a browser whose file's read never answers, and never starts it",
@@ -4425,7 +4443,7 @@ describe("a browser's version", () => {
         }
         // The file system, but for the browser's file, whose metadata, as on a share that stalls, never comes.
         const stalls = (path: string) => path === browser
-        const said = yield* Effect.flip(BrowserBuilds.versionOf(browser)).pipe(
+        const said = yield* Effect.flip(versionWithin10s(browser)).pipe(
           Effect.updateService(FileSystem.FileSystem, (real) =>
             FileSystem.FileSystem.of({
               ...real,
@@ -4436,7 +4454,9 @@ describe("a browser's version", () => {
         assert.include(said.message, "does not say its version")
         assert.isFalse(existsSync(marker), "the browser was started")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    // On Windows, where its stand-in is a Node program made first, about 5 times its slowest green time measured on a
+    // hosted runner, 29.4 s.
+    { timeout: onWindows ? 150_000 : 60_000 }
   )
 
   // On Linux alone, where the dynamic loader names a library it cannot load as glibc's does.
@@ -4570,6 +4590,9 @@ const onRefusedRename = (refused: Effect.Effect<void>) =>
     }))
 
 describe.runIf(process.platform === "win32")("the browser's install on Windows", () => {
+  // Each case that starts a browser sweeps the abandoned launch folders in LOCALAPPDATA's Temp folder: its own.
+  beforeEach(ownLocalAppData)
+
   // On the live clock, as the build's start is waited for on it; long, as the stand-in and the decoys are copies of
   // Node.
   it.live(
@@ -4604,7 +4627,8 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         assert.strictEqual(installed.build, listedBuild)
         assert.deepStrictEqual(readdirSync(directory).toSorted(), [library, defaultFile].toSorted())
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 180_000 }
+    // About 5 times its slowest green time measured on a hosted runner, 39.2 s.
+    { timeout: 200_000 }
   )
 
   // On the live clock, as the build's start and the hold are waited for on it.
@@ -4789,11 +4813,25 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         const browser = win32.join(parent, "chrome.exe")
         yield* windowsProgram(browser, windowsBrowserScript(later))
         assert.strictEqual(yield* BrowserBuilds.versionOf(browser), later)
-        // A program that starts and never answers, as one that is no browser, says no version within the limit.
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    // A program to make and one read: with the case below, which was one with it, 16.5 s at their slowest green time
+    // measured on a hosted runner.
+    { timeout: 120_000 }
+  )
+
+  // On the live clock, as the program's start is waited for on it.
+  it.live(
+    "says no version for a program that starts and never answers, as one that is no browser, within the limit",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
         const silent = win32.join(parent, "silent.exe")
         yield* windowsProgram(silent, "setInterval(() => {}, 1_000)\n")
-        assert.include((yield* Effect.flip(BrowserBuilds.versionOf(silent))).message, "does not say its version")
+        assert.include((yield* Effect.flip(versionWithin10s(silent))).message, "does not say its version")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    // A program to make and a read of 10 s: with the case above, which was one with it, 16.5 s at their slowest green
+    // time measured on a hosted runner.
     { timeout: 120_000 }
   )
 
@@ -4806,9 +4844,25 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
         const browser = win32.join(parent, "chrome.exe")
         yield* windowsProgram(browser, windowsBrowserScript(later, "answers", { answerAfter: Duration.seconds(15) }))
-        assert.include((yield* Effect.flip(BrowserBuilds.versionOf(browser))).message, "does not say its version")
+        assert.include((yield* Effect.flip(versionWithin10s(browser))).message, "does not say its version")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 120_000 }
+  )
+
+  // On the live clock, as the browser's start is waited for on it.
+  it.live(
+    "reads the version of a browser that says it started at 15 s, as a slow machine can take to start one",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        // Past the 10 s a version read had on Windows too, which a hosted runner took to start a stand-in.
+        const browser = win32.join(parent, "chrome.exe")
+        yield* windowsProgram(browser, windowsBrowserScript(later, "answers", { answerAfter: Duration.seconds(15) }))
+        assert.strictEqual(yield* BrowserBuilds.versionOf(browser), later)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    // About 5 times the slowest green time measured on a hosted runner for the case that answers at 15 s, 21.3 s.
+    { timeout: 150_000 }
   )
 
   // On the live clock, as the browser's start is waited for on it.
@@ -4818,15 +4872,24 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-        // Said at six seconds, and closed some five seconds later, once the close is given up on and it is stopped.
+        // Said at once, and closed some five seconds later, once the close is given up on and it is stopped.
         const browser = win32.join(parent, "chrome.exe")
-        yield* windowsProgram(
-          browser,
-          windowsBrowserScript(later, "answers", { answerAfter: Duration.seconds(6), ignoresClose: true })
-        )
+        yield* windowsProgram(browser, windowsBrowserScript(later, "answers", { ignoresClose: true }))
+        // Started once first, with this system's limit, so that the read timed below starts a program Windows has
+        // started before: a first start can take seconds more, which a slow runner took, and which would come out of
+        // the start's share of the limit, not the close's.
         assert.strictEqual(yield* BrowserBuilds.versionOf(browser), later)
+        // Under the five seconds its close takes, so that a read whose limit held its close would be refused.
+        const limit = Duration.millis(4_500)
+        const started = yield* Clock.currentTimeMillis
+        const said = yield* BrowserBuilds.versionOf(browser).pipe(
+          Effect.provideService(BrowserBuilds.VersionLimit, limit)
+        )
+        assert.strictEqual(said, later)
+        assert.isAbove((yield* Clock.currentTimeMillis) - started, Duration.toMillis(limit), "the close was not slow")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 120_000 }
+    // About 5 times its slowest green time measured on a hosted runner, 47.4 s, and its first start's.
+    { timeout: 300_000 }
   )
 
   it.effect("reads a build whose executable Node gives no execute bit as the default, as a file to run", () =>
