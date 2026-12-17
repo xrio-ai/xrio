@@ -673,9 +673,14 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    *   (0.5 to 2 s), as a person takes before acting. It comes before a
    *   Verdict in one case only: when the first action is one of these, its
    *   pause comes before the attempt first judges the page, so that the
-   *   Verdict reads the page that input then reaches. Every other pause
-   *   comes after the last Verdict read, so a page that replaces itself
-   *   during that pause gets the input under the Verdict read before it.
+   *   Verdict reads the page that input then reaches; but a page that draws
+   *   a CAPTCHA over the viewport while it loads, when the Retry Rules'
+   *   next action for a `captcha` is `wait`, is judged first, and as that
+   *   block goes on to the wait with no pause, since no input reaches it;
+   *   read as anything else, it takes the pause and is judged again. Every
+   *   other pause comes after the last Verdict read, so a page that
+   *   replaces itself during that pause gets the input under the Verdict
+   *   read before it.
    * - The pointer travels from where it is to its point along a slightly
    *   curved path, quick in the middle and slow at each end, in the time a
    *   person's hand takes for that distance and that size of target. A
