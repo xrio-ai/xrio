@@ -500,6 +500,54 @@ describe("the startup snapshot's launch", () => {
     assert.strictEqual(lstatSync(xrio).mode & 0o7777, 0o775)
   })
 
+  it.skipIf(windowsHost)("changes no xrio folder on a system other than Linux, as FreeBSD", () => {
+    const place = installed("xrio-freebsd")
+    placed(place, keyOf(place))
+    const xrio = join(place.env.XDG_CACHE_HOME, "xrio")
+    chmodSync(xrio, 0o775)
+    assert.deepStrictEqual(run(place, ["--version"], { platform: "freebsd" }), { execs: [], builds: [] })
+    assert.strictEqual(lstatSync(xrio).mode & 0o7777, 0o775)
+  })
+
+  it.skipIf(windowsHost)(
+    "keeps an xrio folder's setgid bit: changes none whose group is not the process's, and keeps the bit on one that is",
+    () => {
+      const groups = [process.getegid?.() ?? assert.fail("no group id"), ...(process.getgroups?.() ?? [])]
+      // A group the process is not in, which Linux's chmod would take the setgid bit off for.
+      const foreignGid = Math.max(...groups) + 1
+      const foreign = installed("xrio-setgid-foreign")
+      placed(foreign, keyOf(foreign))
+      const foreignXrio = join(foreign.env.XDG_CACHE_HOME, "xrio")
+      chmodSync(foreignXrio, 0o2775)
+      const foreignGroup = (path: string) => {
+        const found = lstatSync(path)
+        if (path !== foreignXrio) return found
+        return new Proxy(found, {
+          get: (target, key) => key === "gid" ? foreignGid : Reflect.get(target, key, target) as unknown
+        })
+      }
+      const refused = run(foreign, ["--version"], {
+        closeOwnXrio: (snapshots, uid) => closedOwnXrioFolder(snapshots, uid, foreignGroup)
+      })
+      assert.deepStrictEqual(refused, { execs: [], builds: [] })
+      assert.strictEqual(lstatSync(foreignXrio).mode & 0o7777, 0o2775)
+      // One of the process's own group keeps the bit.
+      const own = installed("xrio-setgid-own")
+      const blob = placed(own, keyOf(own))
+      const ownXrio = join(own.env.XDG_CACHE_HOME, "xrio")
+      chmodSync(ownXrio, 0o2775)
+      assert.include(groups, lstatSync(ownXrio).gid)
+      assert.deepStrictEqual(run(own, ["--version"]).execs, [[
+        node.execPath,
+        "--snapshot-blob",
+        blob,
+        own.script,
+        "--version"
+      ]])
+      assert.strictEqual(lstatSync(ownXrio).mode & 0o7777, 0o2755)
+    }
+  )
+
   it.skipIf(windowsHost)(
     "changes nothing, and looks no further, where the checks take its xrio folder as it is",
     () => {

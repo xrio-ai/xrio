@@ -281,15 +281,19 @@ export const madeProtectedFolder = (folder: string, uid: number, look: (path: st
  * Takes group and other write off the `xrio` folder the snapshots' folder
  * `snapshots` is in, which Node's compile cache makes at its default mode,
  * group-writable under a umask of 002, and `protectedFolder` refuses so.
- * `start` calls it only where the checks refused the path, and not on macOS.
+ * `start` calls it only where the checks refused the path, and on Linux
+ * alone. A folder with the setgid bit whose group the process is not in,
+ * which Linux's chmod would take the bit off, is not changed.
  * It changes the folder only where it is the user `uid`'s own, a folder and no link, and the path
  * to it is one `protectedFolder` takes (`reachedThroughOwnLinks`), every
  * folder above it protected (`protectedFrom`). Its other bits stay as they
  * are, and no other folder is changed: none above it, none another account
  * owns, none a link leads to. It is changed through a handle opened on it
- * without following a link, which is the folder looked at. False only where
- * the change failed; where there is nothing to change, or it is not to be
- * changed, true, and the checks after it decide.
+ * without following a link, which is the folder looked at, and its mode
+ * read again after. False where the change failed, left another mode than
+ * the one asked for, or would take the setgid bit off; where there is
+ * nothing to change, or it is not to be changed, true, and the checks after
+ * it decide.
  */
 export const closedOwnXrioFolder = (
   snapshots: string,
@@ -308,6 +312,9 @@ export const closedOwnXrioFolder = (
     return true
   }
   if (!found.isDirectory() || found.uid !== uid || (found.mode & 0o022) === 0) return true
+  // Linux's chmod takes the setgid bit off a folder whose group the process is not in, which would change what group
+  // the folders made in it take: such a folder is not changed, and the command runs as before.
+  if (setgidOutsideGroups(found)) return false
   let handle
   try {
     handle = openSync(folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
@@ -317,14 +324,21 @@ export const closedOwnXrioFolder = (
   try {
     const opened = fstatSync(handle)
     if (opened.ino !== found.ino || opened.dev !== found.dev || opened.uid !== uid) return true
-    fchmodSync(handle, opened.mode & 0o7755)
-    return true
+    if (setgidOutsideGroups(opened)) return false
+    const wanted = opened.mode & 0o7755
+    fchmodSync(handle, wanted)
+    // A mode other than the one asked for, as a bit the system took off besides, leaves the command as before.
+    return (fstatSync(handle).mode & 0o7777) === (wanted & 0o7777)
   } catch {
     return false
   } finally {
     closeSync(handle)
   }
 }
+
+/** Whether `found` has the setgid bit and a group the process is not in, by its effective group or another of its. */
+const setgidOutsideGroups = (found: { readonly mode: number; readonly gid: number }): boolean =>
+  (found.mode & 0o2000) !== 0 && found.gid !== process.getegid?.() && !(process.getgroups?.() ?? []).includes(found.gid)
 
 /** The code of a failure of the file system, as `ENOENT`, or none. */
 const codeOf = (error: unknown): unknown => isRecord(error) ? error["code"] : undefined
@@ -568,9 +582,10 @@ export const start = (launch: Launch = thisProcess()): void => {
     // nothing, and nothing is made on its path; the rest of the start names its files through the path checked.
     let folder = madeProtectedFolder(snapshots, uid)
     // Where the checks refuse it, its own xrio folder, as Node's compile cache makes it under a umask of 002, is made
-    // writable by the user alone, and the path checked again: not on macOS, where a folder's access control list may
-    // still let another write it, which the checks do not read.
-    if (folder === undefined && launch.platform !== "darwin" && launch.closeOwnXrio(snapshots, uid)) {
+    // writable by the user alone, and the path checked again: on Linux alone, not on macOS, where a folder's access
+    // control list may still let another write it, which the checks do not read, nor on a system whose rules for the
+    // change it was not made for.
+    if (folder === undefined && launch.platform === "linux" && launch.closeOwnXrio(snapshots, uid)) {
       folder = madeProtectedFolder(snapshots, uid)
     }
     if (folder === undefined) return
