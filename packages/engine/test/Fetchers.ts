@@ -525,6 +525,11 @@ export const site = makeTextSite({
   "/held-text": { status: 200, type: "text/plain; charset=utf-8", body: "The Danube & the Rhine\n" },
   "/held-image": { status: 200, type: "image/png", body: onePixel },
   "/report.pdf": { status: 200, type: "application/pdf", body: report },
+  // The report and an image, each at an address whose query's name names a check for bots, which redirects lead to.
+  "/report.pdf?bot_id=7": { status: 200, type: "application/pdf", body: report },
+  "/to-report-named": { status: 302, body: "", headers: { location: "/report.pdf?bot_id=7" } },
+  "/held-image?captcha_id=7": { status: 200, type: "image/png", body: onePixel },
+  "/to-image-named": { status: 302, body: "", headers: { location: "/held-image?captcha_id=7" } },
   // A page whose links lead to the PDF Chrome shows, and to the same PDF sent as one it saves.
   "/to-report": html(
     200,

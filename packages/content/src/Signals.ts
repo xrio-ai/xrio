@@ -139,17 +139,30 @@ export const PageSignals = Schema.Struct({
    */
   namesARefusal: Schema.Boolean,
   /**
-   * Whether the page's title, which a browser shows as its name, says its
-   * visitor's access was refused: denied, blocked, restricted or forbidden,
-   * as "Access Denied", "You have been blocked", "Request blocked", "Access
-   * restricted" or "403 Forbidden" do. A site names a page so when it serves
-   * it in place of the one asked for, whatever menus it draws around it. Not
-   * unusual or automated traffic, which a site's own report names, nor "is
-   * restricted", which a page's subject may be. Its limit: a site's own page
-   * whose title quotes such words, as an article about blocked sites may, is
-   * read as saying so too.
+   * Whether the page's title, which a browser shows as its name, refuses the
+   * request for it: access to it denied, restricted or forbidden, as "Access
+   * Denied", "Access is restricted" or "Access forbidden" say; its visitor or
+   * the request blocked, as "You have been blocked" or "Request blocked"; or
+   * its status alone, "403 Forbidden", or "Forbidden" with no word after it
+   * but past a separator, as "Forbidden - The Shop". A site names a page so
+   * when it serves it in place of the one asked for, whatever menus it draws
+   * around it. Not the word "forbidden" elsewhere, as "Forbidden Requests
+   * Report", nor unusual or automated traffic, which a site's own report
+   * names, nor what else is restricted, as "Why parking is restricted
+   * downtown". Its limit: a site's own page whose title quotes such words,
+   * as an article about blocked sites may, is read as saying so too.
    */
   titleRefusesAccess: Schema.Boolean,
+  /**
+   * Whether the page plays a video or a sound: an HTML `<video>` or
+   * `<audio>` with a `src`, or with a `<source>` in it that has one. Such a
+   * player is the page's content however few words it shows, while what it
+   * holds for a browser without it is left out, as any fallback is. Not an
+   * `<embed>`, an `<object>` or a frame, which may hold another document that
+   * a Fetch does not read. Read from the HTML alone, so a player a style
+   * hides counts too.
+   */
+  playsMedia: Schema.Boolean,
   /**
    * Whether the page states that it was refused with status 403, and names
    * no other status. One text node it shows, its title's included, outside
@@ -223,6 +236,15 @@ const inAFallback = (node: Node): boolean => {
   return parent !== null && isElement(parent) && fallbackNames.has(parent.localName) &&
     !(isElement(node) && node.localName === "title") && isHtmlInTree(parent)
 }
+
+/** Whether `element` plays a video or a sound, as `PageSignals.playsMedia` reads it. */
+const playsMedia = (element: Element): boolean =>
+  (element.localName === "video" || element.localName === "audio") &&
+  (element.hasAttribute("src") ||
+    childrenOf(element).some((child) =>
+      isElement(child) && child.localName === "source" && child.hasAttribute("src")
+    )) &&
+  isHtmlInTree(element)
 
 /**
  * The nodes under `root` that a page shows, in document order: each node is
@@ -535,24 +557,33 @@ const suspectsABotIn = (texts: ReadonlyArray<Text>): boolean =>
     })
   )
 
-// What a refusal of access says of itself: that access was denied, blocked,
-// restricted or forbidden.
-const accessRefusalPhraseList = [
-  "access (?:to (?:this|the) (?:page|site|website) )?(?:is |was |has been )?denied",
-  "(?:you have|you've|has) been blocked",
-  "request (?:was )?blocked",
-  "access (?:has been )?restricted",
-  "forbidden"
-]
-const accessRefusalPhrases = new RegExp("\\b(?:" + accessRefusalPhraseList.join("|") + ")\\b")
-// And what such a page says beside it: why it held its visitor back, or that something is restricted.
 const refusalPhrases = new RegExp(
   "\\b(?:" + [
-    ...accessRefusalPhraseList,
+    "access (?:to (?:this|the) (?:page|site|website) )?(?:is |was |has been )?denied",
+    "(?:you have|you've|has) been blocked",
+    "request (?:was )?blocked",
     "unusual (?:activity|traffic)",
     "automated (?:traffic|access|requests|queries)",
-    "is restricted"
+    "access (?:has been )?restricted",
+    "is restricted",
+    "forbidden"
   ].join("|") + ")\\b"
+)
+
+// A title that refuses the request for the page it names: access denied,
+// restricted or forbidden, the visitor or the request blocked, or the status
+// alone, "403 Forbidden", or "Forbidden" with no word after it but past a
+// separator, as the site's name. Not the bare word anywhere, which a report
+// on forbidden requests is titled with, nor traffic or what else is
+// restricted, which a site's own pages name.
+const titleRefusalPhrases = new RegExp(
+  "\\b(?:" + [
+    "access (?:to (?:this|the) (?:page|site|website) )?(?:is |was |has been )?(?:denied|restricted|forbidden)",
+    "(?:you have|you've|has) been blocked",
+    "request (?:was )?blocked",
+    "403 forbidden"
+  ].join("|") + ")\\b|^forbidden(?! ?[\\p{L}\\p{N}])",
+  "u"
 )
 
 // The elements a page marks as headings: HTML's, and any other whose `role`
@@ -688,6 +719,7 @@ export const signalsOf = (document: Document): PageSignals => {
     refreshAfter: refreshAfterOf(elements),
     // An input's type is matched in any case, but with nothing around it: a
     // browser makes `type=" password "` a text field.
+    playsMedia: elements.some(playsMedia),
     passwordField: elements.some((element) =>
       element.localName === "input" && element.getAttribute("type")?.toLowerCase() === "password"
     ),
@@ -700,7 +732,7 @@ export const signalsOf = (document: Document): PageSignals => {
     namesAProtection: protectionPhrase.test(text),
     suspectsABot: holdsBotPhrase && suspectsABotIn(shownTextsOf(pageText)),
     namesARefusal: refusalPhrases.test(text),
-    titleRefusesAccess: accessRefusalPhrases.test(statedTextOf(title)),
+    titleRefusesAccess: titleRefusalPhrases.test(statedTextOf(title).trim()),
     // The nodes are read only when the page's text holds 403, as every statement does.
     statesItIsForbidden: text.includes("403") && statesItIsForbiddenIn(unhiddenTextsUnder(document)),
     // Text nodes are read with a space between them, so a word in the

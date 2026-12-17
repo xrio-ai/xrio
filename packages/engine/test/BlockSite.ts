@@ -235,6 +235,35 @@ export const trafficReportPage = page(
 )
 
 /**
+ * The same refusal titled "Access is restricted". Written for these tests.
+ */
+export const restrictedRefusalPage = page(
+  `${siteMenu}<main><h1>You may not see this page</h1><p>Reference: 7.3f9e21.1795</p></main>${siteMenu}${shopFooter}`,
+  "<title>Access is restricted - The Shop</title>"
+)
+
+/**
+ * A site's own report, held back with 202 while it is prepared, past thin
+ * and leading everywhere in the site, whose subject is the requests it
+ * forbade. Written for these tests.
+ */
+export const forbiddenReportPage = page(
+  `${siteMenu}<main><h1>Forbidden requests, last week</h1><p>Your export of the requests the shop's rules ` +
+    `turned away last week is being prepared. This page fills in once it is ready.</p></main>${siteMenu}` +
+    shopFooter,
+  "<title>Forbidden Requests Report - The Shop</title>"
+)
+
+/**
+ * A page whose body is only a video's player, whose fallback offers the
+ * file to download. Written for these tests.
+ */
+export const videoPage = page(
+  "<video controls src=\"/clip.mp4\">Your browser cannot play this. <a href=\"/clip.mp4\">Download the clip</a>" +
+    "</video>"
+)
+
+/**
  * A site's own page for members, past thin and leading everywhere in the
  * site, whose title names no refusal. Written for these tests.
  */

@@ -313,6 +313,24 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }
         }))
 
+      it.effect("reads a PDF or an image a redirect led to as the document it is, whatever its address's query names", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* LocalSite
+          // A short PDF that leads nowhere, at an address whose parameter's name names a check for bots.
+          for (const mode of ["http", "headless"] as const) {
+            const { data, meta } = yield* fetchPath("/to-report-named", { mode, formats: ["markdown"] })
+            assert.deepStrictEqual([data.url, meta.verdict, data.markdown], [
+              `${origin}/report.pdf?bot_id=7`,
+              "ok",
+              reportMarkdown
+            ], mode)
+          }
+          // An image so named, no page, as any image is.
+          const error = yield* Effect.flip(fetchPath("/to-image-named", { mode: "http" }))
+          assert.strictEqual(error._tag, "InvalidRequest")
+          assert.include(error.message, "is image/png, not a page")
+        }))
+
       it.effect("returns a PDF's text in both Modes, from the Session's own navigation to it, typed or not, attached, or under a type Chrome saves as a file", () =>
         Effect.gen(function*() {
           const { received } = yield* LocalSite

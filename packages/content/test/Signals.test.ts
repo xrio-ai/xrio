@@ -35,6 +35,7 @@ describe("Content.inspect", () => {
         suspectsABot: false,
         namesARefusal: false,
         titleRefusesAccess: false,
+        playsMedia: false,
         statesItIsForbidden: false,
         namesAnError: false
       })
@@ -325,6 +326,31 @@ describe("Content.inspect", () => {
       assert.isTrue((yield* inspect(`<body><iframe src="/captcha/frame">Loading</iframe></body>`)).captcha)
     }))
 
+  it.effect("notices a page that plays a video or a sound, but not a frame, a plugin or a player with nothing to play", () =>
+    Effect.gen(function*() {
+      for (
+        const player of [
+          `<video controls src="/clip.mp4">Download the clip</video>`,
+          `<video><source src="/clip.webm" type="video/webm"></video>`,
+          `<audio controls src="/talk.mp3"></audio>`
+        ]
+      ) {
+        const signals = yield* inspect(`<body>${player}</body>`)
+        assert.deepStrictEqual([signals.playsMedia, signals.words], [true, 0], player)
+      }
+      for (
+        const other of [
+          `<iframe src="/clip"></iframe>`,
+          `<embed src="/clip.swf">`,
+          `<object data="/clip.html"></object>`,
+          `<video controls></video>`,
+          `<math><video src="/clip.mp4"></video></math>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(`<body>${other}</body>`)).playsMedia, other)
+      }
+    }))
+
   it.effect("counts the words a drawing draws through <use>, from its definitions", () =>
     Effect.gen(function*() {
       const plan = `<svg><defs><text id="kitchen">Kitchen</text><text id="hall">Hall</text></defs>` +
@@ -480,7 +506,18 @@ describe("Content.inspect", () => {
   it.effect("notices a page whose title says its visitor's access was refused, and no other", () =>
     Effect.gen(function*() {
       for (
-        const title of ["Access Denied - The Shop", "403 Forbidden", "You have been blocked", "Access restricted"]
+        const title of [
+          "Access Denied - The Shop",
+          "403 Forbidden",
+          "You have been blocked",
+          "Access restricted",
+          "Access is restricted",
+          "Access is denied",
+          "Access forbidden",
+          "Forbidden",
+          "Forbidden - The Shop",
+          "Forbidden!"
+        ]
       ) {
         assert.isTrue(
           (yield* inspect(`<head><title>${title}</title></head><body><p>Hello.</p></body>`)).titleRefusesAccess,
@@ -496,7 +533,11 @@ describe("Content.inspect", () => {
           // Traffic, or a subject that is restricted, which a site's own page may be titled for.
           `<head><title>Automated Traffic Report</title></head><body><p>Hello.</p></body>`,
           `<head><title>Unusual activity on your card</title></head><body><p>Hello.</p></body>`,
-          `<head><title>Why parking is restricted downtown</title></head><body><p>Hello.</p></body>`
+          `<head><title>Why parking is restricted downtown</title></head><body><p>Hello.</p></body>`,
+          // The word "forbidden" as a page's subject.
+          `<head><title>Forbidden Requests Report</title></head><body><p>Hello.</p></body>`,
+          `<head><title>Forbidden URLs Report</title></head><body><p>Hello.</p></body>`,
+          `<head><title>The forbidden city</title></head><body><p>Hello.</p></body>`
         ]
       ) {
         const signals = yield* inspect(page)

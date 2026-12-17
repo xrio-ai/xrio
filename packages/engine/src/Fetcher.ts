@@ -1476,6 +1476,9 @@ export const withinScreenshotsLength = (
  */
 export const maxHtmlAnswerBytes: Page.BodyBytes = Page.BodyBytes.make(6 * maxFormatsLength + 1024)
 
+// The types of a document a browser shows as an HTML page, by the type its response names, as Chrome gives it.
+const htmlTypes: ReadonlySet<string> = new Set(["text/html", "application/xhtml+xml"])
+
 /**
  * The message of the `InvalidRequest` for a page whose HTML, as the browser
  * built it, is longer than its answer may be (`maxHtmlAnswerBytes`), which
@@ -3732,14 +3735,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       const pdf = Page.showsPdf(navigation)
       const source = { html: pdf ? yield* pdfHtmlOf(navigation, bodies) : html, url: navigation.url }
+      // Only an HTML page the site led the page to says, by its address, why it did (`Verdict.Attempt`'s
+      // `askedFor`); a PDF, an image or text shown as such, which Chrome shows in a document of its own, does not.
+      const ledToBySite = inputBegan?.() !== true && htmlTypes.has(response.mimeType)
       return {
         navigation,
         response,
         pdf,
         drawnSizes,
-        ...yield* keep(
-          inspect(source, inputBegan?.() === true ? undefined : request.url, response, "headless", drawnSizes)
-        )
+        ...yield* keep(inspect(source, ledToBySite ? request.url : undefined, response, "headless", drawnSizes))
       }
     }
   )
@@ -5255,7 +5259,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ? { html, url, rawHtml: served.text }
         : { html, url }
       // `http` Mode lays nothing out, so nothing is drawn.
-      const { verdict, inspected } = yield* keep(inspect(source, askedFor, { status, headers }, "http", []))
+      // Only an HTML page says, by its address, why the site led the page to it (`Verdict.Attempt`'s `askedFor`).
+      const ledFrom = served._tag === "Page" && !served.shownAsText ? askedFor : undefined
+      const { verdict, inspected } = yield* keep(inspect(source, ledFrom, { status, headers }, "http", []))
       yield* Effect.annotateCurrentSpan({ "fetch.status": status, "fetch.verdict": verdict })
       if (isBlock(verdict)) yield* refused({ url, status, verdict })
       if (served._tag === "NotAPage") {

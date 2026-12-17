@@ -12,6 +12,7 @@ import {
   failedPage,
   floorPlanPage,
   forbiddenArticlePage,
+  forbiddenReportPage,
   frameOnlyErrorPage,
   frameOnlyPage,
   keyboardHelpPage,
@@ -20,12 +21,14 @@ import {
   pressAndHoldPage,
   protectedCheckPage,
   refusalStatusPage,
+  restrictedRefusalPage,
   robotHelpPage,
   statusReferencePage,
   titledRefusalPage,
   titledRefusalWithNewsletterPage,
   trafficReportPage,
-  undrawnBotPhrasePage
+  undrawnBotPhrasePage,
+  videoPage
 } from "./BlockSite.ts"
 
 const thin = 30
@@ -51,6 +54,7 @@ const sitesOwnPage: Content.PageSignals = {
   suspectsABot: false,
   namesARefusal: false,
   titleRefusesAccess: false,
+  playsMedia: false,
   statesItIsForbidden: false,
   namesAnError: false
 }
@@ -117,6 +121,7 @@ const AnySignals = Schema.Struct({
   suspectsABot: Schema.Boolean,
   namesARefusal: Schema.Boolean,
   titleRefusesAccess: Schema.Boolean,
+  playsMedia: Schema.Boolean,
   statesItIsForbidden: Schema.Boolean,
   namesAnError: Schema.Boolean
 })
@@ -407,6 +412,15 @@ describe("judge", () => {
     ) {
       assert.strictEqual(pageAt(address, from, 200, noResults), "ok", address)
     }
+    // A parameter the address asked for had already, its value only written anew, as a filter's.
+    for (
+      const [address, from] of [
+        ["https://shop.test/traffic/?bot=1", "https://shop.test/traffic?bot=true"],
+        ["https://shop.test/report?bot_id=7", "https://shop.test/report?bot_id=007"]
+      ] as const
+    ) {
+      assert.strictEqual(pageAt(address, from, 200, noResults), "ok", address)
+    }
     // A reason given only in a value, which a search's terms could be.
     assert.strictEqual(pageAt("https://shop.test/verify?from=bot-detection", listing, 200, noResults), "ok")
     // A 401 that asks for HTTP authentication only asks for credentials, wherever the site led the page.
@@ -600,6 +614,12 @@ describe("judge", () => {
     assert.strictEqual(loaded(403, { words: 0 }), "blocked")
   })
 
+  it("calls a page that plays a video or a sound and shows no words the site's own page", () => {
+    assert.strictEqual(loaded(200, { words: 0, playsMedia: true }), "ok")
+    // Refused, it is a block still.
+    assert.strictEqual(loaded(403, { words: 0, playsMedia: true }), "blocked")
+  })
+
   it.effect("reads a refusal that says it took its visitor for a bot, and a check powered and protected by a service, from the HTML a server sends", () =>
     Effect.gen(function*() {
       // Past thin, with no link: a page served with 200 at this length was the site's own before.
@@ -677,6 +697,10 @@ describe("judge", () => {
       const report = yield* signalsOf(trafficReportPage)
       assert.isTrue(report.namesARefusal)
       assert.strictEqual(loaded(202, report), "ok")
+      // Nor a report whose subject is forbidden requests.
+      assert.strictEqual(loaded(202, yield* signalsOf(forbiddenReportPage)), "ok")
+      // The refusal titled "Access is restricted": a block, as "Access Denied" is.
+      assert.strictEqual(loaded(403, yield* signalsOf(restrictedRefusalPage)), "blocked")
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("reads a page whose body is only a frame as empty, whatever its fallback says, from the HTML a server sends", () =>
@@ -684,6 +708,8 @@ describe("judge", () => {
       assert.strictEqual(loaded(200, yield* signalsOf(frameOnlyPage)), "empty")
       // A fallback that says something went wrong says nothing of the page either.
       assert.strictEqual(loaded(200, yield* signalsOf(frameOnlyErrorPage)), "empty")
+      // A player, whose fallback is left out as a frame's is, is the page's content.
+      assert.strictEqual(loaded(200, yield* signalsOf(videoPage)), "ok")
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("reads a drawing whose only words are labels it draws through <use> as the site's own page, from the HTML a server sends", () =>
