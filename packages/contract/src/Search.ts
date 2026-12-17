@@ -131,12 +131,10 @@ const SearchQuery = Schema.String.check(
  * attempt, and `meta.cost` counts no browser time for it, and its bytes up
  * to where reading stopped.
  *
- * A page in the kept Session waits for no interval since its Site's last
- * request began, as one person's searches, one after another, would not,
- * but only when no other request of its Site was in flight or waiting for
- * its place from the page's asking to its start, as when the Search before
- * it had ended; it sets that interval for the requests after it, and keeps to the Site's
- * other limits. A page in a Fresh Session keeps to every limit. What that
+ * Every Search keeps the Site's interval, a quick follow-up included: a page
+ * in the kept Session, as one in a Fresh Session or one read without a
+ * browser, waits for the interval since its Site's last request began, and
+ * keeps to the Site's other limits. What that
  * Session carries from one Search to the next is its open connections and the
  * browser's record of each host's transport security (HSTS), which no
  * clearing removes: an `http://` redirect onto a host that set it on an
