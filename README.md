@@ -35,6 +35,8 @@ docker pull ghcr.io/xrio-ai/xrio:0.1.0
 
 The image needs a server key and a seccomp profile to run: [Install](https://xrio.com/docs/install#docker) gives the whole `docker run` command.
 
+To update an install made by the script or by `npm install -g` later, run `xrio update`: it stops the Engine, installs the newest `xrio-ai` with npm, then the build of Xrio Browser that release pins. `xrio update --check` says what is newer and changes nothing.
+
 ## First command
 
 ```sh
@@ -55,6 +57,8 @@ It prints the page's main content as Markdown. [Getting started](https://xrio.co
 ## What Xrio sends on its own
 
 Once a day at most, for each release list and state directory, the Engine reads Xrio Browser's public release list over this machine's own connection, to warn when a newer security build is out. It is on by default, and `--release-check false` turns it off. Each Session also learns its Exit IP, the address sites see it come from, by asking Xrio's IP echo endpoint, `https://ip.xrio.com`, over the Session's own route; `--echo-endpoint` names another. [Configuration](https://xrio.com/docs/configuration#settings-reference) covers both.
+
+`xrio update` reads the npm registry, `https://registry.npmjs.org/`, only when it runs: the manifest of `xrio-ai`'s newest release, and that release's package, for the build of Xrio Browser it pins.
 
 ## Contributing
 
