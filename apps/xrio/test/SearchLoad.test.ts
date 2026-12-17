@@ -15,7 +15,7 @@ const staticGraph = (entries: ReadonlyArray<string>) =>
   Effect.tryPromise(async () => {
     const reached = new Set<string>(entries)
     const build = await rolldown({
-      input: entries,
+      input: [...entries],
       platform: "node",
       logLevel: "silent",
       plugins: [{
