@@ -301,3 +301,67 @@ export const articleHoldingDialog = articleWith(
   "Field notes",
   `<div role="dialog"><h3>Privacy</h3><span>${privacyNotice.slice(0, 2).join(" ")}</span><h4>Settings</h4></div>`
 )
+
+const consentNotice = [
+  "We use cookies and other technologies that are needed to run the store, as our cookie notice describes.",
+  "If you choose to accept them all, we will also let a number of partners store cookies on your device.",
+  "They use them, and similar technologies, to measure visits and to show you offers on this site and on others.",
+  "Some of those partners read details of your device, such as its screen size, its language and its address.",
+  "You can decline them all, or choose them one by one, in the settings, and your choice is kept for a year.",
+  "If we cannot link this device to your account, your choice applies only to this device and this browser.",
+  "You can change your mind at any time, from the link at the foot of every page, and nothing else changes.",
+  "Declining them does not stop you from buying anything, though some offers may then be less suited to you.",
+  "Cookies that keep your basket and your sign-in are always on, since the store cannot work without them.",
+  "For more about the partners, what they collect and how long they keep it, read the full list in the notice."
+]
+
+/**
+ * The front page of a store with a cookie notice open in a region of the
+ * page's own header, not marked as a dialog. The notice is one paragraph of
+ * over a thousand characters, which Readability takes for the main content
+ * over the store's short items.
+ */
+export const storeFrontUnderHeaderNotice = storeFront.replace(
+  "</nav></header>",
+  `</nav>
+<section role="region" aria-label="Consent information"><p>${consentNotice.join(" ")}</p>
+<button>Accept all</button> <button>Decline all</button></section></header>`
+)
+
+const legalNotice = [
+  "Harbor Goods is a trading name of Harbor Goods Limited, registered in the harbor district under number 1042.",
+  "Prices include sales tax where it applies, and are shown in dollars unless you choose another currency.",
+  "Offers last while stocks last, are limited to one for each customer, and cannot be used with other codes.",
+  "Gift cards are sold and kept by our card partner, and the terms printed on each card apply to its use.",
+  "Delivery times are estimates, made from the stock in our stores and our carriers' times at the date shown.",
+  "Returns are free within thirty days, in the state the goods came, as our returns policy describes in full.",
+  "The names and marks of other brands sold here belong to their owners, who are not linked to the store.",
+  "Photographs show the goods as closely as we can, though colors on a screen can differ from those in hand.",
+  "Every page is copyright of Harbor Goods Limited, and no part may be copied without its written leave.",
+  "Reports of an accessibility problem, or a request for help with one, go to our help desk, open every day."
+]
+
+/**
+ * The same front page with a footer of legal notices, one paragraph of over a
+ * thousand characters, which Readability takes for the main content.
+ */
+export const storeFrontAboveLegalFooter = storeFront.replace(
+  "Harbor Goods</footer>",
+  `Harbor Goods<p>${legalNotice.join(" ")}</p></footer>`
+)
+
+/**
+ * An article whose own header holds a standfirst longer than its body, the
+ * header inside the `<article>`, which makes it the article's, not the page's.
+ */
+export const articleWithLongStandfirst = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/archive">Archive</a></nav></header>
+<article><header><h1>Notes from the shore</h1>
+${paragraph("A season on the flats, written down week by week.")}
+${paragraph("What the tide leaves behind, and what it takes.")}
+${paragraph("Why the dunes move a little every winter.")}</header>
+${paragraph("The tide came in slowly over the flats.")}
+${paragraph("By evening the water had reached the dunes.")}
+</article>
+<footer>Copyright Coastal Notes. <a href="/about">About</a></footer>
+</body></html>`

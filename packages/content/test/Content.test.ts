@@ -1025,6 +1025,48 @@ describe("Content.render, a main content that is not what the page shows", () =>
         }
       }
     }))
+
+  it.effect("gives the whole page when Readability's pick is a notice in the page's own header, as headerOrFooter", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontUnderHeaderNotice, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["headerOrFooter"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Canvas tote bag", "Pewter compass", "$29.00", "We use cookies and other"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("gives the whole page when Readability's pick is the page's own footer, as headerOrFooter", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontAboveLegalFooter, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["headerOrFooter"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Canvas tote bag", "Pewter compass", "Returns are free within thirty days"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps an article whose own header holds most of its text, as that header is the article's", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.articleWithLongStandfirst, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Why the dunes move", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Copyright Coastal Notes", `${mode} ${format}`)
+        }
+      }
+    }))
 })
 
 // How many times `effect` copies a whole document, through linkedom's

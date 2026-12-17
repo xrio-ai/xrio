@@ -22,6 +22,15 @@ export interface MainContent {
    * content when they are its longest paragraphs.
    */
   readonly fromDialog: boolean
+  /**
+   * Whether, when it is not mostly a dialog's, most of its text is the
+   * page's own header's or footer's, the parts a site shows around every
+   * page, or a dialog's, such as a cookie notice a site puts in its header
+   * without marking it as a dialog, or its footer's legal notices, which
+   * Readability can take for the page's content when the page's own is in
+   * short items, as a store's offers are.
+   */
+  readonly fromHeaderOrFooter: boolean
 }
 
 // Marks the page's own `<h1>`s, which Readability turns into `<h2>`s. It
@@ -98,26 +107,53 @@ export const shownTextLengthOf = (root: Node): number =>
     0
   )
 
+/** An element's roles: `role` is a list of words, in any case. */
+const rolesOf = (element: Element): ReadonlyArray<string> =>
+  (element.getAttribute("role") ?? "").toLowerCase().split(/\s+/)
+
 const dialogRoles: ReadonlySet<string> = new Set(["dialog", "alertdialog"])
 
 /**
  * Whether an element is a dialog, as a page marks one: a `<dialog>`, an
- * element whose roles, a list of words, name a dialog's, or one that says it
- * is modal.
+ * element whose roles name a dialog's, or one that says it is modal.
  */
 const isDialog = (element: Element): boolean =>
   element.localName === "dialog" ||
-  (element.getAttribute("role") ?? "").toLowerCase().split(/\s+/).some((role) => dialogRoles.has(role)) ||
+  rolesOf(element).some((role) => dialogRoles.has(role)) ||
   element.getAttribute("aria-modal")?.trim().toLowerCase() === "true"
 
+// The elements, and the roles, that make a `<header>` or `<footer>` inside
+// them theirs rather than the page's, as a browser tells the page's own
+// header and footer (the `banner` and `contentinfo` roles) from an article's.
+const sectioningElements: ReadonlySet<string> = new Set(["article", "aside", "main", "nav", "section"])
+const sectioningRoles: ReadonlySet<string> = new Set(["article", "complementary", "main", "navigation", "region"])
+const headerAndFooterRoles: ReadonlySet<string> = new Set(["banner", "contentinfo"])
+
 /**
- * Whether a reader sees `element`'s dialog: neither it nor an element around
- * it is one a reader does not see (`isUnseen`), a closed `<dialog>`
- * included. A page can keep closed dialogs that repeat its own text, as a
- * store's "more" box repeats a product's description, and those are no
- * dialog over the page.
+ * Whether an element is the page's own header or footer, as a browser tells
+ * one: an element whose roles name a page's header or footer (`banner`,
+ * `contentinfo`), or a `<header>` or `<footer>` inside no article, aside,
+ * main content, navigation or section, which would make it theirs.
  */
-const isShownDialog = (element: Element): boolean => {
+const isPageHeaderOrFooter = (element: Element): boolean => {
+  if (rolesOf(element).some((role) => headerAndFooterRoles.has(role))) return true
+  if (element.localName !== "header" && element.localName !== "footer") return false
+  for (let node = element.parentElement; node !== null; node = node.parentElement) {
+    if (sectioningElements.has(node.localName) || rolesOf(node).some((role) => sectioningRoles.has(role))) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Whether a reader sees `element`: neither it nor an element around it is
+ * one a reader does not see (`isUnseen`), a closed `<dialog>` included. A
+ * page can keep closed dialogs that repeat its own text, as a store's "more"
+ * box repeats a product's description, and those are no dialog over the
+ * page.
+ */
+const isShown = (element: Element): boolean => {
   for (let node: Element | null = element; node !== null; node = node.parentElement) {
     if (isUnseen(node)) return false
   }
@@ -132,6 +168,11 @@ const isShownDialog = (element: Element): boolean => {
 // a text node itself need reach the content; a `<span>` is moved with its
 // text, and its attribute is written and read again with it.
 const dialogTextMark = "data-xrio-dialog-text"
+
+// Marks each piece of the text of the page's own header and footer that no
+// dialog's mark holds, as `dialogTextMark` marks a dialog's, for the same
+// reasons.
+const headerOrFooterTextMark = "data-xrio-header-or-footer-text"
 
 /**
  * Whether an inline style hides an element, read as the style finally gives
@@ -160,37 +201,63 @@ const removeUnseenToReadability = (document: Document): void => {
   }
 }
 
-/** Wraps every text node of every dialog a reader sees in `document` in a marked `<span>`. */
-const markDialogText = (document: Document): void => {
-  const texts = [...document.querySelectorAll("*")]
-    .filter((element) => isDialog(element) && isShownDialog(element))
-    .flatMap((dialog) => descendantsOf(dialog, isHidden))
+/** Whether a text node is already in a marked `<span>`. */
+const isMarked = (text: Text): boolean =>
+  text.parentElement?.hasAttribute(dialogTextMark) === true ||
+  text.parentElement?.hasAttribute(headerOrFooterTextMark) === true
+
+/** Wraps every text node a reader sees under `roots`, and no mark holds yet, in a `<span>` marked `mark`. */
+const markTextUnder = (document: Document, roots: ReadonlyArray<Element>, mark: string): void => {
+  const texts = roots
+    .flatMap((root) => descendantsOf(root, isHidden))
     .filter((node): node is Text => isText(node) && node.data.trim() !== "" && isHtmlElement(node.parentElement))
   for (const text of new Set(texts)) {
-    if (text.parentElement?.hasAttribute(dialogTextMark) === true) continue
+    if (isMarked(text)) continue
     const span = document.createElement("span")
-    span.setAttribute(dialogTextMark, "")
+    span.setAttribute(mark, "")
     text.replaceWith(span)
     span.append(text)
   }
 }
 
 /**
- * Whether more than half of the text of `content` came from dialogs, by the
- * spans `markDialogText` wrapped it in, each text node counted once by its
- * own length; then puts each such span's text back in its place.
+ * Wraps every text node of every dialog a reader sees in `document` in a
+ * `<span>` marked as a dialog's, then every other text node of the page's
+ * own header and footer, as a reader sees them, in one marked as theirs.
  */
-const isMostlyDialog = (content: Element): boolean => {
+const markFramingText = (document: Document): void => {
+  const elements = [...document.querySelectorAll("*")]
+  markTextUnder(document, elements.filter((element) => isDialog(element) && isShown(element)), dialogTextMark)
+  markTextUnder(
+    document,
+    elements.filter((element) => isPageHeaderOrFooter(element) && isShown(element)),
+    headerOrFooterTextMark
+  )
+}
+
+/**
+ * Whether more than half of the text of `content` came from dialogs, and
+ * else whether more than half came from dialogs and the page's own header
+ * and footer together, by the spans `markFramingText` wrapped it in, each
+ * text node counted once by its own length; then puts each such span's text
+ * back in its place.
+ */
+const framingOf = (content: Element) => {
   let total = 0
   let fromDialogs = 0
+  let fromHeadersAndFooters = 0
   for (const node of descendantsOf(content)) {
     if (!isText(node)) continue
     const length = collapseWhiteSpace(node.data).length
     total += length
     if (node.parentElement?.hasAttribute(dialogTextMark) === true) fromDialogs += length
+    if (node.parentElement?.hasAttribute(headerOrFooterTextMark) === true) fromHeadersAndFooters += length
   }
-  for (const span of content.querySelectorAll(`[${dialogTextMark}]`)) span.replaceWith(...childrenOf(span))
-  return fromDialogs * 2 > total
+  for (const span of content.querySelectorAll(`[${dialogTextMark}], [${headerOrFooterTextMark}]`)) {
+    span.replaceWith(...childrenOf(span))
+  }
+  const fromDialog = fromDialogs * 2 > total
+  return { fromDialog, fromHeaderOrFooter: !fromDialog && (fromDialogs + fromHeadersAndFooters) * 2 > total }
 }
 
 /** Gives an element another tag, keeping its attributes, except the mark, and its children. */
@@ -305,10 +372,11 @@ const removeTextareas = (document: Document): void => {
  * First, the page's title goes alone into the `<head>`, and its textareas
  * go, as `putTitleAloneInHead` and `removeTextareas` say. Its closed
  * dialogs and what an inline style hides go, as `removeUnseenToReadability`
- * says, and the text of its shown
- * dialogs is marked, as `markDialogText` says, so that the result says
- * whether its text is mostly a dialog's (`fromDialog`); the marks are gone
- * from the content returned.
+ * says, and the text of its shown dialogs, and of its own header and
+ * footer, is marked, as `markFramingText` says, so that the result says
+ * whether its text is mostly a dialog's (`fromDialog`), or else the page
+ * header's or footer's (`fromHeaderOrFooter`); the marks are gone from the
+ * content returned.
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
@@ -327,16 +395,16 @@ export const mainContentOf = (
   removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
   removeUnseenToReadability(document)
-  markDialogText(document)
+  markFramingText(document)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
   if (content === null || content === undefined || !isElement(content)) return undefined
-  const fromDialog = isMostlyDialog(content)
+  const { fromDialog, fromHeaderOrFooter } = framingOf(content)
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
   const title = collapseWhiteSpace(article?.title ?? "")
-  return { element: content, title: title === "" ? undefined : title, fromDialog }
+  return { element: content, title: title === "" ? undefined : title, fromDialog, fromHeaderOrFooter }
 }
 
 const tokensOf = (text: string): Array<string> => text.toLowerCase().split(/\W+/).filter((token) => token !== "")
