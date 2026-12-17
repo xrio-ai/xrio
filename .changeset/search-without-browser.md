@@ -2,7 +2,7 @@
 "xrio-ai": minor
 ---
 
-Search answers sooner without a proxy. For most queries on the `bing` backend, the first results page is now read without a browser, by a client of the Engine's own, over one connection the Engine keeps open across Searches, and only up to the end of its results. On build-server, warm and without a proxy, over 50 varied queries, the 23 Searches answered this way took a median of 301 ms (p95 361 ms), and all 50 a median of 630 ms (p95 2,971 ms), the rest being read in a browser as the next paragraphs say.
+Search answers sooner without a proxy. For most queries on the `bing` backend, the first results page is now read without a browser, by a client of the Engine's own, over one connection the Engine keeps open across Searches, and only up to the end of its results. On a Linux server, warm and without a proxy, over 50 varied queries, the 23 Searches answered this way took a median of 301 ms (p95 361 ms), and all 50 a median of 630 ms (p95 2,971 ms), the rest being read in a browser as the next paragraphs say.
 
 That client sends a normal desktop Chrome user agent of the installed browser's version, by Abed's choice: "We should send a normal browser user agent". It asks in US English, and the page's URL carries the exit's language and country as Bing's own settings (`setlang`, `cc`), where the Search names none of its own, so that a Search from France still gets Bing's French page. The Engine learns them from the Sessions that serve pages, with none of its own: until a Session has shown them, and where Sessions present the machine rather than a Persona, as on macOS and Windows, Searches are read in a browser, as before. Its TLS handshake and HTTP/2 settings are Node's, not a browser's, which a site can tell.
 
