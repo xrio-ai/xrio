@@ -225,6 +225,35 @@ export const shortArticleBesideMenuDialog = (open: boolean) =>
   )
 
 /**
+ * A short article on a page whose long menu of links is folded in a
+ * `<details>`, open or closed, under a summary.
+ */
+export const shortArticleBesideFoldedMenu = (open: boolean) =>
+  articleWith("Field notes", "").replace(
+    "<nav>",
+    `<details${open ? " open" : ""}><summary>All guides</summary><nav>${guide.join(" ")}</nav></details>\n<nav>`
+  )
+
+/**
+ * A short article on a page whose long menu of links an inline style hides,
+ * `style` being that style.
+ */
+export const shortArticleBesideStyledMenu = (style: string) =>
+  articleWith("Field notes", "").replace("<nav>", `<nav style="${style}">${guide.join(" ")}</nav>\n<nav>`)
+
+/**
+ * The store's front page holding a closed `<dialog>` of shipping help, its
+ * paragraphs longer than the promotion's, which a browser does not show.
+ */
+export const storeFrontWithClosedHelp = storeFront.replace(
+  "</body>",
+  `<dialog><h2>Shipping and returns</h2>
+${privacyNotice.map((sentence) => `<p>${sentence.replace("cookies", "parcels")}</p>`).join("\n")}
+${privacyNotice.map((sentence) => `<p>${sentence.replace("cookies", "returns")}</p>`).join("\n")}
+</dialog></body>`
+)
+
+/**
  * The article under a settings dialog shown over the page that repeats the
  * article's first paragraphs, as a dialog can quote a page's own text.
  */

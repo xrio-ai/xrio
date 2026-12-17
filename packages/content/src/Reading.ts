@@ -128,8 +128,8 @@ const deepestPageForMainContent = 128
 // listings: no article, documentation page or forum thread measured had a
 // pick so small, while the listings and store pages that did had most of
 // their own content outside it. An article shorter than this on a page that
-// shows four times as much, such as a news brief under long link lists, is
-// read whole too.
+// shows more than four times as much, such as a news brief under long link
+// lists, is read whole too.
 const leastMainContentCharacters = 1_000
 const leastMainContentShare = 0.25
 

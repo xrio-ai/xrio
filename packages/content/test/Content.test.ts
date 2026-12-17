@@ -939,6 +939,54 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("reads no closed dialog as the page's content, however long its paragraphs", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontWithClosedHelp, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Pewter compass", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps a short article beside a long menu folded in closed details, and not beside the same details open", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const closed = yield* mainContentOutcomes(render(Pages.shortArticleBesideFoldedMenu(false), ["text"], { mode }))
+        assert.deepStrictEqual(closed.outcomes, ["found"], mode)
+        assert.notInclude(closed.value.text, "Coastal guide number", mode)
+        const open = yield* mainContentOutcomes(render(Pages.shortArticleBesideFoldedMenu(true), ["text"], { mode }))
+        assert.deepStrictEqual(open.outcomes, ["tooLittle"], mode)
+      }
+    }))
+
+  it.effect("reads an inline style past its comments and past a declaration with no value, as a browser does", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        for (
+          const style of ["display:none; display:", "display: none; display: /* soon */", "/* hidden */ display: none"]
+        ) {
+          const hidden = yield* mainContentOutcomes(
+            render(Pages.shortArticleBesideStyledMenu(style), ["text"], { mode })
+          )
+          assert.deepStrictEqual(hidden.outcomes, ["found"], `${mode} ${style}`)
+        }
+        const shown = yield* mainContentOutcomes(
+          render(
+            Pages.shortArticleBesideStyledMenu("display: none; /* the grid is ready */ display: block"),
+            ["text"],
+            {
+              mode
+            }
+          )
+        )
+        assert.deepStrictEqual(shown.outcomes, ["tooLittle"], mode)
+      }
+    }))
+
   it.effect("gives the whole page when Readability's pick is a dialog's text with no paragraph of its own", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {

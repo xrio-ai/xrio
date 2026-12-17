@@ -29,21 +29,27 @@ export interface MainContent {
 // Readability.js), so the mark finds them again exactly.
 const topHeadingMark = "data-xrio-top-heading"
 
+// A comment in CSS, which a browser reads as nothing.
+const cssComment = /\/\*[\s\S]*?\*\//g
+
 /**
  * The value an element's inline style gives `property`, in lower case, as a
- * browser takes it: the last declaration of it, unless an earlier one is
- * `!important` and that one is not. Undefined when the style declares none.
+ * browser takes it: its comments read as nothing, and of its declarations
+ * of `property` that give a value, the last, unless an earlier one is
+ * `!important` and that one is not. A declaration with no value is one a
+ * browser drops. Undefined when the style gives none.
  */
 const inlineValueOf = (element: Element, property: string): string | undefined => {
   let value: string | undefined
   let important = false
-  for (const declaration of (element.getAttribute("style") ?? "").split(";")) {
+  for (const declaration of (element.getAttribute("style") ?? "").replace(cssComment, " ").split(";")) {
     const colon = declaration.indexOf(":")
     if (colon === -1 || declaration.slice(0, colon).trim().toLowerCase() !== property) continue
     const written = declaration.slice(colon + 1).trim().toLowerCase()
     const isImportant = /!\s*important$/.test(written)
-    if (important && !isImportant) continue
-    value = written.replace(/!\s*important$/, "").trim()
+    const given = written.replace(/!\s*important$/, "").trim()
+    if (given === "" || (important && !isImportant)) continue
+    value = given
     important = isImportant
   }
   return value
@@ -68,12 +74,27 @@ const isUnseen = (node: Node): boolean =>
   )
 
 /**
+ * Whether a node is what a closed `<details>` keeps folded: any of its
+ * children but its `<summary>`, which a browser shows alone until the
+ * details are opened.
+ */
+const isFolded = (node: Node): boolean => {
+  const parent = node.parentElement
+  return parent !== null && parent.localName === "details" && !parent.hasAttribute("open") &&
+    !(isElement(node) && node.localName === "summary")
+}
+
+/** Whether a reader does not see a node: an element that is unseen (`isUnseen`), or what a closed `<details>` folds. */
+const isHidden = (node: Node): boolean => isUnseen(node) || isFolded(node)
+
+/**
  * How long the text under `root` that a reader sees is: each text node's,
- * its white space collapsed, outside elements a reader does not see
- * (`isUnseen`), such as a menu a page keeps hidden until it is opened.
+ * its white space collapsed, outside what a reader does not see
+ * (`isHidden`), such as a menu a page keeps hidden or folded until it is
+ * opened.
  */
 export const shownTextLengthOf = (root: Node): number =>
-  descendantsOf(root, isUnseen).reduce(
+  descendantsOf(root, isHidden).reduce(
     (sum, node) => isText(node) ? sum + collapseWhiteSpace(node.data).length : sum,
     0
   )
@@ -113,11 +134,23 @@ const isShownDialog = (element: Element): boolean => {
 // text, and its attribute is written and read again with it.
 const dialogTextMark = "data-xrio-dialog-text"
 
+/**
+ * Removes every `<dialog>` left closed, without `open`, from the copy
+ * Readability reads. A browser shows none of it, yet Readability, which
+ * reads no such state, can take a closed dialog's paragraphs, such as a
+ * store's shipping help kept for later, for the page's content.
+ */
+const removeClosedDialogs = (document: Document): void => {
+  for (const dialog of document.querySelectorAll("dialog")) {
+    if (!dialog.hasAttribute("open")) dialog.remove()
+  }
+}
+
 /** Wraps every text node of every dialog a reader sees in `document` in a marked `<span>`. */
 const markDialogText = (document: Document): void => {
   const texts = [...document.querySelectorAll("*")]
     .filter((element) => isDialog(element) && isShownDialog(element))
-    .flatMap((dialog) => descendantsOf(dialog, isUnseen))
+    .flatMap((dialog) => descendantsOf(dialog, isHidden))
     .filter((node): node is Text => isText(node) && node.data.trim() !== "" && isHtmlElement(node.parentElement))
   for (const text of new Set(texts)) {
     if (text.parentElement?.hasAttribute(dialogTextMark) === true) continue
@@ -256,7 +289,8 @@ const removeTextareas = (document: Document): void => {
  * main content unless an image comes just before it.
  *
  * First, the page's title goes alone into the `<head>`, and its textareas
- * go, as `putTitleAloneInHead` and `removeTextareas` say. The text of its
+ * go, as `putTitleAloneInHead` and `removeTextareas` say. Its closed
+ * dialogs go, as `removeClosedDialogs` says, and the text of its shown
  * dialogs is marked, as `markDialogText` says, so that the result says
  * whether its text is mostly a dialog's (`fromDialog`); the marks are gone
  * from the content returned.
@@ -277,6 +311,7 @@ export const mainContentOf = (
   putTitleAloneInHead(document)
   removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
+  removeClosedDialogs(document)
   markDialogText(document)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
