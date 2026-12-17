@@ -2,15 +2,14 @@
 /**
  * `xrio browser version`: which build of Xrio Browser an Engine started with
  * these settings runs, and how it stands against the build this release of
- * `xrio` pins and the release list read last on the state directory. It
- * reads files alone: it starts no browser, asks no Engine and makes no
- * request, so that it answers offline and at once.
+ * `xrio` pins and the release list kept on the state directory. It reads
+ * files alone, and writes none: it starts no browser, asks no Engine and
+ * makes no request, so that it answers offline and at once.
  */
-import { ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-ai/engine"
-import { Effect, FileSystem, Option, Result } from "effect"
+import { ReleaseList, SessionPool, VerifiedLists } from "@xrio-ai/engine"
+import { Effect, Option, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
-import { join } from "node:path"
 import { InvalidRequest } from "xrio-contract"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag } from "./ConfigFile.ts"
@@ -40,6 +39,14 @@ interface Build {
 /** The command `xrio browser version` names to make the browser the one it should be. */
 type Next = "xrio browser install" | "xrio browser update"
 
+/**
+ * How the browser stands against the build this release pins: that build;
+ * newer, as one `xrio browser update` installed; older; or another build of
+ * the pinned version that the list kept here does not order against it, as
+ * where no list is kept.
+ */
+type Standing = "pinned" | "newer" | "older" | "unknown"
+
 /** What `xrio browser version` says of the browser these settings run (`judge`). */
 interface Report {
   /** The browser's file, as `xrio browser path` writes it. */
@@ -50,19 +57,17 @@ interface Report {
   readonly browser: Build | undefined
   /** The build this release pins for this platform; none for a release that pins none, as one run from a checkout. */
   readonly pinned: Build | undefined
-  /** Whether the browser is the build this release pins. */
-  readonly isPinned: boolean
-  /** Whether the browser is newer than the build this release pins, as a build `xrio browser update` installed. */
-  readonly newerThanPinned: boolean
+  /** How the browser stands against `pinned`: none where either is none. */
+  readonly standing: Standing | undefined
   /**
-   * The newer security build of Xrio Browser this release runs that the
-   * release list read last names (`ReleaseList.nextBuild`), other than the
-   * pinned one, which `xrio browser update` installs: for the build
-   * installed alone, since a setting naming a browser wins over any build
-   * an update installs.
+   * The newer security build of Xrio Browser this release runs, and newer
+   * than the pinned one, that the release list kept here names
+   * (`ReleaseList.nextBuild`), which `xrio browser update` installs: for the
+   * build installed alone, since a setting naming a browser wins over any
+   * build an update installs.
    */
   readonly newer: Build | undefined
-  /** The command that makes the build installed the one it should be: none where it is. */
+  /** The command that makes the build installed the one it should be: none where it is, or where that is not known. */
   readonly next: Next | undefined
 }
 
@@ -72,7 +77,7 @@ interface Report {
  * of Xrio's own releases gives every download. None for a URL of another
  * form, as a list served elsewhere may give.
  */
-const releaseOf = (url: URL): string | undefined => {
+export const releaseOf = (url: URL): string | undefined => {
   const tag = /\/releases\/download\/([^/]+)\/[^/]+$/u.exec(url.pathname)?.[1]
   if (tag === undefined) return undefined
   try {
@@ -82,20 +87,13 @@ const releaseOf = (url: URL): string | undefined => {
   }
 }
 
-/** A release list, the one read last on the state directory, with its URL. */
+/** A release list kept on the state directory (`VerifiedLists.newestReadOnly`), with its URL. */
 interface ListRead {
   readonly list: ReleaseList.ReleaseList
   readonly listUrl: URL
 }
 
-/** The release that the download for `platform` of the build `build` of `version` is from in `read`, if any. */
-const listedRelease = (read: ListRead | undefined, version: string, build: string | undefined, platform: string) => {
-  if (read === undefined || build === undefined) return undefined
-  const usable = ReleaseList.downloadOfBuild(read.list, read.listUrl, version, build, platform)
-  return Result.isSuccess(usable) ? releaseOf(usable.success.url) : undefined
-}
-
-/** What `judge` compares: the browser, what this release pins and runs, and the list read last. */
+/** What `judge` compares: the browser, what this release pins and runs, and the list kept on the state directory. */
 interface Judged {
   readonly path: string
   readonly namedBy: string | undefined
@@ -108,84 +106,99 @@ interface Judged {
 }
 
 /**
- * What `xrio browser version` says of `judged.browser` (`Report`). The build
- * installed is the pinned one by its version, identifier and SHA-256, as
- * `xrio browser install` judges it (`PinnedBuild.isPinned`); a browser a
- * setting names, whose archive's SHA-256 nothing records, by its version and
- * identifier. It is newer than the pinned build by its version, or, of the
- * pinned version, where the list puts its build before the pinned one, as
- * the list puts a rebuild before the build it replaces
- * (`ReleaseList.listedBefore`). For the build installed, `xrio browser
- * update` is named where the list names a newer security build than it that
- * this release runs and can install, other than the pinned one; otherwise
- * `xrio browser install`, where the build is not the pinned one and not
- * newer.
+ * What `xrio browser version` says of `judged.browser` (`Report`).
+ *
+ * The build installed is the pinned one by its version, identifier and
+ * SHA-256, as `xrio browser install` judges it (`PinnedBuild.isPinned`); a
+ * browser a setting names, whose archive's SHA-256 nothing records, by its
+ * version and identifier. Otherwise it is newer or older by its version, or,
+ * of the pinned version, by the order the list kept here gives that
+ * version's builds, of a security build or not (`ReleaseList.buildsInOrder`),
+ * as the list puts a rebuild before the build it replaces; where the list
+ * orders neither before the other, as where none is kept, which is newer is
+ * not known.
+ *
+ * For the build installed alone, the command named is `xrio browser update`
+ * where the list names a newer security build than the browser that this
+ * release runs and can install, and that is newer than the pinned build too,
+ * so that following it never leaves the browser behind the pin; otherwise
+ * `xrio browser install` where the browser is older than the pinned build.
+ * None where the browser is the pinned build or newer, or where which is
+ * newer is not known, since installing the pinned build could then go back.
  */
 const judge = (judged: Judged): Report => {
   const { browser, list, namedBy, path, pin, platform, runnable } = judged
   const release = (version: string, build: string | undefined) => listedRelease(list, version, build, platform)
-  const pinned: Build | undefined = pin === undefined ? undefined : {
-    version: pin.version,
-    build: pin.download.build,
-    release: release(pin.version, pin.download.build)
-  }
-  const named: Build | undefined = browser === undefined ? undefined : {
-    version: browser.version,
-    build: browser.build,
-    release: release(browser.version, browser.build)
-  }
-  const isPinned = browser !== undefined && pin !== undefined && (namedBy === undefined
-    ? PinnedBuild.isPinned(browser, pin.version, pin.download)
-    : browser.version === pin.version && browser.build === pin.download.build)
-  const inOrder = (version: string) =>
-    list === undefined
-      ? []
-      : ReleaseList.foundIn(list.list, list.listUrl, platform, runnable.personaSchema).builds.get(version)?.inOrder ??
-        []
-  const newerThanPinned = browser !== undefined && pin !== undefined && !isPinned
-    && (ReleaseList.isNewer(browser.version, pin.version)
-      || (browser.version === pin.version
-        && ReleaseList.listedBefore(inOrder(pin.version), browser.build, pin.download.build)))
+  // Whether the build `later` of `version` is listed before `earlier`, of the same version, in the list kept here.
+  const listedFirst = (version: string, later: string | undefined, earlier: string | undefined) =>
+    list !== undefined &&
+    ReleaseList.listedBefore(ReleaseList.buildsInOrder(list.list, platform, version), later, earlier)
+  // Whether `build` is newer than the pinned build, by its version or, of the pinned version, by the list's order.
+  const newerThanPin = (build: ReleaseList.KnownBuild) =>
+    pin === undefined || ReleaseList.isNewer(build.version, pin.version)
+    || (build.version === pin.version && listedFirst(pin.version, build.build, pin.download.build))
+  const standing = ((): Standing | undefined => {
+    if (browser === undefined || pin === undefined) return undefined
+    const isPinned = namedBy === undefined
+      ? PinnedBuild.isPinned(browser, pin.version, pin.download)
+      : browser.version === pin.version && browser.build === pin.download.build
+    if (isPinned) return "pinned"
+    if (newerThanPin(browser)) return "newer"
+    if (ReleaseList.isNewer(pin.version, browser.version)) return "older"
+    return listedFirst(pin.version, pin.download.build, browser.build) ? "older" : "unknown"
+  })()
   const newer = namedBy !== undefined || browser === undefined || list === undefined
     ? undefined
-    : newerIn(list, browser, runnable, platform, pin?.download.build)
+    : Option.getOrUndefined(
+      Option.filter(Option.fromNullishOr(newerIn(list, browser, runnable, platform)), newerThanPin)
+    )
   const next: Next | undefined = namedBy !== undefined
     ? undefined
     : newer !== undefined
     ? "xrio browser update"
-    : pin !== undefined && !isPinned && !newerThanPinned
+    : standing === "older"
     ? "xrio browser install"
     : undefined
   return {
     path,
     namedBy,
-    browser: named,
-    pinned,
-    isPinned,
-    newerThanPinned,
+    browser: browser === undefined
+      ? undefined
+      : { version: browser.version, build: browser.build, release: release(browser.version, browser.build) },
+    pinned: pin === undefined ? undefined : {
+      version: pin.version,
+      build: pin.download.build,
+      release: release(pin.version, pin.download.build)
+    },
+    standing,
     newer: newer === undefined ? undefined : { ...newer, release: release(newer.version, newer.build) },
     next
   }
 }
 
+/** The release that the download for `platform` of the build `build` of `version` is from in `read`, if any. */
+const listedRelease = (read: ListRead | undefined, version: string, build: string | undefined, platform: string) => {
+  if (read === undefined || build === undefined) return undefined
+  const usable = ReleaseList.downloadOfBuild(read.list, read.listUrl, version, build, platform)
+  return Result.isSuccess(usable) ? releaseOf(usable.success.url) : undefined
+}
+
 /**
  * The newer security build `read` names for `running`, as the release
  * check and `xrio browser update` choose it (`ReleaseList.nextBuild`), where
- * the update can install it and it is not `pinnedBuild`, which `xrio browser
- * install` installs.
+ * the update can install it.
  */
 const newerIn = (
   read: ListRead,
   running: BrowserBuilds.Installed,
   runnable: ReleaseList.Runnable,
-  platform: string,
-  pinnedBuild: string | undefined
-) => {
+  platform: string
+): ReleaseList.KnownBuild | undefined => {
   const found = ReleaseList.foundIn(read.list, read.listUrl, platform, runnable.personaSchema)
   const next = ReleaseList.nextBuild(found, { version: running.version, build: running.build }, runnable)
-  if (next === undefined || next._tag === "NeedsRelease" || !next.installable) return undefined
-  if (next.build !== undefined && next.build === pinnedBuild) return undefined
-  return { version: next.version, build: next.build }
+  return next === undefined || next._tag === "NeedsRelease" || !next.installable
+    ? undefined
+    : { version: next.version, build: next.build }
 }
 
 /** `build` in words: its version, the release it came from and its identifier, each where known. */
@@ -195,14 +208,37 @@ const described = (build: Build) =>
   }`
 
 /**
+ * The line that says how the browser of `report` stands against the build
+ * this release pins, with the command that installs that build where the
+ * report names it.
+ */
+const standingLine = (report: Report): string => {
+  const { pinned, standing } = report
+  if (pinned === undefined || standing === undefined) return "This release of xrio pins no build for this platform"
+  switch (standing) {
+    case "pinned":
+      return "It is the build this release of xrio pins"
+    case "newer":
+      return `It is newer than the build this release of xrio pins, ${described(pinned)}`
+    case "older":
+      return `It is older than the build this release of xrio pins, ${described(pinned)}${
+        report.next === "xrio browser install" ? ": xrio browser install installs it" : ""
+      }`
+    case "unknown":
+      return `It is another build of the version this release of xrio pins, ${described(pinned)}, and the release `
+        + "list kept here does not say which of the two is newer"
+  }
+}
+
+/**
  * The lines `xrio browser version` writes of `report`, the browser's path
  * held (`heldPath`) on `platform`, this process's by default: what the
  * browser is; how it stands against the build this release pins; and the
- * newer security build the list read last names, where there is one.
+ * newer security build the list kept here names, where there is one.
  */
 const reportLines = (report: Report, platform?: NodeJS.Platform): ReadonlyArray<OwnLine> => {
   const at = heldPath(report.path, platform, printableLine(report.path))
-  const { browser, namedBy, pinned } = report
+  const { browser, namedBy } = report
   if (browser === undefined) {
     return [[
       "The browser at ",
@@ -216,23 +252,14 @@ const reportLines = (report: Report, platform?: NodeJS.Platform): ReadonlyArray<
     at,
     namedBy === undefined ? "" : `, which ${namedBy} names: not a build xrio installed`
   ]
-  const standing = pinned === undefined
-    ? "This release of xrio pins no build for this platform"
-    : report.isPinned
-    ? "It is the build this release of xrio pins"
-    : report.newerThanPinned
-    ? `It is newer than the build this release of xrio pins, ${described(pinned)}`
-    : `It is not the build this release of xrio pins, ${described(pinned)}${
-      report.next === "xrio browser install" ? ": xrio browser install installs it" : ""
-    }`
   const newer = report.newer === undefined
     ? []
     : [
-      `The release list read last names a newer security build, ${
+      `The release list kept here names a newer security build, ${
         described(report.newer)
       }: xrio browser update installs it`
     ]
-  return [first, standing, ...newer]
+  return [first, standingLine(report), ...newer]
 }
 
 /** `build` as `--json` writes it, each field it does not know as null. */
@@ -244,8 +271,8 @@ const buildJson = (build: Build | undefined) =>
 /**
  * `report` as `--json` writes it in the envelope's `data`: the browser's
  * path, whether it is the build installed, its version, build and release,
- * each null where unknown, the pinned build, whether the browser is it or
- * newer, the newer build the list read last names, and the command to run.
+ * each null where unknown, the pinned build, how the browser stands against
+ * it, the newer build the list kept here names, and the command to run.
  */
 const reportJson = (report: Report) => ({
   path: report.path,
@@ -254,44 +281,29 @@ const reportJson = (report: Report) => ({
   build: report.browser?.build ?? null,
   release: report.browser?.release ?? null,
   pinned: buildJson(report.pinned),
-  isPinned: report.isPinned,
-  newerThanPinned: report.newerThanPinned,
+  standing: report.standing ?? null,
   newer: buildJson(report.newer),
   next: report.next ?? null
 })
 
 /**
- * The list the state directory `stateDirectory` keeps for `address`, the one
- * the release check, `xrio browser install` and `xrio browser update` read
- * last (`VerifiedLists.newest`), read with no request and no lock. None
- * where no Engine or command made the state directory's database, since
- * opening Storage would make it, or where it cannot be read: the command
- * then says what the build's own files say.
- */
-const keptList = (address: ReleaseList.ReleaseListUrl, stateDirectory: string) =>
-  Effect.gen(function*() {
-    const fileSystem = yield* FileSystem.FileSystem
-    if (!(yield* fileSystem.exists(join(stateDirectory, Storage.databaseFile)))) return undefined
-    const kept = yield* VerifiedLists.newest(address).pipe(Effect.provide(Storage.layer(stateDirectory)))
-    return Option.getOrUndefined(Option.map(kept, ({ list }): ListRead => ({ list, listUrl: new URL(address) })))
-  }).pipe(Effect.orElseSucceed(() => undefined))
-
-/**
  * `xrio browser version`'s handler: says which build of Xrio Browser an
  * Engine started with these settings runs (`judge`, `reportLines`), as one
  * line for each of what it is, how it stands against the build this release
- * pins (`PinnedBuild`), and the newer security build the release list read
- * last names, or with `--json` in the envelope (`reportJson`). The browser
- * is the one a setting names, read from the file that names its build
- * beside it (`SessionPool.builtAs`), or else the build `xrio browser
- * install` or `update` made the default for this release, read from the
- * default file (`BrowserBuilds.current`). The release each build came from
- * and the newer build are read from the list the state directory keeps
- * (`keptList`). It starts, looks for and asks nothing, and reads no list
- * over the network. With no browser named and none installed, or a setting
- * or a default build that cannot be used, it ends as an invalid request,
- * code 2, as `xrio browser path` does; a pin that cannot be read is taken as
- * none.
+ * pins (`PinnedBuild`), and the newer security build the release list kept
+ * on the state directory names, or with `--json` in the envelope
+ * (`reportJson`). The browser is the one a setting names, read from the file
+ * that names its build beside it (`SessionPool.builtAs`), or else the build
+ * `xrio browser install` or `update` made the default for this release, read
+ * from the default file (`BrowserBuilds.current`). The release each build
+ * came from and the newer build are read from the list this release's keys
+ * verify among those kept there for the release list these settings name,
+ * the greatest, which the browser commands go by, read with nothing written
+ * (`VerifiedLists.newestReadOnly`). It starts, looks for and asks nothing,
+ * and reads no list over the network. With no browser named and none
+ * installed, or a setting or a default build that cannot be used, it ends as
+ * an invalid request, code 2, as `xrio browser path` does; a pin that cannot
+ * be read is taken as none.
  */
 const runVersion = Effect.fn("xrio.browser.version")(function*(input: {
   readonly json: boolean
@@ -331,10 +343,12 @@ const runVersion = Effect.fn("xrio.browser.version")(function*(input: {
     })
   const pin = yield* PinnedBuild.read().pipe(Effect.orElseSucceed(() => Option.none<PinnedBuild.PinnedBuild>()))
   const download = Option.isSome(pin) ? PinnedBuild.pinnedFor(pin.value, platform) : undefined
+  const address = reads.releaseList.value
+  const kept = yield* VerifiedLists.newestReadOnly(reads.stateDirectory.value, address)
   const report = judge({
     ...found,
     pin: Option.isSome(pin) && download !== undefined ? { version: pin.value.version, download } : undefined,
-    list: yield* keptList(reads.releaseList.value, reads.stateDirectory.value),
+    list: Option.getOrUndefined(Option.map(kept, ({ list }): ListRead => ({ list, listUrl: new URL(address) }))),
     runnable,
     platform
   })

@@ -174,18 +174,24 @@ const buildFileText = Effect.fn("SessionPool.buildFileText")(function*(executabl
 })
 
 const decodeBuiltAs = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ version: BuildVersion, build: BuildIdentifier }))
+  Schema.fromJsonString(Schema.Struct({ version: BuildVersion, build: Schema.optionalKey(BuildIdentifier) }))
 )
 
 /**
- * The version and the identifier of the build of Xrio Browser at
- * `executablePath`, as the file that names its build gives them, read as
- * `buildIdentifierOf` reads it, or none where that file gives neither, as for
- * Chrome: so that `xrio browser version` names a browser a setting names
- * without starting it.
+ * The version of the build of Xrio Browser at `executablePath`, and its
+ * identifier where it gives one, as the file that names its build gives
+ * them, read as `buildIdentifierOf` reads it; or none where that file gives
+ * no version, as for Chrome. A build packed with its library alone writes the
+ * version and no identifier. So `xrio browser version` names a browser a
+ * setting names without starting it.
  */
 export const builtAs = Effect.fn("SessionPool.builtAs")(function*(executablePath: string) {
-  return Option.getOrUndefined(Option.flatMap(yield* buildFileText(executablePath), decodeBuiltAs))
+  return Option.getOrUndefined(
+    Option.map(
+      Option.flatMap(yield* buildFileText(executablePath), decodeBuiltAs),
+      ({ build, version }) => ({ version, build })
+    )
+  )
 })
 
 /**

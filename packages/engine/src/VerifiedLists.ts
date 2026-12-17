@@ -30,11 +30,14 @@
  * read is compared before it is kept and again after, with or without the
  * lock (`keepNewer`).
  */
-import { Effect, Option, Result, Schema } from "effect"
+import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
+import * as Reactivity from "effect/reactivity/Reactivity"
+import type * as SqlClient from "effect/sql/SqlClient"
 import { createHash } from "node:crypto"
+import { join } from "node:path"
 import * as ReleaseKeys from "./ReleaseKeys.ts"
 import * as ReleaseList from "./ReleaseList.ts"
-import { Storage } from "./Storage.ts"
+import { databaseFile, findOwnFolder, Storage } from "./Storage.ts"
 
 /**
  * `list` as its request asks for it, which names its rows: its origin, its
@@ -75,9 +78,19 @@ const openedRows = Effect.fnUntraced(function*(
   keys: ReadonlyArray<ReleaseKeys.TrustedKey>,
   names: ReadonlyArray<string>
 ) {
+  const { sql } = yield* Storage
+  return yield* openedRowsIn(sql, list, keys, names)
+})
+
+/** The rows `openedRows` gives, read through `sql`, the state directory's database however it was opened. */
+const openedRowsIn = Effect.fnUntraced(function*(
+  sql: SqlClient.SqlClient,
+  list: ReleaseList.ReleaseListUrl,
+  keys: ReadonlyArray<ReleaseKeys.TrustedKey>,
+  names: ReadonlyArray<string>
+) {
   const [first, ...rest] = names
   if (first === undefined) return []
-  const { sql } = yield* Storage
   const rows = yield* sql`SELECT key, served FROM release_lists
     WHERE list = ${keyOf(list)} AND ${sql.in("key", [first, ...rest])}`.pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Rows))
@@ -194,6 +207,50 @@ export const newestKept = Effect.fn("VerifiedLists.newestKept")(function*(list: 
   yield* Effect.ignore(raise(list, offered, keys, false))
   return Option.fromNullishOr(yield* greatestKept(list, keys))
 })
+
+/**
+ * How long a read-only look (`newestReadOnly`) waits for a write another
+ * Engine holds: a second, since what it reads is only reported, and the
+ * write it waits for is a short one.
+ */
+const readOnlyWait = Duration.seconds(1)
+
+/**
+ * The list a release trusting this release's keys would go by for `list`
+ * (`newestKept`), read from the state directory `directory` with nothing
+ * written: the greatest of the lists kept there for this release's keys and
+ * the inbox's, each read again with those keys, as `newestKept` would take
+ * the inbox's, without the raise that keeps it. The directory is found as
+ * the system resolves it, where it is this user's own (`findOwnFolder`), and
+ * its database opened read-only: no migration, no write lock, and no change
+ * to the database's file or its permissions. Where no Engine has the
+ * database open, SQLite makes its shared memory and its log beside it, the
+ * log empty, as for any reader of a database in WAL mode; the next Engine
+ * takes them as its own. So a command that only reports, as `xrio browser
+ * version`, leaves the database as it found it, whichever release's Engine
+ * made it. None where the folder or its database is
+ * missing, or where the database cannot be read so, as one whose schema
+ * keeps no lists.
+ */
+export const newestReadOnly = Effect.fn("VerifiedLists.newestReadOnly")(
+  function*(directory: string, list: ReleaseList.ReleaseListUrl) {
+    const folder = yield* findOwnFolder(directory)
+    if (Option.isNone(folder)) return Option.none<ReleaseList.Verified>()
+    const file = join(folder.value, databaseFile)
+    const fileSystem = yield* FileSystem.FileSystem
+    if (!(yield* fileSystem.exists(file))) return Option.none<ReleaseList.Verified>()
+    // Loaded only here, as Storage loads it, so that a Node built without SQLite fails this look alone.
+    const { make } = yield* Effect.tryPromise(() => import("@effect/sql-sqlite-node/SqliteClient"))
+    const sql = yield* make({ filename: file, readonly: true, busyTimeout: readOnlyWait }).pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)
+    )
+    const keys = yield* ReleaseKeys.Trusted
+    const rows = yield* openedRowsIn(sql, list, keys, [inbox, ...keys.map(({ id }) => id)])
+    return Option.fromNullishOr(greatestOf(rows.map(({ verified }) => verified)))
+  },
+  Effect.scoped,
+  Effect.orElseSucceed(() => Option.none<ReleaseList.Verified>())
+)
 
 /** `issuedAt` as a date and time in UTC. */
 const timeOf = (issuedAt: number) => new Date(issuedAt).toISOString()

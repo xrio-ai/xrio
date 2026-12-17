@@ -660,6 +660,16 @@ export const foundIn = (
   }
 }
 
+/**
+ * The identifiers `list` gives the builds of `version` for `platform`, of a
+ * security build or not, in the list's order, newest first, as the list's
+ * writer puts a rebuild before the build it replaces
+ * (`ListedBuilds.inOrder`): so that two rebuilds that fix no security issue
+ * are still told apart by which came later.
+ */
+export const buildsInOrder = (list: ReleaseList, platform: string, version: string): ReadonlyArray<string> =>
+  (recordsOf(list).get(platform)?.byVersion.get(version)?.every ?? []).flatMap((record) => identifierOf(record) ?? [])
+
 /** The identifier of the build a download record holds, where it gives one that reads as one. */
 const identifierOf = (record: unknown): string | undefined =>
   Option.getOrUndefined(Option.map(decodeIdentified(record), ({ build }) => build))
