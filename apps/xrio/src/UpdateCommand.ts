@@ -182,10 +182,12 @@ const reported = (report: Report, requestId: string) => writeOutput(jsonLine({ d
  * registry gives as `latest` (`NpmRegistry.latest`), and where that is
  * newer than this one, its package (`NpmRegistry.download`), verified by
  * the registry's SHA-512, and the build of Xrio Browser it pins
- * (`NpmRegistry.pinIn`); with `--check`, it says what it found there and
- * changes nothing. Where that release's `engines.node` leaves out the Node
- * this runs on, and `XRIO_SKIP_NODE_CHECK` is not true, it changes nothing
- * either, since the new release would refuse to run. Otherwise it tells
+ * (`NpmRegistry.pinIn`); with `--check`, it says what it found there, and
+ * where that release's `engines.node` leaves out the Node this runs on,
+ * and `XRIO_SKIP_NODE_CHECK` is not true, that too, and changes nothing.
+ * Without it, where the Node is left out so, it changes nothing either,
+ * since the new release would refuse to run. Otherwise it finds npm
+ * (`Installation.withNpm`) and tells
  * how `xrio` was installed (`Installation.find`); run through npx, it names
  * the npx command for the new release; where it cannot tell, or npm would write in a
  * folder this user may not (`Installation.unwritable`), it changes nothing:
@@ -214,11 +216,11 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
   if (input.check && input.browserOnly) {
     return yield* refuse("--check and --browser-only cannot be given together: give one")
   }
-  const tools = yield* Installation.UpdateTools
+  const given = yield* Installation.UpdateTools
   const { workingDirectory } = yield* Place
   const settingsWords = forwarded(yield* CommandLine)
   const browserInstall = xrioCommand("browser install", settingsWords)
-  const own = yield* Installation.commandOf(tools.packageRoot).pipe(
+  const own = yield* Installation.commandOf(given.packageRoot).pipe(
     Effect.catch((error) => fail(`This release of xrio cannot be read: ${error.message}`, packageNotUpdated))
   )
   const pinned = Option.getOrNull(
@@ -249,7 +251,7 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
    */
   const runOrEnd = Effect.fn("UpdateCommand.runOrEnd")(
     function*(entry: string, args: ReadonlyArray<string>, before: string, again: string) {
-      const code = yield* runXrio(tools.node, entry, args, { json: input.json, cwd: workingDirectory })
+      const code = yield* runXrio(given.node, entry, args, { json: input.json, cwd: workingDirectory })
       if (Option.isSome(code) && code.value === 0) return undefined
       // A step that refused what it was given, as a setting it cannot use, is an invalid request, as its code says.
       const end = Option.isSome(code) && code.value === usageError
@@ -284,26 +286,38 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
       (pin) => pin.version
     )
   )
+  const nodeVersion = yield* NodeVersion
+  const skipped = yield* Config.Boolean(skipVariable).pipe(Effect.orElseSucceed(() => false))
+  // The new release's Node range, where it leaves out this Node and the check is not skipped.
+  const refusingRange = Option.filter(
+    Option.fromNullishOr(latest.engines?.node),
+    (range) => Option.isSome(refusalOf(nodeVersion, Option.some(range))) && !skipped
+  )
   if (input.check) {
     const browserWords = pins === null
       ? ""
       : `, which pins Xrio Browser ${pins}${pinned === null ? "" : ` where this one pins ${pinned}`}`
     return yield* finish(
       { latest: latest.version, updated: false, pins, skillFiles: [] },
-      `xrio ${latest.version} is out, newer than this ${own.version}${browserWords}: xrio update installs it`
+      `xrio ${latest.version} is out, newer than this ${own.version}${browserWords}: ${
+        Option.match(refusingRange, {
+          onNone: () => "xrio update installs it",
+          onSome: (range) =>
+            `it runs on Node ${range}, which Node ${nodeVersion} is not, so xrio update installs it only on a Node in `
+            + "that range"
+        })
+      }`
     )
   }
   const target = `${NpmRegistry.packageName}@${latest.version}`
-  const nodeVersion = yield* NodeVersion
-  const range = Option.fromNullishOr(latest.engines?.node)
-  const skipped = yield* Config.Boolean(skipVariable).pipe(Effect.orElseSucceed(() => false))
-  if (Option.isSome(range) && Option.isSome(refusalOf(nodeVersion, range)) && !skipped) {
+  if (Option.isSome(refusingRange)) {
     return yield* fail(
-      `xrio ${latest.version} is out, and runs on Node ${range.value}, which Node ${nodeVersion} is not: nothing was `
-        + "changed. Run xrio update again on a Node in that range",
+      `xrio ${latest.version} is out, and runs on Node ${refusingRange.value}, which Node ${nodeVersion} is not: `
+        + "nothing was changed. Run xrio update again on a Node in that range",
       packageNotUpdated
     )
   }
+  const tools = yield* Installation.withNpm(given)
   const installation = yield* Installation.find(tools)
   // The steps it says where it changed nothing start with the Engine's stop on the same state directory, so that no
   // Engine of this release keeps serving it once the new one is installed.
@@ -413,6 +427,8 @@ export const updateCommand = Command.make("update", {
     "Update xrio and the Engine it bundles to the newest release on the npm registry, by the way it was installed, "
       + "with npm, once the Engine on the state directory has stopped; then install the build of Xrio Browser that "
       + "release pins, and write again the skill files xrio skill install wrote. It reads the npm registry only as it "
-      + "runs, never runs sudo, and where it cannot install the package, changes nothing and says the command to run"
+      + "runs, and never runs sudo. Where it cannot tell how xrio was installed, or npm would need privileges this user "
+      + "lacks, it changes nothing and says the commands to run; where npm fails once the Engine has stopped, it says "
+      + "the commands to run too"
   )
 )

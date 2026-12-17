@@ -5,14 +5,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { icacls } from "@xrio-ai/engine/test/Icacls"
 import { listen } from "@xrio-ai/engine/test/Servers"
-import { Effect, FileSystem, Option, Schema } from "effect"
+import { Effect, FileSystem, Option, Schema, Tracer } from "effect"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import type { FileHandle } from "node:fs/promises"
 import { createServer } from "node:http"
 import type { Socket } from "node:net"
-import { join } from "node:path"
+import { join, win32 } from "node:path"
 import { vi } from "vitest"
 import { stoppedLine } from "../src/EngineLines.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
@@ -27,6 +27,15 @@ import { xrio } from "./Xrio.ts"
 
 /** The folders below an npm prefix that hold its packages, as npm places them on this system. */
 const packagesBelow = process.platform === "win32" ? ["node_modules"] : ["lib", "node_modules"]
+
+/**
+ * The tar the fixtures run: on Windows the system's own, libarchive's, as
+ * `ServedBuilds.ts` runs it, since the tar of Git for Windows, first on the
+ * workflow's PATH, reads `C:` in an archive's path as a remote host.
+ */
+const tar = process.platform === "win32"
+  ? win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe")
+  : "tar"
 
 /** Whether this process may write where its own permissions deny it, as root may, so that a denial cannot be shown. */
 const ignoresDenials = process.getuid?.() === 0 || process.platform === "win32"
@@ -101,7 +110,9 @@ if (args[0] === "install") {
   const prefix = at === -1 ? config.globalPrefix : args[at + 1]
   const what = args[args.length - 1]
   const version = what.endsWith(".tgz")
-    ? JSON.parse(childProcess.execFileSync("tar", ["-xzOf", what, "package/package.json"], { encoding: "utf8" })).version
+    ? JSON.parse(childProcess.execFileSync(${
+  JSON.stringify(tar)
+}, ["-xzOf", what, "package/package.json"], { encoding: "utf8" })).version
     : what.split("@")[1]
   const root = path.join(prefix, ...${JSON.stringify(packagesBelow)}, "xrio-ai")
   fs.rmSync(root, { recursive: true, force: true })
@@ -140,7 +151,7 @@ const packed = (folder: string, version: string, pin: PinnedBuild.PinnedBuild | 
   writeFileSync(join(source, "package", "package.json"), JSON.stringify({ name: "xrio-ai", version }))
   if (pin !== undefined) writeFileSync(join(source, "package", PinnedBuild.pinFileName), JSON.stringify(pin))
   const file = join(folder, `xrio-ai-${version}.tgz`)
-  execFileSync("tar", ["-czf", file, "-C", source, "package"])
+  execFileSync(tar, ["-czf", file, "-C", source, "package"])
   return readFileSync(file)
 }
 
@@ -308,6 +319,10 @@ const scratch = Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem
 
 /** A folder below the test's own whose path holds a space, so that a command that names it must quote it. */
 const spaced = Effect.map(scratch, (folder) => join(folder, "a folder"))
+
+/** The command npm's global install puts in the prefix `prefix`: `bin/xrio`, or `xrio.cmd` in the prefix on Windows. */
+const globalLauncher = (prefix: string) =>
+  process.platform === "win32" ? join(prefix, "xrio.cmd") : join(prefix, "bin", "xrio")
 
 /** The install script's `bin/xrio` in `folder`, as `installed` makes it, as a command names it. */
 const scriptLauncher = (folder: string) => quoted(join(realpathSync(folder), "xrio-home", "bin", "xrio"))
@@ -507,7 +522,7 @@ describe("xrio update", () => {
         ran.stderr,
         "npm needs privileges this user lacks to install xrio-ai@0.3.0, so xrio was not updated: run, as a user who may "
           + `write there, npm install --global --prefix ${quoted(at.prefix)} --no-fund --no-audit --no-update-notifier `
-          + "--loglevel=error xrio-ai@0.3.0; then, as this user, xrio browser install"
+          + `--loglevel=error xrio-ai@0.3.0; then, as this user, ${quoted(globalLauncher(at.prefix))} browser install`
       )
       assert.notInclude(ran.stderr, "sudo")
       assert.deepStrictEqual(at.npmCalls(), [
@@ -530,10 +545,12 @@ describe("xrio update", () => {
         const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
         const ran = yield* update([], registry.address, at)
         assert.strictEqual(ran.code, packageNotUpdated)
+        // The global install's own command, by its path.
+        const launcher = quoted(globalLauncher(at.prefix))
         assert.include(
           ran.stderr,
-          `as this user may not write in ${packages}, so xrio was not updated: run, as this user, xrio stop, where an `
-            + "Engine runs; then, as a user who may write there, npm install --global"
+          `as this user may not write in ${packages}, so xrio was not updated: run, as this user, ${launcher} stop, `
+            + "where an Engine runs; then, as a user who may write there, npm install --global"
         )
         assert.deepStrictEqual(at.npmCalls(), [["prefix", "--global"], cacheAsked(at.prefix)])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -722,6 +739,22 @@ describe("xrio update", () => {
       assert.deepStrictEqual(at.events(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.live("with --check, says that the newest release does not run on this Node, and changes nothing", () =>
+    Effect.gen(function*() {
+      const folder = yield* scratch
+      const at = installed(folder, "script")
+      const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"), { node: ">=99.0.0" })
+      const ran = yield* update(["--check"], registry.address, at, {}, "26.13.1")
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(
+        ran.stdout,
+        "xrio 0.3.0 is out, newer than this 0.2.0, which pins Xrio Browser 160.0.8200.10 where this one pins "
+          + "159.0.8154.59: it runs on Node >=99.0.0, which Node 26.13.1 is not, so xrio update installs it only on a "
+          + "Node in that range"
+      )
+      assert.deepStrictEqual(at.events(), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.live("names the npx command for the new release where xrio runs through npx, and changes nothing", () =>
     Effect.gen(function*() {
       const folder = yield* spaced
@@ -794,10 +827,19 @@ describe("Installation.npmFor", () => {
         mkdirSync(join(own, "bin"), { recursive: true })
         mkdirSync(join(own, "lib", "node_modules", "npm", "bin"), { recursive: true })
         writeFileSync(join(own, "lib", "node_modules", "npm", "bin", "npm-cli.js"), "")
+        // Found in a span of its own, as each look at the file system xrio update makes is.
+        const spans: Array<string> = []
+        const recording = Tracer.make({
+          span: (options) => {
+            spans.push(options.name)
+            return Tracer.nativeTracer.span(options)
+          }
+        })
         assert.strictEqual(
-          npmFor(join(own, "bin", "node"), "linux", undefined),
+          yield* npmFor(join(own, "bin", "node"), "linux", undefined).pipe(Effect.withTracer(recording)),
           join(own, "lib", "node_modules", "npm", "bin", "npm-cli.js")
         )
+        assert.include(spans, "Installation.npmFor")
         // A Node alone, with npm installed apart from it and linked from a folder of PATH.
         const alone = join(folder, "alone", "bin")
         mkdirSync(alone, { recursive: true })
@@ -808,12 +850,12 @@ describe("Installation.npmFor", () => {
         mkdirSync(onPath)
         symlinkSync(join(shared, "npm-cli.js"), join(onPath, "npm"))
         assert.strictEqual(
-          npmFor(join(alone, "node"), "linux", `${join(folder, "empty")}:${onPath}`),
+          yield* npmFor(join(alone, "node"), "linux", `${join(folder, "empty")}:${onPath}`),
           realpathSync(join(shared, "npm-cli.js"))
         )
         // With neither, the one beside Node, which is then said to be missing.
         assert.strictEqual(
-          npmFor(join(alone, "node"), "linux", join(folder, "empty")),
+          yield* npmFor(join(alone, "node"), "linux", join(folder, "empty")),
           join(folder, "alone", "lib", "node_modules", "npm", "bin", "npm-cli.js")
         )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))

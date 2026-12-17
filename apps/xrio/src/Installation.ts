@@ -12,7 +12,7 @@
 import { SystemErrors } from "@xrio-ai/engine"
 import { Context, Effect, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { constants, existsSync, realpathSync } from "node:fs"
+import { constants } from "node:fs"
 import { access, readFile, realpath } from "node:fs/promises"
 import { basename, delimiter, dirname, join, sep } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -22,14 +22,18 @@ import { packageName } from "./NpmRegistry.ts"
  * Where the running package is, and the Node and npm that update it: by
  * default, the package's own root, found from this module's file as
  * `../package.json` is found; the Node this process runs on; and the npm
- * that came with it, its `npm-cli.js`, run on that Node. Tests set each to
- * stand-ins of their own, so that none reaches the real registry.
+ * that came with it, its `npm-cli.js`, run on that Node, found as `xrio
+ * update` needs it (`withNpm`). Tests set each to stand-ins of their own,
+ * so that none reaches the real registry.
  */
 export interface Tools {
   readonly packageRoot: string
   readonly node: string
   readonly npm: string
 }
+
+/** The tools as `xrio update` is given them: its npm, where none is given, found as it needs it (`withNpm`). */
+type GivenTools = Omit<Tools, "npm"> & { readonly npm: string | undefined }
 
 /** The `npm-cli.js` of the npm that came with the Node at `node`, as Node's own archives place it. */
 const npmBeside = (node: string, platform: NodeJS.Platform) =>
@@ -45,28 +49,34 @@ const npmBeside = (node: string, platform: NodeJS.Platform) =>
  * do; or else the first, so that a missing npm is said as such. On Windows,
  * where `npm` is a script, only the first is looked for.
  */
-export const npmFor = (node: string, platform: NodeJS.Platform, searchPath: string | undefined): string => {
+export const npmFor = Effect.fn("Installation.npmFor")(function*(
+  node: string,
+  platform: NodeJS.Platform,
+  searchPath: string | undefined
+) {
   const beside = npmBeside(node, platform)
-  if (platform === "win32" || existsSync(beside)) return beside
+  if (platform === "win32" || (yield* exists(beside))) return beside
   for (const folder of (searchPath ?? "").split(delimiter)) {
     if (folder === "") continue
-    try {
-      const found = realpathSync(join(folder, "npm"))
-      if (found.endsWith(".js")) return found
-    } catch {
-      // Not in this folder.
-    }
+    const found = yield* resolved(join(folder, "npm"))
+    if (found?.endsWith(".js") === true) return found
   }
   return beside
-}
+})
 
-/** The tools `xrio update` runs with ({@link Tools}). */
-export const UpdateTools = Context.Reference<Tools>("xrio/xrio/UpdateTools", {
+/** The tools `xrio update` is given ({@link Tools}): no npm by default, which `withNpm` finds as it is needed. */
+export const UpdateTools = Context.Reference<GivenTools>("xrio/xrio/UpdateTools", {
   defaultValue: () => ({
     packageRoot: fileURLToPath(new URL("..", import.meta.url)),
     node: process.execPath,
-    npm: npmFor(process.execPath, process.platform, process.env["PATH"])
+    npm: undefined
   })
+})
+
+/** `given`, with the npm it names, or else the one `npmFor` finds for its Node on this system's `PATH`. */
+export const withNpm = Effect.fn("Installation.withNpm")(function*(given: GivenTools) {
+  const npm = given.npm ?? (yield* npmFor(given.node, process.platform, process.env["PATH"]))
+  return { ...given, npm } satisfies Tools
 })
 
 /**
@@ -192,14 +202,20 @@ export const installArguments = (
 ]
 
 /**
- * The command that runs the `xrio` of `installation`, as a person types it:
- * the install script's `bin/xrio`, by its path, so that another `xrio` the
- * shell finds first, as one npm installed globally, is not run in its place;
- * otherwise `xrio`, as the shell finds it, for npm's global install and an
- * install `xrio update` cannot tell.
+ * The command that runs the `xrio` of `installation`, as a person types it,
+ * by its path, so that another `xrio` the shell finds first, as one of
+ * another install, is not run in its place: the install script's
+ * `bin/xrio`; for npm's global install, the command npm puts in its
+ * prefix's commands folder, `bin/xrio`, or `xrio.cmd` in the prefix on
+ * Windows; otherwise `xrio`, as the shell finds it, for an install `xrio
+ * update` cannot tell.
  */
-export const launcherOf = (installation: Installation) =>
-  installation._tag === "Script" ? join(installation.folder, "bin", "xrio") : "xrio"
+export const launcherOf = (installation: Installation, platform: NodeJS.Platform = process.platform) =>
+  installation._tag === "Script"
+    ? join(installation.folder, "bin", "xrio")
+    : installation._tag === "Global"
+    ? join(installation.prefix, ...commandsBelow(platform), platform === "win32" ? "xrio.cmd" : "xrio")
+    : "xrio"
 
 /** The system's codes for a folder this user may not write in. */
 const refusals: ReadonlySet<string> = new Set(["EACCES", "EPERM", "EROFS"])
