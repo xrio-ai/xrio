@@ -133,6 +133,23 @@ const SearchQuery = Schema.String.check(
  * with one attempt, and `meta.cost` counts no browser time for it, and its
  * bytes up to where reading stopped.
  *
+ * The client reads `duckduckgo`'s first page too, on the same terms but
+ * these. It reads the page the engine serves without scripts, whole, at most
+ * ten results, with the region the page a browser builds would ask for, from
+ * the Search's language, or else the one the engine reads from the Exit IP,
+ * so that it needs no Session to have shown the exit first, wherever
+ * Sessions present. That page shows no answer box, so a query its classifier
+ * takes for one asking for a currency's conversion, the one answer box that
+ * backend reads, is asked for as a browser builds it. A page it reads that
+ * falls short is asked for as a browser builds it, in the same Search, since
+ * that backend's page is never read as the server sends it in a Session. Its
+ * results have no site name, date or sitelinks, a snippet may quote another
+ * passage than the browser's page does, and its related searches are empty.
+ * Each backend's pages hold the client back on their own: a page that is no
+ * results page holds that backend's first pages alone in a Session, or for
+ * a browser, for ten minutes, and the other backend's still go to the
+ * client.
+ *
  * Every Search keeps the Site's interval, a quick follow-up included: a page
  * in the kept Session, as one in a Fresh Session or one read without a
  * browser, waits for the interval since its Site's last request began, and
