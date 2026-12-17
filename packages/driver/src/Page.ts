@@ -2611,21 +2611,17 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
   )
   const found = yield* Effect.raceFirst(frame, current.crashed)
   const after = yield* current()
+  let result: FillingFrameRead
   if (after.loaderId !== read.loaderId || after.revision !== read.revision) {
-    return { _tag: "MovedOn" } satisfies FillingFrameRead as FillingFrameRead
+    result = { _tag: "MovedOn" }
+  } else if (found === undefined) {
+    result = { _tag: "None" }
+  } else {
+    const { baseUrl, frameId, html, loaderId, requested, url } = found
+    const response = loaderId === undefined ? undefined : current.frameResponse(frameId, loaderId)
+    result = { _tag: "Read", frame: { url, baseUrl, requested, html, response } }
   }
-  if (found === undefined) return { _tag: "None" } satisfies FillingFrameRead as FillingFrameRead
-  const { baseUrl, frameId, html, loaderId, requested, url } = found
-  return {
-    _tag: "Read",
-    frame: {
-      url,
-      baseUrl,
-      requested,
-      html,
-      response: loaderId === undefined ? undefined : current.frameResponse(frameId, loaderId)
-    }
-  } satisfies FillingFrameRead as FillingFrameRead
+  return result
 })
 
 /** The frame `frameId` in `tree`, wherever it is in it. */
