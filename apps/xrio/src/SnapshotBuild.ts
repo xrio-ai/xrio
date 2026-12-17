@@ -6,14 +6,16 @@
  *   node SnapshotBuild.js <snapshots' folder> <key, as JSON> <the command's script>
  *
  * 1. Takes the key's lock, `<name>.lock`, made only where none is there, or
- *    where the one there is older than `staleLockMs`; otherwise ends.
+ *    where the one there is older than `staleLockMs`; otherwise ends. Then
+ *    removes what a build stopped midway left half written.
  * 2. Builds the snapshot from the key's bundle (`node --build-snapshot`)
  *    into a file of its own.
  * 3. Runs `xrio --version` from it, which must write what the package's
  *    version says.
- * 4. Moves it to `<name>.blob`, then writes `<name>.json`, its manifest,
+ * 4. Renames it to `<name>.blob`, then writes `<name>.json`, its manifest,
  *    with the blob's size, time of change and inode, which a command checks
- *    before it starts from the blob.
+ *    before it starts from the blob, to a file of its own and renames it
+ *    into place.
  *
  * A step that fails writes `<name>.failed`, which keeps commands from
  * starting another build for the key, removes what it made, and ends with
@@ -69,7 +71,24 @@ const removeOld = (folder: string, name: string): void => {
   }
 }
 
-/** Builds the snapshot of `key` in `folder`; an error says which step failed, and how. */
+/**
+ * Removes what an earlier build of `name` left half written in `folder`, as
+ * one stopped midway leaves it: its partial blob and manifest. Only a build
+ * that holds the lock does, so none of them is another's still being written.
+ */
+const removePartials = (folder: string, name: string): void => {
+  for (const entry of readdirSync(folder)) {
+    if (entry.startsWith(`${name}.`) && entry.endsWith(".partial")) rmSync(join(folder, entry), { force: true })
+  }
+}
+
+/**
+ * Builds the snapshot of `key` in `folder`; an error says which step failed,
+ * and how. The blob and its manifest are each written to a file of their
+ * own, then renamed into place, the manifest last: neither is ever written
+ * where a command reads it, so a build stopped at any point leaves no blob a
+ * command takes, which takes a blob only with the manifest that names it.
+ */
 const build = (folder: string, key: SnapshotKey, script: string, name: string): string | undefined => {
   const partial = join(folder, `${name}.${process.pid}.partial`)
   const blob = join(folder, `${name}.blob`)
@@ -134,6 +153,7 @@ const run = (args: ReadonlyArray<string>): number => {
     return 0
   }
   try {
+    removePartials(folder, name)
     const problem = build(folder, key, script, name)
     if (problem !== undefined) {
       say(`failed: ${problem}`)

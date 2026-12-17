@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { afterAll } from "vitest"
 import {
   builderFileName,
@@ -12,6 +14,7 @@ import {
   type Launch,
   type Manifest,
   nameOf,
+  runsServe,
   snapshotFolder,
   type SnapshotKey,
   staleLockMs,
@@ -259,4 +262,103 @@ describe("the startup snapshot's launch", () => {
     )
     assert.isUndefined(snapshotFolder("win32", { LOCALAPPDATA: "C:\\Users\\someone\\AppData\\Local" }, () => undefined))
   })
+
+  it.skipIf(windowsHost)("runs xrio serve as before, and starts a search for the word serve from the snapshot", () => {
+    for (const args of [["serve"], ["serve", "--log-file", "engine.log"], ["--log-level", "debug", "serve"]]) {
+      const place = installed(`serve-${args.length}`)
+      placed(place, keyOf(place))
+      assert.deepStrictEqual(run(place, args), { execs: [], builds: [] }, args.join(" "))
+    }
+    for (
+      const args of [["search", "serve"], ["search", "how", "to", "serve", "--json"], [
+        "--log-level",
+        "debug",
+        "search",
+        "serve"
+      ]]
+    ) {
+      const place = installed(`search-serve-${args.length}`)
+      const blob = placed(place, keyOf(place))
+      assert.deepStrictEqual(run(place, args).execs, [[node.execPath, "--snapshot-blob", blob, place.script, ...args]])
+    }
+  })
+
+  it("reads serve as the subcommand only before any other subcommand's name", () => {
+    assert.isTrue(runsServe(["serve"]))
+    assert.isTrue(runsServe(["--log-level", "debug", "serve", "--port", "8080"]))
+    assert.isTrue(runsServe(["-h", "serve"]))
+    assert.isFalse(runsServe(["--log-level=debug", "search", "serve"]))
+    assert.isFalse(runsServe(["search", "serve"]))
+    assert.isFalse(runsServe(["fetch", "https://example.com/serve"]))
+    assert.isFalse(runsServe(["--", "serve"]))
+    assert.isFalse(runsServe([]))
+  })
+})
+
+/**
+ * A stand-in for Node, as a build runs it, named in the key as its Node
+ * program: for `--build-snapshot`, or for the snapshot's first run, as
+ * `STAND_IN_STOPS` names, it writes the start of a blob where it was told
+ * to, then kills the build that ran it, as a build stopped midway is; for
+ * `fail`, it ends with 1 at once. Otherwise it writes a version.
+ */
+const standIn = join(root, "stand-in-node.mjs")
+writeFileSync(
+  standIn,
+  [
+    `#!${process.execPath}`,
+    `import { writeFileSync } from "node:fs"`,
+    `const at = process.argv.indexOf("--snapshot-blob")`,
+    `const building = process.argv.includes("--build-snapshot")`,
+    `const stops = process.env.STAND_IN_STOPS`,
+    `if (stops === "fail") process.exit(1)`,
+    `if (at !== -1 && building) writeFileSync(process.argv[at + 1], "the start of a snapshot")`,
+    `if ((stops === "build" && building) || (stops === "first run" && !building)) process.kill(process.ppid, "SIGKILL")`,
+    `process.stdout.write("xrio v0.1.1\\n")`
+  ].join("\n") + "\n",
+  { mode: 0o755 }
+)
+
+const builder = fileURLToPath(new URL("../src/SnapshotBuild.ts", import.meta.url))
+
+describe("the startup snapshot's build", () => {
+  it.skipIf(windowsHost)(
+    "leaves no blob a command takes when it is stopped midway, and the next build removes what it left",
+    () => {
+      const standInNode = { ...node, execPath: standIn }
+      for (const stops of ["build", "first run"]) {
+        const place = installed(`stopped-${stops.replaceAll(" ", "-")}`)
+        const folder = folderOf(place)
+        mkdirSync(folder, { recursive: true })
+        const key = keyFor(place.packageFolder, standInNode) ?? assert.fail("no key")
+        const name = nameOf(key)
+        const built = spawnSync(process.execPath, [builder, folder, JSON.stringify(key), place.script], {
+          encoding: "utf8",
+          timeout: 60_000,
+          env: { ...process.env, STAND_IN_STOPS: stops }
+        })
+        assert.strictEqual(built.signal, "SIGKILL", `${stops}: ${built.stdout}${built.stderr}`)
+        // What it made is under names of its own, which no command reads.
+        assert.isFalse(existsSync(join(folder, `${name}.blob`)), stops)
+        assert.isFalse(existsSync(join(folder, `${name}.json`)), stops)
+        assert.isNotEmpty(readdirSync(folder).filter((entry) => entry.endsWith(".partial")), stops)
+        const later = (over: Partial<Launch> = {}) => run(place, ["search", "rivers"], { node: standInNode, ...over })
+        assert.deepStrictEqual(later(), { execs: [], builds: [] }, `${stops}: the stopped build's lock is fresh`)
+        // Once its lock is stale, the next command starts a build, which removes what the stopped one left.
+        const stale = new Date(Date.now() - staleLockMs - 1000)
+        utimesSync(join(folder, `${name}.lock`), stale, stale)
+        assert.lengthOf(later().builds, 1, stops)
+        const again = spawnSync(process.execPath, [builder, folder, JSON.stringify(key), place.script], {
+          encoding: "utf8",
+          timeout: 60_000,
+          env: { ...process.env, STAND_IN_STOPS: "fail" }
+        })
+        assert.strictEqual(again.status, 1, again.stdout)
+        assert.deepStrictEqual(readdirSync(folder).filter((entry) => entry.endsWith(".partial")), [], stops)
+        assert.isTrue(existsSync(join(folder, `${name}.failed`)), stops)
+        assert.deepStrictEqual(later(), { execs: [], builds: [] }, `${stops}: the failed build is not tried again`)
+      }
+    },
+    60_000
+  )
 })

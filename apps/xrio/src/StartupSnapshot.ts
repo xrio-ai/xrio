@@ -16,10 +16,9 @@
  * missing or wrong, the command runs as before, and says nothing of it:
  * no snapshot yet, one for another key, a blob that is not the one its
  * build placed, a build that failed. Not on Windows, which has no
- * `execve`; not for a command line that holds the word `serve`, as
- * `xrio serve`, the Engine, whose start a snapshot hardly shortens, does;
- * and not when Node was started with options of its own, which the command
- * would otherwise run without.
+ * `execve`; not for `xrio serve`, the Engine, whose start a snapshot
+ * hardly shortens (`runsServe`); and not when Node was started with
+ * options of its own, which the command would otherwise run without.
  *
  * Nothing here may load more than Node's own modules and the compile
  * cache's rules for its folder: it runs before the rest of `xrio` loads,
@@ -90,6 +89,30 @@ export const snapshotFolder = (
   if (platform === "win32") return undefined
   const compileCache = compileCacheFolder(platform, env, home)
   return compileCache === undefined ? undefined : join(dirname(compileCache), "startup-snapshot")
+}
+
+/**
+ * Whether `args`, a command line after the script, run `xrio serve`: whether
+ * `serve` is among the words before the subcommand's name, which is the
+ * first word that does not follow a flag. A word that follows a flag may be
+ * that flag's value, as `--log-level`'s is, or the subcommand, so it is
+ * looked at and passed over: so `xrio --log-level debug serve` runs `serve`,
+ * and `xrio search serve` searches for "serve". It errs only toward `serve`,
+ * whose start a snapshot hardly shortens.
+ */
+export const runsServe = (args: ReadonlyArray<string>): boolean => {
+  let afterFlag = false
+  for (const arg of args) {
+    if (arg === "--") return false
+    if (arg.startsWith("-") && arg.length > 1) {
+      afterFlag = !arg.includes("=")
+      continue
+    }
+    if (arg === "serve") return true
+    if (!afterFlag) return false
+    afterFlag = false
+  }
+  return false
 }
 
 /** Whether `value` is an object, whose fields can be read by name. */
@@ -280,7 +303,7 @@ export const start = (launch: Launch = thisProcess()): void => {
     const script = launch.argv[1]
     const args = launch.argv.slice(2)
     if (launch.execve === undefined || script === undefined) return
-    if (launch.execArgv.length > 0 || args.includes("serve")) return
+    if (launch.execArgv.length > 0 || runsServe(args)) return
     const packageFolder = launch.packageFolder
     const folder = snapshotFolder(launch.platform, launch.env, launch.home)
     if (packageFolder === undefined || folder === undefined) return
