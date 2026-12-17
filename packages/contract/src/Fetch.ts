@@ -469,13 +469,13 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * real pages measured. So are those of a page whose main content, as
    * found, is mostly a dialog shown over the page, such as its cookie
    * settings, or is a sliver of it: under 1,000 characters of the text it
-   * shows and under a quarter of what the page shows, as on a store's front
-   * page, a profile or a listing, where it can be a promotion or one item's
-   * caption, and as for a short article under long lists of links.
+   * shows, on a page that shows more than four times as much, as on a store's
+   * front page, a profile or a listing, where it can be a promotion or one
+   * item's caption, and as for a short article under long lists of links.
    */
   fullPage: described(
     Schema.Boolean,
-    "Whether markdown and text hold the whole page, not its main content alone; without it they still hold the whole page where its main content cannot be found, as for a PDF, or a page too large or too deep to search, and where what is found is mostly a dialog shown over the page, or shows under 1,000 characters and under a quarter of the text the page shows",
+    "Whether markdown and text hold the whole page, not its main content alone; without it they still hold the whole page where its main content cannot be found, as for a PDF, or a page too large or too deep to search, and where what is found is mostly a dialog shown over the page, or shows under 1,000 characters on a page that shows more than four times as much",
     {
       default: fullPageByDefault
     }
