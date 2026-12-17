@@ -49,8 +49,8 @@ export const SiteLimits = Schema.Struct({
   maxBackoffMs: Milliseconds.pipe(Schema.withDecodingDefault(defaultMaxBackoffMs)),
   /**
    * Whether a 429's or a 503's `Retry-After` holds the Site for as long as it
-   * asks: false by default, when the Site's errors hold it by the backoff
-   * alone, and only once `backoffMs` is set. Whether to wait as a site asks is the user's to choose, since a
+   * asks, with or without a backoff: false by default, when the Site's errors
+   * hold it by the backoff alone, if `backoffMs` is set. Whether to wait as a site asks is the user's to choose, since a
    * site that refuses one visit may serve the next, sent well before the
    * time it names.
    */
