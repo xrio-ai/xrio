@@ -529,7 +529,8 @@ const observedEvents = [
   "Network.requestWillBeSent",
   "Network.loadingFailed",
   "Page.frameRequestedNavigation",
-  "Page.frameStoppedLoading"
+  "Page.frameStoppedLoading",
+  "Page.frameDetached"
 ] as const
 type Observed = EventMessage<(typeof observedEvents)[number]>
 
@@ -2070,7 +2071,7 @@ export class HtmlTooLarge extends Schema.TaggedError<HtmlTooLarge>()("HtmlTooLar
  * controls, are never included.
  */
 export const content = Effect.fn("Page.content")(function*(page: Page) {
-  return yield* readContent(page, (nodeId) => outerHtmlOf(page, nodeId, undefined))
+  return yield* readContent(page, (nodeId) => outerHtmlOf(page, { nodeId }, undefined))
 })
 
 /**
@@ -2085,21 +2086,34 @@ export const content = Effect.fn("Page.content")(function*(page: Page) {
  * command's does, with `CdpMessageTooLarge`.
  */
 export const contentWithin = Effect.fn("Page.contentWithin")(function*(page: Page, maxBytes: BodyBytes) {
-  return yield* readContent(page, (nodeId) =>
-    outerHtmlOf(page, nodeId, { maxBytes: MessageBytes.make(maxBytes) }).pipe(
-      // Past this read's own bound, not the connection's lower one.
-      Effect.catchTag("CdpMessageTooLarge", (error): Effect.Effect<never, CdpMessageTooLarge | HtmlTooLarge> =>
-        error.maxBytes >= Math.max(maxBytes, checkedFrom)
-          ? Effect.fail(new HtmlTooLarge({ maxBytes: error.maxBytes }))
-          : Effect.fail(error))
-    ))
+  return yield* readContent(page, (nodeId) => outerHtmlWithin(page, { nodeId }, maxBytes))
 })
 
-// The HTML of the document `nodeId` is the root of, its answer read as `options` bound it.
-const outerHtmlOf = (page: Page, nodeId: DOM.NodeId, options: SendOptions | undefined) =>
+// The HTML of the document or element `node` names, its answer read as `options` bound it.
+const outerHtmlOf = (
+  channel: Channel,
+  node: { readonly nodeId: DOM.NodeId } | { readonly backendNodeId: DOM.BackendNodeId },
+  options: SendOptions | undefined
+) =>
   Effect.map(
-    page.send("DOM.getOuterHTML", { nodeId, includeShadowDOM: true }, options),
+    channel.send("DOM.getOuterHTML", { ...node, includeShadowDOM: true }, options),
     ({ outerHTML }) => outerHTML
+  )
+
+// The same, up to `maxBytes`, as `contentWithin` reads it, or the whole of it without a bound.
+const outerHtmlWithin = (
+  channel: Channel,
+  node: { readonly nodeId: DOM.NodeId } | { readonly backendNodeId: DOM.BackendNodeId },
+  maxBytes: BodyBytes | undefined
+) =>
+  maxBytes === undefined ? outerHtmlOf(channel, node, undefined) : outerHtmlOf(channel, node, {
+    maxBytes: MessageBytes.make(maxBytes)
+  }).pipe(
+    // Past this read's own bound, not the connection's lower one.
+    Effect.catchTag("CdpMessageTooLarge", (error): Effect.Effect<never, CdpMessageTooLarge | HtmlTooLarge> =>
+      error.maxBytes >= Math.max(maxBytes, checkedFrom)
+        ? Effect.fail(new HtmlTooLarge({ maxBytes: error.maxBytes }))
+        : Effect.fail(error))
   )
 
 // The page's HTML, its document's root read and then its HTML by `outer`.
@@ -2173,6 +2187,9 @@ const watchDocument = (page: Page) =>
     }
     const documentRequests = new Map<Network.RequestId, Network.LoaderId>()
     const failures = new Map<Network.LoaderId, string>()
+    // The latest document response of each of the page's frames below the
+    // main one that the page's network reports, by the frame, until it goes.
+    const frameResponses = new Map<PageDomain.FrameId, Network.Response>()
     // From the page's request to take the main frame to another document, as a
     // click on a link or a form's submission makes, until a document commits or
     // the frame stops loading, as it does for a response that is no page, such
@@ -2201,6 +2218,17 @@ const watchDocument = (page: Page) =>
           documentRequests.set(item.params.requestId, item.params.loaderId)
         }
         return
+      }
+      // A frame swapped into another process, as one that goes to another site is, stays the page's.
+      if (item.method === "Page.frameDetached") {
+        if (item.params.reason === "remove") frameResponses.delete(item.params.frameId)
+        return
+      }
+      if (
+        item.method === "Network.responseReceived" && item.params.type === "Document" &&
+        item.params.frameId !== undefined && item.params.frameId !== frame.id
+      ) {
+        frameResponses.set(item.params.frameId, item.params.response)
       }
       if (item.method === "Network.loadingFailed") {
         const loaderId = documentRequests.get(item.params.requestId)
@@ -2316,6 +2344,13 @@ const watchDocument = (page: Page) =>
        * since a crashed renderer answers nothing.
        */
       crashed,
+      /**
+       * The response the latest document of `frameId`, a frame below the
+       * main one, came with, as the page's network reported it, at once and
+       * with no command; none when it reported none, as for a document no
+       * response brought, or a frame that has gone.
+       */
+      frameResponse: (frameId: PageDomain.FrameId): Network.Response | undefined => frameResponses.get(frameId),
       /**
        * How many documents the main frame has committed since the page was
        * first watched, as their events have told so far, at once and with no
@@ -2437,6 +2472,108 @@ export const readDocument = Effect.fn("Page.readDocument")(
     return yield* new DocumentKeptChanging({ message: "The document kept changing while it was read" })
   }
 )
+
+/**
+ * How much of the viewport's width and of its height a frame must be drawn
+ * over to fill the page, as a frame does that a page shows in place of its
+ * own: nine tenths, which leaves room for the margin a body keeps by default
+ * and a scroll bar.
+ */
+export const fillsThePageAt = 0.9
+
+/** The document of a frame that fills the page, as `readFillingFrame` reads it. */
+export interface FillingFrame {
+  /** Its address, as the browser gives it: `about:blank` for one a script wrote. */
+  readonly url: string
+  readonly html: string
+  /**
+   * The response it came with, when the page's network reported one for the
+   * frame at the same address (`CurrentDocument`'s `frameResponse`).
+   */
+  readonly response: Network.Response | undefined
+}
+
+/**
+ * The document of the one frame the page's current document holds, when
+ * that frame fills the page: the document holds a single `<iframe>` or
+ * `<frame>`, drawn, and not hidden by `visibility`, over at least
+ * `fillsThePageAt` of the viewport's width and of its height, and holding a
+ * document of the web, not the browser's own error page, which the browser
+ * shows for a frame it could not load. None otherwise, and none when
+ * `read`, the document `readDocument` read, is no longer the page's, at the
+ * same revision, once the frame is read.
+ *
+ * A frame in the page's renderer process, as one of the page's own site
+ * usually is, is read through the page; one in a process of its own, as one
+ * of another site or a sandboxed one is, through its own target, which
+ * `frameTarget` gives by the frame's id, none when it has none. A frame whose
+ * target has gone by then, or whose document a command no longer names, as
+ * when the frame went on to another document, is none too. Its HTML is read
+ * as `content` reads the page's, up to `maxHtmlBytes` as `contentWithin`
+ * does, through the DOM domain alone, so no script runs in the page or the
+ * frame. Whether the rest of the page draws anything is the caller's to
+ * judge, from the page's HTML.
+ */
+export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
+  page: Page,
+  current: CurrentDocument,
+  read: { readonly loaderId: Network.LoaderId | undefined; readonly revision: number },
+  frameTarget: (frameId: PageDomain.FrameId) => Effect.Effect<Channel | undefined>,
+  { maxHtmlBytes }: { readonly maxHtmlBytes?: BodyBytes } = {}
+) {
+  const frame = Effect.gen(function*() {
+    const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+    const { nodeIds } = yield* page.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: "iframe, frame" })
+    const [nodeId] = nodeIds
+    if (nodeId === undefined || nodeIds.length > 1) return undefined
+    const box = yield* shownBox(page, nodeId)
+    if (Option.isNone(box)) return undefined
+    const { cssLayoutViewport: viewport } = yield* page.send("Page.getLayoutMetrics")
+    const { left, top, right, bottom } = boundsOf(box.value.border)
+    const width = Math.min(right, viewport.clientWidth) - Math.max(left, 0)
+    const height = Math.min(bottom, viewport.clientHeight) - Math.max(top, 0)
+    if (width < viewport.clientWidth * fillsThePageAt || height < viewport.clientHeight * fillsThePageAt) {
+      return undefined
+    }
+    const { node } = yield* page.send("DOM.describeNode", { nodeId })
+    if (node.frameId === undefined) return undefined
+    const { contentDocument } = node
+    if (contentDocument !== undefined) {
+      const url = contentDocument.documentURL ?? ""
+      if (!isFramed(url)) return undefined
+      const html = yield* outerHtmlWithin(page, { backendNodeId: contentDocument.backendNodeId }, maxHtmlBytes)
+      return { frameId: node.frameId, url, html }
+    }
+    const target = yield* frameTarget(node.frameId)
+    if (target === undefined) return undefined
+    const { root: frameRoot } = yield* target.send("DOM.getDocument", { depth: 0 })
+    const url = frameRoot.documentURL ?? ""
+    if (!isFramed(url)) return undefined
+    return {
+      frameId: node.frameId,
+      url,
+      html: yield* outerHtmlWithin(target, { nodeId: frameRoot.nodeId }, maxHtmlBytes)
+    }
+  }).pipe(
+    // A frame or a document that went while it was read is none.
+    Effect.catchTags({ CdpProtocolError: () => Effect.undefined, CdpTargetGone: () => Effect.undefined })
+  )
+  const found = yield* Effect.raceFirst(frame, current.crashed)
+  const after = yield* current()
+  if (found === undefined || after.loaderId !== read.loaderId || after.revision !== read.revision) {
+    return Option.none<FillingFrame>()
+  }
+  const response = current.frameResponse(found.frameId)
+  return Option.some<FillingFrame>({
+    url: found.url,
+    html: found.html,
+    response: response?.url === found.url ? response : undefined
+  })
+})
+
+// Whether a frame's document is one a site or its script made: one of the web, or a blank one a script wrote into,
+// and not the browser's own error page.
+const isFramed = (url: string): boolean => isWebUrl(url) || url === "about:blank" || url === "about:srcdoc"
 
 /**
  * Counts in `sent`, by request id, how many times the request of each of

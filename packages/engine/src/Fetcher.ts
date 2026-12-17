@@ -3108,6 +3108,12 @@ interface OpenedPage {
    * actions.
    */
   readonly inputBegan?: () => boolean
+  /**
+   * The target of the page's frame `frameId`, which runs in a renderer
+   * process apart from the page's, as a frame of another site does; none
+   * for any other frame (`Session`'s `targets`).
+   */
+  readonly frameTarget: (frameId: string) => Effect.Effect<Targets.Target | undefined>
 }
 
 /** What `pauseBeforeJudging` reads of the page's document. */
@@ -3717,7 +3723,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
 
   /**
    * Reads the page's current document and judges it: for a PDF, the HTML
-   * made of the text of its body, which `bodies` read as it arrived. A
+   * made of the text of its body, which `bodies` read as it arrived. A page
+   * whose body draws nothing but one frame (`PageSignals.onlyAFrame`), as
+   * large as the page (`Page.readFillingFrame`), shows its reader the frame's
+   * document, so that document is judged and rendered in its place, at its
+   * own address, with the status and headers of its own response when the
+   * page's network reported it, and the page's otherwise; a frame a script
+   * wrote, at no address of its own, is read at the page's. The page's
+   * document is judged when its frame cannot be read, as when it went
+   * meanwhile. A
    * document the browser could not load, as when a page replaces itself with
    * an unreachable one, fails with the browser's reason. A read the browser
    * holds past a command's limit is made again (`HeldRead.untilAnswered`),
@@ -3725,7 +3739,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * that used up its time.
    */
   const judged = Effect.fn("Fetcher.judged")(
-    function*(request: FetchRequest, { bodies, inputBegan, page, snapshot }: OpenedPage, keep: KeepRead) {
+    function*(
+      request: FetchRequest,
+      { bodies, frameTarget, inputBegan, page, snapshot }: OpenedPage,
+      keep: KeepRead
+    ) {
       const { drawnSizes, html, navigation } = yield* HeldRead.untilAnswered(
         readJudged(page, snapshot, maxHtmlAnswerBytes)
       )
@@ -3746,13 +3764,20 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const pdf = Page.showsPdf(navigation)
       const source = { html: pdf ? yield* pdfHtmlOf(navigation, bodies) : html, url: navigation.url }
       const askedFor = askedForAPage(response.mimeType, inputBegan?.() === true ? undefined : request.url)
-      return {
-        navigation,
-        response,
-        pdf,
-        drawnSizes,
-        ...yield* keep(inspect(source, askedFor, response, "headless", drawnSizes))
-      }
+      // The page's document, or the frame's that fills it, read while the page's parse is kept, which is small
+      // when the page draws only a frame.
+      const judgedRead = Effect.gen(function*() {
+        const read = yield* inspect(source, askedFor, response, "headless", drawnSizes)
+        if (pdf || !read.inspected.signals.onlyAFrame) return read
+        const frame = yield* HeldRead.untilAnswered(
+          Page.readFillingFrame(page, snapshot, navigation, frameTarget, { maxHtmlBytes: maxHtmlAnswerBytes })
+        )
+        if (Option.isNone(frame)) return read
+        const { html: frameHtml, response: frameResponse, url: frameUrl } = frame.value
+        const shown = { html: frameHtml, url: webUrlOf(frameUrl) ?? navigation.url }
+        return yield* inspect(shown, askedFor, frameResponse ?? response, "headless", drawnSizes)
+      })
+      return { navigation, response, pdf, drawnSizes, ...yield* keep(judgedRead) }
     }
   )
 
@@ -4794,7 +4819,22 @@ export const make = Effect.fn("Fetcher.make")(function*(
               })
             )
           )
-          return { page, snapshot, bodies, end, navigation, ready, actions, responded: watched.responded }
+          const frameTarget = (frameId: string) =>
+            Effect.map(
+              session.targets,
+              (targets) => targets.find((target) => target.type === "iframe" && target.targetId === frameId)
+            )
+          return {
+            page,
+            snapshot,
+            bodies,
+            frameTarget,
+            end,
+            navigation,
+            ready,
+            actions,
+            responded: watched.responded
+          }
         }),
         browserLost(session, snapshot)
       )

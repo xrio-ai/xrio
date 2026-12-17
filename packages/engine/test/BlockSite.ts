@@ -397,6 +397,39 @@ export const checkInAFrame = (framePath: string, onPassed: string) =>
 // two seconds, long after the page's own requests have ended.
 const frameCheck = { path: "/check-in-a-frame", body: passingCheckPage(2000) }
 
+// The documents the block site serves for frames alone, by path, each with its status: a refusal that says so, and
+// one served with 403 whose words name no refusal, as a site's refusal in a frame may be, with only an incident's
+// number.
+const frameDocuments: Readonly<Record<string, readonly [number, string]>> = {
+  "/refusal-frame": [
+    403,
+    page("<h1>Access denied</h1><p>You may not see this page.</p>", "<title>Access denied</title>")
+  ],
+  "/unexplained-refusal-frame": [403, page("<p>The request was not completed. Incident number 4412-0907.</p>")]
+}
+
+/**
+ * A page whose body holds only a frame as large as the page, which shows
+ * `framePath`'s document, with a fallback for a browser without frames that
+ * says the request failed, as a page that serves its refusal in a frame
+ * holds.
+ */
+const fillingFramePage = (framePath: string) =>
+  `<!DOCTYPE html><html style="height: 100%"><head></head><body style="margin: 0; height: 100%">` +
+  `<iframe id="main-frame" src="${framePath}" frameborder="0" width="100%" height="100%">The request failed. ` +
+  `Incident number 4412-0907</iframe></body></html>`
+
+/**
+ * The same with the frame's document on another site, localhost beside the
+ * site's 127.0.0.1, which the browser runs in a process of its own, named
+ * by a script as the page is read.
+ */
+const fillingFrameElsewherePage = (framePath: string) =>
+  `<!DOCTYPE html><html style="height: 100%"><head></head><body style="margin: 0; height: 100%">` +
+  `<iframe id="main-frame" frameborder="0" width="100%" height="100%"></iframe><script>` +
+  `document.getElementById("main-frame").src = location.origin.replace("127.0.0.1", "localhost") + "${framePath}"` +
+  `</script></body></html>`
+
 // A site's own sign-in page, long enough and leading on to the rest of the site.
 const signInPage = page(
   `<h1>Sign in</h1><form><input name="email" type="email"><input name="password" type="password">` +
@@ -867,6 +900,40 @@ export const blockPages: ReadonlyArray<BlockPage> = [
       )
   },
   {
+    path: "/refused-in-a-frame",
+    about: "a page whose body holds only a frame as large as the page, whose document refuses the page with 403",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 200, fillingFramePage("/refusal-frame"))
+  },
+  {
+    path: "/refused-in-a-frame-elsewhere",
+    about:
+      "a page whose body holds only a frame as large as the page, from another site, whose document is served with 403 and names no refusal",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 200, fillingFrameElsewherePage("/unexplained-refusal-frame"))
+  },
+  {
+    path: "/article-with-a-frame",
+    about: "the site's own article with a frame in it, whose document refuses the page with 403",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page(
+          `${rivers}<iframe src="/refusal-frame" width="100%" height="2000"></iframe>`,
+          "<title>Rivers</title>"
+        )
+      )
+  },
+  {
+    path: "/small-frame",
+    about: "a page whose body holds only a small frame, whose document refuses the page with 403",
+    expected: { _tag: "Result", status: 200, verdict: "empty" },
+    answer: (response) =>
+      send(response, 200, page("<iframe src=\"/refusal-frame\" width=\"300\" height=\"150\"></iframe>"))
+  },
+  {
     path: "/sign-in-with-a-captcha",
     about: "an ordinary sign-in page with a CAPTCHA, served",
     expected: { _tag: "Result", status: 200, verdict: "ok" },
@@ -898,8 +965,11 @@ export const makeBlockSite = Effect.gen(function*() {
   const server = createServer((request, response) => {
     const path = request.url ?? ""
     const found = blockPages.find((candidate) => candidate.path === path)
+    const frameDocument = frameDocuments[path]
     const status = path === frameCheck.path
       ? send(response, 200, frameCheck.body)
+      : frameDocument !== undefined
+      ? send(response, ...frameDocument)
       : found === undefined
       ? send(response, 404, page("<p>Not found.</p>"))
       : found.answer(response, request.headers.cookie ?? "")

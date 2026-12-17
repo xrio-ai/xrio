@@ -218,7 +218,21 @@ export const PageSignals = Schema.Struct({
    * - English only: a page that says it failed in other words, or in another
    *   language, names none.
    */
-  namesAnError: Schema.Boolean
+  namesAnError: Schema.Boolean,
+  /**
+   * Whether the page's body draws nothing but one frame: it holds a single
+   * `<iframe>`, and no text a browser draws outside it (as `characters`
+   * reads text, so not the fallback the frame holds for a browser without
+   * frames), nor an element that draws something without text: an image, a
+   * drawing, a canvas, a formula, a video, a sound, an embedded object or
+   * plugin, or a form's field or button, but for a hidden field. A site
+   * serves a page so whose document is the frame's, as a refusal in a frame
+   * as large as the page is. Read from the HTML alone: whether the frame is
+   * drawn, and how large, is the browser's to tell. Its limits are
+   * `characters`': text a page hides in a way this does not know, as a style
+   * does, counts, and an element hidden so counts too.
+   */
+  onlyAFrame: Schema.Boolean
 })
 export type PageSignals = typeof PageSignals.Type
 
@@ -313,6 +327,39 @@ const notDrawnNames: ReadonlySet<string> = new Set([
   "annotation",
   "annotation-xml"
 ])
+
+// The elements that draw something of their own without text, which a body that draws only a frame holds none of.
+const drawnWithoutText: ReadonlySet<string> = new Set([
+  "img",
+  "picture",
+  "svg",
+  "canvas",
+  "math",
+  "video",
+  "audio",
+  "object",
+  "embed",
+  "input",
+  "button",
+  "select",
+  "textarea"
+])
+
+/**
+ * Whether `body` draws nothing but one frame, as `PageSignals.onlyAFrame`
+ * reads it, `drawn` being the text under it a browser draws. Its elements
+ * are walked only for a body that draws no text, so a page with any is read
+ * at no further cost.
+ */
+const drawsOnlyAFrame = (body: Element, drawn: ReadonlyArray<Text>): boolean => {
+  if (drawn.some((text) => text.data.trim() !== "")) return false
+  const elements = shownUnder(body).filter(isElement)
+  return elements.filter((element) => element.localName === "iframe").length === 1 &&
+    !elements.some((element) =>
+      drawnWithoutText.has(element.localName) &&
+      !(element.localName === "input" && element.getAttribute("type")?.toLowerCase() === "hidden")
+    )
+}
 
 /** A page's title and the text under `root` that a browser draws, as `pageTextOf` reads them. */
 interface PageText {
@@ -771,6 +818,7 @@ export const signalsOf = (document: Document): PageSignals => {
     // Text nodes are read with a space between them, so a word in the
     // unhidden text is in one node, which the page's text also holds: a page
     // whose text has no word a phrase ends in names no error.
-    namesAnError: errorPhraseEnds.test(text) && errorPhrases.test(statedTextOf(unhiddenTextsUnder(document)))
+    namesAnError: errorPhraseEnds.test(text) && errorPhrases.test(statedTextOf(unhiddenTextsUnder(document))),
+    onlyAFrame: drawsOnlyAFrame(body, pageText.drawn)
   }
 }
