@@ -161,9 +161,10 @@ const caseLimit = onWindows ? 180_000 : 60_000
 
 /**
  * The time a case has that serves the library's rebuilt, which on Windows the
- * first such case makes (`archiveOf`): `caseLimit`, and 60 s more there,
- * about 5 times the slowest green time measured for making one archive, the
- * four made before the tests having taken at most 42 s together.
+ * first such case makes (`archiveOf`): `caseLimit`, and 60 s more there. No
+ * archive's making was timed alone: the four made before the tests took at
+ * most 42 s together at their slowest green time on a hosted runner, 10.5 s
+ * an archive on average, of which 60 s is about 5 times, an estimate.
  */
 const rebuildCaseLimit = caseLimit + (onWindows ? 60_000 : 0)
 

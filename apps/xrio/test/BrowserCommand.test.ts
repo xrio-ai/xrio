@@ -4813,11 +4813,25 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         const browser = win32.join(parent, "chrome.exe")
         yield* windowsProgram(browser, windowsBrowserScript(later))
         assert.strictEqual(yield* BrowserBuilds.versionOf(browser), later)
-        // A program that starts and never answers, as one that is no browser, says no version within the limit.
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    // A program to make and one read: with the case below, which was one with it, 16.5 s at their slowest green time
+    // measured on a hosted runner.
+    { timeout: 120_000 }
+  )
+
+  // On the live clock, as the program's start is waited for on it.
+  it.live(
+    "says no version for a program that starts and never answers, as one that is no browser, within the limit",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
         const silent = win32.join(parent, "silent.exe")
         yield* windowsProgram(silent, "setInterval(() => {}, 1_000)\n")
         assert.include((yield* Effect.flip(versionWithin10s(silent))).message, "does not say its version")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    // A program to make and a read of 10 s: with the case above, which was one with it, 16.5 s at their slowest green
+    // time measured on a hosted runner.
     { timeout: 120_000 }
   )
 
