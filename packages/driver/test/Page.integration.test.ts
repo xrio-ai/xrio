@@ -71,6 +71,46 @@ const textOf = (response: Option.Option<Page.HeldResponse>): string =>
   Option.isSome(response) ? Buffer.from(response.value.body).toString("utf8") : ""
 
 layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
+  it.effect.skipIf(executablePath === undefined)(
+    "reads the document of a frame that fills the page, with its own response",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const snapshot = yield* Page.observeDocument(page)
+        yield* Page.navigate(page, `${server.origin}/filling-frame-shell`, { maxWait })
+        const { navigation } = yield* Page.readDocument(page, snapshot)
+        const found = yield* Page.readFillingFrame(page, snapshot, navigation, () => Effect.undefined)
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.strictEqual(found.frame.url, `${server.origin}/filling-frame`)
+        assert.strictEqual(found.frame.requested, `${server.origin}/filling-frame`)
+        assert.include(found.frame.html, "The frame's own document")
+        assert.strictEqual(found.frame.response?.status, 403)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads a page that went on to another document while its filling frame was read as moved on",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const snapshot = yield* Page.observeDocument(page)
+        yield* Page.navigate(page, `${server.origin}/filling-frame-elsewhere`, { maxWait })
+        const { navigation } = yield* Page.readDocument(page, snapshot)
+        // The frame, of another site, is asked for through its target, by when the page has gone on to the article.
+        let asked = 0
+        const found = yield* Page.readFillingFrame(page, snapshot, navigation, () =>
+          Effect.gen(function*() {
+            asked++
+            yield* Effect.orDie(Page.navigate(page, `${server.origin}/filling-frame-article`, { maxWait }))
+            return undefined
+          }))
+        assert.deepStrictEqual([asked, found._tag], [1, "MovedOn"])
+      })
+  )
+
   it.effect.skipIf(executablePath === undefined)("loads a page and reads its HTML", () =>
     Effect.gen(function*() {
       const server = yield* makeTestServer

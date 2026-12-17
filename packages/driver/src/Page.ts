@@ -2188,8 +2188,12 @@ const watchDocument = (page: Page) =>
     const documentRequests = new Map<Network.RequestId, Network.LoaderId>()
     const failures = new Map<Network.LoaderId, string>()
     // The latest document response of each of the page's frames below the
-    // main one that the page's network reports, by the frame, until it goes.
-    const frameResponses = new Map<PageDomain.FrameId, Network.Response>()
+    // main one that the page's network reports, with the loader of the
+    // document it brought, by the frame, until it goes.
+    const frameResponses = new Map<
+      PageDomain.FrameId,
+      { readonly loaderId: Network.LoaderId; readonly response: Network.Response }
+    >()
     // From the page's request to take the main frame to another document, as a
     // click on a link or a form's submission makes, until a document commits or
     // the frame stops loading, as it does for a response that is no page, such
@@ -2228,7 +2232,7 @@ const watchDocument = (page: Page) =>
         item.method === "Network.responseReceived" && item.params.type === "Document" &&
         item.params.frameId !== undefined && item.params.frameId !== frame.id
       ) {
-        frameResponses.set(item.params.frameId, item.params.response)
+        frameResponses.set(item.params.frameId, { loaderId: item.params.loaderId, response: item.params.response })
       }
       if (item.method === "Network.loadingFailed") {
         const loaderId = documentRequests.get(item.params.requestId)
@@ -2345,12 +2349,17 @@ const watchDocument = (page: Page) =>
        */
       crashed,
       /**
-       * The response the latest document of `frameId`, a frame below the
-       * main one, came with, as the page's network reported it, at once and
-       * with no command; none when it reported none, as for a document no
-       * response brought, or a frame that has gone.
+       * The response the document of `frameId`, a frame below the main one,
+       * that `loaderId` loaded came with, as the page's network reported it,
+       * at once and with no command: so the document the frame holds now,
+       * whatever address it has given itself since, as with
+       * `history.replaceState`. None when the network reported none for that
+       * document, as for one no response brought, or a frame that has gone.
        */
-      frameResponse: (frameId: PageDomain.FrameId): Network.Response | undefined => frameResponses.get(frameId),
+      frameResponse: (frameId: PageDomain.FrameId, loaderId: Network.LoaderId): Network.Response | undefined => {
+        const latest = frameResponses.get(frameId)
+        return latest?.loaderId === loaderId ? latest.response : undefined
+      },
       /**
        * How many documents the main frame has committed since the page was
        * first watched, as their events have told so far, at once and with no
@@ -2474,45 +2483,75 @@ export const readDocument = Effect.fn("Page.readDocument")(
 )
 
 /**
- * How much of the viewport's width and of its height a frame must be drawn
- * over to fill the page, as a frame does that a page shows in place of its
- * own: nine tenths, which leaves room for the margin a body keeps by default
- * and a scroll bar.
+ * Where across the viewport a frame must show to fill the page, as a share
+ * of the viewport's width and of its height: at each of these, both ways,
+ * nine points from near one corner to near the other. At a twentieth of
+ * each side from its edges, they leave room for the margin a body keeps by
+ * default and a scroll bar.
  */
-export const fillsThePageAt = 0.9
+const fillPoints = [0.05, 0.5, 0.95]
 
 /** The document of a frame that fills the page, as `readFillingFrame` reads it. */
 export interface FillingFrame {
-  /** Its address, as the browser gives it: `about:blank` for one a script wrote. */
+  /** Its address, as the browser gives it: `about:blank` for one a script wrote, `about:srcdoc` for a `srcdoc`. */
   readonly url: string
+  /**
+   * The address its links are read against, as the browser gives it: a
+   * `<base>`'s of its own, or, for a frame a script wrote or a `srcdoc`, the
+   * page's.
+   */
+  readonly baseUrl: string | undefined
+  /**
+   * The address the page asked the frame for: its owner element's `src`,
+   * read against the page's base URL; none for one without a `src`, as a
+   * `srcdoc` or one a script wrote. The frame's document is at another when
+   * the site led the frame on from there, by a redirect or by replacing it.
+   */
+  readonly requested: string | undefined
   readonly html: string
   /**
-   * The response it came with, when the page's network reported one for the
-   * frame at the same address (`CurrentDocument`'s `frameResponse`).
+   * The response its document came with, as the page's network reported it
+   * for the frame's current document, by the document's loader
+   * (`CurrentDocument`'s `frameResponse`); none when it reported none, as
+   * for a document no response brought.
    */
   readonly response: Network.Response | undefined
 }
 
 /**
- * The document of the one frame the page's current document holds, when
- * that frame fills the page: the document holds a single `<iframe>` or
- * `<frame>`, drawn, and not hidden by `visibility`, over at least
- * `fillsThePageAt` of the viewport's width and of its height, and holding a
- * document of the web, not the browser's own error page, which the browser
- * shows for a frame it could not load. None otherwise, and none when
- * `read`, the document `readDocument` read, is no longer the page's, at the
- * same revision, once the frame is read.
+ * What `readFillingFrame` found: the frame's document; no frame that fills
+ * the page; or a page that went on to another document while it read, whose
+ * new document is the caller's to read again.
+ */
+export type FillingFrameRead =
+  | { readonly _tag: "Read"; readonly frame: FillingFrame }
+  | { readonly _tag: "None" }
+  | { readonly _tag: "MovedOn" }
+
+/**
+ * The document of the frame that fills the page, when one does: the
+ * browser's own hit test (`DOM.getNodeForLocation`), at nine points across
+ * the viewport (`fillPoints`), finds the same frame, a child of the page's
+ * main frame, at each, so that a frame the page clips, covers or hides, or
+ * that is smaller than the viewport, does not fill it, and one inside a
+ * shadow root does. The frame holds a document of the web or one a script
+ * wrote, not the browser's own error page, which the browser shows for a
+ * frame it could not load. `None` otherwise. `MovedOn` when `read`, the
+ * document `readDocument` read, is no longer the page's, at the same
+ * revision, once the frame is read, whatever was found.
  *
  * A frame in the page's renderer process, as one of the page's own site
  * usually is, is read through the page; one in a process of its own, as one
  * of another site or a sandboxed one is, through its own target, which
- * `frameTarget` gives by the frame's id, none when it has none. A frame whose
- * target has gone by then, or whose document a command no longer names, as
- * when the frame went on to another document, is none too. Its HTML is read
- * as `content` reads the page's, up to `maxHtmlBytes` as `contentWithin`
- * does, through the DOM domain alone, so no script runs in the page or the
- * frame. Whether the rest of the page draws anything is the caller's to
- * judge, from the page's HTML.
+ * `frameTarget` gives by the frame's id, `None` when it has none. A frame
+ * whose target has gone by then, or whose document a command no longer
+ * names, as when the frame went on to another document, is `None` too. Its
+ * HTML is read as `content` reads the page's, up to `maxHtmlBytes` as
+ * `contentWithin` does, through the DOM domain; the viewport's size comes
+ * from `Page.getLayoutMetrics`, and the frame's current document's loader
+ * from `Page.getFrameTree`. The `Runtime` domain stays off, and no script
+ * runs in the page or the frame. Whether the rest of the page draws
+ * anything is the caller's to judge, from the page's HTML.
  */
 export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
   page: Page,
@@ -2522,54 +2561,91 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
   { maxHtmlBytes }: { readonly maxHtmlBytes?: BodyBytes } = {}
 ) {
   const frame = Effect.gen(function*() {
-    const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
-    const { nodeIds } = yield* page.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: "iframe, frame" })
-    const [nodeId] = nodeIds
-    if (nodeId === undefined || nodeIds.length > 1) return undefined
-    const box = yield* shownBox(page, nodeId)
-    if (Option.isNone(box)) return undefined
+    const { frameTree } = yield* page.send("Page.getFrameTree")
+    const mainId = frameTree.frame.id
     const { cssLayoutViewport: viewport } = yield* page.send("Page.getLayoutMetrics")
-    const { left, top, right, bottom } = boundsOf(box.value.border)
-    const width = Math.min(right, viewport.clientWidth) - Math.max(left, 0)
-    const height = Math.min(bottom, viewport.clientHeight) - Math.max(top, 0)
-    if (width < viewport.clientWidth * fillsThePageAt || height < viewport.clientHeight * fillsThePageAt) {
-      return undefined
+    // The child of the main frame each point shows, by the frame it hit into, or the frame's owner it hit.
+    let frameId: PageDomain.FrameId | undefined
+    for (const across of fillPoints) {
+      for (const down of fillPoints) {
+        const hit = yield* page.send("DOM.getNodeForLocation", {
+          x: Math.floor(viewport.clientWidth * across),
+          y: Math.floor(viewport.clientHeight * down),
+          ignorePointerEventsNone: true
+        })
+        const shown = hit.frameId === mainId
+          ? (yield* page.send("DOM.describeNode", { backendNodeId: hit.backendNodeId })).node.frameId
+          : childHolding(frameTree, hit.frameId)
+        if (shown === undefined || shown === mainId || (frameId !== undefined && shown !== frameId)) {
+          return undefined
+        }
+        frameId = shown
+      }
     }
-    const { node } = yield* page.send("DOM.describeNode", { nodeId })
-    if (node.frameId === undefined) return undefined
+    if (frameId === undefined) return undefined
+    const { backendNodeId } = yield* page.send("DOM.getFrameOwner", { frameId })
+    const { node } = yield* page.send("DOM.describeNode", { backendNodeId })
+    const src = attributeOf(node, "src")
+    const requested = src === undefined || src.trim() === ""
+      ? undefined
+      : URL.parse(src.trim(), (yield* page.send("DOM.getDocument", { depth: 0 })).root.baseURL)?.href
     const { contentDocument } = node
     if (contentDocument !== undefined) {
       const url = contentDocument.documentURL ?? ""
       if (!isFramed(url)) return undefined
       const html = yield* outerHtmlWithin(page, { backendNodeId: contentDocument.backendNodeId }, maxHtmlBytes)
-      return { frameId: node.frameId, url, html }
+      const loaderId = frameIn(frameTree, frameId)?.loaderId
+      return { frameId, loaderId, url, baseUrl: contentDocument.baseURL, requested, html }
     }
-    const target = yield* frameTarget(node.frameId)
+    const target = yield* frameTarget(frameId)
     if (target === undefined) return undefined
-    const { root: frameRoot } = yield* target.send("DOM.getDocument", { depth: 0 })
-    const url = frameRoot.documentURL ?? ""
+    const { root } = yield* target.send("DOM.getDocument", { depth: 0 })
+    const url = root.documentURL ?? ""
     if (!isFramed(url)) return undefined
-    return {
-      frameId: node.frameId,
-      url,
-      html: yield* outerHtmlWithin(target, { nodeId: frameRoot.nodeId }, maxHtmlBytes)
-    }
+    const html = yield* outerHtmlWithin(target, { nodeId: root.nodeId }, maxHtmlBytes)
+    const loaderId = (yield* target.send("Page.getFrameTree")).frameTree.frame.loaderId
+    return { frameId, loaderId, url, baseUrl: root.baseURL, requested, html }
   }).pipe(
-    // A frame or a document that went while it was read is none.
+    // A frame or a document that went while it was read, or a point that shows no node, is none.
     Effect.catchTags({ CdpProtocolError: () => Effect.undefined, CdpTargetGone: () => Effect.undefined })
   )
   const found = yield* Effect.raceFirst(frame, current.crashed)
   const after = yield* current()
-  if (found === undefined || after.loaderId !== read.loaderId || after.revision !== read.revision) {
-    return Option.none<FillingFrame>()
+  if (after.loaderId !== read.loaderId || after.revision !== read.revision) {
+    return { _tag: "MovedOn" } satisfies FillingFrameRead as FillingFrameRead
   }
-  const response = current.frameResponse(found.frameId)
-  return Option.some<FillingFrame>({
-    url: found.url,
-    html: found.html,
-    response: response?.url === found.url ? response : undefined
-  })
+  if (found === undefined) return { _tag: "None" } satisfies FillingFrameRead as FillingFrameRead
+  const { baseUrl, frameId, html, loaderId, requested, url } = found
+  return {
+    _tag: "Read",
+    frame: {
+      url,
+      baseUrl,
+      requested,
+      html,
+      response: loaderId === undefined ? undefined : current.frameResponse(frameId, loaderId)
+    }
+  } satisfies FillingFrameRead as FillingFrameRead
 })
+
+/** The frame `frameId` in `tree`, wherever it is in it. */
+const frameIn = (tree: PageDomain.FrameTree, frameId: PageDomain.FrameId): PageDomain.Frame | undefined =>
+  tree.frame.id === frameId
+    ? tree.frame
+    : (tree.childFrames ?? []).map((child) => frameIn(child, frameId)).find((frame) => frame !== undefined)
+
+/** The child of `tree`'s frame whose frames hold `frameId`, itself included; none when none does. */
+const childHolding = (tree: PageDomain.FrameTree, frameId: PageDomain.FrameId): PageDomain.FrameId | undefined =>
+  (tree.childFrames ?? []).find((child) => frameIn(child, frameId) !== undefined)?.frame.id
+
+/** The value of a node's attribute `name`, as the DOM domain describes it; none when it has none. */
+const attributeOf = (node: DOM.Node, name: string): string | undefined => {
+  const attributes = node.attributes ?? []
+  for (let at = 0; at + 1 < attributes.length; at += 2) {
+    if (attributes[at] === name) return attributes[at + 1]
+  }
+  return undefined
+}
 
 // Whether a frame's document is one a site or its script made: one of the web, or a blank one a script wrote into,
 // and not the browser's own error page.

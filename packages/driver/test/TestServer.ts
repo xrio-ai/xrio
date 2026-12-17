@@ -826,6 +826,11 @@ const inputXhtml = `<?xml version="1.0" encoding="UTF-8"?>
 </body></html>`
 
 /** The pages every integration test can use. */
+/** A page that shows only a frame as large as the viewport, whose address `source`, a script's expression, gives. */
+const fillingFrame = (source: string) =>
+  `<iframe id="filling" style="position: fixed; inset: 0; width: 100%; height: 100%; border: 0"></iframe>` +
+  `<script>document.getElementById("filling").src = ${source}</script>`
+
 const route = (records: Records) => (request: IncomingMessage, response: ServerResponse) => {
   const target = request.url ?? "/"
   records.received.push(target)
@@ -900,6 +905,20 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
       return send(response, 200, input)
     case "/input-frame":
       return send(response, 200, inputFrame)
+    // A page that shows only a frame as large as the viewport: of its own site, or, named by its script, of another,
+    // localhost beside 127.0.0.1, which the browser runs in a process of its own.
+    case "/filling-frame-shell":
+      return send(response, 200, fillingFrame("\"/filling-frame\""))
+    case "/filling-frame-elsewhere":
+      return send(
+        response,
+        200,
+        fillingFrame("location.origin.replace(\"127.0.0.1\", \"localhost\") + \"/filling-frame\"")
+      )
+    case "/filling-frame":
+      return send(response, 403, "<p id=\"marker\">The frame's own document</p>")
+    case "/filling-frame-article":
+      return send(response, 200, "<h1>The article the shell held</h1>")
     case "/input-scrolling":
       return send(response, 200, inputScrolling)
     case "/input-scrolling-more":

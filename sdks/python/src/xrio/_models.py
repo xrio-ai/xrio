@@ -242,7 +242,7 @@ class SelectorCondition(_Request):
 
 
 class TextCondition(_Request):
-    """Wait for a text, as written, within the page's text."""
+    """Wait for a text, as written, within the text of the page's own document, not its frames'."""
 
     type: Literal["text"] = "text"
     """The condition's kind."""

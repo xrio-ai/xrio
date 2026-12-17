@@ -3094,6 +3094,14 @@ const readJudged = (page: Page.Page, snapshot: Page.CurrentDocument, maxHtmlByte
     maxHtmlBytes
   })
 
+/**
+ * How many times `judged` reads a page that draws only a frame and goes on
+ * to another document while its frame is read, as `Page.readDocument` reads
+ * a page that changes: enough for a shell that sends itself on to the page
+ * it holds, and few enough that one that never settles is judged at once.
+ */
+const fillingFrameReads = 3
+
 /** A page a `headless` attempt opened: what follows its document, and what reads its PDFs' bodies. */
 interface OpenedPage {
   readonly page: Page.Page
@@ -3723,16 +3731,29 @@ export const make = Effect.fn("Fetcher.make")(function*(
 
   /**
    * Reads the page's current document and judges it: for a PDF, the HTML
-   * made of the text of its body, which `bodies` read as it arrived. A page
-   * whose body draws nothing but one frame (`PageSignals.onlyAFrame`), as
-   * large as the page (`Page.readFillingFrame`), shows its reader the frame's
-   * document, so that document is judged and rendered in its place, at its
-   * own address, with the status and headers of its own response when the
-   * page's network reported it, and the page's otherwise; a frame a script
-   * wrote, at no address of its own, is read at the page's. The page's
-   * document is judged when its frame cannot be read, as when it went
-   * meanwhile. A
-   * document the browser could not load, as when a page replaces itself with
+   * made of the text of its body, which `bodies` read as it arrived.
+   *
+   * A page whose body draws nothing but one frame (`PageSignals.onlyAFrame`)
+   * that fills the viewport (`Page.readFillingFrame`) shows its reader the
+   * frame's document, so that document is judged and rendered in its place:
+   * - at its own address, or, for a frame a script wrote or a `srcdoc`, at
+   *   its base URL, the page's, against which its links are read;
+   * - with its own response's status and headers when the page's network
+   *   reported them, and the page's otherwise; but with the page's when the
+   *   page's status refuses it (`Verdict.refusesBy`) and the frame's does
+   *   not, as a refusal does that shows its notice in a frame;
+   * - as asked for at its owner element's `src`, so that only a frame the
+   *   site led on from there, by a redirect or by replacing it, is read as
+   *   one the site sent its visitor to (`Verdict.Attempt`'s `askedFor`); a
+   *   frame with no `src`, or once the caller's input has begun, as asked
+   *   for nowhere.
+   *
+   * A page that went on to another document while its frame was read is read
+   * again, up to `fillingFrameReads` times, after which the document read
+   * last is judged as it is. The page's own document is judged when its frame
+   * cannot be read, as when the frame went meanwhile.
+   *
+   * A document the browser could not load, as when a page replaces itself with
    * an unreachable one, fails with the browser's reason. A read the browser
    * holds past a command's limit is made again (`HeldRead.untilAnswered`),
    * until the request's time ends the Fetch with `Timeout`, as for any page
@@ -3744,40 +3765,55 @@ export const make = Effect.fn("Fetcher.make")(function*(
       { bodies, frameTarget, inputBegan, page, snapshot }: OpenedPage,
       keep: KeepRead
     ) {
-      const { drawnSizes, html, navigation } = yield* HeldRead.untilAnswered(
-        readJudged(page, snapshot, maxHtmlAnswerBytes)
-      )
-      const { networkError, response } = navigation
-      if (networkError !== undefined) {
-        return yield* new NavigationFailed({
-          message: `${UrlNaming.named(navigation.url)} could not be loaded: ${errorName(networkError)}`,
-          reason: errorName(networkError)
-        })
-      }
-      if (response === undefined) {
-        return yield* new Internal({
-          message: `${
-            UrlNaming.named(request.url)
-          } went on to a document without an HTTP response, such as a blank page`
-        })
-      }
-      const pdf = Page.showsPdf(navigation)
-      const source = { html: pdf ? yield* pdfHtmlOf(navigation, bodies) : html, url: navigation.url }
-      const askedFor = askedForAPage(response.mimeType, inputBegan?.() === true ? undefined : request.url)
-      // The page's document, or the frame's that fills it, read while the page's parse is kept, which is small
-      // when the page draws only a frame.
-      const judgedRead = Effect.gen(function*() {
-        const read = yield* inspect(source, askedFor, response, "headless", drawnSizes)
-        if (pdf || !read.inspected.signals.onlyAFrame) return read
-        const frame = yield* HeldRead.untilAnswered(
-          Page.readFillingFrame(page, snapshot, navigation, frameTarget, { maxHtmlBytes: maxHtmlAnswerBytes })
+      for (let reads = 1;; reads++) {
+        const { drawnSizes, html, navigation } = yield* HeldRead.untilAnswered(
+          readJudged(page, snapshot, maxHtmlAnswerBytes)
         )
-        if (Option.isNone(frame)) return read
-        const { html: frameHtml, response: frameResponse, url: frameUrl } = frame.value
-        const shown = { html: frameHtml, url: webUrlOf(frameUrl) ?? navigation.url }
-        return yield* inspect(shown, askedFor, frameResponse ?? response, "headless", drawnSizes)
-      })
-      return { navigation, response, pdf, drawnSizes, ...yield* keep(judgedRead) }
+        const { networkError, response } = navigation
+        if (networkError !== undefined) {
+          return yield* new NavigationFailed({
+            message: `${UrlNaming.named(navigation.url)} could not be loaded: ${errorName(networkError)}`,
+            reason: errorName(networkError)
+          })
+        }
+        if (response === undefined) {
+          return yield* new Internal({
+            message: `${
+              UrlNaming.named(request.url)
+            } went on to a document without an HTTP response, such as a blank page`
+          })
+        }
+        const pdf = Page.showsPdf(navigation)
+        const source = { html: pdf ? yield* pdfHtmlOf(navigation, bodies) : html, url: navigation.url }
+        const inputHasBegun = inputBegan?.() === true
+        // The page's document, or the frame's that fills it, read while the page's parse is kept, which is small
+        // when the page draws only a frame; none when the page went on meanwhile, to be read again.
+        const judgedRead = Effect.gen(function*() {
+          const read = yield* inspect(
+            source,
+            askedForAPage(response.mimeType, inputHasBegun ? undefined : request.url),
+            response,
+            "headless",
+            drawnSizes
+          )
+          if (pdf || !read.inspected.signals.onlyAFrame) return read
+          const found = yield* HeldRead.untilAnswered(
+            Page.readFillingFrame(page, snapshot, navigation, frameTarget, { maxHtmlBytes: maxHtmlAnswerBytes })
+          )
+          if (found._tag === "MovedOn") return reads < fillingFrameReads ? undefined : read
+          if (found._tag === "None") return read
+          const { frame } = found
+          const shown = {
+            html: frame.html,
+            url: webUrlOf(frame.url) ?? webUrlOf(frame.baseUrl ?? "") ?? navigation.url
+          }
+          const own = frame.response ?? response
+          const judgedBy = Verdict.refusesBy(response.status) && !Verdict.refusesBy(own.status) ? response : own
+          return yield* inspect(shown, inputHasBegun ? undefined : frame.requested, judgedBy, "headless", drawnSizes)
+        })
+        const judgedNow = yield* keep(judgedRead)
+        if (judgedNow !== undefined) return { navigation, response, pdf, drawnSizes, ...judgedNow }
+      }
     }
   )
 
