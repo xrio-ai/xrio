@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { icacls } from "@xrio-ai/engine/test/Icacls"
+import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
 import { listen } from "@xrio-ai/engine/test/Servers"
 import { Effect, FileSystem, Option, Schema, Tracer } from "effect"
 import { execFileSync } from "node:child_process"
@@ -248,7 +249,7 @@ const installed = (
   writeFileSync(join(tools, "npm-cli.cjs"), npmStandIn)
   writeFileSync(
     join(tools, "npm.json"),
-    JSON.stringify({ globalPrefix: realpathSync(globalPrefix), refuse: npm.refuse === true, cache })
+    JSON.stringify({ globalPrefix: realpathSync.native(globalPrefix), refuse: npm.refuse === true, cache })
   )
   const pinFile = join(folder, "pinned-build.json")
   writeFileSync(pinFile, JSON.stringify(pinOf("159.0.8154.59")))
@@ -259,7 +260,7 @@ const installed = (
   const updateTools: Tools = { packageRoot, node: process.execPath, npm: join(tools, "npm-cli.cjs") }
   const events = () => eventsIn(log)
   return {
-    prefix: realpathSync(prefix),
+    prefix: realpathSync.native(prefix),
     cache,
     home,
     project,
@@ -325,7 +326,7 @@ const globalLauncher = (prefix: string) =>
   process.platform === "win32" ? join(prefix, "xrio.cmd") : join(prefix, "bin", "xrio")
 
 /** The install script's `bin/xrio` in `folder`, as `installed` makes it, as a command names it. */
-const scriptLauncher = (folder: string) => quoted(join(realpathSync(folder), "xrio-home", "bin", "xrio"))
+const scriptLauncher = (folder: string) => quoted(join(realpathSync.native(folder), "xrio-home", "bin", "xrio"))
 
 /**
  * Skill files' calls as `xrio skill install` makes them, but for the file at
@@ -561,8 +562,7 @@ describe("xrio update", () => {
     () =>
       Effect.gen(function*() {
         const folder = yield* scratch
-        const directory = join(folder, "state")
-        mkdirSync(directory, { mode: 0o700 })
+        const directory = yield* openedStateDirectory
         const at = installed(folder, "script")
         const { holder, received } = yield* standIn(directory, engineAnswer)
         const cacache = join(at.cache, "_cacache")
@@ -590,8 +590,8 @@ describe("xrio update", () => {
   it.live("stops the Engine running on the state directory before npm installs, and says so", () =>
     Effect.gen(function*() {
       const folder = yield* scratch
-      const directory = join(folder, "state")
-      mkdirSync(directory, { mode: 0o700 })
+      // Made as Storage makes one, a private folder on Windows, where a stand-in Engine may hold it.
+      const directory = yield* openedStateDirectory
       const at = installed(folder, "script")
       const { holder } = yield* standIn(directory, engineAnswer)
       const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
@@ -608,8 +608,8 @@ describe("xrio update", () => {
   it.live("updates nothing where the Engine cannot be stopped, and says why", () =>
     Effect.gen(function*() {
       const folder = yield* scratch
-      const directory = join(folder, "state")
-      mkdirSync(directory, { mode: 0o700 })
+      // Made as Storage makes one, a private folder on Windows, where a stand-in Engine may hold it.
+      const directory = yield* openedStateDirectory
       const at = installed(folder, "script")
       // An Engine that proves itself and refuses to stop.
       yield* standIn(directory, (asked) =>
