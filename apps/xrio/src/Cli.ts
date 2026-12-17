@@ -13,7 +13,9 @@ import { checkNodeRelease } from "./NodeRelease.ts"
 import {
   ArgumentsCut,
   argumentsCut,
+  booleanWords,
   cleanedJsonLine,
+  CommandLine,
   jsonLogger,
   valueCut,
   withFormatCharactersEscaped
@@ -44,7 +46,8 @@ const subcommands = {
   config: () => import("./ConfigCommand.ts").then((module) => module.configCommand),
   browser: () => import("./BrowserCommand.ts").then((module) => module.browserCommand),
   key: () => import("./KeyCommand.ts").then((module) => module.keyCommand),
-  skill: () => import("./SkillCommand.ts").then((module) => module.skillCommand)
+  skill: () => import("./SkillCommand.ts").then((module) => module.skillCommand),
+  update: () => import("./UpdateCommand.ts").then((module) => module.updateCommand)
 }
 
 type SubcommandName = keyof typeof subcommands
@@ -140,13 +143,6 @@ const firstAction = (args: ReadonlyArray<string>) => {
   const given = new Set(flagNames(args))
   return actions.find(({ names }) => names.some((name) => given.has(name)))?.action
 }
-
-/**
- * The words Effect 4.1.4's parser takes as a Boolean flag's value when one
- * follows the flag: its schemas `TrueLiterals` and `FalseLiterals`, which
- * it marks internal and leaves out of its type declarations.
- */
-const booleanWords: ReadonlySet<string> = new Set(["true", "yes", "on", "1", "y", "false", "no", "off", "0", "n"])
 
 /**
  * The names of Effect's own Boolean flags, help, the version and the wizard,
@@ -372,6 +368,7 @@ export const running = <A, R>(args: ReadonlyArray<string>, program: Effect.Effec
       Effect.provideService(Console.Console, cleaningConsole),
       Option.isSome(prompting) ? Effect.provideService(Terminal.Terminal, prompting.value) : (effect) => effect,
       Effect.provideService(ArgumentsCut, cut),
+      Effect.provideService(CommandLine, args),
       Effect.provideService(CliOutput.Presenter, presenterCutting(cut, withholds(args))),
       Effect.provide(Logger.layer([logger]))
     )

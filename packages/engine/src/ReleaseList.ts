@@ -1098,9 +1098,13 @@ export const fullySignedLength = (text: string): number => Buffer.byteLength(ser
 /** How long the list may take to answer by default, and again to send its answer. */
 export const defaultMaxWait: Duration.Input = "30 seconds"
 
-/** The whole body of `response`, failing past `maxBytes`. */
-const bodyOf = (response: IncomingMessage, maxBytes: number) =>
-  Effect.callback<Buffer, ReleaseUnavailable>((resume) => {
+/**
+ * The whole body of `response`, failing past `maxBytes`: for a release
+ * list, and for the npm registry's answers `xrio update` reads, through
+ * `openDownload`.
+ */
+export const bodyOf = Effect.fn("ReleaseList.bodyOf")(function*(response: IncomingMessage, maxBytes: number) {
+  return yield* Effect.callback<Buffer, ReleaseUnavailable>((resume) => {
     const chunks: Array<Buffer> = []
     let length = 0
     response.on("data", (chunk: Buffer) => {
@@ -1116,6 +1120,7 @@ const bodyOf = (response: IncomingMessage, maxBytes: number) =>
     response.on("error", (error) => resume(Effect.fail(unavailable(error.message))))
     return Effect.sync(() => response.destroy())
   })
+})
 
 /**
  * Reads the release list at `url`, within `maxWait`, the default if not

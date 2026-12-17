@@ -523,6 +523,7 @@ const examples: ReadonlyArray<Example> = [
   { commands: [["xrio", "playbook", "show", "example.com"]] },
   { commands: [["xrio", "playbook", "reset", "example.com"]] },
   { commands: [["xrio", "status"], ["xrio", "stop"]], joined: "&&" },
+  { commands: [["xrio", "update", "--check"]] },
   { commands: [["xrio", "mcp"]] },
   { commands: [["xrio", "key", "new", "<file>"]] },
   { commands: [["mkdir", "-m", "700", "~/xrio-keys"], ["xrio", "key", "new", "~/xrio-keys/server.key"]], joined: "&&" },

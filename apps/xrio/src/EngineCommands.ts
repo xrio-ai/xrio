@@ -27,6 +27,21 @@ const statusWait = Duration.seconds(10)
 const stopWait = Duration.seconds(60)
 
 /**
+ * Why a look on the state directory, or a stop of the Engine on it, ends the
+ * command that made it, in the words of its line, and the code it ends with:
+ * so that `xrio status` and `xrio stop` end with it as they say
+ * (`endingWith`), and `xrio update`, which stops the Engine before it
+ * changes anything, says it in its own way.
+ */
+export class Ending extends Schema.TaggedError<Ending>()("Ending", { message: Schema.String, code: Schema.Int }) {}
+
+const ending = (message: string, code: number) => Effect.fail(new Ending({ message, code }))
+
+/** `effect`, ended as `xrio status` and `xrio stop` end, with an `Ending`'s line on standard error and its code. */
+const endingWith = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.catchIf(effect, (error) => error instanceof Ending, (error) => endWith(error.message, error.code))
+
+/**
  * The state directory the settings name, as they name it: `lookWithin`
  * resolves it, without creating or changing it. The default build is not
  * resolved, as `status` and `stop` start no browser, so one that is refused
@@ -54,11 +69,11 @@ export const lookWithin = Effect.fn("EngineCommands.lookWithin")(function*(given
   const resolved = yield* Storage.findStateDirectory(given).pipe(
     Effect.map((opened) => ({ _tag: "Resolved" as const, opened })),
     Effect.timeoutOrElse({ duration: wait, orElse: () => Effect.succeed({ _tag: "Unresolved" as const }) }),
-    Effect.catch((error) => endWith(Lines.storageLine(error, "Find"), engineUnavailable))
+    Effect.catch((error) => ending(Lines.storageLine(error, "Find"), engineUnavailable))
   )
   if (resolved._tag === "Unresolved") return { opened: given, found: { _tag: "Unknown" } as const }
   if (resolved.opened === undefined) {
-    return yield* endWith(Lines.missingFolder(given), engineNotRunning)
+    return yield* ending(Lines.missingFolder(given), engineNotRunning)
   }
   const left = Math.max(deadline - (yield* SteadyClock.now), 1)
   return { opened: resolved.opened, found: yield* settled(resolved.opened, Duration.millis(left)) }
@@ -92,7 +107,7 @@ export const settled = Effect.fnUntraced(function*(stateDirectory: string, wait:
   while (true) {
     const left = Math.max(deadline - (yield* SteadyClock.now), 1)
     const found = yield* Finder.look(stateDirectory, Duration.millis(left)).pipe(
-      Effect.catch((error) => endWith(Lines.fileLine(error), engineUnavailable))
+      Effect.catch((error) => ending(Lines.fileLine(error), engineUnavailable))
     )
     learned = Finder.learnedAfter(learned, found)
     if (found._tag !== "Starting" || (yield* SteadyClock.now) + Duration.toMillis(Finder.lookEvery) >= deadline) {
@@ -237,6 +252,7 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
     // Each line cuts what it names by itself (`EngineLines`).
     const given = yield* stateDirectoryOf(input)
     return yield* lookWithin(given, statusWait).pipe(
+      endingWith,
       Effect.flatMap(({ found, opened }) => told(opened, found)),
       Effect.ensuring(writeLogFile(given).pipe(Effect.ignore))
     )
@@ -272,6 +288,67 @@ const told = Effect.fn("EngineCommands.told")(function*(opened: string, found: F
 })
 
 /**
+ * What `stopOn` did of the Engine on a state directory, with the line that
+ * says it: `Stopped`, once it saw the stop answered and the process end; or
+ * `NoneRunning`, where no Engine holds the state directory, or there is no
+ * such folder, or its process ended before it was asked to stop or once its
+ * stop could not be confirmed.
+ */
+export type Stopped =
+  | { readonly _tag: "Stopped"; readonly line: string }
+  | { readonly _tag: "NoneRunning"; readonly line: string }
+
+/**
+ * Stops the Engine on the state directory `given`, as `xrio stop` says,
+ * and gives what it did (`Stopped`); every other end of it, an Engine it
+ * could not stop or not tell of, fails with the line and code `xrio stop`
+ * ends with (`Ending`).
+ */
+export const stopOn = Effect.fn("EngineCommands.stopOn")(function*(given: string) {
+  const { opened, found } = yield* lookWithin(given, statusWait).pipe(
+    Effect.catchTag("Ending", (error) =>
+      // No folder there is no Engine running, as for `xrio status`.
+      error.code === engineNotRunning
+        ? Effect.succeed({ opened: given, found: { _tag: "Missing", line: error.message } as const })
+        : Effect.fail(error))
+  )
+  if (found._tag === "Missing") return { _tag: "NoneRunning", line: found.line } satisfies Stopped
+  if (found._tag === "None") return { _tag: "NoneRunning", line: Lines.noEngine(opened) } satisfies Stopped
+  if (found._tag === "Unknown") {
+    return yield* ending(Lines.notTold(opened, statusWait, { stop: true }), engineUnavailable)
+  }
+  if (found._tag === "NoLoopbackUrl") {
+    return yield* ending(Lines.atNoLoopbackUrl(opened, found.pid, { stop: true }), engineUnavailable)
+  }
+  if (found._tag === "Starting" && found.keyFile !== undefined) {
+    return yield* ending(Lines.fileLine(found.keyFile), engineUnavailable)
+  }
+  if (found._tag === "Starting") {
+    return yield* ending(Lines.notFoundWithin(opened, statusWait, { stop: true }), engineUnavailable)
+  }
+  const { pid } = found.engine
+  const asked = yield* askStop(found.engine)
+  // Given no challenge, the Engine was not asked to stop: one whose process has ended since the look is none.
+  if (asked._tag === "noChallenge") {
+    return (yield* hasEnded(found.engine))
+      ? { _tag: "NoneRunning", line: Lines.goneBeforeAsked(opened, pid) } satisfies Stopped
+      : yield* ending(Lines.noChallenge(opened, pid, asked.status), engineUnavailable)
+  }
+  if (asked._tag === "refused") return yield* ending(Lines.stopRefused(opened, pid, asked.status), engineUnavailable)
+  // Unconfirmed, whether it is stopping is not known: whether its process has ended since says what can be said,
+  // and one that has leaves no Engine running.
+  if (asked._tag === "unconfirmed") {
+    const ended = yield* hasEnded(found.engine)
+    const line = Lines.stopUnconfirmed(opened, pid, asked.status, ended)
+    return ended ? { _tag: "NoneRunning", line } satisfies Stopped : yield* ending(line, engineUnavailable)
+  }
+  const ended = yield* endsWithin(found.engine, stopWait)
+  if (ended === "endedLate") return yield* ending(Lines.endedLate(opened, pid, stopWait), engineUnavailable)
+  if (ended === "notEnded") return yield* ending(Lines.notSeenToEnd(opened, pid, stopWait), engineUnavailable)
+  return { _tag: "Stopped", line: Lines.stoppedLine(opened, pid) } satisfies Stopped
+})
+
+/**
  * `xrio stop`: asks the Engine on the state directory the settings name to
  * stop, by a request it answers itself (`POST /v1/engine/stop`), as Ctrl-C to
  * `xrio serve` stops it, once what listens at the URL its record gives has
@@ -299,44 +376,8 @@ const told = Effect.fn("EngineCommands.told")(function*(opened: string, found: F
 export const stopCommand = Command.make("stop", engineFlags, (input) =>
   Effect.gen(function*() {
     // Each line cuts what it names by itself (`EngineLines`).
-    const { opened, found } = yield* lookWithin(yield* stateDirectoryOf(input), statusWait)
-    if (found._tag === "None") return yield* endWith(Lines.noEngine(opened), engineNotRunning)
-    if (found._tag === "Unknown") {
-      return yield* endWith(Lines.notTold(opened, statusWait, { stop: true }), engineUnavailable)
-    }
-    if (found._tag === "NoLoopbackUrl") {
-      return yield* endWith(Lines.atNoLoopbackUrl(opened, found.pid, { stop: true }), engineUnavailable)
-    }
-    if (found._tag === "Starting" && found.keyFile !== undefined) {
-      return yield* endWith(Lines.fileLine(found.keyFile), engineUnavailable)
-    }
-    if (found._tag === "Starting") {
-      return yield* endWith(Lines.notFoundWithin(opened, statusWait, { stop: true }), engineUnavailable)
-    }
-    const { pid } = found.engine
-    const asked = yield* askStop(found.engine)
-    // Given no challenge, the Engine was not asked to stop: one whose process has ended since the look is none.
-    if (asked._tag === "noChallenge") {
-      return (yield* hasEnded(found.engine))
-        ? yield* endWith(Lines.goneBeforeAsked(opened, pid), engineNotRunning)
-        : yield* endWith(Lines.noChallenge(opened, pid, asked.status), engineUnavailable)
-    }
-    if (asked._tag === "refused") return yield* endWith(Lines.stopRefused(opened, pid, asked.status), engineUnavailable)
-    // Unconfirmed, whether it is stopping is not known: whether its process has ended since says what can be said,
-    // and one that has leaves no Engine running.
-    if (asked._tag === "unconfirmed") {
-      const ended = yield* hasEnded(found.engine)
-      return yield* endWith(
-        Lines.stopUnconfirmed(opened, pid, asked.status, ended),
-        ended ? engineNotRunning : engineUnavailable
-      )
-    }
-    const ending = yield* endsWithin(found.engine, stopWait)
-    if (ending === "endedLate") {
-      return yield* endWith(Lines.endedLate(opened, pid, stopWait), engineUnavailable)
-    }
-    if (ending === "notEnded") {
-      return yield* endWith(Lines.notSeenToEnd(opened, pid, stopWait), engineUnavailable)
-    }
-    return yield* writeOwnOutput(Lines.stoppedLine(opened, pid))
+    const stopped = yield* stopOn(yield* stateDirectoryOf(input)).pipe(endingWith)
+    return stopped._tag === "Stopped"
+      ? yield* writeOwnOutput(stopped.line)
+      : yield* endWith(stopped.line, engineNotRunning)
   })).pipe(Command.withDescription("Stop the Engine on the state directory, once it has closed its browsers"))

@@ -16,7 +16,7 @@ import {
   rename,
   unlink
 } from "node:fs/promises"
-import { win32 } from "node:path"
+import { join, win32 } from "node:path"
 import { fileURLToPath } from "node:url"
 import { isFullyQualifiedOn } from "xrio-contract"
 import { parse } from "yaml"
@@ -1015,6 +1015,41 @@ const whereFor = Effect.fn("SkillCommand.whereFor")(function*(tool: SkillTool, p
     ),
     Effect.map((base): Where => ({ base, parts }))
   )
+})
+
+/** A skill file `xrio update` writes again: its tool's, for this user, or for the project in the working directory. */
+export interface WrittenSkill {
+  readonly tool: SkillTool
+  readonly project: boolean
+}
+
+/**
+ * The skill files `xrio skill install` wrote and no one has changed since
+ * (`writtenUnchanged`), for each tool, this user's, in the home folder or
+ * for Claude Code in the folder `CLAUDE_CONFIG_DIR` names, and the
+ * project's in the working directory: those `xrio update` writes again
+ * from the new release, as `xrio skill install` would. Each is looked at as
+ * `xrio skill install` looks at it (`existingSkillFile`, or
+ * `existingOnWindows` on Windows), so that the files it writes again are
+ * those it would write: a file of this user's or root's, or on Windows of
+ * this user's, the system's or the administrators', which no other account
+ * may change. One whose place cannot be found or read is taken for none,
+ * and so are a link, a file of another user's, and one changed since, which
+ * it replaces only with `--force`.
+ */
+export const writtenSkills = Effect.fn("SkillCommand.writtenSkills")(function*() {
+  const { platform } = yield* Place
+  const places = skillTools.flatMap((tool) => [false, true].map((project): WrittenSkill => ({ tool, project })))
+  const found = yield* Effect.forEach(places, (place) =>
+    whereFor(place.tool, place.project).pipe(
+      Effect.flatMap(({ base, parts }) => {
+        const file = join(base, ...parts, skillFileName)
+        return platform === "win32" ? existingOnWindows(file) : existingSkillFile(file)
+      }),
+      Effect.map((existing) => existing._tag === "File" && writtenUnchanged(existing.text) ? [place] : []),
+      Effect.orElseSucceed((): ReadonlyArray<WrittenSkill> => [])
+    ))
+  return found.flat()
 })
 
 const skillFlags = {
