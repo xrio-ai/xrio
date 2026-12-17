@@ -851,6 +851,182 @@ describe("Content.render, how deep a page is searched for its main content", () 
     }))
 })
 
+describe("Content.render, a main content that is not what the page shows", () => {
+  it.effect("gives the whole page when Readability's pick is a sliver of it, as tooLittle", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.storeFront, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Free shipping on every order", "Canvas tote bag", "Pewter compass", "$29.00"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps a short article whose page shows little more, though a hidden menu holds far more text", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.shortArticleBesideMenu(true), ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "The tide came in slowly", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Coastal guide number", `${mode} ${format}`)
+        }
+        // Shown, the same menu holds the page's most text, and the page is read whole.
+        const shown = yield* mainContentOutcomes(render(Pages.shortArticleBesideMenu(false), ["text"], { mode }))
+        assert.deepStrictEqual(shown.outcomes, ["tooLittle"], mode)
+      }
+    }))
+
+  it.effect("keeps an article that holds a small dialog, its text counted once", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.articleHoldingDialog, ["text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        assert.include(rendered.value.text, "The tide came in slowly", mode)
+      }
+    }))
+
+  it.effect("keeps an article whose text a closed dialog repeats, as a hidden box of more", () =>
+    Effect.gen(function*() {
+      const repeated = `<dialog aria-hidden="true">${Pages.articleWith("", "").split("<article>")[1]}</dialog>`
+      const page = Pages.articleWith("Field notes", "").replace("</body>", `${repeated}</body>`)
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(page, ["text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+      }
+    }))
+
+  it.effect("keeps an article whose text a dialog shown over the page repeats", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.articleUnderRepeatingDialog, ["markdown"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        assert.notInclude(rendered.value.markdown, "About this page", mode)
+      }
+    }))
+
+  it.effect("keeps a short article beside a long menu in a closed dialog, and not beside the same dialog open", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const closed = yield* mainContentOutcomes(render(Pages.shortArticleBesideMenuDialog(false), ["text"], { mode }))
+        assert.deepStrictEqual(closed.outcomes, ["found"], mode)
+        assert.notInclude(closed.value.text, "Coastal guide number", mode)
+        const open = yield* mainContentOutcomes(render(Pages.shortArticleBesideMenuDialog(true), ["text"], { mode }))
+        assert.deepStrictEqual(open.outcomes, ["tooLittle"], mode)
+      }
+    }))
+
+  it.effect("reads an inline style as it finally shows an element, a later display overriding an earlier none", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const grids = yield* mainContentOutcomes(
+          render(Pages.storeFrontShownByLaterStyle, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(grids.outcomes, ["tooLittle"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(grids.value[format], "Pewter compass", `${mode} ${format}`)
+        }
+        const dialog = yield* mainContentOutcomes(
+          render(Pages.storeFrontUnderBareDialogShownByLaterStyle, ["markdown"], { mode })
+        )
+        assert.deepStrictEqual(dialog.outcomes, ["dialog"], mode)
+        assert.include(dialog.value.markdown, "Pewter compass", mode)
+      }
+    }))
+
+  it.effect("reads no dialog an inline style hides as the page's content, its display none important", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontUnderBareDialogHiddenImportantly, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Pewter compass", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("reads no closed dialog as the page's content, however long its paragraphs", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontWithClosedHelp, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Pewter compass", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps a short article beside a long menu folded in closed details, and not beside the same details open", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const closed = yield* mainContentOutcomes(render(Pages.shortArticleBesideFoldedMenu(false), ["text"], { mode }))
+        assert.deepStrictEqual(closed.outcomes, ["found"], mode)
+        assert.notInclude(closed.value.text, "Coastal guide number", mode)
+        const open = yield* mainContentOutcomes(render(Pages.shortArticleBesideFoldedMenu(true), ["text"], { mode }))
+        assert.deepStrictEqual(open.outcomes, ["tooLittle"], mode)
+      }
+    }))
+
+  it.effect("reads an inline style past its comments and past a declaration with no value, as a browser does", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        for (
+          const style of ["display:none; display:", "display: none; display: /* soon */", "/* hidden */ display: none"]
+        ) {
+          const hidden = yield* mainContentOutcomes(
+            render(Pages.shortArticleBesideStyledMenu(style), ["text"], { mode })
+          )
+          assert.deepStrictEqual(hidden.outcomes, ["found"], `${mode} ${style}`)
+        }
+        const shown = yield* mainContentOutcomes(
+          render(
+            Pages.shortArticleBesideStyledMenu("display: none; /* the grid is ready */ display: block"),
+            ["text"],
+            {
+              mode
+            }
+          )
+        )
+        assert.deepStrictEqual(shown.outcomes, ["tooLittle"], mode)
+      }
+    }))
+
+  it.effect("gives the whole page when Readability's pick is a dialog's text with no paragraph of its own", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontUnderBareDialog, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["dialog"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Pewter compass", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("gives the whole page when Readability's pick is a dialog over it, as dialog", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.storeFrontUnderDialog, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["dialog"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Canvas tote bag", "Pewter compass", "Analytical cookies tell us"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+        }
+      }
+    }))
+})
+
 // How many times `effect` copies a whole document, through linkedom's
 // `Document.prototype.cloneNode`, which a document's copy for the search for
 // its main content calls.

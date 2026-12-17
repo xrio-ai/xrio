@@ -6,7 +6,7 @@ import { clean, removeNoscript, removeTitles, unwrapNoscript } from "./Cleaning.
 import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { linksOf } from "./Links.ts"
-import { type MainContent, mainContentOf, removedHeadingOf } from "./MainContent.ts"
+import { type MainContent, mainContentOf, removedHeadingOf, shownTextLengthOf } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
 import {
   baseOf,
@@ -70,12 +70,14 @@ export type Rendered = typeof Rendered.Type
 /**
  * How Markdown and text found what to cover: the whole page as asked
  * (`fullPage`), or its main content, which was `found`, `notFound`, not looked
- * for in a page too large (`tooLarge`) or too deep (`tooDeep`) to search, or
- * `failed`, the reason given, so that they cover the whole page.
+ * for in a page too large (`tooLarge`) or too deep (`tooDeep`) to search,
+ * found but too little of the page (`tooLittle`) or a dialog over it
+ * (`dialog`), or `failed`, the reason given, so that they cover the whole
+ * page.
  */
 export const MainContentOutcome = Schema.Union([
   Schema.TaggedStruct("Outcome", {
-    outcome: Schema.Literals(["fullPage", "tooLarge", "tooDeep", "found", "notFound"])
+    outcome: Schema.Literals(["fullPage", "tooLarge", "tooDeep", "found", "notFound", "tooLittle", "dialog"])
   }),
   Schema.TaggedStruct("Failed", { reason: Schema.String })
 ])
@@ -113,8 +115,26 @@ const largestPageForMainContent = 5 * 1024 * 1024
 // 64 levels, among about 8,900 pages of 134 hosts.
 const deepestPageForMainContent = 128
 
-/** Markdown and text of the whole page, and why: none of the page was searched for its main content. */
-const wholePage = (outcome: "fullPage" | "tooLarge" | "tooDeep") =>
+// Readability's pick is taken for a page's main content only when it holds a
+// fair part of what the page shows. On a page that is no article, such as a
+// store's front page, a profile or a listing, it can pick a sliver: a
+// promotion, the links that skip to the content, one video's caption, from a
+// page of hundreds of products or posts. A pick shorter than this, in
+// characters of the text it shows, that is also less than this share of the
+// text the whole page shows (`shownTextLengthOf`, so that a menu the page
+// keeps hidden does not count) gives the whole page instead, as a reader who
+// asked for the page would rather have all of it than a sliver. Measured on
+// real pages of every kind, articles, documentation, forums, products and
+// listings: no article, documentation page or forum thread measured had a
+// pick so small, while the listings and store pages that did had most of
+// their own content outside it. An article shorter than this on a page that
+// shows more than four times as much, such as a news brief under long link
+// lists, is read whole too.
+const leastMainContentCharacters = 1_000
+const leastMainContentShare = 0.25
+
+/** Markdown and text of the whole page, and why: the page's main content was not searched for, or not taken. */
+const wholePage = (outcome: "fullPage" | "tooLarge" | "tooDeep" | "tooLittle" | "dialog") =>
   ({ main: undefined, outcome: { _tag: "Outcome", outcome } as const }) as const
 
 /**
@@ -225,25 +245,40 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
 })
 
 /**
- * The main content of a cleaned page, found in `copy`, or undefined when there
- * is none found, with how it went. `renderPage` searches no page larger than
- * `largestPageForMainContent` characters, or with an element deeper than
- * `deepestPageForMainContent`.
+ * What Markdown and text of `page` cover, given Readability's pick in it,
+ * `main`: the pick, or the whole page when there is none, when the pick is
+ * mostly a dialog's text, or when it holds too little of the page's, as
+ * `leastMainContentCharacters` says. The whole page's text is read only for
+ * a pick short enough to be too little.
+ */
+const coverOf = (main: MainContent | undefined, page: Document) => {
+  if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
+  if (main.fromDialog) return wholePage("dialog")
+  const length = shownTextLengthOf(main.element)
+  if (length < leastMainContentCharacters && length < leastMainContentShare * shownTextLengthOf(bodyOf(page))) {
+    return wholePage("tooLittle")
+  }
+  return { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
+}
+
+/**
+ * The main content of a cleaned page, `page`, found in `copy`, or undefined
+ * when there is none to take, with how it went, as `coverOf` says.
+ * `renderPage` searches no page larger than `largestPageForMainContent`
+ * characters, or with an element deeper than `deepestPageForMainContent`.
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
   copy: Document,
+  page: Document,
   base: URL,
   scriptsRan: boolean
 ) {
-  return yield* Effect.try({ try: () => mainContentOf(copy, base, { scriptsRan }), catch: unreadable }).pipe(
-    Effect.map((main) => ({
-      main,
-      outcome: { _tag: "Outcome", outcome: main === undefined ? "notFound" : "found" } as const
-    })),
-    Effect.catch((error) =>
-      Effect.succeed({ main: undefined, outcome: { _tag: "Failed", reason: error.reason } as const })
+  return yield* Effect.try({ try: () => coverOf(mainContentOf(copy, base, { scriptsRan }), page), catch: unreadable })
+    .pipe(
+      Effect.catch((error) =>
+        Effect.succeed({ main: undefined, outcome: { _tag: "Failed", reason: error.reason } as const })
+      )
     )
-  )
 })
 
 /** The page's URL, which must be an absolute http or https URL. */
@@ -385,7 +420,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     ? wholePage("tooLarge")
     : copy === undefined
     ? wholePage("tooDeep")
-    : yield* findMainContent(copy, base, scriptsRan)
+    : yield* findMainContent(copy, document, base, scriptsRan)
   const { main } = found
   const element = main?.element ?? bodyOf(document)
   const heading = main === undefined ? undefined : headingFor(document, main)

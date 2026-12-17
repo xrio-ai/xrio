@@ -1,18 +1,197 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
-import { appendAll, childrenOf, collapseWhiteSpace, isElement, isHtmlElement, titlesOf } from "./Parsing.ts"
+import {
+  appendAll,
+  childrenOf,
+  collapseWhiteSpace,
+  descendantsOf,
+  isElement,
+  isHtmlElement,
+  isText,
+  titlesOf
+} from "./Parsing.ts"
 
 /** A page's main content, and the title Readability found for it. */
 export interface MainContent {
   readonly element: Element
   readonly title: string | undefined
+  /**
+   * Whether most of its text is a dialog's, shown over the page, such as the
+   * page's cookie settings, which Readability can take for the page's
+   * content when they are its longest paragraphs.
+   */
+  readonly fromDialog: boolean
 }
 
 // Marks the page's own `<h1>`s, which Readability turns into `<h2>`s. It
 // carries attributes over when it changes a tag (`_setNodeTag` in
 // Readability.js), so the mark finds them again exactly.
 const topHeadingMark = "data-xrio-top-heading"
+
+// A comment in CSS, which a browser reads as nothing.
+const cssComment = /\/\*[\s\S]*?\*\//g
+
+/**
+ * The value an element's inline style gives `property`, in lower case, as a
+ * browser takes it: its comments read as nothing, and of its declarations
+ * of `property` that give a value, the last, unless an earlier one is
+ * `!important` and that one is not. A declaration with no value is one a
+ * browser drops. Undefined when the style gives none.
+ */
+const inlineValueOf = (element: Element, property: string): string | undefined => {
+  let value: string | undefined
+  let important = false
+  for (const declaration of (element.getAttribute("style") ?? "").replace(cssComment, " ").split(";")) {
+    const colon = declaration.indexOf(":")
+    if (colon === -1 || declaration.slice(0, colon).trim().toLowerCase() !== property) continue
+    const written = declaration.slice(colon + 1).trim().toLowerCase()
+    const isImportant = /!\s*important$/.test(written)
+    const given = written.replace(/!\s*important$/, "").trim()
+    if (given === "" || (important && !isImportant)) continue
+    value = given
+    important = isImportant
+  }
+  return value
+}
+
+/**
+ * Whether a node is an element a reader does not see, and with it everything
+ * inside it: one Readability leaves out of the main content as unseen
+ * (`_isProbablyVisible` in Readability.js), as it has the `hidden` attribute,
+ * `aria-hidden="true"`, or an inline style whose `display` is `none` or whose
+ * `visibility` is `hidden`, each read as the style finally gives it; or a
+ * `<dialog>` left closed, without `open`, as a browser keeps one until a
+ * script shows it.
+ */
+const isUnseen = (node: Node): boolean =>
+  isElement(node) && (
+    node.hasAttribute("hidden") ||
+    node.getAttribute("aria-hidden")?.trim().toLowerCase() === "true" ||
+    isHiddenByStyle(node) ||
+    (node.localName === "dialog" && !node.hasAttribute("open"))
+  )
+
+/**
+ * Whether a node is what a closed `<details>` keeps folded: any of its
+ * children but its `<summary>`, which a browser shows alone until the
+ * details are opened.
+ */
+const isFolded = (node: Node): boolean => {
+  const parent = node.parentElement
+  return parent !== null && parent.localName === "details" && !parent.hasAttribute("open") &&
+    !(isElement(node) && node.localName === "summary")
+}
+
+/** Whether a reader does not see a node: an element that is unseen (`isUnseen`), or what a closed `<details>` folds. */
+const isHidden = (node: Node): boolean => isUnseen(node) || isFolded(node)
+
+/**
+ * How long the text under `root` that a reader sees is: each text node's,
+ * its white space collapsed, outside what a reader does not see
+ * (`isHidden`), such as a menu a page keeps hidden or folded until it is
+ * opened.
+ */
+export const shownTextLengthOf = (root: Node): number =>
+  descendantsOf(root, isHidden).reduce(
+    (sum, node) => isText(node) ? sum + collapseWhiteSpace(node.data).length : sum,
+    0
+  )
+
+const dialogRoles: ReadonlySet<string> = new Set(["dialog", "alertdialog"])
+
+/**
+ * Whether an element is a dialog, as a page marks one: a `<dialog>`, an
+ * element whose roles, a list of words, name a dialog's, or one that says it
+ * is modal.
+ */
+const isDialog = (element: Element): boolean =>
+  element.localName === "dialog" ||
+  (element.getAttribute("role") ?? "").toLowerCase().split(/\s+/).some((role) => dialogRoles.has(role)) ||
+  element.getAttribute("aria-modal")?.trim().toLowerCase() === "true"
+
+/**
+ * Whether a reader sees `element`'s dialog: neither it nor an element around
+ * it is one a reader does not see (`isUnseen`), a closed `<dialog>`
+ * included. A page can keep closed dialogs that repeat its own text, as a
+ * store's "more" box repeats a product's description, and those are no
+ * dialog over the page.
+ */
+const isShownDialog = (element: Element): boolean => {
+  for (let node: Element | null = element; node !== null; node = node.parentElement) {
+    if (isUnseen(node)) return false
+  }
+  return true
+}
+
+// Wraps each piece of a shown dialog's text in a `<span>` with this mark, so
+// that the main content shows which of its text came from a dialog, and none
+// that only repeats it. Readability moves text into new paragraphs, puts a
+// paragraph in place of a block that holds only it, and may read the page
+// again from what linkedom writes, so neither an element of the dialog's nor
+// a text node itself need reach the content; a `<span>` is moved with its
+// text, and its attribute is written and read again with it.
+const dialogTextMark = "data-xrio-dialog-text"
+
+/**
+ * Whether an inline style hides an element, read as the style finally gives
+ * it (`inlineValueOf`): its `display` is `none` or its `visibility` is
+ * `hidden`.
+ */
+const isHiddenByStyle = (element: Element): boolean =>
+  inlineValueOf(element, "display") === "none" || inlineValueOf(element, "visibility") === "hidden"
+
+/**
+ * Removes from the copy Readability reads what a browser shows none of but
+ * Readability can still take for the page's content: a `<dialog>` left
+ * closed, without `open`, whose state Readability reads not at all, as a
+ * store's shipping help kept for later; and an element an inline style
+ * hides as the style finally gives it, which Readability can misread, as a
+ * cookie dialog hidden with `display: none !important` once answered. So the
+ * pick and the measure of what the page shows (`shownTextLengthOf`) agree on
+ * what is seen. An element hidden by its `hidden` or `aria-hidden`
+ * attribute is left to Readability, which reads those itself.
+ */
+const removeUnseenToReadability = (document: Document): void => {
+  for (const element of document.querySelectorAll("*")) {
+    if ((element.localName === "dialog" && !element.hasAttribute("open")) || isHiddenByStyle(element)) {
+      element.remove()
+    }
+  }
+}
+
+/** Wraps every text node of every dialog a reader sees in `document` in a marked `<span>`. */
+const markDialogText = (document: Document): void => {
+  const texts = [...document.querySelectorAll("*")]
+    .filter((element) => isDialog(element) && isShownDialog(element))
+    .flatMap((dialog) => descendantsOf(dialog, isHidden))
+    .filter((node): node is Text => isText(node) && node.data.trim() !== "" && isHtmlElement(node.parentElement))
+  for (const text of new Set(texts)) {
+    if (text.parentElement?.hasAttribute(dialogTextMark) === true) continue
+    const span = document.createElement("span")
+    span.setAttribute(dialogTextMark, "")
+    text.replaceWith(span)
+    span.append(text)
+  }
+}
+
+/**
+ * Whether more than half of the text of `content` came from dialogs, by the
+ * spans `markDialogText` wrapped it in, each text node counted once by its
+ * own length; then puts each such span's text back in its place.
+ */
+const isMostlyDialog = (content: Element): boolean => {
+  let total = 0
+  let fromDialogs = 0
+  for (const node of descendantsOf(content)) {
+    if (!isText(node)) continue
+    const length = collapseWhiteSpace(node.data).length
+    total += length
+    if (node.parentElement?.hasAttribute(dialogTextMark) === true) fromDialogs += length
+  }
+  for (const span of content.querySelectorAll(`[${dialogTextMark}]`)) span.replaceWith(...childrenOf(span))
+  return fromDialogs * 2 > total
+}
 
 /** Gives an element another tag, keeping its attributes, except the mark, and its children. */
 const retag = (element: Element, tag: string): void => {
@@ -124,7 +303,12 @@ const removeTextareas = (document: Document): void => {
  * main content unless an image comes just before it.
  *
  * First, the page's title goes alone into the `<head>`, and its textareas
- * go, as `putTitleAloneInHead` and `removeTextareas` say.
+ * go, as `putTitleAloneInHead` and `removeTextareas` say. Its closed
+ * dialogs and what an inline style hides go, as `removeUnseenToReadability`
+ * says, and the text of its shown
+ * dialogs is marked, as `markDialogText` says, so that the result says
+ * whether its text is mostly a dialog's (`fromDialog`); the marks are gone
+ * from the content returned.
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
@@ -142,14 +326,17 @@ export const mainContentOf = (
   putTitleAloneInHead(document)
   removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
+  removeUnseenToReadability(document)
+  markDialogText(document)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
   if (content === null || content === undefined || !isElement(content)) return undefined
+  const fromDialog = isMostlyDialog(content)
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
   const title = collapseWhiteSpace(article?.title ?? "")
-  return { element: content, title: title === "" ? undefined : title }
+  return { element: content, title: title === "" ? undefined : title, fromDialog }
 }
 
 const tokensOf = (text: string): Array<string> => text.toLowerCase().split(/\W+/).filter((token) => token !== "")
