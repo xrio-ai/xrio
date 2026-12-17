@@ -1028,26 +1028,25 @@ export interface WrittenSkill {
  * (`writtenUnchanged`), for each tool, this user's, in the home folder or
  * for Claude Code in the folder `CLAUDE_CONFIG_DIR` names, and the
  * project's in the working directory: those `xrio update` writes again
- * from the new release, as `xrio skill install` would. One whose place
- * cannot be found or read is taken for none, and so are one that is a link
- * and, but on Windows, one another user owns, which `xrio skill install`
- * refuses, and one changed since, which it replaces only with `--force`.
+ * from the new release, as `xrio skill install` would. Each is looked at as
+ * `xrio skill install` looks at it (`existingSkillFile`, or
+ * `existingOnWindows` on Windows), so that the files it writes again are
+ * those it would write: a file of this user's or root's, or on Windows of
+ * this user's, the system's or the administrators', which no other account
+ * may change. One whose place cannot be found or read is taken for none,
+ * and so are a link, a file of another user's, and one changed since, which
+ * it replaces only with `--force`.
  */
 export const writtenSkills = Effect.fn("SkillCommand.writtenSkills")(function*() {
   const { platform } = yield* Place
   const places = skillTools.flatMap((tool) => [false, true].map((project): WrittenSkill => ({ tool, project })))
   const found = yield* Effect.forEach(places, (place) =>
     whereFor(place.tool, place.project).pipe(
-      Effect.flatMap(({ base, parts }) =>
-        Effect.promise(async () => {
-          const file = join(base, ...parts, skillFileName)
-          const entry = await lstat(file).catch(() => undefined)
-          // A link, and a file of another user's, `xrio skill install` refuses; Windows judges an owner otherwise.
-          const own = entry?.isFile() === true && (platform === "win32" || entry.uid === process.getuid?.())
-          return own ? await readFile(file, "utf8").catch(() => undefined) : undefined
-        })
-      ),
-      Effect.map((text) => text !== undefined && writtenUnchanged(text) ? [place] : []),
+      Effect.flatMap(({ base, parts }) => {
+        const file = join(base, ...parts, skillFileName)
+        return platform === "win32" ? existingOnWindows(file) : existingSkillFile(file)
+      }),
+      Effect.map((existing) => existing._tag === "File" && writtenUnchanged(existing.text) ? [place] : []),
       Effect.orElseSucceed((): ReadonlyArray<WrittenSkill> => [])
     ))
   return found.flat()

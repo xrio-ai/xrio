@@ -3,21 +3,25 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { icacls } from "@xrio-ai/engine/test/Icacls"
 import { listen } from "@xrio-ai/engine/test/Servers"
 import { Effect, FileSystem, Option, Schema } from "effect"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
+import type { FileHandle } from "node:fs/promises"
 import { createServer } from "node:http"
 import type { Socket } from "node:net"
 import { join } from "node:path"
+import { vi } from "vitest"
 import { stoppedLine } from "../src/EngineLines.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineUnavailable, packageNotUpdated, usageError } from "../src/ExitCode.ts"
 import { npmFor, type Tools } from "../src/Installation.ts"
 import { fileInTar } from "../src/NpmRegistry.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
-import { stamped } from "../src/SkillCommand.ts"
+import { type PlacingCalls, SkillPlacing, stamped } from "../src/SkillCommand.ts"
+import { quoted } from "../src/UpdateCommand.ts"
 import { engineAnswer, standIn } from "./HeldEngine.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -302,6 +306,35 @@ const skillAt = (base: string, folder: ".claude" | ".agents", text: string) => {
 /** Each test's own folder, removed with its scope. */
 const scratch = Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped())
 
+/** A folder below the test's own whose path holds a space, so that a command that names it must quote it. */
+const spaced = Effect.map(scratch, (folder) => join(folder, "a folder"))
+
+/** The install script's `bin/xrio` in `folder`, as `installed` makes it, as a command names it. */
+const scriptLauncher = (folder: string) => quoted(join(realpathSync(folder), "xrio-home", "bin", "xrio"))
+
+/**
+ * Skill files' calls as `xrio skill install` makes them, but for the file at
+ * `file`, whose handle reads as root's: so that a file root owns, which a
+ * test cannot make unless it runs as root, is read as one.
+ */
+const rootOwned = (file: string): PlacingCalls => {
+  const live = SkillPlacing.defaultValue()
+  return {
+    ...live,
+    open: async (path, flags, mode) => {
+      const handle = await live.open(path, flags, mode)
+      if (path !== file) return handle
+      return new Proxy(handle, {
+        get: (target, key) => {
+          if (key === "stat") return async () => Object.assign(await target.stat(), { uid: 0 })
+          const value: unknown = Reflect.get(target, key)
+          return typeof value === "function" ? value.bind(target) : value
+        }
+      }) satisfies FileHandle
+    }
+  }
+}
+
 describe("xrio update", () => {
   it.live("says it is up to date where the registry's latest release is this one, and changes nothing", () =>
     Effect.gen(function*() {
@@ -392,9 +425,61 @@ describe("xrio update", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
-  it.live("changes nothing for an install it cannot tell, and says the commands to run", () =>
+  it.live("leaves a skill file larger than xrio skill install reads, which it refuses as one it did not write", () =>
     Effect.gen(function*() {
       const folder = yield* scratch
+      const at = installed(folder, "script")
+      // Stamped as xrio skill install stamps a file, but past the 1 MiB it reads of one.
+      skillAt(
+        at.home,
+        ".agents",
+        stamped(`---\nname: xrio\nmetadata:\n  written-by: xrio skill install\n---\n${"Use xrio.\n".repeat(110_000)}`)
+      )
+      const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
+      const ran = yield* update([], registry.address, at)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.deepStrictEqual(at.xrioCalls(), [["browser", "install"]])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live.skipIf(process.platform === "win32" || process.getuid === undefined || process.getuid() === 0)(
+    "writes again a skill file of root's that xrio skill install wrote, which xrio skill install accepts",
+    () =>
+      Effect.gen(function*() {
+        const folder = yield* scratch
+        const at = installed(folder, "script")
+        skillAt(at.home, ".agents", writtenSkill)
+        const file = join(at.home, ".agents", "skills", "xrio", "SKILL.md")
+        // The file, made by this user, taken for another's but by the handle xrio skill install reads it through,
+        // where it is root's.
+        const self = process.getuid?.() ?? 0
+        const getuid = vi.spyOn(process, "getuid").mockReturnValue(self + 1)
+        yield* Effect.addFinalizer(() => Effect.sync(() => getuid.mockRestore()))
+        const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
+        const ran = yield* update([], registry.address, at).pipe(Effect.provideService(SkillPlacing, rootOwned(file)))
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.deepStrictEqual(at.xrioCalls(), [["browser", "install"], ["skill", "install", "--tool", "codex"]])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.live.runIf(process.platform === "win32")(
+    "leaves a skill file another account owns, which xrio skill install refuses",
+    () =>
+      Effect.gen(function*() {
+        const folder = yield* scratch
+        const at = installed(folder, "script")
+        skillAt(at.home, ".agents", writtenSkill)
+        // Local Service's, another account.
+        icacls(join(at.home, ".agents", "skills", "xrio", "SKILL.md"), "/setowner", "*S-1-5-19")
+        const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
+        const ran = yield* update([], registry.address, at)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.deepStrictEqual(at.xrioCalls(), [["browser", "install"]])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.live("changes nothing for an install it cannot tell, and says the commands to run, the Engine's stop first", () =>
+    Effect.gen(function*() {
+      const folder = yield* spaced
       const at = installed(folder, "checkout")
       const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
       const state = join(folder, "state")
@@ -403,23 +488,25 @@ describe("xrio update", () => {
       assert.include(ran.stderr, "xrio cannot tell how it was installed")
       assert.include(
         ran.stderr,
-        "Nothing was changed: update it the way it was installed, as with npm install --global xrio-ai@0.3.0 or pnpm "
-          + `add --global xrio-ai@0.3.0, then run xrio browser install --state-directory ${state}`
+        `Nothing was changed: run xrio stop --state-directory ${quoted(state)}, where an Engine runs; then update it `
+          + "the way it was installed, as with npm install --global xrio-ai@0.3.0 or pnpm add --global xrio-ai@0.3.0; "
+          + `then run xrio browser install --state-directory ${quoted(state)}`
       )
       assert.deepStrictEqual(at.events(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("says the commands to run where npm is refused for permission, the browser's for this user", () =>
     Effect.gen(function*() {
-      const folder = yield* scratch
+      const folder = yield* spaced
       const at = installed(folder, "global", { refuse: true })
       const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
       const ran = yield* update([], registry.address, at)
       assert.strictEqual(ran.code, packageNotUpdated)
+      // The Engine stopped already: npm's command, then the browser's.
       assert.include(
         ran.stderr,
         "npm needs privileges this user lacks to install xrio-ai@0.3.0, so xrio was not updated: run, as a user who may "
-          + `write there, npm install --global --prefix ${at.prefix} --no-fund --no-audit --no-update-notifier `
+          + `write there, npm install --global --prefix ${quoted(at.prefix)} --no-fund --no-audit --no-update-notifier `
           + "--loglevel=error xrio-ai@0.3.0; then, as this user, xrio browser install"
       )
       assert.notInclude(ran.stderr, "sudo")
@@ -443,7 +530,11 @@ describe("xrio update", () => {
         const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
         const ran = yield* update([], registry.address, at)
         assert.strictEqual(ran.code, packageNotUpdated)
-        assert.include(ran.stderr, `as this user may not write in ${packages}, so xrio was not updated`)
+        assert.include(
+          ran.stderr,
+          `as this user may not write in ${packages}, so xrio was not updated: run, as this user, xrio stop, where an `
+            + "Engine runs; then, as a user who may write there, npm install --global"
+        )
         assert.deepStrictEqual(at.npmCalls(), [["prefix", "--global"], cacheAsked(at.prefix)])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
@@ -463,7 +554,15 @@ describe("xrio update", () => {
         const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
         const ran = yield* update([], registry.address, at, { XRIO_STATE_DIRECTORY: directory })
         assert.strictEqual(ran.code, packageNotUpdated)
-        assert.include(ran.stderr, `as this user may not write in ${cacache}, so xrio was not updated`)
+        // The Engine's stop first, then npm's command, then the browser's by the install script's own launcher.
+        assert.include(
+          ran.stderr,
+          `as this user may not write in ${cacache}, so xrio was not updated: run, as this user, `
+            + `${scriptLauncher(folder)} stop, where an Engine runs; then, as a user who may write there, `
+            + `${quoted(process.execPath)} ${quoted(at.updateTools.npm)} install --global `
+            + `--prefix ${quoted(at.prefix)} --no-fund --no-audit --no-update-notifier --loglevel=error xrio-ai@0.3.0; `
+            + `then, as this user, ${scriptLauncher(folder)} browser install`
+        )
         // Not asked to stop, and still running.
         assert.notInclude(received.map((request) => request.url), "/v1/engine/stop")
         assert.isNull(holder.child.exitCode)
@@ -594,17 +693,18 @@ describe("xrio update", () => {
 
   it.live("ends with the code of the new release's browser install where it fails, naming it with its settings", () =>
     Effect.gen(function*() {
-      const folder = yield* scratch
+      const folder = yield* spaced
       const at = installed(folder, "script")
       at.exitCodes({ "browser install": 1 })
       const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
       const browsers = join(folder, "browsers")
       const ran = yield* update(["--browser-directory", browsers], registry.address, at)
       assert.strictEqual(ran.code, 1)
+      // By the install script's own launcher, which npm updated, whatever xrio the shell finds first.
       assert.include(
         ran.stderr,
         "xrio was updated from 0.2.0 to 0.3.0, but xrio browser install exited with code 1, saying why above: run "
-          + `xrio browser install --browser-directory ${browsers} once that is fixed`
+          + `${scriptLauncher(folder)} browser install --browser-directory ${quoted(browsers)} once that is fixed`
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -624,7 +724,7 @@ describe("xrio update", () => {
 
   it.live("names the npx command for the new release where xrio runs through npx, and changes nothing", () =>
     Effect.gen(function*() {
-      const folder = yield* scratch
+      const folder = yield* spaced
       const at = installed(folder, "npx")
       const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
       const state = join(folder, "state")
@@ -632,8 +732,9 @@ describe("xrio update", () => {
       assert.strictEqual(ran.code, packageNotUpdated)
       assert.include(
         ran.stderr,
-        `this xrio runs through npx, which has nothing to update: run npx xrio-ai@0.3.0 browser install `
-          + `--state-directory ${state}, and name xrio-ai@0.3.0 in later npx commands`
+        `this xrio runs through npx, which has nothing to update: run npx xrio-ai@0.3.0 stop --state-directory `
+          + `${quoted(state)}, where an Engine runs; then npx xrio-ai@0.3.0 browser install --state-directory `
+          + `${quoted(state)}; and name xrio-ai@0.3.0 in later npx commands`
       )
       assert.deepStrictEqual(at.events(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

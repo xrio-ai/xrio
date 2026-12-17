@@ -191,6 +191,16 @@ export const installArguments = (
   what
 ]
 
+/**
+ * The command that runs the `xrio` of `installation`, as a person types it:
+ * the install script's `bin/xrio`, by its path, so that another `xrio` the
+ * shell finds first, as one npm installed globally, is not run in its place;
+ * otherwise `xrio`, as the shell finds it, for npm's global install and an
+ * install `xrio update` cannot tell.
+ */
+export const launcherOf = (installation: Installation) =>
+  installation._tag === "Script" ? join(installation.folder, "bin", "xrio") : "xrio"
+
 /** The system's codes for a folder this user may not write in. */
 const refusals: ReadonlySet<string> = new Set(["EACCES", "EPERM", "EROFS"])
 

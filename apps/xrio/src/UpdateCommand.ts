@@ -62,11 +62,11 @@ const forwarded = (args: ReadonlyArray<string>) => {
 }
 
 /** `word` as a POSIX shell reads it back: as it is where it holds nothing the shell reads, otherwise quoted. */
-const quoted = (word: string) => /^[\w./:@=+-]+$/u.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`
+export const quoted = (word: string) => /^[\w./:@=+-]+$/u.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`
 
-/** `xrio <command>` with `words` after it, as a person types it. */
-const xrioCommand = (command: string, words: ReadonlyArray<string>) =>
-  [`xrio ${command}`, ...words.map(quoted)].join(" ")
+/** `<launcher> <command>` with `words` after it, as a person types it: `launcher` is `xrio` where not given. */
+const xrioCommand = (command: string, words: ReadonlyArray<string>, launcher = "xrio") =>
+  [`${quoted(launcher)} ${command}`, ...words.map(quoted)].join(" ")
 
 /**
  * The npm command a person runs to install `version` for `installation`,
@@ -189,7 +189,9 @@ const reported = (report: Report, requestId: string) => writeOutput(jsonLine({ d
  * how `xrio` was installed (`Installation.find`); run through npx, it names
  * the npx command for the new release; where it cannot tell, or npm would write in a
  * folder this user may not (`Installation.unwritable`), it changes nothing:
- * it says the commands to run and ends with `packageNotUpdated`. Then it
+ * it says the commands to run, the Engine's stop first, each `xrio` command
+ * by the install script's own `bin/xrio` where it installed it
+ * (`Installation.launcherOf`), and ends with `packageNotUpdated`. Then it
  * stops the Engine on the state directory the settings name, as `xrio stop`
  * does (`EngineCommands.stopOn`), and says so, ending with `xrio stop`'s
  * code where it cannot; installs the package it verified with npm, as
@@ -303,31 +305,44 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
     )
   }
   const installation = yield* Installation.find(tools)
+  // The steps it says where it changed nothing start with the Engine's stop on the same state directory, so that no
+  // Engine of this release keeps serving it once the new one is installed.
   if (installation._tag === "Npx") {
+    const npx = (command: string) => xrioCommand(command, settingsWords).replace("xrio ", `npx ${target} `)
     return yield* fail(
       `xrio ${latest.version} is out, and this xrio runs through npx, which has nothing to update: run ${
-        xrioCommand("browser install", settingsWords).replace("xrio ", `npx ${target} `)
-      }, and name ${target} in later npx commands`,
+        npx("stop")
+      }, where an Engine runs; then ${npx("browser install")}; and name ${target} in later npx commands`,
       packageNotUpdated
     )
   }
+  const launcher = Installation.launcherOf(installation)
+  const stopCommand = xrioCommand("stop", settingsWords, launcher)
+  // Run by the launcher of this install, which npm updates in place.
+  const browserInstallHere = xrioCommand("browser install", settingsWords, launcher)
   if (installation._tag === "Unknown") {
     return yield* fail(
       `xrio ${latest.version} is out, and xrio cannot tell how it was installed: ${installation.why}. Nothing was `
-        + `changed: update it the way it was installed, as with npm install --global ${target} or pnpm add --global `
-        + `${target}, then run ${browserInstall}`,
+        + `changed: run ${stopCommand}, where an Engine runs; then update it the way it was installed, as with npm `
+        + `install --global ${target} or pnpm add --global ${target}; then run ${browserInstallHere}`,
       packageNotUpdated
     )
   }
-  // Where npm needs privileges this user lacks: npm's command for a user who has them, the browser's for this one.
-  const needsPrivileges = (why: string) =>
+  /**
+   * Where npm needs privileges this user lacks: npm's command for a user who
+   * has them, and the browser's for this one, after, where `running`, the
+   * Engine was not stopped, this user's stop of it.
+   */
+  const needsPrivileges = (why: string, running: boolean) =>
     fail(
-      `npm needs privileges this user lacks to install ${target}${why}, so xrio was not updated: run, as a user who `
-        + `may write there, ${npmCommand(installation, tools, latest.version)}; then, as this user, ${browserInstall}`,
+      `npm needs privileges this user lacks to install ${target}${why}, so xrio was not updated: run, ${
+        running ? `as this user, ${stopCommand}, where an Engine runs; then, ` : ""
+      }as a user who may write there, ${npmCommand(installation, tools, latest.version)}; then, as this user, `
+        + browserInstallHere,
       packageNotUpdated
     )
   const blocked = yield* Installation.unwritable(installation, tools)
-  if (blocked !== undefined) return yield* needsPrivileges(`, as this user may not write in ${blocked}`)
+  if (blocked !== undefined) return yield* needsPrivileges(`, as this user may not write in ${blocked}`, true)
   const { reads } = yield* readSettings(input.config, input.settings, { resolveDefault: false }).pipe(
     Effect.catch((problem) => refuse(problem.message))
   )
@@ -338,13 +353,13 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
   yield* say(`Installing ${target} with npm into ${installation.prefix}`)
   const npm = yield* installVerified(installation, tools, latest.version, packed)
   // npm names a folder it may not write in by the system's code.
-  if (npm.exitCode !== 0 && /\bE(?:ACCES|PERM)\b/u.test(npm.stderr)) return yield* needsPrivileges("")
+  if (npm.exitCode !== 0 && /\bE(?:ACCES|PERM)\b/u.test(npm.stderr)) return yield* needsPrivileges("", false)
   if (npm.exitCode !== 0) {
     const why = npm.stderr.trim().split("\n").slice(-3).join(" ").trim()
     return yield* fail(
       `npm could not install ${target}${why === "" ? "" : `: ${why}`}. Run ${
         npmCommand(installation, tools, latest.version)
-      }, then ${browserInstall}`,
+      }, then ${browserInstallHere}`,
       packageNotUpdated
     )
   }
@@ -356,11 +371,11 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
     Effect.catch((error) => fail(`npm did not install ${target}: ${error.message}`, packageNotUpdated))
   )
   const updatedWords = `xrio was updated from ${own.version} to ${latest.version}, but `
-  yield* runOrEnd(installed.entry, ["browser", "install", ...settingsWords], updatedWords, browserInstall)
+  yield* runOrEnd(installed.entry, ["browser", "install", ...settingsWords], updatedWords, browserInstallHere)
   const skillFiles = yield* SkillCommand.writtenSkills()
   for (const { project, tool } of skillFiles) {
     const args = ["skill", "install", "--tool", tool, ...(project ? ["--project"] : [])]
-    yield* runOrEnd(installed.entry, args, updatedWords, xrioCommand("skill install", args.slice(2)))
+    yield* runOrEnd(installed.entry, args, updatedWords, xrioCommand("skill install", args.slice(2), launcher))
   }
   const skillWords = skillFiles.map(({ project, tool }) => `${tool}${project ? "'s, for this project" : ""}`)
   return yield* finish(
