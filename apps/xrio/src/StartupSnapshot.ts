@@ -244,16 +244,22 @@ export const protectedFolder = (
  * last folder that is there protected (`protectedFrom`); only then is each
  * folder it lacks made, one at a time, 0700, and looked at (`look`, `lstat`)
  * before the next is made in it: a folder of the user's own, and no link.
- * Where the path is refused, nothing is made: no folder at a link's
- * destination, and none in a folder for caches another user may change,
- * which would keep that user from their own caches in it. None where any of
- * it does not hold.
+ * Folders are made only in one of the user's own: none in a folder for
+ * caches root or another account owns, as `/tmp`, sticky, which others
+ * share, where a folder of the user's would keep them from theirs. Where the
+ * path is refused, nothing is made: no folder at a link's destination, and
+ * none in a folder for caches another user may change, which would keep
+ * that user from their own caches in it. None where any of it does not
+ * hold.
  */
-const madeProtectedFolder = (folder: string, uid: number, look: (path: string) => Stats = lstatSync) => {
+export const madeProtectedFolder = (folder: string, uid: number, look: (path: string) => Stats = lstatSync) => {
   const reached = reachedThroughOwnLinks(folder, uid, look)
   if (reached === undefined || !protectedFrom(reached.at, uid, look)) return undefined
   // A `.` or `..` among the parts not there yet would have a folder made only to go up from it again: nothing is made.
   if (reached.missing.some((part) => part === "." || part === "..")) return undefined
+  // Folders to make are made in one of the user's own alone, not in one root or another account owns, as a shared
+  // folder for caches.
+  if (reached.missing.length > 0 && look(reached.at).uid !== uid) return undefined
   let at = reached.at
   for (const part of reached.missing) {
     const next = join(at, part)

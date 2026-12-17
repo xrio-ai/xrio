@@ -28,6 +28,7 @@ import {
   bundleFileName,
   keyFor,
   type Launch,
+  madeProtectedFolder,
   type Manifest,
   nameOf,
   protectedFolder,
@@ -444,6 +445,28 @@ describe("the startup snapshot's launch", () => {
       const env = { ...place.env, XDG_CACHE_HOME: link }
       assert.deepStrictEqual(run(place, ["--version"], { env }), { execs: [], builds: [] })
       assert.isFalse(existsSync(absent))
+    }
+  )
+
+  it.skipIf(windowsHost)(
+    "makes nothing in a folder for caches that is not the user's own, as one root owns and shares",
+    () => {
+      const uid = process.getuid?.() ?? assert.fail("no user id")
+      const place = installed("make-nothing-roots")
+      const cache = place.env.XDG_CACHE_HOME
+      mkdirSync(cache, { mode: 0o700 })
+      chmodSync(cache, 0o1777)
+      // The folder for caches looked at as root's, sticky and writable by all, as `/tmp` is: every other field, and its
+      // methods, as Node gave them.
+      const rootsCache = (path: string) => {
+        const found = lstatSync(path)
+        if (path !== cache) return found
+        return new Proxy(found, {
+          get: (target, key) => key === "uid" ? 0 : Reflect.get(target, key, target) as unknown
+        })
+      }
+      assert.isUndefined(madeProtectedFolder(folderOf(place), uid, rootsCache))
+      assert.deepStrictEqual(readdirSync(cache), [])
     }
   )
 
