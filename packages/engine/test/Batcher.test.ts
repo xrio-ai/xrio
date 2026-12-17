@@ -609,8 +609,9 @@ describe("A Batch's bound on what it keeps", () => {
   it.live("names the error of a page whose Fetch failed before any attempt began, not a fetch, when that error is past the bound", () =>
     Effect.gen(function*() {
       // The second page's Site was held too long: a Timeout, with no meta,
-      // since no attempt began. The two pages' requests, 770 bytes, and the
-      // first page's result, 100,334, leave 96 bytes, less than that error.
+      // since no attempt began. The two pages' requests, 812 bytes with their
+      // default Retry Rules, and the first page's result, 100,334, leave 96
+      // bytes, less than that error.
       const batcher = yield* Batcher.layer.pipe(
         Layer.provide(JobQueue.layer({
           handlers: [
@@ -623,7 +624,7 @@ describe("A Batch's bound on what it keeps", () => {
                 : Effect.succeed(loaded(request.url)))
           ],
           concurrency: 1,
-          maxStoredBytes: 101_200
+          maxStoredBytes: 101_242
         })),
         Layer.provide(Storage.layerMemory),
         Layer.build,
@@ -635,7 +636,7 @@ describe("A Batch's bound on what it keeps", () => {
       assert.strictEqual(first?.status, "succeeded")
       assert.deepStrictEqual(second?.status === "failed" ? [second.error, second.meta] : undefined, [{
         type: "invalid_request",
-        message: "This page's Fetch ended with timeout, and that error would have taken the Batch past the 101,200 " +
+        message: "This page's Fetch ended with timeout, and that error would have taken the Batch past the 101,242 " +
           "bytes a Batch keeps at most of its pages' requests and results, as the Engine's job setting " +
           "maxStoredBytes sets, so it was not kept",
         retryable: false,
