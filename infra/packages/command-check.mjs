@@ -37,15 +37,29 @@
 //   module in the Widevine folder it would read, laid out and recorded as
 //   `xrio browser widevine copy` puts one there, the browser it starts, a
 //   script that keeps the hint file Chromium reads which module to load
-//   from and exits, finds none in its user data directory.
-// Every fetch runs in the command's own process, so that the check leaves
-// no Engine running, and starts the browser, in http mode too.
+//   from and exits, finds none in its user data directory;
+// - through an Engine the first of them starts in the background, as `xrio
+//   serve` of the installed command, on a state directory of its own:
+//   `xrio map` of the site lists its article; `xrio batch` of the article
+//   gives a job, which `xrio job show` shows; `xrio playbook show` of the
+//   site's host; `xrio status`, whose Engine runs the command's script and
+//   not the snapshot; and `xrio mcp`, over standard input and output, lists
+//   its tools and ends with 0 once its input ends;
+// - `xrio search` is refused for a Proxy Source with no `-session-`, and,
+//   through an Engine whose Proxy Source refuses every connection, ends with
+//   an error and writes no result. No search reaches a search engine: the
+//   check has none to search, and a search through an Engine with no proxy
+//   would reach one. Each Engine is stopped at the end.
+// Every fetch runs in the command's own process, and starts the browser, in
+// http mode too.
 // Given `today`, every command runs as it does without a startup snapshot:
-// the folder the command would keep its snapshots in is a file, so none is
-// built or used. Given `snapshot`, the first `xrio --version` starts the
-// snapshot's build, which the check waits for; then every command but
-// `xrio serve` starts from the snapshot, which the check sees of each fetch
-// as it runs, by the arguments the system lists for its process (`ps`).
+// the folder the command would keep its snapshots in, as it names it on
+// this system, is a file, so none is built or used. Given `snapshot`, the
+// first `xrio --version` starts the snapshot's build, which the check waits
+// for; then every command but `xrio serve` starts from the snapshot. Either
+// way, the check sees of each command, as it runs, whether it started from
+// the snapshot, by its process's arguments as `/proc` gives them, or `ps`
+// where there is no `/proc`, and fails where it did not start as expected.
 // The command runs with this folder as its home and every folder it reads
 // settings from or writes to, so that no settings of the machine's reach it,
 // and with nothing else of this process's environment but PATH, by which its
@@ -55,11 +69,12 @@
 // one written for the check.
 //
 // usage: node command-check.mjs <folder of the install> <package name> <browser> today|snapshot
-import { execFile, execFileSync } from "node:child_process"
+import { execFile, execFileSync, spawn } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { promisify } from "node:util"
+import { snapshotFolder } from "../../apps/xrio/src/StartupSnapshot.ts"
 import { writeRecordedModule } from "../../apps/xrio/test/RecordedModule.ts"
 import { layOut, pdfOf } from "../../packages/content/test/Pdfs.ts"
 import { maxMindDb } from "../../packages/engine/test/MaxMindDb.ts"
@@ -132,6 +147,12 @@ if (address === null || typeof address === "string") {
   process.exit(1)
 }
 const origin = `http://127.0.0.1:${address.port}`
+// The site's map, for `xrio map`: its robots.txt names its sitemap, which lists the article.
+pages["/robots.txt"] = ["text/plain", `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`]
+pages["/sitemap.xml"] = [
+  "application/xml",
+  `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${origin}/article</loc></url></urlset>`
+]
 
 // Home, and the folders of settings, data, cache and state the command reads by the XDG variables, in the install's folder.
 const home = join(folder, "home")
@@ -158,9 +179,15 @@ writeRecordedModule(join(environment.XDG_CACHE_HOME, "xrio", "widevine"), "4.10.
 // The folders above the Widevine folder closed to others, as its bound asks, so that only the switch keeps the module
 // from being loaded: the home folder was made at the umask's mode.
 for (const at of [home, environment.XDG_CACHE_HOME]) chmodSync(at, 0o700)
-// Where the command keeps its startup snapshots, as it makes the folder from XDG_CACHE_HOME.
-const snapshots = join(environment.XDG_CACHE_HOME, "xrio", "startup-snapshot")
-if (start === "today") writeFileSync(snapshots, "a file, so that no startup snapshot is built or used\n")
+// Where the command keeps its startup snapshots, as it makes the folder on this system: none on Windows.
+const snapshots = snapshotFolder(process.platform, environment, () => home)
+if (start === "today" && snapshots !== undefined) {
+  mkdirSync(dirname(snapshots), { recursive: true })
+  writeFileSync(snapshots, "a file, so that no startup snapshot is built or used\n")
+}
+// Whether the snapshot has been built, from when `snapshotBuilt` saw it: every command but `xrio serve` starts from
+// it once it is, in the check of the snapshot's start.
+let built = false
 /** `text` as one word of a POSIX shell's, in single quotes, each of its own written as `'\''`. */
 const shellWord = (text) => `'${text.replaceAll("'", "'\\''")}'`
 // A browser that keeps the hint file of the user data directory it is started in, or `none`, and exits.
@@ -182,46 +209,60 @@ writeFileSync(
 let failed = false
 
 /**
- * Whether the process `pid` was started from a startup snapshot, by the
- * arguments `ps` lists for it, read every 20 ms while it runs: `xrio`
- * replaces its process with Node started with `--snapshot-blob` as it
- * starts. False once it has ended without being seen so.
+ * Whether the process `pid` was seen started from a startup snapshot while
+ * it ran, by its arguments, which `xrio` replaces with Node's started with
+ * `--snapshot-blob` as it starts: read from `/proc` every 2 ms where there is
+ * one, as on Linux, and otherwise as `ps` lists them, every 20 ms.
  */
-const fromSnapshot = async (pid, ended) => {
+const seenFromSnapshot = async (pid, ended) => {
+  const proc = `/proc/${pid}/cmdline`
+  const viaProc = existsSync("/proc/self/cmdline")
   while (!ended()) {
     try {
-      if (execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" }).includes("--snapshot-blob")) {
-        return true
-      }
+      const args = viaProc
+        ? readFileSync(proc, "utf8")
+        : execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" })
+      if (args.includes("--snapshot-blob")) return true
     } catch {
-      // Ended between the check and `ps`.
+      // Ended between the check and the read.
     }
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await new Promise((resolve) => setTimeout(resolve, viaProc ? 2 : 20))
   }
   return false
 }
 
 /**
- * Runs the command with `args` and `options`, as `execFile` does, and gives
- * its standard output as text; with `snapshot`, and `seen` true, it also
- * fails where the command was not seen to start from the snapshot
- * (`fromSnapshot`).
+ * Whether the command line `args` is to start from the snapshot: in the
+ * check of the snapshot's start, once it is built, every command line but
+ * `xrio serve`'s; otherwise none.
  */
-const runCommand = async (args, options, seen = false) => {
+const fromSnapshot = (args) => start === "snapshot" && built && args[0] !== "serve"
+
+/**
+ * Runs the command with `args` and `options`, as `execFile` does, and gives
+ * its standard output as text. It fails where the command started from the
+ * snapshot and should not have, or did not and should have (`fromSnapshot`),
+ * as seen while it ran (`seenFromSnapshot`).
+ */
+const runCommand = async (args, options) => {
   let ended = false
   const running = promisify(execFile)(executable, args, options)
   running.child.on("exit", () => (ended = true))
-  const looked = start === "snapshot" && seen ? fromSnapshot(running.child.pid, () => ended) : Promise.resolve(true)
+  const expected = fromSnapshot(args)
+  const seen = seenFromSnapshot(running.child.pid, () => ended)
   try {
     const { stdout } = await running
     return { stdout: String(stdout) }
   } finally {
-    if (!(await looked)) {
-      process.stderr.write(`FAIL: xrio ${args[0]} did not start from the startup snapshot\n`)
+    if ((await seen) !== expected) {
+      process.stderr.write(
+        `FAIL: xrio ${args.join(" ")} ${expected ? "did not start" : "started"} from the startup snapshot\n`
+      )
       failed = true
     }
   }
 }
+
 /**
  * The first of `expected` that `stdout` does not hold, each after the one
  * before it, in their order; nothing when it holds them all so.
@@ -249,7 +290,7 @@ const check = async (name, args, expected, extra = {}) => {
       env: { ...environment, ...extra },
       maxBuffer: 16 * 1024 * 1024,
       timeout: 120_000
-    }, args[0] === "fetch")
+    })
     const missing = typeof expected === "function" ? undefined : missingOf(stdout, [expected].flat())
     const wrong = typeof expected === "function"
       ? expected(stdout)
@@ -323,15 +364,18 @@ const fetchIn = (mode, path, flags = [], withBrowser = browser) => [
 const snapshotBuilt = async () => {
   const deadline = Date.now() + 120_000
   while (Date.now() < deadline) {
-    const files = existsSync(snapshots) ? readdirSync(snapshots) : []
+    const files = snapshots !== undefined && existsSync(snapshots) ? readdirSync(snapshots) : []
     if (files.some((file) => file.endsWith(".json"))) {
       process.stdout.write("ok: the startup snapshot was built\n")
+      built = true
       return
     }
     if (files.some((file) => file.endsWith(".failed"))) break
     await new Promise((resolve) => setTimeout(resolve, 200))
   }
-  const logs = existsSync(snapshots) ? readdirSync(snapshots).filter((file) => file.endsWith(".log")) : []
+  const logs = snapshots !== undefined && existsSync(snapshots)
+    ? readdirSync(snapshots).filter((file) => file.endsWith(".log"))
+    : []
   process.stderr.write(
     `FAIL: no startup snapshot was built:\n${
       logs.map((file) => readFileSync(join(snapshots, file), "utf8")).join("\n")
@@ -340,9 +384,139 @@ const snapshotBuilt = async () => {
   failed = true
 }
 
+/**
+ * The commands that reach the Engine, which the first starts in the
+ * background, on its own state directory, as `xrio serve` of the installed
+ * command, with the browser and the site's settings in the environment, so
+ * that each finds it with the settings it runs with: `xrio map` of the
+ * site, `xrio batch` of the article and `xrio job show` of its job, `xrio
+ * playbook show` of the site's host, `xrio status`, whose Engine runs the
+ * command's script and not the snapshot, and the MCP server's list of
+ * tools; then `xrio search` with a Proxy Source that has no `-session-`,
+ * which it refuses, and with one whose proxy refuses every connection, on
+ * a state directory of its own, through which nothing reaches any site;
+ * and each Engine is stopped.
+ */
+const throughTheEngine = async () => {
+  const engine = {
+    XRIO_BROWSER_PATH: browser,
+    XRIO_LOCATION_DATABASE: locationDatabase,
+    XRIO_ALLOW: "127.0.0.1",
+    XRIO_ECHO_ENDPOINT: `${origin}/trace`,
+    XRIO_STATE_DIRECTORY: join(folder, "engine-state")
+  }
+  const proxied = {
+    ...engine,
+    XRIO_STATE_DIRECTORY: join(folder, "proxied-state"),
+    XRIO_PROXY: "http://user-session-1:secret@127.0.0.1:9"
+  }
+  try {
+    await check("xrio map of the site", ["map", origin], `${origin}/article`, engine)
+    let job
+    await check("xrio batch of the article", ["batch", "--mode", "http", `${origin}/article`], (stdout) => {
+      job = stdout.trim()
+      return job === "" ? "gave no job" : undefined
+    }, engine)
+    if (job !== undefined) await check("xrio job show of its job", ["job", "show", job], job, engine)
+    await check("xrio playbook show of the site's host", ["playbook", "show", "127.0.0.1"], "127.0.0.1", engine)
+    await check("xrio status, its Engine running the command's script", ["status"], (stdout) => {
+      const pid = /An Engine runs on .*: process (\d+),/u.exec(stdout)?.[1]
+      if (pid === undefined) return "gave no Engine's process"
+      const args = existsSync(`/proc/${pid}/cmdline`)
+        ? readFileSync(`/proc/${pid}/cmdline`, "utf8")
+        : execFileSync("ps", ["-o", "args=", "-p", pid], { encoding: "utf8" })
+      return args.includes("--snapshot-blob") ? `gave an Engine started from the snapshot: ${args}` : undefined
+    }, engine)
+    await mcpTools(engine)
+    await refused(
+      "xrio search with a Proxy Source with no -session-",
+      ["search", "rivers"],
+      "-session-",
+      { extra: { ...engine, XRIO_PROXY: "http://user:secret@127.0.0.1:9" } }
+    )
+    await failedSearch(proxied)
+  } finally {
+    for (const settings of [engine, proxied]) {
+      await runCommand(["stop"], { cwd: folder, env: { ...environment, ...settings }, timeout: 120_000 }).catch(() =>
+        undefined
+      )
+    }
+  }
+}
+
+/**
+ * `xrio search` through an Engine whose Proxy Source refuses every
+ * connection: it ends with an error, not 0, and writes no result.
+ */
+const failedSearch = async (settings) => {
+  try {
+    const { stdout } = await runCommand(["search", "rivers"], {
+      cwd: folder,
+      env: { ...environment, ...settings },
+      timeout: 120_000
+    })
+    process.stderr.write(`FAIL: xrio search through a proxy that refuses gave results:\n${stdout}\n`)
+    failed = true
+  } catch (error) {
+    if (typeof error.code === "number" && error.code !== 0 && !/^1\. /mu.test(error.stdout ?? "")) {
+      process.stdout.write(`ok: xrio search through a proxy that refuses ends with ${error.code}\n`)
+      return
+    }
+    process.stderr.write(`FAIL: xrio search through a proxy that refuses: ${error.message}\n`)
+    failed = true
+  }
+}
+
+/**
+ * `xrio mcp`, over standard input and output: its answer to `initialize`
+ * and its list of tools, which names `search` and `fetch`; it ends with 0
+ * once its input ends.
+ */
+const mcpTools = async (settings) => {
+  const child = spawn(executable, ["mcp"], { cwd: folder, env: { ...environment, ...settings } })
+  const state = { ended: false }
+  const exited = new Promise((resolve) => child.on("exit", (code) => resolve(code)))
+  child.on("exit", () => (state.ended = true))
+  const seen = seenFromSnapshot(child.pid, () => state.ended)
+  let output = ""
+  child.stdout.on("data", (chunk) => (output += chunk))
+  const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
+  send({
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "command-check", version: "1" } }
+  })
+  send({ method: "notifications/initialized" })
+  send({ id: 2, method: "tools/list" })
+  const deadline = Date.now() + 120_000
+  while (!output.includes("\"id\":2") && Date.now() < deadline && !state.ended) {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  child.stdin.end()
+  const code = await Promise.race([
+    exited,
+    new Promise((resolve) => setTimeout(() => resolve("still running"), 30_000))
+  ])
+  if (code === "still running") child.kill()
+  const listed = output.split("\n").filter((line) => line.includes("\"id\":2")).join("")
+  if (code === 0 && listed.includes("\"search\"") && listed.includes("\"fetch\"")) {
+    process.stdout.write("ok: xrio mcp lists its tools\n")
+  } else {
+    process.stderr.write(`FAIL: xrio mcp ended with ${code}, listing: ${listed.slice(0, 500)}\n`)
+    failed = true
+  }
+  if ((await seen) !== fromSnapshot(["mcp"])) {
+    process.stderr.write("FAIL: xrio mcp did not start as the check expects, from the snapshot or not\n")
+    failed = true
+  }
+}
+
 try {
   await check("xrio --version", ["--version"], `xrio v${version}`)
-  if (start === "snapshot") await snapshotBuilt()
+  if (start === "snapshot") {
+    await snapshotBuilt()
+    await check("xrio --version, once the snapshot is built", ["--version"], `xrio v${version}`)
+  }
   await check("xrio browser path", ["browser", "path"], browser, { XRIO_BROWSER_PATH: browser })
   await refused(
     "xrio browser widevine, which no package carries",
@@ -364,7 +538,7 @@ try {
     cwd: folder,
     env: environment,
     timeout: 120_000
-  }, true).catch(() => undefined)
+  }).catch(() => undefined)
   const hint = existsSync(hintKept) ? readFileSync(hintKept, "utf8").trim() : undefined
   if (hint === "none") {
     process.stdout.write("ok: xrio fetch's browser found no Widevine hint file\n")
@@ -398,6 +572,7 @@ try {
     [`# ${turnedHeading}\n\n${turnedBody.join(" ")}`]
   )
   await check("xrio fetch of an article, in headless mode", fetchIn("headless", "/article"), article)
+  await throughTheEngine()
 } finally {
   server.closeAllConnections()
   server.close()
