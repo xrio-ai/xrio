@@ -3196,6 +3196,90 @@ describe("A Search's first page read without a browser", () => {
       assert.strictEqual(requests.length, 2)
     })))
 
+  describe("a market whose pages read without a browser are not about their queries", () => {
+    const france = Schema.decodeSync(CountryCode)("FR")
+    const germany = Schema.decodeSync(CountryCode)("DE")
+
+    /**
+     * One Searcher for every Search, as the Engine has, reading without a
+     * browser from a site whose page is about gardens while `offTopic` says
+     * so and about night trains otherwise, on the exit `shown` gives; with
+     * the pages its Sessions were asked for.
+     */
+    const searcherOn = (offTopic: () => boolean, shown: () => SeenExit) =>
+      Effect.gen(function*() {
+        const site = yield* directSite(
+          () => ({ status: 200, body: bingPage({ results: offTopic() ? aboutGardens(10) : aboutTrains(10) }) }),
+          Effect.sync(shown)
+        )
+        const requests: Array<FetchRequest> = []
+        const searcher = yield* Searcher.make(
+          (request) =>
+            Effect.sync(() => {
+              requests.push(request)
+              return answered(request, bingPage({ results: results(10) }))
+            }),
+          undefined,
+          undefined,
+          undefined,
+          site.direct
+        )
+        return { requests, searcher, site }
+      })
+
+    it.effect("asks for its first pages in a Session for a while after two in a row", () =>
+      Effect.scoped(Effect.gen(function*() {
+        let shown = yield* exitIn(france)
+        let gardens = true
+        const { requests, searcher, site } = yield* searcherOn(() => gardens, () => shown)
+        yield* searcher.search(search())
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 2)
+        assert.strictEqual(requests.length, 2)
+        // Held: no page is asked for without a browser, whatever the site would now answer.
+        gardens = false
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 2)
+        assert.strictEqual(requests.length, 3)
+        yield* TestClock.adjust(Searcher.directHeldForMs - 1)
+        shown = yield* exitIn(france)
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 2)
+        // Past the hold, the next is, and reads clean.
+        yield* TestClock.adjust(1)
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 3)
+        assert.strictEqual(requests.length, 4)
+      })))
+
+    it.effect("holds nothing after one, when a page between them reads clean", () =>
+      Effect.scoped(Effect.gen(function*() {
+        const shown = yield* exitIn(france)
+        let served = 0
+        // Gardens, then night trains, then gardens again.
+        const { requests, searcher, site } = yield* searcherOn(() => served++ % 2 === 0, () => shown)
+        for (let index = 0; index < 4; index++) yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 4)
+        // The first and the third fell back to a Session; the fourth was read without one.
+        assert.strictEqual(requests.length, 2)
+      })))
+
+    it.effect("leaves another market's first pages to the client", () =>
+      Effect.scoped(Effect.gen(function*() {
+        let shown = yield* exitIn(france)
+        let gardens = true
+        const { requests, searcher, site } = yield* searcherOn(() => gardens, () => shown)
+        yield* searcher.search(search())
+        yield* searcher.search(search())
+        // The machine's network moved, and a Session showed an exit in another market.
+        gardens = false
+        shown = yield* exitIn(germany)
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 3)
+        assert.strictEqual(requests.length, 2)
+      })))
+  })
+
   it.live("puts the query on no log line and no span, of the page read without a browser or of its fallback", () =>
     Effect.scoped(Effect.gen(function*() {
       const query = "privately chosen secluded wording"
