@@ -150,7 +150,11 @@ export type SentPage =
     readonly sentPageHolds: number
   }
   | {
-    /** Its results page is asked for as a browser builds it, always. */
+    /**
+     * Its results page is never asked for as the server sends it in a
+     * Session: a browser builds it, but for a first page the Engine's own
+     * client reads first (`readsWithoutBrowser`).
+     */
     readonly readsSentPage: false
   }
 

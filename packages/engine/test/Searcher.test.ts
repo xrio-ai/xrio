@@ -3398,8 +3398,8 @@ const formServing = (shown: ReadonlyArray<ShownResult>, echo?: string) => () => 
 /**
  * One Searcher for every Search, as the Engine has, reading without a
  * browser through `direct`, whose Fetch answers every results page as a
- * browser builds it, on DuckDuckGo with ten results about night trains and
- * on Bing with ten others, and keeps the requests it was given.
+ * browser builds it, with the same ten results about night trains in its
+ * backend's markup, and keeps the requests it was given.
  */
 const searcherOnBoth = (direct: Searcher.DirectPages) =>
   Effect.gen(function*() {
@@ -3525,10 +3525,20 @@ describe("DuckDuckGo's first page read without a browser", () => {
 
   it.live("reads the page of a Search the Engine's first backend refused, on its next backend, without a browser", () =>
     Effect.scoped(Effect.gen(function*() {
-      // The first backend's site refuses every page, its own read without a browser among them.
+      const [, next] = backendsByDefault
+      const nextPage = backends[next].readsWithoutBrowser?.pageUrl(
+        { query: "night trains", page: 0 },
+        yield* exitIn(undefined)
+      )
+      // The next backend's page without a browser, in its markup; the first backend's site refuses every page, its own
+      // read without a browser among them.
+      const pageWithoutBrowser = {
+        bing: bingPage({ results: aboutTrains(10) }),
+        duckduckgo: formPage(aboutTrains(10)).body
+      }
       const site = yield* directSite((path) =>
-        path.startsWith("/html/")
-          ? formPage(aboutTrains(10))
+        path === `${nextPage?.pathname}${nextPage?.search}`
+          ? { status: 200, body: pageWithoutBrowser[next] }
           : { status: 403, body: "Forbidden" }
       )
       const refused = new Blocked({
@@ -3537,26 +3547,83 @@ describe("DuckDuckGo's first page read without a browser", () => {
         status: 403,
         attempts: 1
       })
-      const requests: Array<FetchRequest> = []
+      const searcher = searcherOver(() => Effect.fail(refused), undefined, undefined, undefined, site.direct)
+      const { data, meta } = yield* searcher.search(searchNamingNone())
+      assert.strictEqual(meta.backend, next)
+      assert.strictEqual(data.results.length, 10)
+      assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http"])
+      // The first backend's page without a browser, then the next backend's.
+      assert.strictEqual(site.asked.length, 2)
+    })))
+
+  it.effect("gives the client of a backend tried late in a Search its share of the time left, not of the whole time", () =>
+    Effect.gen(function*() {
+      const [first, next] = backendsByDefault
+      // How long each page asked for without a browser had, by the backend whose page it was.
+      const shares: Array<readonly [string | undefined, number]> = []
+      const direct: Searcher.DirectPages = {
+        read: (url, ask) =>
+          Effect.gen(function*() {
+            shares.push([new URL(url).hostname, ask.until - (yield* Monotonic.now)])
+            return yield* new PageClient.PageClientFailed({
+              reason: "the site answered 403",
+              unanswered: false,
+              dispatched: true,
+              status: 403,
+              bytes: 0
+            })
+          }),
+        exit: exitIn(undefined),
+        rates: {}
+      }
+      // The first backend's pages are refused, the first of them 7 seconds into a Search of 10.
+      let refusals = 0
+      const refused = new Blocked({
+        message: "The site refused the page",
+        verdict: "blocked",
+        status: 403,
+        attempts: 1
+      })
       const searcher = searcherOver(
         (request) =>
-          Effect.suspend(() => {
-            requests.push(request)
-            return Effect.fail(refused)
+          Effect.gen(function*() {
+            if (backendOf(request) !== first) return answered(request, pageWriters[next](resultsOn(next, 10)))
+            if (refusals++ === 0) yield* TestClock.adjust(7_000)
+            return yield* Effect.fail(refused)
           }),
         undefined,
         undefined,
         undefined,
-        site.direct
+        direct
       )
-      const { data, meta } = yield* searcher.search(searchNamingNone())
-      assert.deepStrictEqual(backendsByDefault, ["bing", "duckduckgo"])
-      assert.strictEqual(meta.backend, "duckduckgo")
-      assert.strictEqual(data.results.length, 10)
-      assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http"])
-      // Bing's page without a browser, as sent in a Session and as a browser built it, then DuckDuckGo's alone.
-      assert.strictEqual(site.asked.length, 2)
-      assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "headless"])
+      const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
+      assert.strictEqual(meta.backend, next)
+      const hostOf = (backend: SearchBackendName) =>
+        backends[backend].readsWithoutBrowser?.pageUrl({ query: "", page: 0 }, {
+          languages: ["en"],
+          country: undefined
+        })
+          ?.hostname
+      // A fifth of the 10 seconds for the first, and of the 3 left for the next, so that its page a browser builds keeps
+      // the rest.
+      assert.deepStrictEqual(shares, [[hostOf(first), 2_000], [hostOf(next), 600]])
+    }))
+
+  it.live("holds its backend's first pages after the site answered its page without a browser with 202, as a check comes", () =>
+    Effect.scoped(Effect.gen(function*() {
+      let checking = true
+      const site = yield* directSite(() =>
+        checking
+          ? { status: 202, body: "<!doctype html><html><body><p>Please wait</p></body></html>" }
+          : formPage(aboutTrains(10))
+      )
+      const { requests, searcher } = yield* searcherOnBoth(site.direct)
+      yield* searcher.search(onDuckDuckGo())
+      checking = false
+      yield* searcher.search(onDuckDuckGo())
+      // The second was not asked of the client: a browser built both.
+      assert.strictEqual(site.asked.length, 1)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["headless", "headless"])
     })))
 
   it.effect("holds its own backend's first pages after a page it read was no results page, and not the other's", () =>

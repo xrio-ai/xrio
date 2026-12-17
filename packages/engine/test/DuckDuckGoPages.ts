@@ -144,6 +144,8 @@ export const duckDuckGoPage = (page: Page): string => {
 /** What a hand-written page without scripts, the engine's `html` form, shows. */
 export interface FormPage {
   readonly results?: ReadonlyArray<ShownResult & { readonly fileType?: string }>
+  /** Advertisements, above the results, in the form's markup for them: no web result, a badge beside the title. */
+  readonly ads?: ReadonlyArray<ShownResult>
   /** The query its search box shows, "the query" if not given. */
   readonly echo?: string
   /** Whether the page lacks its list of results, as a check the engine asks a client to pass. */
@@ -153,9 +155,13 @@ export interface FormPage {
 /** A link of the form's, through the engine's redirect link, as the form writes every link of a result. */
 const formLink = (url: string) => escaped(`//duckduckgo.com/l/?uddg=${encodeURIComponent(url)}&rut=0f1e2d`)
 
-/** `result` as the form shows it, its title led by the kind of its file when given, as "PDF". */
-const formResultHtml = (result: NonNullable<FormPage["results"]>[number]) => {
-  const link = formLink(result.url)
+/**
+ * `result` as the form shows it, its title led by the kind of its file when
+ * given, as "PDF"; or, as an advertisement, its block marked as one, with
+ * its link through the engine's address for its advertisers.
+ */
+const formResultHtml = (result: NonNullable<FormPage["results"]>[number], layout: "web" | "ad" = "web") => {
+  const link = formLink(layout === "ad" ? adLink(result.url) : result.url)
   const fileType = result.fileType === undefined ? "" : `<span class="result__type">${escaped(result.fileType)}</span> `
   const displayed = result.displayedUrl === undefined
     ? ""
@@ -165,10 +171,12 @@ const formResultHtml = (result: NonNullable<FormPage["results"]>[number]) => {
   const snippet = result.snippet === undefined
     ? ""
     : `<a class="result__snippet" href="${link}">${escaped(result.snippet)}</a>`
-  return "<div class=\"result results_links results_links_deep web-result \"><div class=\"links_main links_deep result__body\">"
+  const badge = layout === "ad" ? "<div class=\"result__badge-wrap\"><button class=\"badge--ad\">Ad</button></div>" : ""
+  return `<div class="result results_links results_links_deep ${layout === "ad" ? "result--ad" : "web-result"} ">`
+    + "<div class=\"links_main links_deep result__body\">"
     + `<h2 class="result__title"><a rel="nofollow" class="result__a" href="${link}">${fileType}${
       escaped(result.title)
-    }</a></h2>${displayed}${snippet}<div class="clear"></div></div></div>`
+    }</a>${badge}</h2>${displayed}${snippet}<div class="clear"></div></div></div>`
 }
 
 /** A page without scripts, as the engine's `html` form serves it, that shows `page`. */
@@ -178,7 +186,10 @@ export const duckDuckGoFormPage = (page: FormPage): string => {
   const list = page.noList === true
     ? "<div class=\"anomaly-modal\"><p>Select all squares containing a duck</p></div>"
     : `<div class="serp__results"><div id="links" class="results">${
-      (page.results ?? []).map(formResultHtml).join("")
+      [
+        ...(page.ads ?? []).map((ad) => formResultHtml(ad, "ad")),
+        ...(page.results ?? []).map((result) => formResultHtml(result))
+      ].join("")
     }<div class="nav-link"><form action="/html/" method="post"><input type="submit" value="Next" /></form></div></div></div>`
   return "<!DOCTYPE html><html><head><title>the query at DuckDuckGo</title></head><body class=\"body--html\">"
     + `<div id="header">${box}</div>${list}</body></html>`

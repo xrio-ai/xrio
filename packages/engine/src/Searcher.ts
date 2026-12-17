@@ -1054,8 +1054,11 @@ export const make = Effect.fn("Searcher.make")(function*(
 
   /**
    * The first results page of `query` on `backend` read without a browser,
-   * by the Engine's own client (`direct`), within the share of the Search's
-   * time a page as sent has (`sentPageShare`), and read as `readAnswered`
+   * by the Engine's own client (`direct`), within the share a page as sent
+   * has (`sentPageShare`) of the Search's time left, so that a backend tried
+   * once another has taken most of that time leaves the page a browser
+   * builds as large a part of the rest as the first backend's leaves it,
+   * and read as `readAnswered`
    * reads a page as sent. Its cost goes into the run's `spent`, whatever
    * came of it. Gives the page read; or, for a page that holds fewer
    * results than the Search wants, that it was set aside, so that the page
@@ -1073,7 +1076,9 @@ export const make = Effect.fn("Searcher.make")(function*(
    * site never answered on the network leaves the exit to be learned again
    * (`exitForgottenAt`), since the network that moved may have moved the
    * exit. A page that is no results page, as a check the site asks a client
-   * to pass, keeps every first page of its backend from the client for
+   * to pass, whether read or answered with a status of 2xx other than 200,
+   * as a site can answer such a check, keeps every first page of its backend
+   * from the client for
    * `directHeldForMs` (`directHeld`); `marketHeldAfter` pages in a row of
    * `market`, the language and country its URL carries, not about their
    * queries keep that market's for as long (`marketHeld`); a page read clean
@@ -1091,7 +1096,8 @@ export const make = Effect.fn("Searcher.make")(function*(
     run: SearchRun
   ) {
     const asked = yield* Monotonic.nowExact
-    const until = Monotonic.at(Math.min(run.time.deadline, asked + Math.floor(run.time.timeoutMs * sentPageShare)))
+    const left = Math.min(run.time.timeoutMs, run.time.deadline - asked)
+    const until = Monotonic.at(Math.min(run.time.deadline, asked + Math.floor(left * sentPageShare)))
     const answer = yield* Effect.result(read(url, { readEnd: reads.readEnd, until }))
     if (Result.isFailure(answer) && answer.failure.unanswered) exitForgottenAt = yield* Monotonic.now
     const bytes = Result.isSuccess(answer) ? answer.success.bytes : answer.failure.bytes
@@ -1136,7 +1142,10 @@ export const make = Effect.fn("Searcher.make")(function*(
         tookMs
       })
     )
-    if (page?._tag === "Degraded" && page.reason === "unreadable") {
+    const status = Result.isFailure(answer) ? answer.failure.status : undefined
+    // A site's check can come with a status of 2xx, as 202, which the client does not read: no results page either.
+    const checked = status !== undefined && status >= 200 && status < 300
+    if (checked || (page?._tag === "Degraded" && page.reason === "unreadable")) {
       directHeldUntil.set(backend.name, Monotonic.after(yield* Monotonic.now, directHeldForMs))
       yield* Effect.logInfo(
         "A results page read without a browser was no results page, so its backend's first pages go in a Session a while"
@@ -1163,7 +1172,6 @@ export const make = Effect.fn("Searcher.make")(function*(
     // Only a status with which a site refuses a page, as a block's verdict
     // reads it, is kept as the site's refusal; any other, as a redirect,
     // leaves the page unread, and the Search ends as it would without it.
-    const status = Result.isFailure(answer) ? answer.failure.status : undefined
     return {
       page: undefined,
       dispatched: Result.isSuccess(answer) || answer.failure.dispatched,

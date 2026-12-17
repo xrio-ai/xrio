@@ -118,7 +118,7 @@ const SearchQuery = Schema.String.check(
  * in the same Search; one that holds fewer results than the Search wants is
  * asked for as a browser builds it. After a page it reads that is no
  * results page, as a check the site asks a client to pass, every Search's
- * first page is asked for in a Session for ten minutes; after two in a row in
+ * first page on that backend is asked for in a Session for ten minutes; after two in a row in
  * one language and country whose results are not about their queries, every
  * first page in that language and country is. A Search whose response uses
  * the client's first page has no sitelinks, on any query, may lack the
@@ -146,9 +146,11 @@ const SearchQuery = Schema.String.check(
  * results have no site name, date or sitelinks, a snippet may quote another
  * passage than the browser's page does, and its related searches are empty.
  * Each backend's pages hold the client back on their own: a page that is no
- * results page holds that backend's first pages alone in a Session, or for
- * a browser, for ten minutes, and the other backend's still go to the
- * client.
+ * results page, or an answer of 2xx other than 200, as a check the site asks
+ * a client to pass can come, holds that backend's first pages alone from the
+ * client for ten minutes, and the other backend's still go to it. A backend
+ * tried after another gives the client its share of the Search's time left,
+ * not of its whole time.
  *
  * Every Search keeps the Site's interval, a quick follow-up included: a page
  * in the kept Session, as one in a Fresh Session or one read without a

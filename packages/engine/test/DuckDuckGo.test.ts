@@ -402,6 +402,16 @@ describe("The DuckDuckGo backend's page without scripts", () => {
     assert.isFalse(read.hasNextPage)
   })
 
+  it("leaves advertisements out, which the form marks as such and not as web results", () => {
+    const read = readingForm({
+      ads: [{ title: "Compare night trains", url: "https://example.net/offer", snippet: "Book now." }],
+      results: [{ title: "Night trains of Europe", url: "https://example.com/trains" }]
+    })
+    assert.strictEqual(read._tag, "Results")
+    if (read._tag !== "Results") return
+    assert.deepStrictEqual(read.results.map((result) => result.title), ["Night trains of Europe"])
+  })
+
   it("reads a page whose search box shows another query as degraded, but for a query that uses search syntax", () => {
     const results = [{ title: "Day trains", url: "https://example.com/day" }]
     assert.deepStrictEqual(readingForm({ results, echo: "day trains" }, "night trains"), {
