@@ -2677,9 +2677,19 @@ const readFrameDocument = Effect.fn("Page.readFrameDocument")(function*(
   frameTarget: FrameTargets,
   maxHtmlBytes: BodyBytes | undefined
 ) {
-  const before = yield* frameLoader(page, frameId, frameTarget)
+  // The frame's own target, asked for once in the read, and only for a frame the page's process does not hold.
+  let asked: { readonly target: Channel | undefined } | undefined
+  const targetOnce = Effect.suspend(() =>
+    asked === undefined
+      ? Effect.map(frameTarget(frameId), (target) => {
+        asked = { target }
+        return target
+      })
+      : Effect.succeed(asked.target)
+  )
+  const before = yield* frameLoader(page, frameId, targetOnce)
   const { contentDocument } = (yield* page.send("DOM.describeNode", { backendNodeId: owner })).node
-  const target = contentDocument === undefined ? yield* frameTarget(frameId) : undefined
+  const target = contentDocument === undefined ? yield* targetOnce : undefined
   const document = contentDocument ??
     (target === undefined ? undefined : (yield* target.send("DOM.getDocument", { depth: 0 })).root)
   if (before === undefined || document === undefined) return "unreadable" as const
@@ -2688,26 +2698,26 @@ const readFrameDocument = Effect.fn("Page.readFrameDocument")(function*(
   const html = target === undefined
     ? yield* outerHtmlWithin(page, { backendNodeId: document.backendNodeId }, maxHtmlBytes)
     : yield* outerHtmlWithin(target, { nodeId: document.nodeId }, maxHtmlBytes)
-  if ((yield* frameLoader(page, frameId, frameTarget)) !== before) return undefined
+  if ((yield* frameLoader(page, frameId, targetOnce)) !== before) return undefined
   return { loaderId: before, url, html }
 })
 
 /**
  * The loader of the document the page's frame `frameId` holds now, from the
  * frame tree that holds it: the page's, for a frame in its process, or the
- * frame's own target's, through `frameTarget`; none for a frame neither
- * holds, as one that has gone. Through the Page domain alone, at once.
+ * frame's own target's, which `target` gives; none for a frame neither
+ * holds, as one that has gone. Through the Page domain alone.
  */
 const frameLoader = Effect.fn("Page.frameLoader")(function*(
   page: Page,
   frameId: PageDomain.FrameId,
-  frameTarget: FrameTargets
+  target: Effect.Effect<Channel | undefined>
 ) {
   const own = frameIn((yield* page.send("Page.getFrameTree")).frameTree, frameId)?.loaderId
   if (own !== undefined) return own
-  const target = yield* frameTarget(frameId)
-  if (target === undefined) return undefined
-  return (yield* target.send("Page.getFrameTree")).frameTree.frame.loaderId
+  const channel = yield* target
+  if (channel === undefined) return undefined
+  return (yield* channel.send("Page.getFrameTree")).frameTree.frame.loaderId
 })
 
 /**
