@@ -12,7 +12,7 @@ import type * as Connection from "@xrio-ai/driver/Connection"
 import { Context, type Duration, Effect, Option, Schema } from "effect"
 import { constants } from "node:fs"
 import { open, realpath } from "node:fs/promises"
-import { BuildIdentifier } from "xrio-contract"
+import { BuildIdentifier, BuildVersion } from "xrio-contract"
 import { besideBuild, buildFileName, buildLibraryName, personaLibraryFolder } from "./Files.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
 import type { Runnable } from "./ReleaseList.ts"
@@ -162,10 +162,35 @@ const smallFileText = Effect.fn("SessionPool.smallFileText")((path: string, limi
  * started, so that no page of the browser can read it.
  */
 export const buildIdentifierOf = Effect.fn("SessionPool.buildIdentifierOf")(function*(executablePath: string) {
-  const { path } = yield* foundBesideBuild(executablePath, buildFileName)
-  const text = yield* smallFileText(path, buildFileLimit)
   return Option.getOrUndefined(
-    Option.map(Option.flatMap(text, decodeBuildIdentifier), ({ build }) => build)
+    Option.map(Option.flatMap(yield* buildFileText(executablePath), decodeBuildIdentifier), ({ build }) => build)
+  )
+})
+
+/** The text of the file that names the build of Xrio Browser at `executablePath`, read as `buildIdentifierOf` reads it. */
+const buildFileText = Effect.fn("SessionPool.buildFileText")(function*(executablePath: string) {
+  const { path } = yield* foundBesideBuild(executablePath, buildFileName)
+  return yield* smallFileText(path, buildFileLimit)
+})
+
+const decodeBuiltAs = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ version: BuildVersion, build: Schema.optionalKey(BuildIdentifier) }))
+)
+
+/**
+ * The version of the build of Xrio Browser at `executablePath`, and its
+ * identifier where it gives one, as the file that names its build gives
+ * them, read as `buildIdentifierOf` reads it; or none where that file gives
+ * no version, as for Chrome. A build packed with its library alone writes the
+ * version and no identifier. So `xrio browser version` names a browser a
+ * setting names without starting it.
+ */
+export const builtAs = Effect.fn("SessionPool.builtAs")(function*(executablePath: string) {
+  return Option.getOrUndefined(
+    Option.map(
+      Option.flatMap(yield* buildFileText(executablePath), decodeBuiltAs),
+      ({ build, version }) => ({ version, build })
+    )
   )
 })
 

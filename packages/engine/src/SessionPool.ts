@@ -67,6 +67,7 @@ export {
   buildLibrary,
   buildLibraryFolder,
   type BuildReads,
+  builtAs,
   carriesBuildFile,
   isXrioBrowser,
   libraryIn,

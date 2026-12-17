@@ -8,6 +8,7 @@ import { access } from "node:fs/promises"
 import { InvalidRequest } from "xrio-contract"
 import * as AppArmorProfile from "./AppArmorProfile.ts"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
+import { versionCommand } from "./BrowserVersion.ts"
 import { configFlag } from "./ConfigFile.ts"
 import { storageLine } from "./EngineLines.ts"
 import { databaseNotFetched, Exit, notInstalled, notUpdated, usageError } from "./ExitCode.ts"
@@ -825,5 +826,12 @@ const apparmorProfile = Command.make(
  */
 export const browserCommand = Command.make("browser").pipe(
   Command.withDescription("Manage the build of Xrio Browser that xrio runs, and name the browser it runs"),
-  Command.withSubcommands([install, update, path, apparmorProfile, ...(widevineShips ? widevineCommands : [])])
+  Command.withSubcommands([
+    install,
+    update,
+    path,
+    versionCommand,
+    apparmorProfile,
+    ...(widevineShips ? widevineCommands : [])
+  ])
 )
