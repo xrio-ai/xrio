@@ -2522,11 +2522,12 @@ export interface FillingFrame {
    */
   readonly parentBaseUrl: string | undefined
   /**
-   * The address the page asked the frame for: its owner element's `src`,
-   * read against the page's base URL; none for one without a `src`, and none
-   * for a `srcdoc`, which the browser shows in place of any `src`, nor for
-   * one a script wrote. The frame's document is at another when the site led
-   * the frame on from there, by a redirect or by replacing it.
+   * The address the page asked the frame for: its owner element's `src` as
+   * the document was read, read against the page's base URL; none for one
+   * without a `src`, and none for a `srcdoc`, which the browser shows in
+   * place of any `src`, nor for a blank document a script wrote, whatever its
+   * `src`. The frame's document is at another when the site led the frame on
+   * from there, by a redirect or by replacing it.
    */
   readonly requested: string | undefined
   readonly html: string
@@ -2580,6 +2581,13 @@ type FrameTargets = (frameId: PageDomain.FrameId) => Effect.Effect<Channel | und
  * when `read`, the document `readDocument` read, is no longer the page's, at
  * the same revision, once the frame is read, whatever was found.
  *
+ * Its limits: a frame that moves between its own renderer process and the
+ * page's as it is read, as one that goes on to a document of the page's own
+ * site does, may be read as `None`, its loader missed in the one process
+ * while its document is in the other; and where two elements that take no
+ * pointer events lie over the frame, a transparent one above an opaque one,
+ * the frame is read as shown through both.
+ *
  * A frame in the page's renderer process, as one of the page's own site
  * usually is, is read through the page; one in a process of its own, as one
  * of another site or a sandboxed one is, through its own target, which
@@ -2631,11 +2639,8 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
     if (frameId === undefined) return undefined
     const { backendNodeId: owner } = yield* page.send("DOM.getFrameOwner", { frameId })
     if (yield* transparency.covers(owner)) return undefined
-    const { node } = yield* page.send("DOM.describeNode", { backendNodeId: owner })
-    const src = attributeOf(node, "src")?.trim()
-    const requested = src === undefined || src === "" ? undefined : URL.parse(src, root.baseURL)?.href
     for (let reads = 0; reads < documentReads; reads++) {
-      const found = yield* readFrameDocument(page, frameId, owner, frameTarget, maxHtmlBytes).pipe(
+      const found = yield* readFrameDocument(page, frameId, owner, root.baseURL, frameTarget, maxHtmlBytes).pipe(
         // A document a command no longer names, or a target that went, as the frame went on: read again.
         Effect.catchTags(gone)
       )
@@ -2645,7 +2650,6 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
         ...found,
         frameId,
         parentBaseUrl: root.baseURL,
-        requested: isAbout(found.url, "srcdoc") ? undefined : requested,
         response: current.frameResponse(frameId, found.loaderId)
       }
     }
@@ -2665,15 +2669,18 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
 })
 
 /**
- * The frame's document, its HTML between two reads of its loader: none when
- * the two differ, as when it went on to another document meanwhile, to be
- * read again; `unreadable` for a frame with no channel to read it through, or
- * whose document is none a site made.
+ * The frame's document, its HTML and the address its owner's `src` asks for
+ * (`FillingFrame.requested`, read against `pageBase`, the page's base URL),
+ * between two reads of its loader: none when the two differ, as when it went
+ * on to another document meanwhile, as when the page gave its owner another
+ * `src`, to be read again; `unreadable` for a frame with no channel to read
+ * it through, or whose document is none a site made.
  */
 const readFrameDocument = Effect.fn("Page.readFrameDocument")(function*(
   page: Page,
   frameId: PageDomain.FrameId,
   owner: DOM.BackendNodeId,
+  pageBase: string | undefined,
   frameTarget: FrameTargets,
   maxHtmlBytes: BodyBytes | undefined
 ) {
@@ -2688,7 +2695,8 @@ const readFrameDocument = Effect.fn("Page.readFrameDocument")(function*(
       : Effect.succeed(asked.target)
   )
   const before = yield* frameLoader(page, frameId, targetOnce)
-  const { contentDocument } = (yield* page.send("DOM.describeNode", { backendNodeId: owner })).node
+  const { node } = yield* page.send("DOM.describeNode", { backendNodeId: owner })
+  const { contentDocument } = node
   const target = contentDocument === undefined ? yield* targetOnce : undefined
   const document = contentDocument ??
     (target === undefined ? undefined : (yield* target.send("DOM.getDocument", { depth: 0 })).root)
@@ -2699,7 +2707,12 @@ const readFrameDocument = Effect.fn("Page.readFrameDocument")(function*(
     ? yield* outerHtmlWithin(page, { backendNodeId: document.backendNodeId }, maxHtmlBytes)
     : yield* outerHtmlWithin(target, { nodeId: document.nodeId }, maxHtmlBytes)
   if ((yield* frameLoader(page, frameId, targetOnce)) !== before) return undefined
-  return { loaderId: before, url, html }
+  // A blank document a script wrote, or a `srcdoc`, is asked for at no address, whatever `src` the owner has.
+  const src = attributeOf(node, "src")?.trim()
+  const requested = isAbout(url, "blank") || isAbout(url, "srcdoc") || src === undefined || src === ""
+    ? undefined
+    : URL.parse(src, pageBase)?.href
+  return { loaderId: before, url, html, requested }
 })
 
 /**

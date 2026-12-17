@@ -1134,6 +1134,22 @@ export const blockPages: ReadonlyArray<BlockPage> = [
       )
   },
   {
+    path: "/portal-blank?tenant=robot",
+    about:
+      "a portal for a tenant named Robot whose body holds only a blank frame as large as the page, into which its script writes its sign-in form",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        `${fullHeightStart}<iframe id="sign-in" src="about:blank" style="display: block; width: 100%; ` +
+          `height: 100%; border: 0"></iframe><script>addEventListener("load", () => { ` +
+          `document.getElementById("sign-in").contentDocument.body.innerHTML = "<h1>Sign in to Robot Works</h1>` +
+          `<form><input name='user'><input name='password' type='password'><button>Sign in</button></form>" })` +
+          `</script></body></html>`
+      )
+  },
+  {
     path: "/help-viewer-at-a-fragment",
     about:
       "a help page whose body holds only a frame as large as the page, written with srcdoc, that goes to a fragment of its own",
