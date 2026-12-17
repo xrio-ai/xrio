@@ -37,7 +37,10 @@
 #   published on 2026-11-30, each downloaded by pnpm at that exact version,
 #   with engine checks;
 # - command-check.mjs runs the installed command there, on that Node, by the
-#   package name its manifest gives, with the browser XRIO_BROWSER_PATH names.
+#   package name its manifest gives, with the browser XRIO_BROWSER_PATH names:
+#   once as it runs with no startup snapshot, and once, in an install of its
+#   own, from the startup snapshot its first command has built, but on
+#   Windows, where the command builds none.
 # Exits 1 if any of it fails. With --packed, it checks the files and the
 # manifest of the packed file named instead; with --installed, it checks
 # those and installs and runs it, on the runtimes given, as pnpm names them,
@@ -67,13 +70,15 @@ source "$here/widevine-marks.sh"
 # file; and those it must hold, each one also a file it may hold, by its path
 # as written, not as a pattern: the manifest, the third-party notices the
 # build writes, the location database's notice, the command, the five worker
-# scripts it starts by path, the character maps' license and the skill file,
-# and each Persona of the Engine's library, added below.
+# scripts it starts by path, the bundle its startup snapshot is built from
+# and the script that builds it, the character maps' license and the skill
+# file, and each Persona of the Engine's library, added below.
 allowed=(
   'package/package\.json'
   'package/LICENSE'
   'package/NOTICE'
-  'package/dist/(main|Worker|MemoryWatch|EntryCallsWorker|WindowsDirectoryWorker|OutputWriter)\.js'
+  'package/dist/(main|Worker|MemoryWatch|EntryCallsWorker|WindowsDirectoryWorker|OutputWriter|SnapshotBuild)\.js'
+  'package/dist/snapshot\.cjs'
   'package/dist/[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\.js'
   'package/cmaps/LICENSE'
   'package/cmaps/[A-Za-z0-9_-]+\.bcmap'
@@ -90,6 +95,8 @@ required=(
   package/dist/EntryCallsWorker.js
   package/dist/WindowsDirectoryWorker.js
   package/dist/OutputWriter.js
+  package/dist/snapshot.cjs
+  package/dist/SnapshotBuild.js
   package/cmaps/LICENSE
   package/skill/SKILL.md
 )
@@ -178,26 +185,31 @@ check_packed() {
 }
 
 # Installs the packed file <tarball> on each <runtime>, in a folder of its own
-# under <folder>, and runs command-check.mjs there with the browser; returns
-# 1 if any runtime failed, having tried each.
+# under <folder> for each start command-check.mjs checks, and runs it there
+# with the browser; returns 1 if any runtime failed, having tried each.
 #
 # usage: install_and_run <tarball> <folder> <runtime>...
 install_and_run() {
   local tarball=$1 under=$2 name runtime folder node failed=0
   shift 2
   name="$(packed_manifest "$tarball" '["name"]')" || return 1
+  local starts=(today snapshot) start
+  # Windows has no execve, so the command never starts from a snapshot there.
+  [[ $(uname -s) != MINGW* && $(uname -s) != MSYS* && $(uname -s) != CYGWIN* ]] || starts=(today)
   for runtime in "$@"; do
-    echo "== $name on $runtime"
-    folder="$(mktemp -d "$under/install.XXXXXX")" || return 1
-    echo '{ "name": "command-check", "private": true }' > "$folder/package.json"
-    node="$(runtime_executable "$runtime")" || { echo "FAIL: $runtime, which pnpm could not fetch" >&2; failed=1; continue; }
-    npm_install "$node" "$folder" "$tarball" || {
-      echo "FAIL: npm on $runtime did not install the packed file" >&2
-      failed=1
-      continue
-    }
-    # On that Node, found first on PATH too, where the command's `#!/usr/bin/env node` looks.
-    PATH="$(dirname "$node"):$PATH" "$node" "$here/command-check.mjs" "$folder" "$name" "$browser" || failed=1
+    for start in "${starts[@]}"; do
+      echo "== $name on $runtime, $start"
+      folder="$(mktemp -d "$under/install.XXXXXX")" || return 1
+      echo '{ "name": "command-check", "private": true }' > "$folder/package.json"
+      node="$(runtime_executable "$runtime")" || { echo "FAIL: $runtime, which pnpm could not fetch" >&2; failed=1; continue; }
+      npm_install "$node" "$folder" "$tarball" || {
+        echo "FAIL: npm on $runtime did not install the packed file" >&2
+        failed=1
+        continue
+      }
+      # On that Node, found first on PATH too, where the command's `#!/usr/bin/env node` looks.
+      PATH="$(dirname "$node"):$PATH" "$node" "$here/command-check.mjs" "$folder" "$name" "$browser" "$start" || failed=1
+    done
   done
   return "$failed"
 }

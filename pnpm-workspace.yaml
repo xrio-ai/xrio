@@ -140,3 +140,19 @@ patchedDependencies:
   #   patch too. It goes once a release of Effect starts taskkill by a path in
   #   the system folder not read from the environment.
   "@effect/platform-node-shared@4.1.4": patches/@effect__platform-node-shared@4.1.4.patch
+  # The next three keep what xrio's startup snapshot holds loaded free of what
+  # a snapshot cannot keep, or would keep as it was when it was built: the
+  # snapshot's test in apps/xrio/test/SnapshotEntry.test.ts fails without
+  # each. Each goes once a release of its package makes its value as it is
+  # first used.
+  # - Effect's HTTP modules for Node required node:http and node:https as
+  #   they loaded: their HTTP parser is a handle of Node's own, which a
+  #   snapshot cannot hold. Each is required as a property of it is first read.
+  "@effect/platform-node@4.1.4": patches/@effect__platform-node@4.1.4.patch
+  # - Effect's command-line output made its grapheme segmenter as it loaded,
+  #   with the default locale of the process that loaded it, which a snapshot
+  #   would keep; it is made as it is first used.
+  "effect@4.1.4": patches/effect@4.1.4.patch
+  # - semver read NODE_DEBUG as it loaded, which a snapshot would keep as the
+  #   building process had it; it is read each time its debug is called.
+  "semver@7.8.5": patches/semver@7.8.5.patch

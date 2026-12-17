@@ -1,0 +1,35 @@
+Patch of @effect/platform-node 4.1.4, by Xrio: see patchedDependencies in pnpm-workspace.yaml.
+License: MIT for the lines of Effect's that it keeps or changes; AGPL-3.0-only
+for the lines it adds, which require each module as it is first used.
+
+diff --git a/dist/internal/http.js b/dist/internal/http.js
+index 07202e2c142deca940d149b9be06bb153eedc168..516fca3843b756c3c1632789f644c6bd9f48025e 100644
+--- a/dist/internal/http.js
++++ b/dist/internal/http.js
+@@ -3,6 +3,24 @@ import { createRequire } from "node:module";
+ // undici. Load the CommonJS modules instead. `__filename` covers bundlers that
+ // emit CommonJS, where `import.meta.url` is undefined.
+ const require = /*#__PURE__*/createRequire(typeof __filename === "string" ? __filename : import.meta.url);
+-export const http = /*#__PURE__*/require("node:http");
+-export const https = /*#__PURE__*/require("node:https");
++// Each required as a property of it is first read, not as this module loads: the HTTP parser either holds is a
++// handle of Node's own, which a startup snapshot that holds this module loaded could not keep.
++const lazy = id => {
++  let loaded;
++  const load = () => loaded ??= require(id);
++  return new Proxy({}, {
++    get: (_, key) => load()[key],
++    has: (_, key) => key in load(),
++    ownKeys: () => Reflect.ownKeys(load()),
++    getOwnPropertyDescriptor: (_, key) => {
++      const descriptor = Reflect.getOwnPropertyDescriptor(load(), key);
++      return descriptor === undefined ? undefined : {
++        ...descriptor,
++        configurable: true
++      };
++    }
++  });
++};
++export const http = /*#__PURE__*/lazy("node:http");
++export const https = /*#__PURE__*/lazy("node:https");
+ //# sourceMappingURL=http.js.map

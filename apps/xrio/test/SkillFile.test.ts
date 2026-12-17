@@ -588,6 +588,11 @@ const xrioWords: ReadonlyArray<
   { word: "xrio:", why: "the start of each of xrio's own messages on standard error", where: "span" },
   { word: "xrio/xrio.yaml", why: "the config file's place below the user's config folder", where: "anywhere" },
   { word: "xrio.yaml", why: "the config file's name", where: "anywhere" },
+  {
+    word: "xrio/startup-snapshot",
+    why: "the startup snapshot's folder below the user's folder for caches",
+    where: "anywhere"
+  },
   { word: "skills/xrio/SKILL.md", why: "where each tool reads the skill file", where: "anywhere" },
   { word: "https://xrio.com/docs", why: "where the full documentation is", where: "anywhere" }
 ]

@@ -47,7 +47,9 @@ const shown = 60
 let found = 0
 let unreadable = 0
 for (const name of readdirSync(folder, { recursive: true, encoding: "utf8" }).toSorted()) {
-  const source = name.endsWith(".js") || name.endsWith(".md") ? readFileSync(join(folder, name), "utf8") : undefined
+  const source = name.endsWith(".js") || name.endsWith(".cjs") || name.endsWith(".md")
+    ? readFileSync(join(folder, name), "utf8")
+    : undefined
   if (source === undefined) continue
   let named
   if (name.endsWith(".md")) {

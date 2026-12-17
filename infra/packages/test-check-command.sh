@@ -17,8 +17,9 @@
 # leaves out, its standard fonts, its ICC profile or its WebAssembly
 # decoders; the location
 # database's notice missing, or without DB-IP's credit or its license's link;
-# a string of the code, in a template or in quotes, or a line of the skill
-# file, that names a script or a folder of the repository, with Windows'
+# a string of the code, the startup snapshot's bundle's among it, in a
+# template or in quotes, or a line of the skill file, that names a script or
+# a folder of the repository, with Windows'
 # separators in a raw template, a separator written twice, or a file at its
 # top from its root, through a `..` too, though a comment that names one
 # passes; code that does not parse; code that names Google's component update
@@ -30,8 +31,11 @@
 # fails where it cannot be unpacked to be read. Then the package installs and
 # runs, on Node at its floor, as `xrio-ai`, given by a relative path: its
 # command is `xrio`, and `xrio --version` and `xrio browser path` pass, while
-# the fetches fail, given a browser that is not there. And the whole check
-# refuses to run without a browser to run the command with.
+# the fetches fail, given a browser that is not there; as it runs without a
+# startup snapshot, and once its first command has built one; and the check
+# of an install whose command is missing ends, failing, without waiting on
+# it. And the whole check refuses to run without a browser to run the command
+# with.
 set -euo pipefail
 # So that a command substitution stops at its first failing step too, as `set -e` alone does not.
 shopt -s inherit_errexit
@@ -202,6 +206,7 @@ cases=(
   'license-link-missing||package/LOCATION_DATABASE_NOTICE.txt does not give: https://creativecommons.org/licenses/by/4.0/|sed -i "/creativecommons/d" LOCATION_DATABASE_NOTICE.txt'
   "script-path||package/dist/main.js: a string names the repository's packages/engine/tools/fetch-location-database.sh|echo 'console.log(\`run packages/engine/tools/fetch-location-database.sh\`)' >> dist/main.js"
   "folder-path||package/dist/Worker.js: a string names the repository's browser/tools|echo 'console.log(\"see ./browser/tools/.\")' >> dist/Worker.js"
+  "snapshot-path||package/dist/snapshot.cjs: a string names the repository's packages/engine/tools/fetch-location-database.sh|printf '\\nconsole.log(\`run packages/engine/tools/fetch-location-database.sh\`)\\n' >> dist/snapshot.cjs"
   "skill-path||package/skill/SKILL.md: a line names the repository's packages/engine/tools/fetch-location-database.sh|echo 'Run packages/engine/tools/fetch-location-database.sh first.' >> skill/SKILL.md"
   "windows-path||package/dist/main.js: a string names the repository's packages/engine/tools/fetch-location-database.sh|cat \"\$fixture/windows-path.js\" >> dist/main.js"
   "rooted-path||package/dist/main.js: a string names the repository's pnpm-workspace.yaml|cat \"\$fixture/rooted-path.js\" >> dist/main.js"
@@ -250,11 +255,26 @@ if (cd "$fixture" && XRIO_BROWSER_PATH="$fixture/no-browser" bash "$here/check-c
   cat "$fixture/installed.log"
   fail "the command's package passes the check with no browser"
 fi
-for expected in "== xrio-ai on node@runtime:$floor" "ok: xrio --version" "ok: xrio browser path" \
-  "FAIL: xrio fetch of an article, in http mode"; do
+for expected in "== xrio-ai on node@runtime:$floor, today" "ok: xrio --version" "ok: xrio browser path" \
+  "FAIL: xrio fetch of an article, in http mode" "== xrio-ai on node@runtime:$floor, snapshot" \
+  "ok: the startup snapshot was built"; do
   says installed "$fixture/installed.log" "$expected" "the command's package installed as xrio-ai"
 done
-echo "ok: the command's package installed as xrio-ai runs xrio --version and xrio browser path, and tries each fetch"
+echo "ok: the command's package installed as xrio-ai runs xrio --version and xrio browser path, and tries each fetch, with and without a startup snapshot"
+
+# An install whose command is missing, so that no command can start: the check ends, failing, rather than wait on a
+# command that never ran, within its bound.
+mkdir -p "$fixture/no-command/node_modules/xrio-ai"
+echo '{ "name": "xrio-ai", "version": "0.0.0" }' > "$fixture/no-command/node_modules/xrio-ai/package.json"
+status=0
+timeout 300 node "$here/command-check.mjs" "$fixture/no-command" xrio-ai "$fixture/no-browser" today \
+  > "$fixture/no-command.log" 2>&1 || status=$?
+if ((status == 0 || status == 124)); then
+  cat "$fixture/no-command.log"
+  fail "the check of an install with no command ended with $status, not failing within its bound"
+fi
+says no-command "$fixture/no-command.log" 'FAIL: xrio --version' 'the check of an install with no command'
+echo "ok: the check of an install with no command ends, failing, with $status"
 
 # Without a browser, the whole check stops before it packs anything.
 if env -u XRIO_BROWSER_PATH bash "$here/check-command.sh" > "$fixture/no-browser.log" 2>&1; then
