@@ -2683,6 +2683,12 @@ interface Fetched {
    */
   readonly noPage?: true
   /**
+   * A document a browser showed that is no HTML page, such as an image or
+   * plain text, which no script of the site's fills (`fillsItself`): the
+   * Retry Rules take no action on one that is `empty`.
+   */
+  readonly notHtml?: true
+  /**
    * The Mode that read the page, when it is not the attempt's: `http` for one
    * a browser Mode read as `http` Mode reads a body, its body too long to hand
    * to the browser (`Page.maxHandBackBytes`), so that none of it ran.
@@ -3538,12 +3544,10 @@ const pageVerdictOf = (page: { readonly verdict: VerdictName; readonly pdf: bool
  * that is no HTML page, such as an image (`fillsItself`).
  */
 export const retryVerdictOf = (
-  exit: AttemptExit<{ readonly pdf: boolean; readonly response?: { readonly mimeType: string } }>
+  exit: AttemptExit<{ readonly pdf: boolean; readonly notHtml?: true | undefined }>
 ): VerdictName | undefined =>
   Exit.isSuccess(exit)
-    ? (exit.value.verdict === "empty" && exit.value.response !== undefined && !fillsItself(exit.value.response)
-      ? undefined
-      : pageVerdictOf(exit.value))
+    ? (exit.value.verdict === "empty" && exit.value.notHtml === true ? undefined : pageVerdictOf(exit.value))
     : failedVerdictOf(exit.cause)
 
 /**
@@ -5513,7 +5517,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
         inspected,
         pdf,
         screenshot,
-        scripts
+        scripts,
+        ...(fillsItself(response) ? {} : { notHtml: true as const })
       }
       return fetched
     })

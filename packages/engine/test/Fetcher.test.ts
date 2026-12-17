@@ -991,6 +991,11 @@ describe("retryVerdictOf", () => {
     assert.strictEqual(retryVerdictOf(Exit.succeed({ verdict: "empty", pdf: false })), "empty")
   })
 
+  it("is none for an empty document a browser showed that is no HTML page, which no script of the site's fills", () => {
+    assert.isUndefined(retryVerdictOf(Exit.succeed({ verdict: "empty", pdf: false, notHtml: true })))
+    assert.strictEqual(retryVerdictOf(Exit.succeed({ verdict: "blocked", pdf: false, notHtml: true })), "blocked")
+  })
+
   it("is error for a page that failed on its Session's exit, which another exit can cure", () => {
     assert.strictEqual(retryVerdictOf(Exit.fail(failure("net::ERR_TUNNEL_CONNECTION_FAILED"))), "error")
     assert.strictEqual(retryVerdictOf(Exit.fail(failure("net::ERR_CONNECTION_RESET", true))), "error")
