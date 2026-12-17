@@ -20,6 +20,7 @@ import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineUnavailable, packageNotUpdated, usageError } from "../src/ExitCode.ts"
 import { npmFor, type Tools } from "../src/Installation.ts"
 import { fileInTar } from "../src/NpmRegistry.ts"
+import { printableLine } from "../src/Output.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
 import { type PlacingCalls, SkillPlacing, stamped } from "../src/SkillCommand.ts"
 import { quoted } from "../src/UpdateCommand.ts"
@@ -318,8 +319,15 @@ const skillAt = (base: string, folder: ".claude" | ".agents", text: string) => {
 /** Each test's own folder, removed with its scope. */
 const scratch = Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped())
 
-/** A folder below the test's own whose path holds a space, so that a command that names it must quote it. */
-const spaced = Effect.map(scratch, (folder) => join(folder, "a folder"))
+/**
+ * A folder below the test's own whose path holds a space, so that a command
+ * that names it must quote it, and a backslash before a `u`, which `xrio`
+ * writes doubled in the error messages these cases read, as `printableLine`
+ * writes them: on Windows the folder `u folder` in `a`, elsewhere one folder
+ * whose name holds the backslash. So each run's path holds one, as a Windows
+ * temporary folder whose random name starts with a `u` does.
+ */
+const spaced = Effect.map(scratch, (folder) => join(folder, "a\\u folder"))
 
 /** The command npm's global install puts in the prefix `prefix`: `bin/xrio`, or `xrio.cmd` in the prefix on Windows. */
 const globalLauncher = (prefix: string) =>
@@ -504,9 +512,11 @@ describe("xrio update", () => {
       assert.include(ran.stderr, "xrio cannot tell how it was installed")
       assert.include(
         ran.stderr,
-        `Nothing was changed: run xrio stop --state-directory ${quoted(state)}, where an Engine runs; then update it `
-          + "the way it was installed, as with npm install --global xrio-ai@0.3.0 or pnpm add --global xrio-ai@0.3.0; "
-          + `then run xrio browser install --state-directory ${quoted(state)}`
+        printableLine(
+          `Nothing was changed: run xrio stop --state-directory ${quoted(state)}, where an Engine runs; then update it `
+            + "the way it was installed, as with npm install --global xrio-ai@0.3.0 or pnpm add --global xrio-ai@0.3.0; "
+            + `then run xrio browser install --state-directory ${quoted(state)}`
+        )
       )
       assert.deepStrictEqual(at.events(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -519,11 +529,14 @@ describe("xrio update", () => {
       const ran = yield* update([], registry.address, at)
       assert.strictEqual(ran.code, packageNotUpdated)
       // The Engine stopped already: npm's command, then the browser's.
+      const prefix = quoted(at.prefix)
       assert.include(
         ran.stderr,
-        "npm needs privileges this user lacks to install xrio-ai@0.3.0, so xrio was not updated: run, as a user who may "
-          + `write there, npm install --global --prefix ${quoted(at.prefix)} --no-fund --no-audit --no-update-notifier `
-          + `--loglevel=error xrio-ai@0.3.0; then, as this user, ${quoted(globalLauncher(at.prefix))} browser install`
+        printableLine(
+          "npm needs privileges this user lacks to install xrio-ai@0.3.0, so xrio was not updated: run, as a user who may "
+            + `write there, npm install --global --prefix ${prefix} --no-fund --no-audit --no-update-notifier `
+            + `--loglevel=error xrio-ai@0.3.0; then, as this user, ${quoted(globalLauncher(at.prefix))} browser install`
+        )
       )
       assert.notInclude(ran.stderr, "sudo")
       assert.deepStrictEqual(at.npmCalls(), [
@@ -550,8 +563,10 @@ describe("xrio update", () => {
         const launcher = quoted(globalLauncher(at.prefix))
         assert.include(
           ran.stderr,
-          `as this user may not write in ${packages}, so xrio was not updated: run, as this user, ${launcher} stop, `
-            + "where an Engine runs; then, as a user who may write there, npm install --global"
+          printableLine(
+            `as this user may not write in ${packages}, so xrio was not updated: run, as this user, ${launcher} stop, `
+              + "where an Engine runs; then, as a user who may write there, npm install --global"
+          )
         )
         assert.deepStrictEqual(at.npmCalls(), [["prefix", "--global"], cacheAsked(at.prefix)])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -572,13 +587,16 @@ describe("xrio update", () => {
         const ran = yield* update([], registry.address, at, { XRIO_STATE_DIRECTORY: directory })
         assert.strictEqual(ran.code, packageNotUpdated)
         // The Engine's stop first, then npm's command, then the browser's by the install script's own launcher.
+        const prefix = quoted(at.prefix)
         assert.include(
           ran.stderr,
-          `as this user may not write in ${cacache}, so xrio was not updated: run, as this user, `
-            + `${scriptLauncher(folder)} stop, where an Engine runs; then, as a user who may write there, `
-            + `${quoted(process.execPath)} ${quoted(at.updateTools.npm)} install --global `
-            + `--prefix ${quoted(at.prefix)} --no-fund --no-audit --no-update-notifier --loglevel=error xrio-ai@0.3.0; `
-            + `then, as this user, ${scriptLauncher(folder)} browser install`
+          printableLine(
+            `as this user may not write in ${cacache}, so xrio was not updated: run, as this user, `
+              + `${scriptLauncher(folder)} stop, where an Engine runs; then, as a user who may write there, `
+              + `${quoted(process.execPath)} ${quoted(at.updateTools.npm)} install --global `
+              + `--prefix ${prefix} --no-fund --no-audit --no-update-notifier --loglevel=error xrio-ai@0.3.0; `
+              + `then, as this user, ${scriptLauncher(folder)} browser install`
+          )
         )
         // Not asked to stop, and still running.
         assert.notInclude(received.map((request) => request.url), "/v1/engine/stop")
@@ -720,8 +738,10 @@ describe("xrio update", () => {
       // By the install script's own launcher, which npm updated, whatever xrio the shell finds first.
       assert.include(
         ran.stderr,
-        "xrio was updated from 0.2.0 to 0.3.0, but xrio browser install exited with code 1, saying why above: run "
-          + `${scriptLauncher(folder)} browser install --browser-directory ${quoted(browsers)} once that is fixed`
+        printableLine(
+          "xrio was updated from 0.2.0 to 0.3.0, but xrio browser install exited with code 1, saying why above: run "
+            + `${scriptLauncher(folder)} browser install --browser-directory ${quoted(browsers)} once that is fixed`
+        )
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -765,9 +785,11 @@ describe("xrio update", () => {
       assert.strictEqual(ran.code, packageNotUpdated)
       assert.include(
         ran.stderr,
-        `this xrio runs through npx, which has nothing to update: run npx xrio-ai@0.3.0 stop --state-directory `
-          + `${quoted(state)}, where an Engine runs; then npx xrio-ai@0.3.0 browser install --state-directory `
-          + `${quoted(state)}; and name xrio-ai@0.3.0 in later npx commands`
+        printableLine(
+          `this xrio runs through npx, which has nothing to update: run npx xrio-ai@0.3.0 stop --state-directory `
+            + `${quoted(state)}, where an Engine runs; then npx xrio-ai@0.3.0 browser install --state-directory `
+            + `${quoted(state)}; and name xrio-ai@0.3.0 in later npx commands`
+        )
       )
       assert.deepStrictEqual(at.events(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -800,7 +822,7 @@ describe("xrio update", () => {
         const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
         const ran = yield* update([], registry.address, at)
         assert.strictEqual(ran.code, packageNotUpdated)
-        assert.include(ran.stderr, `as this user may not write in ${cache}, so xrio was not updated`)
+        assert.include(ran.stderr, printableLine(`as this user may not write in ${cache}, so xrio was not updated`))
         assert.deepStrictEqual(at.npmCalls(), [cacheAsked(at.prefix)])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
