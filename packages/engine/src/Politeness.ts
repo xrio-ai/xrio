@@ -21,8 +21,9 @@ const defaultMaxBackoffMs = Effect.succeed(60_000)
 export const SiteLimits = Schema.Struct({
   /**
    * How many of a Site's requests may be in flight at once, at least 1: no
-   * limit when the settings leave it out. A read of a file to judge a URL, as an origin's robots.txt, takes no place
-   * among them (`Place`), though it waits for the interval and the Site's
+   * limit when the settings leave it out. A read of a file to judge a URL, as
+   * an origin's robots.txt, takes no place among them (`Place`), though it
+   * waits for the interval and the Site's
    * holds as any request does: while one is in flight, the Site can have one
    * request more in flight than this, for each such read. A discovery reads
    * each origin's robots.txt once while it keeps what it read.
