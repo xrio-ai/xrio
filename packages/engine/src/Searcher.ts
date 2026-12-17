@@ -80,6 +80,27 @@ export const directHeldForMs = 10 * 60_000
 export const marketHeldAfter = 2
 
 /**
+ * How many Searches that name no backend fall in a row from the Engine's
+ * first backend to its next (`nextBackendMayAnswer`) before Searches that
+ * name none start on the next backend for `firstBackendHeldForMs`: as
+ * measured, where the first backend's site answers an exit badly, each such
+ * Search spends about 3 seconds on that backend's every way of asking for its
+ * page before the next backend answers it in under one. One such Search
+ * between Searches the first backend answers is a query's own, and holds
+ * nothing. A Search that ends on the first backend any other way, as with
+ * `Timeout`, starts the count again.
+ */
+export const firstBackendHeldAfter = 2
+
+/**
+ * How long Searches that name no backend start on the Engine's next backend
+ * once its first is held (`firstBackendHeldAfter`), before the first is tried
+ * first again. The first stays their second try meanwhile, so that a Search
+ * the next backend's site refuses is still tried there.
+ */
+export const firstBackendHeldForMs = 10 * 60_000
+
+/**
  * How long what a Session showed of the exit is asked with: a Direct exit
  * moves only when the machine's network does, which a page that goes
  * unanswered also tells, and a Search after it asks in a Session, which
@@ -320,7 +341,10 @@ export class Searcher extends Context.Service<Searcher, {
    * backend is tried. Its `meta.backend` names the backend that answered,
    * its `meta.pages` are that backend's pages, and its `meta.cost` counts
    * every Fetch it took, on either backend. A backend named is the only one
-   * tried. Any other error of a page's Fetch, one that could not load a page
+   * tried. Once `firstBackendHeldAfter` Searches in a row that named none
+   * were searched once more so, Searches that name none start on the next
+   * backend for `firstBackendHeldForMs`, and are searched once more on the
+   * first, as above. Any other error of a page's Fetch, one that could not load a page
    * a browser builds among them, ends the Search where it is, on either
    * backend, its message naming no URL.
    *
@@ -757,6 +781,11 @@ export const make = Effect.fn("Searcher.make")(function*(
       const until = marketHeldUntil.get(market)
       return until !== undefined && now < until
     })
+  // How many Searches that named no backend fell in a row from the Engine's
+  // first backend to its next, and until when Searches that name none start
+  // on the next (`firstBackendHeldAfter`).
+  let firstFallen = 0
+  let firstHeldUntil: Monotonic.Moment | undefined
   /**
    * What a Session showed of the exit, when a Session made within
    * `exitMaxAgeMs`, and since the last page that went unanswered, showed it;
@@ -1466,8 +1495,11 @@ export const make = Effect.fn("Searcher.make")(function*(
     const started = yield* Monotonic.nowExact
     const time: SearchTime = { deadline: Monotonic.after(started, request.timeoutMs), timeoutMs: request.timeoutMs }
     const named = request.backend ?? settings.backend
-    // A backend named is the only one tried; else the Engine's, in turn.
-    const [name, next] = named === undefined ? backendsByDefault : [named]
+    const [first, second] = backendsByDefault
+    const held = named === undefined && firstHeldUntil !== undefined && (yield* Monotonic.now) < firstHeldUntil
+    // A backend named is the only one tried; else the Engine's, in turn, the
+    // next first while the first is held.
+    const [name, next] = named !== undefined ? [named] : held ? [second, first] : backendsByDefault
     const requestId = options.requestId ?? randomUUID()
     yield* Effect.annotateCurrentSpan({
       "search.requestId": requestId,
@@ -1477,9 +1509,21 @@ export const make = Effect.fn("Searcher.make")(function*(
     const run: SearchRun = { started, time, requestId, firstPageOnly: request.limit === undefined, spent: [] }
     const searchOn = (backend: SearchBackendName) => Effect.exit(readPages(backend, backends[backend], request, run))
     let ended = yield* searchOn(name)
-    if (next !== undefined && nextBackendMayAnswer(ended, yield* Monotonic.nowExact, time)) {
+    const fell = next !== undefined && nextBackendMayAnswer(ended, yield* Monotonic.nowExact, time)
+    // Counted on the Searches that started on the first backend alone.
+    if (named === undefined && !held) {
+      firstFallen = fell ? firstFallen + 1 : 0
+      if (firstFallen >= firstBackendHeldAfter) {
+        firstFallen = 0
+        firstHeldUntil = Monotonic.after(yield* Monotonic.now, firstBackendHeldForMs)
+        yield* Effect.logInfo(
+          "Searches that named no backend fell from the Engine's first backend to its next in a row, so such Searches start on the next a while"
+        ).pipe(Effect.annotateLogs({ backend: name, next, fallen: firstBackendHeldAfter, forMs: firstBackendHeldForMs }))
+      }
+    }
+    if (fell) {
       yield* Effect.logInfo(
-        "A Search refused, unreadable, or held past its time by its site's limits is tried once more on the Engine's next backend"
+        "A Search refused, unreadable, or held past its time by its site's limits is tried once more on the Engine's other backend"
       ).pipe(
         Effect.annotateLogs({ backend: name, next })
       )
