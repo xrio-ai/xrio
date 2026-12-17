@@ -31,6 +31,8 @@ describe("the startup snapshot's bundle's requires", () => {
     const rewritten = "let node_fs = require(\"node:fs\");\n"
     const refusals = [
       `${rewritten}var node_http = /*#__PURE__*/ require("node:http");`,
+      `${rewritten}const http = require("node:http");`,
+      `${rewritten}const { request } = require$1("node:https");`,
       `${rewritten}let node_tls$1 = require("node:tls")`,
       `${rewritten}node_fs = __toESM(node_fs);`,
       "let node_path = require(\"node:path\");"

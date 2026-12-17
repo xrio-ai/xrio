@@ -67,10 +67,11 @@ const lazyRequire = `const __xrioLazyRequire = (id) => {
  * and so would require it: both lines of each module not in
  * `eagerNodeModules` are rewritten, the first to `__xrioLazyRequire`, the
  * second away, since the lazy object gives `default` itself. The bundle
- * fails (`SnapshotBundleFailed`) where any binding of a module of Node's
- * that is not in `eagerNodeModules` is left required, or wrapped, in any
- * other form, as a bundler that writes one otherwise would leave it, or
- * where none is found at all.
+ * fails (`SnapshotBundleFailed`) where any `require` of one of Node's
+ * modules by its `node:` name, that is not in `eagerNodeModules`, is left
+ * anywhere in it, whatever it is bound to, or where a binding the rewrite
+ * made lazy is still wrapped, as a bundler that writes one otherwise would
+ * leave it, or where none is found at all.
  */
 export const lazyRequires = (code: string): Effect.Effect<string, SnapshotBundleFailed> => {
   const names: Array<string> = []
@@ -88,9 +89,9 @@ export const lazyRequires = (code: string): Effect.Effect<string, SnapshotBundle
   let unwrapped = rewritten
   for (const name of names) unwrapped = unwrapped.split(`${name} = __toESM(${name}, 1);`).join("")
   const left = [
-    ...[...unwrapped.matchAll(/\b(node_[A-Za-z0-9_$]+)\s*=\s*(?:\/\*[^*]*\*\/\s*)?require\("(node:[a-z0-9_/]+)"\)/g)]
+    ...[...unwrapped.matchAll(/\brequire(?:\$\d+)?\s*\(\s*(["'`])(node:[a-z0-9_/]+)\1\s*\)/g)]
       .filter((match) => !eagerNodeModules.has(match[2] ?? ""))
-      .map((match) => `${match[1]} = require("${match[2]}")`),
+      .map((match) => match[0]),
     ...names.filter((name) =>
       new RegExp(`__toESM\\(\\s*${name.replaceAll("$", "\\$")}(?![A-Za-z0-9_$])`).test(unwrapped)
     )
