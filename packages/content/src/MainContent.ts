@@ -36,20 +36,22 @@ const markDialogs = (document: Document): void => {
   }
 }
 
+/** The length of an element's text, its white space collapsed. */
+const textLengthOf = (element: Element): number => collapseWhiteSpace(element.textContent ?? "").length
+
 /**
  * Whether more than half of the text of `content` came from dialogs, by the
  * marks `markDialogs` left, which it then takes off.
  */
 const isMostlyDialog = (content: Element): boolean => {
-  const lengthOf = (element: Element) => collapseWhiteSpace(element.textContent ?? "").length
   const marked = [content, ...content.querySelectorAll(`[${dialogMark}]`)].filter((element) =>
     element.hasAttribute(dialogMark)
   )
   const fromDialogs = marked
     .filter((element) => element === content || element.parentElement?.hasAttribute(dialogMark) !== true)
-    .reduce((sum, element) => sum + lengthOf(element), 0)
+    .reduce((sum, element) => sum + textLengthOf(element), 0)
   for (const element of marked) element.removeAttribute(dialogMark)
-  return fromDialogs * 2 > lengthOf(content)
+  return fromDialogs * 2 > textLengthOf(content)
 }
 
 /** Gives an element another tag, keeping its attributes, except the mark, and its children. */

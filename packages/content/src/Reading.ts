@@ -126,7 +126,7 @@ const deepestPageForMainContent = 128
 // every kind, articles, documentation, forums, products and listings: no
 // article, documentation page or forum thread had a pick so small, while the
 // listings and store pages that did had most of their own content outside it.
-const leastMainContentCharacters = 1_500
+const leastMainContentCharacters = 1_000
 const leastMainContentShare = 0.25
 
 /** Markdown and text of the whole page, and why: the page's main content was not searched for, or not taken. */
@@ -269,11 +269,12 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
   base: URL,
   scriptsRan: boolean
 ) {
-  return yield* Effect.try({ try: () => coverOf(mainContentOf(copy, base, { scriptsRan }), page), catch: unreadable }).pipe(
-    Effect.catch((error) =>
-      Effect.succeed({ main: undefined, outcome: { _tag: "Failed", reason: error.reason } as const })
+  return yield* Effect.try({ try: () => coverOf(mainContentOf(copy, base, { scriptsRan }), page), catch: unreadable })
+    .pipe(
+      Effect.catch((error) =>
+        Effect.succeed({ main: undefined, outcome: { _tag: "Failed", reason: error.reason } as const })
+      )
     )
-  )
 })
 
 /** The page's URL, which must be an absolute http or https URL. */
