@@ -5,46 +5,52 @@ import type { Site } from "./Site.ts"
 
 const Milliseconds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
-// Each default applies to a limit the settings leave out.
-const defaultMaxInFlight = Effect.succeed(2)
-const defaultIntervalMs = Effect.succeed(1_000)
-const defaultBackoffMs = Effect.succeed(1_000)
+// Each default applies to a limit the settings leave out: every limit is off
+// unless the settings turn it on, and the longest backoff caps one only once
+// a backoff is given.
+const defaultIntervalMs = Effect.succeed(0)
+const defaultBackoffMs = Effect.succeed(0)
 const defaultMaxBackoffMs = Effect.succeed(60_000)
 
 /**
- * How hard the Engine may load each Site, across all its Sessions. A request
- * is a page a Session loads; a page loaded again, in another Session or
- * Mode, is a new request.
+ * How hard the Engine may load each Site, across all its Sessions: by
+ * default, with no limit, each one applying only when the settings give it. A
+ * request is a page a Session loads; a page loaded again, in another Session
+ * or Mode, is a new request.
  */
 export const SiteLimits = Schema.Struct({
   /**
-   * How many of a Site's requests may be in flight at once: 2 by default. A
-   * read of a file to judge a URL, as an origin's robots.txt, takes no place
-   * among them (`Place`), though it waits for the interval and the Site's
+   * How many of a Site's requests may be in flight at once, at least 1: no
+   * limit when the settings leave it out. A read of a file to judge a URL, as
+   * an origin's robots.txt, takes no place among them (`Place`), though it
+   * waits for the interval and the Site's
    * holds as any request does: while one is in flight, the Site can have one
    * request more in flight than this, for each such read. A discovery reads
    * each origin's robots.txt once while it keeps what it read.
    */
-  maxInFlight: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(Schema.withDecodingDefault(defaultMaxInFlight)),
+  maxInFlight: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   /**
-   * The least time between the starts of two of a Site's requests: 1,000 ms
-   * by default, so a new request a second. Every request waits for it after
+   * The least time between the starts of two of a Site's requests: 0 by
+   * default, so none. Every request waits for it after
    * the one before, a page in a Session kept across Searches and one on a
    * connection kept across them included.
    */
   intervalMs: Milliseconds.pipe(Schema.withDecodingDefault(defaultIntervalMs)),
   /**
-   * How long a Site's first error in a row holds its next request: 1,000 ms
-   * by default, doubled for each further one. An error is an answer of 429
-   * or 5xx, or none.
+   * How long a Site's first error in a row holds its next request, doubled
+   * for each further one: 0 by default, so that errors hold nothing. An error
+   * is an answer of 429 or 5xx, or none.
    */
   backoffMs: Milliseconds.pipe(Schema.withDecodingDefault(defaultBackoffMs)),
-  /** The longest hold for errors in a row: 60,000 ms by default. */
+  /**
+   * The longest hold for errors in a row, once `backoffMs` holds the Site:
+   * 60,000 ms by default.
+   */
   maxBackoffMs: Milliseconds.pipe(Schema.withDecodingDefault(defaultMaxBackoffMs)),
   /**
    * Whether a 429's or a 503's `Retry-After` holds the Site for as long as it
    * asks: false by default, when the Site's errors hold it by the backoff
-   * alone. Whether to wait as a site asks is the user's to choose, since a
+   * alone, and only once `backoffMs` is set. Whether to wait as a site asks is the user's to choose, since a
    * site that refuses one visit may serve the next, sent well before the
    * time it names.
    */
@@ -253,10 +259,11 @@ export const documentAnswers = (turn: Pick<Turn, "answered">): DocumentAnswers =
 }
 
 /**
- * The politeness limits: each Site's requests, across all Sessions, start
- * one at a time, `intervalMs` apart, at most `maxInFlight` at once beside the
- * reads that take no place (`Place`), and wait while the Site's errors, or
- * its `Retry-After` when honored, hold it. Requests take their
+ * The politeness limits, each as the settings turn it on (`SiteLimits`):
+ * each Site's requests, across all Sessions, start one at a time,
+ * `intervalMs` apart, at most `maxInFlight` at once beside the reads that
+ * take no place (`Place`), and wait while the Site's errors, or its
+ * `Retry-After` when honored, hold it. Requests take their
  * places in flight in the order they ask, and each starts as soon as the
  * interval and the Site's holds allow. The interval and the holds are counted
  * on the monotonic clock, so that a step of the wall clock, as from a time
@@ -408,8 +415,8 @@ const holdPast = (heldUntil: Monotonic.Moment, now: Monotonic.Moment, deadline: 
 
 /** What the limits keep of a Site while it has requests, and until its holds have passed. */
 interface SiteState {
-  /** The Site's places in flight. */
-  readonly places: Semaphore.Semaphore
+  /** The Site's places in flight, when `maxInFlight` limits them. */
+  readonly places: Semaphore.Semaphore | undefined
   /** Its requests waiting for a turn or in flight. */
   requests: number
   /** When its next request may start, `intervalMs` after the last one started, on the monotonic clock. */
@@ -457,7 +464,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     sweep(now)
     const known = sites.get(site)
     const state = known ?? {
-      places: Semaphore.makeUnsafe(limits.maxInFlight),
+      places: limits.maxInFlight === undefined ? undefined : Semaphore.makeUnsafe(limits.maxInFlight),
       requests: 0,
       nextStart: now,
       heldUntil: neverHeld,
@@ -492,6 +499,8 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     // No longer than to the latest time a date holds, as the wall clock now reads, so that the end reads as a date.
     const holdMs = Math.min(Math.max(backoff, retryAfter), latestTime - wallNow)
     state.heldUntil = Monotonic.at(Math.max(state.heldUntil, Monotonic.after(now, holdMs)))
+    // With no backoff and no Retry-After honored, as by default, this error holds nothing, and nothing is said.
+    if (holdMs <= 0) return
     yield* Effect.logInfo("The Site's next request waits after its error").pipe(
       Effect.annotateLogs({
         site,
@@ -604,6 +613,8 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
   const takePlace = Effect.fn("Politeness.takePlace")(function*(
     site: Site,
     state: SiteState,
+    places: Semaphore.Semaphore,
+    maxInFlight: number,
     deadline: Monotonic.Moment
   ) {
     const scope = yield* Scope.Scope
@@ -613,13 +624,13 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     // goes back at once, so that another request can take it while this
     // one's scope is still open.
     const placed = yield* Effect.uninterruptibleMask((restore) =>
-      restore(state.places.take(1)).pipe(
+      restore(places.take(1)).pipe(
         Effect.timeoutOption(Duration.millis(Math.max(0, waitMs))),
         Effect.tap((taken) =>
           Option.isSome(taken)
             ? checkHold(site, deadline).pipe(
-              Effect.tapError(() => state.places.release(1)),
-              Effect.andThen(Scope.addFinalizer(scope, state.places.release(1)))
+              Effect.tapError(() => places.release(1)),
+              Effect.andThen(Scope.addFinalizer(scope, places.release(1)))
             )
             : Effect.void
         )
@@ -639,9 +650,9 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     )
     return yield* holding ?? new NoTurnInTime({
       site,
-      reason: limits.maxInFlight === 1
+      reason: maxInFlight === 1
         ? "its request in flight did not end in time"
-        : `none of its ${limits.maxInFlight} requests in flight ended in time`,
+        : `none of its ${maxInFlight} requests in flight ended in time`,
       bySiteLimits: true
     })
   })
@@ -653,7 +664,9 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
         (entered) => Effect.sync(() => leave(entered))
       )
       yield* checkHold(site, deadline)
-      if (place === "InFlight") yield* takePlace(site, state, deadline)
+      if (place === "InFlight" && state.places !== undefined && limits.maxInFlight !== undefined) {
+        yield* takePlace(site, state, state.places, limits.maxInFlight, deadline)
+      }
 
       return {
         start: Effect.asVoid(start(site, state, deadline)),

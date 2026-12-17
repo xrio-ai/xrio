@@ -697,7 +697,8 @@ describe("xrio's settings", () => {
   it.effect("takes each setting from its flag, or else its variable, or else the config file, or else its default", () =>
     Effect.gen(function*() {
       const file = yield* configFile("siteLimits:\n  maxInFlight: 3\n")
-      assert.deepStrictEqual(yield* show([], {}), { source: "default", value: "2" })
+      // No limit in flight unless one is set.
+      assert.deepStrictEqual(yield* show([], {}), { source: "default", value: "(unset)" })
       assert.deepStrictEqual(yield* show([], { XRIO_CONFIG: file }), { source: "file", value: "3" })
       assert.deepStrictEqual(yield* show(["--config", file], {}), { source: "file", value: "3" })
       assert.deepStrictEqual(
@@ -711,6 +712,14 @@ describe("xrio's settings", () => {
       const ran = yield* xrio(["config", "show", "--config", file])
       assert.include(ran.stdout, `Config file: ${jsonLine(file)}\n`)
       assert.strictEqual(ran.code, 0)
+      // Nor any interval or backoff: each is 0 by default, and the longest backoff caps one only once it is set.
+      const defaults = yield* xrio(["config", "show"])
+      assert.deepStrictEqual(
+        ["siteLimits.intervalMs", "siteLimits.backoffMs", "siteLimits.maxBackoffMs"].map((key) =>
+          shownRow(defaults.stdout, key)
+        ),
+        [{ source: "default", value: "0" }, { source: "default", value: "0" }, { source: "default", value: "60000" }]
+      )
     }).pipe(Effect.scoped))
 
   it.effect("gives the Engine the settings of the config file, as it does its flags'", () =>
@@ -1814,7 +1823,10 @@ describe("xrio's settings", () => {
         const alone = yield* xrio(["config", "show", ...args], { env: variables, place })
         assert.strictEqual(alone.code, 0, alone.stderr)
         assert.deepStrictEqual(shownRow(alone.stdout, "pricePerGigabyte"), { source: "file", value: "9" })
-        assert.deepStrictEqual(shownRow(alone.stdout, "siteLimits.maxInFlight"), { source: "default", value: "2" })
+        assert.deepStrictEqual(shownRow(alone.stdout, "siteLimits.maxInFlight"), {
+          source: "default",
+          value: "(unset)"
+        })
         assert.notInclude(alone.stdout, "User's own file")
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

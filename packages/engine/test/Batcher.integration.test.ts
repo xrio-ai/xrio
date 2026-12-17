@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Effect, Fiber, FileSystem, Schema, Stream } from "effect"
+import { Effect, Fiber, FileSystem, Layer, Schema, Stream } from "effect"
 import {
   type BatchEvent,
   BatchRequest,
@@ -17,6 +17,7 @@ import { Batcher } from "../src/Batcher.ts"
 import { Fetcher } from "../src/Fetcher.ts"
 import { ArticleSite, engineLayer, makeArticleSite, unlimited } from "./ArticleSite.ts"
 import { start } from "./BatchProcess.ts"
+import { closestOf, recordStarts } from "./PolitenessStarts.ts"
 import { eventually, unusedPort } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -328,6 +329,35 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
         assert.isBelow(far[1]?.arrivedAt ?? Infinity, near[2]?.arrivedAt ?? 0)
       }))
   })
+
+  // The per-Site limits as they are by default: none. The Engine's fibers record their requests' starts.
+  const batchStarts = recordStarts()
+  layer(engineLayer({ concurrency: 4, siteLimits: {} }).pipe(Layer.provide(batchStarts.layer)), {
+    excludeTestServices: true,
+    timeout: 120_000
+  })(
+    "and the default per-Site limits",
+    (it) => {
+      it.effect("loads a Batch's pages of one Site at once, with no interval and no limit in flight", () =>
+        Effect.gen(function*() {
+          const batcher = yield* Batcher
+          const site = yield* ArticleSite
+          const answerMs = 3_000 * timeScale
+          const urls = ["a", "b", "c", "d"].map((name) => site.url("127.0.0.1", `/article/${name}?ms=${answerMs}`))
+          const batch = yield* batcher.submit(batchOf(urls))
+          yield* eventsOf(batch)
+          assert.strictEqual((yield* batcher.get(batch)).pages.succeeded, 4)
+          // All four reached the Site before it answered any: more than two
+          // in flight at once, with no second between their starts.
+          assert.strictEqual(site.visits.length, 4)
+          const firstAnswer = Math.min(...site.visits.map((visit) => visit.answeredAt ?? Infinity))
+          for (const visit of site.visits) assert.isBelow(visit.arrivedAt, firstAnswer, visit.path)
+          // And with no second between their starts: under the former interval, none came closer than 990 ms.
+          assert.strictEqual(batchStarts.starts.length, 4)
+          assert.isBelow(closestOf(batchStarts.starts), 900, JSON.stringify(batchStarts.starts))
+        }))
+    }
+  )
 
   // One page of a Site in flight at a time, with Retry-After honored in
   // full; each case in an Engine of its own, since each holds 127.0.0.1.

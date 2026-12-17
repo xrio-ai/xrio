@@ -1142,7 +1142,10 @@ export const handle = <Item, Result, Failure, R>(
  * from handing out items that would wait for them.
  */
 export interface SiteGate {
-  /** How many of a Site's items run at once in this Engine at most: as many as its requests in flight. */
+  /**
+   * How many of a Site's items run at once in this Engine at most: as many as
+   * its requests in flight, `Infinity` when they have no limit.
+   */
   readonly maxInFlight: number
   /** The least time between two of a Site's items starting in this Engine: as between its requests' starts. */
   readonly intervalMs: number

@@ -40,6 +40,7 @@ import { folderForWrapper } from "./BuildFolder.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
+import { closestOf } from "./PolitenessStarts.ts"
 import { makeFakeProxy, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -1322,6 +1323,50 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             if (index === 0) continue
             assert.isAtLeast(at - (arrivals[index - 1] ?? Number.NaN), intervalMs - 250, `page ${index}`)
           }
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "asks the first pages of Searches at once of their backend's Site under the default per-Site limits, which are none",
+      () =>
+        Effect.gen(function*() {
+          const queries = ["unspaced trains one", "unspaced trains two", "unspaced trains three"] as const
+          // Each page stays in flight a while, answered late.
+          const delayMs = 4_000
+          const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" } })
+          const site = yield* makeTlsTextSite(
+            Object.fromEntries(queries.map((each) => [pathOf(0, each), { ...pageAbout(each), delayMs }])),
+            { http2: true }
+          )
+          const engine = yield* Layer.build(
+            engineLayer({
+              browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${site.pin}`]),
+              echoEndpoint: `${echo.origin}/trace`,
+              siteLimits: {}
+            })
+          )
+          const searcher = yield* searcherOn(
+            Context.get(engine, Fetcher),
+            site.origin,
+            yield* Searcher.poolSessions(Context.get(engine, SessionPool), yield* Politeness.make({}))
+          )
+          yield* Effect.all(
+            queries.map((each) =>
+              searcher.search(new SearchRequest({ query: each, backend: "bing", timeoutMs: 30_000 }))
+            ),
+            { concurrency: "unbounded" }
+          )
+          const arrivals = queries.map((each) =>
+            site.received.find((received) => received.line.startsWith(`GET ${pathOf(0, each)} `))?.at ?? Number.NaN
+          )
+          // All three reached the site while the first was still in flight:
+          // under the former defaults, two in flight at most, the third would
+          // have waited for the first's answer, `delayMs` after it arrived.
+          assert.isBelow(Math.max(...arrivals) - Math.min(...arrivals), delayMs - 1_000, JSON.stringify(arrivals))
+          // And with no second between them: under the former interval, which the browser's own time to send a page
+          // narrows by up to 250 ms, as the case above allows, no two came closer than 750 ms.
+          assert.isBelow(closestOf(arrivals.toSorted((a, b) => a - b)), 600, JSON.stringify(arrivals))
         }),
       { timeout: 120_000 }
     )

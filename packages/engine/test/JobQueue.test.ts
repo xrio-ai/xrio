@@ -5456,7 +5456,7 @@ const visitQueue = (options: {
       handlers: [handler],
       concurrency: options.concurrency,
       sites: {
-        maxInFlight: politeness.limits.maxInFlight,
+        maxInFlight: politeness.limits.maxInFlight ?? Number.POSITIVE_INFINITY,
         intervalMs: politeness.limits.intervalMs,
         holds: politeness.holds(maxWaitMs).pipe(Effect.tap(() =>
           Effect.sync(() => {
@@ -5474,10 +5474,18 @@ const statusesOf = (queue: JobQueue.JobQueue["Service"], job: JobQueue.JobId) =>
   Effect.map(everyItem(queue, Visit, job), (items) => items.map((item) => item.status))
 
 describe("JobQueue with its Sites' politeness limits", () => {
+  it.effect("starts every item of a Site at once by default, with no limit in flight and no interval", () =>
+    Effect.gen(function*() {
+      const { submit, starts } = yield* visitQueue({ concurrency: 4 })
+      yield* submit(["shop/1", "shop/2", "shop/3", "shop/4"])
+      yield* later("1 minute")
+      assert.deepStrictEqual(Object.fromEntries(starts), { "shop/1": 0, "shop/2": 0, "shop/3": 0, "shop/4": 0 })
+    }).pipe(Effect.scoped))
+
   it.effect("starts other Sites' items while a Site's wait for their places", () =>
     Effect.gen(function*() {
-      // By default, two of a Site's requests in flight, a second apart.
-      const { submit, starts } = yield* visitQueue({ concurrency: 4 })
+      // Two of a Site's requests in flight, a second apart, as the defaults were before every limit was off.
+      const { submit, starts } = yield* visitQueue({ limits: { maxInFlight: 2, intervalMs: 1_000 }, concurrency: 4 })
       yield* submit(["shop/1", "shop/2", "shop/3", "shop/4", "news/1", "blog/1"])
       yield* later("1 minute")
       assert.deepStrictEqual(Object.fromEntries(starts), {
@@ -5536,8 +5544,8 @@ describe("JobQueue with its Sites' politeness limits", () => {
 
   it.live("starts a held Site's item as its hold ends though the wall clock stepped back as the queue read the holds", () =>
     Effect.gen(function*() {
-      // A 429 holds the Site for a second, in the politeness limits, timed from before it is answered.
-      const politeness = yield* Politeness.make({ maxInFlight: 1, intervalMs: 0 })
+      // A 429 holds the Site for a second, the backoff, in the politeness limits, timed from before it is answered.
+      const politeness = yield* Politeness.make({ maxInFlight: 1, intervalMs: 0, backoffMs: 1_000 })
       const held = yield* Stopwatch.start
       yield* Effect.scoped(Effect.gen(function*() {
         // A deadline far past the test, on either clock.

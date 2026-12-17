@@ -3,12 +3,13 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Effect, Exit, Fiber, FileSystem, Schema, Stream } from "effect"
+import { Effect, Exit, Fiber, FileSystem, Layer, Schema, Stream } from "effect"
 import { type CrawlPage, CrawlRequest, FetchRequest, type HttpUrl, JobId } from "xrio-contract"
 import { Crawler } from "../src/Crawler.ts"
 import { Fetcher } from "../src/Fetcher.ts"
 import { ArticleSite, engineLayer, makeArticleSite, unlimited } from "./ArticleSite.ts"
 import { start } from "./CrawlProcess.ts"
+import { closestOf, recordStarts } from "./PolitenessStarts.ts"
 import { eventually } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -109,6 +110,40 @@ describe.skipIf(executablePath === undefined)("Crawler with a browser", () => {
         }
       }))
   })
+
+  // The per-Site limits as they are by default: none. The Engine's fibers record their requests' starts.
+  const crawlStarts = recordStarts()
+  layer(engineLayer({ concurrency: 4, siteLimits: {} }).pipe(Layer.provide(crawlStarts.layer)), {
+    excludeTestServices: true,
+    timeout: 120_000
+  })(
+    "and the default per-Site limits",
+    (it) => {
+      it.effect("loads a Crawl's pages of one Site at once, with no interval and no limit in flight", () =>
+        Effect.gen(function*() {
+          const site = yield* ArticleSite
+          const answerMs = 3_000 * timeScale
+          const linked = ["a", "b", "c"].map((name) => `/article/${name}?ms=${answerMs}`)
+          const { pages } = yield* crawled(
+            crawlFrom(site.url("127.0.0.1", `/links?to=${encodeURIComponent(linked.join(","))}`), {
+              ignoreRobotsTxt: true
+            })
+          )
+          assert.deepStrictEqual(pages.map((page) => page.status), ["succeeded", "succeeded", "succeeded", "succeeded"])
+          // The three linked pages all reached the Site before it answered any
+          // of them: three in flight at once, with no second between their starts.
+          const articles = site.visits.filter((visit) => visit.path.startsWith("/article/"))
+          assert.strictEqual(articles.length, 3)
+          const firstAnswer = Math.min(...articles.map((visit) => visit.answeredAt ?? Infinity))
+          for (const visit of articles) assert.isBelow(visit.arrivedAt, firstAnswer, visit.path)
+          // And with no second between the linked pages' starts, each a page of the job the Engine's fibers run: under
+          // the former interval, none came closer than 990 ms.
+          const linkedStarts = crawlStarts.starts.slice(-3)
+          assert.strictEqual(linkedStarts.length, 3)
+          assert.isBelow(closestOf(linkedStarts), 900, JSON.stringify(crawlStarts.starts))
+        }))
+    }
+  )
 
   // One page of a Site in flight at a time, with Retry-After not honored, as by default.
   layer(engineLayer({ concurrency: 4, siteLimits: { maxInFlight: 1, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 } }), {

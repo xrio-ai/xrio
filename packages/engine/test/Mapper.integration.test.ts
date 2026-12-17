@@ -8,6 +8,7 @@ import { HttpUrl, MapRequest } from "xrio-contract"
 import * as Fetcher from "../src/Fetcher.ts"
 import * as Mapper from "../src/Mapper.ts"
 import { executablePath, fetcherLayer, html, request, unlimited } from "./Fetchers.ts"
+import { closestOf, recordStarts } from "./PolitenessStarts.ts"
 import { listen, makeTextSite, type Received, type TextAnswer } from "./Servers.ts"
 
 // Maps of local sites through the Engine's Fetcher and a browser. Each site
@@ -142,23 +143,8 @@ describe.skipIf(executablePath === undefined)("Mapper with a browser", () => {
       it.effect("keeps its Site's spacing when it ignores robots.txt", () =>
         Effect.scoped(Effect.gen(function*() {
           const site = yield* makeTimedSite(3)
-          // When each request took its start among the Site's requests, on the
-          // site's clock: the browser takes its own time to send a request
-          // once it has started, on macOS up to about 200 ms for a page's first
-          // navigation, so arrivals alone can come closer than the interval.
-          const starts: Array<number> = []
-          const tracer = Tracer.make({
-            span(options) {
-              const span = Tracer.nativeTracer.span(options)
-              if (options.name !== "Politeness.start") return span
-              const end = span.end.bind(span)
-              span.end = (endTime, exit) => {
-                starts.push(performance.now())
-                end(endTime, exit)
-              }
-              return span
-            }
-          })
+          // When each request took its start among the Site's requests (`recordStarts`).
+          const { starts, tracer } = recordStarts()
           const mapper = yield* Mapper.Mapper
           const response = yield* mapper.map(
             new MapRequest({ url: url(`${site.origin}/`), ignoreRobotsTxt: true, sources: "links" })
@@ -180,6 +166,27 @@ describe.skipIf(executablePath === undefined)("Mapper with a browser", () => {
             // A span ends a moment after the start it times.
             if (index > 0) assert.isAtLeast((starts[index] ?? 0) - (starts[index - 1] ?? 0), 990, `${index}`)
           }
+        })), { timeout: 60_000 })
+    }
+  )
+
+  layer(fetcherLayer(echo, { siteLimits: {} }), { excludeTestServices: true })(
+    "and the default per-Site limits",
+    (it) => {
+      it.effect("starts its Site's requests with no second between them", () =>
+        Effect.scoped(Effect.gen(function*() {
+          const site = yield* makeTimedSite(3)
+          const { starts, tracer } = recordStarts()
+          const mapper = yield* Mapper.Mapper
+          const response = yield* mapper.map(
+            new MapRequest({ url: url(`${site.origin}/`), ignoreRobotsTxt: true, sources: "links" })
+          ).pipe(Effect.provideService(Tracer.Tracer, tracer))
+          assert.strictEqual(response.data.urls.length, 4)
+          assert.strictEqual(starts.length, 4)
+          // Under the former default of a second between starts, none came
+          // closer than 990 ms; with no interval, a request starts as soon as
+          // the Map asks for it.
+          assert.isBelow(closestOf(starts), 900, JSON.stringify(starts))
         })), { timeout: 60_000 })
     }
   )

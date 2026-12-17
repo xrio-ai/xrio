@@ -1109,21 +1109,21 @@ const flaggedSettings = {
       + "process's memory is its proportional set size on Linux, its physical footprint on macOS and its private bytes "
       + "on Windows"
   }, browserLimit("maxMemoryMiB")),
-  siteMaxInFlight: withDefault({
+  siteMaxInFlight: optional({
     key: ["siteLimits", "maxInFlight"],
     flag: "site-max-in-flight",
     kind: "relaxes",
     variable: "XRIO_SITE_MAX_IN_FLIGHT",
     metavar: "integer",
-    schema: Schema.toType(Politeness.SiteLimits.fields.maxInFlight),
+    schema: Politeness.SiteLimits.fields.maxInFlight.schema,
     description:
-      "How many of a Site's requests may be in flight at once, across all Sessions: 2 by default, at least 1. "
+      "How many of a Site's requests may be in flight at once, across all Sessions, at least 1: no limit unless set. "
       + "A Map's or a Crawl's read of an origin's robots.txt, made before it loads a page, reads a sitemap or adds a "
       + "page there, takes no place, so a Site can have one request more in flight for each such read under way, for "
       + "as long as it takes: one Map reads several of the Site's origins' files at once, and several Maps the same "
       + "one, each Map reading each origin's file once while it keeps the read; the Crawls an Engine runs share "
       + "their files, and read each origin's once while they keep it, beside the Maps' reads"
-  }, siteLimit("maxInFlight")),
+  }),
   siteIntervalMs: withDefault({
     key: ["siteLimits", "intervalMs"],
     flag: "site-interval-ms",
@@ -1131,7 +1131,8 @@ const flaggedSettings = {
     variable: "XRIO_SITE_INTERVAL_MS",
     metavar: "integer",
     schema: Schema.toType(Politeness.SiteLimits.fields.intervalMs),
-    description: "The least time, in milliseconds, between the starts of two of a Site's requests: 1000 by default"
+    description: "The least time, in milliseconds, between the starts of two of a Site's requests: 0 by default, so "
+      + "none"
   }, siteLimit("intervalMs")),
   siteBackoffMs: withDefault({
     key: ["siteLimits", "backoffMs"],
@@ -1141,7 +1142,7 @@ const flaggedSettings = {
     metavar: "integer",
     schema: Schema.toType(Politeness.SiteLimits.fields.backoffMs),
     description: "How long, in milliseconds, a Site's first error in a row, an answer of 429 or 5xx or none, holds its "
-      + "next request, doubled for each further one: 1000 by default"
+      + "next request, doubled for each further one: 0 by default, so that errors hold nothing"
   }, siteLimit("backoffMs")),
   siteMaxBackoffMs: withDefault({
     key: ["siteLimits", "maxBackoffMs"],
@@ -1150,7 +1151,8 @@ const flaggedSettings = {
     variable: "XRIO_SITE_MAX_BACKOFF_MS",
     metavar: "integer",
     schema: Schema.toType(Politeness.SiteLimits.fields.maxBackoffMs),
-    description: "The longest hold, in milliseconds, for a Site's errors in a row: 60000 by default"
+    description: "The longest hold, in milliseconds, for a Site's errors in a row, once backoffMs holds it: "
+      + "60000 by default"
   }, siteLimit("maxBackoffMs")),
   siteHonorRetryAfter: withDefault({
     key: ["siteLimits", "honorRetryAfter"],
@@ -1161,7 +1163,7 @@ const flaggedSettings = {
     metavar: "boolean",
     schema: Schema.Boolean,
     description: "Whether a 429's or a 503's Retry-After holds the Site for as long as it asks: true or false, false "
-      + "by default, when the Site's errors hold it by the backoff alone"
+      + "by default, when the Site's errors hold it by the backoff alone, and only once a backoff is set"
   }, siteLimit("honorRetryAfter")),
   siteMaxRetryAfterMs: optional({
     key: ["siteLimits", "maxRetryAfterMs"],
@@ -2211,7 +2213,7 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
     maxMemoryMiB: settings.browserMaxMemoryMiB
   },
   siteLimits: {
-    maxInFlight: settings.siteMaxInFlight,
+    ...Option.match(settings.siteMaxInFlight, { onNone: () => ({}), onSome: (maxInFlight) => ({ maxInFlight }) }),
     intervalMs: settings.siteIntervalMs,
     backoffMs: settings.siteBackoffMs,
     maxBackoffMs: settings.siteMaxBackoffMs,

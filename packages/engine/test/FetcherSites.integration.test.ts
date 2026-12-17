@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer, Logger, Result } from "effect"
+import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer, Logger, Result, Tracer } from "effect"
 import { createServer } from "node:http"
 import { basename, dirname } from "node:path"
 import * as Fetcher from "../src/Fetcher.ts"
@@ -24,6 +24,7 @@ import {
   waitsOf
 } from "./Fetchers.ts"
 import { macosOnLinux } from "./OsRefusals.ts"
+import { closestOf, recordStarts } from "./PolitenessStarts.ts"
 import { eventually, listen, makeCriticalHintLimitSite, makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 import { hour, steppingBy } from "./WallClock.ts"
@@ -122,6 +123,33 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           yield* Fiber.interrupt(loading)
         })
     )
+  })
+
+  // The per-Site limits as they are by default: none.
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: {} }), {
+    excludeTestServices: true
+  })("and the default per-Site limits", (it) => {
+    it.effect("loads a Fetch of a Site at once while three of its requests are in flight", () => {
+      const { starts, tracer } = recordStarts()
+      return Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const { origin } = yield* LocalSite
+        // Three pages of the Site 127.0.0.1 that load until their own time runs out.
+        const stalled = yield* Effect.forEach(["x", "y", "z"], (start) => makeStalledSite(start))
+        const loading = yield* Effect.forEach(
+          stalled,
+          (each) => Effect.forkChild(Effect.flatMap(request({ url: each.origin, timeoutMs: 60_000 }), fetcher.fetch))
+        )
+        yield* eventually(() => stalled.every((each) => each.requests() === 1))
+        // With no limit in flight and no interval, a fourth loads beside them.
+        const fourth = yield* fetcher.fetch(yield* request({ url: `${origin}/article`, timeoutMs: 5_000 * timeScale }))
+        assert.strictEqual(fourth.meta.status, 200)
+        // And with no second between their starts: under the former interval, none came closer than 990 ms.
+        assert.strictEqual(starts.length, 4)
+        assert.isBelow(closestOf(starts), 900, JSON.stringify(starts))
+        yield* Effect.forEach(loading, Fiber.interrupt)
+      }).pipe(Effect.provideService(Tracer.Tracer, tracer))
+    })
   })
 
   // Retry-After honored in full, as the settings may ask; each case in an
