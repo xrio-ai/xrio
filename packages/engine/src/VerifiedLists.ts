@@ -217,7 +217,7 @@ const readOnlyWait = Duration.seconds(1)
 
 /**
  * The list a release trusting this release's keys would go by for `list`
- * (`newestKept`), read from the state directory `directory` with nothing
+ * (`newestKept`), read from the state directory `directory` with no row
  * written: the greatest of the lists kept there for this release's keys and
  * the inbox's, each read again with those keys, as `newestKept` would take
  * the inbox's, without the raise that keeps it. The directory is found as

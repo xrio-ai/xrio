@@ -3,8 +3,9 @@
  * `xrio browser version`: which build of Xrio Browser an Engine started with
  * these settings runs, and how it stands against the build this release of
  * `xrio` pins and the release list kept on the state directory. It reads
- * files alone, and writes none: it starts no browser, asks no Engine and
- * makes no request, so that it answers offline and at once.
+ * files alone: it starts no browser, asks no Engine and makes no request, so
+ * that it answers offline and at once, and it opens the state directory's
+ * database read-only (`VerifiedLists.newestReadOnly`).
  */
 import { ReleaseList, SessionPool, VerifiedLists } from "@xrio-ai/engine"
 import { Effect, Option, Result } from "effect"
@@ -298,7 +299,8 @@ const reportJson = (report: Report) => ({
  * from the default file (`BrowserBuilds.current`). The release each build
  * came from and the newer build are read from the list this release's keys
  * verify among those kept there for the release list these settings name,
- * the greatest, which the browser commands go by, read with nothing written
+ * the greatest, which the browser commands go by, read from the database
+ * opened read-only, which SQLite may give its shared memory and an empty log
  * (`VerifiedLists.newestReadOnly`). It starts, looks for and asks nothing,
  * and reads no list over the network. With no browser named and none
  * installed, or a setting or a default build that cannot be used, it ends as
