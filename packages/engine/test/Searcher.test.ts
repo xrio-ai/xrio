@@ -3283,6 +3283,25 @@ describe("A Search's first page read without a browser", () => {
         assert.strictEqual(requests.length, 4)
       })))
 
+    it.effect("counts Searches whose pages' URLs carry the same language and country as one market", () =>
+      Effect.scoped(Effect.gen(function*() {
+        // An exit in the United States, whose first language, en-US, the page's URL carries as `en`.
+        const shown = yield* exitIn(Schema.decodeSync(CountryCode)("US"))
+        let gardens = true
+        const { requests, searcher, site } = yield* searcherTopicOn(() => gardens, () => shown)
+        // No language, and `en`: one market, so two rejections hold it.
+        yield* searcher.search(search())
+        yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("en") }))
+        assert.strictEqual(site.asked.length, 2)
+        gardens = false
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 2)
+        // `en-US` is another language in the URL, and still read without a browser.
+        yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("en-US") }))
+        assert.strictEqual(site.asked.length, 3)
+        assert.strictEqual(requests.length, 3)
+      })))
+
     it.effect("counts no page that comes back while its market is held toward the next hold", () =>
       Effect.scoped(Effect.gen(function*() {
         let shown = yield* exitIn(france)

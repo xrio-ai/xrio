@@ -120,18 +120,18 @@ const SearchQuery = Schema.String.check(
  * results page, as a check the site asks a client to pass, every Search's
  * first page is asked for in a Session for ten minutes; after two in a row in
  * one language and country whose results are not about their queries, every
- * first page in that language and country is. A Search whose first page the
- * client read has no sitelinks, on any query, may lack the questions people
- * also ask, has, on a query the classifier doesn't recognize as an answer-box
- * kind, no answer box, as for a weather query in another language, such as
- * `météo Paris`, and its related searches may be absent or empty: the page
- * the site sends such a client holds fewer of these than the page it sends a
- * browser; and a result's snippet may quote another passage of its page than
- * the page a browser gets quotes. That page's `meta` names the client's
- * connection as its Session, with `windows`, the operating system its
- * `user-agent` presents, and no `exitCountry`, in `http` Mode, with one
- * attempt, and `meta.cost` counts no browser time for it, and its bytes up to
- * where reading stopped.
+ * first page in that language and country is. A Search whose response uses
+ * the client's first page has no sitelinks, on any query, may lack the
+ * questions people also ask, has, on a query the classifier doesn't recognize
+ * as an answer-box kind, no answer box, as for a weather query in another
+ * language, such as `météo Paris`, and its related searches may be absent or
+ * empty: the page the site sends such a client holds fewer of these than the
+ * page it sends a browser; and a result's snippet may quote another passage
+ * of its page than the page a browser gets quotes. That page's `meta` names
+ * the client's connection as its Session, with `windows`, the operating
+ * system its `user-agent` presents, and no `exitCountry`, in `http` Mode,
+ * with one attempt, and `meta.cost` counts no browser time for it, and its
+ * bytes up to where reading stopped.
  *
  * Every Search keeps the Site's interval, a quick follow-up included: a page
  * in the kept Session, as one in a Fresh Session or one read without a

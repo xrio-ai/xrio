@@ -422,13 +422,12 @@ export interface DirectPages {
 }
 
 /**
- * The market of `query`'s page read without a browser from `exit`: the
- * language and country its URL carries, as `ReadsWithoutBrowser.pageUrl`
- * writes them, the Search's own where it names them and otherwise the
- * exit's.
+ * The market of `query`'s page read without a browser from `exit`: its URL,
+ * as `reads` writes it, for the same Search with no words, which carries the
+ * language and country the request is sent with and nothing of the query.
  */
-const marketOf = (query: PageQuery, exit: SessionPool.SeenExit) =>
-  `${query.language ?? exit.languages[0] ?? ""} ${query.country ?? exit.country ?? ""}`
+const marketOf = (reads: ReadsWithoutBrowser, query: PageQuery, exit: SessionPool.SeenExit) =>
+  reads.pageUrl({ ...query, query: "" }, exit).href
 
 const isResultUrl = Schema.is(SearchResult.fields.url)
 
@@ -1059,16 +1058,18 @@ export const make = Effect.fn("Searcher.make")(function*(
    * nothing, or shows neither results nor that; with, for a page the site
    * refused, its refusal, which the Search ends with when the Site's limits
    * then hold the page in a Session past its time, as for a page as sent
-   * that the site refused. It is asked for at `url`, which carries the exit's
-   * language and country; a page the site never answered on the network
-   * leaves the exit to be learned again (`exitForgottenAt`), since the
-   * network that moved may have moved the exit. A page that is no results
-   * page, as a check the site asks a client to pass, keeps every Search's
-   * first page in a Session for `directHeldForMs` (`directHeld`);
-   * `marketHeldAfter` pages in a row of `market`, the language and country
-   * its URL carries, not about their queries keep that market's for as long
-   * (`marketHeld`); a page read clean starts its count again, and one that
-   * comes back while its market is held counts toward no later hold.
+   * that the site refused. It is asked for at `url`, which carries the
+   * language and country it is sent with, the Search's own where it names
+   * them and otherwise the exit's, as the backend writes them; a page the
+   * site never answered on the network leaves the exit to be learned again
+   * (`exitForgottenAt`), since the network that moved may have moved the
+   * exit. A page that is no results page, as a check the site asks a client
+   * to pass, keeps every Search's first page in a Session for
+   * `directHeldForMs` (`directHeld`); `marketHeldAfter` pages in a row of
+   * `market`, the language and country its URL carries, not about their
+   * queries keep that market's for as long (`marketHeld`); a page read clean
+   * starts its count again, and one that comes back while its market is held
+   * counts toward no later hold.
    */
   const readDirect = Effect.fn("Searcher.readDirect")(function*(
     { read, rates }: DirectPages,
@@ -1292,7 +1293,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     const exit = reads === undefined || direct === undefined || (yield* directHeld)
       ? undefined
       : yield* knownExit(direct)
-    const market = exit === undefined ? undefined : marketOf(query, exit)
+    const market = reads === undefined || exit === undefined ? undefined : marketOf(reads, query, exit)
     const directUrl = reads === undefined || exit === undefined || market === undefined || (yield* marketHeld(market))
       ? undefined
       : yield* Schema.decodeEffect(HttpUrl)(reads.pageUrl(query, exit).href).pipe(Effect.option)
