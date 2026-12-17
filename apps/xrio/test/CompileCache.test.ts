@@ -69,12 +69,14 @@ describe("enable", () => {
 })
 
 /**
- * The time `xrio --version` has before it is killed: 30 s, or 45 s on
- * Windows, about 5 times the slowest green time measured on a hosted Windows
- * runner for a case that runs it once, 8.5 s, as a slow runner takes up to
- * twice a quick one's time for the whole job, and one was killed at 30 s.
+ * The time `xrio --version` has before it is killed: 30 s, or 120 s on
+ * Windows. There, a run that compiles `xrio` into a fresh compile cache
+ * mostly took 4 to 8.5 s on a hosted runner, but at times stalled for
+ * several times that, in runs whose other tests were not slow: 21 s and 22 s
+ * passed, and two were killed, at 30 s and at 45 s. 120 s is over twice the
+ * longest of those.
  */
-const versionLimit = process.platform === "win32" ? 45_000 : 30_000
+const versionLimit = process.platform === "win32" ? 120_000 : 30_000
 
 /** The time a case has that runs `xrio --version` `runs` times: each run's limit, and 30 s more. */
 const caseLimit = (runs: number) => runs * versionLimit + 30_000
