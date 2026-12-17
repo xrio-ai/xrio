@@ -67,11 +67,20 @@ describe("NextAction.next", () => {
     }
   })
 
-  it("takes nothing but escalate after an empty page in http, which runs no script and reads it alike in every Session", () => {
+  it("takes escalate alone in http under the default empty rule, by policy, left out or given", () => {
     // A request that names http cannot escalate, so it ends.
     assert.isUndefined(NextAction.next(defaults, "empty", new Set(), throughProxy(3)))
-    const own = new RetryRules({ empty: ["wait", "new-session", "new-exit"] })
-    assert.isUndefined(NextAction.next(own, "empty", new Set(), throughProxy(3)))
+    const given = new RetryRules({ empty: ["escalate", "wait", "new-session"] })
+    assert.isUndefined(NextAction.next(given, "empty", new Set(), throughProxy(3)))
+    assert.strictEqual(NextAction.next(given, "empty", new Set(), throughProxy(3, false, true)), "escalate")
+  })
+
+  it("follows a request's own empty rule in http, attempt after attempt, but for a wait, which needs a browser", () => {
+    const own = new RetryRules({ empty: ["wait", "new-exit"] })
+    assert.strictEqual(NextAction.next(own, "empty", new Set(), throughProxy(3)), "new-exit")
+    const newSession = new RetryRules({ empty: ["new-session"] })
+    const tookNewSession = throughProxy(2, false, false, new Set(["new-session"]))
+    assert.strictEqual(NextAction.next(newSession, "empty", new Set(), tookNewSession), "new-session")
   })
 
   it("takes each action that begins a new attempt once in a Mode after an empty page, a request's own rules too", () => {

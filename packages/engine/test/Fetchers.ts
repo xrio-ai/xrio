@@ -194,6 +194,16 @@ export const site = makeTextSite({
   // judges it empty, after its network has gone quiet. The second is led to by a check that passes.
   "/filled-late": html(200, filledLate),
   "/filled-late-after-check": html(200, filledLate),
+  "/filled-late-after-capture": html(200, filledLate),
+  // A page 3,000 CSS pixels tall that goes on, at the `resize` event a whole-page capture fires, so during the
+  // capture, to a page its script fills 3 s after it loads.
+  "/screenshot-moves-to-filled-late": html(
+    200,
+    tallPage(3_000).replace(
+      "<title>Tall</title>",
+      "<title>First</title><script>addEventListener('resize', () => location.replace('/filled-late-after-capture'))</script>"
+    )
+  ),
   // A blank page whose renderer is busy for 12 s from 2 s after it loads, so that it answers no read meanwhile.
   "/blank-busy": html(
     200,

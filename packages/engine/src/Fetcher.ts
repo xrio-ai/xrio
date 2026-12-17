@@ -3052,6 +3052,17 @@ const diagnosisGraceMs = 10_000
 const contentCheckMs = 250
 
 /**
+ * How long the block `blockedFor` times took to clear, read now that `read`,
+ * the document that replaced it, is first judged, when that is no block, so
+ * that a later wait on the page's own content does not count: or
+ * `blockedFor` as it is, while the page is still a block.
+ */
+const clearedAt = (blockedFor: Stopwatch.Elapsed | undefined, read: { readonly verdict: VerdictName }) =>
+  blockedFor === undefined || isBlock(read.verdict)
+    ? Effect.succeed(blockedFor)
+    : Effect.map(blockedFor, (ms): Stopwatch.Elapsed | undefined => Effect.succeed(ms))
+
+/**
  * The Modes the attempts of a request in `auto` run in, from `start`, the
  * Mode its Site's Playbook starts it in, through the costliest `auto`
  * escalates to: `headed` where a headed Session's windows stay out of
@@ -3808,8 +3819,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * it starts records both. The lines are at the `info` level, which the
    * command line shows with `--log-level info`.
    */
-  const recordedWait = <E, R>(read: Read, waitFor: Effect.Effect<Read, E, R>, unchanged: (read: Read) => boolean) =>
-    Effect.gen(function*() {
+  const recordedWait = Effect.fn("Fetcher.recordedWait")(
+    function*<E, R>(read: Read, waitFor: Effect.Effect<Read, E, R>, unchanged: (read: Read) => boolean) {
       const took = yield* Stopwatch.start
       const began = { verdict: read.verdict, drawn: Verdict.drawsACaptcha(read.drawnSizes) }
       return yield* recorded(
@@ -3825,7 +3836,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
             yield* logRecord("The Retry Rules' wait ended", { ...began, outcome, waitedMs: Math.round(yield* took) })
           })
       )
-    })
+    }
+  )
 
   /**
    * The Retry Rules' wait on `read`, a document the Verdict read as a block:
@@ -3959,7 +3971,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * A replacement that has not loaded by the page's deadline leaves the block
    * too. A document that is no block is drawn, and fails, as its own.
    */
-  const withScreenshot = Effect.fn("Fetcher.withScreenshot")(function*<E>(
+  const withScreenshot = Effect.fn("Fetcher.withScreenshot")(function*<E, W>(
     request: FetchRequest,
     opened: OpenedPage,
     keep: KeepRead,
@@ -3968,6 +3980,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     deadline: Monotonic.Moment,
     blockedFor: Stopwatch.Elapsed | undefined,
     act: Act<E>,
+    contentWait: (read: Read) => Effect.Effect<Read, W>,
     pageFailed: PageFailed,
     refused: (refusal: Refusal | undefined) => Effect.Effect<void>,
     refusedAtLimit: AttemptPlan["refusedAtLimit"],
@@ -4052,7 +4065,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
         yield* judgedNow(shown)
         if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
         if (capture === 2) break
-        const taken = yield* readyToRead(request, opened, keep, shown, ready, deadline, blockedFor, act)
+        // A page its scripts have yet to fill is waited on as the attempt's first document is, its block's
+        // clearance timed before that wait.
+        const clearedBy = yield* clearedAt(blockedFor, shown)
+        shown = yield* contentWait(shown)
+        yield* judgedNow(shown)
+        if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
+        const taken = yield* readyToRead(request, opened, keep, shown, ready, deadline, clearedBy, act)
         shown = taken.read
         yield* judgedNow(shown)
         if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
@@ -4944,15 +4963,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // the site's. A request with actions or a wait condition says itself what
     // the page needs before it is read, so its page goes on to them at once,
     // with all of its time left for them.
-    const contentWait = (read: Read) =>
-      Effect.gen(function*() {
-        if (
-          actions !== undefined || ready !== undefined || read.verdict !== "empty" || !fillsItself(read.response) ||
-          read.navigation.errorPage
-        ) return read
-        const contentBy = yield* plan.waitUntil("empty")
-        return contentBy === undefined ? read : yield* waitForContent(request, opened, keep, read, contentBy)
-      })
+    const contentWait = Effect.fn("Fetcher.contentWait")(function*(read: Read) {
+      if (
+        actions !== undefined || ready !== undefined || read.verdict !== "empty" || !fillsItself(read.response) ||
+        read.navigation.errorPage
+      ) return read
+      const contentBy = yield* plan.waitUntil("empty")
+      return contentBy === undefined ? read : yield* waitForContent(request, opened, keep, read, contentBy)
+    })
     let scripts: ReadonlyArray<ScriptResult> = []
     // The document judged right after the pause before the first action, when it was taken then (`pauseFirst`) and
     // that judgement lets the actions run (`pauseCreditedTo`): the one document whose first action takes no pause of
@@ -5010,10 +5028,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
           ? yield* plan.waitUntil(read.verdict)
           : undefined
         if (waitEnds !== undefined) read = yield* waitForCheck(request, opened, keep, read, waitEnds)
-        // A check that passed can lead to a page its scripts have yet to fill.
+        // A check that passed can lead to a page its scripts have yet to fill. Its clearance is timed as the
+        // page that replaced it is first judged, before that wait, which is the page's own.
+        const clearedBy = yield* clearedAt(timing, read)
         read = yield* contentWait(read)
         return {
-          taken: yield* readyToRead(request, opened, keep, read, ready, deadline, timing, act),
+          taken: yield* readyToRead(request, opened, keep, read, ready, deadline, clearedBy, act),
           blockedFor: timing
         }
       }),
@@ -5028,6 +5048,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       deadline,
       blockedFor,
       act,
+      contentWait,
       pageFailed,
       plan.refused,
       plan.refusedAtLimit,

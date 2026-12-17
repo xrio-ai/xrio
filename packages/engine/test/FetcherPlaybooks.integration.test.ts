@@ -246,6 +246,26 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.isBelow(checks?.longestMs ?? Infinity, callerWaitMs)
       }))
 
+    it.effect("teaches the Site's Playbook how long a check took to clear, without the wait on the page it led to", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        // The check passes 3 s after it loads and leads to a page its script fills 3 s after that one loads.
+        const { value: { meta }, waits } = yield* waitsOf(() =>
+          fetchPath("/check-then-filled-late", { retryRules: { maxAttempts: 1 } })
+        )
+        assert.strictEqual(meta.verdict, "ok")
+        const [check, content] = waits.map(({ waitedMs }) => Number(waitedMs))
+        assert.isAbove(content ?? 0, 1_000)
+        const { checks } = yield* playbooks.show(local)
+        assert.strictEqual(checks?.cleared, 1)
+        // Timed to the page that replaced the check, as first judged: the check's wait and a little more, never the
+        // wait on that page's content.
+        assert.isBelow(checks?.longestMs ?? Infinity, (check ?? 0) + 1_000)
+        yield* playbooks.reset(local)
+      }))
+
     it.effect("teaches the Playbook a block's clearance without the caller's wait, when it cleared during its capture", () =>
       Effect.gen(function*() {
         const playbooks = yield* Playbooks

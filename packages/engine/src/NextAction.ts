@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { ResolvedMode, RetryAction, RetryRules, Verdict } from "xrio-contract"
+import { type ResolvedMode, type RetryAction, RetryRules, type Verdict } from "xrio-contract"
 
 /** What decides which actions of the Retry Rules can run after an attempt. */
 export interface Situation {
@@ -30,6 +30,16 @@ export interface Situation {
   readonly takenInMode: ReadonlySet<RetryAction>
 }
 
+/** The default `empty` rule, as the contract gives it. */
+const defaultEmptyRule = new RetryRules({}).empty
+
+/** The rule the default `empty` rule is in `http` (see `next`). */
+const escalateAlone: ReadonlyArray<RetryAction> = ["escalate"]
+
+/** Whether `rule` is the default `empty` rule, the same actions in the same order. */
+const isDefaultEmptyRule = (rule: ReadonlyArray<RetryAction>) =>
+  rule.length === defaultEmptyRule.length && rule.every((action, index) => action === defaultEmptyRule[index])
+
 /**
  * Whether `action` can run after a page whose Verdict is `verdict`, in
  * `situation`. `switch-source` never can yet: the Engine takes one Proxy
@@ -40,20 +50,17 @@ export interface Situation {
  * escalating it further would be one more request to its Site that cannot
  * change the result.
  *
- * After an `empty` page, `wait`, `new-session` and `new-exit` run only in a
- * browser Mode, where the page's scripts may not yet have filled it, or a
- * site may have served that Session a blank page. In `http`, which runs no
- * script, the rules' one action after an `empty` page is `escalate`, which
- * gives a page its scripts fill to a browser: a policy of the Engine's,
- * which keeps a request that names `http` from asking its Site again for a
- * page that most often stays as empty. And
- * `new-session` or `new-exit` runs only when no attempt before it in the
- * same Mode took it, so that a page that stays blank in a second Session is
- * taken to be blank, rather than waited on in Session after Session until
- * the request's time runs out.
+ * A `wait` after an `empty` page runs only in a browser Mode, where the
+ * page's scripts may not yet have filled it: `http` runs none. In a browser
+ * Mode, a `new-session` or `new-exit` after an `empty` page runs only when
+ * no attempt before it in the same Mode took it, so that a page that stays
+ * blank in a second Session is taken to be blank, rather than waited on in
+ * Session after Session until the request's time runs out. In `http`, where
+ * nothing is waited on, they run as a request's own rule orders them, each
+ * attempt within `maxAttempts`.
  */
 const canRun = (action: RetryAction, verdict: Verdict, situation: Situation): boolean => {
-  const once = verdict !== "empty" || (situation.mode !== "http" && !situation.takenInMode.has(action))
+  const once = verdict !== "empty" || situation.mode === "http" || !situation.takenInMode.has(action)
   if (action === "wait") return situation.pageCanWait && (verdict !== "empty" || situation.mode !== "http")
   if (action === "escalate") {
     return situation.modeCanEscalate && situation.attemptsLeft > 0 && (verdict !== "empty" || situation.mode === "http")
@@ -77,6 +84,13 @@ const canRun = (action: RetryAction, verdict: Verdict, situation: Situation): bo
  * the default `blocked` rule orders, and then moves to `headless`, rather
  * than spending every attempt on new Sessions in a Mode that cannot run the
  * page's check. Where `escalate` cannot run, nothing is passed over.
+ *
+ * In `http`, the default `empty` rule, whether a request leaves it out or
+ * gives it, takes `escalate` alone: its `wait` and `new-session` are for a
+ * browser Mode, where a page's scripts may not yet have filled it, and the
+ * Engine's policy is to give such a page to a browser rather than ask its
+ * Site again for it in `http`. A request's own `empty` rule, any other, is
+ * followed in `http` as it orders.
  */
 export const next = (
   rules: RetryRules,
@@ -85,7 +99,9 @@ export const next = (
   situation: Situation
 ): RetryAction | undefined => {
   if (verdict === "ok") return undefined
-  const rule = rules[verdict]
+  const rule = verdict === "empty" && situation.mode === "http" && isDefaultEmptyRule(rules.empty)
+    ? escalateAlone
+    : rules[verdict]
   const escalation = canRun("escalate", verdict, situation) ? rule.indexOf("escalate") : -1
   return rule.find((action, index) =>
     !taken.has(action) && canRun(action, verdict, situation)

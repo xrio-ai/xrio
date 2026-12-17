@@ -872,6 +872,35 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.strictEqual(waits[1]?.["verdict"], "empty")
         }))
 
+      it.effect("waits on a page the page went on to during its Screenshot until its script fills it", () =>
+        Effect.gen(function*() {
+          const { value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/screenshot-moves-to-filled-late", {
+              screenshot: { area: "page" },
+              retryRules: { maxAttempts: 1 }
+            })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+          assert.isTrue(data.url.endsWith("/filled-late-after-capture"))
+          assert.include(data.markdown ?? "", "Rivers of Europe")
+          assert.deepStrictEqual(waits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "cleared"]])
+        }))
+
+      it.effect("follows a request's own empty rule in http, as a default rule it leaves to escalate alone", () =>
+        Effect.gen(function*() {
+          const own = yield* fetchPath("/blank", {
+            mode: "http",
+            retryRules: { maxAttempts: 2, empty: ["new-session"] }
+          })
+          assert.deepStrictEqual([own.meta.mode, own.meta.verdict, own.meta.attempts], ["http", "empty", 2])
+          const byDefault = yield* fetchPath("/blank", { mode: "http" })
+          assert.deepStrictEqual([byDefault.meta.mode, byDefault.meta.verdict, byDefault.meta.attempts], [
+            "http",
+            "empty",
+            1
+          ])
+        }))
+
       it.effect("gives up a page that stays blank after a wait of `waitMs` in each of two Sessions", () =>
         Effect.gen(function*() {
           const { received } = yield* LocalSite

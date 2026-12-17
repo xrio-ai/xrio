@@ -171,11 +171,14 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * ending as soon as the page has words; a request with actions or a wait
    * condition goes on to them instead, with their time left whole. It then
    * takes a new Session, since a site can serve one Session a blank page.
-   * After an `empty` page, `wait`, `new-session` and `new-exit` run only in a
-   * browser Mode: in `http`, which runs no script, the Engine's policy is to
-   * take `escalate` alone. And each of `new-session` and `new-exit` runs only
-   * when no attempt before it in the same Mode took it, so that a page that
-   * stays blank costs two waits, not the request's whole time. An empty
+   * In `http`, which runs no script, this default takes `escalate` alone, as
+   * the Engine's policy, whether a request leaves it out or gives it; a
+   * request's own rule, any other, is followed there as it orders, `wait`
+   * apart, which runs only in a browser Mode. In a browser Mode, each of
+   * `new-session` and `new-exit` runs after an `empty` page only when no
+   * attempt before it in the same Mode took it, so that a page that stays
+   * blank costs at most two waits, as the request's time and attempts allow,
+   * never the request's whole time. An empty
    * document a browser shows that is no HTML page, such as an image, takes
    * no action, as a PDF with no text does. A response in
    * `http` Mode that is no page, such as an image, counts as `empty`, or as
