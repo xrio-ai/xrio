@@ -1,5 +1,13 @@
 # @xrio-ai/engine
 
+## 0.3.0
+
+### Patch Changes
+
+- @xrio-ai/content@0.3.0
+  - xrio-contract@0.3.0
+  - @xrio-ai/driver@0.3.0
+
 ## 0.2.0
 
 ### Patch Changes
