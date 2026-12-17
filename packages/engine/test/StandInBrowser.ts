@@ -119,6 +119,10 @@ export const makeStandInBrowser = (answer: Answer = () => Effect.succeed(undefin
           return { currentIndex: 0, entries: [] }
         case "DOM.getDocument":
           return { root: { nodeId: 1 } }
+        // As a browser answers an expression whose value is `undefined`: an
+        // evaluation always has a result.
+        case "Runtime.evaluate":
+          return { result: { type: "undefined" } }
         default:
           return {}
       }

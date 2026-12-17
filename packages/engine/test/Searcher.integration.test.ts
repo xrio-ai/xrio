@@ -19,9 +19,11 @@ import {
   Scope,
   Tracer
 } from "effect"
+import { gzipSync } from "node:zlib"
 import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
+import * as PageClient from "../src/PageClient.ts"
 import * as Politeness from "../src/Politeness.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import { bing } from "../src/search/Bing.ts"
@@ -35,13 +37,14 @@ import { withoutUrlSecrets } from "../src/TelemetryExport.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
 import { bingPage, type ShownResult } from "./BingPages.ts"
 import { failedPage, page } from "./BlockSite.ts"
-import { browserWith } from "./Browsers.ts"
+import { browsersToCompare, browserWith } from "./Browsers.ts"
 import { folderForWrapper } from "./BuildFolder.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
 import { closestOf } from "./PolitenessStarts.ts"
-import { makeFakeProxy, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
+import { headerOf } from "./RequestIdentity.ts"
+import { makeFakeProxy, makeHttp2Site, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // A Search through the Engine's own Fetcher, in a browser, of results pages
@@ -1535,42 +1538,101 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
   })
 
   layer(NodeServices.layer, { excludeTestServices: true })("and what its Sessions show of their exit", (it) => {
-    it.effect(
-      "learns the exit from a Session a Fetch made, its country's languages, and makes no Session of its own for it",
-      () =>
-        Effect.gen(function*() {
-          // The test's location database places the echo's address in Germany.
-          const site = yield* makeTextSite({
-            "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
-            "/page": { status: 200, type: "text/html", body: "<!doctype html><title>A page</title><p>A page</p>" }
-          })
-          const made: Array<string> = []
-          const tracer = Tracer.make({
-            span(options) {
-              if (options.name === "SessionPool.fresh") made.push(options.name)
-              return Tracer.nativeTracer.span(options)
-            }
-          })
-          yield* Effect.gen(function*() {
-            const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
-            const pool = Context.get(engine, SessionPool)
-            const direct = yield* Searcher.directPages(pool).pipe(
-              Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({})))
-            )
-            assert.isDefined(direct, "a Direct pool gives the Engine's own client")
-            // Nothing before a Session has served a page, and no Session made to learn it.
-            assert.isUndefined(yield* direct.exit)
-            assert.strictEqual(made.length, 0)
-            yield* Context.get(engine, Fetcher).fetch(Schema.decodeSync(FetchRequest)({ url: `${site.origin}/page` }))
-            const exit = yield* direct.exit
-            assert.deepStrictEqual(exit?.languages, exitLanguages(Schema.decodeSync(CountryCode)("DE")))
-            assert.strictEqual(exit?.country, "DE")
-            // The Fetch's Session alone.
-            assert.strictEqual(made.length, 1)
-          }).pipe(Effect.provideService(Tracer.Tracer, tracer))
-        }),
-      { timeout: 120_000 }
-    )
+    // Xrio Browser, whose Sessions present a Persona's device on Linux, and the reference browser, whose Sessions
+    // present the machine, as every Session on macOS and Windows does.
+    for (const browser of browsersToCompare) {
+      it.effect(
+        `learns the exit from a Session a Fetch made, the languages it presents, makes no Session of its own for it, and reads a Search's first page without a browser in them${
+          browser === executablePath ? "" : ", with the reference browser"
+        }`,
+        () =>
+          Effect.gen(function*() {
+            // The test's location database places the echo's address in Germany.
+            const site = yield* makeTextSite({
+              "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+              "/page": { status: 200, type: "text/html", body: "<!doctype html><title>A page</title><p>A page</p>" }
+            })
+            const made: Array<string> = []
+            const tracer = Tracer.make({
+              span(options) {
+                if (options.name === "SessionPool.fresh") made.push(options.name)
+                return Tracer.nativeTracer.span(options)
+              }
+            })
+            yield* Effect.gen(function*() {
+              const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace`, browser }))
+              const pool = Context.get(engine, SessionPool)
+              if (browser !== executablePath) assert.isFalse(pool.presentsPersonas, "the reference browser")
+              const direct = yield* Searcher.directPages(pool).pipe(
+                Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({})))
+              )
+              assert.isDefined(direct, "a Direct pool gives the Engine's own client")
+              // Nothing before a Session has served a page, and no Session made to learn it.
+              assert.isUndefined(yield* direct.exit)
+              assert.strictEqual(made.length, 0)
+              yield* Context.get(engine, Fetcher).fetch(Schema.decodeSync(FetchRequest)({ url: `${site.origin}/page` }))
+              const exit = yield* direct.exit
+              // With a Persona's device, its exit's country's; presenting the machine, as on macOS and Windows,
+              // the browser's own, which its page asked in.
+              const asked = site.received.find((request) => request.line.startsWith("GET /page "))
+              const firstAsked = asked === undefined ? undefined : headerOf(asked, "accept-language").split(/[,;]/)[0]
+              assert.isDefined(firstAsked)
+              if (pool.presentsPersonas) {
+                assert.deepStrictEqual(exit?.languages, exitLanguages(Schema.decodeSync(CountryCode)("DE")))
+              } else {
+                assert.strictEqual(exit?.languages[0], firstAsked)
+              }
+              assert.strictEqual(exit?.country, "DE")
+              // A Search then reads its first page without a browser, in what the Session showed: the Engine's own
+              // client, asking a site on this machine in place of the backend's.
+              const backend = yield* makeHttp2Site((stream) => {
+                stream.respond({ ":status": 200, "content-encoding": "gzip", "content-type": "text/html" })
+                stream.end(gzipSync(bingPage({ results: resultsAbout(query, 10) })))
+              })
+              const client = yield* PageClient.make({
+                browserVersion: pool.browserVersion,
+                certificates: backend.certificates
+              }).pipe(
+                Effect.provide(Layer.merge(Guard.layer({ allow: ["127.0.0.1"] }), Politeness.layer({})))
+              )
+              const fetcher = Context.get(engine, Fetcher)
+              const searcher = yield* Searcher.make(
+                // A page asked for in a Session goes to the site on this machine too, never to the backend's.
+                (request, options) => {
+                  const { pathname, search } = new URL(request.url)
+                  const local = Schema.decodeSync(HttpUrl)(`${site.origin}${pathname}${search}`)
+                  return fetcher.fetch(
+                    Schema.decodeSync(FetchRequest)({ ...Schema.encodeSync(FetchRequest)(request), url: local }),
+                    options
+                  )
+                },
+                {},
+                pool.checkNetworkServiceOf,
+                undefined,
+                {
+                  ...direct,
+                  read: (url, ask) => {
+                    const { pathname, search } = new URL(url)
+                    return client.read(
+                      Schema.decodeSync(HttpUrl)(`${backend.origin}${pathname}${search}`),
+                      ask
+                    )
+                  }
+                }
+              )
+              const answer = yield* searcher.search(new SearchRequest({ query, backend: "bing" }))
+              assert.strictEqual(answer.data.results.length, 10)
+              assert.deepStrictEqual(answer.meta.pages.map((each) => each.mode), ["http"])
+              assert.strictEqual(answer.meta.cost.browserMs, 0)
+              const sent = new URLSearchParams(backend.asked[0]?.path.split("?")[1])
+              assert.deepStrictEqual([sent.get("setlang"), sent.get("cc")], [exit?.languages[0]?.split("-")[0], "DE"])
+              // The Fetch's Session alone.
+              assert.strictEqual(made.length, 1)
+            }).pipe(Effect.provideService(Tracer.Tracer, tracer))
+          }),
+        { timeout: 120_000 }
+      )
+    }
   })
 
   layer(NodeServices.layer, { excludeTestServices: true })("and a Proxy Source", (it) => {
