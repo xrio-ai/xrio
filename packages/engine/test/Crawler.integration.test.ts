@@ -136,10 +136,11 @@ describe.skipIf(executablePath === undefined)("Crawler with a browser", () => {
           assert.strictEqual(articles.length, 3)
           const firstAnswer = Math.min(...articles.map((visit) => visit.answeredAt ?? Infinity))
           for (const visit of articles) assert.isBelow(visit.arrivedAt, firstAnswer, visit.path)
-          // And with no second between the linked pages' starts: under the former interval, none came closer than
-          // 990 ms. The start page's comes first, before its links are known.
-          assert.strictEqual(crawlStarts.starts.length, 4)
-          assert.isBelow(closestOf(crawlStarts.starts.slice(1)), 900, JSON.stringify(crawlStarts.starts))
+          // And with no second between the linked pages' starts, each a page of the job the Engine's fibers run: under
+          // the former interval, none came closer than 990 ms.
+          const linkedStarts = crawlStarts.starts.slice(-3)
+          assert.strictEqual(linkedStarts.length, 3)
+          assert.isBelow(closestOf(linkedStarts), 900, JSON.stringify(crawlStarts.starts))
         }))
     }
   )

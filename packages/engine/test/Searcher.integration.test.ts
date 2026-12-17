@@ -1339,23 +1339,26 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             Object.fromEntries(queries.map((each) => [pathOf(0, each), { ...pageAbout(each), delayMs }])),
             { http2: true }
           )
-          const engine = yield* Layer.build(engineLayer({
-            browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${site.pin}`]),
-            echoEndpoint: `${echo.origin}/trace`,
-            siteLimits: {}
-          }))
+          // The Engine's fibers record their requests' starts, a page read on a kept connection's among them.
+          const { starts, layer: recording } = recordStarts()
+          const engine = yield* Layer.build(
+            engineLayer({
+              browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${site.pin}`]),
+              echoEndpoint: `${echo.origin}/trace`,
+              siteLimits: {}
+            }).pipe(Layer.provide(recording))
+          )
           const searcher = yield* searcherOn(
             Context.get(engine, Fetcher),
             site.origin,
             yield* Searcher.poolSessions(Context.get(engine, SessionPool), yield* Politeness.make({}))
           )
-          const { starts, tracer } = recordStarts()
           yield* Effect.all(
             queries.map((each) =>
               searcher.search(new SearchRequest({ query: each, backend: "bing", timeoutMs: 30_000 }))
             ),
             { concurrency: "unbounded" }
-          ).pipe(Effect.provideService(Tracer.Tracer, tracer))
+          )
           const arrivals = queries.map((each) =>
             site.received.find((received) => received.line.startsWith(`GET ${pathOf(0, each)} `))?.at ?? Number.NaN
           )
