@@ -18,9 +18,10 @@ import {
   writeFileSync
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll } from "vitest"
+import { compileCacheFolder } from "../src/CompileCache.ts"
 import {
   builderFileName,
   builtPackageFolder,
@@ -37,7 +38,9 @@ import {
   start
 } from "../src/StartupSnapshot.ts"
 
-const root = mkdtempSync(join(tmpdir(), "xrio-startup-snapshot-"))
+// By its path with no link in it, as the launch names its folders: on macOS the temporary folder is under `/var`,
+// a link to `/private/var`.
+const root = realpathSync(mkdtempSync(join(tmpdir(), "xrio-startup-snapshot-")))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 const node = { version: "v26.13.1", arch: "x64", execPath: "/opt/node/bin/node" }
@@ -374,6 +377,52 @@ describe("the startup snapshot's launch", () => {
     }
     assert.isUndefined(protectedFolder(through, uid, othersLink))
   })
+
+  it.skipIf(windowsHost)(
+    "refuses a path through a link in a folder another user may change, whoever owns the link",
+    () => {
+      const uid = process.getuid?.() ?? assert.fail("no user id")
+      const place = installed("link-in-shared")
+      placed(place, keyOf(place))
+      // The user's own link to the user's own private folder for caches, in a folder the group may change: one who
+      // may change that folder may put another link in its place between the link's check and its reading.
+      const shared = join(root, "link-in-shared-folder")
+      mkdirSync(shared, { mode: 0o700 })
+      chmodSync(shared, 0o770)
+      const link = join(shared, "cache")
+      symlinkSync(place.env.XDG_CACHE_HOME, link)
+      const through = join(link, "xrio", "startup-snapshot")
+      assert.isUndefined(protectedFolder(through, uid))
+      const env = { ...place.env, XDG_CACHE_HOME: link }
+      assert.deepStrictEqual(run(place, ["--version"], { env }), { execs: [], builds: [] })
+      // The same link, in a folder no one else may change, is followed.
+      chmodSync(shared, 0o700)
+      assert.strictEqual(protectedFolder(through, uid), realpathSync(folderOf(place)))
+    }
+  )
+
+  it.skipIf(windowsHost)(
+    "keeps its snapshots beside the compile cache where the folder for caches goes through a link and then ..",
+    () => {
+      const place = installed("dot-dot")
+      const deep = join(root, "dot-dot", "deep")
+      const target = join(deep, "target")
+      mkdirSync(target, { recursive: true, mode: 0o700 })
+      chmodSync(deep, 0o700)
+      const link = join(root, "dot-dot", "to-target")
+      symlinkSync(target, link)
+      // `..` after the link goes up from where the link leads, as the system reads it, not back to the link's folder.
+      const env = { ...place.env, XDG_CACHE_HOME: `${link}/..` }
+      const compileCache = compileCacheFolder("linux", env, () => place.env.HOME) ?? assert.fail("no compile cache")
+      // Made as Node makes the compile cache's folder, by the path as written.
+      mkdirSync(compileCache, { recursive: true, mode: 0o700 })
+      const done = run(place, ["--version"], { env })
+      assert.lengthOf(done.builds, 1)
+      // `realpathSync.native`, as the system reads the path: Node's own takes `..` by the path's text first.
+      assert.strictEqual(done.builds[0]?.[1], join(dirname(realpathSync.native(compileCache)), "startup-snapshot"))
+      assert.strictEqual(done.builds[0]?.[1], join(deep, "xrio", "startup-snapshot"))
+    }
+  )
 
   it("takes the package's folder from a module in its dist/ alone", () => {
     assert.strictEqual(builtPackageFolder(join("/opt", "xrio-ai", "dist")), join("/opt", "xrio-ai"))

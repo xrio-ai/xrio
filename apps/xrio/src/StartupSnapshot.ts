@@ -17,8 +17,9 @@
  * no snapshot yet, one for another key, a blob that is not the one its
  * build placed or that cannot be read, a build that failed, or a folder,
  * blob or manifest that is not the user's own or that another may write
- * (`privateEntry`), or a folder above it that another user may change
- * (`protectedFolder`), which is used for nothing. Not on Windows, which has
+ * (`privateEntry`), or a folder above it, or one that holds a link on its
+ * path, that another user may change (`protectedFolder`), which is used for
+ * nothing. Not on Windows, which has
  * no `execve`; not for `xrio serve`, the Engine, whose start a snapshot
  * hardly shortens (`runsServe`); and not when Node was started with
  * options of its own, before the script or in `NODE_OPTIONS`, which the
@@ -43,7 +44,7 @@ import {
   type Stats,
   statSync
 } from "node:fs"
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path"
+import { basename, dirname, isAbsolute, join, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { compileCacheFolder } from "./CompileCache.ts"
 
@@ -95,7 +96,11 @@ export const nameOf = (key: SnapshotKey): string => {
  * The folder xrio keeps its snapshots in: `startup-snapshot` beside the
  * compile cache's folder (`compileCacheFolder`), in the user's own folder
  * for caches. None where there is no such folder, or on Windows, where none
- * is used.
+ * is used. Its path is the compile cache's as written, its last part
+ * replaced, so that the system reads it as Node reads the compile cache's:
+ * a `..` after a link goes up from where the link leads, where `join` would
+ * take it by the path's text, and pick another folder (`protectedFolder`
+ * follows it so).
  */
 export const snapshotFolder = (
   platform: NodeJS.Platform,
@@ -104,7 +109,9 @@ export const snapshotFolder = (
 ): string | undefined => {
   if (platform === "win32") return undefined
   const compileCache = compileCacheFolder(platform, env, home)
-  return compileCache === undefined ? undefined : join(dirname(compileCache), "startup-snapshot")
+  return compileCache === undefined
+    ? undefined
+    : `${compileCache.slice(0, compileCache.lastIndexOf("/"))}/startup-snapshot`
 }
 
 /**
@@ -211,13 +218,12 @@ const privateEntry = (path: string, uid: number, kind: "folder" | "file"): boole
  * the user `uid` and root can change it or anything above it up to the root,
  * or point a link along the way elsewhere (`resolvedThroughOwnLinks`):
  * the folder itself the user's own and writable by no one else
- * (`privateEntry`); each folder above it owned by the user or root, and
- * writable by no one else, but one root owns that is sticky, as `/tmp` is,
- * where no one else may remove or rename what another put in it. A file the
- * command names through this path, as the blob it hands Node, is the one it
- * checked: no other user can replace a folder along the path between the
- * check and Node's open of the file. None where any of it does not hold, or
- * cannot be looked at.
+ * (`privateEntry`), and the folders above it protected (`protectedFrom`). A
+ * file the command names through this path, as the blob it hands Node, is
+ * the one it checked: no other user can replace a folder along the path
+ * between the check and Node's open of the file. None where any of it does
+ * not hold, where `folder` is not absolute, or where a part cannot be looked
+ * at.
  */
 export const protectedFolder = (
   folder: string,
@@ -225,19 +231,31 @@ export const protectedFolder = (
   look: (path: string) => Stats = lstatSync
 ): string | undefined => {
   const real = resolvedThroughOwnLinks(folder, uid, look)
-  if (real === undefined || !privateEntry(real, uid, "folder")) return undefined
-  for (let at = dirname(real);; at = dirname(at)) {
+  return real !== undefined && privateEntry(real, uid, "folder") && protectedFrom(dirname(real), uid, look)
+    ? real
+    : undefined
+}
+
+/**
+ * Whether the folder `real`, a path with no link in it, and each folder
+ * above it up to the root, is owned by the user `uid` or root, and writable
+ * by no one else, but one root owns that is sticky, as `/tmp` is, where no
+ * one else may remove or rename what another put in it: so that no other
+ * user can replace anything in it. False where one cannot be looked at.
+ */
+const protectedFrom = (real: string, uid: number, look: (path: string) => Stats): boolean => {
+  for (let at = real;; at = dirname(at)) {
     let found
     try {
       found = look(at)
     } catch {
-      return undefined
+      return false
     }
     const owned = found.uid === uid || found.uid === 0
     const othersWrite = (found.mode & 0o022) !== 0
     const rootSticky = found.uid === 0 && (found.mode & 0o1000) !== 0
-    if (!found.isDirectory() || !owned || (othersWrite && !rootSticky)) return undefined
-    if (dirname(at) === at) return real
+    if (!found.isDirectory() || !owned || (othersWrite && !rootSticky)) return false
+    if (dirname(at) === at) return true
   }
 }
 
@@ -245,29 +263,37 @@ export const protectedFolder = (
 const mostLinks = 40
 
 /**
- * The path `folder` names, its links followed one part at a time, each link
- * looked at itself (`look`, `lstat`), not only its target: none where a link
- * along it, or along a link's own target, is owned by another account than
- * the user `uid` or root, who could point it elsewhere, as at a private
- * folder of the user's that is no cache; or where a part cannot be looked at,
- * or the links do not end.
+ * The path `folder`, an absolute one, names, as the system reads it, its
+ * links followed one part at a time, and a `..` after one going up from
+ * where it leads; each link looked at itself (`look`, `lstat`), not only its
+ * target, and the folder that holds it with those above it
+ * (`protectedFrom`), before it is followed. None where a link along it, or
+ * along a link's own target, is owned by another account than the user
+ * `uid` or root, or lies in a folder another may change, either of whom
+ * could point it elsewhere, as at a private folder of the user's that is no
+ * cache, between its check and its reading; or where `folder` is not
+ * absolute, a part cannot be looked at, or the links do not end.
  */
 const resolvedThroughOwnLinks = (folder: string, uid: number, look: (path: string) => Stats): string | undefined => {
-  let pending = resolve(folder).split(sep).filter((part) => part !== "")
+  if (!isAbsolute(folder)) return undefined
+  const pending = folder.split(sep).filter((part) => part !== "")
   let at: string = sep
   let links = 0
   try {
     for (let part = pending.shift(); part !== undefined; part = pending.shift()) {
+      // `at` has no link in it, so its own `..` is its parent, as the system reads it.
       const next = join(at, part)
       const found = look(next)
       if (!found.isSymbolicLink()) {
         at = next
         continue
       }
-      if ((found.uid !== uid && found.uid !== 0) || (links += 1) > mostLinks) return undefined
+      if ((found.uid !== uid && found.uid !== 0) || !protectedFrom(at, uid, look) || (links += 1) > mostLinks) {
+        return undefined
+      }
       const target = readlinkSync(next)
       if (isAbsolute(target)) at = sep
-      pending = [...target.split(sep).filter((piece) => piece !== ""), ...pending]
+      pending.unshift(...target.split(sep).filter((piece) => piece !== ""))
     }
   } catch {
     return undefined
