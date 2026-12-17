@@ -397,6 +397,95 @@ export const checkInAFrame = (framePath: string, onPassed: string) =>
 // two seconds, long after the page's own requests have ended.
 const frameCheck = { path: "/check-in-a-frame", body: passingCheckPage(2000) }
 
+/** A page's start, with nothing in its head, whose body is as high as the viewport, with no margin. */
+const fullHeightStart = `<!DOCTYPE html><html style="height: 100%"><head></head><body style="margin: 0; height: 100%">`
+
+/**
+ * A page whose body holds only a frame as large as the page, which shows
+ * `framePath`'s document, with a fallback for a browser without frames that
+ * says the request failed, as a page that serves its refusal in a frame
+ * holds.
+ */
+const fillingFramePage = (framePath: string) =>
+  `${fullHeightStart}<iframe id="main-frame" src="${framePath}" frameborder="0" width="100%" height="100%">The request failed. ` +
+  `Incident number 4412-0907</iframe></body></html>`
+
+// The documents the block site serves for frames alone, by path, each with its status: a refusal that says so, and
+// one served with 403 whose words name no refusal, as a site's refusal in a frame may be, with only an incident's
+// number.
+const frameDocuments: Readonly<Record<string, readonly [number, string]>> = {
+  "/refusal-frame": [
+    403,
+    page("<h1>Access denied</h1><p>You may not see this page.</p>", "<title>Access denied</title>")
+  ],
+  "/unexplained-refusal-frame": [403, page("<p>The request was not completed. Incident number 4412-0907.</p>")],
+  // The same, which then names its incident in its own address, as a page does with `history.replaceState`.
+  "/renamed-refusal-frame?from=shop": [
+    403,
+    page(
+      "<p>The request was not completed. Incident number 4412-0907.</p>" +
+        "<script>history.replaceState(null, \"\", \"/renamed-refusal-frame?incident=4412-0907\")</script>"
+    )
+  ],
+  // An incident's notice served with 200, which a page refused with 403 shows in its frame.
+  "/incident-notice-frame": [200, page("<p>The request was not completed. Incident number 4412-0907.</p>")],
+  // A long notice served with 200, with the site's menus, that says access was denied, which a page refused with 403
+  // shows in its frame: past thin, and leading everywhere in the site.
+  "/long-notice-frame": [
+    200,
+    page(
+      `${siteMenu}<main><h1>Access denied</h1><p>We could not show you the page you asked for. ${
+        "Our help desk can look into it with the incident number below, which names this request alone. ".repeat(7)
+      }</p><p>Incident number 4412-0907</p></main>${siteMenu}`,
+      "<title>The Shop</title>"
+    )
+  ],
+  // A site's own sign-in page, which names the tenant it signs in to in its own address once it has loaded, as a
+  // page does with `history.replaceState`.
+  "/sign-in": [
+    200,
+    page(
+      "<h1>Sign in to Robot Works</h1><form><input name=\"user\"><input name=\"password\" type=\"password\">" +
+        "<button>Sign in</button></form><script>history.replaceState(null, \"\", \"/sign-in?tenant=robot\")</script>",
+      "<title>Sign in</title>"
+    )
+  ],
+  // A site's own sign-in page for one of its tenants, served as it is asked for, which a portal shows in its frame.
+  "/sign-in?tenant=robot": [
+    200,
+    page(
+      "<h1>Sign in to Robot Works</h1><form><input name=\"user\"><input name=\"password\" type=\"password\">" +
+        "<button>Sign in</button></form>",
+      "<title>Sign in</title>"
+    )
+  ]
+}
+
+/**
+ * A help page whose body holds only a frame as large as the page, written
+ * with `srcdoc`, under a `<base>` that the frame takes too, so that the
+ * frame's link to `guide.html` leads to `/help/guide.html`; with `frameHead`
+ * before the frame's own content, as a `<base>` of its own, read against the
+ * page's. Written for these tests.
+ */
+const helpViewerPage = (frameHead = "") =>
+  `<!DOCTYPE html><html style="height: 100%"><head><base href="/help/"></head>` +
+  `<body style="margin: 0; height: 100%"><iframe srcdoc="${
+    (`${frameHead}<h1>Setting up the printer</h1><p>${
+      "Put the printer on a flat table near the socket, take off the orange tape and open the paper tray. ".repeat(4)
+    }</p><p><a href="guide.html">Read the whole guide</a></p>`).replaceAll("&", "&amp;").replaceAll("\"", "&quot;")
+  }" style="display: block; width: 100%; height: 100%; border: 0"></iframe></body></html>`
+
+/**
+ * The same with the frame's document on another site, localhost beside the
+ * site's 127.0.0.1, which the browser runs in a process of its own, named
+ * by a script as the page is read.
+ */
+const fillingFrameElsewherePage = (framePath: string) =>
+  `${fullHeightStart}<iframe id="main-frame" frameborder="0" width="100%" height="100%"></iframe><script>` +
+  `document.getElementById("main-frame").src = location.origin.replace("127.0.0.1", "localhost") + "${framePath}"` +
+  `</script></body></html>`
+
 // A site's own sign-in page, long enough and leading on to the rest of the site.
 const signInPage = page(
   `<h1>Sign in</h1><form><input name="email" type="email"><input name="password" type="password">` +
@@ -867,6 +956,213 @@ export const blockPages: ReadonlyArray<BlockPage> = [
       )
   },
   {
+    path: "/refused-in-a-frame",
+    about: "a page whose body holds only a frame as large as the page, whose document refuses the page with 403",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 200, fillingFramePage("/refusal-frame"))
+  },
+  {
+    path: "/refused-in-a-frame-elsewhere",
+    about:
+      "a page whose body holds only a frame as large as the page, from another site, whose document is served with 403 and names no refusal",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 200, fillingFrameElsewherePage("/unexplained-refusal-frame"))
+  },
+  {
+    path: "/article-with-a-frame",
+    about: "the site's own article with a frame in it, whose document refuses the page with 403",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page(
+          `${rivers}<iframe src="/refusal-frame" width="100%" height="2000"></iframe>`,
+          "<title>Rivers</title>"
+        )
+      )
+  },
+  {
+    path: "/small-frame",
+    about: "a page whose body holds only a small frame, whose document refuses the page with 403",
+    expected: { _tag: "Result", status: 200, verdict: "empty" },
+    answer: (response) =>
+      send(response, 200, page("<iframe src=\"/refusal-frame\" width=\"300\" height=\"150\"></iframe>"))
+  },
+  {
+    path: "/refused-with-a-notice-in-a-frame",
+    about:
+      "a page refused with 403 whose body holds only a frame as large as the page, whose document is a notice served with 200 that names no refusal",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 403, fillingFramePage("/incident-notice-frame"))
+  },
+  {
+    path: "/refused-in-a-renamed-frame",
+    about:
+      "a page whose body holds only a frame as large as the page, whose document is served with 403, names no refusal and changes its own address",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 200, fillingFramePage("/renamed-refusal-frame?from=shop"))
+  },
+  {
+    path: "/refused-in-a-frame-in-a-shadow-root",
+    about:
+      "a page whose body holds only a component whose shadow root holds a frame as large as the page, whose document refuses the page with 403",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        `${fullHeightStart}<page-viewer style="display: block; height: 100%"><template shadowrootmode="open">` +
+          `<iframe src="/refusal-frame" style="display: block; width: 100%; height: 100%; border: 0"></iframe>` +
+          `</template></page-viewer></body></html>`
+      )
+  },
+  {
+    path: "/frame-clipped-small",
+    about:
+      "a page whose body holds only a frame as large as the viewport, clipped by a small box around it, whose document refuses the page with 403",
+    expected: { _tag: "Result", status: 200, verdict: "empty" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page(
+          "<div style=\"width: 300px; height: 150px; overflow: hidden\"><iframe src=\"/refusal-frame\" " +
+            "style=\"width: 100vw; height: 100vh; border: 0\"></iframe></div>"
+        )
+      )
+  },
+  {
+    path: "/frame-clipped-away",
+    about:
+      "a page whose body holds only a frame as large as the viewport, in a panel of no height that clips it, whose document refuses the page with 403",
+    expected: { _tag: "Result", status: 200, verdict: "empty" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page(
+          "<div style=\"height: 0; overflow: hidden\"><iframe src=\"/refusal-frame\" " +
+            "style=\"width: 100vw; height: 100vh; border: 0\"></iframe></div>"
+        )
+      )
+  },
+  {
+    path: "/help-viewer",
+    about: "a help page whose body holds only a frame as large as the page, written with srcdoc, the site's own",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, helpViewerPage())
+  },
+  {
+    path: "/help-viewer-with-a-base",
+    about:
+      "a help page whose body holds only a frame as large as the page, written with srcdoc, with a relative base of its own",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, helpViewerPage("<base href=\"assets/\">"))
+  },
+  {
+    path: "/refused-with-a-long-notice-in-a-frame",
+    about:
+      "a page refused with 403 whose body holds only a frame as large as the page, whose document is a long notice served with 200 among the site's menus",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 403, fillingFramePage("/long-notice-frame"))
+  },
+  {
+    path: "/transparent-frame",
+    about:
+      "a page whose body holds only a transparent frame as large as the page, whose document refuses the page with 403",
+    expected: { _tag: "Result", status: 200, verdict: "empty" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page(
+          "<iframe src=\"/refusal-frame\" style=\"position: fixed; inset: 0; width: 100%; height: 100%; border: 0; " +
+            "opacity: 0\"></iframe>"
+        )
+      )
+  },
+  {
+    path: "/frame-in-a-transparent-box",
+    about:
+      "a page whose body holds only a frame as large as the page, in a transparent box, whose document refuses the page with 403",
+    expected: { _tag: "Result", status: 200, verdict: "empty" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page(
+          "<div style=\"opacity: 0\"><iframe src=\"/refusal-frame\" style=\"position: fixed; inset: 0; width: 100%; " +
+            "height: 100%; border: 0\"></iframe></div>"
+        )
+      )
+  },
+  {
+    path: "/portal-renamed",
+    about:
+      "a portal whose body holds only a frame as large as the page, its own sign-in page, which names its tenant, Robot, in its own address",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, fillingFramePage("/sign-in"))
+  },
+  {
+    path: "/refused-in-a-frame-under-an-invisible-splash",
+    about:
+      "a page whose body holds only a frame as large as the page, whose document refuses the page with 403, under a transparent splash that takes no pointer events",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        `${fullHeightStart}<iframe src="/refusal-frame" style="display: block; width: 100%; height: 100%; ` +
+          `border: 0"></iframe><div style="position: fixed; inset: 0; background: white; opacity: 0; ` +
+          `pointer-events: none"></div></body></html>`
+      )
+  },
+  {
+    path: "/portal-srcdoc?tenant=robot",
+    about:
+      "a portal for a tenant named Robot whose body holds only a frame as large as the page, its sign-in form written with srcdoc, with a fallback src the browser does not show",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        `${fullHeightStart}<iframe src="/legacy-login" srcdoc="<h1>Sign in to Robot Works</h1><form>` +
+          `<input name=&quot;user&quot;><input name=&quot;password&quot; type=&quot;password&quot;>` +
+          `<button>Sign in</button></form>" style="display: block; width: 100%; height: 100%; border: 0">` +
+          `</iframe></body></html>`
+      )
+  },
+  {
+    path: "/portal-blank?tenant=robot",
+    about:
+      "a portal for a tenant named Robot whose body holds only a blank frame as large as the page, into which its script writes its sign-in form",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        `${fullHeightStart}<iframe id="sign-in" src="about:blank" style="display: block; width: 100%; ` +
+          `height: 100%; border: 0"></iframe><script>addEventListener("load", () => { ` +
+          `document.getElementById("sign-in").contentDocument.body.innerHTML = "<h1>Sign in to Robot Works</h1>` +
+          `<form><input name='user'><input name='password' type='password'><button>Sign in</button></form>" })` +
+          `</script></body></html>`
+      )
+  },
+  {
+    path: "/help-viewer-at-a-fragment",
+    about:
+      "a help page whose body holds only a frame as large as the page, written with srcdoc, that goes to a fragment of its own",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, helpViewerPage("<script>location.hash = \"install\"</script>"))
+  },
+  {
+    path: "/portal",
+    about: "a portal whose body holds only a frame as large as the page, its own sign-in page for a tenant named Robot",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, fillingFramePage("/sign-in?tenant=robot"))
+  },
+  {
     path: "/sign-in-with-a-captcha",
     about: "an ordinary sign-in page with a CAPTCHA, served",
     expected: { _tag: "Result", status: 200, verdict: "ok" },
@@ -898,8 +1194,11 @@ export const makeBlockSite = Effect.gen(function*() {
   const server = createServer((request, response) => {
     const path = request.url ?? ""
     const found = blockPages.find((candidate) => candidate.path === path)
+    const frameDocument = frameDocuments[path]
     const status = path === frameCheck.path
       ? send(response, 200, frameCheck.body)
+      : frameDocument !== undefined
+      ? send(response, ...frameDocument)
       : found === undefined
       ? send(response, 404, page("<p>Not found.</p>"))
       : found.answer(response, request.headers.cookie ?? "")

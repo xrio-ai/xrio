@@ -70,7 +70,162 @@ const typeOf = (headers: ReadonlyArray<{ readonly name: string; readonly value: 
 const textOf = (response: Option.Option<Page.HeldResponse>): string =>
   Option.isSome(response) ? Buffer.from(response.value.body).toString("utf8") : ""
 
+/**
+ * Opens the page whose only frame fills it, and its reader of the frame,
+ * whose page sends each command through `hook` first, told the command and
+ * how many of that command came before it since the reader found the
+ * frame's owner. The hook passes the command on, or moves the frame alone on
+ * to its next document, served with 404, before it or just after it: by
+ * navigating the frame, or, `by: "src"`, by giving its owner that address as
+ * its `src`, as the page's own script would.
+ */
+const fillingFrameHooked = (
+  hook: (method: string, before: number) => "pass" | "passThenMove" | "moveThenPass",
+  by: "navigation" | "src" = "navigation"
+) =>
+  Effect.gen(function*() {
+    const server = yield* makeTestServer
+    const page = yield* openPage()
+    const snapshot = yield* Page.observeDocument(page)
+    yield* Page.navigate(page, `${server.origin}/filling-frame-shell`, { maxWait })
+    const { navigation } = yield* Page.readDocument(page, snapshot)
+    const moveFrame = Effect.orDie(Effect.gen(function*() {
+      if (by === "navigation") {
+        const frameId = (yield* page.send("Page.getFrameTree")).frameTree.childFrames?.[0]?.frame.id ?? ""
+        yield* page.send("Page.navigate", { url: `${server.origin}/filling-frame-next`, frameId })
+      } else {
+        const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+        const nodeId = yield* Page.querySelector(page, root.nodeId, "iframe")
+        yield* page.send("DOM.setAttributeValue", { nodeId, name: "src", value: "/filling-frame-next" })
+      }
+      yield* page.send("Page.getFrameTree").pipe(
+        Effect.repeat({
+          until: ({ frameTree }) => frameTree.childFrames?.[0]?.frame.url === `${server.origin}/filling-frame-next`,
+          schedule: Schedule.spaced("20 millis")
+        }),
+        Effect.timeout("5 seconds")
+      )
+    }))
+    // How many of each command the reader sent since it found the frame's owner, from when it did.
+    let counts: Map<string, number> | undefined
+    const send: Page.Page["send"] = (method, ...args) =>
+      Effect.gen(function*() {
+        const before = counts?.get(method) ?? 0
+        counts?.set(method, before + 1)
+        const action = counts === undefined ? "pass" : hook(method, before)
+        if (method === "DOM.getFrameOwner") counts ??= new Map()
+        if (action === "moveThenPass") yield* moveFrame
+        const answer = yield* page.send(method, ...args)
+        if (action === "passThenMove") yield* moveFrame
+        return answer
+      })
+    return yield* Page.readFillingFrame({ ...page, send }, snapshot, navigation, () => Effect.undefined)
+  })
+
 layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
+  it.effect.skipIf(executablePath === undefined)(
+    "reads the document of a frame that fills the page, with its own response",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const snapshot = yield* Page.observeDocument(page)
+        yield* Page.navigate(page, `${server.origin}/filling-frame-shell`, { maxWait })
+        const { navigation } = yield* Page.readDocument(page, snapshot)
+        const found = yield* Page.readFillingFrame(page, snapshot, navigation, () => Effect.undefined)
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.strictEqual(found.frame.url, `${server.origin}/filling-frame`)
+        assert.strictEqual(found.frame.requested, `${server.origin}/filling-frame`)
+        assert.include(found.frame.html, "The frame's own document")
+        assert.strictEqual(found.frame.response?.status, 403)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads a filling frame that went on to another document by itself as it was read, its HTML and response of one document",
+    () =>
+      Effect.gen(function*() {
+        // The frame goes on once the reader has found it, before it reads the frame's document.
+        const found = yield* fillingFrameHooked((method, before) =>
+          method === "DOM.describeNode" && before === 0 ? "moveThenPass" : "pass"
+        )
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's next document")
+        assert.strictEqual(found.frame.response?.status, 404)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads a filling frame again that went on to another document between its loader and its HTML",
+    () =>
+      Effect.gen(function*() {
+        // The frame goes on after its loader and its document's node are read, before that document's HTML is: the
+        // browser then answers for the node of the document it left, or refuses it, and the reader reads again.
+        const found = yield* fillingFrameHooked((method, before) =>
+          method === "DOM.getOuterHTML" && before === 0 ? "moveThenPass" : "pass"
+        )
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's next document")
+        assert.strictEqual(found.frame.response?.status, 404)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "keeps the response of the filling frame's document read, though the frame went on to another once it was read",
+    () =>
+      Effect.gen(function*() {
+        // Both reads of its loader name the first document; the frame goes on just after the second.
+        const found = yield* fillingFrameHooked((method, before) =>
+          method === "Page.getFrameTree" && before === 1 ? "passThenMove" : "pass"
+        )
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's own document")
+        assert.strictEqual(found.frame.response?.status, 403)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "gives the address the page asked the filling frame for as its document was read, though the page changed it",
+    () =>
+      Effect.gen(function*() {
+        // The page gives the frame's owner another `src` just after the reader first reads the owner.
+        const found = yield* fillingFrameHooked(
+          (method, before) => method === "DOM.describeNode" && before === 0 ? "passThenMove" : "pass",
+          "src"
+        )
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's next document")
+        assert.strictEqual(found.frame.requested, found.frame.url)
+        assert.match(found.frame.requested ?? "", /\/filling-frame-next$/)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads a page that went on to another document while its filling frame was read as moved on",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const snapshot = yield* Page.observeDocument(page)
+        yield* Page.navigate(page, `${server.origin}/filling-frame-elsewhere`, { maxWait })
+        const { navigation } = yield* Page.readDocument(page, snapshot)
+        // The frame, of another site, is asked for through its target, by when the page has gone on to the article.
+        let asked = 0
+        const found = yield* Page.readFillingFrame(page, snapshot, navigation, () =>
+          Effect.gen(function*() {
+            asked++
+            yield* Effect.orDie(Page.navigate(page, `${server.origin}/filling-frame-article`, { maxWait }))
+            return undefined
+          }))
+        assert.deepStrictEqual([asked, found._tag], [1, "MovedOn"])
+      })
+  )
+
   it.effect.skipIf(executablePath === undefined)("loads a page and reads its HTML", () =>
     Effect.gen(function*() {
       const server = yield* makeTestServer

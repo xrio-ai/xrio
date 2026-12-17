@@ -59,7 +59,8 @@ const sitesOwnPage: Content.PageSignals = {
   titleRefusesAccess: false,
   playsMedia: false,
   statesItIsForbidden: false,
-  namesAnError: false
+  namesAnError: false,
+  onlyAFrame: false
 }
 
 const loaded = (
@@ -126,7 +127,8 @@ const AnySignals = Schema.Struct({
   titleRefusesAccess: Schema.Boolean,
   playsMedia: Schema.Boolean,
   statesItIsForbidden: Schema.Boolean,
-  namesAnError: Schema.Boolean
+  namesAnError: Schema.Boolean,
+  onlyAFrame: Schema.Boolean
 })
 
 // An address's fragment, if it has one.

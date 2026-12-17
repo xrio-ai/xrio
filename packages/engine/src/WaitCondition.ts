@@ -102,7 +102,9 @@ const polled = (description: string, check: Effect.Effect<boolean, CheckError>):
  * with `InvalidSelector`, before the page is asked for. `content` reads the
  * page's text, as at `url`, from its HTML read up to `maxHtmlBytes`, past
  * which a check fails with `HtmlTooLarge`, on whichever document the page
- * holds as it is read. No script runs in the page: its document is read
+ * holds as it is read: the page's own document, never a frame's, so not the
+ * document of a frame that fills the page, which the Fetch's Formats are
+ * then made of (`Page.readFillingFrame`). No script runs in the page: its document is read
  * through the DOM domain, and its requests through the Network domain.
  */
 export const watch = Effect.fn("WaitCondition.watch")(function*(

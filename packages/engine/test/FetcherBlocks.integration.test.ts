@@ -224,6 +224,32 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         { timeout: 120_000 * timeScale }
       )
 
+      it.effect("renders the document of a frame that fills the page in its place, its links read against the frame's base URL", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeBlockSite
+          const fetched = (path: string, blockedPage: boolean) =>
+            request({
+              url: `${origin}${path}`,
+              timeoutMs: 6_000 * timeScale,
+              blockedPage,
+              retryRules: { maxAttempts: 1 }
+            }).pipe(Effect.flatMap((fetchRequest) => fetcher.fetch(fetchRequest)))
+          // The site's own page in a frame written with srcdoc, whose link the frame reads against the page's base.
+          const { data, meta } = yield* fetched("/help-viewer", false)
+          assert.strictEqual(meta.verdict, "ok")
+          assert.include(data.markdown ?? "", "Setting up the printer")
+          assert.include(data.markdown ?? "", `(${origin}/help/guide.html)`)
+          // And with a relative base of its own, which the browser reads against the page's once.
+          const based = yield* fetched("/help-viewer-with-a-base", false)
+          assert.include(based.data.markdown ?? "", `(${origin}/help/assets/guide.html)`)
+          // A refusal in a frame, whose page holds only the frame's fallback.
+          const refused = yield* Effect.flip(fetched("/refused-in-a-frame", true))
+          const markdown = refused._tag === "Blocked" ? refused.page?.markdown ?? "" : refused.message
+          assert.include(markdown, "You may not see this page.")
+          assert.notInclude(markdown, "The request failed.")
+        }))
+
       it.effect("reads a redirect to a sign-in page a site sends its visitor to as a bot as blocked in http too, and an ordinary one as the site's", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher

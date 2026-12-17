@@ -523,13 +523,21 @@ const navigationEvents = [
 ] as const
 type NavigationEvent = EventMessage<(typeof navigationEvents)[number]>
 
+/**
+ * How many of a frame's latest documents the document snapshot keeps the
+ * response of: enough for a read of the frame that holds one while the frame
+ * goes on to a few more, and few for a frame that keeps going on.
+ */
+const frameLoaders = 8
+
 /** The events the document snapshot takes. */
 const observedEvents = [
   ...navigationEvents,
   "Network.requestWillBeSent",
   "Network.loadingFailed",
   "Page.frameRequestedNavigation",
-  "Page.frameStoppedLoading"
+  "Page.frameStoppedLoading",
+  "Page.frameDetached"
 ] as const
 type Observed = EventMessage<(typeof observedEvents)[number]>
 
@@ -2070,7 +2078,7 @@ export class HtmlTooLarge extends Schema.TaggedError<HtmlTooLarge>()("HtmlTooLar
  * controls, are never included.
  */
 export const content = Effect.fn("Page.content")(function*(page: Page) {
-  return yield* readContent(page, (nodeId) => outerHtmlOf(page, nodeId, undefined))
+  return yield* readContent(page, (nodeId) => outerHtmlOf(page, { nodeId }, undefined))
 })
 
 /**
@@ -2085,21 +2093,34 @@ export const content = Effect.fn("Page.content")(function*(page: Page) {
  * command's does, with `CdpMessageTooLarge`.
  */
 export const contentWithin = Effect.fn("Page.contentWithin")(function*(page: Page, maxBytes: BodyBytes) {
-  return yield* readContent(page, (nodeId) =>
-    outerHtmlOf(page, nodeId, { maxBytes: MessageBytes.make(maxBytes) }).pipe(
-      // Past this read's own bound, not the connection's lower one.
-      Effect.catchTag("CdpMessageTooLarge", (error): Effect.Effect<never, CdpMessageTooLarge | HtmlTooLarge> =>
-        error.maxBytes >= Math.max(maxBytes, checkedFrom)
-          ? Effect.fail(new HtmlTooLarge({ maxBytes: error.maxBytes }))
-          : Effect.fail(error))
-    ))
+  return yield* readContent(page, (nodeId) => outerHtmlWithin(page, { nodeId }, maxBytes))
 })
 
-// The HTML of the document `nodeId` is the root of, its answer read as `options` bound it.
-const outerHtmlOf = (page: Page, nodeId: DOM.NodeId, options: SendOptions | undefined) =>
+// The HTML of the document or element `node` names, its answer read as `options` bound it.
+const outerHtmlOf = (
+  channel: Channel,
+  node: { readonly nodeId: DOM.NodeId } | { readonly backendNodeId: DOM.BackendNodeId },
+  options: SendOptions | undefined
+) =>
   Effect.map(
-    page.send("DOM.getOuterHTML", { nodeId, includeShadowDOM: true }, options),
+    channel.send("DOM.getOuterHTML", { ...node, includeShadowDOM: true }, options),
     ({ outerHTML }) => outerHTML
+  )
+
+// The same, up to `maxBytes`, as `contentWithin` reads it, or the whole of it without a bound.
+const outerHtmlWithin = (
+  channel: Channel,
+  node: { readonly nodeId: DOM.NodeId } | { readonly backendNodeId: DOM.BackendNodeId },
+  maxBytes: BodyBytes | undefined
+) =>
+  maxBytes === undefined ? outerHtmlOf(channel, node, undefined) : outerHtmlOf(channel, node, {
+    maxBytes: MessageBytes.make(maxBytes)
+  }).pipe(
+    // Past this read's own bound, not the connection's lower one.
+    Effect.catchTag("CdpMessageTooLarge", (error): Effect.Effect<never, CdpMessageTooLarge | HtmlTooLarge> =>
+      error.maxBytes >= Math.max(maxBytes, checkedFrom)
+        ? Effect.fail(new HtmlTooLarge({ maxBytes: error.maxBytes }))
+        : Effect.fail(error))
   )
 
 // The page's HTML, its document's root read and then its HTML by `outer`.
@@ -2173,6 +2194,12 @@ const watchDocument = (page: Page) =>
     }
     const documentRequests = new Map<Network.RequestId, Network.LoaderId>()
     const failures = new Map<Network.LoaderId, string>()
+    // The document responses of each of the page's frames below the main one
+    // that the page's network reports, by the frame, until it goes, and by
+    // the loader of the document each brought: the latest `frameLoaders` of
+    // each, so that a later document's does not take the place of one a read
+    // of the frame still holds.
+    const frameResponses = new Map<PageDomain.FrameId, Map<Network.LoaderId, Network.Response>>()
     // From the page's request to take the main frame to another document, as a
     // click on a link or a form's submission makes, until a document commits or
     // the frame stops loading, as it does for a response that is no page, such
@@ -2201,6 +2228,24 @@ const watchDocument = (page: Page) =>
           documentRequests.set(item.params.requestId, item.params.loaderId)
         }
         return
+      }
+      // A frame swapped into another process, as one that goes to another site is, stays the page's.
+      if (item.method === "Page.frameDetached") {
+        if (item.params.reason === "remove") frameResponses.delete(item.params.frameId)
+        return
+      }
+      if (
+        item.method === "Network.responseReceived" && item.params.type === "Document" &&
+        item.params.frameId !== undefined && item.params.frameId !== frame.id
+      ) {
+        const byLoader = frameResponses.get(item.params.frameId) ?? new Map<Network.LoaderId, Network.Response>()
+        byLoader.delete(item.params.loaderId)
+        byLoader.set(item.params.loaderId, item.params.response)
+        for (const oldest of byLoader.keys()) {
+          if (byLoader.size <= frameLoaders) break
+          byLoader.delete(oldest)
+        }
+        frameResponses.set(item.params.frameId, byLoader)
       }
       if (item.method === "Network.loadingFailed") {
         const loaderId = documentRequests.get(item.params.requestId)
@@ -2316,6 +2361,17 @@ const watchDocument = (page: Page) =>
        * since a crashed renderer answers nothing.
        */
       crashed,
+      /**
+       * The response the document of `frameId`, a frame below the main one,
+       * that `loaderId` loaded came with, as the page's network reported it,
+       * at once and with no command, whatever address the document has given
+       * itself since, as with `history.replaceState`, and whatever documents
+       * the frame went on to after it, of its latest `frameLoaders`. None when
+       * the network reported none for that document, as for one no response
+       * brought, or a frame that has gone.
+       */
+      frameResponse: (frameId: PageDomain.FrameId, loaderId: Network.LoaderId): Network.Response | undefined =>
+        frameResponses.get(frameId)?.get(loaderId),
       /**
        * How many documents the main frame has committed since the page was
        * first watched, as their events have told so far, at once and with no
@@ -2437,6 +2493,315 @@ export const readDocument = Effect.fn("Page.readDocument")(
     return yield* new DocumentKeptChanging({ message: "The document kept changing while it was read" })
   }
 )
+
+/**
+ * Where across the viewport a frame must show to fill the page, as a share
+ * of the viewport's width and of its height: at each of these, both ways,
+ * nine points from near one corner to near the other. At a twentieth of
+ * each side from its edges, they leave room for the margin a body keeps by
+ * default and a scroll bar.
+ */
+const fillPoints = [0.05, 0.5, 0.95]
+
+/** The document of a frame that fills the page, as `readFillingFrame` reads it. */
+export interface FillingFrame {
+  /** The frame's id, which names it in the page's frame tree. */
+  readonly frameId: PageDomain.FrameId
+  /** The loader of the document read, which names that document. */
+  readonly loaderId: Network.LoaderId
+  /**
+   * Its address, as the browser gives it: `about:blank` for one a script
+   * wrote, `about:srcdoc` for a `srcdoc`, either with a fragment the
+   * document has given itself.
+   */
+  readonly url: string
+  /**
+   * The page's base URL, which a frame a script wrote or a `srcdoc` takes as
+   * its own, its own `<base>` read against it: the address against which to
+   * read such a frame's HTML, as a browser reads it.
+   */
+  readonly parentBaseUrl: string | undefined
+  /**
+   * The address the page asked the frame for: its owner element's `src` as
+   * the document was read, read against the page's base URL; none for one
+   * without a `src`, and none for a `srcdoc`, which the browser shows in
+   * place of any `src`, nor for a blank document a script wrote, whatever its
+   * `src`. The frame's document is at another when the site led the frame on
+   * from there, by a redirect or by replacing it.
+   */
+  readonly requested: string | undefined
+  readonly html: string
+  /**
+   * The response its document came with, as the page's network reported it
+   * for that document, by its loader (`CurrentDocument`'s `frameResponse`);
+   * none when it reported none, as for a document no response brought. Its
+   * address is the one the frame's document was brought from, whatever
+   * address the document has given itself since, as with
+   * `history.replaceState`.
+   */
+  readonly response: Network.Response | undefined
+}
+
+/**
+ * What `readFillingFrame` found: the frame's document; no frame that fills
+ * the page; or a page that went on to another document while it read, whose
+ * new document is the caller's to read again.
+ */
+export type FillingFrameRead =
+  | { readonly _tag: "Read"; readonly frame: FillingFrame }
+  | { readonly _tag: "None" }
+  | { readonly _tag: "MovedOn" }
+
+/** The channel a frame's document is read through: the page's for a frame in its process, else its own target's. */
+type FrameTargets = (frameId: PageDomain.FrameId) => Effect.Effect<Channel | undefined>
+
+/**
+ * The document of the frame that fills the page, when one does: at each of
+ * nine points across the viewport (`fillPoints`), the browser's own hit test
+ * (`DOM.getNodeForLocation`) finds the same frame, a child of the page's main
+ * frame, so that a frame the page clips, covers or hides, or that is smaller
+ * than the viewport, does not fill it, and one inside a shadow root does. The
+ * test is asked first with every element drawn there, those that take no
+ * pointer events included; where an element of those is over the frame, it
+ * is asked again without them, and the frame shows there only when that
+ * element is drawn transparent (`makeTransparency`), as an invisible splash
+ * is.
+ * Neither the frame nor any element it is drawn within is drawn transparent
+ * itself, which the hit test does not tell, as it does a frame hidden by
+ * `visibility`. The frame holds a document of the web or one a script wrote,
+ * or a `srcdoc`, at any fragment, not the browser's own error page, which the
+ * browser shows for a frame it could not load.
+ *
+ * Its HTML is read between two reads of its document's loader, the response
+ * taken for the loader both give, so that its HTML and its response are of
+ * one document: a frame that went on to another document meanwhile, or whose
+ * document a command no longer names as it goes, is read again, up to
+ * `documentReads` times, through the page or its target as it is then, and
+ * is `None` after. `None` too for no frame that fills the page. `MovedOn`
+ * when `read`, the document `readDocument` read, is no longer the page's, at
+ * the same revision, once the frame is read, whatever was found.
+ *
+ * Its limits: a frame that moves between its own renderer process and the
+ * page's as it is read, as one that goes on to a document of the page's own
+ * site does, may be read as `None`, its loader missed in the one process
+ * while its document is in the other; and where two elements that take no
+ * pointer events lie over the frame, a transparent one above an opaque one,
+ * the frame is read as shown through both.
+ *
+ * A frame in the page's renderer process, as one of the page's own site
+ * usually is, is read through the page; one in a process of its own, as one
+ * of another site or a sandboxed one is, through its own target, which
+ * `frameTarget` gives by the frame's id, `None` when it has none. Its HTML is
+ * read as `content` reads the page's, up to `maxHtmlBytes` as `contentWithin`
+ * does, through the DOM domain; the viewport's size comes from
+ * `Page.getLayoutMetrics`, and the frame's document's loader from
+ * `Page.getFrameTree` (`frameLoader`). The `Runtime` domain stays off, and no
+ * script runs in the page or the frame. Whether the rest of the page draws
+ * anything is the caller's to judge, from the page's HTML.
+ */
+export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
+  page: Page,
+  current: CurrentDocument,
+  read: { readonly loaderId: Network.LoaderId | undefined; readonly revision: number },
+  frameTarget: FrameTargets,
+  { maxHtmlBytes }: { readonly maxHtmlBytes?: BodyBytes } = {}
+) {
+  const gone = { CdpProtocolError: () => Effect.undefined, CdpTargetGone: () => Effect.undefined } as const
+  const frame = Effect.gen(function*() {
+    const { frameTree } = yield* page.send("Page.getFrameTree")
+    const mainId = frameTree.frame.id
+    const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+    const transparency = makeTransparency(page, root.nodeId)
+    const { cssLayoutViewport: viewport } = yield* page.send("Page.getLayoutMetrics")
+    // The child of the main frame a hit shows, by the frame it hit into, or the frame's owner it hit.
+    const frameOf = (hit: DOM.GetNodeForLocationResult) =>
+      hit.frameId === mainId
+        ? Effect.map(page.send("DOM.describeNode", { backendNodeId: hit.backendNodeId }), ({ node }) => node.frameId)
+        : Effect.succeed(childHolding(frameTree, hit.frameId))
+    let frameId: PageDomain.FrameId | undefined
+    for (const across of fillPoints) {
+      for (const down of fillPoints) {
+        const point = { x: Math.floor(viewport.clientWidth * across), y: Math.floor(viewport.clientHeight * down) }
+        const top = yield* page.send("DOM.getNodeForLocation", { ...point, ignorePointerEventsNone: true })
+        let shown = yield* frameOf(top)
+        // An element over the frame that takes no pointer events, which hides it unless it is drawn transparent.
+        if (shown === undefined && top.frameId === mainId) {
+          const under = yield* page.send("DOM.getNodeForLocation", point)
+          const beneath = yield* frameOf(under)
+          if (beneath !== undefined && (yield* transparency.covers(top.backendNodeId))) shown = beneath
+        }
+        if (shown === undefined || shown === mainId || (frameId !== undefined && shown !== frameId)) {
+          return undefined
+        }
+        frameId = shown
+      }
+    }
+    if (frameId === undefined) return undefined
+    const { backendNodeId: owner } = yield* page.send("DOM.getFrameOwner", { frameId })
+    if (yield* transparency.covers(owner)) return undefined
+    for (let reads = 0; reads < documentReads; reads++) {
+      const found = yield* readFrameDocument(page, frameId, owner, root.baseURL, frameTarget, maxHtmlBytes).pipe(
+        // A document a command no longer names, or a target that went, as the frame went on: read again.
+        Effect.catchTags(gone)
+      )
+      if (found === "unreadable") return undefined
+      if (found === undefined) continue
+      return {
+        ...found,
+        frameId,
+        parentBaseUrl: root.baseURL,
+        response: current.frameResponse(frameId, found.loaderId)
+      }
+    }
+    return undefined
+  }).pipe(Effect.catchTags(gone))
+  const found = yield* Effect.raceFirst(frame, current.crashed)
+  const after = yield* current()
+  let result: FillingFrameRead
+  if (after.loaderId !== read.loaderId || after.revision !== read.revision) {
+    result = { _tag: "MovedOn" }
+  } else if (found === undefined) {
+    result = { _tag: "None" }
+  } else {
+    result = { _tag: "Read", frame: found }
+  }
+  return result
+})
+
+/**
+ * The frame's document, its HTML and the address its owner's `src` asks for
+ * (`FillingFrame.requested`, read against `pageBase`, the page's base URL),
+ * between two reads of its loader: none when the two differ, as when it went
+ * on to another document meanwhile, as when the page gave its owner another
+ * `src`, to be read again; `unreadable` for a frame with no channel to read
+ * it through, or whose document is none a site made.
+ */
+const readFrameDocument = Effect.fn("Page.readFrameDocument")(function*(
+  page: Page,
+  frameId: PageDomain.FrameId,
+  owner: DOM.BackendNodeId,
+  pageBase: string | undefined,
+  frameTarget: FrameTargets,
+  maxHtmlBytes: BodyBytes | undefined
+) {
+  // The frame's own target, asked for once in the read, and only for a frame the page's process does not hold.
+  let asked: { readonly target: Channel | undefined } | undefined
+  const targetOnce = Effect.suspend(() =>
+    asked === undefined
+      ? Effect.map(frameTarget(frameId), (target) => {
+        asked = { target }
+        return target
+      })
+      : Effect.succeed(asked.target)
+  )
+  const before = yield* frameLoader(page, frameId, targetOnce)
+  const { node } = yield* page.send("DOM.describeNode", { backendNodeId: owner })
+  const { contentDocument } = node
+  const target = contentDocument === undefined ? yield* targetOnce : undefined
+  const document = contentDocument ??
+    (target === undefined ? undefined : (yield* target.send("DOM.getDocument", { depth: 0 })).root)
+  if (before === undefined || document === undefined) return "unreadable" as const
+  const url = document.documentURL ?? ""
+  if (!isFramed(url)) return "unreadable" as const
+  const html = target === undefined
+    ? yield* outerHtmlWithin(page, { backendNodeId: document.backendNodeId }, maxHtmlBytes)
+    : yield* outerHtmlWithin(target, { nodeId: document.nodeId }, maxHtmlBytes)
+  if ((yield* frameLoader(page, frameId, targetOnce)) !== before) return undefined
+  // A blank document a script wrote, or a `srcdoc`, is asked for at no address, whatever `src` the owner has.
+  const src = attributeOf(node, "src")?.trim()
+  const requested = isAbout(url, "blank") || isAbout(url, "srcdoc") || src === undefined || src === ""
+    ? undefined
+    : URL.parse(src, pageBase)?.href
+  return { loaderId: before, url, html, requested }
+})
+
+/**
+ * The loader of the document the page's frame `frameId` holds now, from the
+ * frame tree that holds it: the page's, for a frame in its process, or the
+ * frame's own target's, which `target` gives; none for a frame neither
+ * holds, as one that has gone. Through the Page domain alone.
+ */
+const frameLoader = Effect.fn("Page.frameLoader")(function*(
+  page: Page,
+  frameId: PageDomain.FrameId,
+  target: Effect.Effect<Channel | undefined>
+) {
+  const own = frameIn((yield* page.send("Page.getFrameTree")).frameTree, frameId)?.loaderId
+  if (own !== undefined) return own
+  const channel = yield* target
+  if (channel === undefined) return undefined
+  return (yield* channel.send("Page.getFrameTree")).frameTree.frame.loaderId
+})
+
+/**
+ * Which of the elements of the document `root` the browser draws
+ * transparent, read once, as needed: those whose computed `opacity` is 0, and
+ * every element within one in the DOM, through shadow roots. Read through the
+ * DOM domain alone. Each such element is read whole, with what it holds, the
+ * document of a frame in the page's process included, which only a page that
+ * draws elements transparent costs. Its limit: an element a host assigns to
+ * a `<slot>` within a transparent element of its shadow root is drawn within
+ * it, but is not within it in the DOM, and is not read so.
+ */
+const makeTransparency = (page: Page, root: DOM.NodeId) => {
+  let within: Set<DOM.BackendNodeId> | undefined
+  const read = Effect.gen(function*() {
+    const { nodeIds } = yield* page.send("DOM.getNodesForSubtreeByStyle", {
+      nodeId: root,
+      computedStyles: [{ name: "opacity", value: "0" }],
+      pierce: true
+    })
+    const nodes = yield* Effect.forEach(
+      nodeIds,
+      (nodeId) =>
+        Effect.map(page.send("DOM.describeNode", { nodeId, depth: -1, pierce: true }), (described) => described.node),
+      { concurrency: "unbounded" }
+    )
+    const drawn = new Set<DOM.BackendNodeId>()
+    // Each node and what it holds, its children and its shadow roots, not a frame's document.
+    const walk = (node: DOM.Node) => {
+      if (drawn.has(node.backendNodeId)) return
+      drawn.add(node.backendNodeId)
+      for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) walk(child)
+    }
+    for (const node of nodes) walk(node)
+    return drawn
+  })
+  return {
+    /** Whether the browser draws the element `node`, a backend node of the document, transparent. */
+    covers: (node: DOM.BackendNodeId) =>
+      Effect.gen(function*() {
+        within ??= yield* read
+        return within.has(node)
+      })
+  }
+}
+
+/** The frame `frameId` in `tree`, wherever it is in it. */
+const frameIn = (tree: PageDomain.FrameTree, frameId: PageDomain.FrameId): PageDomain.Frame | undefined =>
+  tree.frame.id === frameId
+    ? tree.frame
+    : (tree.childFrames ?? []).map((child) => frameIn(child, frameId)).find((frame) => frame !== undefined)
+
+/** The child of `tree`'s frame whose frames hold `frameId`, itself included; none when none does. */
+const childHolding = (tree: PageDomain.FrameTree, frameId: PageDomain.FrameId): PageDomain.FrameId | undefined =>
+  (tree.childFrames ?? []).find((child) => frameIn(child, frameId) !== undefined)?.frame.id
+
+/** The value of a node's attribute `name`, as the DOM domain describes it; none when it has none. */
+const attributeOf = (node: DOM.Node, name: string): string | undefined => {
+  const attributes = node.attributes ?? []
+  for (let at = 0; at + 1 < attributes.length; at += 2) {
+    if (attributes[at] === name) return attributes[at + 1]
+  }
+  return undefined
+}
+
+/** Whether `url` is `about:<name>`, at any fragment, as `about:srcdoc#install`. */
+const isAbout = (url: string, name: string): boolean => url === `about:${name}` || url.startsWith(`about:${name}#`)
+
+// Whether a frame's document is one a site or its script made: one of the web, or a blank one a script wrote into,
+// or a `srcdoc`, at any fragment, and not the browser's own error page.
+const isFramed = (url: string): boolean => isWebUrl(url) || isAbout(url, "blank") || isAbout(url, "srcdoc")
 
 /**
  * Counts in `sent`, by request id, how many times the request of each of

@@ -37,7 +37,8 @@ describe("Content.inspect", () => {
         titleRefusesAccess: false,
         playsMedia: false,
         statesItIsForbidden: false,
-        namesAnError: false
+        namesAnError: false,
+        onlyAFrame: false
       })
     }))
 
@@ -798,6 +799,41 @@ describe("Content.inspect", () => {
         const signals = yield* inspect(page)
         assert.isFalse(signals.namesACheck, page)
         assert.isFalse(signals.namesARefusal, page)
+      }
+    }))
+
+  it.effect("notices a body that draws nothing but one frame, whatever fallback, script or wrapper it holds", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          `<body style="margin: 0"><iframe src="/frame" width="100%" height="100%"></iframe></body>`,
+          `<body><iframe src="/frame">The request failed. Incident 4412</iframe></body>`,
+          `<head><title>Shop</title></head><body><div class="wrap"> <iframe src="/frame"></iframe> </div>` +
+          `<script>track()</script><noscript>Turn on JavaScript.</noscript><input type="hidden" name="id"></body>`,
+          // A frame a script wrote, as the browser's HTML holds it.
+          `<body><script>document.write("<iframe src='/frame'></iframe>")</script><iframe src="/frame"></iframe></body>`
+        ]
+      ) {
+        assert.isTrue((yield* inspect(page)).onlyAFrame, page)
+      }
+    }))
+
+  it.effect("reads a body with anything else drawn, or with no frame or two, as more than a frame", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          `<body><p>Rivers run to the sea.</p><iframe src="/map"></iframe></body>`,
+          `<body><img src="/logo.png" alt=""><iframe src="/frame"></iframe></body>`,
+          `<body><svg width="20" height="20"><circle r="5"></circle></svg><iframe src="/frame"></iframe></body>`,
+          `<body><iframe src="/frame"></iframe><button></button></body>`,
+          `<body><input name="q"><iframe src="/frame"></iframe></body>`,
+          `<body><iframe src="/one"></iframe><iframe src="/two"></iframe></body>`,
+          `<body><embed src="/a"></body>`,
+          `<body></body>`,
+          `<frameset><frame src="/one"></frameset>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).onlyAFrame, page)
       }
     }))
 })

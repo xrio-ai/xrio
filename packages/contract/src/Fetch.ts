@@ -74,9 +74,10 @@ const visibleByDefault = false
  *   Elements in frames and in shadow roots are not searched. A selector the
  *   browser cannot read fails the Fetch with `InvalidRequest`, before the page
  *   is asked for.
- * - `text`: `text`, as written, case included, within the page's text as the
- *   `text` Format of the whole page has it (`fullPage`). Frames' text is not
- *   read.
+ * - `text`: `text`, as written, case included, within the text of the page's
+ *   own document, as the `text` Format of the whole page (`fullPage`) has
+ *   that document. Frames' text is not read, so not that of a frame that
+ *   fills the page, though the Formats are then made of the frame's document.
  * - `networkQuiet`: none of the requests the page's main document makes, its
  *   subresources and its scripts' requests, in flight for half a second,
  *   where the default wait allows two connections open. The requests of its
@@ -101,7 +102,10 @@ export const WaitCondition = Schema.Union([
       )
   }),
   Schema.Struct({
-    type: described(Schema.Literal("text"), "Wait for the page's text to hold a text"),
+    type: described(
+      Schema.Literal("text"),
+      "Wait for the text of the page's own document, not its frames', to hold a text"
+    ),
     text: described(Schema.NonEmptyString, "The text, as written")
   }),
   Schema.Struct({
@@ -496,6 +500,9 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    *
    * A page that goes on to another document while its Screenshot is drawn
    * is waited for, read again and drawn again, in three captures at most.
+   * A frame that fills the page, whose document the Formats are then made
+   * of, may go on to another document by itself while the page is drawn,
+   * and the image then shows that one.
    * One that goes on during all three fails the request with
    * `InvalidRequest`, which Xrio does not try again: the page did it; a
    * refused page asked for with `blockedPage` ends `Blocked` instead, its
