@@ -347,7 +347,8 @@ class RetryRules(_Request):
     """The most attempts a Fetch makes, the first included, up to 10: 4 by default."""
     wait_ms: int | None = None
     """How long a ``wait`` lasts when a step after it can still run, and a wait on an empty page at most, in
-    milliseconds, each within the page's time: 15,000 by default."""
+    milliseconds: 15,000 by default. No wait waits past the page's time, though a read a wait other than on an empty
+    page has begun by then can take until the request's own time runs out."""
     challenge: list[RetryAction] | None = None
     """The steps after a check page still running: ``wait``, ``escalate``, ``new-session`` by default."""
     blocked: list[RetryAction] | None = None

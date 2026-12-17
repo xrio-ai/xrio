@@ -266,6 +266,31 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         yield* playbooks.reset(local)
       }))
 
+    it.effect("teaches the Playbook a block's clearance without the wait on the page it led to during its capture", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        // No rule's wait after the block, so that it clears only by moving on during its capture, to a page its script
+        // fills 3 s after it loads.
+        const { value: { data, meta }, waits } = yield* waitsOf(() =>
+          fetchPath("/screenshot-refusal-moves-to-filled-late", {
+            screenshot: { area: "page" },
+            blockedPage: true,
+            retryRules: { blocked: [], maxAttempts: 1 }
+          })
+        )
+        assert.strictEqual(meta.verdict, "ok")
+        assert.include(data.markdown ?? "", "Rivers of Europe")
+        const content = waits.find(({ verdict }) => verdict === "empty")
+        assert.isAbove(Number(content?.["waitedMs"]), 1_000)
+        const { checks } = yield* playbooks.show(local)
+        assert.strictEqual(checks?.cleared, 1)
+        // Timed to the page that replaced the block, as first judged, never the wait on that page's content.
+        assert.isBelow(checks?.longestMs ?? Infinity, Number(content?.["waitedMs"]))
+        yield* playbooks.reset(local)
+      }))
+
     it.effect("teaches the Playbook a block's clearance without the caller's wait, when it cleared during its capture", () =>
       Effect.gen(function*() {
         const playbooks = yield* Playbooks

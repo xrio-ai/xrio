@@ -901,6 +901,25 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.notStrictEqual(waits[1]?.["verdict"], "empty")
         }))
 
+      it.effect("ends a refused page it asked for Blocked when the check met during its Screenshot fails in its wait", () =>
+        Effect.gen(function*() {
+          // The check met during the wait on the blank page it led to goes on to a page the browser cannot load, or
+          // crashes its renderer, during the check's own wait: the Fetch ends as the page was last judged, refused.
+          for (const how of ["failing", "crashing"] as const) {
+            const error = yield* Effect.flip(fetchPath(`/screenshot-moves-to-blank-then-${how}-check`, {
+              screenshot: { area: "page" },
+              blockedPage: true,
+              retryRules: { maxAttempts: 1 }
+            }))
+            assert.strictEqual(error._tag, "Blocked", `${how}: ${error.message}`)
+            if (error._tag === "Blocked") {
+              assert.strictEqual(error.status, 403, how)
+              assert.include(error.page?.markdown ?? "", "Checking", how)
+              assert.notProperty(error.page, "screenshot", how)
+            }
+          }
+        }))
+
       it.effect("follows a request's own empty rule in http, as a default rule it leaves to escalate alone", () =>
         Effect.gen(function*() {
           const own = yield* fetchPath("/blank", {

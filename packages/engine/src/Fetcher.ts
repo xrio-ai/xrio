@@ -3689,6 +3689,9 @@ const latestReadIn = (scope: Scope.Scope) => {
 /** How an attempt keeps its reads of its page (`latestReadIn`). */
 type KeepRead = ReturnType<typeof latestReadIn>
 
+/** Told nothing of the documents a wait of the Retry Rules judges (`Seen` in `make`). */
+const seenByNone = (): Effect.Effect<void> => Effect.void
+
 /**
  * Builds the Fetcher. Fails with `InvalidMaxBodyBytes` for a longest body it
  * cannot keep, before it asks for any service, once, rather than on each
@@ -3799,6 +3802,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
   type Read = Effect.Success<ReturnType<typeof judged>>
 
   /**
+   * Told of each document a wait of the Retry Rules judges, as soon as it is
+   * judged, so that a caller tracking the page, as a Screenshot's capture
+   * does, holds the latest Verdict should the page fail during the wait.
+   */
+  type Seen = (read: Read) => Effect.Effect<void>
+
+  /**
    * How a wait of the Retry Rules ended: `cleared`, on a document that is no
    * block, or, for a wait on an `empty` page, one that is no longer `empty`;
    * `expired`, on a block, or a page still `empty`, when its time ran out or
@@ -3851,7 +3861,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * `recordedWait` says.
    */
   const waitForCheck = Effect.fnUntraced(
-    function*(request: FetchRequest, opened: OpenedPage, keep: KeepRead, read: Read, waitEnds: Monotonic.Moment) {
+    function*(
+      request: FetchRequest,
+      opened: OpenedPage,
+      keep: KeepRead,
+      read: Read,
+      waitEnds: Monotonic.Moment,
+      seen: Seen
+    ) {
       // Each document the page replaces itself with, judged, until the loop's end.
       const waitFor = Effect.gen(function*() {
         let current = read
@@ -3867,6 +3884,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           )
           if (reached.loaderId === current.navigation.loaderId) break
           current = yield* judged(request, opened, keep)
+          yield* seen(current)
         }
         return current
       })
@@ -3888,7 +3906,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * `recordedWait` says, with the Verdict `empty`.
    */
   const waitForContent = Effect.fn("Fetcher.waitForContent")(
-    function*(request: FetchRequest, opened: OpenedPage, keep: KeepRead, read: Read, waitEnds: Monotonic.Moment) {
+    function*(
+      request: FetchRequest,
+      opened: OpenedPage,
+      keep: KeepRead,
+      read: Read,
+      waitEnds: Monotonic.Moment,
+      seen: Seen
+    ) {
       const waitFor = Effect.gen(function*() {
         let current = read
         while (current.verdict === "empty" && fillsItself(current.response) && !current.navigation.errorPage) {
@@ -3900,6 +3925,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           )
           if (Option.isNone(next)) break
           current = next.value
+          yield* seen(current)
         }
         return current
       })
@@ -3986,7 +4012,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     act: Act<E>,
     retryWaits: (
       read: Read,
-      blockedFor: Stopwatch.Elapsed | undefined
+      blockedFor: Stopwatch.Elapsed | undefined,
+      seen: Seen
     ) => Effect.Effect<{ readonly read: Read; readonly clearedBy: Stopwatch.Elapsed | undefined }, W>,
     pageFailed: PageFailed,
     refused: (refusal: Refusal | undefined) => Effect.Effect<void>,
@@ -4074,7 +4101,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
         if (capture === 2) break
         // The document that replaced the page takes the rules' waits as the attempt's first document does, as
         // far as the attempt has not yet taken them: a page its scripts have yet to fill, and a check it shows.
-        const waited = yield* retryWaits(shown, blockedFor)
+        // Each document a wait judges is the page's at once, so that a failure during a later wait leaves the
+        // page as last judged, a refusal among them.
+        const waited = yield* retryWaits(shown, blockedFor, (judgedRead) =>
+          Effect.suspend(() => {
+            shown = judgedRead
+            return judgedNow(shown)
+          }))
         shown = waited.read
         yield* judgedNow(shown)
         if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
@@ -4970,13 +5003,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // the site's. A request with actions or a wait condition says itself what
     // the page needs before it is read, so its page goes on to them at once,
     // with all of its time left for them.
-    const contentWait = Effect.fn("Fetcher.contentWait")(function*(read: Read) {
+    const contentWait = Effect.fn("Fetcher.contentWait")(function*(read: Read, seen: Seen) {
       if (
         actions !== undefined || ready !== undefined || read.verdict !== "empty" || !fillsItself(read.response) ||
         read.navigation.errorPage
       ) return read
       const contentBy = yield* plan.waitUntil("empty")
-      return contentBy === undefined ? read : yield* waitForContent(request, opened, keep, read, contentBy)
+      return contentBy === undefined ? read : yield* waitForContent(request, opened, keep, read, contentBy, seen)
     })
     // The rules' waits on a document the attempt judged, the first or one that replaced the page during its
     // Screenshot, each as far as the attempt has not yet taken it: on it as empty; then, should it be or become
@@ -4987,15 +5020,19 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // started on this document's; and the block's clearance, timed as the page that replaced it is first
     // judged, before any wait on that page's own content (`clearedAt`).
     const retryWaits = Effect.fn("Fetcher.retryWaits")(
-      function*(judgedRead: Read, blockedFor: Stopwatch.Elapsed | undefined) {
-        let read = yield* contentWait(judgedRead)
+      function*(judgedRead: Read, blockedFor: Stopwatch.Elapsed | undefined, seen: Seen = seenByNone) {
+        // A block met before that this document cleared is timed now, as it is first judged.
+        const clearedFirst = blockedFor !== undefined && !isBlock(judgedRead.verdict)
+          ? yield* clearedAt(blockedFor, judgedRead)
+          : undefined
+        let read = yield* contentWait(judgedRead, seen)
         const timing = blockedFor ?? (isBlock(read.verdict) ? yield* Stopwatch.start : undefined)
         const waitEnds = isBlock(read.verdict) && !read.navigation.errorPage
           ? yield* plan.waitUntil(read.verdict)
           : undefined
-        if (waitEnds !== undefined) read = yield* waitForCheck(request, opened, keep, read, waitEnds)
-        const clearedBy = yield* clearedAt(timing, read)
-        read = yield* contentWait(read)
+        if (waitEnds !== undefined) read = yield* waitForCheck(request, opened, keep, read, waitEnds, seen)
+        const clearedBy = clearedFirst ?? (yield* clearedAt(timing, read))
+        read = yield* contentWait(read, seen)
         return { read, timing, clearedBy }
       }
     )

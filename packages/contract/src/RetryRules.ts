@@ -133,14 +133,18 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * How long a `wait` lasts when an action after it in its rule can still
    * run, so that the rest of the request's time is left for that action, and
    * how long a wait on an `empty` page lasts at most whatever follows it.
-   * Every wait ends by the time the request gives the page, so one may last
+   * No wait waits past the time the request gives the page, so one may last
    * less, and a `waitMs` as long as that time leaves no time for anything
-   * after the wait. Any other `wait` that nothing could follow lasts until
-   * the time the request gives the page runs out.
+   * after the wait. A wait on an `empty` page ends by then, a read of the
+   * page it has begun included; any other wait begins no new read of the
+   * page after then, though a read under way, of a page whose renderer is
+   * slow to answer, can take until the request's own time runs out. Any
+   * other `wait` that nothing could follow lasts until the time the request
+   * gives the page runs out.
    */
   waitMs: described(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })),
-    "How long a wait lasts, in milliseconds, when an action after it in its rule can still run, and a wait on an empty page at most whatever follows it; every wait ends by the time the request gives the page",
+    "How long a wait lasts, in milliseconds, when an action after it in its rule can still run, and a wait on an empty page at most whatever follows it. No wait waits past the time the request gives the page, but a read of the page a wait other than on an empty page has begun by then can take until the request's own time runs out",
     { default: waitMsByDefault }
   ).pipe(
     Schema.withDecodingDefault(Effect.succeed(waitMsByDefault)),

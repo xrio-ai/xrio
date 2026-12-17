@@ -195,6 +195,41 @@ export const site = makeTextSite({
   "/filled-late": html(200, filledLate),
   "/filled-late-after-check": html(200, filledLate),
   "/filled-late-after-capture": html(200, filledLate),
+  "/filled-late-after-refusal": html(200, filledLate),
+  // A refusal that goes on, at the `resize` event a whole-page capture fires, to a page its script fills 3 s after it
+  // loads.
+  "/screenshot-refusal-moves-to-filled-late": html(
+    403,
+    page(
+      "<h1>Access denied</h1><script>addEventListener('resize', () => location.replace('/filled-late-after-refusal'))</script>"
+    )
+  ),
+  // Tall pages that go on, at the `resize` event a whole-page capture fires, to a blank page that goes on 3 s after it
+  // loads to a check that fails: by going on to a page the browser cannot load, or by crashing its renderer.
+  ...Object.fromEntries(
+    ["failing", "crashing"].map((how) => [
+      `/screenshot-moves-to-blank-then-${how}-check`,
+      html(
+        200,
+        tallPage(3_000).replace(
+          "<title>Tall</title>",
+          `<title>First</title><script>addEventListener('resize', () => location.replace('/blank-then-${how}-check'))</script>`
+        )
+      )
+    ])
+  ),
+  "/blank-then-failing-check": html(
+    200,
+    page("<script>setTimeout(() => location.replace('/refusal-failed-replacement'), 3000)</script>")
+  ),
+  "/blank-then-crashing-check": html(
+    200,
+    page("<script>setTimeout(() => location.replace('/refusal-crashes'), 3000)</script>")
+  ),
+  "/refusal-crashes": html(
+    403,
+    page(`<h1>Checking</h1><script>setTimeout(() => { ${outOfMemory} }, 1500)</script>`)
+  ),
   // A page 3,000 CSS pixels tall that goes on, at the `resize` event a whole-page capture fires, so during the
   // capture, to a page its script fills 3 s after it loads.
   "/screenshot-moves-to-filled-late": html(
