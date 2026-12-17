@@ -147,7 +147,7 @@ describe("PageClient", () => {
         })
         const intervalMs = 1_000
         const { client } = yield* clientOf(site.certificates, { limits: { intervalMs, maxInFlight: 1 } })
-        // The connection kept from a page before, and the interval since it passed, so that a page alone would be exempt.
+        // A page before opens the connection to keep, and the interval since it passes, so that the first of the two pages below starts at once.
         yield* client.read(urlAt(site.origin), yield* askWithin(10_000))
         yield* Effect.sleep(`${intervalMs + 100} millis`)
         // Two Searches at once: the second waits for the first's place, and then for the interval since it started.
