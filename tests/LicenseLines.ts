@@ -109,7 +109,6 @@ const markupComments = commentSyntax({ block: { open: "<!--", close: "-->" }, de
 const sourceExtensions: ReadonlyMap<string, CommentSyntax> = new Map([
   [".apparmor", hashComments],
   [".cc", cComments],
-  [".cjs", cComments],
   [".conf", markupComments],
   [".css", cssComments],
   [".gn", hashComments],

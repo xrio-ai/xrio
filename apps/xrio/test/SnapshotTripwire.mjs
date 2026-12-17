@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Required before the startup snapshot's bundle loads (`node --require`), by SnapshotEntry.test.ts: writes one JSON
-// line to standard error for each read, while the bundle loads, of what a snapshot would keep as it was when it was
-// built rather than as it is when a command runs: the environment, files, the working folder, the home and
-// temporary folders, the user, the host, the time, random values, the process's arguments, id and standard streams, Intl's
+// Imported before the startup snapshot's bundle loads (`node --import`), by SnapshotEntry.test.ts: writes one JSON
+// line to standard error for each read the bundle makes of what a snapshot would keep as it was when it was built
+// rather than as it is when a command runs: the environment, files, the working folder, the home and temporary
+// folders, the user, the host, the time, random values, the process's arguments, id and standard streams, Intl's
 // default locale; and for each timer, listener or handle the bundle starts. Each line names the read and the
-// bundle's line that made it. Reads the bundle makes once it has loaded are not written.
-"use strict"
-const fs = require("node:fs")
-const { writeSync } = fs
-const os = require("node:os")
-const crypto = require("node:crypto")
-const { performance } = require("node:perf_hooks")
+// bundle's line that made it. Run without building a snapshot, the bundle only loads, so each read it makes is one
+// a snapshot would keep. It patches Node's modules through their default exports, the objects the bundle's
+// `require` gives.
+import crypto from "node:crypto"
+import fs from "node:fs"
+import Module from "node:module"
+import os from "node:os"
+import { performance } from "node:perf_hooks"
 
-let loading = true
+const { writeSync } = fs
 const bundle = /snapshot\.cjs:(\d+):\d+/
 const report = (what) => {
-  if (!loading) return
   const stack = new Error().stack ?? ""
   const at = stack.split("\n").map((line) => bundle.exec(line)).find((match) => match !== null)
   // Node's own reads as it loads the bundle, before any of its code runs, are not the bundle's.
@@ -96,7 +96,6 @@ for (
 // A file read through a `require` of its own, as `createRequire(import.meta.url)("../package.json")`; Node's own
 // modules are none.
 {
-  const Module = require("node:module")
   const real = Reflect.get(Module.prototype, "require")
   Module.prototype.require = function(id) {
     if (!Module.isBuiltin(id)) report(`require(${JSON.stringify(id)})`)
@@ -173,7 +172,3 @@ for (
     }
   })
 }
-
-// The bundle has loaded once Node runs the first thing queued after it; nothing the bundle queues runs before.
-const realSetImmediate = globalThis.setImmediate
-process.nextTick(() => realSetImmediate(() => (loading = false)))

@@ -12,7 +12,7 @@ import { bundleSnapshot } from "../scripts/SnapshotBundle.ts"
 import { bundleFileName, keyFor, nameOf, snapshotFolder } from "../src/StartupSnapshot.ts"
 
 const packageFolder = fileURLToPath(new URL("..", import.meta.url))
-const tripwire = fileURLToPath(new URL("./SnapshotTripwire.cjs", import.meta.url))
+const tripwire = new URL("./SnapshotTripwire.mjs", import.meta.url).href
 const launchProcess = fileURLToPath(new URL("./SnapshotLaunchProcess.ts", import.meta.url))
 const { version } = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ version: Schema.String })))(
   readFileSync(join(packageFolder, "package.json"), "utf8")
@@ -93,7 +93,7 @@ const kept = [
 // Windows has no execve, so `xrio` starts from no snapshot there, and builds none.
 describe.skipIf(process.platform === "win32")("the startup snapshot's entry", () => {
   it("reads nothing as it loads that a snapshot would keep as it was built, but what it may", () => {
-    const ran = spawnSync(process.execPath, ["--require", tripwire, bundle], {
+    const ran = spawnSync(process.execPath, ["--import", tripwire, bundle], {
       encoding: "utf8",
       timeout: 60_000,
       env: environment()
