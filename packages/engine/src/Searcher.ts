@@ -353,13 +353,15 @@ export class Searcher extends Context.Service<Searcher, {
    * tried. Any other error of a page's Fetch, one that could not load a page
    * a browser builds among them, ends the Search where it is, on either
    * backend, its message naming no URL. Once `firstBackendHeldAfter`
-   * Searches in a row that named none were searched once more so and the
-   * next backend answered them with results, Searches that name none start
-   * on the next backend for `firstBackendHeldForMs`, and one the next
-   * backend ends with any error but the Engine's own, or answers with no
-   * results, with time left, is searched once more on the first; when the
-   * first then fails, but for an error of the Engine's own, the answer with
-   * no results stands.
+   * Searches in a row that named none ended so with `Blocked` or
+   * `UnreadableResultsPage` on the first backend, not with a `Timeout` its
+   * Site's limits gave, and the next backend answered them with results in
+   * time, Searches that name none start on the next backend for
+   * `firstBackendHeldForMs`, and one the next backend ends with any error
+   * but the Engine's own, or answers with no results, with time left, is
+   * searched once more on the first; when the first then fails, but for an
+   * error of the Engine's own, the answer with no results stands, unless the
+   * Search has reached its time, which ends it with `Timeout`.
    *
    * A Search that ends at its time or past it ends with `Timeout`, whatever
    * it would have ended with: what a page's Fetch answers past that time,
@@ -1561,7 +1563,8 @@ export const make = Effect.fn("Searcher.make")(function*(
       // An answer with no results, which only a held Search's next backend
       // falls back from, stands when the first then fails, with what both
       // tries cost and took; but not over an error of the Engine's own,
-      // which ends any Search with it.
+      // which ends any Search with it, nor past the Search's time, which
+      // ends it with `Timeout` below.
       ended = Exit.isSuccess(ended) && Exit.isFailure(again) && !endedWith(again, "Internal")
         ? Exit.succeed({
           ...ended.value,

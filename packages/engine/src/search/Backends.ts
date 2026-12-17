@@ -22,7 +22,8 @@ export const backends: { readonly [Name in SearchBackendName]: SearchBackend & {
  * past the time left, so that it gets no attempt. Two, so that a Search the
  * second ends so as well ends there
  * rather than trying each backend in turn. While the first is held, after
- * Searches fell from it to the second in a row
- * (`Searcher.firstBackendHeldAfter`), they are taken the other way round.
+ * Searches in a row fell from it, refused or unreadable, and the second
+ * answered them with results in time (`Searcher.firstBackendHeldAfter`),
+ * they are taken the other way round.
  */
 export const backendsByDefault: readonly [SearchBackendName, SearchBackendName] = ["bing", "duckduckgo"]
