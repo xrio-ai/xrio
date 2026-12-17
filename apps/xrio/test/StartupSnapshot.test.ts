@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import {
   chmodSync,
   existsSync,
@@ -462,7 +462,10 @@ describe("the startup snapshot's launch", () => {
  * A stand-in for Node, as a build runs it, named in the key as its Node
  * program: for `--build-snapshot`, or for the snapshot's first run, as
  * `STAND_IN_STOPS` names, it writes the start of a blob where it was told
- * to, then kills the build that ran it, as a build stopped midway is; for
+ * to, then writes the file `STAND_IN_REACHED` names and waits, until the
+ * file `STAND_IN_RELEASED` names is there or a minute has passed, so that
+ * the test can stop the build there through its own handle on it, as a
+ * build stopped midway is (`stoppedAt`); it signals no process. For
  * `fail`, it ends with 1 at once; for `vanish`, it removes itself as it
  * builds, so that the snapshot's first run cannot be started; for `lock
  * out`, it makes the folder unwritable at the first run and ends with 1, so
@@ -473,7 +476,7 @@ writeFileSync(
   standIn,
   [
     `#!${process.execPath}`,
-    `import { chmodSync, unlinkSync, writeFileSync } from "node:fs"`,
+    `import { chmodSync, existsSync, unlinkSync, writeFileSync } from "node:fs"`,
     `import { dirname } from "node:path"`,
     `const at = process.argv.indexOf("--snapshot-blob")`,
     `const building = process.argv.includes("--build-snapshot")`,
@@ -485,7 +488,14 @@ writeFileSync(
     `  chmodSync(dirname(process.argv[at + 1]), 0o500)`,
     `  process.exit(1)`,
     `}`,
-    `if ((stops === "build" && building) || (stops === "first run" && !building)) process.kill(process.ppid, "SIGKILL")`,
+    `if ((stops === "build" && building) || (stops === "first run" && !building)) {`,
+    `  writeFileSync(process.env.STAND_IN_REACHED, "")`,
+    `  const until = Date.now() + 60_000`,
+    `  while (!existsSync(process.env.STAND_IN_RELEASED) && Date.now() < until) {`,
+    `    await new Promise((resolve) => setTimeout(resolve, 20))`,
+    `  }`,
+    `  process.exit(1)`,
+    `}`,
     `process.stdout.write("xrio v0.1.1\\n")`
   ].join("\n") + "\n",
   { mode: 0o755 }
@@ -506,7 +516,51 @@ const buildWith = (place: Installed, stops: string, standInAt = standIn) => {
   return { ...ran, folder, name: nameOf(key) }
 }
 
+/** Waits `ms` milliseconds. */
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Runs the builder for `key` in `folder` with the stand-in for Node stopping
+ * at `stops`, and once the stand-in has written that it is there, kills the
+ * builder through this test's own handle on it, as a build stopped midway
+ * is; gives how the builder ended, and what it wrote. It signals no other
+ * process: the stand-in, its builder gone, ends when the file it waits for
+ * is written, which is written however this ends.
+ */
+const stoppedAt = async (folder: string, key: SnapshotKey, script: string, stops: string) => {
+  const reached = join(root, `${nameOf(key)}-${stops.replaceAll(" ", "-")}.reached`)
+  const released = `${reached}.released`
+  const builderRun = spawn(process.execPath, [builder, folder, JSON.stringify(key), script], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, STAND_IN_STOPS: stops, STAND_IN_REACHED: reached, STAND_IN_RELEASED: released }
+  })
+  const output: Array<string> = []
+  builderRun.stdout.on("data", (chunk: Buffer) => output.push(chunk.toString()))
+  builderRun.stderr.on("data", (chunk: Buffer) => output.push(chunk.toString()))
+  const ended = new Promise<NodeJS.Signals | null>((resolve) =>
+    builderRun.on("exit", (_code, signal) => resolve(signal))
+  )
+  const until = Date.now() + 60_000
+  const there = async (): Promise<boolean> => {
+    if (existsSync(reached)) return true
+    if (builderRun.exitCode !== null || Date.now() >= until) return false
+    await pause(20)
+    return there()
+  }
+  try {
+    if (await there()) builderRun.kill("SIGKILL")
+  } finally {
+    writeFileSync(released, "")
+    if (builderRun.exitCode === null && builderRun.signalCode === null) builderRun.kill("SIGKILL")
+  }
+  return { signal: await ended, output: output.join("") }
+}
+
 describe("the startup snapshot's build", () => {
+  it("has a stand-in for Node that signals no process, the test alone stopping the builder it started", () => {
+    assert.notInclude(readFileSync(standIn, "utf8"), "process.kill(")
+  })
+
   it.skipIf(windowsHost)("builds nothing under a folder another user may change", () => {
     const place = installed("build-under-shared")
     mkdirSync(folderOf(place), { recursive: true, mode: 0o700 })
@@ -573,20 +627,17 @@ describe("the startup snapshot's build", () => {
 
   it.skipIf(windowsHost)(
     "leaves no blob a command takes when it is stopped midway, and the next build removes what it left",
-    () => {
+    async () => {
       const standInNode = { ...node, execPath: standIn }
-      for (const stops of ["build", "first run"]) {
+      // Each stopped at its own point, in folders of its own.
+      await Promise.all(["build", "first run"].map(async (stops) => {
         const place = installed(`stopped-${stops.replaceAll(" ", "-")}`)
         const folder = folderOf(place)
         mkdirSync(folder, { recursive: true, mode: 0o700 })
         const key = keyFor(place.packageFolder, standInNode) ?? assert.fail("no key")
         const name = nameOf(key)
-        const built = spawnSync(process.execPath, [builder, folder, JSON.stringify(key), place.script], {
-          encoding: "utf8",
-          timeout: 60_000,
-          env: { ...process.env, STAND_IN_STOPS: stops }
-        })
-        assert.strictEqual(built.signal, "SIGKILL", `${stops}: ${built.stdout}${built.stderr}`)
+        const built = await stoppedAt(folder, key, place.script, stops)
+        assert.strictEqual(built.signal, "SIGKILL", `${stops}: ${built.output}`)
         // What it made is under names of its own, which no command reads.
         assert.isFalse(existsSync(join(folder, `${name}.blob`)), stops)
         assert.isFalse(existsSync(join(folder, `${name}.json`)), stops)
@@ -606,7 +657,7 @@ describe("the startup snapshot's build", () => {
         assert.deepStrictEqual(readdirSync(folder).filter((entry) => entry.endsWith(".partial")), [], stops)
         assert.isTrue(existsSync(join(folder, `${name}.failed`)), stops)
         assert.deepStrictEqual(later(), { execs: [], builds: [] }, `${stops}: the failed build is not tried again`)
-      }
+      }))
     },
     60_000
   )
