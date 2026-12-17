@@ -136,12 +136,12 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         const stalled = yield* Effect.forEach(["x", "y", "z"], (start) => makeStalledSite(start))
         const loading = yield* Effect.forEach(
           stalled,
-          (site) => Effect.forkChild(Effect.flatMap(request({ url: site.origin, timeoutMs: 60_000 }), fetcher.fetch))
+          (each) => Effect.forkChild(Effect.flatMap(request({ url: each.origin, timeoutMs: 60_000 }), fetcher.fetch))
         )
-        yield* eventually(() => stalled.every((site) => site.requests() === 1))
+        yield* eventually(() => stalled.every((each) => each.requests() === 1))
         // With no limit in flight and no interval, a fourth loads beside them.
-        const page = yield* fetcher.fetch(yield* request({ url: `${origin}/article`, timeoutMs: 5_000 * timeScale }))
-        assert.strictEqual(page.meta.status, 200)
+        const fourth = yield* fetcher.fetch(yield* request({ url: `${origin}/article`, timeoutMs: 5_000 * timeScale }))
+        assert.strictEqual(fourth.meta.status, 200)
         yield* Effect.forEach(loading, Fiber.interrupt)
       }))
   })
