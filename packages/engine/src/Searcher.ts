@@ -101,8 +101,8 @@ export const firstBackendHeldAfter = 2
  * once its first is held (`firstBackendHeldAfter`), before the first is tried
  * first again. The first stays their second try meanwhile, after any error
  * but one of the Engine's own while time is left (`heldFirstMayAnswer`), so
- * that a Search the next backend cannot answer gets the first's answer, as it
- * would have in the Engine's own order.
+ * that a Search the next backend cannot answer is still tried there. One the
+ * next runs to its deadline ends with `Timeout`, with no try on the first.
  */
 export const firstBackendHeldForMs = 10 * 60_000
 
@@ -729,8 +729,8 @@ const nextBackendMayAnswer = (
  * is held (`firstBackendHeldAfter`), ended at `now`, ends so that the first
  * may answer: with any error but one of the Engine's own, before its
  * deadline. In the Engine's own order, the first backend would have been
- * tried before the next, so that a Search the next cannot answer, for any
- * reason of its own site or page, loses no answer the first would have given.
+ * tried before the next, so a Search the next cannot answer, for any reason
+ * of its own site or page, is tried on the first while it has time left.
  */
 const heldFirstMayAnswer = (
   exit: Exit.Exit<SearchResponse, SearchError | InvalidRequest | PageHeld>,
