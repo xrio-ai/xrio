@@ -2,8 +2,10 @@
 import { Content } from "@xrio-ai/content"
 import { Schema } from "effect"
 import type { Action, CountryCode, SearchLanguage } from "xrio-contract"
+import { answerKindOf } from "./Answers.ts"
 import { linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
 import type { FetchedPage, PageExtras, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
+import { sameQuery, usesSyntax } from "./Topic.ts"
 
 /** Where the engine's results page is: the one its scripts build, which shows more results as a button is pressed. */
 const searchUrl = "https://duckduckgo.com/"
@@ -162,6 +164,33 @@ const resultsPageUrl = ({ country, language, query }: PageQuery): URL => {
   if (pageLanguage !== undefined) url.searchParams.set("kad", pageLanguage)
   return url
 }
+
+/**
+ * Where the engine's page without scripts is: its `html` form, which holds
+ * its first results as the server sends it.
+ */
+const formUrl = "https://html.duckduckgo.com/html/"
+
+const formHost = new URL(formUrl).hostname
+
+/**
+ * The page without scripts for `query`, with the parameters of the page a
+ * browser builds (`resultsPageUrl`), so that its results come from the same
+ * region: the one `kl` names, or else the one the engine reads from the
+ * Exit IP, the client's as a Session's, which needs no language or country
+ * of the exit in the URL.
+ */
+const formPageUrl = (query: PageQuery): URL => {
+  const url = new URL(formUrl)
+  url.search = resultsPageUrl(query).search
+  return url
+}
+
+/**
+ * The most results the page without scripts holds: as measured, four such
+ * pages held 8 to 10, and its next page is asked for by a form's `POST`.
+ */
+const formPageHolds = 10
 
 /** The engine's redirect link, `/l/?uddg=<destination>&rut=...`, which its pages without scripts write. */
 const redirectPath = "/l/"
@@ -427,16 +456,69 @@ const saysNothingFound = (column: Element, query: string) => {
 }
 
 /**
- * A results page: its organic results are the blocks of its main column
- * laid out as such, `li[data-layout=organic]`, which an advertisement, a
- * block of videos, news or products, or a panel about the query's subject
- * never is, so those are left out; its related searches are a block of
- * their own. It shows no questions people also ask. A page whose actions
+ * A result of the page without scripts, `.web-result`: its title link, but
+ * for the kind of file the page marks before a title, as "PDF"; the URL it
+ * shows; and its snippet. That page shows no site name, date or sitelinks.
+ */
+const formResultOf = (item: Element): PageResult | undefined => {
+  const heading = item.querySelector("a.result__a")
+  const title = textOf(heading, ".result__type")
+  const link = linkOf(heading)
+  if (title === undefined || link === undefined) return undefined
+  return {
+    title,
+    link,
+    displayedUrl: textOf(item.querySelector(".result__url")),
+    snippet: textOf(item.querySelector(".result__snippet")),
+    sitelinks: []
+  }
+}
+
+/** What the page without scripts shows beside its results: none of the parts the reader reads. */
+const formExtras: PageExtras = { peopleAlsoAsk: [], relatedSearches: [] }
+
+/**
+ * The page without scripts of `query`: its organic results are the blocks
+ * of its list, `#links`, marked as web results. It shows no answer box, no
+ * related searches and no questions people also ask. A page whose search box
+ * shows another query than `query` is degraded, as a page as sent on another
+ * backend is, but for a query that uses search syntax, which the engine may
+ * write back in its own form. A list without results says the search found
+ * nothing, which the Searcher asks a browser to confirm, and a page without
+ * the list, as a check the engine asks a client to pass, is one the reader
+ * cannot read. Its next page is asked for by a form, so none is read.
+ */
+const readForm = (document: Document, { query }: PageQuery): PageReading => {
+  const list = document.querySelector("#links")
+  if (list === null) return { _tag: "Unrecognized" }
+  const echoed = document.querySelector("#search_form_input_homepage")?.getAttribute("value")
+  if (!usesSyntax(query) && echoed !== null && echoed !== undefined && !sameQuery(query, echoed)) {
+    return { _tag: "Degraded", reason: "otherQuery" }
+  }
+  const [first, ...rest] = [...list.querySelectorAll(".web-result")].flatMap((item) => formResultOf(item) ?? [])
+  if (first === undefined) return { _tag: "NoResults", extras: formExtras }
+  return { _tag: "Results", results: [first, ...rest], extras: formExtras, hasNextPage: false }
+}
+
+/**
+ * A results page, read as the page without scripts (`readForm`) when it is
+ * that page, by its host, and otherwise as the page a browser builds
+ * (`readBuiltPage`).
+ */
+const readDocument = (document: Document, page: FetchedPage, query: PageQuery): PageReading =>
+  page.url.hostname === formHost ? readForm(document, query) : readBuiltPage(document, page)
+
+/**
+ * A results page a browser built: its organic results are the blocks of
+ * its main column laid out as such, `li[data-layout=organic]`, which an
+ * advertisement, a block of videos, news or products, or a panel about the
+ * query's subject never is, so those are left out; its related searches are
+ * a block of their own. It shows no questions people also ask. A page whose actions
  * stopped pressing for more, for any reason, is one the reader cannot read,
  * saying why, and a page without organic results is one that found nothing
  * only as `saysNothingFound` says.
  */
-const readDocument = (document: Document, { scripts, url }: FetchedPage): PageReading => {
+const readBuiltPage = (document: Document, { scripts, url }: FetchedPage): PageReading => {
   const stopped = scripts.find(isStopped)?.stopped
   if (stopped !== undefined) {
     return { _tag: "Unrecognized", reason: isStoppedReason(stopped) ? stoppedReasons[stopped] : unknownStop }
@@ -466,6 +548,14 @@ export const duckDuckGo: SearchBackend & { readonly name: "duckduckgo" } = {
   // Its results page builds its results with scripts, and shows more only as a button is pressed.
   readsSentPage: false,
   pageUrl: resultsPageUrl,
+  readsWithoutBrowser: {
+    holds: formPageHolds,
+    // Its only answer box, a currency's conversion, is on the page a browser builds alone.
+    needsBrowser: (query) => answerKindOf(query) === "currency",
+    // Read whole: as measured, about 32,000 characters, 6 KB as sent gzipped, its list near its end.
+    readEnd: () => undefined,
+    pageUrl: formPageUrl
+  },
   pageActions,
   read: readHtmlWith(readDocument),
   unwrap
