@@ -301,11 +301,11 @@ const mcp = (directory: string, variables: Readonly<Record<string, string>>) =>
   })
 
 /**
- * The time each case below that runs `xrio mcp` against a stand-in has: 90 s,
- * 5 times the slowest green time measured for one such run on a hosted Windows
- * runner. Each case runs the command once: the two webhook secrets and the
- * three answers took 33.8 s and 43.0 s together at their slowest green, and
- * past 60 s on a slow runner.
+ * The time each case below that runs `xrio mcp` against a stand-in has: 90 s.
+ * Each case runs the command once, where a case ran it for each webhook
+ * secret, twice, and for each answer, three times: at their slowest green
+ * times measured on a hosted Windows runner, 33.8 s and 43.0 s, 16.9 s a run
+ * at the most, of which 90 s is about 5 times; and past 60 s on a slow runner.
  */
 const mcpCaseLimit = 90_000
 

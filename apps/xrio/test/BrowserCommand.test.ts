@@ -4454,7 +4454,9 @@ describe("a browser's version", () => {
         assert.include(said.message, "does not say its version")
         assert.isFalse(existsSync(marker), "the browser was started")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 60_000 }
+    // On Windows, where its stand-in is a Node program made first, about 5 times its slowest green time measured on a
+    // hosted runner, 29.4 s.
+    { timeout: onWindows ? 150_000 : 60_000 }
   )
 
   // On Linux alone, where the dynamic loader names a library it cannot load as glibc's does.
@@ -4588,6 +4590,9 @@ const onRefusedRename = (refused: Effect.Effect<void>) =>
     }))
 
 describe.runIf(process.platform === "win32")("the browser's install on Windows", () => {
+  // Each case that starts a browser sweeps the abandoned launch folders in LOCALAPPDATA's Temp folder: its own.
+  beforeEach(ownLocalAppData)
+
   // On the live clock, as the build's start is waited for on it; long, as the stand-in and the decoys are copies of
   // Node.
   it.live(
@@ -4622,7 +4627,8 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         assert.strictEqual(installed.build, listedBuild)
         assert.deepStrictEqual(readdirSync(directory).toSorted(), [library, defaultFile].toSorted())
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 180_000 }
+    // About 5 times its slowest green time measured on a hosted runner, 39.2 s.
+    { timeout: 200_000 }
   )
 
   // On the live clock, as the build's start and the hold are waited for on it.
@@ -4841,7 +4847,8 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         yield* windowsProgram(browser, windowsBrowserScript(later, "answers", { answerAfter: Duration.seconds(15) }))
         assert.strictEqual(yield* BrowserBuilds.versionOf(browser), later)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 120_000 }
+    // About 5 times the slowest green time measured on a hosted runner for the case that answers at 15 s, 21.3 s.
+    { timeout: 150_000 }
   )
 
   // On the live clock, as the browser's start is waited for on it.
@@ -4851,15 +4858,24 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-        // Said at six seconds, and closed some five seconds later, once the close is given up on and it is stopped.
+        // Said at once, and closed some five seconds later, once the close is given up on and it is stopped.
         const browser = win32.join(parent, "chrome.exe")
-        yield* windowsProgram(
-          browser,
-          windowsBrowserScript(later, "answers", { answerAfter: Duration.seconds(6), ignoresClose: true })
+        yield* windowsProgram(browser, windowsBrowserScript(later, "answers", { ignoresClose: true }))
+        // Started once first, with this system's limit, so that the read timed below starts a program Windows has
+        // started before: a first start can take seconds more, which a slow runner took, and which would come out of
+        // the start's share of the limit, not the close's.
+        assert.strictEqual(yield* BrowserBuilds.versionOf(browser), later)
+        // Under the five seconds its close takes, so that a read whose limit held its close would be refused.
+        const limit = Duration.millis(4_500)
+        const started = yield* Clock.currentTimeMillis
+        const said = yield* BrowserBuilds.versionOf(browser).pipe(
+          Effect.provideService(BrowserBuilds.VersionLimit, limit)
         )
-        assert.strictEqual(yield* versionWithin10s(browser), later)
+        assert.strictEqual(said, later)
+        assert.isAbove((yield* Clock.currentTimeMillis) - started, Duration.toMillis(limit), "the close was not slow")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { timeout: 120_000 }
+    // About 5 times its slowest green time measured on a hosted runner, 47.4 s, and its first start's.
+    { timeout: 300_000 }
   )
 
   it.effect("reads a build whose executable Node gives no execute bit as the default, as a file to run", () =>
