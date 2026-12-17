@@ -55,9 +55,9 @@ const settings: Settings = {
   browserAnswerTimeoutMs: 30_000,
   sessionsPerBrowser: 1_000,
   browserMaxMemoryMiB: 2_048,
-  siteMaxInFlight: 2,
-  siteIntervalMs: 1_000,
-  siteBackoffMs: 1_000,
+  siteMaxInFlight: Option.none(),
+  siteIntervalMs: 0,
+  siteBackoffMs: 0,
   siteMaxBackoffMs: 60_000,
   siteHonorRetryAfter: false,
   siteMaxRetryAfterMs: Option.none(),
@@ -335,7 +335,7 @@ describe("engineOptions", () => {
       browserAnswerTimeoutMs: 6_000,
       sessionsPerBrowser: 7,
       browserMaxMemoryMiB: 8,
-      siteMaxInFlight: 3,
+      siteMaxInFlight: Option.some(3),
       siteIntervalMs: 250,
       siteBackoffMs: 500,
       siteMaxBackoffMs: 9_000,
@@ -355,6 +355,13 @@ describe("engineOptions", () => {
       honorRetryAfter: false
     })
     assert.strictEqual(options.minFreeBytes, 0)
+    // With nothing set, no limit reaches the Engine: no place in flight, no interval and no backoff.
+    assert.deepStrictEqual(engineOptions(settings, browser).siteLimits, {
+      intervalMs: 0,
+      backoffMs: 0,
+      maxBackoffMs: 60_000,
+      honorRetryAfter: false
+    })
     const capped = engineOptions(
       { ...settings, siteHonorRetryAfter: true, siteMaxRetryAfterMs: Option.some(30_000) },
       browser

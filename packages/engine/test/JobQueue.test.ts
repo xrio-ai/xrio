@@ -5456,7 +5456,7 @@ const visitQueue = (options: {
       handlers: [handler],
       concurrency: options.concurrency,
       sites: {
-        maxInFlight: politeness.limits.maxInFlight,
+        maxInFlight: politeness.limits.maxInFlight ?? Number.POSITIVE_INFINITY,
         intervalMs: politeness.limits.intervalMs,
         holds: politeness.holds(maxWaitMs).pipe(Effect.tap(() =>
           Effect.sync(() => {

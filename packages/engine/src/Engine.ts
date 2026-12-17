@@ -538,7 +538,7 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
       jobTables: WebhookOutbox.jobTables,
       removalHold: WebhookOutbox.removalHold,
       sites: {
-        maxInFlight: politeness.limits.maxInFlight,
+        maxInFlight: politeness.limits.maxInFlight ?? Number.POSITIVE_INFINITY,
         intervalMs: politeness.limits.intervalMs,
         holds: politeness.holds(settings.maxSiteWaitMs)
       }
