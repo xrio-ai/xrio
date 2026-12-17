@@ -13,6 +13,9 @@ const throughProxy = (
   mode: ResolvedMode = "http"
 ): NextAction.Situation => ({ pageCanWait, direct: false, attemptsLeft, modeCanEscalate, takenInMode, mode })
 
+/** An attempt in headless that has ended, after attempts in that Mode that began with `taken`. */
+const endedInHeadless = (taken: ReadonlyArray<RetryAction>) => throughProxy(3, false, false, new Set(taken), "headless")
+
 describe("NextAction.next", () => {
   it("takes each Verdict's actions in order, passing over those taken and those that cannot run", () => {
     const situation = throughProxy(3)
@@ -76,14 +79,13 @@ describe("NextAction.next", () => {
 
   it("takes each action that begins a new attempt once in a Mode after an empty page, a request's own rules too", () => {
     const rules = new RetryRules({ empty: ["new-exit", "new-session"] })
-    const headless = (taken: ReadonlyArray<RetryAction>) => throughProxy(3, false, false, new Set(taken), "headless")
-    assert.strictEqual(NextAction.next(rules, "empty", new Set(), headless([])), "new-exit")
-    assert.strictEqual(NextAction.next(rules, "empty", new Set(), headless(["new-exit"])), "new-session")
-    assert.isUndefined(NextAction.next(rules, "empty", new Set(), headless(["new-exit", "new-session"])))
+    assert.strictEqual(NextAction.next(rules, "empty", new Set(), endedInHeadless([])), "new-exit")
+    assert.strictEqual(NextAction.next(rules, "empty", new Set(), endedInHeadless(["new-exit"])), "new-session")
+    assert.isUndefined(NextAction.next(rules, "empty", new Set(), endedInHeadless(["new-exit", "new-session"])))
     // A block's actions still begin attempt after attempt.
     const blocked = new RetryRules({ blocked: ["new-exit", "new-session"] })
     assert.strictEqual(
-      NextAction.next(blocked, "blocked", new Set(), headless(["new-exit", "new-session"])),
+      NextAction.next(blocked, "blocked", new Set(), endedInHeadless(["new-exit", "new-session"])),
       "new-exit"
     )
   })
