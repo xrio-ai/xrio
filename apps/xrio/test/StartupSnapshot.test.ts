@@ -424,6 +424,29 @@ describe("the startup snapshot's launch", () => {
     assert.deepStrictEqual(readdirSync(place.env.XDG_CACHE_HOME), [])
   })
 
+  it.skipIf(windowsHost)("makes no folder where a . or .. is among the parts it lacks", () => {
+    const place = installed("make-nothing-dot-dot")
+    const placeFolder = dirname(place.packageFolder)
+    // `missing` is not there: the system would make it to go up from it again.
+    const env = { ...place.env, XDG_CACHE_HOME: join(placeFolder, "missing") + "/../cache" }
+    assert.deepStrictEqual(run(place, ["--version"], { env }), { execs: [], builds: [] })
+    assert.deepStrictEqual(readdirSync(placeFolder), ["package"])
+  })
+
+  it.skipIf(windowsHost)(
+    "makes nothing where a link on its path leads to no folder, as to a volume not mounted",
+    () => {
+      const place = installed("make-nothing-dangling")
+      const placeFolder = dirname(place.packageFolder)
+      const absent = join(placeFolder, "volume")
+      const link = join(placeFolder, "cache")
+      symlinkSync(absent, link)
+      const env = { ...place.env, XDG_CACHE_HOME: link }
+      assert.deepStrictEqual(run(place, ["--version"], { env }), { execs: [], builds: [] })
+      assert.isFalse(existsSync(absent))
+    }
+  )
+
   it.skipIf(windowsHost)("makes each folder it lacks on a protected path, each the user's alone", () => {
     const place = installed("make-each")
     mkdirSync(place.env.XDG_CACHE_HOME, { mode: 0o700 })

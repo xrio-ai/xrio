@@ -252,10 +252,10 @@ export const protectedFolder = (
 const madeProtectedFolder = (folder: string, uid: number, look: (path: string) => Stats = lstatSync) => {
   const reached = reachedThroughOwnLinks(folder, uid, look)
   if (reached === undefined || !protectedFrom(reached.at, uid, look)) return undefined
+  // A `.` or `..` among the parts not there yet would have a folder made only to go up from it again: nothing is made.
+  if (reached.missing.some((part) => part === "." || part === "..")) return undefined
   let at = reached.at
   for (const part of reached.missing) {
-    // A `.` or `..` among the parts not there yet names no folder to make.
-    if (part === "." || part === "..") return undefined
     const next = join(at, part)
     try {
       mkdirSync(next, { mode: 0o700 })
@@ -309,9 +309,10 @@ const mostLinks = 40
  * along it, or along a link's own target, is owned by another account than
  * the user `uid` or root, or lies in a folder another may change, either of
  * whom could point it elsewhere, as at a private folder of the user's that
- * is no cache, between its check and its reading; or where `folder` is not
- * absolute, a part cannot be looked at but for not being there, or the links
- * do not end.
+ * is no cache, between its check and its reading; where a link leads to
+ * nothing, as to a volume not mounted, whose folder for caches is not to be
+ * made in the folder it is mounted on; or where `folder` is not absolute, a
+ * part cannot be looked at but for not being there, or the links do not end.
  */
 const reachedThroughOwnLinks = (
   folder: string,
@@ -322,15 +323,19 @@ const reachedThroughOwnLinks = (
   const pending = folder.split(sep).filter((part) => part !== "")
   let at: string = sep
   let links = 0
+  // How many of the parts still to follow, from the first, come from a link's target.
+  let fromLinks = 0
   try {
     for (let part = pending.shift(); part !== undefined; part = pending.shift()) {
+      const fromLink = fromLinks > 0
+      if (fromLink) fromLinks -= 1
       // `at` has no link in it, so its own `..` is its parent, as the system reads it.
       const next = join(at, part)
       let found
       try {
         found = look(next)
       } catch (error) {
-        if (codeOf(error) === "ENOENT") return { at, missing: [part, ...pending] }
+        if (codeOf(error) === "ENOENT" && !fromLink) return { at, missing: [part, ...pending] }
         throw error
       }
       if (!found.isSymbolicLink()) {
@@ -342,7 +347,9 @@ const reachedThroughOwnLinks = (
       }
       const target = readlinkSync(next)
       if (isAbsolute(target)) at = sep
-      pending.unshift(...target.split(sep).filter((piece) => piece !== ""))
+      const pieces = target.split(sep).filter((piece) => piece !== "")
+      pending.unshift(...pieces)
+      fromLinks += pieces.length
     }
   } catch {
     return undefined
