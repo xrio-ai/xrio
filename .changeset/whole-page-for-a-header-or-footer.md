@@ -1,5 +1,5 @@
 ---
-"xrio-ai": patch
+"xrio-ai": minor
 ---
 
 **Markdown and text now hold the whole page when the main content found is mostly the page's own header or footer.** On a store's page, whose own content is short items, the main content Xrio found could be a cookie notice the site shows in its page header without marking it as a dialog, or the legal notices in its footer, and a Fetch returned that notice alone. Now, when more than half of the main content found is the text of the page's own header or footer, with that of any dialog shown over the page, Markdown and text cover the whole page, as `fullPage: true` gives them. A page's own header and footer are the ones a browser takes for the page's: a `<header>` or `<footer>` that isn't inside an `<article>`, `<aside>`, `<main>`, `<nav>` or `<section>`, or an element with the `banner` or `contentinfo` role. An article's own header and footer, inside its `<article>`, don't count. On the articles, documentation pages and forum threads it was measured on, the Markdown didn't change.
