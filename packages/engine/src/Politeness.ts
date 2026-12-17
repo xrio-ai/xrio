@@ -185,8 +185,11 @@ export type Place = "InFlight" | "Beside"
  * the Session that backend keeps across Searches, which asks for one such
  * page at a time, as a person searching does. It is exempt only while none
  * of its Site's other requests is in flight as it starts, as when it follows
- * the Search before it; beside another request, as another Search's page in
- * a Fresh Session, it waits for the interval as any request does. An exempt
+ * the Search before it, and only when its place in flight came at once;
+ * beside another request, as another Search's page in a Fresh Session, or
+ * after waiting for its place behind one, as a Search that overlapped
+ * another, it waits for the interval as any request does: a page in the
+ * kept Session that waited for its place too. An exempt
  * start still sets the interval for the requests after it, and waits for its
  * Site's holds and its place in flight as any request does. A page in a
  * Fresh Session is never exempt, so that Searches that run side by side keep
@@ -298,7 +301,8 @@ export class Politeness extends Context.Service<Politeness, {
    * time and a hold that came meanwhile lasts that long. A turn `"Beside"`
    * the places (`Place`) takes none, and so waits for none. One whose
    * `interval` is `"Exempt"` (`Interval`) starts without waiting for the
-   * interval when no other request of the Site is in flight then.
+   * interval when no other request of the Site is in flight then, and its
+   * place came without waiting for another request's.
    */
   readonly turn: (
     site: Site,
@@ -578,7 +582,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     state: SiteState,
     deadline: Monotonic.Moment,
     interval: () => Interval,
-    request: { started: boolean },
+    request: { started: boolean; readonly waited: boolean },
     ready: () => boolean = () => true
   ) {
     while (true) {
@@ -592,8 +596,9 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
           if (!ready()) return { now: read.now, startsAt: read.now, failure: undefined, unready: true }
           // An exempt start may come now, whatever the interval, which it still
           // sets below, but only with none of the Site's other requests in
-          // flight: beside one, it is no follow-up of a Search before it.
-          const exempt = interval() === "Exempt" && state.started === 0
+          // flight, and only for a request whose place came at once: beside
+          // one, or queued behind one, it is no follow-up of a Search before it.
+          const exempt = interval() === "Exempt" && state.started === 0 && !request.waited
           const nextStart = exempt ? read.now : state.nextStart
           const step = {
             now: read.now,
@@ -650,9 +655,17 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     // fails the turn as at its start, with the hold or for no time left, and
     // goes back at once, so that another request can take it while this
     // one's scope is still open.
+    // Whether the place came at once, or the request waited for it behind another.
     const placed = yield* Effect.uninterruptibleMask((restore) =>
-      restore(state.places.take(1)).pipe(
-        Effect.timeoutOption(Duration.millis(Math.max(0, waitMs))),
+      state.places.takeIfAvailable(1).pipe(
+        Effect.flatMap((atOnce) =>
+          atOnce
+            ? Effect.succeed(Option.some({ waited: false }))
+            : restore(state.places.take(1)).pipe(
+              Effect.timeoutOption(Duration.millis(Math.max(0, waitMs))),
+              Effect.map(Option.map(() => ({ waited: true })))
+            )
+        ),
         Effect.tap((taken) =>
           Option.isSome(taken)
             ? checkHold(site, deadline).pipe(
@@ -691,14 +704,14 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
         (entered) => Effect.sync(() => leave(entered))
       )
       // Once started, the request is in flight until the turn's scope closes.
-      const request = { started: false }
+      const request = { started: false, waited: false }
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           if (request.started) state.started--
         })
       )
       yield* checkHold(site, deadline)
-      if (place === "InFlight") yield* takePlace(site, state, deadline)
+      if (place === "InFlight") request.waited = (yield* takePlace(site, state, deadline)).waited
 
       return {
         start: Effect.asVoid(start(site, state, deadline, () => interval, request)),

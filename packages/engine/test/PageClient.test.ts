@@ -135,6 +135,33 @@ describe("PageClient", () => {
       }))
   )
 
+  it.live(
+    "keeps the Site's interval for a page that waited for its place in flight behind another, on the kept connection too",
+    () =>
+      Effect.scoped(Effect.gen(function*() {
+        const site = yield* makeHttp2Site((stream) => {
+          setTimeout(() => {
+            stream.respond({ ":status": 200 })
+            stream.end(listed("<li>Night trains</li>"))
+          }, 300)
+        })
+        const intervalMs = 1_000
+        const { client } = yield* clientOf(site.certificates, { limits: { intervalMs, maxInFlight: 1 } })
+        // The connection kept from a page before, and the interval since it passed, so that a page alone would be exempt.
+        yield* client.read(urlAt(site.origin), yield* askWithin(10_000))
+        yield* Effect.sleep(`${intervalMs + 100} millis`)
+        // Two Searches at once: the second waits for the first's place, and then for the interval since it started.
+        const first = yield* Effect.forkChild(client.read(urlAt(site.origin), yield* askWithin(10_000)))
+        yield* Effect.sleep("20 millis")
+        const second = yield* Effect.forkChild(client.read(urlAt(site.origin), yield* askWithin(10_000)))
+        yield* Fiber.join(first)
+        yield* Fiber.join(second)
+        const [, overlapping, queued] = site.asked
+        assert.deepStrictEqual(site.asked.map(({ connection }) => connection), [1, 1, 1])
+        assert.isAtLeast((queued?.at ?? 0) - (overlapping?.at ?? 0), intervalMs - 50)
+      }))
+  )
+
   it.live("closes, as it closes, every connection it opened, though two pages at once opened one each", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* makeHttp2Site((stream) => {
