@@ -32,8 +32,10 @@
 # runs, on Node at its floor, as `xrio-ai`, given by a relative path: its
 # command is `xrio`, and `xrio --version` and `xrio browser path` pass, while
 # the fetches fail, given a browser that is not there; as it runs without a
-# startup snapshot, and once its first command has built one. And the whole check
-# refuses to run without a browser to run the command with.
+# startup snapshot, and once its first command has built one; and the check
+# of an install whose command is missing ends, failing, without waiting on
+# it. And the whole check refuses to run without a browser to run the command
+# with.
 set -euo pipefail
 # So that a command substitution stops at its first failing step too, as `set -e` alone does not.
 shopt -s inherit_errexit
@@ -259,6 +261,20 @@ for expected in "== xrio-ai on node@runtime:$floor, today" "ok: xrio --version" 
   says installed "$fixture/installed.log" "$expected" "the command's package installed as xrio-ai"
 done
 echo "ok: the command's package installed as xrio-ai runs xrio --version and xrio browser path, and tries each fetch, with and without a startup snapshot"
+
+# An install whose command is missing, so that no command can start: the check ends, failing, rather than wait on a
+# command that never ran, within its bound.
+mkdir -p "$fixture/no-command/node_modules/xrio-ai"
+echo '{ "name": "xrio-ai", "version": "0.0.0" }' > "$fixture/no-command/node_modules/xrio-ai/package.json"
+status=0
+timeout 300 node "$here/command-check.mjs" "$fixture/no-command" xrio-ai "$fixture/no-browser" today \
+  > "$fixture/no-command.log" 2>&1 || status=$?
+if ((status == 0 || status == 124)); then
+  cat "$fixture/no-command.log"
+  fail "the check of an install with no command ended with $status, not failing within its bound"
+fi
+says no-command "$fixture/no-command.log" 'FAIL: xrio --version' 'the check of an install with no command'
+echo "ok: the check of an install with no command ends, failing, with $status"
 
 # Without a browser, the whole check stops before it packs anything.
 if env -u XRIO_BROWSER_PATH bash "$here/check-command.sh" > "$fixture/no-browser.log" 2>&1; then

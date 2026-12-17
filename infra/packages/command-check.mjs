@@ -248,7 +248,9 @@ const fromSnapshot = (args) => start === "snapshot" && built && args[0] !== "ser
 const runCommand = async (args, options) => {
   let ended = false
   const running = promisify(execFile)(executable, args, options)
+  // A command that cannot start, as one missing from the install, gives an error and no exit.
   running.child.on("exit", () => (ended = true))
+  running.child.on("error", () => (ended = true))
   const expected = fromSnapshot(args)
   const seen = seenFromSnapshot(running.child.pid, () => ended)
   try {
@@ -497,8 +499,12 @@ const stopped = async (name, settings) => {
 const mcpTools = async (settings) => {
   const child = spawn(executable, ["mcp"], { cwd: folder, env: { ...environment, ...settings } })
   const state = { ended: false }
-  const exited = new Promise((resolve) => child.on("exit", (code) => resolve(code)))
+  const exited = new Promise((resolve) => {
+    child.on("exit", (code) => resolve(code))
+    child.on("error", (error) => resolve(`not started: ${error.message}`))
+  })
   child.on("exit", () => (state.ended = true))
+  child.on("error", () => (state.ended = true))
   const seen = seenFromSnapshot(child.pid, () => state.ended)
   let output = ""
   child.stdout.on("data", (chunk) => (output += chunk))
