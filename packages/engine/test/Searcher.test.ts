@@ -3419,6 +3419,11 @@ const searcherOnBoth = (direct: Searcher.DirectPages) =>
     return { requests, searcher }
   })
 
+/** The host `backend`'s first page is asked for at without a browser, from an exit in no known country. */
+const clientHostOf = (backend: SearchBackendName) =>
+  backends[backend].readsWithoutBrowser?.pageUrl({ query: "", page: 0 }, { languages: ["en"], country: undefined })
+    ?.hostname
+
 describe("DuckDuckGo's first page read without a browser", () => {
   it.live("answers from its page without scripts, read by the Engine's own client before any Session has shown the exit", () =>
     Effect.scoped(Effect.gen(function*() {
@@ -3598,15 +3603,9 @@ describe("DuckDuckGo's first page read without a browser", () => {
       )
       const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
       assert.strictEqual(meta.backend, next)
-      const hostOf = (backend: SearchBackendName) =>
-        backends[backend].readsWithoutBrowser?.pageUrl({ query: "", page: 0 }, {
-          languages: ["en"],
-          country: undefined
-        })
-          ?.hostname
       // A fifth of the 10 seconds for the first, and of the 3 left for the next, so that its page a browser builds keeps
       // the rest.
-      assert.deepStrictEqual(shares, [[hostOf(first), 2_000], [hostOf(next), 600]])
+      assert.deepStrictEqual(shares, [[clientHostOf(first), 2_000], [clientHostOf(next), 600]])
     }))
 
   it.live("holds its backend's first pages after the site answered its page without a browser with 202, as a check comes", () =>
