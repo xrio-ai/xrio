@@ -2890,6 +2890,33 @@ const ok = (page: Page) => () => ({ status: 200, body: bingPage(page) })
 const exitIn = (country: CountryCode | undefined): Effect.Effect<SeenExit> =>
   Effect.map(Monotonic.now, (at) => ({ languages: exitLanguages(country), country, at }))
 
+/**
+ * One Searcher for every Search, as the Engine has, reading without a
+ * browser from a site whose page is about gardens while `offTopic` says
+ * so and about night trains otherwise, on the exit `shown` gives; with
+ * the pages its Sessions were asked for.
+ */
+const searcherTopicOn = (offTopic: () => boolean, shown: () => SeenExit) =>
+  Effect.gen(function*() {
+    const site = yield* directSite(
+      () => ({ status: 200, body: bingPage({ results: offTopic() ? aboutGardens(10) : aboutTrains(10) }) }),
+      Effect.sync(shown)
+    )
+    const requests: Array<FetchRequest> = []
+    const searcher = yield* Searcher.make(
+      (request) =>
+        Effect.sync(() => {
+          requests.push(request)
+          return answered(request, bingPage({ results: results(10) }))
+        }),
+      undefined,
+      undefined,
+      undefined,
+      site.direct
+    )
+    return { requests, searcher, site }
+  })
+
 describe("A Search's first page read without a browser", () => {
   it.live("answers from the page the Engine's own client read, on one connection kept across Searches, in no Session", () =>
     Effect.scoped(Effect.gen(function*() {
@@ -3200,38 +3227,11 @@ describe("A Search's first page read without a browser", () => {
     const france = Schema.decodeSync(CountryCode)("FR")
     const germany = Schema.decodeSync(CountryCode)("DE")
 
-    /**
-     * One Searcher for every Search, as the Engine has, reading without a
-     * browser from a site whose page is about gardens while `offTopic` says
-     * so and about night trains otherwise, on the exit `shown` gives; with
-     * the pages its Sessions were asked for.
-     */
-    const searcherOn = (offTopic: () => boolean, shown: () => SeenExit) =>
-      Effect.gen(function*() {
-        const site = yield* directSite(
-          () => ({ status: 200, body: bingPage({ results: offTopic() ? aboutGardens(10) : aboutTrains(10) }) }),
-          Effect.sync(shown)
-        )
-        const requests: Array<FetchRequest> = []
-        const searcher = yield* Searcher.make(
-          (request) =>
-            Effect.sync(() => {
-              requests.push(request)
-              return answered(request, bingPage({ results: results(10) }))
-            }),
-          undefined,
-          undefined,
-          undefined,
-          site.direct
-        )
-        return { requests, searcher, site }
-      })
-
     it.effect("asks for its first pages in a Session for a while after two in a row", () =>
       Effect.scoped(Effect.gen(function*() {
         let shown = yield* exitIn(france)
         let gardens = true
-        const { requests, searcher, site } = yield* searcherOn(() => gardens, () => shown)
+        const { requests, searcher, site } = yield* searcherTopicOn(() => gardens, () => shown)
         yield* searcher.search(search())
         yield* searcher.search(search())
         assert.strictEqual(site.asked.length, 2)
@@ -3257,7 +3257,7 @@ describe("A Search's first page read without a browser", () => {
         const shown = yield* exitIn(france)
         let served = 0
         // Gardens, then night trains, then gardens again.
-        const { requests, searcher, site } = yield* searcherOn(() => served++ % 2 === 0, () => shown)
+        const { requests, searcher, site } = yield* searcherTopicOn(() => served++ % 2 === 0, () => shown)
         for (let index = 0; index < 4; index++) yield* searcher.search(search())
         assert.strictEqual(site.asked.length, 4)
         // The first and the third fell back to a Session; the fourth was read without one.
@@ -3268,7 +3268,7 @@ describe("A Search's first page read without a browser", () => {
       Effect.scoped(Effect.gen(function*() {
         let shown = yield* exitIn(france)
         let gardens = true
-        const { requests, searcher, site } = yield* searcherOn(() => gardens, () => shown)
+        const { requests, searcher, site } = yield* searcherTopicOn(() => gardens, () => shown)
         yield* searcher.search(search())
         yield* searcher.search(search())
         // The machine's network moved, and a Session showed an exit in another market.
