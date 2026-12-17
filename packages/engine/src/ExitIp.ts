@@ -5,6 +5,7 @@ import { type Duration, Effect, Schema } from "effect"
 import type { CountryCode } from "xrio-contract"
 import { canonicalAddress } from "./Address.ts"
 import { countryOf } from "./Country.ts"
+import { defaultExitIpEndpoint } from "./EngineSettings.ts"
 import * as Guard from "./Guard.ts"
 import * as UrlNaming from "./UrlNaming.ts"
 
@@ -21,13 +22,8 @@ export class ExitIpUnknown extends Schema.TaggedError<ExitIpUnknown>()("ExitIpUn
   reason: Schema.String
 }) {}
 
-/**
- * The IP echo endpoint asked by default, Xrio's own; it answers with the one
- * line `ip=<address>` and gives no country. It is reached over IPv4 only, so
- * on an exit with both kinds of address the check reports the IPv4 one, and a
- * route that cannot reach IPv4 needs another endpoint set in its place.
- */
-export const defaultEndpoint = "https://ip.xrio.com"
+/** The IP echo endpoint asked by default (`EngineSettings.defaultExitIpEndpoint`). */
+export const defaultEndpoint = defaultExitIpEndpoint
 
 /** How long the endpoint may take by default, through a proxy that may be slow to open. */
 export const defaultMaxWait: Duration.Input = "20 seconds"

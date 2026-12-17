@@ -140,3 +140,11 @@ export const windowsLocale = (country: CountryCode): string => windowsIn(country
  */
 export const sessionLanguages = (country: CountryCode): ReadonlyArray<string> =>
   startingLanguages.get(chromeLocale(windowsIn(country))) ?? ["en-US", "en"]
+
+/**
+ * The languages a Session presents when its Exit IP is in `country`, as
+ * `sessionLanguages` gives them, or US English when the country is not
+ * known: what the Session Pool gives a Session that presents a device.
+ */
+export const exitLanguages = (country: CountryCode | undefined): ReadonlyArray<string> =>
+  country === undefined ? ["en-US", "en"] : sessionLanguages(country)

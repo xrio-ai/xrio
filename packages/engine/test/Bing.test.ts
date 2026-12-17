@@ -2,8 +2,8 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Result, Schema } from "effect"
 import { CountryCode, SearchLanguage } from "xrio-contract"
-import { bing } from "../src/search/Bing.ts"
-import { type Answer, bingPage, type Page, wrapped } from "./BingPages.ts"
+import { type AnswerKind, answerKindOf, bing } from "../src/search/Bing.ts"
+import { type Answer, bingPage, type Page, type ShownResult, wrapped } from "./BingPages.ts"
 import { Destination, writtenDestination } from "./Destinations.ts"
 
 const pageUrl = new URL("https://www.bing.com/search?q=the+query")
@@ -275,5 +275,182 @@ describe("The Bing backend", () => {
     const written = writtenDestination(parts)
     // The destination as the URL parser writes it, which the Searcher gives.
     assert.strictEqual(bing.unwrap(wrapped(written), pageUrl)?.href, new URL(written).href)
+  })
+})
+
+/** How the backend reads its first page without a browser. */
+const withoutBrowser = (() => {
+  if (bing.readsSentPage && bing.readsWithoutBrowser !== undefined) return bing.readsWithoutBrowser
+  throw new Error("The Bing backend reads its first page without a browser")
+})()
+
+/** `html` as the backend reads it as the server sent it, for night trains. */
+const readHtml = (html: string) =>
+  bing.read({ html, url: pageUrl, scripting: false, scripts: [] }, { query: "night trains", page: 0 })
+
+/** `html` cut where its reading may stop, read as the server sent it, beside the whole of it read so. */
+const cutAndWhole = (html: string) => {
+  const end = withoutBrowser.readEnd(html)
+  if (end === undefined) throw new Error("A hand-written page's results list ends")
+  return { cut: readHtml(html.slice(0, end)), whole: readHtml(html) }
+}
+
+/** Text a page shows, any that a URL can carry, as a related search's link does: no half of a character. */
+const Text = Schema.String.check(Schema.makeFilter((text: string) => text.isWellFormed()))
+
+/** A result about night trains as the page shows it: its parts as given, the rest left out. */
+const ShownTrain = Schema.Struct({
+  title: Text,
+  snippet: Schema.optionalKey(Text),
+  date: Schema.optionalKey(Text),
+  image: Schema.optionalKey(Schema.Boolean),
+  sitelinks: Schema.optionalKey(Schema.Array(Text))
+})
+
+/** Hand-written pages of every part the backend reads, in the results list. */
+const ShownPage = Schema.Struct({
+  results: Schema.Array(ShownTrain),
+  next: Schema.Boolean,
+  nothingFound: Schema.Boolean,
+  peopleAlsoAsk: Schema.optionalKey(Schema.Array(Text)),
+  relatedSearches: Schema.optionalKey(Schema.Array(Text))
+})
+
+const pageOf = ({ results, ...rest }: typeof ShownPage.Type): Page => ({
+  ...rest,
+  results: results.map(({ sitelinks, ...result }, index): ShownResult => ({
+    ...result,
+    url: `https://example.com/lines/${index + 1}`,
+    ...(sitelinks === undefined ? {} : {
+      sitelinks: sitelinks.map((title, at) => ({ title, url: `https://example.com/lines/${index + 1}/${at}` }))
+    })
+  }))
+})
+
+/** A page URL's language, country and market settings, as the engine reads them. */
+const settings = (
+  url: URL
+) => [url.searchParams.get("setlang"), url.searchParams.get("cc"), url.searchParams.get("mkt")]
+
+describe("The Bing backend's page read without a browser", () => {
+  it("asks for the page a browser gets for each query whose page shows an answer box it reads, and for no other", () => {
+    const kinds: ReadonlyArray<readonly [string, AnswerKind | undefined]> = [
+      ["100 usd to eur", "currency"],
+      ["$50 in euros", "currency"],
+      ["250 yen in dollars", "currency"],
+      ["usd to gbp", "currency"],
+      ["euro exchange rate", "currency"],
+      ["weather in paris", "weather"],
+      ["london forecast", "weather"],
+      ["temperature tokyo", "weather"],
+      ["how tall is the eiffel tower", "facts"],
+      ["how old is the moon", "facts"],
+      ["how far is the moon", "facts"],
+      ["how big is texas", "facts"],
+      ["height of the eiffel tower", "facts"],
+      ["population of canada", "facts"],
+      ["age of the universe", "facts"],
+      ["distance from paris to rome", "facts"],
+      ["capital of australia", "facts"],
+      ["5 feet in cm", "facts"],
+      ["100 km to miles", "facts"],
+      ["convert 30 celsius to fahrenheit", "facts"],
+      ["time in tokyo", "facts"],
+      ["what time is it in new york", "facts"],
+      ["convert miles to km", "facts"],
+      ["convert kg to lbs", "facts"],
+      ["weather in tokyo tomorrow", "weather"],
+      ["rome weather", "weather"],
+      ["sleeper trains of the north", undefined],
+      ["best pizza in new york", undefined],
+      ["how to bake bread", undefined],
+      ["night trains to vienna", undefined],
+      ["iphone 16 review", undefined],
+      ["10 best hikes in colorado", undefined],
+      ["python list comprehension", undefined],
+      // Converting something that is no unit, as a file, asks for no fact card.
+      ["how to convert a jpg to png", undefined],
+      ["convert word document to pdf", undefined],
+      // The weather as a subject, compared, explained or over a span longer
+      // than a forecast's days, asks for no reading of it.
+      ["why does the weather change so fast", undefined],
+      ["climate vs weather explained", undefined],
+      ["monsoon season forecast for india", undefined],
+      ["long range forecast for the summer", undefined],
+      ["average temperature by year", undefined]
+    ]
+    assert.deepStrictEqual(
+      kinds.map(([query]) => ({ query, kind: answerKindOf(query) })),
+      kinds.map(([query, kind]) => ({ query, kind }))
+    )
+    assert.deepStrictEqual(
+      kinds.map(([query]) => withoutBrowser.needsBrowser(query)),
+      kinds.map(([, kind]) => kind !== undefined)
+    )
+  })
+
+  it.prop(
+    "reads a page cut just past its results list as it reads the whole page",
+    [ShownPage],
+    ([shown]) => {
+      const { cut, whole } = cutAndWhole(bingPage(pageOf(shown)))
+      assert.deepStrictEqual(cut, whole)
+    }
+  )
+
+  it("reads a page cut past its results list as the whole, though a result holds a list of its own", () => {
+    const html = bingPage(onTopic(10)).replace(
+      "<li class=\"b_algo\">",
+      "<li class=\"b_algo\"><ol><li>Book a berth</li><li>Board at night</li></ol>"
+    )
+    const { cut, whole } = cutAndWhole(html)
+    assert.strictEqual(Result.isSuccess(whole) && whole.success._tag === "Results" && whole.success.results.length, 10)
+    assert.deepStrictEqual(cut, whole)
+  })
+
+  it("leaves out of the page it cuts the related searches it shows beside its results", () => {
+    const { cut, whole } = cutAndWhole(bingPage({ ...onTopic(10), relatedSearchesBeside: ["night ferries"] }))
+    if (Result.isFailure(cut) || Result.isFailure(whole)) throw new Error("A hand-written page always parses")
+    assert.strictEqual(whole.success._tag === "Results" && whole.success.extras.relatedSearches.length, 1)
+    assert.deepStrictEqual(cut.success, {
+      ...whole.success,
+      ...(whole.success._tag === "Results" ? { extras: { ...whole.success.extras, relatedSearches: [] } } : {})
+    })
+  })
+
+  it("writes the exit's language and country in the page's URL as the engine's settings, a Search's own in their place", () => {
+    const france = { languages: ["fr-FR", "fr", "en-US", "en"], country: Schema.decodeSync(CountryCode)("FR") }
+    assert.deepStrictEqual(settings(withoutBrowser.pageUrl({ query: "night trains", page: 0 }, france)), [
+      "fr",
+      "FR",
+      null
+    ])
+    assert.deepStrictEqual(
+      settings(
+        withoutBrowser.pageUrl(
+          { query: "night trains", page: 0, language: Schema.decodeSync(SearchLanguage)("en-GB") },
+          france
+        )
+      ),
+      ["en-GB", "FR", null]
+    )
+    // An exit in no known country gives its language alone.
+    assert.deepStrictEqual(
+      settings(
+        withoutBrowser.pageUrl({ query: "night trains", page: 0 }, { languages: ["en-US", "en"], country: undefined })
+      ),
+      ["en", null, null]
+    )
+    assert.strictEqual(
+      withoutBrowser.pageUrl({ query: "night trains", page: 0 }, france).searchParams.get("q"),
+      "night trains"
+    )
+  })
+
+  it("reads no end in a page whose results list has not ended", () => {
+    const html = bingPage(onTopic(10))
+    const end = html.indexOf("</ol>", html.indexOf("id=\"b_results\""))
+    assert.isUndefined(withoutBrowser.readEnd(html.slice(0, end)))
+    assert.isUndefined(withoutBrowser.readEnd("<!doctype html><html><body><p>Verify you are human</p>"))
   })
 })

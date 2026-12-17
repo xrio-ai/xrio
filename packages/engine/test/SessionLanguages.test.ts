@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { CountryCode } from "xrio-contract"
-import { sessionLanguages, windowsLocale } from "../src/SessionLanguages.ts"
+import { exitLanguages, sessionLanguages, windowsLocale } from "../src/SessionLanguages.ts"
 
 const country = Schema.decodeSync(CountryCode)
 
@@ -55,5 +55,13 @@ describe("windowsLocale", () => {
     ["JO", "ar-Arab-JO"]
   ])("installs Windows in %s in %s", (code, locale) => {
     assert.strictEqual(windowsLocale(country(code)), locale)
+  })
+})
+
+describe("A Direct exit's languages", () => {
+  it("are a country's Session's languages, or US English for an exit in no known country", () => {
+    const france = Schema.decodeSync(CountryCode)("FR")
+    assert.deepStrictEqual(exitLanguages(france), sessionLanguages(france))
+    assert.deepStrictEqual(exitLanguages(undefined), ["en-US", "en"])
   })
 })

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BrowserMemory, type CdpBrowserError, Connection } from "@xrio-ai/driver"
+import type { CdpBrowserError } from "@xrio-ai/driver"
+import * as BrowserMemory from "@xrio-ai/driver/BrowserMemory"
+import * as Connection from "@xrio-ai/driver/Connection"
 import { Cause, Clock, Duration, Effect, Exit, Option, Schema } from "effect"
 
 const Milliseconds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))

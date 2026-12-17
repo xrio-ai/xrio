@@ -148,11 +148,52 @@ export type SentPage =
      * than after a page as sent it cannot use.
      */
     readonly sentPageHolds: number
+    /**
+     * How its first page is read without a browser, by the Engine's own
+     * client (`PageClient`), when the Engine's Sessions go Direct: absent
+     * for a backend whose page that client is not asked for.
+     */
+    readonly readsWithoutBrowser?: ReadsWithoutBrowser
   }
   | {
     /** Its results page is asked for as a browser builds it, always. */
     readonly readsSentPage: false
   }
+
+/**
+ * How a backend's first results page is read without a browser: which
+ * queries still need the page a browser asks for, and where the page may
+ * stop being read.
+ */
+export interface ReadsWithoutBrowser {
+  /**
+   * Whether `query`'s page shows a part that only the page the backend sends
+   * a browser holds, as an answer box, so that it is asked for in a Session.
+   */
+  readonly needsBrowser: (query: string) => boolean
+  /**
+   * Where the page's reading may stop, once `html`, the page as received so
+   * far, holds every part the backend reads of it: the offset just past
+   * those parts, or `undefined` while they may still come.
+   */
+  readonly readEnd: (html: string) => number | undefined
+  /**
+   * The page's URL for `query` from a client that asks in US English: the
+   * exit's language and country, `exit`, written as the engine's own
+   * settings write them, but where the Search names its own, which the
+   * page's URL gives as it gives any Search's.
+   */
+  readonly pageUrl: (query: PageQuery, exit: ExitSettings) => URL
+}
+
+/**
+ * What a Session on the Engine's exit presents: its languages, the first
+ * the one it prefers, and the exit's country, when it is known.
+ */
+export interface ExitSettings {
+  readonly languages: ReadonlyArray<string>
+  readonly country: CountryCode | undefined
+}
 
 /** The parts of a {@link SearchBackend} but whether its page is read as the server sends it. */
 export interface SearchBackendParts {

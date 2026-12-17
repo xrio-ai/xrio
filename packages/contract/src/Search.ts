@@ -91,12 +91,50 @@ const SearchQuery = Schema.String.check(
  * without a proxy, its cookies and cache, and the storage of the results
  * page's origin, cleared before each page. Through a proxy, each such page
  * takes a Fresh Session, with a sticky proxy session and an Exit IP check of
- * its own, which the proxy may answer with an earlier Session's Exit IP. A
- * page in the kept Session waits for no interval since its Site's last
- * request began, as one person's searches, one after another, would not,
- * but only when no other request of its Site is in flight as it starts; it
- * sets that interval for the requests after it, and keeps to the Site's
- * other limits. A page in a Fresh Session keeps to every limit. What that
+ * its own, which the proxy may answer with an earlier Session's Exit IP.
+ *
+ * Without a proxy, that first page is read first without a browser, by the
+ * Engine's own client, for a Search that names no country and no language
+ * but English (`en`, `en-*`), on a backend whose page Xrio reads so
+ * (`bing`), and for a query its classifier does not take for one asking for
+ * a currency's conversion, the weather or a fact, whose answer boxes only
+ * the page a browser gets holds: the client keeps one connection to the
+ * backend's site across Searches, sends a desktop Chrome's `user-agent` of
+ * the installed browser's version, by the choice of Xrio's maintainer, asks
+ * in US English, sends no cookie and keeps none, keeps to the Site's limits
+ * as a page in the kept Session does, its interval counted from the moment
+ * the request is sent, and reads the page only up to the end of its results
+ * list. Its handshake and its HTTP/2 settings are Node's, not a browser's,
+ * which a site can tell. The page's URL carries the exit's language and
+ * country as the backend's own settings write them, where the Search names
+ * none of its own: those that the last Session made with a Persona's device
+ * showed, within five minutes and since the last page that went unanswered
+ * on the network, learned from the Sessions that serve pages, with none of
+ * the client's own. Until such a Session has shown them, and where Sessions
+ * present the machine, whose languages are the browser's own, as on macOS
+ * and Windows, the page is asked for in a Session. A page it reads that the
+ * site refuses, that cannot be read, that says the search found nothing or
+ * that does not answer the query asked is asked for in a Session, as above,
+ * in the same Search; one that holds fewer results than the Search wants is
+ * asked for as a browser builds it. After a page it reads that is no
+ * results page, as a check the site asks a client to pass, every Search's
+ * first page is asked for in a Session for ten minutes. A Search answered so
+ * has no sitelinks, on any query, may lack the questions people also ask,
+ * has, on a query the classifier doesn't recognize as an answer-box kind,
+ * no answer box, as for a weather query in another language, such as
+ * `météo Paris`, and its related searches may be absent or empty: the page
+ * the site sends such a client holds fewer of these than the page it sends
+ * a browser; and a result's snippet may quote another passage of its page
+ * than the page a browser gets quotes. That page's `meta` names the
+ * client's connection as its Session, with `windows`, the operating system
+ * its `user-agent` presents, and no `exitCountry`, in `http` Mode, with one
+ * attempt, and `meta.cost` counts no browser time for it, and its bytes up
+ * to where reading stopped.
+ *
+ * Every Search keeps the Site's interval, a quick follow-up included: a page
+ * in the kept Session, as one in a Fresh Session or one read without a
+ * browser, waits for the interval since its Site's last request began, and
+ * keeps to the Site's other limits. What that
  * Session carries from one Search to the next is its open connections and the
  * browser's record of each host's transport security (HSTS), which no
  * clearing removes: an `http://` redirect onto a host that set it on an

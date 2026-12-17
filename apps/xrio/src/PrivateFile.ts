@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { AccessList, SystemErrors, WindowsEntryCalls } from "@xrio-ai/engine"
+import { AccessList, SystemErrors, WindowsEntryCalls } from "@xrio-ai/engine/Settings"
 import { Effect, FileSystem, Option, PlatformError } from "effect"
 import { constants } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"

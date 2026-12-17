@@ -12,7 +12,12 @@ import {
   request,
   type ServerResponse
 } from "node:http"
-import { createSecureServer } from "node:http2"
+import {
+  createSecureServer,
+  type IncomingHttpHeaders,
+  type ServerHttp2Session,
+  type ServerHttp2Stream
+} from "node:http2"
 import { createServer as createHttpsServer } from "node:https"
 import { connect, createServer, isIP, type Server, type Socket } from "node:net"
 import { performance } from "node:perf_hooks"
@@ -1589,3 +1594,41 @@ export const isListening = (port: number) =>
  * and no test listens on this one, so it leads nowhere. Chrome allows it.
  */
 export const unusedPort = 2
+
+/** A request an HTTP/2 site received: its path, its headers, the connection it came on, from 1, and when it came. */
+export interface Http2Asked {
+  readonly path: string
+  readonly headers: IncomingHttpHeaders
+  readonly connection: number
+  /** On this process's monotonic clock, in milliseconds. */
+  readonly at: number
+}
+
+/**
+ * A site over HTTP/2 that listens on 127.0.0.1, with a certificate made for
+ * the run for `name`, an address or a name that resolves there, and answers
+ * each request as `answer` does; with each request it received and each
+ * session, in the order they came.
+ */
+export const makeHttp2Site = (answer: (stream: ServerHttp2Stream, asked: Http2Asked) => void, name = "127.0.0.1") =>
+  Effect.gen(function*() {
+    const { key, cert } = yield* makeCertificate(name)
+    const asked: Array<Http2Asked> = []
+    const sessions: Array<ServerHttp2Session> = []
+    const server = createSecureServer({ key, cert })
+    server.on("session", (session) => sessions.push(session))
+    server.on("stream", (stream, headers) => {
+      const received = {
+        path: String(headers[":path"]),
+        headers,
+        connection: sessions.findIndex((session) => session === stream.session) + 1,
+        at: performance.now()
+      }
+      asked.push(received)
+      // A client cancels a stream once it has read what it reads, which ends the stream here with an error.
+      stream.on("error", () => undefined)
+      answer(stream, received)
+    })
+    const port = yield* listen(server, new Set<Socket>())
+    return { origin: `https://${name}:${port}`, certificates: cert, asked, sessions }
+  })

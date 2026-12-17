@@ -28,9 +28,9 @@ export const SiteLimits = Schema.Struct({
   maxInFlight: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(Schema.withDecodingDefault(defaultMaxInFlight)),
   /**
    * The least time between the starts of two of a Site's requests: 1,000 ms
-   * by default, so a new request a second. A request exempt from it
-   * (`Interval`) does not wait for it while none of the Site's other
-   * requests is in flight, though it sets it for the requests after it.
+   * by default, so a new request a second. Every request waits for it after
+   * the one before, a page in a Session kept across Searches and one on a
+   * connection kept across them included.
    */
   intervalMs: Milliseconds.pipe(Schema.withDecodingDefault(defaultIntervalMs)),
   /**
@@ -118,9 +118,8 @@ export type Responded = { readonly _tag: "Responded"; readonly status: number; r
 export interface Turn {
   /**
    * Waits for the request to start, right before it is sent: until
-   * `intervalMs` has passed since the Site's last start, unless the turn is
-   * exempt from it (`Interval`) and no other request of the Site is in
-   * flight as it starts, and no hold is left, and before the turn's
+   * `intervalMs` has passed since the Site's last start, and no hold is
+   * left, and before the turn's
    * deadline, so that the request has time to
    * run. Another request may start first, or the Site's errors hold it,
    * while this one waits. Fails at once when the request cannot start
@@ -141,6 +140,14 @@ export interface Turn {
    * comes is not passed over for it.
    */
   readonly checkHold: Effect.Effect<void, NoTurnInTime>
+  /**
+   * Waits for the request to start as `start` does, but takes no start, and
+   * changes nothing of the Site's, when `ready()` does not hold in the step
+   * that would take it, as when the connection the request would go on
+   * closed while it waited: false then, true once started. Once per turn,
+   * `start` included.
+   */
+  readonly startWhenReady: (ready: () => boolean) => Effect.Effect<boolean, NoTurnInTime>
   /**
    * Tells the Site's limits how the Site answered the request, once for each
    * response it gave, as when a page replaces itself. An answer of 429 or
@@ -163,22 +170,6 @@ export interface Turn {
  * own (`SiteLimits.maxInFlight`).
  */
 export type Place = "InFlight" | "Beside"
-
-/**
- * Whether a request's start waits for the interval since its Site's last
- * start (`SiteLimits.intervalMs`): `"Kept"`, as every request's does but
- * one, or `"Exempt"`, for a Search Backend's first results page asked for in
- * the Session that backend keeps across Searches, which asks for one such
- * page at a time, as a person searching does. It is exempt only while none
- * of its Site's other requests is in flight as it starts, as when it follows
- * the Search before it; beside another request, as another Search's page in
- * a Fresh Session, it waits for the interval as any request does. An exempt
- * start still sets the interval for the requests after it, and waits for its
- * Site's holds and its place in flight as any request does. A page in a
- * Fresh Session is never exempt, so that Searches that run side by side keep
- * every limit.
- */
-export type Interval = "Kept" | "Exempt"
 
 /**
  * Tells `turn` of one response's answer once, from whichever of the readers
@@ -282,15 +273,12 @@ export class Politeness extends Context.Service<Politeness, {
    * `start` waits for the request's start. Fails at once when the Site is held
    * until `deadline` or later, and as the Site's hold when no place came in
    * time and a hold that came meanwhile lasts that long. A turn `"Beside"`
-   * the places (`Place`) takes none, and so waits for none. One whose
-   * `interval` is `"Exempt"` (`Interval`) starts without waiting for the
-   * interval when no other request of the Site is in flight then.
+   * the places (`Place`) takes none, and so waits for none.
    */
   readonly turn: (
     site: Site,
     deadline: Monotonic.Moment,
-    place?: Place,
-    interval?: Interval
+    place?: Place
   ) => Effect.Effect<Turn, NoTurnInTime, Scope.Scope>
   /**
    * Fails as `turn` would at once, so that a request that can have no turn
@@ -424,8 +412,6 @@ interface SiteState {
   readonly places: Semaphore.Semaphore
   /** Its requests waiting for a turn or in flight. */
   requests: number
-  /** Its requests started whose turns have not ended: those in flight, reads beside the places among them. */
-  started: number
   /** When its next request may start, `intervalMs` after the last one started, on the monotonic clock. */
   nextStart: Monotonic.Moment
   /**
@@ -473,7 +459,6 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     const state = known ?? {
       places: Semaphore.makeUnsafe(limits.maxInFlight),
       requests: 0,
-      started: 0,
       nextStart: now,
       heldUntil: neverHeld,
       errors: 0
@@ -563,36 +548,31 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     site: Site,
     state: SiteState,
     deadline: Monotonic.Moment,
-    interval: Interval,
-    request: { started: boolean }
+    ready: () => boolean = () => true
   ) {
     while (true) {
       // One synchronous step from reading the clocks and the Site to taking
       // the start, so that no other request can start, and no hold come,
       // between them.
-      const { now, startsAt, failure } = yield* Clock.clockWith((clock) =>
+      const { now, startsAt, failure, unready } = yield* Clock.clockWith((clock) =>
         Effect.sync(() => {
           const read = Monotonic.bothOf(clock)
-          // An exempt start may come now, whatever the interval, which it still
-          // sets below, but only with none of the Site's other requests in
-          // flight: beside one, it is no follow-up of a Search before it.
-          const exempt = interval === "Exempt" && state.started === 0
-          const nextStart = exempt ? read.now : state.nextStart
+          // A request no longer ready to go takes no start, which would set the interval for the requests after it.
+          if (!ready()) return { now: read.now, startsAt: read.now, failure: undefined, unready: true }
           const step = {
             now: read.now,
-            startsAt: Math.max(read.now, nextStart, state.heldUntil),
-            failure: noStart(site, deadline, { ...read, heldUntil: state.heldUntil, nextStart })
+            startsAt: Math.max(read.now, state.nextStart, state.heldUntil),
+            failure: noStart(site, deadline, { ...read, heldUntil: state.heldUntil, nextStart: state.nextStart })
           }
           if (step.failure === undefined && step.startsAt === read.now) {
             state.nextStart = Monotonic.after(read.now, limits.intervalMs)
-            state.started++
-            request.started = true
           }
-          return step
+          return { ...step, unready: false }
         })
       )
       if (failure !== undefined) return yield* failure
-      if (startsAt === now) return undefined
+      if (unready) return false
+      if (startsAt === now) return true
       // No reason to fail means the clock, the interval and the hold all fall
       // before the deadline, so this wait ends before it.
       yield* Effect.sleep(Duration.millis(startsAt - now))
@@ -667,23 +647,17 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
   })
 
   const turn = Effect.fn("Politeness.turn")(
-    function*(site: Site, deadline: Monotonic.Moment, place: Place = "InFlight", interval: Interval = "Kept") {
+    function*(site: Site, deadline: Monotonic.Moment, place: Place = "InFlight") {
       const state = yield* Effect.acquireRelease(
         Effect.flatMap(Monotonic.now, (now) => Effect.sync(() => enter(site, now))),
         (entered) => Effect.sync(() => leave(entered))
-      )
-      // Once started, the request is in flight until the turn's scope closes.
-      const request = { started: false }
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          if (request.started) state.started--
-        })
       )
       yield* checkHold(site, deadline)
       if (place === "InFlight") yield* takePlace(site, state, deadline)
 
       return {
-        start: start(site, state, deadline, interval, request),
+        start: Effect.asVoid(start(site, state, deadline)),
+        startWhenReady: (ready) => start(site, state, deadline, ready),
         checkHold: checkHold(site, deadline),
         // One step, so that an interruption cannot count an error without its hold.
         answered: (answer) => Effect.uninterruptible(answered(site, state, answer))
@@ -703,22 +677,19 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
  * Site is held until `deadline` or later, or one at or past its `deadline`,
  * fails before anything is prepared, the first with the hold, so that no
  * Session is made for a request that can have no turn. `place` says whether
- * the turn takes a place in flight, as `Politeness.turn`'s does, and
- * `intervalOf`, from what was prepared, whether its start waits for the
- * interval (`Interval`), as for a page in a Session its caller kept.
+ * the turn takes a place in flight, as `Politeness.turn`'s does.
  */
 export const turnAfter = Effect.fn("Politeness.turnAfter")(function*<A, E, R>(
   politeness: Politeness["Service"],
   site: Site,
   deadline: Monotonic.Moment,
   prepare: Effect.Effect<A, E, R>,
-  place: Place = "InFlight",
-  intervalOf: (prepared: A) => Interval = () => "Kept"
+  place: Place = "InFlight"
 ) {
   const turnScope = yield* Scope.fork(yield* Scope.Scope)
   yield* politeness.checkHold(site, deadline)
   const prepared = yield* prepare
-  const turn = yield* politeness.turn(site, deadline, place, intervalOf(prepared)).pipe(Scope.provide(turnScope))
+  const turn = yield* politeness.turn(site, deadline, place).pipe(Scope.provide(turnScope))
   return { prepared, turn }
 })
 

@@ -2,7 +2,7 @@
 import { Result } from "effect"
 import { Base64Url } from "effect/encoding"
 import { linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
-import type { FetchedPage, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
+import type { ExitSettings, FetchedPage, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
 import { sameQuery, usesSyntax } from "./Topic.ts"
 
 /** How many results the engine's results page holds, which its paging counts in. */
@@ -170,12 +170,132 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
   }
 }
 
+/**
+ * A query's word, as `pattern` gives it, not inside a longer word: letters
+ * on neither side, so that a number may touch it, as in `100usd`.
+ */
+const word = (pattern: string) => new RegExp(String.raw`(?<!\p{L})(?:${pattern})(?!\p{L})`, "iu")
+
+/** A currency as people type it: its code, its name or its sign. */
+const currency = new RegExp(
+  String
+    .raw`(?<!\p{L})(?:usd|eur|gbp|jpy|cny|rmb|inr|cad|aud|nzd|chf|sek|nok|dkk|pln|czk|huf|rub|brl|mxn|zar|krw|hkd|sgd|aed|sar|ils|egp|thb|idr|myr|php|vnd|btc|eth|dollars?|euros?|pounds?|yen|yuan|rupees?|pesos?|francs?|rubles?|roubles?|reais|lira|dirhams?|riyals?|shekels?|bitcoins?)(?!\p{L})|[$€£¥₹₽₩]`,
+  "giu"
+)
+
+/** A unit a conversion names. */
+const unit = word(
+  String
+    .raw`km|kms|kilometers?|kilometres?|mi|miles?|m|meters?|metres?|cm|mm|ft|feet|foot|in|inch(?:es)?|yards?|yd|kg|kilograms?|g|grams?|lbs?|pounds?|oz|ounces?|stones?|l|liters?|litres?|ml|gallons?|gal|cups?|mph|kph|km/h|celsius|fahrenheit|kelvin|°[cf]|acres?|hectares?|ha`
+)
+
+/** "to" or "in", which a conversion asks with. */
+const into = word("to|in")
+
+const exchangeRate = word("exchange rate")
+const weatherWords = word("weather|forecast|temperature")
+/**
+ * Words that make the weather a query's subject rather than a reading it
+ * asks for: a comparison or an explanation of it, or a span longer than a
+ * forecast's days.
+ */
+const weatherAsSubject = word(
+  String
+    .raw`differences?|vs|versus|compared?|comparison|meaning|definition|define|why|explain(?:ed)?|seasons?|seasonal|annual|yearly|years?|decades?|outlook|long[- ]range`
+)
+const factWords = word(
+  String
+    .raw`how (?:tall|old|far|big|long|high|deep)|height|population|capital|distance|elevation|age of|time in|what time is it|time zone|timezone`
+)
+const convert = word("convert")
+
+/** An answer box Bing's page shows above its results, by the part of its page it is in. */
+export type AnswerKind = "currency" | "weather" | "facts"
+
+/**
+ * The kinds of answer box Bing's reader reads (`answerBoxOf`), each with the
+ * queries that ask for it: a currency's conversion, for an amount or a second
+ * currency, and "to" or "in"; a weather reading, but not where the weather is
+ * the query's subject (`weatherAsSubject`); and a fact card, for a measure,
+ * an age, a capital or a population, a conversion of units, by an amount or
+ * by "convert" with a unit, or the time in a place.
+ */
+const answerKinds: ReadonlyArray<readonly [AnswerKind, (query: string) => boolean]> = [
+  [
+    "currency",
+    (query) =>
+      exchangeRate.test(query) ||
+      (into.test(query) && (query.match(currency)?.length ?? 0) >= (/\d/.test(query) ? 1 : 2))
+  ],
+  ["weather", (query) => weatherWords.test(query) && !weatherAsSubject.test(query)],
+  [
+    "facts",
+    (query) =>
+      factWords.test(query) ||
+      ((/\d/.test(query) || convert.test(query)) && into.test(query) && unit.test(query.replace(into, " ")))
+  ]
+]
+
+/**
+ * The kind of answer box `query` asks for, as Bing's reader reads them, or
+ * none. As measured, the page Bing sends a client that asks for any type
+ * (`*\/*`) holds no answer box, while the page it sends a browser holds one
+ * for such queries, so these are asked for in a Session. A pure reading of
+ * the query alone, so that it costs no request: one it misses gets the page
+ * without the answer box, and one it takes wrongly only the browser's page.
+ */
+export const answerKindOf = (query: string): AnswerKind | undefined =>
+  answerKinds.find(([, asksFor]) => asksFor(query))?.[0]
+
+/**
+ * Where the reading of a results page may stop: just past its results list,
+ * `#b_results`, which holds its results, its answers, its questions people
+ * also ask and its link to the next page, once the list's own `</ol>` has
+ * come. Lists within it, which a result can hold, are counted, so that the
+ * first `</ol>` after the list's start does not end it. The search box, which
+ * tells whether the page answered another query, comes before it.
+ */
+const resultsEnd = (html: string): number | undefined => {
+  const start = html.indexOf("id=\"b_results\"")
+  if (start === -1) return undefined
+  const lists = /<(\/?)ol\b[^>]*>/giu
+  lists.lastIndex = start
+  let depth = 1
+  for (let tag = lists.exec(html); tag !== null; tag = lists.exec(html)) {
+    depth += tag[1] === "/" ? -1 : 1
+    if (depth === 0) return tag.index + tag[0].length
+  }
+  return undefined
+}
+
+/**
+ * The results page for `query` from a client that asks in US English, with
+ * the exit's language and country, `exit`, as the engine's own settings
+ * write them: `setlang`, the primary subtag of the exit's first language,
+ * and `cc`, its country, but where the Search names its own. As measured
+ * from an exit in France, a plain client asking in French got the engine's
+ * challenge on every page, and one asking in US English with `setlang=fr`
+ * and `cc=FR` got the French page with its results.
+ */
+const exitPageUrl = (query: PageQuery, exit: ExitSettings): URL => {
+  const url = resultsPageUrl(query)
+  const [first] = exit.languages
+  if (query.language === undefined && first !== undefined) url.searchParams.set("setlang", first.split("-")[0] ?? first)
+  if (query.country === undefined && exit.country !== undefined) url.searchParams.set("cc", exit.country)
+  return url
+}
+
 /** The backend of the search engine at `www.bing.com`. */
 export const bing: SearchBackend & { readonly name: "bing" } = {
   name: "bing",
   mode: "headless",
   readsSentPage: true,
   sentPageHolds: resultsPerPage,
+  readsWithoutBrowser: {
+    needsBrowser: (query) => answerKindOf(query) !== undefined,
+    readEnd: resultsEnd,
+    pageUrl: exitPageUrl
+  },
   pageUrl: resultsPageUrl,
   read: readHtmlWith(readDocument),
   unwrap

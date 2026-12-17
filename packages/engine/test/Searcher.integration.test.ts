@@ -21,11 +21,13 @@ import {
 } from "effect"
 import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
+import * as Guard from "../src/Guard.ts"
 import * as Politeness from "../src/Politeness.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import { bing } from "../src/search/Bing.ts"
 import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
 import * as Searcher from "../src/Searcher.ts"
+import { exitLanguages } from "../src/SessionLanguages.ts"
 import { SessionPool } from "../src/SessionPool.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Telemetry from "../src/Telemetry.ts"
@@ -1251,7 +1253,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     )
 
     it.effect(
-      "asks a first page as sent in its backend's kept Session without waiting for the interval after the Search before, and keeps every page to it while another of its Site's pages is in flight",
+      "asks a first page as sent in its backend's kept Session once the interval after the Search before has passed, as every page of its Site",
       () =>
         Effect.gen(function*() {
           const intervalMs = 3_000
@@ -1313,16 +1315,12 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             searched.map((each, index) => index > 0 && each.meta.pages[0].session.id === kept),
             [false, keeps, keeps, false, keeps]
           )
-          // Only the second and third pages, in the kept Session with nothing else of the Site's in flight, wait
-          // for no interval. Every other page waits for it after the page before, less what its way to the site
-          // took apart from that page's: the fifth too, in the kept Session but beside the fourth's page.
-          const exempt = [false, keeps, keeps, false, false]
+          // Every page waits for the interval after the page before, less what its way to the site took apart
+          // from that page's: the second and third too, in the kept Session one Search after another.
           const arrivals = queries.map((each) => arrivalOf(each) ?? Number.NaN)
           for (const [index, at] of arrivals.entries()) {
             if (index === 0) continue
-            const apartMs = at - (arrivals[index - 1] ?? Number.NaN)
-            if (exempt[index] === true) assert.isBelow(apartMs, intervalMs, `page ${index}`)
-            else assert.isAtLeast(apartMs, intervalMs - 250, `page ${index}`)
+            assert.isAtLeast(at - (arrivals[index - 1] ?? Number.NaN), intervalMs - 250, `page ${index}`)
           }
         }),
       { timeout: 120_000 }
@@ -1486,6 +1484,45 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           assert.isTrue(hinted(`${pathOf(0, queries[0])}&hop=1`))
           assert.isFalse(hinted(pathOf(0, queries[1])))
           assert.isFalse(hinted(pathOf(0, queries[2])))
+        }),
+      { timeout: 120_000 }
+    )
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true })("and what its Sessions show of their exit", (it) => {
+    it.effect(
+      "learns the exit from a Session a Fetch made, its country's languages, and makes no Session of its own for it",
+      () =>
+        Effect.gen(function*() {
+          // The test's location database places the echo's address in Germany.
+          const site = yield* makeTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+            "/page": { status: 200, type: "text/html", body: "<!doctype html><title>A page</title><p>A page</p>" }
+          })
+          const made: Array<string> = []
+          const tracer = Tracer.make({
+            span(options) {
+              if (options.name === "SessionPool.fresh") made.push(options.name)
+              return Tracer.nativeTracer.span(options)
+            }
+          })
+          yield* Effect.gen(function*() {
+            const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
+            const pool = Context.get(engine, SessionPool)
+            const direct = yield* Searcher.directPages(pool).pipe(
+              Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({})))
+            )
+            assert.isDefined(direct, "a Direct pool gives the Engine's own client")
+            // Nothing before a Session has served a page, and no Session made to learn it.
+            assert.isUndefined(yield* direct.exit)
+            assert.strictEqual(made.length, 0)
+            yield* Context.get(engine, Fetcher).fetch(Schema.decodeSync(FetchRequest)({ url: `${site.origin}/page` }))
+            const exit = yield* direct.exit
+            assert.deepStrictEqual(exit?.languages, exitLanguages(Schema.decodeSync(CountryCode)("DE")))
+            assert.strictEqual(exit?.country, "DE")
+            // The Fetch's Session alone.
+            assert.strictEqual(made.length, 1)
+          }).pipe(Effect.provideService(Tracer.Tracer, tracer))
         }),
       { timeout: 120_000 }
     )

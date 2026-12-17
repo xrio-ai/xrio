@@ -48,6 +48,9 @@ export type Attempt =
 // rarely answered with.
 const refusals = new Set([202, 401, 403, 405, 429])
 
+/** Whether a site answering with `status` refuses the page asked for, as a block's verdict reads it. */
+export const refusesBy = (status: number): boolean => refusals.has(status)
+
 // A page with fewer words than this is too thin to be a site's own page about
 // the refusal.
 const thinPage = 100

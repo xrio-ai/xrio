@@ -67,6 +67,7 @@ import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
 import * as Cost from "./Cost.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
+import { defaultMaxBodyMiB } from "./EngineSettings.ts"
 import { checkTarget, Guard } from "./Guard.ts"
 import * as HeldRead from "./HeldRead.ts"
 import * as Monotonic from "./Monotonic.ts"
@@ -187,10 +188,9 @@ export interface LentSession {
    * pages' state cleared, giving `countUsage` what it uses from then, as a
    * Fresh Session's preparation gives it. The attempt readies it where it
    * would prepare a Fresh Session, waits for it until its page's time ends,
-   * and closes its page and nothing more of it. Its page's start, unlike a
-   * Fresh Session's, waits for no interval since its Site's last start
-   * when no other request of its Site is in flight then, though it sets it
-   * (`Politeness.Interval`). One whose readying fails, as
+   * and closes its page and nothing more of it. Its page's start, as a
+   * Fresh Session's, waits for the interval since its Site's last start.
+   * One whose readying fails, as
    * when its browser has gone or an earlier page of it is still open, leaves
    * the attempt to prepare a Fresh Session in the time left, which it hands
    * to `adopt`.
@@ -3581,8 +3581,7 @@ export const verdictOf = (exit: AttemptExit<{ readonly pdf: boolean }>): Verdict
 /** Bytes in a mebibyte, the unit the Engine's longest body is set in. */
 export const mebibyte = 1024 * 1024
 
-/** The longest body the Fetcher reads of one response unless told otherwise, and at most, in MiB. */
-export const defaultMaxBodyMiB = 100
+export { defaultMaxBodyMiB }
 
 /**
  * A bound the Fetcher can keep on a body: a whole number of bytes from 1 to
@@ -4369,10 +4368,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
           return fresh
         })
         const held = borrowed?.held
-        // Whether the attempt's page is asked for in the Session its lender
-        // held, whose start is exempt from the interval (`Interval`): a
-        // Search Backend's Session, which asks for one page at a time.
-        let inHeld = false
         const prepare = kept !== undefined
           ? Effect.succeed(kept.session)
           : held === undefined
@@ -4381,7 +4376,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
             Effect.tap((session) =>
               Effect.sync(() => {
                 prepared = session
-                inHeld = true
               })
             ),
             Effect.catchIf(
@@ -4400,8 +4394,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               Site.of(request.url),
               deadline,
               prepare,
-              "InFlight",
-              () => inHeld ? "Exempt" : "Kept"
+              "InFlight"
             ).pipe(Scope.provide(turnScope))
             attemptSession = session
             const pageScope = yield* Scope.fork(sessionScope)
