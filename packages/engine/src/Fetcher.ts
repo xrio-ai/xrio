@@ -3800,14 +3800,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // The page's document, or the frame's that fills it, read while the page's parse is kept, which is small
         // when the page draws only a frame; none when the page went on meanwhile, to be read again.
         const judgedRead = Effect.gen(function*() {
-          const own = yield* inspect(
+          const read = yield* inspect(
             source,
             askedForAPage(response.mimeType, inputHasBegun ? undefined : request.url),
             response,
             "headless",
             drawnSizes
           )
-          const read = { ...own, frame: undefined }
           if (pdf || !read.inspected.signals.onlyAFrame) return read
           const found = yield* HeldRead.untilAnswered(
             Page.readFillingFrame(page, snapshot, navigation, frameTarget, { maxHtmlBytes: maxHtmlAnswerBytes })
@@ -3835,10 +3834,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // A page the site refused with its status stays a block though its frame, which shows the refusal, is no
           // block by itself. Not a page that is a block by what its fallback alone says, which no reader sees.
           const refused = Verdict.refusesBy(response.status) && isBlock(read.verdict)
-          const shownFrame = { frameId: frame.frameId, loaderId: frame.loaderId }
-          return refused && !isBlock(framed.verdict)
-            ? { ...framed, verdict: read.verdict, frame: shownFrame }
-            : { ...framed, frame: shownFrame }
+          return refused && !isBlock(framed.verdict) ? { ...framed, verdict: read.verdict } : framed
         })
         const judgedNow = yield* keep(judgedRead)
         if (judgedNow !== undefined) return { navigation, response, pdf, drawnSizes, ...judgedNow }
@@ -4014,15 +4010,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // The latest document judged, which a failure or the cutoff leaves the page with when it is a block.
     let shown = read
     let clearedAfterMs: number | undefined
-    // Whether the frame whose document a read judged the page by still holds that document, as its loader tells; a
-    // read of the page's own document needs none.
-    const frameStillHolds = ({ frame }: Read) =>
-      frame === undefined
-        ? Effect.succeed(true)
-        : Page.frameLoader(page, frame.frameId, opened.frameTarget).pipe(
-          Effect.map((loaderId) => loaderId === frame.loaderId),
-          Effect.orElseSucceed(() => false)
-        )
+
     const asBlocked = (reason: string) =>
       Effect.map(notDrawn(reason), () => ({ read: shown, screenshot: undefined, clearedAfterMs }))
     // Tells the Fetch whether the latest document judged is refused, so that
@@ -4064,14 +4052,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // The image is the document judged only while the page is still at that read's revision, as the page's
         // events tell, though it came back to the same loader since.
         if (screenshot !== undefined && (yield* snapshot()).loaderId === loaderId && snapshot.revision() === at) {
-          // And, for a page judged by its filling frame's document, while the frame still holds that document.
-          if (yield* frameStillHolds(shown)) return { read: shown, screenshot, clearedAfterMs }
-          // The frame alone went on: the page is judged again, and drawn again.
-          if (capture === 2) break
-          shown = yield* judged(request, opened, keep)
-          yield* judgedNow(shown)
-          if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
-          continue
+          return { read: shown, screenshot, clearedAfterMs }
         }
         // The last capture given up: only a refused page asked for waits for,
         // and judges, the document that replaced it, which is the page's. An

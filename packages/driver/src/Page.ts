@@ -2507,10 +2507,7 @@ const fillPoints = [0.05, 0.5, 0.95]
 export interface FillingFrame {
   /** The frame's id, which names it in the page's frame tree. */
   readonly frameId: PageDomain.FrameId
-  /**
-   * The loader of the document read, which names that document: the frame
-   * holds it still only while `frameLoader` gives the same.
-   */
+  /** The loader of the document read, which names that document. */
   readonly loaderId: Network.LoaderId
   /**
    * Its address, as the browser gives it: `about:blank` for one a script
@@ -2566,7 +2563,8 @@ type FrameTargets = (frameId: PageDomain.FrameId) => Effect.Effect<Channel | und
  * test is asked first with every element drawn there, those that take no
  * pointer events included; where an element of those is over the frame, it
  * is asked again without them, and the frame shows there only when that
- * element is drawn transparent (`Transparency`), as an invisible splash is.
+ * element is drawn transparent (`makeTransparency`), as an invisible splash
+ * is.
  * Neither the frame nor any element it is drawn within is drawn transparent
  * itself, which the hit test does not tell, as it does a frame hidden by
  * `visibility`. The frame holds a document of the web or one a script wrote,
@@ -2700,7 +2698,7 @@ const readFrameDocument = Effect.fn("Page.readFrameDocument")(function*(
  * frame's own target's, through `frameTarget`; none for a frame neither
  * holds, as one that has gone. Through the Page domain alone, at once.
  */
-export const frameLoader = Effect.fn("Page.frameLoader")(function*(
+const frameLoader = Effect.fn("Page.frameLoader")(function*(
   page: Page,
   frameId: PageDomain.FrameId,
   frameTarget: FrameTargets
@@ -2715,45 +2713,35 @@ export const frameLoader = Effect.fn("Page.frameLoader")(function*(
 /**
  * Which of the elements of the document `root` the browser draws
  * transparent, read once, as needed: those whose computed `opacity` is 0, and
- * every element drawn within one, through shadow roots and into the `<slot>`
- * each element of a host's is assigned to, as the browser draws it. Read
- * through the DOM domain alone. Each such element is read whole, with what
- * it holds, the document of a frame in the page's process included, which
- * only a page that draws elements transparent costs.
+ * every element within one in the DOM, through shadow roots. Read through the
+ * DOM domain alone. Each such element is read whole, with what it holds, the
+ * document of a frame in the page's process included, which only a page that
+ * draws elements transparent costs. Its limit: an element a host assigns to
+ * a `<slot>` within a transparent element of its shadow root is drawn within
+ * it, but is not within it in the DOM, and is not read so.
  */
 const makeTransparency = (page: Page, root: DOM.NodeId) => {
   let within: Set<DOM.BackendNodeId> | undefined
   const read = Effect.gen(function*() {
-    const drawn = new Set<DOM.BackendNodeId>()
     const { nodeIds } = yield* page.send("DOM.getNodesForSubtreeByStyle", {
       nodeId: root,
       computedStyles: [{ name: "opacity", value: "0" }],
       pierce: true
     })
-    let pending: Array<{ readonly nodeId: DOM.NodeId } | { readonly backendNodeId: DOM.BackendNodeId }> = nodeIds
-      .map((nodeId) => ({ nodeId }))
-    while (pending.length > 0) {
-      const nodes = yield* Effect.forEach(
-        pending,
-        (node) =>
-          Effect.map(
-            page.send("DOM.describeNode", { ...node, depth: -1, pierce: true }),
-            (described) => described.node
-          ),
-        { concurrency: "unbounded" }
-      )
-      pending = []
-      // Each node and what it holds, not a frame's document, and the elements assigned to each slot, read next.
-      const walk = (node: DOM.Node) => {
-        if (drawn.has(node.backendNodeId)) return
-        drawn.add(node.backendNodeId)
-        for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) walk(child)
-        for (const assigned of node.distributedNodes ?? []) {
-          if (!drawn.has(assigned.backendNodeId)) pending.push({ backendNodeId: assigned.backendNodeId })
-        }
-      }
-      for (const node of nodes) walk(node)
+    const nodes = yield* Effect.forEach(
+      nodeIds,
+      (nodeId) =>
+        Effect.map(page.send("DOM.describeNode", { nodeId, depth: -1, pierce: true }), (described) => described.node),
+      { concurrency: "unbounded" }
+    )
+    const drawn = new Set<DOM.BackendNodeId>()
+    // Each node and what it holds, its children and its shadow roots, not a frame's document.
+    const walk = (node: DOM.Node) => {
+      if (drawn.has(node.backendNodeId)) return
+      drawn.add(node.backendNodeId)
+      for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) walk(child)
     }
+    for (const node of nodes) walk(node)
     return drawn
   })
   return {

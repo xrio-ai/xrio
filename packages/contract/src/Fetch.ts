@@ -499,9 +499,10 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * `auto` loads a page asked for one in a browser.
    *
    * A page that goes on to another document while its Screenshot is drawn
-   * is waited for, read again and drawn again, in three captures at most; so
-   * is a page whose Formats are made of a frame that fills it, when that
-   * frame goes on to another document, at once.
+   * is waited for, read again and drawn again, in three captures at most.
+   * A frame that fills the page, whose document the Formats are then made
+   * of, may go on to another document by itself while the page is drawn,
+   * and the image then shows that one.
    * One that goes on during all three fails the request with
    * `InvalidRequest`, which Xrio does not try again: the page did it; a
    * refused page asked for with `blockedPage` ends `Blocked` instead, its

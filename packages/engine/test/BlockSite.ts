@@ -450,20 +450,6 @@ const frameDocuments: Readonly<Record<string, readonly [number, string]>> = {
       "<title>Sign in</title>"
     )
   ],
-  // A report viewer whose frame shows a preview that, as the page is laid out again, as at a whole page's capture,
-  // replaces itself with the report.
-  "/report-viewer": [200, fillingFramePage("/report-preview-frame")],
-  "/report-preview-frame": [
-    200,
-    page(
-      "<h1>Preview of the yearly report</h1><p>The report is being prepared.</p>" +
-        "<script>addEventListener(\"resize\", () => location.replace(\"/report-frame\"))</script>"
-    )
-  ],
-  "/report-frame": [
-    200,
-    page(`<h1>The yearly report</h1><p>${"Sales grew in every region, and most of all in the north. ".repeat(8)}</p>`)
-  ],
   // A site's own sign-in page for one of its tenants, served as it is asked for, which a portal shows in its frame.
   "/sign-in?tenant=robot": [
     200,
@@ -1117,20 +1103,6 @@ export const blockPages: ReadonlyArray<BlockPage> = [
       "a portal whose body holds only a frame as large as the page, its own sign-in page, which names its tenant, Robot, in its own address",
     expected: { _tag: "Result", status: 200, verdict: "ok" },
     answer: (response) => send(response, 200, fillingFramePage("/sign-in"))
-  },
-  {
-    path: "/frame-slotted-into-a-transparent-box",
-    about:
-      "a page whose body holds only a component, whose frame as large as the page its shadow root shows through a slot in a transparent box, whose document refuses the page with 403",
-    expected: { _tag: "Result", status: 200, verdict: "empty" },
-    answer: (response) =>
-      send(
-        response,
-        200,
-        `${fullHeightStart}<page-viewer style="display: block; height: 100%"><template shadowrootmode="open">` +
-          `<div style="height: 100%; opacity: 0"><slot></slot></div></template><iframe src="/refusal-frame" ` +
-          `style="display: block; width: 100%; height: 100%; border: 0"></iframe></page-viewer></body></html>`
-      )
   },
   {
     path: "/refused-in-a-frame-under-an-invisible-splash",
