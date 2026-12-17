@@ -1531,7 +1531,6 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         const readsLanguages = direct && drawn === undefined && ownLanguages === undefined
         const check = timely
           ? Effect.scoped(Effect.gen(function*() {
-            const startedAt = yield* Clock.currentTimeMillis
             const answer = yield* Effect.gen(function*() {
               const context = yield* BrowserContext.make(connection, {
                 proxyServer: relayPort.proxyServer,
@@ -1550,9 +1549,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
             // slow read never costs the Session the Exit IP its check learned;
             // one not read by then is read by a later Session.
             if (Option.isSome(answer) && answer.value.languages !== undefined) {
-              const spent = (yield* Clock.currentTimeMillis) - startedAt
               const read = yield* Fiber.join(answer.value.languages).pipe(
-                Effect.timeoutOption(Duration.millis(Math.max(0, left - spent)))
+                Effect.timeoutOption(Duration.millis(Math.max(0, yield* timeLeftForChecks)))
               )
               ownLanguages ??= Option.getOrUndefined(read)
             }

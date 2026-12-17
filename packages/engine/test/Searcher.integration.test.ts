@@ -1595,8 +1595,17 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
               }).pipe(
                 Effect.provide(Layer.merge(Guard.layer({ allow: ["127.0.0.1"] }), Politeness.layer({})))
               )
+              const fetcher = Context.get(engine, Fetcher)
               const searcher = yield* Searcher.make(
-                Context.get(engine, Fetcher).fetch,
+                // A page asked for in a Session goes to the site on this machine too, never to the backend's.
+                (request, options) => {
+                  const { pathname, search } = new URL(request.url)
+                  const local = Schema.decodeSync(HttpUrl)(`${site.origin}${pathname}${search}`)
+                  return fetcher.fetch(
+                    Schema.decodeSync(FetchRequest)({ ...Schema.encodeSync(FetchRequest)(request), url: local }),
+                    options
+                  )
+                },
                 {},
                 pool.checkNetworkServiceOf,
                 undefined,
