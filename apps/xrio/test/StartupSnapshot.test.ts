@@ -8,6 +8,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -38,11 +40,19 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 const node = { version: "v26.13.1", arch: "x64", execPath: "/opt/node/bin/node" }
 
-/** A package as installed, at `version`, with a bundle, in a folder of its own, and a home with a cache folder. */
+/**
+ * A package as installed, at `version`, with a bundle, in a folder of its
+ * own, and a home with a cache folder, each folder writable by its user
+ * alone, whatever the umask, so that the snapshots' folder's path is
+ * protected (`protectedFolder`).
+ */
 const installed = (name: string, version = "0.1.1") => {
   const place = join(root, name)
   const packageFolder = join(place, "package")
-  mkdirSync(join(packageFolder, "dist"), { recursive: true })
+  for (const folder of [place, packageFolder, join(packageFolder, "dist")]) {
+    mkdirSync(folder, { recursive: true })
+    chmodSync(folder, 0o700)
+  }
   writeFileSync(join(packageFolder, "package.json"), JSON.stringify({ name: "xrio-ai", version }))
   writeFileSync(join(packageFolder, "dist", bundleFileName), "// the snapshot's bundle\n")
   const env = { HOME: join(place, "home"), XDG_CACHE_HOME: join(place, "cache") }
@@ -263,14 +273,17 @@ describe("the startup snapshot's launch", () => {
     "uses no snapshots' folder another user owns or may write, nor a blob or manifest another may write",
     () => {
       const uid = process.getuid?.() ?? assert.fail("no user id")
-      // The folder group-writable, as under a shared folder for caches; a link to a folder; another user's folder.
+      // The folder group-writable; a link to one under a folder others may write; another user's folder.
       const folders: ReadonlyArray<readonly [string, (place: Installed) => Partial<Launch>]> = [
         ["group-writable", (place) => {
           chmodSync(folderOf(place), 0o770)
           return {}
         }],
-        ["a link", (place) => {
-          const real = `${folderOf(place)}-real`
+        ["a link to a folder under one others may write", (place) => {
+          const shared = join(root, `${place.packageFolder.split("/").at(-2) ?? ""}-shared`)
+          mkdirSync(shared, { mode: 0o700 })
+          chmodSync(shared, 0o777)
+          const real = join(shared, "startup-snapshot")
           rmSync(folderOf(place), { recursive: true })
           mkdirSync(real, { mode: 0o700 })
           symlinkSync(real, folderOf(place))
@@ -290,13 +303,36 @@ describe("the startup snapshot's launch", () => {
         chmodSync(join(folderOf(place), `${nameOf(keyOf(place))}.${file}`), 0o620)
         assert.deepStrictEqual(run(place, ["--version"]).execs, [], file)
       }
-      // A folder this user makes under a shared folder for caches is its own.
-      const shared = installed("shared")
-      chmodSync(join(shared.env.XDG_CACHE_HOME, ".."), 0o777)
-      mkdirSync(shared.env.XDG_CACHE_HOME, { mode: 0o777 })
-      chmodSync(shared.env.XDG_CACHE_HOME, 0o1777)
-      assert.lengthOf(run(shared, ["--version"]).builds, 1)
-      assert.strictEqual(statSync(folderOf(shared)).mode & 0o777, 0o700)
+      // A folder this user makes is 0700.
+      const made = installed("made")
+      assert.lengthOf(run(made, ["--version"]).builds, 1)
+      assert.strictEqual(statSync(folderOf(made)).mode & 0o777, 0o700)
+    }
+  )
+
+  it.skipIf(windowsHost)(
+    "uses no private snapshots' folder under a folder another user may change, and follows links to one",
+    () => {
+      // A group-writable folder for caches; a world-writable sticky one this user owns, as only one root owns is taken.
+      for (const [what, mode] of [["group-writable", 0o770], ["sticky, not root's", 0o1777]] as const) {
+        const place = installed(`parent-${what.replaceAll(/\W+/gu, "-")}`)
+        placed(place, keyOf(place))
+        chmodSync(place.env.XDG_CACHE_HOME, mode)
+        assert.deepStrictEqual(run(place, ["--version"]), { execs: [], builds: [] }, what)
+      }
+      // A folder for caches named through a link to a protected one: the blob is handed Node by the linked-to path.
+      const linked = installed("linked")
+      const blob = placed(linked, keyOf(linked))
+      const link = join(root, "linked-cache")
+      symlinkSync(linked.env.XDG_CACHE_HOME, link)
+      const done = run(linked, ["--version"], { env: { ...linked.env, XDG_CACHE_HOME: link } })
+      assert.deepStrictEqual(done.execs, [[
+        node.execPath,
+        "--snapshot-blob",
+        realpathSync(blob),
+        linked.script,
+        "--version"
+      ]])
     }
   )
 
@@ -405,19 +441,28 @@ describe("the startup snapshot's launch", () => {
  * program: for `--build-snapshot`, or for the snapshot's first run, as
  * `STAND_IN_STOPS` names, it writes the start of a blob where it was told
  * to, then kills the build that ran it, as a build stopped midway is; for
- * `fail`, it ends with 1 at once. Otherwise it writes a version.
+ * `fail`, it ends with 1 at once; for `vanish`, it removes itself as it
+ * builds, so that the snapshot's first run cannot be started; for `lock
+ * out`, it makes the folder unwritable at the first run and ends with 1, so
+ * that nothing can be removed from it. Otherwise it writes a version.
  */
 const standIn = join(root, "stand-in-node.mjs")
 writeFileSync(
   standIn,
   [
     `#!${process.execPath}`,
-    `import { writeFileSync } from "node:fs"`,
+    `import { chmodSync, unlinkSync, writeFileSync } from "node:fs"`,
+    `import { dirname } from "node:path"`,
     `const at = process.argv.indexOf("--snapshot-blob")`,
     `const building = process.argv.includes("--build-snapshot")`,
     `const stops = process.env.STAND_IN_STOPS`,
     `if (stops === "fail") process.exit(1)`,
     `if (at !== -1 && building) writeFileSync(process.argv[at + 1], "the start of a snapshot")`,
+    `if (stops === "vanish" && building) unlinkSync(process.argv[1])`,
+    `if (stops === "lock out" && !building) {`,
+    `  chmodSync(dirname(process.argv[at + 1]), 0o500)`,
+    `  process.exit(1)`,
+    `}`,
     `if ((stops === "build" && building) || (stops === "first run" && !building)) process.kill(process.ppid, "SIGKILL")`,
     `process.stdout.write("xrio v0.1.1\\n")`
   ].join("\n") + "\n",
@@ -426,7 +471,50 @@ writeFileSync(
 
 const builder = fileURLToPath(new URL("../src/SnapshotBuild.ts", import.meta.url))
 
+/** Runs the builder for `place`'s package with the stand-in for Node, a copy at `standInAt`, its `stops` as given. */
+const buildWith = (place: Installed, stops: string, standInAt = standIn) => {
+  const folder = folderOf(place)
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const key = keyFor(place.packageFolder, { ...node, execPath: standInAt }) ?? assert.fail("no key")
+  const ran = spawnSync(process.execPath, [builder, folder, JSON.stringify(key), place.script], {
+    encoding: "utf8",
+    timeout: 60_000,
+    env: { ...process.env, STAND_IN_STOPS: stops }
+  })
+  return { ...ran, folder, name: nameOf(key) }
+}
+
 describe("the startup snapshot's build", () => {
+  it.skipIf(windowsHost)("builds nothing under a folder another user may change", () => {
+    const place = installed("build-under-shared")
+    mkdirSync(folderOf(place), { recursive: true, mode: 0o700 })
+    chmodSync(place.env.XDG_CACHE_HOME, 0o770)
+    const built = buildWith(place, "fail")
+    assert.strictEqual(built.status, 0, built.stderr)
+    assert.include(built.stdout, "no snapshot is built there")
+    assert.deepStrictEqual(readdirSync(built.folder), [])
+  })
+
+  it.skipIf(windowsHost)("records a first run Node could not start as the build's failure, not a defect", () => {
+    const place = installed("build-vanish")
+    const own = join(root, "vanishing-node.mjs")
+    writeFileSync(own, readFileSync(standIn), { mode: 0o755 })
+    const built = buildWith(place, "vanish", own)
+    assert.strictEqual(built.status, 1, built.stderr)
+    assert.include(built.stdout, "failed: first run")
+    assert.isTrue(existsSync(join(built.folder, `${built.name}.failed`)))
+  })
+
+  it.skipIf(windowsHost)("says why it could not remove its partial blob or its lock, as typed failures", () => {
+    const place = installed("build-lock-out")
+    const built = buildWith(place, "lock out")
+    chmodSync(built.folder, 0o700)
+    assert.strictEqual(built.status, 1, built.stderr)
+    assert.include(built.stdout, "failed: remove the partial blob")
+    assert.include(built.stdout, "failed: remove the lock")
+    assert.notInclude(built.stderr, "Error:")
+  })
+
   it.skipIf(windowsHost)("builds nothing in a folder another user may write", () => {
     const place = installed("build-shared")
     const folder = folderOf(place)

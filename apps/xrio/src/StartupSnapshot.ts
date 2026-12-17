@@ -17,7 +17,8 @@
  * no snapshot yet, one for another key, a blob that is not the one its
  * build placed or that cannot be read, a build that failed, or a folder,
  * blob or manifest that is not the user's own or that another may write
- * (`privateEntry`), which is used for nothing. Not on Windows, which has
+ * (`privateEntry`), or a folder above it that another user may change
+ * (`protectedFolder`), which is used for nothing. Not on Windows, which has
  * no `execve`; not for `xrio serve`, the Engine, whose start a snapshot
  * hardly shortens (`runsServe`); and not when Node was started with
  * options of its own, before the script or in `NODE_OPTIONS`, which the
@@ -30,7 +31,17 @@
  *
  * @module
  */
-import { accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs"
+import {
+  accessSync,
+  closeSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync
+} from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { compileCacheFolder } from "./CompileCache.ts"
@@ -184,13 +195,48 @@ export const keyFor = (
  * what it holds, as a snapshot Node runs, can only be what this user's own
  * build wrote. False where it is not there or cannot be looked at.
  */
-export const privateEntry = (path: string, uid: number, kind: "folder" | "file"): boolean => {
+const privateEntry = (path: string, uid: number, kind: "folder" | "file"): boolean => {
   try {
     const found = lstatSync(path)
     return (kind === "folder" ? found.isDirectory() : found.isFile()) && found.uid === uid
       && (found.mode & 0o022) === 0
   } catch {
     return false
+  }
+}
+
+/**
+ * The folder `folder` names, by a path with no link in it, where no one but
+ * the user `uid` and root can change it or anything above it up to the root:
+ * the folder itself the user's own and writable by no one else
+ * (`privateEntry`); each folder above it owned by the user or root, and
+ * writable by no one else, but one root owns that is sticky, as `/tmp` is,
+ * where no one else may remove or rename what another put in it. A file the
+ * command names through this path, as the blob it hands Node, is the one it
+ * checked: no other user can replace a folder along the path between the
+ * check and Node's open of the file. None where any of it does not hold, or
+ * cannot be looked at.
+ */
+export const protectedFolder = (folder: string, uid: number): string | undefined => {
+  let real: string
+  try {
+    real = realpathSync(folder)
+  } catch {
+    return undefined
+  }
+  if (!privateEntry(real, uid, "folder")) return undefined
+  for (let at = dirname(real);; at = dirname(at)) {
+    let found
+    try {
+      found = lstatSync(at)
+    } catch {
+      return undefined
+    }
+    const owned = found.uid === uid || found.uid === 0
+    const othersWrite = (found.mode & 0o022) !== 0
+    const rootSticky = found.uid === 0 && (found.mode & 0o1000) !== 0
+    if (!found.isDirectory() || !owned || (othersWrite && !rootSticky)) return undefined
+    if (dirname(at) === at) return real
   }
 }
 
@@ -336,16 +382,16 @@ export const start = (launch: Launch = thisProcess()): void => {
     // again in the snapshot's process, a preload's among them, and in the build's.
     if (launch.execArgv.length > 0 || launch.env["NODE_OPTIONS"] !== undefined || runsServe(args)) return
     const packageFolder = launch.packageFolder
-    const folder = snapshotFolder(launch.platform, launch.env, launch.home)
+    const snapshots = snapshotFolder(launch.platform, launch.env, launch.home)
     const uid = launch.uid
-    if (packageFolder === undefined || folder === undefined || uid === undefined) return
+    if (packageFolder === undefined || snapshots === undefined || uid === undefined) return
     const key = keyFor(packageFolder, launch.node)
     if (key === undefined) return
-    // A folder another user could write, as one under a shared folder for caches, is used for nothing.
-    if (!privateEntry(folder, uid, "folder")) {
-      mkdirSync(folder, { recursive: true, mode: 0o700 })
-      if (!privateEntry(folder, uid, "folder")) return
-    }
+    // A folder another user could change, or one above it, as under a folder for caches others share, is used for
+    // nothing; the rest of the start names its files through the path checked.
+    mkdirSync(snapshots, { recursive: true, mode: 0o700 })
+    const folder = protectedFolder(snapshots, uid)
+    if (folder === undefined) return
     const blob = readyBlob(folder, key, uid)
     if (blob !== undefined) {
       launch.execve(launch.node.execPath, [launch.node.execPath, "--snapshot-blob", blob, script, ...args], {

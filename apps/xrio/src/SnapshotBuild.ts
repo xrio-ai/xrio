@@ -6,7 +6,8 @@
  *   node SnapshotBuild.js <snapshots' folder> <key, as JSON> <the command's script>
  *
  * 1. Builds nothing in a folder that is not this user's own, or that another
- *    may write (`privateEntry`).
+ *    may change, or under a folder another may change (`protectedFolder`),
+ *    and names every file it writes through the path it checked.
  * 2. Takes the key's lock, `<name>.lock`, made only where none is there, or
  *    where the one there is older than `staleLockMs`; otherwise ends. Then
  *    removes what a build stopped midway left half written.
@@ -33,7 +34,7 @@ import { Console, Effect, Schema } from "effect"
 import { spawnSync } from "node:child_process"
 import { chmodSync, closeSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { nameOf, privateEntry, type SnapshotKey, staleLockMs } from "./StartupSnapshot.ts"
+import { nameOf, protectedFolder, type SnapshotKey, staleLockMs } from "./StartupSnapshot.ts"
 
 /** How long the files of a key no build has touched are kept. */
 export const keptForDays = 30
@@ -76,6 +77,17 @@ const attempt = <A>(step: string, run: () => A) =>
   Effect.try({ try: run, catch: (error) => new SnapshotBuildFailed({ step, reason: reasonOf(error) }) })
 
 const say = (line: string) => Console.log(`${new Date().toISOString()} ${line}`)
+
+/**
+ * Removes the file at `path` as the build ends, whatever ended it, as `step`:
+ * a removal that fails is a `SnapshotBuildFailed`, said in the build's log,
+ * which a cleanup cannot end the build with. A lock left so is taken over
+ * once stale; a partial file, by the next build of the key.
+ */
+const cleanUp = (step: string, path: string) =>
+  attempt(step, () => rmSync(path, { force: true })).pipe(
+    Effect.catchTag("SnapshotBuildFailed", (failure) => say(`failed: ${failure.step}: ${failure.reason}`))
+  )
 
 /** Whether the lock at `lock` was taken: made, or taken over from a build held past `staleLockMs`. */
 const takeLock = Effect.fn("SnapshotBuild.takeLock")(function*(lock: string) {
@@ -143,7 +155,7 @@ const build = Effect.fn("SnapshotBuild.build")(function*(folder: string, key: Sn
           timeout: buildTimeoutMs
         })
     )
-    if (built.status !== 0) {
+    if (built.error !== undefined || built.status !== 0) {
       return yield* new SnapshotBuildFailed({
         step: "build",
         reason: `it ended with ${built.status ?? built.signal ?? built.error?.message}`
@@ -159,11 +171,13 @@ const build = Effect.fn("SnapshotBuild.build")(function*(folder: string, key: Sn
         })
     )
     const expected = `xrio v${key.version}`
-    if (ran.status !== 0 || ran.stdout.trim() !== expected) {
+    // Node that could not be started gives an error and no output, not a status.
+    const wrote = typeof ran.stdout === "string" ? ran.stdout.trim() : ""
+    if (ran.error !== undefined || ran.status !== 0 || wrote !== expected) {
       return yield* new SnapshotBuildFailed({
         step: "first run",
         reason: `it ended with ${ran.status ?? ran.signal ?? ran.error?.message}, writing ${
-          JSON.stringify(ran.stdout.trim().slice(0, 200))
+          JSON.stringify(wrote.slice(0, 200))
         }, not ${JSON.stringify(expected)}`
       })
     }
@@ -183,7 +197,7 @@ const build = Effect.fn("SnapshotBuild.build")(function*(folder: string, key: Sn
       renameSync(partialManifest, join(folder, `${name}.json`))
     })
     return yield* say(`placed ${blob}, ${found.size} bytes`)
-  }).pipe(Effect.ensuring(Effect.sync(() => rmSync(partial, { force: true }))))
+  }).pipe(Effect.ensuring(cleanUp("remove the partial blob", partial)))
 })
 
 /**
@@ -192,13 +206,14 @@ const build = Effect.fn("SnapshotBuild.build")(function*(folder: string, key: Sn
  * the key's lock; otherwise the snapshot, or, where a step fails, the key's
  * `.failed` file and that failure.
  */
-export const run = Effect.fn("SnapshotBuild.run")(function*(folder: string, keyText: string, script: string) {
+export const run = Effect.fn("SnapshotBuild.run")(function*(given: string, keyText: string, script: string) {
   const key = yield* Schema.decodeEffect(Schema.fromJsonString(Key))(keyText).pipe(
     Effect.mapError((error) => new SnapshotBuildUsage({ reason: `the key is not one: ${error.message}` }))
   )
   const uid = process.getuid?.()
-  if (uid === undefined || !privateEntry(folder, uid, "folder")) {
-    return yield* say(`${folder} is not this user's own, or another may write it: no snapshot is built there`)
+  const folder = uid === undefined ? undefined : protectedFolder(given, uid)
+  if (folder === undefined) {
+    return yield* say(`${given} is not this user's own, or another may change it: no snapshot is built there`)
   }
   const name = nameOf(key)
   const lock = join(folder, `${name}.lock`)
@@ -217,7 +232,7 @@ export const run = Effect.fn("SnapshotBuild.run")(function*(folder: string, keyT
       )
     )
     yield* removeOld(folder, name)
-  }).pipe(Effect.ensuring(Effect.sync(() => rmSync(lock, { force: true }))))
+  }).pipe(Effect.ensuring(cleanUp("remove the lock", lock)))
 })
 
 const [folder, keyText, script] = process.argv.slice(2)
