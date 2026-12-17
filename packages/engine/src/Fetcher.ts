@@ -188,10 +188,9 @@ export interface LentSession {
    * pages' state cleared, giving `countUsage` what it uses from then, as a
    * Fresh Session's preparation gives it. The attempt readies it where it
    * would prepare a Fresh Session, waits for it until its page's time ends,
-   * and closes its page and nothing more of it. Its page's start, unlike a
-   * Fresh Session's, waits for no interval since its Site's last start
-   * when no other request of its Site is in flight then, though it sets it
-   * (`Politeness.Interval`). One whose readying fails, as
+   * and closes its page and nothing more of it. Its page's start, as a
+   * Fresh Session's, waits for the interval since its Site's last start.
+   * One whose readying fails, as
    * when its browser has gone or an earlier page of it is still open, leaves
    * the attempt to prepare a Fresh Session in the time left, which it hands
    * to `adopt`.
@@ -208,13 +207,6 @@ export interface LentSession {
    * carries no `meta` to count it in.
    */
   readonly countUsage?: (usage: SessionUsage) => Effect.Effect<void>
-  /**
-   * Whether the held Session's page may be exempt from the interval, as it is
-   * unless this is false: for a page asked for after its caller sent another
-   * request for it, as a Search's page read without a browser first, which
-   * is no follow-up of the Search before it and so keeps the interval.
-   */
-  readonly exempt?: boolean
   /**
    * Given the Fresh Session the attempt prepared, once ready, as the
    * attempt's close closes its page and turn, with the scope that closes it,
@@ -4376,10 +4368,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
           return fresh
         })
         const held = borrowed?.held
-        // Whether the attempt's page is asked for in the Session its lender
-        // held, whose start is exempt from the interval (`Interval`): a
-        // Search Backend's Session, which asks for one page at a time.
-        let inHeld = false
         const prepare = kept !== undefined
           ? Effect.succeed(kept.session)
           : held === undefined
@@ -4388,7 +4376,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
             Effect.tap((session) =>
               Effect.sync(() => {
                 prepared = session
-                inHeld = true
               })
             ),
             Effect.catchIf(
@@ -4407,8 +4394,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               Site.of(request.url),
               deadline,
               prepare,
-              "InFlight",
-              () => inHeld && borrowed?.exempt !== false ? "Exempt" : "Kept"
+              "InFlight"
             ).pipe(Scope.provide(turnScope))
             attemptSession = session
             const pageScope = yield* Scope.fork(sessionScope)

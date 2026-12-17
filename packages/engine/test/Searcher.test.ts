@@ -3062,43 +3062,6 @@ describe("A Search's first page read without a browser", () => {
       assert.strictEqual(requests.length, 2)
     })))
 
-  it.live("lends its backend's Session without the interval's exemption once its page went out without a browser", () =>
-    Effect.scoped(Effect.gen(function*() {
-      const site = yield* directSite(() => ({
-        status: 200,
-        body: "<!doctype html><html><body><p>One last step</p></body></html>"
-      }))
-      const exempt: Array<boolean | undefined> = []
-      // A backend's Session, as a Searcher that keeps them lends one.
-      const sessions: Searcher.PageSessions = {
-        take: () =>
-          Effect.succeed({
-            readied: () => undefined,
-            options: { session: { adopt: () => Effect.void } },
-            keep: Effect.void,
-            cost: Effect.succeed({ bytes: 0, browserMs: 0 })
-          }),
-        checkHold: () => Effect.void
-      }
-      const searcher = searcherOver(
-        (request, options) =>
-          Effect.sync(() => {
-            // The pages asked for as sent, each in the backend's Session.
-            if (request.mode === "http") exempt.push(options?.session?.exempt)
-            return answered(request, bingPage({ results: results(10) }))
-          }),
-        undefined,
-        undefined,
-        sessions,
-        site.direct
-      )
-      // A page the client read first, which was no results page, then one the client never asked for.
-      yield* searcher.search(search())
-      yield* searcher.search(search({ query: "weather in paris" }))
-      assert.strictEqual(site.asked.length, 1)
-      assert.deepStrictEqual(exempt, [false, undefined])
-    })))
-
   it.live("counts the page's request without a browser among its attempts when the site refused every one", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite(() => ({ status: 403, body: "Forbidden" }))

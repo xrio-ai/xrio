@@ -56,10 +56,8 @@ export interface ClientPage {
  *   (`Politeness`): its place in flight first, then its connection, the
  *   kept one or a new one, its name resolved and its handshake made, then
  *   its start, right before it is sent, so that the interval spaces the
- *   requests as they go out; exempt from the interval only when it goes on
- *   the connection kept from a page before, still open as it starts, and no
- *   other request of its Site is in flight (`Interval`); and tells the turn
- *   how the site answered;
+ *   requests as they go out, on the kept connection as on a new one; and
+ *   tells the turn how the site answered;
  * - connects only to addresses the Guard allows, its name resolved once and
  *   checked, as a Direct Session's connections are;
  * - sends one plain set of headers, a desktop Chrome's `user-agent` of the
@@ -340,15 +338,10 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
         // nothing of the interval.
         const kept = connections.get(target.origin)
         const connection = isOpen(kept) ? kept : yield* open(target)
-        // Exempt only on the connection kept from a page before, as a person's
-        // next search goes on the connection their last one opened. One that
-        // closed while the request waited for its start takes no start, and
-        // nothing from the site: the page is asked for in a Session, as any
-        // this client could not read is, on a request that keeps the interval.
-        const started = yield* turn.startExemptWhen(
-          () => connection === kept && isOpen(connection),
-          () => isOpen(connection)
-        )
+        // One that closed while the request waited for its start takes no
+        // start, and nothing from the site: the page is asked for in a
+        // Session, as any this client could not read is.
+        const started = yield* turn.startWhenReady(() => isOpen(connection))
         if (!started) return yield* failed("its connection closed before the page was asked for")
         return { turn, connection }
       }).pipe(

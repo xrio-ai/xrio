@@ -111,7 +111,7 @@ describe("PageClient", () => {
     })))
 
   it.live(
-    "keeps one connection across pages, exempt from the Site's interval on it, and makes another once it has closed",
+    "keeps one connection across pages, each keeping the Site's interval after the one before, and makes another once it has closed",
     () =>
       Effect.scoped(Effect.gen(function*() {
         const site = yield* makeHttp2Site((stream) => {
@@ -122,7 +122,7 @@ describe("PageClient", () => {
         const { client } = yield* clientOf(site.certificates, { limits: { intervalMs } })
         yield* client.read(urlAt(site.origin), yield* askWithin(10_000))
         yield* client.read(urlAt(site.origin), yield* askWithin(10_000))
-        // The site closes the connection; the client's next page opens another, and waits for the interval there.
+        // The site closes the connection; the client's next page opens another, and waits for the interval there too.
         yield* Effect.callback<void>((resume) => {
           site.sessions[0]?.close(() => resume(Effect.void))
         })
@@ -130,7 +130,7 @@ describe("PageClient", () => {
         yield* client.read(urlAt(site.origin), yield* askWithin(10_000))
         const [first, second, third] = site.asked
         assert.deepStrictEqual(site.asked.map(({ connection }) => connection), [1, 1, 2])
-        assert.isBelow((second?.at ?? 0) - (first?.at ?? 0), intervalMs / 2)
+        assert.isAtLeast((second?.at ?? 0) - (first?.at ?? 0), intervalMs - 50)
         assert.isAtLeast((third?.at ?? 0) - (second?.at ?? 0), intervalMs - 50)
       }))
   )

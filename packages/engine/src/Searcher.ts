@@ -1181,8 +1181,6 @@ export const make = Effect.fn("Searcher.make")(function*(
     // country, sent the country and language of its Session's exit, came back
     // with results in that country's language, off topic for queries in
     // another.
-    // Whether this Search's request of the page without a browser went out, set once it has.
-    let directSent = false
     const sentPage = sessions === undefined
       ? fetchPage(backend, query, url, actions, soFar, run, "sent")
       : Effect.scoped(Effect.gen(function*() {
@@ -1197,13 +1195,7 @@ export const make = Effect.fn("Searcher.make")(function*(
         if (session === undefined) {
           return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs })
         }
-        // After this Search's request of the page without a browser went out,
-        // the kept Session's is no follow-up of the Search before: it keeps
-        // the interval.
-        const lent = directSent && session.options.session !== undefined
-          ? { ...session, options: { session: { ...session.options.session, exempt: false } } }
-          : session
-        return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs, session: lent })
+        return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs, session })
       }))
     // A page read as the server sent it that the site refused, that its
     // Fetch refused to read, that its Fetch could not load, as when the
@@ -1252,7 +1244,6 @@ export const make = Effect.fn("Searcher.make")(function*(
     const read = reads === undefined || direct === undefined || directUrl === undefined || Option.isNone(directUrl)
       ? undefined
       : yield* readDirect(direct, backend, reads, query, directUrl.value, soFar, run)
-    directSent = read?.dispatched === true
     // The request without a browser counts among the page's attempts when it
     // went out and did not answer the page itself, whose own count holds it.
     const directAttempts = read !== undefined && read.page === undefined && read.dispatched ? 1 : 0
