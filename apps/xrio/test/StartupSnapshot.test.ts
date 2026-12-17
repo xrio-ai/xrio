@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process"
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -28,6 +29,7 @@ import {
   type Launch,
   type Manifest,
   nameOf,
+  protectedFolder,
   runsServe,
   snapshotFolder,
   type SnapshotKey,
@@ -353,6 +355,26 @@ describe("the startup snapshot's launch", () => {
     assert.lengthOf(done.builds, 1)
   })
 
+  it.skipIf(windowsHost)("refuses a path through a link another account owns, and follows one the user owns", () => {
+    const uid = process.getuid?.() ?? assert.fail("no user id")
+    const place = installed("link-owner")
+    mkdirSync(folderOf(place), { recursive: true, mode: 0o700 })
+    const link = join(root, "link-owner-cache")
+    symlinkSync(place.env.XDG_CACHE_HOME, link)
+    const through = join(link, "xrio", "startup-snapshot")
+    assert.strictEqual(protectedFolder(through, uid), realpathSync(folderOf(place)))
+    // The same link, looked at as another account's: one that could point it elsewhere.
+    const othersLink = (path: string) => {
+      const found = lstatSync(path)
+      if (path !== link) return found
+      // The link's own stat, but for its owner: every other field, and its methods, as Node gave them.
+      return new Proxy(found, {
+        get: (target, key) => key === "uid" ? uid + 1 : Reflect.get(target, key, target) as unknown
+      })
+    }
+    assert.isUndefined(protectedFolder(through, uid, othersLink))
+  })
+
   it("takes the package's folder from a module in its dist/ alone", () => {
     assert.strictEqual(builtPackageFolder(join("/opt", "xrio-ai", "dist")), join("/opt", "xrio-ai"))
     assert.isUndefined(builtPackageFolder(join("/home", "someone", "xrio", "apps", "xrio", "src")))
@@ -493,6 +515,25 @@ describe("the startup snapshot's build", () => {
     assert.strictEqual(built.status, 0, built.stderr)
     assert.include(built.stdout, "no snapshot is built there")
     assert.deepStrictEqual(readdirSync(built.folder), [])
+  })
+
+  it.skipIf(windowsHost)("removes only old files a build made, of other keys, and leaves every other file", () => {
+    const place = installed("build-removes-old")
+    const folder = folderOf(place)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const old = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000)
+    const files = ["notes.txt", "0123456789abcdef.blob", "0123456789abcdef.12.partial", "0123456789abcdef.blob.bak"]
+    for (const file of files) {
+      writeFileSync(join(folder, file), "old", { mode: 0o600 })
+      utimesSync(join(folder, file), old, old)
+    }
+    const built = buildWith(place, "")
+    assert.strictEqual(built.status, 0, built.stderr)
+    assert.isTrue(existsSync(join(folder, `${built.name}.blob`)), built.stdout)
+    assert.deepStrictEqual(
+      files.filter((file) => existsSync(join(folder, file))),
+      ["notes.txt", "0123456789abcdef.blob.bak"]
+    )
   })
 
   it.skipIf(windowsHost)("records a first run Node could not start as the build's failure, not a defect", () => {

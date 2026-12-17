@@ -39,10 +39,11 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  realpathSync,
+  readlinkSync,
+  type Stats,
   statSync
 } from "node:fs"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { compileCacheFolder } from "./CompileCache.ts"
 
@@ -207,7 +208,8 @@ const privateEntry = (path: string, uid: number, kind: "folder" | "file"): boole
 
 /**
  * The folder `folder` names, by a path with no link in it, where no one but
- * the user `uid` and root can change it or anything above it up to the root:
+ * the user `uid` and root can change it or anything above it up to the root,
+ * or point a link along the way elsewhere (`resolvedThroughOwnLinks`):
  * the folder itself the user's own and writable by no one else
  * (`privateEntry`); each folder above it owned by the user or root, and
  * writable by no one else, but one root owns that is sticky, as `/tmp` is,
@@ -217,18 +219,17 @@ const privateEntry = (path: string, uid: number, kind: "folder" | "file"): boole
  * check and Node's open of the file. None where any of it does not hold, or
  * cannot be looked at.
  */
-export const protectedFolder = (folder: string, uid: number): string | undefined => {
-  let real: string
-  try {
-    real = realpathSync(folder)
-  } catch {
-    return undefined
-  }
-  if (!privateEntry(real, uid, "folder")) return undefined
+export const protectedFolder = (
+  folder: string,
+  uid: number,
+  look: (path: string) => Stats = lstatSync
+): string | undefined => {
+  const real = resolvedThroughOwnLinks(folder, uid, look)
+  if (real === undefined || !privateEntry(real, uid, "folder")) return undefined
   for (let at = dirname(real);; at = dirname(at)) {
     let found
     try {
-      found = lstatSync(at)
+      found = look(at)
     } catch {
       return undefined
     }
@@ -238,6 +239,40 @@ export const protectedFolder = (folder: string, uid: number): string | undefined
     if (!found.isDirectory() || !owned || (othersWrite && !rootSticky)) return undefined
     if (dirname(at) === at) return real
   }
+}
+
+/** The most links a path is followed through, as the system's own limit on a lookup. */
+const mostLinks = 40
+
+/**
+ * The path `folder` names, its links followed one part at a time, each link
+ * looked at itself (`look`, `lstat`), not only its target: none where a link
+ * along it, or along a link's own target, is owned by another account than
+ * the user `uid` or root, who could point it elsewhere, as at a private
+ * folder of the user's that is no cache; or where a part cannot be looked at,
+ * or the links do not end.
+ */
+const resolvedThroughOwnLinks = (folder: string, uid: number, look: (path: string) => Stats): string | undefined => {
+  let pending = resolve(folder).split(sep).filter((part) => part !== "")
+  let at: string = sep
+  let links = 0
+  try {
+    for (let part = pending.shift(); part !== undefined; part = pending.shift()) {
+      const next = join(at, part)
+      const found = look(next)
+      if (!found.isSymbolicLink()) {
+        at = next
+        continue
+      }
+      if ((found.uid !== uid && found.uid !== 0) || (links += 1) > mostLinks) return undefined
+      const target = readlinkSync(next)
+      if (isAbsolute(target)) at = sep
+      pending = [...target.split(sep).filter((piece) => piece !== ""), ...pending]
+    }
+  } catch {
+    return undefined
+  }
+  return at
 }
 
 /** Whether this process may read the file at `path`. */

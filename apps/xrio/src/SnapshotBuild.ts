@@ -25,14 +25,24 @@
  * status 1; its output and Node's are in `<name>.log`, which the command
  * that started it opened. Files of other keys not changed for
  * `keptForDays` are removed, so that old releases' snapshots do not pile
- * up.
+ * up: only files a build makes, by their names (`snapshotFileName`).
  *
  * @module
  */
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import { Console, Effect, Schema } from "effect"
 import { spawnSync } from "node:child_process"
-import { chmodSync, closeSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  closeSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from "node:fs"
 import { dirname, join } from "node:path"
 import { nameOf, protectedFolder, type SnapshotKey, staleLockMs } from "./StartupSnapshot.ts"
 
@@ -107,15 +117,28 @@ const takeLock = Effect.fn("SnapshotBuild.takeLock")(function*(lock: string) {
   return false
 })
 
-/** Removes the files of keys other than `name` in `folder` that have not changed for `keptForDays`. */
+/**
+ * The name of a file a build makes in the snapshots' folder, for a key's name
+ * (`nameOf`, 16 hexadecimal digits): its blob, manifest, log, lock and
+ * `.failed`, and the partial blob and manifest of a build's process. No other
+ * file there is the builds' to remove.
+ */
+export const snapshotFileName = /^[0-9a-f]{16}\.(?:blob|json|log|lock|failed|\d+\.partial|\d+\.json\.partial)$/u
+
+/**
+ * Removes the files of keys other than `name` in `folder` that have not
+ * changed for `keptForDays`: only files a build makes, by their names
+ * (`snapshotFileName`), and only files, never what a link names.
+ */
 const removeOld = Effect.fn("SnapshotBuild.removeOld")(function*(folder: string, name: string) {
   const oldest = Date.now() - keptForDays * 24 * 60 * 60 * 1000
   for (const entry of yield* attempt("list the folder", () => readdirSync(folder))) {
-    if (entry.startsWith(`${name}.`)) continue
+    if (entry.startsWith(`${name}.`) || !snapshotFileName.test(entry)) continue
     const path = join(folder, entry)
     // One another build removed meanwhile is gone either way.
     yield* attempt("remove an old file", () => {
-      if (statSync(path).mtimeMs < oldest) rmSync(path, { force: true })
+      const found = lstatSync(path)
+      if (found.isFile() && found.mtimeMs < oldest) rmSync(path, { force: true })
     }).pipe(Effect.ignore)
   }
 })
@@ -127,7 +150,7 @@ const removeOld = Effect.fn("SnapshotBuild.removeOld")(function*(folder: string,
  */
 const removePartials = Effect.fn("SnapshotBuild.removePartials")(function*(folder: string, name: string) {
   for (const entry of yield* attempt("list the folder", () => readdirSync(folder))) {
-    if (entry.startsWith(`${name}.`) && entry.endsWith(".partial")) {
+    if (entry.startsWith(`${name}.`) && entry.endsWith(".partial") && snapshotFileName.test(entry)) {
       yield* attempt("remove a partial file", () => rmSync(join(folder, entry), { force: true }))
     }
   }
