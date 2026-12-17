@@ -195,6 +195,156 @@ export const forbiddenArticlePage = page(
   "<title>Forbidden, explained</title>"
 )
 
+// A shop's footer, which says what the shop is, as a site's own pages do at their foot.
+const shopFooter = "<footer><p>The shop sells clothes, shoes and bags for every season, from small makers and " +
+  "large ones, and sends them anywhere in the country within three days. Returns are free for a month, by post " +
+  "or in any of our stores, and our help desk answers every day from eight in the morning until ten at night. " +
+  "Members save on every order and hear first about new collections.</p></footer>"
+
+/**
+ * A refusal a site serves with its menus and footer drawn around it, past
+ * thin and leading everywhere in the site, whose title says access was
+ * denied. Written for these tests.
+ */
+export const titledRefusalPage = page(
+  `${siteMenu}<main><h1>You may not see this page</h1><p>If you think this is a mistake, update your browser ` +
+    `and load the page again. Reference: 7.3f9e21.1795</p></main>${siteMenu}${shopFooter}`,
+  "<title>Access Denied - The Shop</title>"
+)
+
+/**
+ * The refusal above with a newsletter's sign-up form in its footer, whose
+ * CAPTCHA the form holds. Written for these tests.
+ */
+export const titledRefusalWithNewsletterPage = page(
+  `${siteMenu}<main><h1>You may not see this page</h1><p>Reference: 7.3f9e21.1795</p></main>${siteMenu}` +
+    `${shopFooter}<form class="newsletter" action="/newsletter"><input name="email"><div class="captcha-box">` +
+    `</div><button>Sign up</button></form>`,
+  "<title>Access Denied - The Shop</title>"
+)
+
+/**
+ * A site's own report, held back with 202 while it is prepared, past thin
+ * and leading everywhere in the site, whose title names automated traffic,
+ * not a refusal. Written for these tests.
+ */
+export const trafficReportPage = page(
+  `${siteMenu}<main><h1>Automated traffic, last week</h1><p>Your export of the automated traffic the shop saw ` +
+    `last week is being prepared. This page fills in once it is ready.</p></main>${siteMenu}${shopFooter}`,
+  "<title>Automated Traffic Report - The Shop</title>"
+)
+
+/**
+ * The same refusal titled "Access is restricted". Written for these tests.
+ */
+export const restrictedRefusalPage = page(
+  `${siteMenu}<main><h1>You may not see this page</h1><p>If you think this is a mistake, update your browser ` +
+    `and load the page again. Reference: 7.3f9e21.1795</p></main>${siteMenu}${shopFooter}`,
+  "<title>Access is restricted - The Shop</title>"
+)
+
+/**
+ * A site's own report, held back with 202 while it is prepared, past thin
+ * and leading everywhere in the site, whose subject is the requests it
+ * forbade. Written for these tests.
+ */
+export const forbiddenReportPage = page(
+  `${siteMenu}<main><h1>Forbidden requests, last week</h1><p>Your export of the requests the shop's rules ` +
+    `turned away last week is being prepared. This page fills in once it is ready.</p></main>${siteMenu}` +
+    shopFooter,
+  "<title>Forbidden Requests Report - The Shop</title>"
+)
+
+/**
+ * The same report, on the responses the shop refused with 403 Forbidden.
+ * Written for these tests.
+ */
+export const forbiddenResponsesReportPage = page(
+  `${siteMenu}<main><h1>Refused responses, last week</h1><p>Your export of the responses the shop's rules ` +
+    `refused last week is being prepared. This page fills in once it is ready.</p></main>${siteMenu}` +
+    shopFooter,
+  "<title>403 Forbidden Responses Report - The Shop</title>"
+)
+
+/**
+ * A report held back with 202 while it is prepared, among the site's menus,
+ * past thin, titled `title`. Written for these tests.
+ */
+export const reportTitled = (title: string) =>
+  page(
+    `${siteMenu}<main><h1>Last week's export</h1><p>Your export of last week's events is being prepared. This ` +
+      `page fills in once it is ready.</p></main>${siteMenu}${shopFooter}`,
+    `<title>${title}</title>`
+  )
+
+/**
+ * The refusal drawn among the site's menus, past thin, titled `title`.
+ * Written for these tests.
+ */
+export const refusalTitled = (title: string) =>
+  page(
+    `${siteMenu}<main><h1>You may not see this page</h1><p>If you think this is a mistake, update your browser ` +
+      `and load the page again. Reference: 7.3f9e21.1795</p></main>${siteMenu}${shopFooter}`,
+    `<title>${title}</title>`
+  )
+
+/**
+ * A page whose body is only a video's player, whose fallback offers the
+ * file to download. Written for these tests.
+ */
+export const videoPage = page(
+  "<video controls src=\"/clip.mp4\">Your browser cannot play this. <a href=\"/clip.mp4\">Download the clip</a>" +
+    "</video>"
+)
+
+/**
+ * A site's own page for members, past thin and leading everywhere in the
+ * site, whose title names no refusal. Written for these tests.
+ */
+export const membersPage = page(
+  `${siteMenu}<main><h1>Members' prices</h1><p>Sign in to see what members pay for each item this week.</p>` +
+    `</main>${siteMenu}${shopFooter}`,
+  "<title>Members - The Shop</title>"
+)
+
+/**
+ * A page whose body is only a frame as large as the page, whose fallback,
+ * for a browser without frames, says the request failed. The frame's
+ * document holds what the page shows. Written for these tests.
+ */
+export const frameOnlyPage = page(
+  "<iframe src=\"/frame\" width=\"100%\" height=\"100%\">The request failed. Incident number 4412-0907</iframe>"
+)
+
+/**
+ * A page whose body is only a frame as large as the page, whose fallback
+ * says something went wrong. Written for these tests.
+ */
+export const frameOnlyErrorPage = page(
+  "<iframe src=\"/report\" width=\"100%\" height=\"100%\">Something went wrong. Open the report in a new tab." +
+    "</iframe>"
+)
+
+/**
+ * A floor plan whose only words are labels a drawing defines once and draws
+ * where its `<use>` elements place them. Written for these tests.
+ */
+export const floorPlanPage = page(
+  "<svg viewBox=\"0 0 200 100\"><defs><text id=\"kitchen\">Kitchen</text><text id=\"hall\">Hall</text></defs>" +
+    "<use href=\"#kitchen\" x=\"10\" y=\"20\"/><use href=\"#hall\" x=\"110\" y=\"20\"/></svg>"
+)
+
+/**
+ * A check a site sends its visitor to, which shows nothing until its script
+ * draws it: a header with the site's logo, unlinked, and an empty place for
+ * the check. Written for these tests.
+ */
+export const emptyCheckPage = page(
+  "<header><a id=\"logo\"><i class=\"icon-logo\"></i></a></header><div id=\"check\"></div><footer></footer>" +
+    "<script>drawCheck()</script>",
+  "<title></title>"
+)
+
 /**
  * A page served with 200 that says only that it failed, with a code to give
  * whoever runs the site, and nothing to follow or fill in. Written for these

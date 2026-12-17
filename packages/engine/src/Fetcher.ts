@@ -1476,6 +1476,19 @@ export const withinScreenshotsLength = (
  */
 export const maxHtmlAnswerBytes: Page.BodyBytes = Page.BodyBytes.make(6 * maxFormatsLength + 1024)
 
+// The types of a document a browser shows as an HTML page, by the type its response names, as Chrome gives it.
+const htmlTypes: ReadonlySet<string> = new Set(["text/html", "application/xhtml+xml"])
+
+/**
+ * `askedFor`, the address a document of `mediaType` is judged as led to
+ * from, when the document is an HTML page, and none otherwise: only an HTML
+ * page says, by its address, why the site led the page to it
+ * (`Verdict.Attempt`'s `askedFor`); a PDF, an image, a drawing, XML or text
+ * does not.
+ */
+const askedForAPage = (mediaType: string, askedFor: string | undefined): string | undefined =>
+  htmlTypes.has(mediaType) ? askedFor : undefined
+
 /**
  * The message of the `InvalidRequest` for a page whose HTML, as the browser
  * built it, is longer than its answer may be (`maxHtmlAnswerBytes`), which
@@ -3732,14 +3745,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       const pdf = Page.showsPdf(navigation)
       const source = { html: pdf ? yield* pdfHtmlOf(navigation, bodies) : html, url: navigation.url }
+      const askedFor = askedForAPage(response.mimeType, inputBegan?.() === true ? undefined : request.url)
       return {
         navigation,
         response,
         pdf,
         drawnSizes,
-        ...yield* keep(
-          inspect(source, inputBegan?.() === true ? undefined : request.url, response, "headless", drawnSizes)
-        )
+        ...yield* keep(inspect(source, askedFor, response, "headless", drawnSizes))
       }
     }
   )
@@ -5215,11 +5227,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * and returned as one, as any block is. A refusal settles the Fetch
    * through `refused` as soon as it is judged, so that a time limit reached
    * as the Playbook learns of it, or as its Session closes, still says what
-   * the site did.
+   * the site did. It is judged as led to from `askedFor`, the address the
+   * Fetch asked for, or none once the caller's own input has begun
+   * (`Verdict.Attempt`'s `askedFor`).
    */
   const attemptHeld = Effect.fn("Fetcher.attemptHeld")(
     function*(
       request: FetchRequest,
+      askedFor: string | undefined,
       held:
         | Option.Option<Page.HeldResponse>
         | Page.NavigationError
@@ -5252,7 +5267,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ? { html, url, rawHtml: served.text }
         : { html, url }
       // `http` Mode lays nothing out, so nothing is drawn.
-      const { verdict, inspected } = yield* keep(inspect(source, request.url, { status, headers }, "http", []))
+      const ledFrom = served._tag === "Page" ? askedForAPage(served.mediaType, askedFor) : undefined
+      const { verdict, inspected } = yield* keep(inspect(source, ledFrom, { status, headers }, "http", []))
       yield* Effect.annotateCurrentSpan({ "fetch.status": status, "fetch.verdict": verdict })
       if (isBlock(verdict)) yield* refused({ url, status, verdict })
       if (served._tag === "NotAPage") {
@@ -5342,7 +5358,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
         return yield* whileSetUp(
           session,
           Effect.raceFirst(
-            attemptHeld(request, Option.some(response), keep, plan.refused),
+            // Led to by the caller's input once it has begun, as `beforeInput` is set when it does.
+            attemptHeld(
+              request,
+              beforeInput === undefined ? request.url : undefined,
+              Option.some(response),
+              keep,
+              plan.refused
+            ),
             browserLost(session, loaded.snapshot)
           )
         ).pipe(
@@ -5446,9 +5469,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
   ) =>
     Effect.fn("Fetcher.heldPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const held = yield* whileSetUp(session, holdIn(request, session, turn, deadline, plan, refused))
-      const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held, keep, plan.refused)).pipe(
-        Effect.onExit((exit) => learn(request, deadline, "http", session, exit))
-      )
+      const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, request.url, held, keep, plan.refused))
+        .pipe(
+          Effect.onExit((exit) => learn(request, deadline, "http", session, exit))
+        )
       return fetched
     })
 
@@ -6214,7 +6238,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const retainedBlock = Effect.fn("Fetcher.retainedBlock")(function*() {
         const { drawnSizes, html, navigation } = retained
         if (navigation.response === undefined) return undefined
-        return yield* judge({ html, url: navigation.url }, request.url, navigation.response, "headless", drawnSizes)
+        const askedFor = askedForAPage(navigation.response.mimeType, request.url)
+        return yield* judge({ html, url: navigation.url }, askedFor, navigation.response, "headless", drawnSizes)
           .pipe(
             Effect.map((verdict) => isBlock(verdict) ? verdict : undefined),
             Effect.orElseSucceed(() => undefined)
@@ -6336,7 +6361,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       const verdict = operationError !== undefined ? "error" : navigation.response === undefined
         ? "timeout"
-        : yield* judge({ html, url }, request.url, navigation.response, "headless", drawnSizes).pipe(
+        : yield* judge(
+          { html, url },
+          askedForAPage(navigation.response.mimeType, request.url),
+          navigation.response,
+          "headless",
+          drawnSizes
+        ).pipe(
           Effect.catch((error) => {
             operationError = recordFailure(error)
             return Effect.succeed("error" as const)

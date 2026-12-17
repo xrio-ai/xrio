@@ -7,6 +7,7 @@ import {
   descendantsOf,
   isElement,
   isHtmlIn,
+  isHtmlInTree,
   isText,
   type Place,
   placeWithin
@@ -14,7 +15,11 @@ import {
 
 /**
  * What a page shows, measured for judging its Verdict. Each measure is general:
- * none recognizes a particular site or anti-bot vendor.
+ * none recognizes a particular site or anti-bot vendor. None reads the
+ * fallback HTML a frame, a page of frames, a plugin, a video or a sound holds
+ * for a browser without them, which a browser that has them never shows: a
+ * page whose body is only a frame shows the frame's document, which a Fetch
+ * does not read, as a page of frames does.
  */
 export const PageSignals = Schema.Struct({
   /** The words of text the whole page shows, in any language. */
@@ -25,10 +30,8 @@ export const PageSignals = Schema.Struct({
    * `<title>` in the document a browser that runs scripts builds, wherever it
    * sits, which a browser shows as the page's name; and its body's text
    * outside scripts, styles, templates and `<noscript>`. Unlike `words`, it
-   * leaves out the fallback HTML's frames, pages of frames, plugins, videos
-   * and sounds hold for a browser without them; every other HTML `<title>`,
-   * which a browser hides; and what a drawing or a formula holds and does not
-   * draw, its `<title>`, `<desc>`, `<metadata>`, `<defs>`, `<annotation>` and
+   * leaves out every other HTML `<title>`, which a browser hides; and what a
+   * drawing or a formula holds and does not draw, its `<title>`, `<desc>`, `<metadata>`, `<defs>`, `<annotation>` and
    * `<annotation-xml>`. The title is looked for in those too, but not in
    * templates or `<noscript>`. Each element is read as the parser placed it,
    * HTML's or a drawing's or a formula's, as the page's DOM does not tell, so
@@ -136,6 +139,41 @@ export const PageSignals = Schema.Struct({
    */
   namesARefusal: Schema.Boolean,
   /**
+   * Whether the page's title, which a browser shows as its name, refuses the
+   * request for it: a whole part of it, between separators (a dash or a dot
+   * with a space on each side, or a pipe however spaced) or the title's ends,
+   * says access to it was denied, restricted or forbidden, as "Access Denied"
+   * or "Access is restricted"; that its visitor or the request was blocked, as
+   * "You have been blocked" or "Request blocked"; or gives the status,
+   * "Forbidden" or "403 Forbidden", "Error" before it or not. A clause before
+   * it that ends in a comma or a colon, as "Sorry," or "Error:", is let be.
+   * So "Access Denied - The Shop" and "The Shop|403 Forbidden" refuse. A site
+   * names a page so when it serves it in place of the one asked for, whatever
+   * menus it draws around it. Not such words inside a longer name, as "Access
+   * Denied Events Report", "403 Forbidden Responses Report" or "403
+   * Forbidden: Responses Report", since a colon leads on to what the page is
+   * about; nor unusual or automated traffic, which a site's own report names,
+   * nor what else is restricted, as "Why parking is restricted downtown". Its
+   * limit: a site's own page whose title is such words alone, as an article
+   * titled "Access Denied" may be, is read as refusing too.
+   */
+  titleRefusesAccess: Schema.Boolean,
+  /**
+   * Whether the page plays a video or a sound that a reader can play, or that
+   * plays itself: an HTML `<video>`, or an `<audio>` with `controls` or
+   * `autoplay`, that is in no element with the `hidden` attribute and has a
+   * source, as a browser chooses it: its own `src` when it has one, not blank,
+   * and otherwise a `<source>` in it with one. A player whose `src` is blank,
+   * which its script fills in, plays nothing until the script runs, whatever
+   * its `<source>` elements say; and a sound with neither, as a notification's,
+   * plays only when a script plays it. Such a player is the page's content
+   * however few words it shows, while what it holds for a browser without it
+   * is left out, as any fallback is. Not an `<embed>`, an `<object>` or a
+   * frame, which may hold another document that a Fetch does not read. Read
+   * from the HTML alone, so a player a style hides counts too.
+   */
+  playsMedia: Schema.Boolean,
+  /**
    * Whether the page states that it was refused with status 403, and names
    * no other status. One text node it shows, its title's included, outside
    * a heading (`<h1>` to `<h6>`, or an element whose `role` attribute holds
@@ -160,7 +198,8 @@ export const PageSignals = Schema.Struct({
    *   403" or over "The server answered with error 403.", since the count of
    *   such numbers then finds two.
    * - Text a browser does not draw but that no `hidden` attribute hides, as
-   *   a frame's fallback, is read as shown, and a field's value is not read.
+   *   a drawing's description, is read as shown, and a field's value is not
+   *   read.
    */
   statesItIsForbidden: Schema.Boolean,
   /**
@@ -175,7 +214,7 @@ export const PageSignals = Schema.Struct({
    *   the next, the title's included.
    * - A page that quotes a phrase, or mentions it, is read as saying it.
    * - Text a browser does not draw but that no `hidden` attribute hides, as a
-   *   frame's fallback or a drawing's description, is read as shown.
+   *   drawing's description, is read as shown.
    * - English only: a page that says it failed in other words, or in another
    *   language, names none.
    */
@@ -196,13 +235,47 @@ const segmenter = new Intl.Segmenter("und", { granularity: "word" })
 const unshown: ReadonlySet<string> = new Set([...notContentNames, "noscript"])
 
 /**
+ * Whether `node` is a fallback's content: what an HTML frame, page of frames,
+ * plugin, video or sound holds for a browser without them (`fallbackNames`),
+ * not a formula's element of the same name. The element itself is not, so
+ * that a frame's address is still read; nor is a `<title>` there, which may be
+ * the page's, as a browser takes it from anywhere in its document.
+ */
+const inAFallback = (node: Node): boolean => {
+  const parent = node.parentNode
+  return parent !== null && isElement(parent) && fallbackNames.has(parent.localName) &&
+    !(isElement(node) && node.localName === "title") && isHtmlInTree(parent)
+}
+
+/** Whether `element` plays a video or a sound, as `PageSignals.playsMedia` reads it. */
+const playsMedia = (element: Element): boolean =>
+  (element.localName === "video" ||
+    (element.localName === "audio" && (element.hasAttribute("controls") || element.hasAttribute("autoplay")))) &&
+  hasASource(element) && element.closest("[hidden]") === null && isHtmlInTree(element)
+
+/**
+ * Whether `player` has something to play, as a browser chooses it: its own
+ * `src` when it has one, which a blank one leaves with nothing, whatever its
+ * `<source>` elements say; otherwise a `<source>` whose `src` is not blank. A
+ * player shipped with a blank source, which its script fills in, plays
+ * nothing until the script runs.
+ */
+const hasASource = (player: Element): boolean => {
+  if (player.hasAttribute("src")) return namesASource(player)
+  return childrenOf(player).some((child) => isElement(child) && child.localName === "source" && namesASource(child))
+}
+
+/** Whether `element`'s `src` is not blank. */
+const namesASource = (element: Element): boolean => (element.getAttribute("src") ?? "").trim() !== ""
+
+/**
  * The nodes under `root` that a page shows, in document order: each node is
  * looked at once, and an element whose content the page never shows is
- * skipped with all under it, so that the walk grows with the page's size,
- * whatever its depth.
+ * skipped with all under it, as is a fallback's content (`inAFallback`), so
+ * that the walk grows with the page's size, whatever its depth.
  */
 const shownUnder = (root: Node): Array<Node> =>
-  descendantsOf(root, (node) => isElement(node) && unshown.has(node.localName))
+  descendantsOf(root, (node) => (isElement(node) && unshown.has(node.localName)) || inAFallback(node))
 
 const wordsIn = (root: Node): number => {
   let words = 0
@@ -519,6 +592,33 @@ const refusalPhrases = new RegExp(
   ].join("|") + ")\\b"
 )
 
+// What separates a title's parts, as a page's name from its site's: a dash
+// or a dot with a space on each side, or a pipe, however it is spaced. Not a
+// colon, after which a title goes on to say what the page is about.
+const titleSeparator = /\s+[-\u2013\u2014\u00b7\u2022]\s+|\s*\|\s*/u
+
+// A part of a title that refuses the request for the page it names, the
+// whole part: access denied, restricted or forbidden, the visitor or the
+// request blocked, or the status, "Forbidden" or "403 Forbidden", "Error"
+// before it or not; a clause before it that ends in a comma or a colon, as
+// "Sorry," or "Error:", and an exclamation mark or a full stop after it, or
+// not. Not such words inside a longer name, as a report on denied access, on
+// forbidden requests or on 403 Forbidden responses is titled, nor traffic or
+// what else is restricted, which a site's own pages name.
+const titleRefusal = new RegExp(
+  "^(?:[^,:]*[,:] )?(?:" + [
+    "access (?:to (?:this|the) (?:page|site|website) )?(?:is |was |has been )?(?:denied|restricted|forbidden)",
+    "(?:you have|you've|has) been blocked",
+    "(?:the |your )?request (?:was |has been )?blocked",
+    "(?:error )?(?:403 )?forbidden"
+  ].join("|") + ")[.!]*$",
+  "u"
+)
+
+/** Whether a part of `title`, read as `statedTextOf` reads text, is a refusal of the request (`titleRefusal`). */
+const refusesAccess = (title: string): boolean =>
+  title.split(titleSeparator).some((part) => titleRefusal.test(part.trim()))
+
 // The elements a page marks as headings: HTML's, and any other whose `role`
 // attribute holds the word "heading", in any case. That is wider than what
 // assistive technology reads as a heading, which takes the first role it
@@ -560,8 +660,10 @@ const errorPhraseEnds = new RegExp(errorPhraseList.map((phrase) => phrase.slice(
  * element with all under it.
  */
 const unhiddenTextsUnder = (root: Node): Array<Text> =>
-  descendantsOf(root, (node) => isElement(node) && (unshown.has(node.localName) || node.hasAttribute("hidden")))
-    .filter(isText)
+  descendantsOf(
+    root,
+    (node) => (isElement(node) && (unshown.has(node.localName) || node.hasAttribute("hidden"))) || inAFallback(node)
+  ).filter(isText)
 
 /**
  * The text nodes a page shows its reader, from a walk with `readsShown`
@@ -642,6 +744,7 @@ export const signalsOf = (document: Document): PageSignals => {
   // holds it is walked for what the `hidden` attribute hides, in the one walk.
   const holdsBotPhrase = botSuspicionAnywhere.test(text)
   const pageText = pageTextOf(document, body, { readsShown: holdsBotPhrase })
+  const title = pageText.title === undefined ? [] : childrenOf(pageText.title).filter(isText)
   return {
     words: wordsIn(body),
     characters: charactersOf(pageText),
@@ -649,6 +752,7 @@ export const signalsOf = (document: Document): PageSignals => {
     refreshAfter: refreshAfterOf(elements),
     // An input's type is matched in any case, but with nothing around it: a
     // browser makes `type=" password "` a text field.
+    playsMedia: elements.some(playsMedia),
     passwordField: elements.some((element) =>
       element.localName === "input" && element.getAttribute("type")?.toLowerCase() === "password"
     ),
@@ -661,6 +765,7 @@ export const signalsOf = (document: Document): PageSignals => {
     namesAProtection: protectionPhrase.test(text),
     suspectsABot: holdsBotPhrase && suspectsABotIn(shownTextsOf(pageText)),
     namesARefusal: refusalPhrases.test(text),
+    titleRefusesAccess: refusesAccess(statedTextOf(title)),
     // The nodes are read only when the page's text holds 403, as every statement does.
     statesItIsForbidden: text.includes("403") && statesItIsForbiddenIn(unhiddenTextsUnder(document)),
     // Text nodes are read with a space between them, so a word in the

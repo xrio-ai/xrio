@@ -525,6 +525,21 @@ export const site = makeTextSite({
   "/held-text": { status: 200, type: "text/plain; charset=utf-8", body: "The Danube & the Rhine\n" },
   "/held-image": { status: 200, type: "image/png", body: onePixel },
   "/report.pdf": { status: 200, type: "application/pdf", body: report },
+  // The report, an image, a badge drawn as SVG and a short text, each at an address whose query's name names a check
+  // for bots, which redirects lead to.
+  "/report.pdf?bot_check=1": { status: 200, type: "application/pdf", body: report },
+  "/to-report-named": { status: 302, body: "", headers: { location: "/report.pdf?bot_check=1" } },
+  "/badge.svg?bot_check=1": {
+    status: 200,
+    type: "image/svg+xml",
+    body:
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"80\" height=\"20\"><text x=\"4\" y=\"14\">Online</text></svg>"
+  },
+  "/to-badge-named": { status: 302, body: "", headers: { location: "/badge.svg?bot_check=1" } },
+  "/report.txt?bot_check=1": { status: 200, type: "text/plain; charset=utf-8", body: "Status: online\n" },
+  "/to-text-named": { status: 302, body: "", headers: { location: "/report.txt?bot_check=1" } },
+  "/held-image?captcha_id=7": { status: 200, type: "image/png", body: onePixel },
+  "/to-image-named": { status: 302, body: "", headers: { location: "/held-image?captcha_id=7" } },
   // A page whose links lead to the PDF Chrome shows, and to the same PDF sent as one it saves.
   "/to-report": html(
     200,

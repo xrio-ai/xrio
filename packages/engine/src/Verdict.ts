@@ -22,6 +22,9 @@ export type Attempt =
      * input has begun, as its first action that sends input, a click, typing,
      * a scroll or a script, begins it, a `wait` sending none: a document the
      * caller led the page to says nothing of why the site sent it there.
+     * Absent too for a document that is no HTML page, as a PDF, an image, a
+     * drawing, XML or text: a site sends a visitor it checks to a page, and
+     * the address of any other document says nothing of a check.
      */
     readonly askedFor: string | undefined
     readonly status: number
@@ -122,25 +125,83 @@ const namesAPlace = (value: string, address: string, askedFor: string): boolean 
 }
 
 /**
- * The words of `address`'s query, in lower case, with which a site says why it
- * sent its visitor there from `askedFor`: each name, and each value that names
- * no place, of each parameter `askedFor` did not already have with that same
- * name and value, split at every character that is not an ASCII letter or
- * digit, and where a lowercase letter meets a capital. A parameter the address
- * asked for had is carried over, as a search's own terms are, and not a
- * reason. A value that names a place, as the page to return to after signing
- * in (`namesAPlace`), may hold the words of the page asked for, and is not a
+ * The parameters of `address`'s query that `askedFor` did not already have
+ * with that same name and value. One the address asked for had is carried
+ * over, as a search's own terms are, and says nothing of why the site sent
+ * its visitor on.
+ */
+const newParametersOf = (address: string, askedFor: string): ReadonlyArray<readonly [string, string]> => {
+  const asked = parametersOf(askedFor)
+  return parametersOf(address).filter(([name, value]) =>
+    !asked.some(([askedName, askedValue]) => askedName === name && askedValue === value)
+  )
+}
+
+/**
+ * The words of `parts`, in lower case, split at every character that is not
+ * an ASCII letter or digit, and where a lowercase letter meets a capital.
+ */
+const wordsOf = (parts: ReadonlyArray<string>): ReadonlyArray<string> =>
+  parts.join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter((word) => word !== "")
+
+/**
+ * The words of `address`'s query with which a site says why it sent its
+ * visitor there from `askedFor` (`wordsOf`): each name, and each value that
+ * names no place, of each of its new parameters (`newParametersOf`). A value
+ * that names a place, as the page to return to after signing in
+ * (`namesAPlace`), may hold the words of the page asked for, and is not a
  * reason. The host and the path are not read: a page's own title lives there,
  * as an article's slug.
  */
-const reasonWordsOf = (address: string, askedFor: string): ReadonlyArray<string> => {
-  const asked = parametersOf(askedFor)
-  const parts = parametersOf(address)
-    .filter(([name, value]) => !asked.some(([askedName, askedValue]) => askedName === name && askedValue === value))
-    .flatMap(([name, value]) => namesAPlace(value, address, askedFor) ? [name] : [name, value])
-  return parts.join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter((word) =>
-    word !== ""
+const reasonWordsOf = (address: string, askedFor: string): ReadonlyArray<string> =>
+  wordsOf(
+    newParametersOf(address, askedFor).flatMap(([name, value]) =>
+      namesAPlace(value, address, askedFor) ? [name] : [name, value]
+    )
   )
+
+/**
+ * The names of `address`'s parameters that `askedFor` had no parameter of,
+ * whatever its value: a site names its own parameters, where a value may be
+ * anything, as a search's terms moved from the path into the query,
+ * `/search/robot` to `/search?q=robot`, are; and a name the address asked
+ * for had already, its value only written anew, as `?bot=true` to `?bot=1`,
+ * is carried over.
+ */
+const newNamesOf = (address: string, askedFor: string): ReadonlyArray<string> => {
+  const asked = new Set(parametersOf(askedFor).map(([name]) => name))
+  return parametersOf(address).map(([name]) => name).filter((name) => !asked.has(name))
+}
+
+// Words that, beside a word for bots, name a check of the visitor, as in
+// "bot_check", "botDetection" or "robot_verify". A word for bots alone names
+// no check: "bot_id" names the bot a page is about, and "is_bot" what a site
+// concluded of its visitor, which it may pass to its own pages too.
+const checkWords: ReadonlySet<string> = new Set([
+  "check",
+  "checks",
+  "detect",
+  "detection",
+  "verify",
+  "verification",
+  "challenge"
+])
+
+/**
+ * Which check a parameter's name names (`wordsOf`): `captcha` when a word
+ * of it ends in "captcha", as `captcha_type` or `recaptchaToken`; `check`
+ * when it pairs a word for bots, "bot", "bots", "robot", "robots" or
+ * "antibot", with a word for a check (`checkWords`), apart or run together,
+ * as `bot_check` or `botcheck`; none otherwise.
+ */
+const checkNamedBy = (name: string): "captcha" | "check" | undefined => {
+  const words = wordsOf([name])
+  if (words.some((word) => word.endsWith("captcha"))) return "captcha"
+  const pairs = words.some((word) => botCheckWords.has(word)) && words.some((word) => checkWords.has(word))
+  const runTogether = words.some((word) =>
+    [...botCheckWords].some((bot) => word.startsWith(bot) && checkWords.has(word.slice(bot.length)))
+  )
+  return pairs || runTogether ? "check" : undefined
 }
 
 /** Whether two addresses name the same document, whatever their fragments. */
@@ -153,15 +214,46 @@ const sameDocument = (one: string, other: string): boolean => {
 }
 
 /**
+ * The address the site led the page to from the one asked for, with no input
+ * of the caller's, when it is another document; none for any other page.
+ */
+const ledOnFrom = ({ askedFor, url }: Loaded): string | undefined =>
+  askedFor === undefined || sameDocument(url, askedFor) ? undefined : askedFor
+
+/**
  * Whether the page is a sign-in page a site sent its visitor to as a bot: it
  * has a password field, as a sign-in form has; the site led the page asked
- * for to it, with no input of the caller's, so that it is at another
- * address; and that address's query says it was sent there for a check for
- * bots (`reasonWordsOf`, `namesABotCheck`).
+ * for to it (`ledOnFrom`); and its address's query says it was sent there for
+ * a check for bots (`reasonWordsOf`, `namesABotCheck`).
  */
-const sentToSignInAsABot = ({ askedFor, signals, url }: Loaded): boolean =>
-  askedFor !== undefined && signals.passwordField && !sameDocument(url, askedFor) &&
-  reasonWordsOf(url, askedFor).some(namesABotCheck)
+const sentToSignInAsABot = (attempt: Loaded): boolean => {
+  const from = ledOnFrom(attempt)
+  return attempt.signals.passwordField && from !== undefined && reasonWordsOf(attempt.url, from).some(namesABotCheck)
+}
+
+/**
+ * The check a site sent its visitor to as a bot, when the page is one: the
+ * site led the page asked for to it (`ledOnFrom`); the name of a parameter of
+ * its address that the address asked for had none of (`newNamesOf`) names a
+ * check (`checkNamedBy`), as `captcha_type` or `bot_check` does; and it shows
+ * next to nothing, thin and leading nowhere, with no password field, as a
+ * check that draws itself in a frame or once its script runs does. Values are
+ * not read, unlike a sign-in page's: without a password field to say the page
+ * asks for more than a search does, a search's own terms would be read as the
+ * reason. A 401 that asks for HTTP authentication only asks for credentials.
+ * `captcha` when the page is named for a CAPTCHA, or such a name names one,
+ * and otherwise `challenge`, since the site sent its visitor there to be
+ * checked; none for any other page.
+ */
+const botCheckSentTo = (attempt: Loaded): Verdict | undefined => {
+  const { signals } = attempt
+  const from = ledOnFrom(attempt)
+  if (from === undefined || !isThin(signals) || !leadsNowhereIn(signals) || signals.passwordField) return undefined
+  if (asksOnlyForCredentials(attempt)) return undefined
+  const checks = newNamesOf(attempt.url, from).map(checkNamedBy)
+  if (!checks.some((check) => check !== undefined)) return undefined
+  return signals.captcha || checks.includes("captcha") ? "captcha" : "challenge"
+}
 
 /**
  * Whether the page stands in place of the site's own, in any of the four
@@ -174,7 +266,9 @@ const standsInForTheSite = (attempt: Loaded): boolean => {
   const saysSo = signals.namesACheck || signals.namesARefusal
   if (asksOnlyForCredentials(attempt)) return false
   if (refusals.has(status) && thin) return true
-  if (!leadsNowhere || signals.passwordField) return false
+  if (signals.passwordField) return false
+  if (refusals.has(status) && signals.titleRefusesAccess) return true
+  if (!leadsNowhere) return false
   if (signals.suspectsABot || signals.statesItIsForbidden) return true
   return refusals.has(status) ? saysSo || signals.captcha : thin && (saysSo || signals.namesAProtection)
 }
@@ -194,10 +288,17 @@ const readsAsACheck = ({ signals }: Loaded): boolean =>
 const saysOnlyThatItFailed = ({ signals, status }: Loaded): boolean =>
   status >= 200 && status < 300 && isThin(signals) && signals.links === 0 && !signals.form && signals.namesAnError
 
-/** Which block a page served in place of the site's is, by the signs on it. */
+/**
+ * Which block a page served in place of the site's is, by the signs on it. A
+ * CAPTCHA named in the HTML of a page past thin that leads on into the site,
+ * as a refusal titled so among the site's menus does, may be any of its
+ * forms', as a newsletter's sign-up, and so tells the kind only on a page
+ * that is thin or leads nowhere; one drawn over the page is read before this
+ * (`drawsACaptcha`).
+ */
 const blockOf = (attempt: Loaded): Verdict => {
   const { refreshHeaderAfter, signals } = attempt
-  if (signals.captcha) return "captcha"
+  if (signals.captcha && (isThin(signals) || leadsNowhereIn(signals))) return "captcha"
   const delays = [signals.refreshAfter, refreshHeaderAfter].filter((delay) => delay !== undefined)
   if (readsAsACheck(attempt) || delays.some((delay) => delay <= challengeRefresh)) return "challenge"
   return "blocked"
@@ -225,7 +326,11 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   sites hold a page back while a check in the browser runs, and the page is
  *   thin; or, past thin, it leads nowhere in the site and also shows a
  *   CAPTCHA or says it is a check of its visitor or a refusal of access. A
- *   site's own long page about a refusal does neither.
+ *   site's own long page about a refusal does neither. Or, at any length and
+ *   with any links, its title says access was refused, as "Access Denied"
+ *   does (`PageSignals.titleRefusesAccess`): a site may draw its menus and
+ *   footer around such a refusal, but names a page so only in place of the
+ *   one asked for.
  * - With any other status, the page is thin, leads nowhere, and says it is a
  *   check of its visitor or a refusal of access, or only that a service
  *   powers and protects it, as such a check says of itself while it runs.
@@ -283,6 +388,33 @@ const blockOf = (attempt: Loaded): Verdict => {
  * is not read so; and a sign-in page that asks for its password on a later
  * step, with no password field in the document read, is not either.
  *
+ * A page the site sent its visitor to for a check that shows next to nothing
+ * is the check, whatever its status: at an address the site led the page
+ * asked for to, before any input of the caller's, the name of a parameter the
+ * address asked for had none of, whatever its value, names a check, split
+ * into words as a sign-in page's reason is. A name names one when a word of
+ * it ends in "captcha", as `captcha_type` or `recaptchaToken`, or when it
+ * pairs a word for bots, "bot", "bots", "robot", "robots" or "antibot", with
+ * "check", "checks", "detect", "detection", "verify", "verification" or
+ * "challenge", apart or run together, as `bot_check`, `botDetection` or
+ * `botcheck`. A word for bots alone names none: `bot_id` names the bot a page
+ * is about, and `is_bot` what a site concluded of its visitor, which it may
+ * pass to its own pages too. A value written anew, as `?bot=true` to
+ * `?bot=1`, is no reason either. And the page is an HTML page, thin, leading
+ * nowhere, with no password field, as a check that draws itself in a frame
+ * or once its script runs is. Only names are read, not values: with no
+ * password field to set it apart, a search's terms moved into the query, as
+ * `/search/robot` to `/search?q=robot`, would read as a reason. Any other
+ * document, as a PDF, an image, a drawing, XML or text, is never read so,
+ * however its address reads (`Attempt`'s `askedFor`), and a 401 that asks
+ * for HTTP authentication is no such check. It is `captcha` when it is named
+ * for a CAPTCHA or that name names one, and `challenge` otherwise. Its
+ * limits: a parameter a site names so for another reason, on a thin page
+ * that leads nowhere reached by a redirect, is read as a check too; and a
+ * check that gives its reason only in a value, as `?from=bot-detection` does,
+ * only in its path, or only by a word for bots, as `?is_bot=1`, is not read
+ * so.
+ *
  * In each of these ways, a 401 that asks for HTTP authentication, or whose
  * page has a password field, as a sign-in page has, only asks for
  * credentials, and is no block, whatever it says. A CAPTCHA drawn over a
@@ -290,7 +422,12 @@ const blockOf = (attempt: Loaded): Verdict => {
  * other, since that rule comes first.
  *
  * Signs on the page then tell which kind: a CAPTCHA, a check that says so or
- * sends itself elsewhere soon, or a plain refusal. Saying only that a service
+ * sends itself elsewhere soon, or a plain refusal. A CAPTCHA named in the
+ * HTML of a page past thin that leads on into the site, as a refusal titled
+ * so among the site's menus is, tells the kind of none, since it may be one
+ * of the site's own forms', as a newsletter's sign-up: such a refusal is
+ * `blocked`, or `challenge` when it says it checks its visitor or sends itself
+ * elsewhere within 30 seconds. Saying only that a service
  * powers and protects it makes a page a check only when it is thin and leads
  * nowhere, since a site's own page may say so in its footer. The signs alone
  * decide nothing, since ordinary pages have them too: a sign-in page with an
@@ -310,6 +447,12 @@ const blockOf = (attempt: Loaded): Verdict => {
  * that tells its reader what to do if something went wrong. Its other limits
  * are `PageSignals.namesAnError`'s.
  *
+ * A page whose body shows no words, and plays no video or sound
+ * (`PageSignals.playsMedia`), is `empty`. A page whose body is only a frame
+ * shows none of its own, as a page of frames does, whatever fallback the
+ * frame holds for a browser without frames: the frame's document, which may
+ * be the site's page or a refusal, is not read.
+ *
  * Every other page with content is `ok`, its status returned with it.
  */
 export const judge = (attempt: Attempt): Verdict => {
@@ -317,8 +460,10 @@ export const judge = (attempt: Attempt): Verdict => {
   if (attempt._tag === "TimedOut") return "timeout"
   if (drawsACaptcha(attempt.captchasDrawn ?? [])) return "captcha"
   if (sentToSignInAsABot(attempt)) return "blocked"
+  const check = botCheckSentTo(attempt)
+  if (check !== undefined) return check
   if (standsInForTheSite(attempt)) return blockOf(attempt)
   if (saysOnlyThatItFailed(attempt)) return "error"
-  if (attempt.signals.words === 0) return "empty"
+  if (attempt.signals.words === 0 && !attempt.signals.playsMedia) return "empty"
   return "ok"
 }

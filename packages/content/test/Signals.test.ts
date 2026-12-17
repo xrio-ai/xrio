@@ -34,6 +34,8 @@ describe("Content.inspect", () => {
         namesAProtection: false,
         suspectsABot: false,
         namesARefusal: false,
+        titleRefusesAccess: false,
+        playsMedia: false,
         statesItIsForbidden: false,
         namesAnError: false
       })
@@ -277,6 +279,97 @@ describe("Content.inspect", () => {
       )
     }))
 
+  it.effect("counts no words in the fallback a frame, a page of frames, a plugin, a video or a sound holds, which a browser that has them never shows", () =>
+    Effect.gen(function*() {
+      // A page whose body is only a frame shows the frame's document, which a Fetch does not load, as a page of frames
+      // does.
+      const frame = `<iframe src="/frame" width="100%" height="100%">The request failed. Incident 4412</iframe>`
+      assert.strictEqual((yield* inspect(`<body>${frame}</body>`)).words, 0)
+      for (
+        const element of [
+          frame,
+          `<embed src="/a"><noembed>Install the plugin</noembed>`,
+          `<video src="/a.mp4">Your browser cannot play this</video>`,
+          `<audio src="/a.mp3">Your browser cannot play this</audio>`,
+          `<noframes>View this site without frames</noframes>`
+        ]
+      ) {
+        assert.strictEqual((yield* inspect(`<body><p>Rivers run to the sea.</p>${element}</body>`)).words, 5, element)
+      }
+    }))
+
+  it.effect("reads nothing a fallback says, nor its links or forms, but still the address of a frame", () =>
+    Effect.gen(function*() {
+      for (
+        const fallback of [
+          `<iframe src="/report">Something went wrong. Access denied.</iframe>`,
+          `<video src="/a.mp4"><p>Something went wrong. Access denied. Our systems think you are a bot.</p>` +
+          `<p>Status: 403</p><a href="/a.mp4">Download</a><form><input type="password"></form></video>`
+        ]
+      ) {
+        const signals = yield* inspect(`<body>${fallback}</body>`)
+        assert.deepStrictEqual(
+          [
+            signals.words,
+            signals.links,
+            signals.form,
+            signals.passwordField,
+            signals.namesAnError,
+            signals.namesARefusal,
+            signals.suspectsABot,
+            signals.statesItIsForbidden
+          ],
+          [0, 0, false, false, false, false, false, false],
+          fallback
+        )
+      }
+      assert.isTrue((yield* inspect(`<body><iframe src="/captcha/frame">Loading</iframe></body>`)).captcha)
+    }))
+
+  it.effect("notices a page that plays a video, or a sound a reader can play or that plays itself, but not a frame, a plugin, a hidden player or one with nothing to play", () =>
+    Effect.gen(function*() {
+      for (
+        const player of [
+          `<video controls src="/clip.mp4">Download the clip</video>`,
+          `<video><source src="/clip.webm" type="video/webm"></video>`,
+          `<audio controls src="/talk.mp3"></audio>`,
+          `<audio autoplay src="/talk.mp3"></audio>`
+        ]
+      ) {
+        const signals = yield* inspect(`<body>${player}</body>`)
+        assert.deepStrictEqual([signals.playsMedia, signals.words], [true, 0], player)
+      }
+      for (
+        const other of [
+          `<iframe src="/clip"></iframe>`,
+          `<embed src="/clip.swf">`,
+          `<object data="/clip.html"></object>`,
+          `<video controls></video>`,
+          // A blank source, which a script fills in, plays nothing until it runs.
+          `<video controls src=""></video>`,
+          `<video controls src=" "></video>`,
+          `<audio controls><source src="" type="audio/mpeg"></audio>`,
+          // A blank `src` of its own leaves a player nothing to play, whatever its sources say, as a browser reads it.
+          `<video controls src=""><source src="/clip.mp4"></video>`,
+          // A sound a reader cannot play and that does not play itself, as a notification's, or a hidden player.
+          `<audio src="/ding.mp3"></audio>`,
+          `<audio><source src="/ding.mp3"></audio>`,
+          `<div hidden><video controls src="/clip.mp4"></video></div>`,
+          `<audio controls hidden src="/talk.mp3"></audio>`,
+          `<math><video src="/clip.mp4"></video></math>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(`<body>${other}</body>`)).playsMedia, other)
+      }
+    }))
+
+  it.effect("counts the words a drawing draws through <use>, from its definitions", () =>
+    Effect.gen(function*() {
+      const plan = `<svg><defs><text id="kitchen">Kitchen</text><text id="hall">Hall</text></defs>` +
+        `<use href="#kitchen"/><use href="#hall"/></svg>`
+      assert.strictEqual((yield* inspect(`<body>${plan}</body>`)).words, 2)
+    }))
+
   it.effect("sees an article as many words, and an empty shell as none", () =>
     Effect.gen(function*() {
       assert.isAbove((yield* inspect(Pages.article)).words, 150)
@@ -419,6 +512,60 @@ describe("Content.inspect", () => {
         const signals = yield* inspect(page)
         assert.isTrue(signals.namesARefusal, page)
         assert.isFalse(signals.namesACheck, page)
+      }
+    }))
+
+  it.effect("notices a page whose title says its visitor's access was refused, and no other", () =>
+    Effect.gen(function*() {
+      for (
+        const title of [
+          "Access Denied - The Shop",
+          "403 Forbidden",
+          "You have been blocked",
+          "Access restricted",
+          "Access is restricted",
+          "Access is denied",
+          "Access forbidden",
+          "Forbidden",
+          "Forbidden - The Shop",
+          "Forbidden!",
+          "403 Forbidden - The Shop",
+          "Error 403 Forbidden",
+          "The Shop | 403 Forbidden",
+          "The Shop|403 Forbidden",
+          "Sorry, you have been blocked",
+          "Error: Access Denied"
+        ]
+      ) {
+        assert.isTrue(
+          (yield* inspect(`<head><title>${title}</title></head><body><p>Hello.</p></body>`)).titleRefusesAccess,
+          title
+        )
+      }
+      // Said in the body alone, or a title that names no refusal.
+      for (
+        const page of [
+          `<head><title>The Shop</title></head><body><p>Access denied.</p></body>`,
+          `<head><title>Members - The Shop</title></head><body><p>Hello.</p></body>`,
+          `<body><p>Access denied.</p></body>`,
+          // Traffic, or a subject that is restricted, which a site's own page may be titled for.
+          `<head><title>Automated Traffic Report</title></head><body><p>Hello.</p></body>`,
+          `<head><title>Unusual activity on your card</title></head><body><p>Hello.</p></body>`,
+          `<head><title>Why parking is restricted downtown</title></head><body><p>Hello.</p></body>`,
+          // The word "forbidden" as a page's subject.
+          `<head><title>Forbidden Requests Report</title></head><body><p>Hello.</p></body>`,
+          `<head><title>Forbidden URLs Report</title></head><body><p>Hello.</p></body>`,
+          `<head><title>403 Forbidden Responses Report</title></head><body><p>Hello.</p></body>`,
+          `<head><title>Counting 403 Forbidden answers</title></head><body><p>Hello.</p></body>`,
+          // The words inside a longer name, or before a colon that leads on to what the page is about.
+          `<head><title>Access Denied Events Report</title></head><body><p>Hello.</p></body>`,
+          `<head><title>403 Forbidden: Responses Report</title></head><body><p>Hello.</p></body>`,
+          `<head><title>Request blocked: how our filters work</title></head><body><p>Hello.</p></body>`,
+          `<head><title>The forbidden city</title></head><body><p>Hello.</p></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isFalse(signals.titleRefusesAccess, page)
       }
     }))
 

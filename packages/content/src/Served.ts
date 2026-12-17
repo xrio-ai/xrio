@@ -38,6 +38,11 @@ const forbidsSniffing = (headers: ReadonlyArray<Header>) =>
 export type Served =
   | {
     readonly _tag: "Page"
+    /**
+     * The media type the body was read as, its essence, sniffed where its
+     * headers name none: as `text/html`, `image/svg+xml` or `text/plain`.
+     */
+    readonly mediaType: string
     /** The body as text, decoded as `readServed` says. */
     readonly text: string
     /**
@@ -713,6 +718,7 @@ export const readServed = (response: ServedResponse): Served => {
   const isDocument = isMarkup || (kind === "xml" && isRenderedXml(text))
   return {
     _tag: "Page",
+    mediaType: essence,
     text,
     html: isDocument
       ? text
