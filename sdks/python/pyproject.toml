@@ -2,7 +2,7 @@
 [project]
 name = "xrio"
 # Every package of Xrio shares one version, released together.
-version = "0.2.0"
+version = "0.3.0"
 description = "A client of the Xrio Engine's REST API: Fetch, Search, Map, Batch and Crawl jobs, the Engine's health, and a Site's Playbook"
 readme = "README.md"
 license = "MIT"
