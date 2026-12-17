@@ -2079,14 +2079,25 @@ const searchNamingNone = (fields: Partial<ConstructorParameters<typeof SearchReq
 
 /**
  * One Searcher for every Search, as the Engine has, made as `settings`
- * say, whose backends' sites refuse every page while `refused` holds
- * them, and otherwise answer with 10 results; and, for each Search, the
- * backend that answered and the backends its Fetches asked, in order.
+ * say, whose Fetch answers each page of a backend with `answer` of it, as
+ * `fetchOnBackends` takes it, after letting other fibers run while
+ * `interleaved` says so, so that Searches run at once overlap; and, for each
+ * Search, the backend that answered and the backends its Fetches asked, in
+ * order.
  */
-const searcherKept = (refused: Set<SearchBackendName>, settings?: Searcher.SearcherSettings) =>
+const searcherKept = (
+  answer: (backend: SearchBackendName) => ReturnType<Parameters<typeof fetchOnBackends>[0]>,
+  { interleaved = () => false, settings }: {
+    readonly interleaved?: () => boolean
+    readonly settings?: Searcher.SearcherSettings
+  } = {}
+) =>
   Effect.gen(function*() {
-    const { fetch, fetched } = fetchOnBackends((backend) => refused.has(backend) ? refusal("Refused") : 10)
-    const searcher = yield* Searcher.make(fetch, settings)
+    const { fetch, fetched } = fetchOnBackends(answer)
+    const searcher = yield* Searcher.make(
+      (request, options) => Effect.andThen(interleaved() ? Effect.yieldNow : Effect.void, fetch(request, options)),
+      settings
+    )
     const asked = (request: SearchRequest = searchNamingNone()) =>
       Effect.gen(function*() {
         const from = fetched.length
@@ -2103,6 +2114,10 @@ const searcherKept = (refused: Set<SearchBackendName>, settings?: Searcher.Searc
  * A Search that fell from the Engine's first backend, its page as sent and
  * the page a browser built, to the next.
  */
+/** An answer for `searcherKept`: a refusal from the sites of the backends `refused` holds, and 10 results from others. */
+const refusedOn = (refused: ReadonlySet<SearchBackendName>) => (backend: SearchBackendName) =>
+  refused.has(backend) ? refusal("Refused") : 10
+
 const fell = () => {
   const [first, next] = backendsByDefault
   return { answered: next, backends: [first, first, next] }
@@ -2403,7 +2418,7 @@ describe("Searcher's second try", () => {
     it.effect("starts Searches that name none on the next backend for a while after two in a row, then on the first again", () =>
       Effect.scoped(Effect.gen(function*() {
         const refused = new Set([first])
-        const asked = yield* searcherKept(refused)
+        const asked = yield* searcherKept(refusedOn(refused))
         assert.deepStrictEqual(yield* asked(), fell())
         assert.deepStrictEqual(yield* asked(), fell())
         // Held: the next backend is asked first, whatever the first's site would now answer.
@@ -2419,7 +2434,7 @@ describe("Searcher's second try", () => {
     it.effect("holds nothing after one, when a Search the first backend answered came between", () =>
       Effect.scoped(Effect.gen(function*() {
         const refused = new Set([first])
-        const asked = yield* searcherKept(refused)
+        const asked = yield* searcherKept(refusedOn(refused))
         assert.deepStrictEqual(yield* asked(), fell())
         refused.clear()
         assert.deepStrictEqual(yield* asked(), { answered: first, backends: [first] })
@@ -2433,7 +2448,7 @@ describe("Searcher's second try", () => {
     it.effect("never holds a backend a Search's request or the Engine's settings name, nor counts its Searches", () =>
       Effect.scoped(Effect.gen(function*() {
         const refused = new Set([first])
-        const asked = yield* searcherKept(refused)
+        const asked = yield* searcherKept(refusedOn(refused))
         // Named, the first backend's refusals end their Searches, and count toward no hold.
         for (let index = 0; index < 2; index++) {
           assert.deepStrictEqual(yield* asked(searchNamingNone({ backend: first })), {
@@ -2452,7 +2467,7 @@ describe("Searcher's second try", () => {
         assert.deepStrictEqual(yield* asked(), { answered: next, backends: [next] })
         // Named by the settings, it is never held either.
         refused.add(first)
-        const set = yield* searcherKept(refused, { backend: first })
+        const set = yield* searcherKept(refusedOn(refused), { settings: { backend: first } })
         for (let index = 0; index < 2; index++) {
           assert.deepStrictEqual(yield* set(), { answered: undefined, backends: [first, first] })
         }
@@ -2460,10 +2475,54 @@ describe("Searcher's second try", () => {
         assert.deepStrictEqual(yield* set(), { answered: first, backends: [first] })
       })))
 
+    it.effect("counts no Search that ends once the first backend is held toward a later hold", () =>
+      Effect.scoped(Effect.gen(function*() {
+        let interleaved = true
+        const asked = yield* searcherKept(refusedOn(new Set([first])), { interleaved: () => interleaved })
+        // Three at once, each started before any ended: the second to end holds the first backend, and the third
+        // ends while it is held.
+        const ended = yield* Effect.all([asked(), asked(), asked()], { concurrency: "unbounded" })
+        assert.deepStrictEqual(ended.map((each) => each.answered), [next, next, next])
+        interleaved = false
+        yield* TestClock.adjust(Searcher.firstBackendHeldForMs)
+        // Past the hold, one fall is not two in a row.
+        assert.deepStrictEqual(yield* asked(), fell())
+        assert.deepStrictEqual(yield* asked(), fell())
+        assert.deepStrictEqual(yield* asked(), { answered: next, backends: [next] })
+      })))
+
+    it.effect("counts no Search that fell only because its Site's limits held its page, as the Engine's own interval can", () =>
+      Effect.scoped(Effect.gen(function*() {
+        let held = true
+        const asked = yield* searcherKept((backend) => backend === first && held ? "held" : 10)
+        for (let index = 0; index < 2; index++) assert.strictEqual((yield* asked()).answered, next)
+        // Not held: the first backend is asked first, and answers.
+        held = false
+        assert.deepStrictEqual(yield* asked(), { answered: first, backends: [first] })
+      })))
+
+    it.effect("tries the first backend once more while it is held for a Search the next ends with any error but the Engine's own", () =>
+      Effect.scoped(Effect.gen(function*() {
+        const failed = new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_CONNECTION_RESET" })
+        let nextAnswer: ReturnType<ReturnType<typeof refusedOn>> | NavigationFailed | Internal = 10
+        let firstRefuses = true
+        const asked = yield* searcherKept((backend) =>
+          backend === first ? (firstRefuses ? refusal("Refused") : 10) : nextAnswer
+        )
+        yield* asked()
+        yield* asked()
+        firstRefuses = false
+        nextAnswer = failed
+        assert.deepStrictEqual(yield* asked(), { answered: first, backends: [next, first] })
+        // The Engine's own error ends the Search where it is: the first backend's would end the same.
+        nextAnswer = new Internal({ message: "The Engine failed" })
+        assert.deepStrictEqual(yield* asked(), { answered: undefined, backends: [next] })
+      })))
+
     it.effect("tries the first backend once more for a Search the next backend's site refuses while the first is held", () =>
       Effect.scoped(Effect.gen(function*() {
         const refused = new Set([first])
-        const asked = yield* searcherKept(refused)
+        const asked = yield* searcherKept(refusedOn(refused))
         yield* asked()
         yield* asked()
         refused.clear()

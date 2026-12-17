@@ -81,22 +81,28 @@ export const marketHeldAfter = 2
 
 /**
  * How many Searches that name no backend fall in a row from the Engine's
- * first backend to its next (`nextBackendMayAnswer`) before Searches that
- * name none start on the next backend for `firstBackendHeldForMs`: as
- * measured, where the first backend's site answers an exit badly, each such
- * Search spends about 3 seconds on that backend's every way of asking for its
- * page before the next backend answers it in under one. One such Search
+ * first backend to its next (`nextBackendMayAnswer`), the first's site having
+ * refused them or their pages being ones it could not read or that did not
+ * answer their queries, before Searches that name none start on the next
+ * backend for `firstBackendHeldForMs`: where the first backend's site answers
+ * an exit badly, each such Search spends seconds on that backend's every way
+ * of asking for its page before the next backend answers it. One such Search
  * between Searches the first backend answers is a query's own, and holds
  * nothing. A Search that ends on the first backend any other way, as with
- * `Timeout`, starts the count again.
+ * `Timeout`, starts the count again; so does one that falls only because its
+ * Site's limits held its page past its time (`PageHeld`), which the Engine's
+ * own interval between a Site's requests can do with no answer from the site.
+ * One that ends once the first is held counts toward no later hold.
  */
 export const firstBackendHeldAfter = 2
 
 /**
  * How long Searches that name no backend start on the Engine's next backend
  * once its first is held (`firstBackendHeldAfter`), before the first is tried
- * first again. The first stays their second try meanwhile, so that a Search
- * the next backend's site refuses is still tried there.
+ * first again. The first stays their second try meanwhile, after any error
+ * but one of the Engine's own while time is left (`heldFirstMayAnswer`), so
+ * that a Search the next backend cannot answer gets the first's answer, as it
+ * would have in the Engine's own order.
  */
 export const firstBackendHeldForMs = 10 * 60_000
 
@@ -341,12 +347,13 @@ export class Searcher extends Context.Service<Searcher, {
    * backend is tried. Its `meta.backend` names the backend that answered,
    * its `meta.pages` are that backend's pages, and its `meta.cost` counts
    * every Fetch it took, on either backend. A backend named is the only one
-   * tried. Once `firstBackendHeldAfter` Searches in a row that named none
-   * were searched once more so, Searches that name none start on the next
-   * backend for `firstBackendHeldForMs`, and are searched once more on the
-   * first, as above. Any other error of a page's Fetch, one that could not load a page
+   * tried. Any other error of a page's Fetch, one that could not load a page
    * a browser builds among them, ends the Search where it is, on either
-   * backend, its message naming no URL.
+   * backend, its message naming no URL. Once `firstBackendHeldAfter`
+   * Searches in a row that named none were searched once more so, Searches
+   * that name none start on the next backend for `firstBackendHeldForMs`,
+   * and one the next backend ends with any error but the Engine's own, with
+   * time left, is searched once more on the first.
    *
    * A Search that ends at its time or past it ends with `Timeout`, whatever
    * it would have ended with: what a page's Fetch answers past that time,
@@ -717,6 +724,26 @@ const nextBackendMayAnswer = (
       (error._tag === "PageHeld" && now < time.deadline)
   )
 
+/**
+ * Whether a Search that started on the Engine's next backend while its first
+ * is held (`firstBackendHeldAfter`), ended at `now`, ends so that the first
+ * may answer: with any error but one of the Engine's own, before its
+ * deadline. In the Engine's own order, the first backend would have been
+ * tried before the next, so that a Search the next cannot answer, for any
+ * reason of its own site or page, loses no answer the first would have given.
+ */
+const heldFirstMayAnswer = (
+  exit: Exit.Exit<SearchResponse, SearchError | InvalidRequest | PageHeld>,
+  now: number,
+  time: SearchTime
+) =>
+  Exit.isFailure(exit) && now < time.deadline &&
+  Option.exists(Cause.findErrorOption(exit.cause), (error) => error._tag !== "Internal")
+
+/** Whether `exit` is a failure with the error tagged `tag`. */
+const endedWith = (exit: Exit.Exit<unknown, { readonly _tag: string }>, tag: string) =>
+  Exit.isFailure(exit) && Option.exists(Cause.findErrorOption(exit.cause), (error) => error._tag === tag)
+
 /** The error of a Search whose time ran out. */
 const timedOut = (time: SearchTime) =>
   new Timeout({ message: "The Search ran out of time before its results were read", timeoutMs: time.timeoutMs })
@@ -786,6 +813,7 @@ export const make = Effect.fn("Searcher.make")(function*(
   // on the next (`firstBackendHeldAfter`).
   let firstFallen = 0
   let firstHeldUntil: Monotonic.Moment | undefined
+  const firstHeld = Effect.map(Monotonic.now, (now) => firstHeldUntil !== undefined && now < firstHeldUntil)
   /**
    * What a Session showed of the exit, when a Session made within
    * `exitMaxAgeMs`, and since the last page that went unanswered, showed it;
@@ -1496,7 +1524,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     const time: SearchTime = { deadline: Monotonic.after(started, request.timeoutMs), timeoutMs: request.timeoutMs }
     const named = request.backend ?? settings.backend
     const [first, second] = backendsByDefault
-    const held = named === undefined && firstHeldUntil !== undefined && (yield* Monotonic.now) < firstHeldUntil
+    const held = named === undefined && (yield* firstHeld)
     // A backend named is the only one tried; else the Engine's, in turn, the
     // next first while the first is held.
     const [name, next] = named !== undefined ? [named] : held ? [second, first] : backendsByDefault
@@ -1509,23 +1537,25 @@ export const make = Effect.fn("Searcher.make")(function*(
     const run: SearchRun = { started, time, requestId, firstPageOnly: request.limit === undefined, spent: [] }
     const searchOn = (backend: SearchBackendName) => Effect.exit(readPages(backend, backends[backend], request, run))
     let ended = yield* searchOn(name)
-    const fell = next !== undefined && nextBackendMayAnswer(ended, yield* Monotonic.nowExact, time)
-    // Counted on the Searches that started on the first backend alone.
-    if (named === undefined && !held) {
-      firstFallen = fell ? firstFallen + 1 : 0
+    const endedAt = yield* Monotonic.nowExact
+    const fell = next !== undefined &&
+      (held ? heldFirstMayAnswer(ended, endedAt, time) : nextBackendMayAnswer(ended, endedAt, time))
+    // Counted on the Searches that started on the first backend, and only
+    // while it is not held: one that ends once a hold has begun counts toward
+    // no later hold.
+    if (named === undefined && !held && !(yield* firstHeld)) {
+      firstFallen = fell && !endedWith(ended, "PageHeld") ? firstFallen + 1 : 0
       if (firstFallen >= firstBackendHeldAfter) {
         firstFallen = 0
         firstHeldUntil = Monotonic.after(yield* Monotonic.now, firstBackendHeldForMs)
         yield* Effect.logInfo(
-          "Searches that named no backend fell from the Engine's first backend to its next in a row, so such Searches start on the next a while"
-        ).pipe(
-          Effect.annotateLogs({ backend: name, next, fallen: firstBackendHeldAfter, forMs: firstBackendHeldForMs })
-        )
+          "Searches that named no backend were tried once more on another backend in a row, so such Searches start there a while"
+        ).pipe(Effect.annotateLogs({ fallen: firstBackendHeldAfter, forMs: firstBackendHeldForMs }))
       }
     }
     if (fell) {
       yield* Effect.logInfo(
-        "A Search refused, unreadable, or held past its time by its site's limits is tried once more on the Engine's other backend"
+        "A Search that ended without results on one backend is tried once more on the Engine's other backend"
       ).pipe(
         Effect.annotateLogs({ backend: name, next })
       )
