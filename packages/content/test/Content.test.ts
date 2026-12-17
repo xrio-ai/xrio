@@ -901,6 +901,44 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("keeps an article whose text a dialog shown over the page repeats", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.articleUnderRepeatingDialog, ["markdown"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        assert.notInclude(rendered.value.markdown, "About this page", mode)
+      }
+    }))
+
+  it.effect("keeps a short article beside a long menu in a closed dialog, and not beside the same dialog open", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const closed = yield* mainContentOutcomes(render(Pages.shortArticleBesideMenuDialog(false), ["text"], { mode }))
+        assert.deepStrictEqual(closed.outcomes, ["found"], mode)
+        assert.notInclude(closed.value.text, "Coastal guide number", mode)
+        const open = yield* mainContentOutcomes(render(Pages.shortArticleBesideMenuDialog(true), ["text"], { mode }))
+        assert.deepStrictEqual(open.outcomes, ["tooLittle"], mode)
+      }
+    }))
+
+  it.effect("reads an inline style as it finally shows an element, a later display overriding an earlier none", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const grids = yield* mainContentOutcomes(
+          render(Pages.storeFrontShownByLaterStyle, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(grids.outcomes, ["tooLittle"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(grids.value[format], "Pewter compass", `${mode} ${format}`)
+        }
+        const dialog = yield* mainContentOutcomes(
+          render(Pages.storeFrontUnderBareDialogShownByLaterStyle, ["markdown"], { mode })
+        )
+        assert.deepStrictEqual(dialog.outcomes, ["dialog"], mode)
+        assert.include(dialog.value.markdown, "Pewter compass", mode)
+      }
+    }))
+
   it.effect("gives the whole page when Readability's pick is a dialog's text with no paragraph of its own", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {

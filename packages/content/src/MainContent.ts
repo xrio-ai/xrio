@@ -29,20 +29,42 @@ export interface MainContent {
 // Readability.js), so the mark finds them again exactly.
 const topHeadingMark = "data-xrio-top-heading"
 
-// An inline style that hides its element, as Readability reads one.
-const hidingStyle = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/i
+/**
+ * The value an element's inline style gives `property`, in lower case, as a
+ * browser takes it: the last declaration of it, unless an earlier one is
+ * `!important` and that one is not. Undefined when the style declares none.
+ */
+const inlineValueOf = (element: Element, property: string): string | undefined => {
+  let value: string | undefined
+  let important = false
+  for (const declaration of (element.getAttribute("style") ?? "").split(";")) {
+    const colon = declaration.indexOf(":")
+    if (colon === -1 || declaration.slice(0, colon).trim().toLowerCase() !== property) continue
+    const written = declaration.slice(colon + 1).trim().toLowerCase()
+    const isImportant = /!\s*important$/.test(written)
+    if (important && !isImportant) continue
+    value = written.replace(/!\s*important$/, "").trim()
+    important = isImportant
+  }
+  return value
+}
 
 /**
- * Whether a node is an element a reader does not see, as Readability tells
- * one (`_isProbablyVisible` in Readability.js), which leaves it out of the
- * main content: it has the `hidden` attribute, `aria-hidden="true"`, or an
- * inline style of `display: none` or `visibility: hidden`.
+ * Whether a node is an element a reader does not see, and with it everything
+ * inside it: one Readability leaves out of the main content as unseen
+ * (`_isProbablyVisible` in Readability.js), as it has the `hidden` attribute,
+ * `aria-hidden="true"`, or an inline style whose `display` is `none` or whose
+ * `visibility` is `hidden`, each read as the style finally gives it; or a
+ * `<dialog>` left closed, without `open`, as a browser keeps one until a
+ * script shows it.
  */
 const isUnseen = (node: Node): boolean =>
   isElement(node) && (
     node.hasAttribute("hidden") ||
     node.getAttribute("aria-hidden")?.trim().toLowerCase() === "true" ||
-    hidingStyle.test(node.getAttribute("style") ?? "")
+    inlineValueOf(node, "display") === "none" ||
+    inlineValueOf(node, "visibility") === "hidden" ||
+    (node.localName === "dialog" && !node.hasAttribute("open"))
   )
 
 /**
@@ -69,46 +91,58 @@ const isDialog = (element: Element): boolean =>
   element.getAttribute("aria-modal")?.trim().toLowerCase() === "true"
 
 /**
- * Whether a reader sees `element`'s dialog: it is no `<dialog>` left closed,
- * without `open`, as a browser keeps one until a script shows it, and
- * neither it nor an element around it is one a reader does not see
- * (`isUnseen`). A page can keep closed dialogs that repeat its own text, as
- * a store's "more" box repeats a product's description, and those are no
+ * Whether a reader sees `element`'s dialog: neither it nor an element around
+ * it is one a reader does not see (`isUnseen`), a closed `<dialog>`
+ * included. A page can keep closed dialogs that repeat its own text, as a
+ * store's "more" box repeats a product's description, and those are no
  * dialog over the page.
  */
 const isShownDialog = (element: Element): boolean => {
-  if (element.localName === "dialog" && !element.hasAttribute("open")) return false
   for (let node: Element | null = element; node !== null; node = node.parentElement) {
     if (isUnseen(node)) return false
   }
   return true
 }
 
-/** The text of each dialog in `document` that a reader sees, its white space collapsed. */
-const dialogTextsOf = (document: Document): ReadonlyArray<string> =>
-  [...document.querySelectorAll("*")]
+// Wraps each piece of a shown dialog's text in a `<span>` with this mark, so
+// that the main content shows which of its text came from a dialog, and none
+// that only repeats it. Readability moves text into new paragraphs, puts a
+// paragraph in place of a block that holds only it, and may read the page
+// again from what linkedom writes, so neither an element of the dialog's nor
+// a text node itself need reach the content; a `<span>` is moved with its
+// text, and its attribute is written and read again with it.
+const dialogTextMark = "data-xrio-dialog-text"
+
+/** Wraps every text node of every dialog a reader sees in `document` in a marked `<span>`. */
+const markDialogText = (document: Document): void => {
+  const texts = [...document.querySelectorAll("*")]
     .filter((element) => isDialog(element) && isShownDialog(element))
-    .map((dialog) => collapseWhiteSpace(dialog.textContent ?? ""))
+    .flatMap((dialog) => descendantsOf(dialog, isUnseen))
+    .filter((node): node is Text => isText(node) && node.data.trim() !== "" && isHtmlElement(node.parentElement))
+  for (const text of new Set(texts)) {
+    if (text.parentElement?.hasAttribute(dialogTextMark) === true) continue
+    const span = document.createElement("span")
+    span.setAttribute(dialogTextMark, "")
+    text.replaceWith(span)
+    span.append(text)
+  }
+}
 
 /**
- * Whether more than half of the text of `content` is the text of the page's
- * dialogs, `dialogTexts`, read before Readability changed the page. It is read
- * by text rather than by element, since Readability wraps text it moves in new
- * paragraphs and puts a paragraph in place of a block that holds only it, so
- * that no element of the content need be one of the dialog's. Each text node
- * counts once, by its own length, as part of a dialog when a dialog's text
- * holds it.
+ * Whether more than half of the text of `content` came from dialogs, by the
+ * spans `markDialogText` wrapped it in, each text node counted once by its
+ * own length; then puts each such span's text back in its place.
  */
-const isMostlyDialog = (content: Element, dialogTexts: ReadonlyArray<string>): boolean => {
-  if (dialogTexts.length === 0) return false
+const isMostlyDialog = (content: Element): boolean => {
   let total = 0
   let fromDialogs = 0
   for (const node of descendantsOf(content)) {
     if (!isText(node)) continue
-    const text = collapseWhiteSpace(node.data)
-    total += text.length
-    if (text !== "" && dialogTexts.some((dialogText) => dialogText.includes(text))) fromDialogs += text.length
+    const length = collapseWhiteSpace(node.data).length
+    total += length
+    if (node.parentElement?.hasAttribute(dialogTextMark) === true) fromDialogs += length
   }
+  for (const span of content.querySelectorAll(`[${dialogTextMark}]`)) span.replaceWith(...childrenOf(span))
   return fromDialogs * 2 > total
 }
 
@@ -222,9 +256,10 @@ const removeTextareas = (document: Document): void => {
  * main content unless an image comes just before it.
  *
  * First, the page's title goes alone into the `<head>`, and its textareas
- * go, as `putTitleAloneInHead` and `removeTextareas` say. Its dialogs' text
- * is read before Readability changes the page, so that the result says
- * whether its text is mostly a dialog's (`fromDialog`).
+ * go, as `putTitleAloneInHead` and `removeTextareas` say. The text of its
+ * dialogs is marked, as `markDialogText` says, so that the result says
+ * whether its text is mostly a dialog's (`fromDialog`); the marks are gone
+ * from the content returned.
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
@@ -242,11 +277,11 @@ export const mainContentOf = (
   putTitleAloneInHead(document)
   removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
-  const dialogTexts = dialogTextsOf(document)
+  markDialogText(document)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
   if (content === null || content === undefined || !isElement(content)) return undefined
-  const fromDialog = isMostlyDialog(content, dialogTexts)
+  const fromDialog = isMostlyDialog(content)
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)

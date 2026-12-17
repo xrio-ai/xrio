@@ -215,6 +215,46 @@ export const shortArticleBesideMenu = (hidden: boolean) =>
   articleWith("Field notes", "").replace("<nav>", `<nav${hidden ? " hidden" : ""}>${guide.join(" ")}</nav>\n<nav>`)
 
 /**
+ * A short article on a page whose long menu of links is in a `<dialog>`,
+ * open or closed, as a browser keeps a dialog until a script shows it.
+ */
+export const shortArticleBesideMenuDialog = (open: boolean) =>
+  articleWith("Field notes", "").replace(
+    "<nav>",
+    `<dialog${open ? " open" : ""}><nav>${guide.join(" ")}</nav></dialog>\n<nav>`
+  )
+
+/**
+ * The article under a settings dialog shown over the page that repeats the
+ * article's first paragraphs, as a dialog can quote a page's own text.
+ */
+export const articleUnderRepeatingDialog = article.replace(
+  "</body>",
+  `<div role="dialog" aria-label="Settings"><h2>About this page</h2>
+${paragraph("The Moon pulls on the oceans.")}
+${paragraph("The Sun pulls too, about half as strongly.")}
+<button>Close</button></div></body>`
+)
+
+/**
+ * The store's front page whose product grids an inline style shows, its
+ * first `display` overridden by a later one.
+ */
+export const storeFrontShownByLaterStyle = storeFront.replaceAll(
+  "<section>",
+  `<section style="display: none; display: grid">`
+)
+
+/**
+ * The front page under the dialog whose text sits right in it, which an
+ * inline style shows, its first `display` overridden by a later one.
+ */
+export const storeFrontUnderBareDialogShownByLaterStyle = storeFrontUnderBareDialog.replace(
+  `<div role=" Dialog "`,
+  `<div style="display:none;display:flex" role=" Dialog "`
+)
+
+/**
  * A short article holding a small dialog whose text is a third of the
  * article's, its parts in headings and a `<span>` straight inside it.
  */
