@@ -5,7 +5,7 @@ import { CountryCode, SearchLanguage } from "xrio-contract"
 import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
 import type { PageQuery } from "../src/search/SearchBackend.ts"
 import { Destination, writtenDestination } from "./Destinations.ts"
-import { duckDuckGoPage, type Page } from "./DuckDuckGoPages.ts"
+import { duckDuckGoFormPage, duckDuckGoPage, type FormPage, type Page } from "./DuckDuckGoPages.ts"
 
 const pageUrl = new URL("https://duckduckgo.com/?q=the+query&ia=web")
 
@@ -318,5 +318,129 @@ describe("The DuckDuckGo backend", () => {
     const wrapped = `//duckduckgo.com/l/?uddg=${encodeURIComponent(written)}&rut=2f40`
     // The destination as the URL parser writes it, which the Searcher gives.
     assert.strictEqual(duckDuckGo.unwrap(wrapped, pageUrl)?.href, new URL(written).href)
+  })
+})
+
+/** How the backend reads its first page without a browser. */
+const form = (() => {
+  const reads = duckDuckGo.readsWithoutBrowser
+  if (reads === undefined) throw new Error("The backend reads its first page without a browser")
+  return reads
+})()
+
+/** The page without scripts' URL for `query`, from no exit known, as the Engine's own client asks for it. */
+const formUrlFor = (query: PageQuery) => {
+  const url = form.pageUrl(query, undefined)
+  if (url === undefined) throw new Error("The page without scripts needs no exit")
+  return url
+}
+
+const formPageUrl = formUrlFor({ query: "the query", page: 0 })
+
+/** `page`, written by hand, as the backend reads its page without scripts for `query`, as the client got it. */
+const readingForm = (page: FormPage, query = "the query") => {
+  const read = duckDuckGo.read(
+    { html: duckDuckGoFormPage(page), url: formPageUrl, scripting: false, scripts: [] },
+    { query, page: 0 }
+  )
+  if (Result.isFailure(read)) throw new Error("A hand-written page always parses")
+  return read.success
+}
+
+describe("The DuckDuckGo backend's page without scripts", () => {
+  it("asks the form for the page with the parameters of the browser's page, whatever the exit", () => {
+    const query: PageQuery = { query: "night trains", page: 0, language: Schema.decodeSync(SearchLanguage)("en-GB") }
+    const url = formUrlFor(query)
+    assert.strictEqual(url.origin + url.pathname, "https://html.duckduckgo.com/html/")
+    assert.strictEqual(url.search, duckDuckGo.pageUrl(query).search)
+    assert.deepStrictEqual(askedFor(url), ["uk-en", "en_GB"])
+    // The region comes from the URL or the Exit IP, as on the browser's page, so the exit's settings change nothing.
+    const exit = { languages: ["fr-FR", "fr"], country: Schema.decodeSync(CountryCode)("FR") }
+    assert.strictEqual(form.pageUrl(query, exit)?.href, url.href)
+  })
+
+  it("holds ten results, and leaves a query asking for a currency's conversion to the browser's page", () => {
+    assert.strictEqual(form.holds, 10)
+    assert.isTrue(form.needsBrowser("100 usd to eur"))
+    assert.isTrue(form.needsBrowser("dollar exchange rate"))
+    // The browser's page shows no other answer box, so the page without scripts lacks none.
+    assert.isFalse(form.needsBrowser("weather in paris"))
+    assert.isFalse(form.needsBrowser("how tall is the eiffel tower"))
+    assert.isFalse(form.needsBrowser("night trains"))
+    // Read whole.
+    assert.isUndefined(form.readEnd(duckDuckGoFormPage({ results: [{ title: "A", url: "https://example.com/" }] })))
+  })
+
+  it("reads each part of a result the page shows, the kind of its file left out of its title, and no next page", () => {
+    const read = readingForm({
+      results: [
+        {
+          title: "Night trains of Europe",
+          url: "https://example.com/trains?from=paris",
+          displayedUrl: "example.com/trains",
+          snippet: "Every night train, by route."
+        },
+        { title: "A guide to sleepers", url: "https://example.org/guide.pdf", fileType: "PDF" }
+      ]
+    })
+    assert.strictEqual(read._tag, "Results")
+    if (read._tag !== "Results") return
+    const [first, second] = read.results
+    assert.deepStrictEqual(
+      { ...first, link: duckDuckGo.unwrap(first.link, formPageUrl)?.href },
+      {
+        title: "Night trains of Europe",
+        link: "https://example.com/trains?from=paris",
+        displayedUrl: "example.com/trains",
+        snippet: "Every night train, by route.",
+        sitelinks: []
+      }
+    )
+    assert.strictEqual(second?.title, "A guide to sleepers")
+    assert.strictEqual(duckDuckGo.unwrap(second?.link ?? "", formPageUrl)?.href, "https://example.org/guide.pdf")
+    assert.deepStrictEqual(read.extras, { peopleAlsoAsk: [], relatedSearches: [] })
+    assert.isFalse(read.hasNextPage)
+  })
+
+  it("leaves advertisements out, which the form marks as such and not as web results", () => {
+    const read = readingForm({
+      ads: [{ title: "Compare night trains", url: "https://example.net/offer", snippet: "Book now." }],
+      results: [{ title: "Night trains of Europe", url: "https://example.com/trains" }]
+    })
+    assert.strictEqual(read._tag, "Results")
+    if (read._tag !== "Results") return
+    assert.deepStrictEqual(read.results.map((result) => result.title), ["Night trains of Europe"])
+  })
+
+  it("reads a page whose search box shows another query as degraded, but for a query that uses search syntax", () => {
+    const results = [{ title: "Day trains", url: "https://example.com/day" }]
+    assert.deepStrictEqual(readingForm({ results, echo: "day trains" }, "night trains"), {
+      _tag: "Degraded",
+      reason: "otherQuery"
+    })
+    assert.strictEqual(readingForm({ results, echo: "Night  Trains" }, "night trains")._tag, "Results")
+    assert.strictEqual(
+      readingForm({ results, echo: "trains site:example.com" }, "trains site:example.com")._tag,
+      "Results"
+    )
+    assert.strictEqual(readingForm({ results, echo: "trains" }, "trains -day")._tag, "Results")
+  })
+
+  it("tells a list without results, a search that found nothing, from a page without the list, which it cannot read", () => {
+    assert.deepStrictEqual(readingForm({ results: [] }), {
+      _tag: "NoResults",
+      extras: { peopleAlsoAsk: [], relatedSearches: [] }
+    })
+    assert.deepStrictEqual(readingForm({ noList: true }), { _tag: "Unrecognized" })
+  })
+
+  it.prop("unwraps any http or https destination the form writes for a result to that destination", [Destination], ([
+    parts
+  ]) => {
+    const written = writtenDestination(parts)
+    const read = readingForm({ results: [{ title: "A result", url: written }] })
+    assert.strictEqual(read._tag, "Results")
+    if (read._tag !== "Results") return
+    assert.strictEqual(duckDuckGo.unwrap(read.results[0].link, formPageUrl)?.href, new URL(written).href)
   })
 })

@@ -148,24 +148,27 @@ export type SentPage =
      * than after a page as sent it cannot use.
      */
     readonly sentPageHolds: number
-    /**
-     * How its first page is read without a browser, by the Engine's own
-     * client (`PageClient`), when the Engine's Sessions go Direct: absent
-     * for a backend whose page that client is not asked for.
-     */
-    readonly readsWithoutBrowser?: ReadsWithoutBrowser
   }
   | {
-    /** Its results page is asked for as a browser builds it, always. */
+    /**
+     * Its results page is never asked for as the server sends it in a
+     * Session: a browser builds it, but for a first page the Engine's own
+     * client reads first (`readsWithoutBrowser`).
+     */
     readonly readsSentPage: false
   }
 
 /**
- * How a backend's first results page is read without a browser: which
- * queries still need the page a browser asks for, and where the page may
- * stop being read.
+ * How a backend's first results page is read without a browser: how many
+ * results that page holds, which queries still need the page a browser asks
+ * for, where the page may stop being read, and its URL.
  */
 export interface ReadsWithoutBrowser {
+  /**
+   * The most results the page holds. A Search that wants more never asks
+   * the client for it, rather than read a page it cannot use.
+   */
+  readonly holds: number
   /**
    * Whether `query`'s page shows a part that only the page the backend sends
    * a browser holds, as an answer box, so that it is asked for in a Session.
@@ -174,16 +177,21 @@ export interface ReadsWithoutBrowser {
   /**
    * Where the page's reading may stop, once `html`, the page as received so
    * far, holds every part the backend reads of it: the offset just past
-   * those parts, or `undefined` while they may still come.
+   * those parts, or `undefined` while they may still come, as always for a
+   * page read whole.
    */
   readonly readEnd: (html: string) => number | undefined
   /**
-   * The page's URL for `query` from a client that asks in US English: the
-   * exit's language and country, `exit`, written as the engine's own
-   * settings write them, but where the Search names its own, which the
-   * page's URL gives as it gives any Search's.
+   * The page's URL for `query` from a client that asks in US English. For an
+   * engine that reads the client's language and country from the URL, it
+   * carries the exit's, `exit`, written as the engine's own settings write
+   * them, but where the Search names its own, which the URL gives as it
+   * gives any Search's; and it is `undefined` while no Session has shown the
+   * exit, so that no page is asked for in a language and a country guessed.
+   * An engine that reads them from the Exit IP, as its browser's page does,
+   * needs none.
    */
-  readonly pageUrl: (query: PageQuery, exit: ExitSettings) => URL
+  readonly pageUrl: (query: PageQuery, exit: ExitSettings | undefined) => URL | undefined
 }
 
 /**
@@ -208,6 +216,14 @@ export interface SearchBackendParts {
   readonly mode: ResolvedMode
   /** The results page's URL for `query`. */
   readonly pageUrl: (query: PageQuery) => URL
+  /**
+   * How its first page is read without a browser, by the Engine's own client
+   * (`PageClient`), when the Engine's Sessions go Direct: absent for a
+   * backend whose page that client is not asked for. The page it reads can
+   * be another form of the engine's page than the browser's, which `read`
+   * tells apart by its URL.
+   */
+  readonly readsWithoutBrowser?: ReadsWithoutBrowser
   /**
    * The actions the page's Fetch runs before the page is read, given how
    * many results the Search still wants, at least 1, as a page that shows

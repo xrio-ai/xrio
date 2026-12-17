@@ -2,7 +2,8 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Result, Schema } from "effect"
 import { CountryCode, SearchLanguage } from "xrio-contract"
-import { type AnswerKind, answerKindOf, bing } from "../src/search/Bing.ts"
+import { type AnswerKind, answerKindOf } from "../src/search/Answers.ts"
+import { bing } from "../src/search/Bing.ts"
 import { type Answer, bingPage, type Page, type ShownResult, wrapped } from "./BingPages.ts"
 import { Destination, writtenDestination } from "./Destinations.ts"
 
@@ -329,8 +330,8 @@ const pageOf = ({ results, ...rest }: typeof ShownPage.Type): Page => ({
 
 /** A page URL's language, country and market settings, as the engine reads them. */
 const settings = (
-  url: URL
-) => [url.searchParams.get("setlang"), url.searchParams.get("cc"), url.searchParams.get("mkt")]
+  url: URL | undefined
+) => [url?.searchParams.get("setlang"), url?.searchParams.get("cc"), url?.searchParams.get("mkt")]
 
 describe("The Bing backend's page read without a browser", () => {
   it("asks for the page a browser gets for each query whose page shows an answer box it reads, and for no other", () => {
@@ -442,9 +443,11 @@ describe("The Bing backend's page read without a browser", () => {
       ["en", null, null]
     )
     assert.strictEqual(
-      withoutBrowser.pageUrl({ query: "night trains", page: 0 }, france).searchParams.get("q"),
+      withoutBrowser.pageUrl({ query: "night trains", page: 0 }, france)?.searchParams.get("q"),
       "night trains"
     )
+    // No URL until a Session has shown the exit, so that no page is asked for in a language and a country guessed.
+    assert.isUndefined(withoutBrowser.pageUrl({ query: "night trains", page: 0 }, undefined))
   })
 
   it("reads no end in a page whose results list has not ended", () => {
