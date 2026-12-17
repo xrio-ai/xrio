@@ -7,7 +7,7 @@
  * program with (`patchedDependencies` in `pnpm-workspace.yaml`): a change
  * here is made there too.
  */
-import { NodeFfi } from "@xrio-ai/engine"
+import { NodeFfi } from "@xrio-ai/engine/Settings"
 import { Effect, Schema } from "effect"
 
 /** The system folder could not be read, and why. */

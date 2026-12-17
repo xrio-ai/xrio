@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Storage, SystemErrors } from "@xrio-ai/engine"
+import { Storage, SystemErrors } from "@xrio-ai/engine/Settings"
 import { Duration, Effect, FileSystem, Option, Path, Schema, type Scope } from "effect"
 import { randomUUID } from "node:crypto"
 import { constants } from "node:fs"

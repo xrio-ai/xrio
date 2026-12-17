@@ -7,7 +7,12 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./Browser": "./src/Browser.ts",
+    "./BrowserMemory": "./src/BrowserMemory.ts",
+    "./CallerText": "./src/CallerText.ts",
+    "./Connection": "./src/Connection.ts",
     "./Scripts": "./src/Scripts.ts",
+    "./WindowsMove": "./src/WindowsMove.ts",
     "./test/ExportedSpans": "./test/ExportedSpans.ts",
     "./test/FakeBrowser": "./test/FakeBrowser.ts",
     "./test/Processes": "./test/Processes.ts",

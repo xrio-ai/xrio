@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Browser } from "@xrio-ai/driver"
+import * as Browser from "@xrio-ai/driver/Browser"
+import type { Engine, SessionPool } from "@xrio-ai/engine"
 import {
   BrowserHealth,
   Cache,
   Cost,
-  Engine,
-  ExitIp,
-  Fetcher,
+  DnsOverHttps,
+  EngineSettings as EngineSchemas,
   Guard,
+  PersonaBuilds,
   Playbook,
   Politeness,
-  Relay,
   ReleaseList,
-  SessionPool,
   Site,
   Storage,
   Telemetry
-} from "@xrio-ai/engine"
+} from "@xrio-ai/engine/Settings"
 import {
   Config,
   Effect,
@@ -799,8 +798,8 @@ const browserLimit = <K extends keyof typeof BrowserHealth.BrowserLimits.fields>
   Effect.map(defaultsOf(BrowserHealth.BrowserLimits, "browser limits"), (limits) => limits[name])
 const siteLimit = <K extends keyof typeof Politeness.SiteLimits.fields>(name: K) =>
   Effect.map(defaultsOf(Politeness.SiteLimits, "Site limits"), (limits) => limits[name])
-const jobSetting = <K extends keyof typeof Engine.JobSettings.fields>(name: K) =>
-  Effect.map(defaultsOf(Engine.JobSettings, "job settings"), (settings) => settings[name])
+const jobSetting = <K extends keyof typeof EngineSchemas.JobSettings.fields>(name: K) =>
+  Effect.map(defaultsOf(EngineSchemas.JobSettings, "job settings"), (settings) => settings[name])
 const playbookSetting = <K extends keyof typeof Playbook.PlaybookSettings.fields>(name: K) =>
   Effect.map(defaultsOf(Playbook.PlaybookSettings, "Playbooks' settings"), (settings) => settings[name])
 
@@ -920,7 +919,7 @@ const flaggedSettings = {
     kind: "relaxes",
     variable: "XRIO_CONTENT_WORKERS",
     metavar: "integer",
-    schema: Engine.ContentWorkers,
+    schema: EngineSchemas.ContentWorkers,
     description:
       "How many worker processes turn pages into Formats, from 0 to 64, each with a heap of 2 GiB; by default "
       + "one for each processor but one, at most 4, and no more than fit in half the memory the process may use, its "
@@ -936,7 +935,7 @@ const flaggedSettings = {
     kind: "relaxes",
     variable: "XRIO_MAX_BODY_MIB",
     metavar: "integer",
-    schema: Engine.MaxBodyMiB,
+    schema: EngineSchemas.MaxBodyMiB,
     description: "The longest body, in MiB, a Fetch reads whole of one response, from 1 to 100: 100 by default. A "
       + "response read whole whose Content-Length is longer, or whose body is once its content encoding is undone, "
       + "fails as an invalid request, and nothing of it is kept. In http Mode every page's body is read whole; in a "
@@ -945,7 +944,7 @@ const flaggedSettings = {
       + "to be handed to the browser, sent without a type, with an unknown one, or as a PDF the browser shows, of "
       + "over 72 MiB within the bound may be read as http Mode reads it, without running, its result's mode then "
       + "saying http. The Fetch request's actions give the cases"
-  }, Effect.succeed(Fetcher.defaultMaxBodyMiB)),
+  }, Effect.succeed(EngineSchemas.defaultMaxBodyMiB)),
   echoEndpoint: withDefault({
     key: ["echoEndpoint"],
     flag: "echo-endpoint",
@@ -955,16 +954,16 @@ const flaggedSettings = {
     schema: HttpUrl.check(noControlCharacter),
     jsonSchema: { pattern: httpUrlPattern },
     description: `The IP echo endpoint that tells each Session its Exit IP, an http or https URL: `
-      + `${ExitIp.defaultEndpoint} by default, which answers over IPv4 only, so that the Exit IP of a route with `
+      + `${EngineSchemas.defaultExitIpEndpoint} by default, which answers over IPv4 only, so that the Exit IP of a route with `
       + `both kinds of address is its IPv4 one, and a route that cannot reach IPv4 needs an endpoint of your own here`
-  }, engineDefault(HttpUrl, ExitIp.defaultEndpoint, "IP echo endpoint")),
+  }, engineDefault(HttpUrl, EngineSchemas.defaultExitIpEndpoint, "IP echo endpoint")),
   nameResolver: optional({
     key: ["nameResolver"],
     flag: "name-resolver",
     kind: "destination",
     variable: "XRIO_NAME_RESOLVER",
     metavar: "string",
-    schema: Relay.NameResolverUrl.check(noControlCharacter),
+    schema: DnsOverHttps.NameResolverUrl.check(noControlCharacter),
     jsonSchema: { pattern: httpsUrlPattern },
     description: "The DNS-over-HTTPS server, an https URL, that the Relay asks through the Proxy Source for the "
       + "addresses of a name the browser must not look up on the machine, which the browser sends the Relay in a "
@@ -1062,11 +1061,11 @@ const flaggedSettings = {
     kind: "relaxes",
     variable: "XRIO_MIN_FREE_BYTES",
     metavar: "integer",
-    schema: Engine.MinFreeBytes,
+    schema: EngineSchemas.MinFreeBytes,
     description: "How many bytes the Engine keeps free on its state directory's disk for its own writes: 1073741824, "
       + "1 GiB, by default, and 0 for none. Short of it, the Engine starts no page of a job and caches no result "
       + "whose file would not fit"
-  }, Effect.succeed(Engine.defaultMinFreeBytes)),
+  }, Effect.succeed(EngineSchemas.defaultMinFreeBytes)),
   browserCheckIntervalMs: withDefault({
     key: ["browserLimits", "checkIntervalMs"],
     flag: "browser-check-interval-ms",
@@ -1203,7 +1202,7 @@ const flaggedSettings = {
     kind: "relaxes",
     variable: "XRIO_JOB_LEASE_MS",
     metavar: "integer",
-    schema: Schema.toType(Engine.JobSettings.fields.leaseMs),
+    schema: Schema.toType(EngineSchemas.JobSettings.fields.leaseMs),
     description: "How soon, in milliseconds, another Engine takes up the pages of jobs this one was fetching if it is "
       + "killed: 30000 by default, from 1000 to 86400000. xrio fetch fetches no page of a job"
   }, jobSetting("leaseMs")),
@@ -1213,7 +1212,7 @@ const flaggedSettings = {
     kind: "state",
     variable: "XRIO_JOB_KEEP_ENDED_FOR_MS",
     metavar: "integer",
-    schema: Schema.toType(Engine.JobSettings.fields.keepEndedForMs),
+    schema: Schema.toType(EngineSchemas.JobSettings.fields.keepEndedForMs),
     description: "How long, in milliseconds, a job this Engine ends is kept, with its results: 7 days by default, at "
       + "most a century"
   }, jobSetting("keepEndedForMs")),
@@ -1223,7 +1222,7 @@ const flaggedSettings = {
     kind: "relaxes",
     variable: "XRIO_JOB_MAX_SITE_WAIT_MS",
     metavar: "integer",
-    schema: Schema.toType(Engine.JobSettings.fields.maxSiteWaitMs),
+    schema: Schema.toType(EngineSchemas.JobSettings.fields.maxSiteWaitMs),
     description: "How long, in milliseconds, a hold of a Site that outlasts a job's page's own time may last for the "
       + "page to wait for it in the queue rather than fail: 600000, 10 minutes, by default, at most 86400000"
   }, jobSetting("maxSiteWaitMs")),
@@ -1233,7 +1232,7 @@ const flaggedSettings = {
     kind: "relaxes",
     variable: "XRIO_JOB_MAX_STORED_BYTES",
     metavar: "integer",
-    schema: Schema.toType(Engine.JobSettings.fields.maxStoredBytes),
+    schema: Schema.toType(EngineSchemas.JobSettings.fields.maxStoredBytes),
     description: "How many bytes one job this Engine queues keeps at most, its pages' requests and results: "
       + "34359738368, 32 GiB, by default, at least 1. A Batch's page whose result would take it past them ends as an "
       + "invalid request, and so does each of its pages still waiting; those already being fetched end as they "
@@ -1468,7 +1467,9 @@ const readReferencedSecret = <A>(
  * and never its URL.
  */
 const checkProxy = (found: { readonly value: Redacted.Redacted; readonly source: Source }) =>
-  SessionPool.routeFor({ url: Redacted.value(found.value) }, "check", undefined).pipe(
+  // The Session Pool, loaded only for a Proxy Source, which few commands are given.
+  Effect.promise(() => import("@xrio-ai/engine")).pipe(
+    Effect.flatMap(({ SessionPool }) => SessionPool.routeFor({ url: Redacted.value(found.value) }, "check", undefined)),
     Effect.as(found),
     Effect.mapError((error) =>
       new SettingProblem({ message: proxyProblem({ names: proxyNames, source: found.source }, error.reason) })
@@ -1926,7 +1927,7 @@ export const readSettings = Effect.fn("Settings.read")(
         ? reads.browser
         : yield* Effect.all([
           browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.option),
-          SessionPool.runnableBuilds().pipe(Effect.option)
+          PersonaBuilds.runnableBuilds().pipe(Effect.option)
         ]).pipe(
           Effect.flatMap(([directory, runnable]) =>
             Option.isSome(directory) && Option.isSome(runnable)
@@ -2020,7 +2021,7 @@ export const engineVariables = (
 /**
  * The settings, by their key in `xrio.yaml`, whose value is a list the Engine
  * reads without regard to its order, and which `comparable` takes sorted, by
- * code unit as the cache's key sorts them (`Engine.cachePartition`): `allow`
+ * code unit as the cache's key sorts them (`EngineSchemas.cachePartition`): `allow`
  * and `webhookAllow`, which the Guard for pages and the Guard for webhooks
  * read as the destinations they let through, whatever their order. An entry
  * given twice is two entries, as in the cache's key. No

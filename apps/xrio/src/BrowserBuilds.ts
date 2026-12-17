@@ -12,8 +12,8 @@
  * other processors sharing one home folder, share the folder without
  * changing each other's default.
  */
-import { Browser } from "@xrio-ai/driver"
-import { AccessList, ReleaseList, SessionPool, Storage, WindowsEntryCalls } from "@xrio-ai/engine"
+import * as Browser from "@xrio-ai/driver/Browser"
+import { AccessList, PersonaBuilds, ReleaseList, Storage, WindowsEntryCalls } from "@xrio-ai/engine/Settings"
 import { DateTime, Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
@@ -61,7 +61,7 @@ const notInstalled = (version: string, why: string, running: boolean) =>
 
 /**
  * A build was not installed because its archive's Persona library is not one
- * this release can use (`SessionPool.buildLibrary`): a build the list cannot
+ * this release can use (`PersonaBuilds.buildLibrary`): a build the list cannot
  * show unusable, which `xrio browser update` passes over for the next it
  * runs, saying `reasonForInstaller` in its own words.
  */
@@ -104,9 +104,9 @@ class BuildLibraryRefused extends Schema.TaggedError<BuildLibraryRefused>()("Bui
 
 /**
  * The error the Persona library this release carries gives where it cannot be
- * read (`SessionPool.runnableBuilds`, `SessionPool.personaLibraryVersion`).
+ * read (`PersonaBuilds.runnableBuilds`, `PersonaBuilds.personaLibraryVersion`).
  */
-type OwnLibraryError = Parameters<typeof SessionPool.libraryReasonForInstaller>[0]
+type OwnLibraryError = Parameters<typeof PersonaBuilds.libraryReasonForInstaller>[0]
 
 /** That the Persona library this release carries cannot be read, at the entry `error` names, and `reason`. */
 const ownLibraryUnreadableWith = (error: OwnLibraryError, reason: string) =>
@@ -114,11 +114,11 @@ const ownLibraryUnreadableWith = (error: OwnLibraryError, reason: string) =>
 
 /**
  * That the Persona library this release carries cannot be read, and why,
- * then what the decoder said (`SessionPool.libraryReasonForInstaller`): for
+ * then what the decoder said (`PersonaBuilds.libraryReasonForInstaller`): for
  * `xrio`'s own output to the person who installed it, whose files they are.
  */
 export const ownLibraryUnreadable = (error: OwnLibraryError) =>
-  ownLibraryUnreadableWith(error, SessionPool.libraryReasonForInstaller(error))
+  ownLibraryUnreadableWith(error, PersonaBuilds.libraryReasonForInstaller(error))
 
 /** `ownLibraryUnreadable` without what the decoder said, for a log, as `BuildLibraryRefused`'s message leaves it out. */
 export const ownLibraryUnreadableForLog = (error: OwnLibraryError) => ownLibraryUnreadableWith(error, error.reason)
@@ -337,14 +337,14 @@ const readRecord = Effect.fn("BrowserBuilds.readRecord")(function*(folder: strin
 /**
  * Whether this release can run the build at `executablePath`, as the system
  * resolves it, of `version` by its Persona library, as the Engine loads it
- * when the browser starts (`SessionPool.buildLibrary`): where Sessions present
+ * when the browser starts (`PersonaBuilds.buildLibrary`): where Sessions present
  * Personas, only where it loads. The build was checked as it was installed,
  * perhaps by another release of the major version, and its library may have
  * changed since.
  */
 const libraryUsable = Effect.fn("BrowserBuilds.libraryUsable")(function*(executablePath: string, version: string) {
-  if (!SessionPool.presentsPersonasOn(process.platform)) return true
-  return Option.isSome(yield* Effect.option(SessionPool.buildLibrary(executablePath, version)))
+  if (!PersonaBuilds.presentsPersonasOn(process.platform)) return true
+  return Option.isSome(yield* Effect.option(PersonaBuilds.buildLibrary(executablePath, version)))
 })
 
 /**
@@ -359,7 +359,7 @@ const libraryUsable = Effect.fn("BrowserBuilds.libraryUsable")(function*(executa
  * and the folder of another is never taken for either. None when the folder
  * is missing or names no build for this release, and, where Sessions present
  * Personas, when it names one whose Persona library this release cannot use
- * (`SessionPool.buildLibrary`): releases of one major version share the
+ * (`PersonaBuilds.buildLibrary`): releases of one major version share the
  * default file, and another of them may have installed a build only it can
  * run, which this release's update then replaces as it would a missing one.
  * Refused, with what to do, when the browser directory is not this user's
@@ -523,7 +523,7 @@ export interface Found {
  * present Personas: one its Engine refuses as it starts, which
  * `xrio browser update` then judges as a build this release does not run.
  * It is such a build where it carries a library this release cannot use, or
- * none where its archive's file says it is a build (`SessionPool.carriesBuildFile`).
+ * none where its archive's file says it is a build (`PersonaBuilds.carriesBuildFile`).
  * A browser with neither a library nor that file, as Chrome, or a build run
  * from its output directory, is judged by its version alone: nothing tells
  * the two apart without starting the browser, which this does not do, and
@@ -532,13 +532,13 @@ export interface Found {
  */
 export const carriesUnusableLibrary = Effect.fn("BrowserBuilds.carriesUnusableLibrary")(
   function*(executablePath: string, version: string) {
-    if (!SessionPool.presentsPersonasOn(process.platform) || (yield* libraryUsable(executablePath, version))) {
+    if (!PersonaBuilds.presentsPersonasOn(process.platform) || (yield* libraryUsable(executablePath, version))) {
       return false
     }
     const fileSystem = yield* FileSystem.FileSystem
-    const folder = yield* SessionPool.buildLibraryFolder(executablePath)
+    const folder = yield* PersonaBuilds.buildLibraryFolder(executablePath)
     return (yield* fileSystem.exists(folder).pipe(Effect.orElseSucceed(() => false)))
-      || (yield* SessionPool.carriesBuildFile(executablePath))
+      || (yield* PersonaBuilds.carriesBuildFile(executablePath))
   }
 )
 
@@ -1031,7 +1031,7 @@ const lockWait = Duration.seconds(30)
  * Starts the browser at `executablePath` as the Engine does (`Browser.launch`),
  * headless, with the environment a browser is given and no other, and closes
  * it once it has answered: it must answer, say it is `version`, and answer
- * the probe the Engine tells Xrio Browser by (`SessionPool.isXrioBrowser`),
+ * the probe the Engine tells Xrio Browser by (`PersonaBuilds.isXrioBrowser`),
  * each within `startTimeout`, so that the next Engine starts with it.
  */
 const startsAs = Effect.fn("BrowserBuilds.startsAs")(function*(
@@ -1044,7 +1044,7 @@ const startsAs = Effect.fn("BrowserBuilds.startsAs")(function*(
     startTimeout,
     (browser) =>
       Effect.map(
-        SessionPool.isXrioBrowser(browser.connection, startTimeout),
+        PersonaBuilds.isXrioBrowser(browser.connection, startTimeout),
         (xrio) => ({ says: Browser.versionOfProduct(browser.version.product), xrio })
       )
   ).pipe(Effect.mapError((error) => problem(`its browser does not start as the Engine starts it: ${error.message}`)))
@@ -1260,7 +1260,7 @@ const startTimeout = Duration.seconds(30)
  *   that this user may run, say, asked, the version the list gives
  *   (`versionOf`), off Windows, where asking starts it, carry, where Sessions present Personas, a Persona library
  *   for that version that this release reads and whose entries pass its
- *   checks (`SessionPool.buildLibrary`), and start as the Engine starts a
+ *   checks (`PersonaBuilds.buildLibrary`), and start as the Engine starts a
  *   browser and say it again (`startsAs`). The folder is then made this
  *   user's alone, whatever the archive said of its top, and its record
  *   (`recordName`) written in it.
@@ -1371,8 +1371,8 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     }
     // As the Engine loads it when the browser starts, by the resolved path the default gives it (`current`), so
     // that no build is installed whose Sessions could not start.
-    if (SessionPool.presentsPersonasOn(process.platform)) {
-      yield* SessionPool.buildLibrary(executable, version).pipe(
+    if (PersonaBuilds.presentsPersonasOn(process.platform)) {
+      yield* PersonaBuilds.buildLibrary(executable, version).pipe(
         Effect.mapError((error) =>
           new BuildLibraryRefused({
             version,

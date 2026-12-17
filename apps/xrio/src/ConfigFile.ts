@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Storage } from "@xrio-ai/engine"
+import { Storage } from "@xrio-ai/engine/Settings"
 import { Config, Context, Effect, FileSystem, Option, Predicate, Schema } from "effect"
 import { Flag } from "effect/cli"
 import { homedir } from "node:os"

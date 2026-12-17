@@ -7,7 +7,7 @@
  * (`whileLocked`); and the scratch files a command writes there before it
  * puts them in place (`scratchName`, `writeSynced`).
  */
-import { AccessList, SystemErrors, WindowsEntryCalls } from "@xrio-ai/engine"
+import { AccessList, SystemErrors, WindowsEntryCalls } from "@xrio-ai/engine/Settings"
 import { Clock, Duration, Effect, FileSystem, Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"

@@ -67,6 +67,7 @@ import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
 import * as Cost from "./Cost.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
+import { defaultMaxBodyMiB } from "./EngineSettings.ts"
 import { checkTarget, Guard } from "./Guard.ts"
 import * as HeldRead from "./HeldRead.ts"
 import * as Monotonic from "./Monotonic.ts"
@@ -3588,8 +3589,7 @@ export const verdictOf = (exit: AttemptExit<{ readonly pdf: boolean }>): Verdict
 /** Bytes in a mebibyte, the unit the Engine's longest body is set in. */
 export const mebibyte = 1024 * 1024
 
-/** The longest body the Fetcher reads of one response unless told otherwise, and at most, in MiB. */
-export const defaultMaxBodyMiB = 100
+export { defaultMaxBodyMiB }
 
 /**
  * A bound the Fetcher can keep on a body: a whole number of bytes from 1 to
