@@ -109,7 +109,7 @@ export const shownTextLengthOf = (root: Node): number =>
 
 /** An element's roles: `role` is a list of words, in any case. */
 const rolesOf = (element: Element): ReadonlyArray<string> =>
-  (element.getAttribute("role") ?? "").toLowerCase().split(/\s+/)
+  (element.getAttribute("role") ?? "").toLowerCase().split(/\s+/).filter((role) => role !== "")
 
 const dialogRoles: ReadonlySet<string> = new Set(["dialog", "alertdialog"])
 
@@ -130,32 +130,49 @@ const sectioningRoles: ReadonlySet<string> = new Set(["article", "complementary"
 const headerAndFooterRoles: ReadonlySet<string> = new Set(["banner", "contentinfo"])
 
 /**
+ * Whether an element is, by its own role, one of `roles`, or else, having
+ * no role given, one of `elements`: a role a page gives an element wins over
+ * its tag's, as a `<header role="presentation">` is no header, so its tag
+ * counts only when it has none.
+ */
+const isByRoleOrElement = (
+  element: Element,
+  roles: ReadonlySet<string>,
+  elements: ReadonlySet<string>
+): boolean => {
+  const given = rolesOf(element)
+  return given.length > 0 ? given.some((role) => roles.has(role)) : elements.has(element.localName)
+}
+
+const headerAndFooterElements: ReadonlySet<string> = new Set(["header", "footer"])
+
+/**
  * Whether an element is the page's own header or footer, as a browser tells
- * one: an element whose roles name a page's header or footer (`banner`,
- * `contentinfo`), or a `<header>` or `<footer>` inside no article, aside,
- * main content, navigation or section, which would make it theirs.
+ * one: an element whose role names a page's header or footer (`banner`,
+ * `contentinfo`), or a `<header>` or `<footer>` given no role and inside no
+ * article, aside, main content, navigation or section, by role or by tag as
+ * `isByRoleOrElement` reads them, which would make it theirs.
  */
 const isPageHeaderOrFooter = (element: Element): boolean => {
-  if (rolesOf(element).some((role) => headerAndFooterRoles.has(role))) return true
-  if (element.localName !== "header" && element.localName !== "footer") return false
+  const roles = rolesOf(element)
+  if (roles.length > 0) return roles.some((role) => headerAndFooterRoles.has(role))
+  if (!headerAndFooterElements.has(element.localName)) return false
   for (let node = element.parentElement; node !== null; node = node.parentElement) {
-    if (sectioningElements.has(node.localName) || rolesOf(node).some((role) => sectioningRoles.has(role))) {
-      return false
-    }
+    if (isByRoleOrElement(node, sectioningRoles, sectioningElements)) return false
   }
   return true
 }
 
 /**
  * Whether a reader sees `element`: neither it nor an element around it is
- * one a reader does not see (`isUnseen`), a closed `<dialog>` included. A
- * page can keep closed dialogs that repeat its own text, as a store's "more"
- * box repeats a product's description, and those are no dialog over the
- * page.
+ * one a reader does not see (`isHidden`), a closed `<dialog>` and what a
+ * closed `<details>` folds included. A page can keep closed dialogs that
+ * repeat its own text, as a store's "more" box repeats a product's
+ * description, and those are no dialog over the page.
  */
 const isShown = (element: Element): boolean => {
   for (let node: Element | null = element; node !== null; node = node.parentElement) {
-    if (isUnseen(node)) return false
+    if (isHidden(node)) return false
   }
   return true
 }
@@ -236,17 +253,19 @@ const markFramingText = (document: Document): void => {
 }
 
 /**
- * Whether more than half of the text of `content` came from dialogs, and
- * else whether more than half came from dialogs and the page's own header
- * and footer together, by the spans `markFramingText` wrapped it in, each
- * text node counted once by its own length; then puts each such span's text
- * back in its place.
+ * Whether more than half of the text of `content` that a reader sees came
+ * from dialogs, and else whether more than half came from dialogs and the
+ * page's own header and footer together, by the spans `markFramingText`
+ * wrapped it in, each text node counted once by its own length; then puts
+ * each such span's text back in its place. What a reader does not see
+ * (`isHidden`), such as a list a closed `<details>` folds, counts in neither
+ * part, as `markFramingText` marks none of it.
  */
 const framingOf = (content: Element) => {
   let total = 0
   let fromDialogs = 0
   let fromHeadersAndFooters = 0
-  for (const node of descendantsOf(content)) {
+  for (const node of descendantsOf(content, isHidden)) {
     if (!isText(node)) continue
     const length = collapseWhiteSpace(node.data).length
     total += length

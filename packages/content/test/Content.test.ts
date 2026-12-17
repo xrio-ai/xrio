@@ -1069,6 +1069,47 @@ describe("Content.render, a main content that is not what the page shows", () =>
         }
       }
     }))
+
+  it.effect("gives the whole page for a header notice beside a longer list a closed details folds, as headerOrFooter", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontUnderHeaderNoticeWithFoldedPartners, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["headerOrFooter"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Canvas tote bag", "Pewter compass", "We use cookies and other"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("counts no footer a closed details folds as the page's own", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontAboveFoldedLegalFooter, ["markdown", "text"], { mode })
+        )
+        assert.notDeepEqual(rendered.outcomes, ["headerOrFooter"], mode)
+      }
+    }))
+
+  it.effect("keeps an article whose header has an explicit role that is no page header's", () =>
+    Effect.gen(function*() {
+      for (const role of ["presentation", "group"]) {
+        for (const mode of ["http", "headless"] as const) {
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.articleWithStandfirstInRoledHeader(role), ["markdown", "text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], `${role} ${mode}`)
+          for (const format of ["markdown", "text"] as const) {
+            assert.include(rendered.value[format], "Why the dunes move", `${role} ${mode} ${format}`)
+            assert.notInclude(rendered.value[format], "Copyright Coastal Notes", `${role} ${mode} ${format}`)
+          }
+        }
+      }
+    }))
 })
 
 // How many times `effect` copies a whole document, through linkedom's

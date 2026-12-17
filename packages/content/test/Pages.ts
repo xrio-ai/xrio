@@ -365,3 +365,34 @@ ${paragraph("By evening the water had reached the dunes.")}
 </article>
 <footer>Copyright Coastal Notes. <a href="/about">About</a></footer>
 </body></html>`
+
+const partners = Array.from({ length: 60 }, (_, index) => `Harbor partner number ${index} measures visits`)
+
+/**
+ * The front page with its header's cookie notice, and below it, folded in a
+ * closed `<details>`, a list of partners longer than the notice, which a
+ * reader does not see until it is opened.
+ */
+export const storeFrontUnderHeaderNoticeWithFoldedPartners = storeFrontUnderHeaderNotice.replace(
+  "<button>Accept all</button>",
+  `<details><summary>Our partners</summary><p>${partners.join(", ")}.</p></details>
+<button>Accept all</button>`
+)
+
+/**
+ * The front page with its legal footer folded in a closed `<details>`, which
+ * a reader sees only as its summary until it is opened.
+ */
+export const storeFrontAboveFoldedLegalFooter = storeFrontAboveLegalFooter
+  .replace("<footer>", "<details><summary>Licensing</summary><footer>")
+  .replace("</footer>", "</footer></details>")
+
+/**
+ * The article with the long standfirst, its header given `role` and the
+ * article's element a plain `<div>`: a header with an explicit role that is
+ * no page header's is no page header, whatever its tag.
+ */
+export const articleWithStandfirstInRoledHeader = (role: string) =>
+  articleWithLongStandfirst
+    .replace("<article><header>", `<div><header role="${role}">`)
+    .replace("</article>", "</div>")
