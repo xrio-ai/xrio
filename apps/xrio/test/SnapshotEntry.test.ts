@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { spawnSync } from "node:child_process"
@@ -45,7 +46,7 @@ beforeAll(async () => {
       JSON.stringify(started)
     }, JSON.stringify({ args: process.argv.slice(2), execArgv: process.execArgv }))\nprocess.exit(1)\n`
   )
-  await Effect.runPromise(bundleSnapshot(packageFolder, bundle))
+  await Effect.runPromise(bundleSnapshot(packageFolder, bundle).pipe(Effect.provide(NodeServices.layer)))
 }, 120_000)
 
 /**

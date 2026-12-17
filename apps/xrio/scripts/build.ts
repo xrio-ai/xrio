@@ -12,8 +12,7 @@
  *   that builds its startup snapshot (`SnapshotBuild.ts`), as entry points
  *   of their own, with the modules they share beside them, and
  *   `dist/snapshot.cjs`, the bundle that snapshot is built from
- *   (`SnapshotBundle.ts`), which holds no package the command's bundle does
- *   not: all in one folder, so that
+ *   (`SnapshotBundle.ts`): all in one folder, so that
  *   every lookup a module makes from its own file, as `../package.json`,
  *   `../skill/SKILL.md` and `../personas` are, reaches the package's root
  *   from any of them. Not minified, and with no source maps: the names
@@ -23,8 +22,8 @@
  *   finds it.
  * - `cmaps/`, pdf.js's character maps, with their license.
  * - `THIRD_PARTY_NOTICES.txt`, the license and notice of every npm package
- *   the bundle holds a module of, written from the bundle's own modules, so
- *   that a package bundled with a license off the allowed list fails the
+ *   either bundle holds a module of, written from the bundles' own modules,
+ *   so that a package bundled with a license off the allowed list fails the
  *   build.
  * - `pinned-build.json`, with `--release-list`, the build of Xrio Browser
  *   this release pins: the list's first build, the one its writer added for
@@ -62,7 +61,7 @@ import * as BundledOutputScripts from "./BundledOutputScripts.ts"
 import * as BundledScripts from "./BundledScripts.ts"
 import { pinOfListFile, writePin } from "./PinnedBuildWriter.ts"
 import { bundleSnapshot, snapshotBundleName } from "./SnapshotBundle.ts"
-import { noticesFileName, packageFolderOf, writeThirdPartyNotices } from "./ThirdPartyNotices.ts"
+import { noticesFileName, writeThirdPartyNotices } from "./ThirdPartyNotices.ts"
 
 /** The bundler failed, or its output is not the bundle this build makes. */
 class BuildFailed extends Schema.TaggedError<BuildFailed>()("BuildFailed", { reason: Schema.String }) {}
@@ -141,21 +140,6 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
   return modules
 })
 
-/**
- * Fails where the startup snapshot's bundle, of `snapshotModules`, holds a
- * third-party package the command's bundle, of `modules`, does not: the
- * notices, written from the command's modules, cover the snapshot's only so.
- */
-const snapshotPackagesCovered = (modules: ReadonlyArray<string>, snapshotModules: ReadonlyArray<string>) => {
-  const packages = new Set(modules.map(packageFolderOf))
-  const outside = [...new Set(snapshotModules.map(packageFolderOf))].filter((folder) => !packages.has(folder))
-  return outside.length === 0
-    ? Effect.void
-    : Effect.fail(
-      new BuildFailed({ reason: `the snapshot's bundle holds packages the command's does not: ${outside.join(", ")}` })
-    )
-}
-
 const build = Effect.fn("build")(function*(input: { readonly releaseList: Option.Option<string> }) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -166,11 +150,9 @@ const build = Effect.fn("build")(function*(input: { readonly releaseList: Option
     yield* fileSystem.remove(path.join(packageFolder, output), { recursive: true, force: true })
   }
   const modules = yield* bundle(path)
-  yield* snapshotPackagesCovered(
-    modules,
-    yield* bundleSnapshot(packageFolder, path.join(packageFolder, "dist", snapshotBundleName))
-  )
-  yield* writeThirdPartyNotices({ packageFolder, modules })
+  // The notices cover every module either bundle holds: the snapshot's holds some the command's bundle leaves out.
+  const snapshotModules = yield* bundleSnapshot(packageFolder, path.join(packageFolder, "dist", snapshotBundleName))
+  yield* writeThirdPartyNotices({ packageFolder, modules: [...new Set([...modules, ...snapshotModules])] })
   yield* fileSystem.copy(personaLibraryFolder, path.join(packageFolder, "personas"))
   yield* fileSystem.copy(WorkspaceFiles.characterMapFolder, path.join(packageFolder, "cmaps"))
   yield* Console.log(`bundled ${modules.length} modules into ${path.join(packageFolder, "dist")}`)

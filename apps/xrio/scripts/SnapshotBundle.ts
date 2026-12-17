@@ -15,9 +15,9 @@
  *
  * @module
  */
-import { Effect, Schema } from "effect"
+import { Effect, FileSystem, Schema } from "effect"
 import { fileURLToPath } from "node:url"
-import { type Plugin, rolldown } from "rolldown"
+import { rolldown } from "rolldown"
 import { bundleFileName } from "../src/StartupSnapshot.ts"
 import { bundledModulesInPlace } from "./BundledInPlace.ts"
 
@@ -66,11 +66,13 @@ const lazyRequire = `const __xrioLazyRequire = (id) => {
  * whole as `node_fs = __toESM(node_fs, 1);`, which copies its properties,
  * and so would require it: both lines of each module not in
  * `eagerNodeModules` are rewritten, the first to `__xrioLazyRequire`, the
- * second away, since the lazy object gives `default` itself. A bundle where
- * neither is found as written fails the build, so that a bundler that writes
- * them otherwise is noticed.
+ * second away, since the lazy object gives `default` itself. The bundle
+ * fails (`SnapshotBundleFailed`) where any binding of a module of Node's
+ * that is not in `eagerNodeModules` is left required, or wrapped, in any
+ * other form, as a bundler that writes one otherwise would leave it, or
+ * where none is found at all.
  */
-const lazyRequires = (code: string): string => {
+export const lazyRequires = (code: string): Effect.Effect<string, SnapshotBundleFailed> => {
   const names: Array<string> = []
   const rewritten = code.replace(
     /^let (node_[A-Za-z0-9_$]+) = require\("(node:[a-z0-9_/]+)"\);$/gm,
@@ -80,16 +82,29 @@ const lazyRequires = (code: string): string => {
       return `let ${name} = __xrioLazyRequire(${JSON.stringify(id)});`
     }
   )
-  if (names.length === 0) throw new Error("the bundle requires none of Node's modules as this build expects")
+  if (names.length === 0) {
+    return Effect.fail(new SnapshotBundleFailed({ reason: "the bundle requires none of Node's modules as expected" }))
+  }
   let unwrapped = rewritten
   for (const name of names) unwrapped = unwrapped.split(`${name} = __toESM(${name}, 1);`).join("")
+  const left = [
+    ...[...unwrapped.matchAll(/\b(node_[A-Za-z0-9_$]+)\s*=\s*(?:\/\*[^*]*\*\/\s*)?require\("(node:[a-z0-9_/]+)"\)/g)]
+      .filter((match) => !eagerNodeModules.has(match[2] ?? ""))
+      .map((match) => `${match[1]} = require("${match[2]}")`),
+    ...names.filter((name) =>
+      new RegExp(`__toESM\\(\\s*${name.replaceAll("$", "\\$")}(?![A-Za-z0-9_$])`).test(unwrapped)
+    )
+      .map((name) => `__toESM(${name})`)
+  ]
+  if (left.length > 0) {
+    return Effect.fail(
+      new SnapshotBundleFailed({
+        reason: `the bundle requires Node's modules in a form not rewritten: ${left.join(", ")}`
+      })
+    )
+  }
   const first = unwrapped.search(/^let node_/m)
-  return `${unwrapped.slice(0, first)}${lazyRequire}${unwrapped.slice(first)}`
-}
-
-const lazyRequiresPlugin: Plugin = {
-  name: "xrio-lazy-node-modules",
-  renderChunk: (code) => lazyRequires(code)
+  return Effect.succeed(`${unwrapped.slice(0, first)}${lazyRequire}${unwrapped.slice(first)}`)
 }
 
 const failed = (error: unknown) =>
@@ -97,18 +112,19 @@ const failed = (error: unknown) =>
 
 /**
  * Writes the bundle to `file`, whose folder must be the package's `dist/` or
- * one laid out as it is, and gives the modules it holds. Not minified, as
- * the command's bundle is not.
+ * one laid out as it is, its requires rewritten (`lazyRequires`), and gives
+ * the modules it holds. Not minified, as the command's bundle is not.
  */
 export const bundleSnapshot = Effect.fn("SnapshotBundle.bundle")(function*(packageFolder: string, file: string) {
-  return yield* Effect.acquireUseRelease(
+  const fileSystem = yield* FileSystem.FileSystem
+  const chunk = yield* Effect.acquireUseRelease(
     Effect.tryPromise({
       try: () =>
         rolldown({
           cwd: packageFolder,
           input: snapshotEntry,
           platform: "node",
-          plugins: [bundledModulesInPlace, lazyRequiresPlugin],
+          plugins: [bundledModulesInPlace],
           // Effect reads `import.meta.env` where a bundler for the browser gives one; Node gives none, and the
           // CommonJS bundle none either.
           transform: { define: { "import.meta.env": "undefined" } }
@@ -117,18 +133,15 @@ export const bundleSnapshot = Effect.fn("SnapshotBundle.bundle")(function*(packa
     }),
     (built) =>
       Effect.tryPromise({
-        try: () =>
-          built.write({
-            file,
-            format: "cjs",
-            codeSplitting: false,
-            sourcemap: false,
-            minify: false
-          }),
+        try: () => built.generate({ format: "cjs", codeSplitting: false, sourcemap: false, minify: false }),
         catch: failed
-      }).pipe(
-        Effect.map((written) => written.output.flatMap((chunk) => chunk.type === "chunk" ? chunk.moduleIds : []))
-      ),
+      }),
     (built) => Effect.promise(() => built.close())
   )
+  const [only, ...others] = chunk.output
+  if (only === undefined || only.type !== "chunk" || others.length > 0) {
+    return yield* new SnapshotBundleFailed({ reason: "the bundler wrote other than one file" })
+  }
+  yield* fileSystem.writeFileString(file, yield* lazyRequires(only.code)).pipe(Effect.mapError(failed))
+  return only.moduleIds
 })

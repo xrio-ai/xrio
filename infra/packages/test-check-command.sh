@@ -17,8 +17,9 @@
 # leaves out, its standard fonts, its ICC profile or its WebAssembly
 # decoders; the location
 # database's notice missing, or without DB-IP's credit or its license's link;
-# a string of the code, in a template or in quotes, or a line of the skill
-# file, that names a script or a folder of the repository, with Windows'
+# a string of the code, the startup snapshot's bundle's among it, in a
+# template or in quotes, or a line of the skill file, that names a script or
+# a folder of the repository, with Windows'
 # separators in a raw template, a separator written twice, or a file at its
 # top from its root, through a `..` too, though a comment that names one
 # passes; code that does not parse; code that names Google's component update
@@ -203,6 +204,7 @@ cases=(
   'license-link-missing||package/LOCATION_DATABASE_NOTICE.txt does not give: https://creativecommons.org/licenses/by/4.0/|sed -i "/creativecommons/d" LOCATION_DATABASE_NOTICE.txt'
   "script-path||package/dist/main.js: a string names the repository's packages/engine/tools/fetch-location-database.sh|echo 'console.log(\`run packages/engine/tools/fetch-location-database.sh\`)' >> dist/main.js"
   "folder-path||package/dist/Worker.js: a string names the repository's browser/tools|echo 'console.log(\"see ./browser/tools/.\")' >> dist/Worker.js"
+  "snapshot-path||package/dist/snapshot.cjs: a string names the repository's packages/engine/tools/fetch-location-database.sh|printf '\\nconsole.log(\`run packages/engine/tools/fetch-location-database.sh\`)\\n' >> dist/snapshot.cjs"
   "skill-path||package/skill/SKILL.md: a line names the repository's packages/engine/tools/fetch-location-database.sh|echo 'Run packages/engine/tools/fetch-location-database.sh first.' >> skill/SKILL.md"
   "windows-path||package/dist/main.js: a string names the repository's packages/engine/tools/fetch-location-database.sh|cat \"\$fixture/windows-path.js\" >> dist/main.js"
   "rooted-path||package/dist/main.js: a string names the repository's pnpm-workspace.yaml|cat \"\$fixture/rooted-path.js\" >> dist/main.js"
