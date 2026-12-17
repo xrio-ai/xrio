@@ -178,5 +178,18 @@ describe.skipIf(process.platform === "win32")("the startup snapshot's entry", ()
     const later = launch("--version")
     assert.strictEqual(later.status, 0, later.stderr)
     assert.strictEqual(later.stdout.trim(), `xrio v${version}`)
+
+    // With Node's options in NODE_OPTIONS, which `execArgv` leaves out, the command runs as before, so that a
+    // preload they name runs once, not again in the snapshot's process.
+    const preload = join(root, "preload.cjs")
+    const preloaded = join(root, "preloaded.txt")
+    writeFileSync(preload, `require("node:fs").appendFileSync(${JSON.stringify(preloaded)}, "loaded\\n")\n`)
+    const withOptions = spawnSync(process.execPath, [launchProcess, installed, "--version"], {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: { ...env, NODE_OPTIONS: `--require ${preload}` }
+    })
+    assert.strictEqual(withOptions.stdout, "as before\n", withOptions.stderr)
+    assert.strictEqual(readFileSync(preloaded, "utf8"), "loaded\n")
   }, 180_000)
 })

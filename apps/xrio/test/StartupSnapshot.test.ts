@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -63,6 +74,7 @@ const run = (place: Installed, args: ReadonlyArray<string>, over: Partial<Launch
       done.builds.push(buildArgs)
     },
     now: Date.now,
+    uid: process.getuid?.(),
     ...over
   })
   return done
@@ -81,12 +93,12 @@ const keyOf = (place: Installed): SnapshotKey => keyFor(place.packageFolder, nod
  */
 const placed = (place: Installed, key: SnapshotKey, named: SnapshotKey = key): string => {
   const folder = folderOf(place)
-  mkdirSync(folder, { recursive: true })
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
   const blob = join(folder, `${nameOf(key)}.blob`)
-  writeFileSync(blob, "a snapshot")
+  writeFileSync(blob, "a snapshot", { mode: 0o600 })
   const found = statSync(blob)
   const manifest: Manifest = { key: named, blob: { size: found.size, mtimeMs: found.mtimeMs, ino: found.ino } }
-  writeFileSync(join(folder, `${nameOf(key)}.json`), JSON.stringify(manifest))
+  writeFileSync(join(folder, `${nameOf(key)}.json`), JSON.stringify(manifest), { mode: 0o600 })
   return blob
 }
 
@@ -160,7 +172,7 @@ describe("the startup snapshot's launch", () => {
         ["cut short", (blob) => writeFileSync(blob, "a snap")],
         ["replaced", (blob) => {
           rmSync(blob)
-          writeFileSync(blob, "a snapshot")
+          writeFileSync(blob, "a snapshot", { mode: 0o600 })
         }],
         ["written over", (blob) => utimesSync(blob, new Date(), new Date(Date.now() + 60_000))],
         ["removed", (blob) => rmSync(blob)]
@@ -179,7 +191,7 @@ describe("the startup snapshot's launch", () => {
     for (const text of ["", "{", "null", JSON.stringify({ key: "no key" })]) {
       const place = installed(`manifest-${text.length}-${text.charCodeAt(0) || 0}`)
       placed(place, keyOf(place))
-      writeFileSync(join(folderOf(place), `${nameOf(keyOf(place))}.json`), text)
+      writeFileSync(join(folderOf(place), `${nameOf(keyOf(place))}.json`), text, { mode: 0o600 })
       assert.deepStrictEqual(run(place, ["--version"]).execs, [], text)
     }
   })
@@ -188,12 +200,12 @@ describe("the startup snapshot's launch", () => {
     "starts no build for a key whose build failed, and none while another holds its fresh lock",
     () => {
       const failed = installed("failed")
-      mkdirSync(folderOf(failed), { recursive: true })
+      mkdirSync(folderOf(failed), { recursive: true, mode: 0o700 })
       writeFileSync(join(folderOf(failed), `${nameOf(keyOf(failed))}.failed`), "the build ended with 1\n")
       assert.deepStrictEqual(run(failed, ["--version"]), { execs: [], builds: [] })
 
       const held = installed("held")
-      mkdirSync(folderOf(held), { recursive: true })
+      mkdirSync(folderOf(held), { recursive: true, mode: 0o700 })
       const lock = join(folderOf(held), `${nameOf(keyOf(held))}.lock`)
       writeFileSync(lock, "")
       assert.deepStrictEqual(run(held, ["--version"]), { execs: [], builds: [] })
@@ -245,6 +257,64 @@ describe("the startup snapshot's launch", () => {
       )
     }
   )
+
+  it.skipIf(windowsHost)(
+    "uses no snapshots' folder another user owns or may write, nor a blob or manifest another may write",
+    () => {
+      const uid = process.getuid?.() ?? assert.fail("no user id")
+      // The folder group-writable, as under a shared folder for caches; a link to a folder; another user's folder.
+      const folders: ReadonlyArray<readonly [string, (place: Installed) => Partial<Launch>]> = [
+        ["group-writable", (place) => {
+          chmodSync(folderOf(place), 0o770)
+          return {}
+        }],
+        ["a link", (place) => {
+          const real = `${folderOf(place)}-real`
+          rmSync(folderOf(place), { recursive: true })
+          mkdirSync(real, { mode: 0o700 })
+          symlinkSync(real, folderOf(place))
+          return {}
+        }],
+        ["another user's", () => ({ uid: uid + 1 })]
+      ]
+      for (const [what, make] of folders) {
+        const place = installed(`folder-${what.replaceAll(/\W+/gu, "-")}`)
+        placed(place, keyOf(place))
+        assert.deepStrictEqual(run(place, ["--version"], make(place)), { execs: [], builds: [] }, what)
+      }
+      // A file in a private folder that another may write is not the user's own build's.
+      for (const file of ["blob", "json"]) {
+        const place = installed(`file-${file}`)
+        placed(place, keyOf(place))
+        chmodSync(join(folderOf(place), `${nameOf(keyOf(place))}.${file}`), 0o620)
+        assert.deepStrictEqual(run(place, ["--version"]).execs, [], file)
+      }
+      // A folder this user makes under a shared folder for caches is its own.
+      const shared = installed("shared")
+      chmodSync(join(shared.env.XDG_CACHE_HOME, ".."), 0o777)
+      mkdirSync(shared.env.XDG_CACHE_HOME, { mode: 0o777 })
+      chmodSync(shared.env.XDG_CACHE_HOME, 0o1777)
+      assert.lengthOf(run(shared, ["--version"]).builds, 1)
+      assert.strictEqual(statSync(folderOf(shared)).mode & 0o777, 0o700)
+    }
+  )
+
+  it.skipIf(windowsHost)("uses no snapshot, and builds none, when NODE_OPTIONS is set", () => {
+    for (const options of ["--require ./preload.cjs", ""]) {
+      const place = installed(`node-options-${options.length}`)
+      placed(place, keyOf(place))
+      const env = { ...place.env, NODE_OPTIONS: options }
+      assert.deepStrictEqual(run(place, ["--version"], { env }), { execs: [], builds: [] }, options)
+    }
+  })
+
+  it.skipIf(windowsHost)("uses no blob it cannot read, and builds it again", () => {
+    const place = installed("unreadable")
+    chmodSync(placed(place, keyOf(place)), 0o200)
+    const done = run(place, ["--version"])
+    assert.deepStrictEqual(done.execs, [])
+    assert.lengthOf(done.builds, 1)
+  })
 
   it("takes the package's folder from a module in its dist/ alone", () => {
     assert.strictEqual(builtPackageFolder(join("/opt", "xrio-ai", "dist")), join("/opt", "xrio-ai"))
@@ -322,6 +392,21 @@ writeFileSync(
 const builder = fileURLToPath(new URL("../src/SnapshotBuild.ts", import.meta.url))
 
 describe("the startup snapshot's build", () => {
+  it.skipIf(windowsHost)("builds nothing in a folder another user may write", () => {
+    const place = installed("build-shared")
+    const folder = folderOf(place)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    chmodSync(folder, 0o770)
+    const key = keyFor(place.packageFolder, { ...node, execPath: standIn }) ?? assert.fail("no key")
+    const built = spawnSync(process.execPath, [builder, folder, JSON.stringify(key), place.script], {
+      encoding: "utf8",
+      timeout: 60_000
+    })
+    assert.strictEqual(built.status, 0, built.stderr)
+    assert.include(built.stdout, "no snapshot is built there")
+    assert.deepStrictEqual(readdirSync(folder), [])
+  })
+
   it.skipIf(windowsHost)(
     "leaves no blob a command takes when it is stopped midway, and the next build removes what it left",
     () => {
@@ -329,7 +414,7 @@ describe("the startup snapshot's build", () => {
       for (const stops of ["build", "first run"]) {
         const place = installed(`stopped-${stops.replaceAll(" ", "-")}`)
         const folder = folderOf(place)
-        mkdirSync(folder, { recursive: true })
+        mkdirSync(folder, { recursive: true, mode: 0o700 })
         const key = keyFor(place.packageFolder, standInNode) ?? assert.fail("no key")
         const name = nameOf(key)
         const built = spawnSync(process.execPath, [builder, folder, JSON.stringify(key), place.script], {

@@ -5,31 +5,35 @@
  *
  *   node SnapshotBuild.js <snapshots' folder> <key, as JSON> <the command's script>
  *
- * 1. Takes the key's lock, `<name>.lock`, made only where none is there, or
+ * 1. Builds nothing in a folder that is not this user's own, or that another
+ *    may write (`privateEntry`).
+ * 2. Takes the key's lock, `<name>.lock`, made only where none is there, or
  *    where the one there is older than `staleLockMs`; otherwise ends. Then
  *    removes what a build stopped midway left half written.
- * 2. Builds the snapshot from the key's bundle (`node --build-snapshot`)
+ * 3. Builds the snapshot from the key's bundle (`node --build-snapshot`)
  *    into a file of its own.
- * 3. Runs `xrio --version` from it, which must write what the package's
+ * 4. Runs `xrio --version` from it, which must write what the package's
  *    version says.
- * 4. Renames it to `<name>.blob`, then writes `<name>.json`, its manifest,
- *    with the blob's size, time of change and inode, which a command checks
- *    before it starts from the blob, to a file of its own and renames it
- *    into place.
+ * 5. Renames it to `<name>.blob`, then writes `<name>.json`, its manifest
+ *    (`Manifest`), with the blob's size, time of change and inode, which a
+ *    command checks before it starts from the blob, to a file of its own and
+ *    renames it into place. Each file it makes is its user's alone (0600).
  *
  * A step that fails writes `<name>.failed`, which keeps commands from
  * starting another build for the key, removes what it made, and ends with
  * status 1; its output and Node's are in `<name>.log`, which the command
  * that started it opened. Files of other keys not changed for
  * `keptForDays` are removed, so that old releases' snapshots do not pile
- * up. It loads nothing but Node's own modules and `StartupSnapshot`.
+ * up.
  *
  * @module
  */
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
+import { Console, Effect, Schema } from "effect"
 import { spawnSync } from "node:child_process"
 import { chmodSync, closeSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { isSnapshotKey, type Manifest, nameOf, type SnapshotKey, staleLockMs } from "./StartupSnapshot.ts"
+import { nameOf, privateEntry, type SnapshotKey, staleLockMs } from "./StartupSnapshot.ts"
 
 /** How long the files of a key no build has touched are kept. */
 export const keptForDays = 30
@@ -38,133 +42,188 @@ export const keptForDays = 30
 const buildTimeoutMs = 5 * 60 * 1000
 const runTimeoutMs = 60 * 1000
 
-const say = (line: string) => process.stdout.write(`${new Date().toISOString()} ${line}\n`)
+/** A snapshot's key, as a command gives it to the build (`StartupSnapshot.SnapshotKey`). */
+export const Key = Schema.Struct({
+  node: Schema.String,
+  arch: Schema.String,
+  execPath: Schema.String,
+  version: Schema.String,
+  bundle: Schema.Struct({ path: Schema.String, size: Schema.Finite, mtimeMs: Schema.Finite })
+})
+
+/** What a build writes as `<name>.json` once the snapshot it built ran: its key, and the blob it placed. */
+export const Manifest = Schema.Struct({
+  key: Key,
+  blob: Schema.Struct({ size: Schema.Finite, mtimeMs: Schema.Finite, ino: Schema.Finite })
+})
+
+/** A step of the build that failed, and why. */
+export class SnapshotBuildFailed extends Schema.TaggedError<SnapshotBuildFailed>()("SnapshotBuildFailed", {
+  step: Schema.String,
+  reason: Schema.String
+}) {}
+
+/** The build's command line could not be read. */
+export class SnapshotBuildUsage extends Schema.TaggedError<SnapshotBuildUsage>()("SnapshotBuildUsage", {
+  reason: Schema.String
+}) {}
+
+/** The reason `error` gives, for a step that failed. */
+const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+/** `run`, a file system call of `step`, its exception a `SnapshotBuildFailed`. */
+const attempt = <A>(step: string, run: () => A) =>
+  Effect.try({ try: run, catch: (error) => new SnapshotBuildFailed({ step, reason: reasonOf(error) }) })
+
+const say = (line: string) => Console.log(`${new Date().toISOString()} ${line}`)
 
 /** Whether the lock at `lock` was taken: made, or taken over from a build held past `staleLockMs`. */
-const takeLock = (lock: string): boolean => {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      closeSync(openSync(lock, "wx", 0o600))
-      return true
-    } catch {
-      try {
-        if (Date.now() - statSync(lock).mtimeMs <= staleLockMs) return false
-        rmSync(lock, { force: true })
-      } catch {
-        // Gone meanwhile: the next attempt makes it.
-      }
-    }
+const takeLock = Effect.fn("SnapshotBuild.takeLock")(function*(lock: string) {
+  for (let tried = 0; tried < 2; tried += 1) {
+    const made = yield* attempt("take the lock", () => closeSync(openSync(lock, "wx", 0o600))).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false)
+    )
+    if (made) return true
+    const held = yield* attempt("read the lock", () => Date.now() - statSync(lock).mtimeMs <= staleLockMs).pipe(
+      // Gone meanwhile: the next attempt makes it.
+      Effect.orElseSucceed(() => false)
+    )
+    if (held) return false
+    yield* attempt("remove a stale lock", () => rmSync(lock, { force: true }))
   }
   return false
-}
+})
 
 /** Removes the files of keys other than `name` in `folder` that have not changed for `keptForDays`. */
-const removeOld = (folder: string, name: string): void => {
+const removeOld = Effect.fn("SnapshotBuild.removeOld")(function*(folder: string, name: string) {
   const oldest = Date.now() - keptForDays * 24 * 60 * 60 * 1000
-  for (const entry of readdirSync(folder)) {
+  for (const entry of yield* attempt("list the folder", () => readdirSync(folder))) {
     if (entry.startsWith(`${name}.`)) continue
-    try {
-      if (statSync(join(folder, entry)).mtimeMs < oldest) rmSync(join(folder, entry), { force: true })
-    } catch {
-      // Another build removed it.
-    }
+    const path = join(folder, entry)
+    // One another build removed meanwhile is gone either way.
+    yield* attempt("remove an old file", () => {
+      if (statSync(path).mtimeMs < oldest) rmSync(path, { force: true })
+    }).pipe(Effect.ignore)
   }
-}
+})
 
 /**
  * Removes what an earlier build of `name` left half written in `folder`, as
  * one stopped midway leaves it: its partial blob and manifest. Only a build
  * that holds the lock does, so none of them is another's still being written.
  */
-const removePartials = (folder: string, name: string): void => {
-  for (const entry of readdirSync(folder)) {
-    if (entry.startsWith(`${name}.`) && entry.endsWith(".partial")) rmSync(join(folder, entry), { force: true })
+const removePartials = Effect.fn("SnapshotBuild.removePartials")(function*(folder: string, name: string) {
+  for (const entry of yield* attempt("list the folder", () => readdirSync(folder))) {
+    if (entry.startsWith(`${name}.`) && entry.endsWith(".partial")) {
+      yield* attempt("remove a partial file", () => rmSync(join(folder, entry), { force: true }))
+    }
   }
-}
+})
 
 /**
- * Builds the snapshot of `key` in `folder`; an error says which step failed,
- * and how. The blob and its manifest are each written to a file of their
- * own, then renamed into place, the manifest last: neither is ever written
- * where a command reads it, so a build stopped at any point leaves no blob a
- * command takes, which takes a blob only with the manifest that names it.
+ * Builds the snapshot of `key` in `folder`. The blob and its manifest are
+ * each written to a file of their own, then renamed into place, the
+ * manifest last: neither is ever written where a command reads it, so a
+ * build stopped at any point leaves no blob a command takes, which takes a
+ * blob only with the manifest that names it.
  */
-const build = (folder: string, key: SnapshotKey, script: string, name: string): string | undefined => {
+const build = Effect.fn("SnapshotBuild.build")(function*(folder: string, key: SnapshotKey, script: string) {
+  const name = nameOf(key)
   const partial = join(folder, `${name}.${process.pid}.partial`)
   const blob = join(folder, `${name}.blob`)
-  const manifestFile = join(folder, `${name}.json`)
-  try {
-    say(`building the snapshot of ${key.bundle.path} with Node ${key.node}`)
-    const built = spawnSync(key.execPath, ["--snapshot-blob", partial, "--build-snapshot", key.bundle.path], {
-      cwd: dirname(key.bundle.path),
-      stdio: ["ignore", "inherit", "inherit"],
-      timeout: buildTimeoutMs
-    })
-    if (built.status !== 0) return `the build ended with ${built.status ?? built.signal ?? built.error?.message}`
-    const ran = spawnSync(key.execPath, ["--snapshot-blob", partial, script, "--version"], {
-      stdio: ["ignore", "pipe", "inherit"],
-      timeout: runTimeoutMs,
-      encoding: "utf8"
-    })
+  yield* Effect.gen(function*() {
+    yield* say(`building the snapshot of ${key.bundle.path} with Node ${key.node}`)
+    const built = yield* attempt(
+      "build",
+      () =>
+        spawnSync(key.execPath, ["--snapshot-blob", partial, "--build-snapshot", key.bundle.path], {
+          cwd: dirname(key.bundle.path),
+          stdio: ["ignore", "inherit", "inherit"],
+          timeout: buildTimeoutMs
+        })
+    )
+    if (built.status !== 0) {
+      return yield* new SnapshotBuildFailed({
+        step: "build",
+        reason: `it ended with ${built.status ?? built.signal ?? built.error?.message}`
+      })
+    }
+    const ran = yield* attempt(
+      "first run",
+      () =>
+        spawnSync(key.execPath, ["--snapshot-blob", partial, script, "--version"], {
+          stdio: ["ignore", "pipe", "inherit"],
+          timeout: runTimeoutMs,
+          encoding: "utf8"
+        })
+    )
     const expected = `xrio v${key.version}`
     if (ran.status !== 0 || ran.stdout.trim() !== expected) {
-      return `its first run ended with ${ran.status ?? ran.signal ?? ran.error?.message}, writing ${
-        JSON.stringify(ran.stdout.trim().slice(0, 200))
-      }, not ${JSON.stringify(expected)}`
+      return yield* new SnapshotBuildFailed({
+        step: "first run",
+        reason: `it ended with ${ran.status ?? ran.signal ?? ran.error?.message}, writing ${
+          JSON.stringify(ran.stdout.trim().slice(0, 200))
+        }, not ${JSON.stringify(expected)}`
+      })
     }
     // Readable by its user alone, as the folder it is in is.
-    chmodSync(partial, 0o600)
-    renameSync(partial, blob)
-    const found = statSync(blob)
-    const manifest: Manifest = { key, blob: { size: found.size, mtimeMs: found.mtimeMs, ino: found.ino } }
+    yield* attempt("place the blob", () => {
+      chmodSync(partial, 0o600)
+      renameSync(partial, blob)
+    })
+    const found = yield* attempt("read the blob", () => statSync(blob))
+    const manifest = yield* Schema.encodeEffect(Schema.fromJsonString(Manifest))({
+      key,
+      blob: { size: found.size, mtimeMs: found.mtimeMs, ino: found.ino }
+    }).pipe(Effect.mapError((error) => new SnapshotBuildFailed({ step: "write the manifest", reason: error.message })))
     const partialManifest = join(folder, `${name}.${process.pid}.json.partial`)
-    writeFileSync(partialManifest, JSON.stringify(manifest), { mode: 0o600 })
-    renameSync(partialManifest, manifestFile)
-    say(`placed ${blob}, ${found.size} bytes`)
-    return undefined
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error)
-  } finally {
-    rmSync(partial, { force: true })
-  }
-}
+    yield* attempt("place the manifest", () => {
+      writeFileSync(partialManifest, manifest, { mode: 0o600 })
+      renameSync(partialManifest, join(folder, `${name}.json`))
+    })
+    return yield* say(`placed ${blob}, ${found.size} bytes`)
+  }).pipe(Effect.ensuring(Effect.sync(() => rmSync(partial, { force: true }))))
+})
 
-/** The build, from the command line; its status, 0 when the snapshot is placed or another build holds the lock. */
-const run = (args: ReadonlyArray<string>): number => {
-  const [folder, keyText, script] = args
-  if (folder === undefined || keyText === undefined || script === undefined) {
-    say("usage: SnapshotBuild.js <folder> <key> <script>")
-    return 2
-  }
-  let key: unknown
-  try {
-    key = JSON.parse(keyText)
-  } catch {
-    key = undefined
-  }
-  if (!isSnapshotKey(key)) {
-    say("the key is not one")
-    return 2
+/**
+ * The build of the key `keyText` names, in `folder`, for the command's
+ * `script`: nothing where `folder` is not this user's own, or another holds
+ * the key's lock; otherwise the snapshot, or, where a step fails, the key's
+ * `.failed` file and that failure.
+ */
+export const run = Effect.fn("SnapshotBuild.run")(function*(folder: string, keyText: string, script: string) {
+  const key = yield* Schema.decodeEffect(Schema.fromJsonString(Key))(keyText).pipe(
+    Effect.mapError((error) => new SnapshotBuildUsage({ reason: `the key is not one: ${error.message}` }))
+  )
+  const uid = process.getuid?.()
+  if (uid === undefined || !privateEntry(folder, uid, "folder")) {
+    return yield* say(`${folder} is not this user's own, or another may write it: no snapshot is built there`)
   }
   const name = nameOf(key)
   const lock = join(folder, `${name}.lock`)
-  if (!takeLock(lock)) {
-    say("another build holds the lock")
-    return 0
-  }
-  try {
-    removePartials(folder, name)
-    const problem = build(folder, key, script, name)
-    if (problem !== undefined) {
-      say(`failed: ${problem}`)
-      writeFileSync(join(folder, `${name}.failed`), `${problem}\n`, { mode: 0o600 })
-      return 1
-    }
-    removeOld(folder, name)
-    return 0
-  } finally {
-    rmSync(lock, { force: true })
-  }
-}
+  if (!(yield* takeLock(lock))) return yield* say("another build holds the lock")
+  return yield* Effect.gen(function*() {
+    yield* removePartials(folder, name)
+    yield* build(folder, key, script).pipe(
+      Effect.tapError((failure) =>
+        say(`failed: ${failure.step}: ${failure.reason}`).pipe(
+          Effect.andThen(
+            attempt("write the failure", () =>
+              writeFileSync(join(folder, `${name}.failed`), `${failure.step}: ${failure.reason}\n`, { mode: 0o600 }))
+          ),
+          Effect.ignore
+        )
+      )
+    )
+    yield* removeOld(folder, name)
+  }).pipe(Effect.ensuring(Effect.sync(() => rmSync(lock, { force: true }))))
+})
 
-process.exitCode = run(process.argv.slice(2))
+const [folder, keyText, script] = process.argv.slice(2)
+if (folder !== undefined && keyText !== undefined && script !== undefined) {
+  NodeRuntime.runMain(run(folder, keyText, script))
+} else {
+  process.stderr.write("usage: SnapshotBuild.js <folder> <key> <script>\n")
+  process.exitCode = 2
+}

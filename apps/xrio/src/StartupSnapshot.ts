@@ -15,10 +15,14 @@
  * same arguments, environment and standard streams. Where anything is
  * missing or wrong, the command runs as before, and says nothing of it:
  * no snapshot yet, one for another key, a blob that is not the one its
- * build placed, a build that failed. Not on Windows, which has no
- * `execve`; not for `xrio serve`, the Engine, whose start a snapshot
+ * build placed or that cannot be read, a build that failed, or a folder,
+ * blob or manifest that is not the user's own or that another may write
+ * (`privateEntry`), which is used for nothing. Not on Windows, which has
+ * no `execve`; not for `xrio serve`, the Engine, whose start a snapshot
  * hardly shortens (`runsServe`); and not when Node was started with
- * options of its own, which the command would otherwise run without.
+ * options of its own, before the script or in `NODE_OPTIONS`, which the
+ * snapshot's process and its build would take again, as a preload that
+ * would then run twice.
  *
  * Nothing here may load more than Node's own modules and the compile
  * cache's rules for its folder: it runs before the rest of `xrio` loads,
@@ -26,7 +30,7 @@
  *
  * @module
  */
-import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs"
+import { accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { compileCacheFolder } from "./CompileCache.ts"
@@ -118,15 +122,6 @@ export const runsServe = (args: ReadonlyArray<string>): boolean => {
 /** Whether `value` is an object, whose fields can be read by name. */
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
 
-/** Whether `value`, as a manifest or a command line gives it, is a key: `SnapshotKey`'s fields, of their types. */
-export const isSnapshotKey = (value: unknown): value is SnapshotKey => {
-  if (!isRecord(value) || !isRecord(value["bundle"])) return false
-  const bundle = value["bundle"]
-  return ["node", "arch", "execPath", "version"].every((field) => typeof value[field] === "string")
-    && typeof bundle["path"] === "string" && typeof bundle["size"] === "number"
-    && typeof bundle["mtimeMs"] === "number"
-}
-
 /** Whether `found`, a manifest's key, is `key`, field by field, in its order. */
 const sameKey = (found: unknown, key: SnapshotKey): boolean => JSON.stringify(found) === JSON.stringify(key)
 
@@ -184,17 +179,48 @@ export const keyFor = (
 }
 
 /**
+ * Whether the entry at `path` is the user `uid`'s own, a folder or a file as
+ * `kind` says, and not a link, and none but its owner may write it: so that
+ * what it holds, as a snapshot Node runs, can only be what this user's own
+ * build wrote. False where it is not there or cannot be looked at.
+ */
+export const privateEntry = (path: string, uid: number, kind: "folder" | "file"): boolean => {
+  try {
+    const found = lstatSync(path)
+    return (kind === "folder" ? found.isDirectory() : found.isFile()) && found.uid === uid
+      && (found.mode & 0o022) === 0
+  } catch {
+    return false
+  }
+}
+
+/** Whether this process may read the file at `path`. */
+const readable = (path: string): boolean => {
+  try {
+    accessSync(path, constants.R_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * The blob of `key`'s snapshot in `folder`, where its build placed it and it
  * is still that file: its manifest names `key` whole, and the blob's size,
  * time of change and inode are those the build recorded once the snapshot
  * ran, so that one left half written, replaced or changed since is none.
+ * Both are the user `uid`'s own, writable by no one else (`privateEntry`),
+ * and the blob can be read, since Node, started from one it cannot read,
+ * ends after the command's own process is gone.
  */
-const readyBlob = (folder: string, key: SnapshotKey): string | undefined => {
+const readyBlob = (folder: string, key: SnapshotKey, uid: number): string | undefined => {
   const name = nameOf(key)
-  const manifest = jsonOf(textOf(join(folder, `${name}.json`)))
+  const manifestFile = join(folder, `${name}.json`)
+  const blob = join(folder, `${name}.blob`)
+  if (!privateEntry(manifestFile, uid, "file") || !privateEntry(blob, uid, "file") || !readable(blob)) return undefined
+  const manifest = jsonOf(textOf(manifestFile))
   if (!isRecord(manifest) || !isRecord(manifest["key"]) || !isRecord(manifest["blob"])) return undefined
   if (!sameKey(manifest["key"], key)) return undefined
-  const blob = join(folder, `${name}.blob`)
   const found = fileStat(blob)
   const recorded = manifest["blob"]
   return found !== undefined && found.size === recorded["size"] && found.mtimeMs === recorded["mtimeMs"]
@@ -237,6 +263,8 @@ export interface Launch {
   readonly startBuild: (args: ReadonlyArray<string>, log: number) => void
   /** The time now, in milliseconds since the epoch. */
   readonly now: () => number
+  /** This process's user, as `process.getuid` gives it; none where the system has none, as Windows. */
+  readonly uid: number | undefined
 }
 
 /** `process.execve`, as Node gives it from 23.11 on, which the `@types/node` in use may not declare. */
@@ -286,7 +314,8 @@ export const thisProcess = (): Launch => ({
   packageFolder: builtPackageFolder(dirname(fileURLToPath(import.meta.url))),
   execve: execveOf(),
   startBuild: startDetached,
-  now: Date.now
+  now: Date.now,
+  uid: process.getuid?.()
 })
 
 /**
@@ -303,13 +332,21 @@ export const start = (launch: Launch = thisProcess()): void => {
     const script = launch.argv[1]
     const args = launch.argv.slice(2)
     if (launch.execve === undefined || script === undefined) return
-    if (launch.execArgv.length > 0 || runsServe(args)) return
+    // Node's options, whether given before the script or in NODE_OPTIONS, which `execArgv` leaves out, would run
+    // again in the snapshot's process, a preload's among them, and in the build's.
+    if (launch.execArgv.length > 0 || launch.env["NODE_OPTIONS"] !== undefined || runsServe(args)) return
     const packageFolder = launch.packageFolder
     const folder = snapshotFolder(launch.platform, launch.env, launch.home)
-    if (packageFolder === undefined || folder === undefined) return
+    const uid = launch.uid
+    if (packageFolder === undefined || folder === undefined || uid === undefined) return
     const key = keyFor(packageFolder, launch.node)
     if (key === undefined) return
-    const blob = readyBlob(folder, key)
+    // A folder another user could write, as one under a shared folder for caches, is used for nothing.
+    if (!privateEntry(folder, uid, "folder")) {
+      mkdirSync(folder, { recursive: true, mode: 0o700 })
+      if (!privateEntry(folder, uid, "folder")) return
+    }
+    const blob = readyBlob(folder, key, uid)
     if (blob !== undefined) {
       launch.execve(launch.node.execPath, [launch.node.execPath, "--snapshot-blob", blob, script, ...args], {
         ...launch.env
@@ -317,7 +354,6 @@ export const start = (launch: Launch = thisProcess()): void => {
       return
     }
     const name = nameOf(key)
-    mkdirSync(folder, { recursive: true, mode: 0o700 })
     if (!buildWanted(folder, name, launch.now())) return
     const log = openSync(join(folder, `${name}.log`), "w", 0o600)
     try {
