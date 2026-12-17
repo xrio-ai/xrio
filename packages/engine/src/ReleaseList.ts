@@ -1103,8 +1103,8 @@ export const defaultMaxWait: Duration.Input = "30 seconds"
  * list, and for the npm registry's answers `xrio update` reads, through
  * `openDownload`.
  */
-export const bodyOf = (response: IncomingMessage, maxBytes: number) =>
-  Effect.callback<Buffer, ReleaseUnavailable>((resume) => {
+export const bodyOf = Effect.fn("ReleaseList.bodyOf")(function*(response: IncomingMessage, maxBytes: number) {
+  return yield* Effect.callback<Buffer, ReleaseUnavailable>((resume) => {
     const chunks: Array<Buffer> = []
     let length = 0
     response.on("data", (chunk: Buffer) => {
@@ -1120,6 +1120,7 @@ export const bodyOf = (response: IncomingMessage, maxBytes: number) =>
     response.on("error", (error) => resume(Effect.fail(unavailable(error.message))))
     return Effect.sync(() => response.destroy())
   })
+})
 
 /**
  * Reads the release list at `url`, within `maxWait`, the default if not

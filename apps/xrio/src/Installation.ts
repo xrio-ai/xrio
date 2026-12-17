@@ -14,7 +14,7 @@ import { Context, Effect, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { constants, existsSync, realpathSync } from "node:fs"
 import { access, readFile, realpath } from "node:fs/promises"
-import { basename, delimiter, dirname, join } from "node:path"
+import { basename, delimiter, dirname, join, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { packageName } from "./NpmRegistry.ts"
 
@@ -72,12 +72,17 @@ export const UpdateTools = Context.Reference<Tools>("xrio/xrio/UpdateTools", {
 /**
  * How the package was installed: by the install script, into `folder`,
  * with its npm prefix `prefix`; by npm's global install, into `prefix`; or
- * in a way `xrio update` cannot tell, and why.
+ * run by npx, from its cache, which a later npx command names the version
+ * of; or in a way `xrio update` cannot tell, and why.
  */
-export type Installation =
+type Installation =
   | { readonly _tag: "Script"; readonly folder: string; readonly prefix: string }
   | { readonly _tag: "Global"; readonly prefix: string }
+  | { readonly _tag: "Npx" }
   | { readonly _tag: "Unknown"; readonly why: string }
+
+/** An install `xrio update` updates with npm: the install script's, or npm's global one. */
+export type Updatable = Extract<Installation, { readonly _tag: "Script" | "Global" }>
 
 /** The folder below an npm prefix that holds its packages: `lib/node_modules`, or `node_modules` on Windows. */
 const packagesBelow = (platform: NodeJS.Platform) => platform === "win32" ? ["node_modules"] : ["lib", "node_modules"]
@@ -90,10 +95,14 @@ export const packageIn = (prefix: string, platform: NodeJS.Platform = process.pl
   join(prefix, ...packagesBelow(platform), packageName)
 
 /** `path` as the system resolves it, its links followed, or none where it cannot be resolved. */
-const resolved = (path: string) => Effect.promise(() => realpath(path).catch(() => undefined))
+const resolved = Effect.fn("Installation.resolved")(function*(path: string) {
+  return yield* Effect.promise(() => realpath(path).catch(() => undefined))
+})
 
 /** Whether there is anything at `path`. */
-const exists = (path: string) => Effect.promise(() => access(path).then(() => true, () => false))
+const exists = Effect.fn("Installation.exists")(function*(path: string) {
+  return yield* Effect.promise(() => access(path).then(() => true, () => false))
+})
 
 /**
  * What the npm of `tools` gives for `args`, run on its Node: its standard
@@ -128,6 +137,8 @@ export const find = Effect.fn("Installation.find")(function*(
   platform: NodeJS.Platform = process.platform
 ) {
   const root = yield* resolved(tools.packageRoot)
+  // npx's cache, `_npx` below npm's cache, which npx installs each version it runs in.
+  if (root !== undefined && root.split(sep).includes("_npx")) return { _tag: "Npx" } satisfies Installation
   // The prefix whose packages folder would hold the package, which does where its path is that folder's `xrio-ai`.
   const prefix = root === undefined ? undefined : dirnameTimes(root, packagesBelow(platform).length + 1)
   if (root === undefined || prefix === undefined || packageIn(prefix, platform) !== root) {
@@ -162,15 +173,17 @@ const dirnameTimes = (path: string, times: number) => {
 /**
  * The npm arguments that install `what`, a version of the package as npm
  * names it, `xrio-ai@<version>`, or the path of its package, for
- * `installation`, as its install was made.
+ * `installation`, into the prefix it was found in, which a user whose npm
+ * reads another global prefix installs into all the same.
  */
 export const installArguments = (
-  installation: Exclude<Installation, { readonly _tag: "Unknown" }>,
+  installation: Updatable,
   what: string
 ): ReadonlyArray<string> => [
   "install",
   "--global",
-  ...(installation._tag === "Script" ? ["--prefix", installation.prefix] : []),
+  "--prefix",
+  installation.prefix,
   "--no-fund",
   "--no-audit",
   "--no-update-notifier",
@@ -181,31 +194,39 @@ export const installArguments = (
 /** The system's codes for a folder this user may not write in. */
 const refusals: ReadonlySet<string> = new Set(["EACCES", "EPERM", "EROFS"])
 
-/** Whether this user may not write in `folder`, where it is there: one that is not there refuses nothing. */
-const refusesWrites = (folder: string) =>
-  Effect.promise(() =>
-    access(folder, constants.W_OK).then(
-      () => false,
-      (error: unknown) => refusals.has(SystemErrors.codeOf(error) ?? "")
+/**
+ * Whether this user may not write in `folder`, or, where it is not there,
+ * in the nearest folder above it that is, where npm would make it: as a
+ * cache npm has not made yet in a folder this user may not write in.
+ */
+const refusesWrites = Effect.fn("Installation.refusesWrites")(function*(folder: string) {
+  for (let at = folder;; at = dirname(at)) {
+    const code = yield* Effect.promise(() =>
+      access(at, constants.W_OK).then(() => undefined, (error: unknown) => SystemErrors.codeOf(error))
     )
-  )
+    if (code !== "ENOENT" || dirname(at) === at) return code !== undefined && refusals.has(code)
+  }
+})
 
 /**
  * The first folder npm writes in to install the package for
  * `installation` that this user may not write in, where they are there, or
  * none: the prefix's packages and commands folders, and npm's cache, as the
- * npm of `tools` gives it (`npm config get cache`), with the folders npm
- * writes below it; so that an install that would need privileges this user
+ * npm of `tools` gives it for a global install (`npm config get cache
+ * --global` with the prefix), with the folders npm writes
+ * below it, each where it is there or the nearest folder above it that is; so that an install that would need privileges this user
  * lacks changes nothing, the Engine's stop among it, as a cache made by an
  * npm run as root once would make it. A cache npm cannot be asked of is not
  * checked.
  */
 export const unwritable = Effect.fn("Installation.unwritable")(function*(
-  installation: Exclude<Installation, { readonly _tag: "Unknown" }>,
+  installation: Updatable,
   tools: Tools,
   platform: NodeJS.Platform = process.platform
 ) {
-  const cache = (yield* npmOutput(tools, ["config", "get", "cache"])).stdout?.trim()
+  // As the install reads its settings: npm's global ones, with no project's `.npmrc`, and the prefix it is given.
+  const cache = (yield* npmOutput(tools, ["config", "get", "cache", "--global", "--prefix", installation.prefix]))
+    .stdout?.trim()
   const folders = [
     join(installation.prefix, ...packagesBelow(platform)),
     join(installation.prefix, ...commandsBelow(platform)),

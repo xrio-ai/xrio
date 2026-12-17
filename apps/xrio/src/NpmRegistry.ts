@@ -27,7 +27,7 @@ export const Registry = Context.Reference<string>("xrio/xrio/Registry", {
 })
 
 /** The registry could not be read, or gave nothing `xrio update` can use, and why. */
-export class RegistryUnavailable extends Schema.TaggedError<RegistryUnavailable>()("RegistryUnavailable", {
+class RegistryUnavailable extends Schema.TaggedError<RegistryUnavailable>()("RegistryUnavailable", {
   message: Schema.String
 }) {}
 
@@ -45,6 +45,7 @@ const maxPackageBytes = 256 * 1024 * 1024
 /** A release of the package, as the registry's manifest of it gives what `xrio update` reads. */
 const Manifest = Schema.Struct({
   version: Schema.String,
+  engines: Schema.optionalKey(Schema.Struct({ node: Schema.optionalKey(Schema.String) })),
   dist: Schema.Struct({ tarball: Schema.String, integrity: Schema.String })
 })
 

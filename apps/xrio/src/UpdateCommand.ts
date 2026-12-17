@@ -7,7 +7,7 @@
  * (`NpmRegistry`), and changes nothing where it cannot do the whole of the
  * package's step: it says the command to run instead, and never runs sudo.
  */
-import { Effect, FileSystem, Option, Path, Stream } from "effect"
+import { Config, Effect, FileSystem, Option, Path, Stream } from "effect"
 import { Command, Flag } from "effect/cli"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomUUID } from "node:crypto"
@@ -17,6 +17,7 @@ import { configFlag, Place } from "./ConfigFile.ts"
 import * as EngineCommands from "./EngineCommands.ts"
 import { packageNotUpdated, usageError } from "./ExitCode.ts"
 import * as Installation from "./Installation.ts"
+import { NodeVersion, refusalOf, skipVariable } from "./NodeRelease.ts"
 import * as NpmRegistry from "./NpmRegistry.ts"
 import {
   booleanWords,
@@ -69,12 +70,12 @@ const xrioCommand = (command: string, words: ReadonlyArray<string>) =>
 
 /**
  * The npm command a person runs to install `version` for `installation`,
- * as `xrio update` would: npm by its name for a global install, run as the
- * shell finds it, and for the install script's prefix the Node and npm
- * `xrio update` runs, by their paths.
+ * as `xrio update` would, into the prefix it was found in: npm by its name
+ * for a global install, run as the shell finds it, and for the install
+ * script's prefix the Node and npm `xrio update` runs, by their paths.
  */
 const npmCommand = (
-  installation: Exclude<Installation.Installation, { readonly _tag: "Unknown" }>,
+  installation: Installation.Updatable,
   tools: Installation.Tools,
   version: string
 ) => {
@@ -145,7 +146,7 @@ const runXrio = Effect.fn("UpdateCommand.runXrio")(function*(
  */
 const installVerified = Effect.fn("UpdateCommand.installVerified")(
   function*(
-    installation: Exclude<Installation.Installation, { readonly _tag: "Unknown" }>,
+    installation: Installation.Updatable,
     tools: Installation.Tools,
     version: string,
     packed: Uint8Array
@@ -182,8 +183,11 @@ const reported = (report: Report, requestId: string) => writeOutput(jsonLine({ d
  * newer than this one, its package (`NpmRegistry.download`), verified by
  * the registry's SHA-512, and the build of Xrio Browser it pins
  * (`NpmRegistry.pinIn`); with `--check`, it says what it found there and
- * changes nothing. Otherwise it tells how `xrio` was installed
- * (`Installation.find`), and where it cannot tell, or npm would write in a
+ * changes nothing. Where that release's `engines.node` leaves out the Node
+ * this runs on, and `XRIO_SKIP_NODE_CHECK` is not true, it changes nothing
+ * either, since the new release would refuse to run. Otherwise it tells
+ * how `xrio` was installed (`Installation.find`); run through npx, it names
+ * the npx command for the new release; where it cannot tell, or npm would write in a
  * folder this user may not (`Installation.unwritable`), it changes nothing:
  * it says the commands to run and ends with `packageNotUpdated`. Then it
  * stops the Engine on the state directory the settings name, as `xrio stop`
@@ -245,11 +249,14 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
     function*(entry: string, args: ReadonlyArray<string>, before: string, again: string) {
       const code = yield* runXrio(tools.node, entry, args, { json: input.json, cwd: workingDirectory })
       if (Option.isSome(code) && code.value === 0) return undefined
-      return yield* fail(
+      // A step that refused what it was given, as a setting it cannot use, is an invalid request, as its code says.
+      const end = Option.isSome(code) && code.value === usageError
+        ? refuse
+        : (message: string) => fail(message, code.pipe(Option.getOrElse(() => packageNotUpdated)))
+      return yield* end(
         `${before}xrio ${args.slice(0, 2).join(" ")} ${
           Option.isSome(code) ? `exited with code ${code.value}, saying why above` : "could not run"
-        }: run ${again} once that is fixed`,
-        Option.match(code, { onNone: () => packageNotUpdated, onSome: (exited) => exited })
+        }: run ${again} once that is fixed`
       )
     }
   )
@@ -285,7 +292,25 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
     )
   }
   const target = `${NpmRegistry.packageName}@${latest.version}`
+  const nodeVersion = yield* NodeVersion
+  const range = Option.fromNullishOr(latest.engines?.node)
+  const skipped = yield* Config.Boolean(skipVariable).pipe(Effect.orElseSucceed(() => false))
+  if (Option.isSome(range) && Option.isSome(refusalOf(nodeVersion, range)) && !skipped) {
+    return yield* fail(
+      `xrio ${latest.version} is out, and runs on Node ${range.value}, which Node ${nodeVersion} is not: nothing was `
+        + "changed. Run xrio update again on a Node in that range",
+      packageNotUpdated
+    )
+  }
   const installation = yield* Installation.find(tools)
+  if (installation._tag === "Npx") {
+    return yield* fail(
+      `xrio ${latest.version} is out, and this xrio runs through npx, which has nothing to update: run ${
+        xrioCommand("browser install", settingsWords).replace("xrio ", `npx ${target} `)
+      }, and name ${target} in later npx commands`,
+      packageNotUpdated
+    )
+  }
   if (installation._tag === "Unknown") {
     return yield* fail(
       `xrio ${latest.version} is out, and xrio cannot tell how it was installed: ${installation.why}. Nothing was `

@@ -75,11 +75,12 @@ export const databaseNotFetched = 1
 
 /**
  * `xrio update` did not update `xrio`: the npm registry, or the package of
- * its newest release, could not be read; it cannot tell how `xrio` was
- * installed; npm would need privileges this user lacks; or npm failed. It
- * changed nothing but where npm failed, after the Engine was stopped, and
- * says the command to run. It is 1, as for any command that fails for a
- * reason of its own rather than the request's.
+ * its newest release, could not be read, which it says the reason of; the
+ * newest release does not run on this Node; or it cannot tell how `xrio`
+ * was installed, npm would need privileges this user lacks, or npm failed,
+ * for which it says the commands to run. It changed nothing but where npm
+ * failed, after the Engine was stopped. It is 1, as for any command that
+ * fails for a reason of its own rather than the request's.
  */
 export const packageNotUpdated = 1
 

@@ -1029,11 +1029,12 @@ export interface WrittenSkill {
  * for Claude Code in the folder `CLAUDE_CONFIG_DIR` names, and the
  * project's in the working directory: those `xrio update` writes again
  * from the new release, as `xrio skill install` would. One whose place
- * cannot be found or read is taken for none, and so is one that is a link,
- * which `xrio skill install` refuses, and one changed since, which it
- * replaces only with `--force`.
+ * cannot be found or read is taken for none, and so are one that is a link
+ * and, but on Windows, one another user owns, which `xrio skill install`
+ * refuses, and one changed since, which it replaces only with `--force`.
  */
 export const writtenSkills = Effect.fn("SkillCommand.writtenSkills")(function*() {
+  const { platform } = yield* Place
   const places = skillTools.flatMap((tool) => [false, true].map((project): WrittenSkill => ({ tool, project })))
   const found = yield* Effect.forEach(places, (place) =>
     whereFor(place.tool, place.project).pipe(
@@ -1041,7 +1042,9 @@ export const writtenSkills = Effect.fn("SkillCommand.writtenSkills")(function*()
         Effect.promise(async () => {
           const file = join(base, ...parts, skillFileName)
           const entry = await lstat(file).catch(() => undefined)
-          return entry?.isFile() === true ? await readFile(file, "utf8").catch(() => undefined) : undefined
+          // A link, and a file of another user's, `xrio skill install` refuses; Windows judges an owner otherwise.
+          const own = entry?.isFile() === true && (platform === "win32" || entry.uid === process.getuid?.())
+          return own ? await readFile(file, "utf8").catch(() => undefined) : undefined
         })
       ),
       Effect.map((text) => text !== undefined && writtenUnchanged(text) ? [place] : []),
