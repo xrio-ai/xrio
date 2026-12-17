@@ -215,19 +215,16 @@ const described = (build: Build) =>
 const standingLine = (report: Report): string => {
   const { pinned, standing } = report
   if (pinned === undefined || standing === undefined) return "This release of xrio pins no build for this platform"
-  switch (standing) {
-    case "pinned":
-      return "It is the build this release of xrio pins"
-    case "newer":
-      return `It is newer than the build this release of xrio pins, ${described(pinned)}`
-    case "older":
-      return `It is older than the build this release of xrio pins, ${described(pinned)}${
-        report.next === "xrio browser install" ? ": xrio browser install installs it" : ""
-      }`
-    case "unknown":
-      return `It is another build of the version this release of xrio pins, ${described(pinned)}, and the release `
-        + "list kept here does not say which of the two is newer"
+  const lines: Record<Standing, string> = {
+    pinned: "It is the build this release of xrio pins",
+    newer: `It is newer than the build this release of xrio pins, ${described(pinned)}`,
+    older: `It is older than the build this release of xrio pins, ${described(pinned)}${
+      report.next === "xrio browser install" ? ": xrio browser install installs it" : ""
+    }`,
+    unknown: `It is another build of the version this release of xrio pins, ${described(pinned)}, and the release `
+      + "list kept here does not say which of the two is newer"
   }
+  return lines[standing]
 }
 
 /**

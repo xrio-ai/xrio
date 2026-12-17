@@ -91,6 +91,18 @@ const filesIn = (folder: string): Record<string, readonly [number, number, numbe
   )
 
 /**
+ * The variables of a run on the state directory `stateDirectory`, with the
+ * release list `list` where given, no browser named, and the location
+ * database a file of the user's own, so that only the browser is installed.
+ */
+const envOf = (stateDirectory: string, list: string | undefined) => ({
+  XRIO_BROWSER_PATH: undefined,
+  XRIO_STATE_DIRECTORY: stateDirectory,
+  XRIO_LOCATION_DATABASE: "/nonexistent/xrio/own.mmdb",
+  ...(list === undefined ? {} : { XRIO_RELEASE_LIST: list })
+})
+
+/**
  * A browser directory and a state directory of the test's own, and the
  * commands run on them: `xrio browser version`, `install` and `update`, each
  * with the release list `list` where given, which the state directory keeps
@@ -107,16 +119,10 @@ const setUp = (list?: string) =>
     const directory = `${scratch}/browsers`
     yield* fileSystem.makeDirectory(`${scratch}/inner/deeper`, { recursive: true })
     yield* fileSystem.symlink(`${scratch}/inner/deeper`, `${scratch}/link`)
-    const env = (stateDirectory: string) => ({
-      XRIO_BROWSER_PATH: undefined,
-      XRIO_STATE_DIRECTORY: stateDirectory,
-      XRIO_LOCATION_DATABASE: "/nonexistent/xrio/own.mmdb",
-      ...(list === undefined ? {} : { XRIO_RELEASE_LIST: list })
-    })
     const run = (args: ReadonlyArray<string>, pinFile?: string, stateDirectory = `${scratch}/link/../state`) =>
       xrio([...args, "--browser-directory", directory], {
         connection,
-        env: env(stateDirectory),
+        env: envOf(stateDirectory, list),
         ...(pinFile === undefined ? {} : { pinFile })
       })
     return {
@@ -371,10 +377,15 @@ describe.skipIf(process.platform === "win32")("xrio browser version", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
-/** One part of a URL's path: any text without a `/`, of Unicode's characters alone. */
+/**
+ * One part of a URL's path: any text without a `/`, of Unicode's characters
+ * alone, but `.` and `..`, which a URL reads as a step within its path, so
+ * that no download's URL holds them as a part, and Git takes neither as a
+ * tag's name.
+ */
 const Part = Schema.String.check(
   Schema.isMinLength(1),
-  Schema.makeFilter((part: string) => !part.includes("/") && part.isWellFormed())
+  Schema.makeFilter((part: string) => !part.includes("/") && part !== "." && part !== ".." && part.isWellFormed())
 )
 
 describe("the release a download is from", () => {
