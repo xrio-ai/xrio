@@ -3,8 +3,10 @@
  * The Engine's modules that a reader of its settings uses without running
  * it, as `xrio` does on every command: the settings' schemas and defaults,
  * the files and folders they name, the Persona library's builds and the
- * telemetry they set. None of them loads the browser's driver, the content
- * package or the Fetcher, so that a command loads only what it runs.
+ * telemetry they set. None of them loads the Engine's runtime: the Engine,
+ * the Fetcher, the Session Pool, the content package, or the Engine's or the
+ * driver's package entry, which `xrio`'s `SearchLoad.test.ts` checks of a
+ * search. Some load a module of the driver's own, as its `Browser`.
  */
 export * as AccessList from "./AccessList.ts"
 export * as BrowserHealth from "./BrowserHealth.ts"
