@@ -153,15 +153,40 @@ const sameDocument = (one: string, other: string): boolean => {
 }
 
 /**
- * Whether the page is a sign-in page a site sent its visitor to as a bot: it
- * has a password field, as a sign-in form has; the site led the page asked
- * for to it, with no input of the caller's, so that it is at another
- * address; and that address's query says it was sent there for a check for
- * bots (`reasonWordsOf`, `namesABotCheck`).
+ * The words of the page's address that say the site sent its visitor there
+ * for a check for bots: the site led the page asked for to it, with no input
+ * of the caller's, so that it is at another address, and its query says why
+ * (`reasonWordsOf`, `namesABotCheck`). None for any other page.
  */
-const sentToSignInAsABot = ({ askedFor, signals, url }: Loaded): boolean =>
-  askedFor !== undefined && signals.passwordField && !sameDocument(url, askedFor) &&
-  reasonWordsOf(url, askedFor).some(namesABotCheck)
+const botCheckWordsOf = ({ askedFor, url }: Loaded): ReadonlyArray<string> =>
+  askedFor === undefined || sameDocument(url, askedFor) ?
+    [] :
+    reasonWordsOf(url, askedFor).filter(namesABotCheck)
+
+/**
+ * Whether the page is a sign-in page a site sent its visitor to as a bot: it
+ * has a password field, as a sign-in form has, and its address says the site
+ * sent its visitor there for a check for bots (`botCheckWordsOf`).
+ */
+const sentToSignInAsABot = (attempt: Loaded): boolean =>
+  attempt.signals.passwordField && botCheckWordsOf(attempt).length > 0
+
+/**
+ * The check a site sent its visitor to as a bot, when the page is one: its
+ * address says the site sent its visitor there for a check for bots
+ * (`botCheckWordsOf`), and it shows next to nothing, thin and leading nowhere,
+ * with no password field, as a check that draws itself in a frame or once its
+ * script runs does. `captcha` when the page or its address names a CAPTCHA,
+ * and otherwise `challenge`, since the site sent its visitor there to be
+ * checked; none for any other page.
+ */
+const botCheckSentTo = (attempt: Loaded): Verdict | undefined => {
+  const { signals } = attempt
+  if (!isThin(signals) || !leadsNowhereIn(signals) || signals.passwordField) return undefined
+  const words = botCheckWordsOf(attempt)
+  if (words.length === 0) return undefined
+  return signals.captcha || words.some((word) => word.endsWith("captcha")) ? "captcha" : "challenge"
+}
 
 /**
  * Whether the page stands in place of the site's own, in any of the four
@@ -174,7 +199,9 @@ const standsInForTheSite = (attempt: Loaded): boolean => {
   const saysSo = signals.namesACheck || signals.namesARefusal
   if (asksOnlyForCredentials(attempt)) return false
   if (refusals.has(status) && thin) return true
-  if (!leadsNowhere || signals.passwordField) return false
+  if (signals.passwordField) return false
+  if (refusals.has(status) && signals.titleNamesARefusal) return true
+  if (!leadsNowhere) return false
   if (signals.suspectsABot || signals.statesItIsForbidden) return true
   return refusals.has(status) ? saysSo || signals.captcha : thin && (saysSo || signals.namesAProtection)
 }
@@ -225,7 +252,11 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   sites hold a page back while a check in the browser runs, and the page is
  *   thin; or, past thin, it leads nowhere in the site and also shows a
  *   CAPTCHA or says it is a check of its visitor or a refusal of access. A
- *   site's own long page about a refusal does neither.
+ *   site's own long page about a refusal does neither. Or, at any length and
+ *   with any links, its title says access was refused, as "Access Denied"
+ *   does (`PageSignals.titleNamesARefusal`): a site may draw its menus and
+ *   footer around such a refusal, but names a page so only in place of the
+ *   one asked for.
  * - With any other status, the page is thin, leads nowhere, and says it is a
  *   check of its visitor or a refusal of access, or only that a service
  *   powers and protects it, as such a check says of itself while it runs.
@@ -283,6 +314,17 @@ const blockOf = (attempt: Loaded): Verdict => {
  * is not read so; and a sign-in page that asks for its password on a later
  * step, with no password field in the document read, is not either.
  *
+ * A page the site sent its visitor to for such a check that shows next to
+ * nothing is the check, whatever its status: at an address the site led the
+ * page asked for to, before any input of the caller's, whose query says why
+ * as a sign-in page's above does, such as `?captcha_type=1`, it is thin,
+ * leads nowhere and has no password field, as a check does that draws itself
+ * in a frame or once its script runs. It is `captcha` when it is named for a
+ * CAPTCHA or a word of that reason ends in "captcha", and `challenge`
+ * otherwise. Its limit is the sign-in page's: a parameter a site adds that
+ * names such a word for another reason, on a thin page that leads nowhere
+ * reached by a redirect, is read as a check too.
+ *
  * In each of these ways, a 401 that asks for HTTP authentication, or whose
  * page has a password field, as a sign-in page has, only asks for
  * credentials, and is no block, whatever it says. A CAPTCHA drawn over a
@@ -310,6 +352,11 @@ const blockOf = (attempt: Loaded): Verdict => {
  * that tells its reader what to do if something went wrong. Its other limits
  * are `PageSignals.namesAnError`'s.
  *
+ * A page whose body shows no words is `empty`. A page whose body is only a
+ * frame shows none of its own, as a page of frames does, whatever fallback
+ * the frame holds for a browser without frames: the frame's document, which
+ * may be the site's page or a refusal, is not read.
+ *
  * Every other page with content is `ok`, its status returned with it.
  */
 export const judge = (attempt: Attempt): Verdict => {
@@ -317,6 +364,8 @@ export const judge = (attempt: Attempt): Verdict => {
   if (attempt._tag === "TimedOut") return "timeout"
   if (drawsACaptcha(attempt.captchasDrawn ?? [])) return "captcha"
   if (sentToSignInAsABot(attempt)) return "blocked"
+  const check = botCheckSentTo(attempt)
+  if (check !== undefined) return check
   if (standsInForTheSite(attempt)) return blockOf(attempt)
   if (saysOnlyThatItFailed(attempt)) return "error"
   if (attempt.signals.words === 0) return "empty"

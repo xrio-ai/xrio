@@ -17,16 +17,22 @@ import {
  * none recognizes a particular site or anti-bot vendor.
  */
 export const PageSignals = Schema.Struct({
-  /** The words of text the whole page shows, in any language. */
+  /**
+   * The words of text the page's body shows, in any language: of the text
+   * `characters` counts, all but the title's. So not the fallback a frame
+   * holds for a browser without frames: a page whose body is only a frame
+   * shows the frame's document, which a Fetch does not read, as a page of
+   * frames does, and shows no words of its own.
+   */
   words: Schema.Int,
   /**
    * The characters of text the page shows, as Unicode code points, each run
    * of white space as one and none at either end: its title, the first HTML
    * `<title>` in the document a browser that runs scripts builds, wherever it
    * sits, which a browser shows as the page's name; and its body's text
-   * outside scripts, styles, templates and `<noscript>`. Unlike `words`, it
-   * leaves out the fallback HTML's frames, pages of frames, plugins, videos
-   * and sounds hold for a browser without them; every other HTML `<title>`,
+   * outside scripts, styles, templates and `<noscript>`. It leaves out the
+   * fallback HTML's frames, pages of frames, plugins, videos and sounds hold
+   * for a browser without them; every other HTML `<title>`,
    * which a browser hides; and what a drawing or a formula holds and does not
    * draw, its `<title>`, `<desc>`, `<metadata>`, `<defs>`, `<annotation>` and
    * `<annotation-xml>`. The title is looked for in those too, but not in
@@ -136,6 +142,15 @@ export const PageSignals = Schema.Struct({
    */
   namesARefusal: Schema.Boolean,
   /**
+   * Whether the page's title, which a browser shows as its name, says its
+   * visitor's access was refused, in the words `namesARefusal` reads, as
+   * "Access Denied" does. A site names a page so when it serves it in place
+   * of the one asked for, whatever menus it draws around it. Its limit: a
+   * site's own page whose title quotes such words, as an article about
+   * blocked sites may, is read as saying so too.
+   */
+  titleNamesARefusal: Schema.Boolean,
+  /**
    * Whether the page states that it was refused with status 403, and names
    * no other status. One text node it shows, its title's included, outside
    * a heading (`<h1>` to `<h6>`, or an element whose `role` attribute holds
@@ -204,9 +219,10 @@ const unshown: ReadonlySet<string> = new Set([...notContentNames, "noscript"])
 const shownUnder = (root: Node): Array<Node> =>
   descendantsOf(root, (node) => isElement(node) && unshown.has(node.localName))
 
-const wordsIn = (root: Node): number => {
+/** The words of `texts`, text nodes a browser draws (`PageText.drawn`). */
+const wordsIn = (texts: ReadonlyArray<Text>): number => {
   let words = 0
-  for (const text of shownUnder(root).filter(isText)) {
+  for (const text of texts) {
     for (const segment of segmenter.segment(text.data)) {
       if (segment.isWordLike === true) words += 1
     }
@@ -642,8 +658,9 @@ export const signalsOf = (document: Document): PageSignals => {
   // holds it is walked for what the `hidden` attribute hides, in the one walk.
   const holdsBotPhrase = botSuspicionAnywhere.test(text)
   const pageText = pageTextOf(document, body, { readsShown: holdsBotPhrase })
+  const title = pageText.title === undefined ? [] : childrenOf(pageText.title).filter(isText)
   return {
-    words: wordsIn(body),
+    words: wordsIn(pageText.drawn),
     characters: charactersOf(pageText),
     captcha: elements.some((element) => named.has(element)),
     refreshAfter: refreshAfterOf(elements),
@@ -661,6 +678,7 @@ export const signalsOf = (document: Document): PageSignals => {
     namesAProtection: protectionPhrase.test(text),
     suspectsABot: holdsBotPhrase && suspectsABotIn(shownTextsOf(pageText)),
     namesARefusal: refusalPhrases.test(text),
+    titleNamesARefusal: refusalPhrases.test(statedTextOf(title)),
     // The nodes are read only when the page's text holds 403, as every statement does.
     statesItIsForbidden: text.includes("403") && statesItIsForbiddenIn(unhiddenTextsUnder(document)),
     // Text nodes are read with a space between them, so a word in the

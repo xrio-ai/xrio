@@ -34,6 +34,7 @@ describe("Content.inspect", () => {
         namesAProtection: false,
         suspectsABot: false,
         namesARefusal: false,
+        titleNamesARefusal: false,
         statesItIsForbidden: false,
         namesAnError: false
       })
@@ -277,6 +278,24 @@ describe("Content.inspect", () => {
       )
     }))
 
+  it.effect("counts no words in the fallback a frame, a plugin, a video or a sound holds, which a browser that has them never shows", () =>
+    Effect.gen(function*() {
+      // A page whose body is only a frame shows the frame's document, which a Fetch does not load, as a page of frames
+      // does.
+      const frame = `<iframe src="/frame" width="100%" height="100%">The request failed. Incident 4412</iframe>`
+      assert.strictEqual((yield* inspect(`<body>${frame}</body>`)).words, 0)
+      for (
+        const element of [
+          frame,
+          `<embed src="/a"><noembed>Install the plugin</noembed>`,
+          `<video src="/a.mp4">Your browser cannot play this</video>`,
+          `<audio src="/a.mp3">Your browser cannot play this</audio>`
+        ]
+      ) {
+        assert.strictEqual((yield* inspect(`<body><p>Rivers run to the sea.</p>${element}</body>`)).words, 5, element)
+      }
+    }))
+
   it.effect("sees an article as many words, and an empty shell as none", () =>
     Effect.gen(function*() {
       assert.isAbove((yield* inspect(Pages.article)).words, 150)
@@ -419,6 +438,29 @@ describe("Content.inspect", () => {
         const signals = yield* inspect(page)
         assert.isTrue(signals.namesARefusal, page)
         assert.isFalse(signals.namesACheck, page)
+      }
+    }))
+
+  it.effect("notices a page whose title says its visitor's access was refused, and no other", () =>
+    Effect.gen(function*() {
+      for (
+        const title of ["Access Denied - The Shop", "403 Forbidden", "You have been blocked", "Access restricted"]
+      ) {
+        assert.isTrue(
+          (yield* inspect(`<head><title>${title}</title></head><body><p>Hello.</p></body>`)).titleNamesARefusal,
+          title
+        )
+      }
+      // Said in the body alone, or a title that names no refusal.
+      for (
+        const page of [
+          `<head><title>The Shop</title></head><body><p>Access denied.</p></body>`,
+          `<head><title>Members - The Shop</title></head><body><p>Hello.</p></body>`,
+          `<body><p>Access denied.</p></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isFalse(signals.titleNamesARefusal, page)
       }
     }))
 

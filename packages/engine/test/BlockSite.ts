@@ -195,6 +195,53 @@ export const forbiddenArticlePage = page(
   "<title>Forbidden, explained</title>"
 )
 
+// A shop's footer, which says what the shop is, as a site's own pages do at their foot.
+const shopFooter = "<footer><p>The shop sells clothes, shoes and bags for every season, from small makers and " +
+  "large ones, and sends them anywhere in the country within three days. Returns are free for a month, by post " +
+  "or in any of our stores, and our help desk answers every day from eight in the morning until ten at night. " +
+  "Members save on every order and hear first about new collections.</p></footer>"
+
+/**
+ * A refusal a site serves with its menus and footer drawn around it, past
+ * thin and leading everywhere in the site, whose title says access was
+ * denied. Written for these tests.
+ */
+export const titledRefusalPage = page(
+  `${siteMenu}<main><h1>You may not see this page</h1><p>If you think this is a mistake, update your browser ` +
+    `and load the page again. Reference: 7.3f9e21.1795</p></main>${siteMenu}${shopFooter}`,
+  "<title>Access Denied - The Shop</title>"
+)
+
+/**
+ * A site's own page for members, past thin and leading everywhere in the
+ * site, whose title names no refusal. Written for these tests.
+ */
+export const membersPage = page(
+  `${siteMenu}<main><h1>Members' prices</h1><p>Sign in to see what members pay for each item this week.</p>` +
+    `</main>${siteMenu}${shopFooter}`,
+  "<title>Members - The Shop</title>"
+)
+
+/**
+ * A page whose body is only a frame as large as the page, whose fallback,
+ * for a browser without frames, says the request failed. The frame's
+ * document holds what the page shows. Written for these tests.
+ */
+export const frameOnlyPage = page(
+  "<iframe src=\"/frame\" width=\"100%\" height=\"100%\">The request failed. Incident number 4412-0907</iframe>"
+)
+
+/**
+ * A check a site sends its visitor to, which shows nothing until its script
+ * draws it: a header with the site's logo, unlinked, and an empty place for
+ * the check. Written for these tests.
+ */
+export const emptyCheckPage = page(
+  "<header><a id=\"logo\"><i class=\"icon-logo\"></i></a></header><div id=\"check\"></div><footer></footer>" +
+    "<script>drawCheck()</script>",
+  "<title></title>"
+)
+
 /**
  * A page served with 200 that says only that it failed, with a code to give
  * whoever runs the site, and nothing to follow or fill in. Written for these

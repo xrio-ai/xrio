@@ -8,15 +8,19 @@ import { judge } from "../src/Verdict.ts"
 import {
   botSuspicionPage,
   deviceHelpPage,
+  emptyCheckPage,
   failedPage,
   forbiddenArticlePage,
+  frameOnlyPage,
   keyboardHelpPage,
+  membersPage,
   noErrorsPage,
   pressAndHoldPage,
   protectedCheckPage,
   refusalStatusPage,
   robotHelpPage,
   statusReferencePage,
+  titledRefusalPage,
   undrawnBotPhrasePage
 } from "./BlockSite.ts"
 
@@ -42,6 +46,7 @@ const sitesOwnPage: Content.PageSignals = {
   namesAProtection: false,
   suspectsABot: false,
   namesARefusal: false,
+  titleNamesARefusal: false,
   statesItIsForbidden: false,
   namesAnError: false
 }
@@ -64,6 +69,23 @@ const loaded = (
     ...(captchasDrawn === undefined ? {} : { captchasDrawn })
   })
 
+// A page with `signals` that a page asked for at `askedFor` went on to at `url`, served with `status`.
+const pageAt = (
+  url: string,
+  askedFor: string | undefined,
+  status: number,
+  signals: Partial<Content.PageSignals>
+) =>
+  judge({
+    _tag: "Loaded",
+    url,
+    askedFor,
+    status,
+    signals: { ...sitesOwnPage, ...signals },
+    refreshHeaderAfter: undefined,
+    asksForAuthentication: false
+  })
+
 // A site's own page with a sign-in form, with its password field, that a
 // page asked for at `askedFor` went on to at `url`, served with `status`.
 const signInAt = (
@@ -71,16 +93,10 @@ const signInAt = (
   askedFor: string | undefined,
   status = 200,
   signals: Partial<Content.PageSignals> = {}
-) =>
-  judge({
-    _tag: "Loaded",
-    url,
-    askedFor,
-    status,
-    signals: { ...sitesOwnPage, passwordField: true, form: true, ...signals },
-    refreshHeaderAfter: undefined,
-    asksForAuthentication: false
-  })
+) => pageAt(url, askedFor, status, { passwordField: true, form: true, ...signals })
+
+// The signals of a check that shows nothing until its script draws it: no words, and no link.
+const emptyCheck: Partial<Content.PageSignals> = { words: 0, characters: 0, links: 0 }
 
 // Any signals of a page, counts within a page's range.
 const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2_000 }))
@@ -96,6 +112,7 @@ const AnySignals = Schema.Struct({
   namesAProtection: Schema.Boolean,
   suspectsABot: Schema.Boolean,
   namesARefusal: Schema.Boolean,
+  titleNamesARefusal: Schema.Boolean,
   statesItIsForbidden: Schema.Boolean,
   namesAnError: Schema.Boolean
 })
@@ -341,12 +358,48 @@ describe("judge", () => {
     )
   })
 
+  it("calls a page that shows next to nothing, at an address the site sent the page asked for to whose query names a check for bots, that check", () => {
+    const listing = "https://shop.test/dresses?page=2"
+    // As a check's own address names the page to return to, the CAPTCHA it shows and the request it checks.
+    const check =
+      "https://shop.test/risk/check?captcha_type=7&return=https%3A%2F%2Fshop.test%2Fdresses%3Fpage%3D2&id=E1"
+    assert.strictEqual(pageAt(check, listing, 200, emptyCheck), "captcha")
+    // Whatever its status, and at any thinness that leads nowhere.
+    for (const status of [200, 202, 403, 429]) {
+      assert.strictEqual(pageAt(check, listing, status, emptyCheck), "captcha", String(status))
+    }
+    assert.strictEqual(pageAt(check, listing, 200, { words: thin, links: few }), "captcha")
+    // A reason that names no CAPTCHA is a challenge, unless the page itself is named for one.
+    const botCheck = "https://shop.test/verify?from=bot-detection"
+    assert.strictEqual(pageAt(botCheck, listing, 200, emptyCheck), "challenge")
+    assert.strictEqual(pageAt(botCheck, listing, 200, { ...emptyCheck, captcha: true }), "captcha")
+    assert.strictEqual(pageAt("https://shop.test/verify?reason=suspectedBot", listing, 403, emptyCheck), "challenge")
+  })
+
+  it("keeps a thin page at an address that names no check of the site's sending, or a page with content there, as before", () => {
+    const listing = "https://shop.test/dresses"
+    const check = "https://shop.test/risk/check?captcha_type=7"
+    // The page asked for itself, with only another fragment, or a document the caller's own input led the page to.
+    assert.strictEqual(pageAt(check, check, 200, emptyCheck), "empty")
+    assert.strictEqual(pageAt(`${check}#top`, check, 200, emptyCheck), "empty")
+    assert.strictEqual(pageAt(check, undefined, 200, emptyCheck), "empty")
+    // A query the page asked for had, carried over, or a page to return to that names a CAPTCHA.
+    assert.strictEqual(
+      pageAt("https://shop.test/search?q=captcha&sort=new", "https://shop.test/search?q=captcha", 200, emptyCheck),
+      "empty"
+    )
+    assert.strictEqual(pageAt("https://shop.test/wait?next=%2Fcaptcha-help", listing, 200, emptyCheck), "empty")
+    // A page past thin, or one that leads on into the site: the site's own, as before.
+    assert.strictEqual(pageAt(check, listing, 200, { words: full, links: few }), "ok")
+    assert.strictEqual(pageAt(check, listing, 200, { words: thin, links: many }), "ok")
+  })
+
   it.prop(
-    "never makes a page judged at the address asked for, or at it with another fragment, blocked as a sign-in page sent a bot",
+    "never reads a page judged at the address asked for, or at it with another fragment, as one the site sent a bot to",
     [AnyAddress, AnyFragment, AnySignals, Count, Schema.Boolean],
     ([address, otherFragment, signals, status, asksForAuthentication]) => {
-      // The same page judged at an address with no query, where the sign-in rule cannot apply, as every other rule
-      // reads no address.
+      // The same page judged at an address with no query, where neither rule on a page the site sent a bot to can
+      // apply, as every other rule reads no address.
       const judgedAt = (url: string, askedFor: string) =>
         judge({
           _tag: "Loaded",
@@ -374,6 +427,15 @@ describe("judge", () => {
   it("returns a refusal with plenty of content as the site's own page", () => {
     assert.strictEqual(loaded(403, { words: full }), "ok")
     assert.strictEqual(loaded(403, { words: full, captcha: true }), "ok")
+  })
+
+  it("calls a refused page whose title says access was refused blocked, at any length and with any links", () => {
+    for (const status of [202, 401, 403, 405, 429]) {
+      assert.strictEqual(loaded(status, { titleNamesARefusal: true, namesARefusal: true }), "blocked", String(status))
+    }
+    // Served as a success, or with a password field, as a sign-in page that says access is restricted: as before.
+    assert.strictEqual(loaded(200, { titleNamesARefusal: true, namesARefusal: true }), "ok")
+    assert.strictEqual(loaded(403, { titleNamesARefusal: true, passwordField: true, form: true }), "ok")
   })
 
   it("never calls a page blocked for signs that ordinary pages have too", () => {
@@ -558,5 +620,31 @@ describe("judge", () => {
     Effect.gen(function*() {
       assert.strictEqual(loaded(200, yield* signalsOf(failedPage)), "error")
       assert.strictEqual(loaded(200, yield* signalsOf(noErrorsPage)), "ok")
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a refusal drawn among the site's menus, titled so, as a block, and the site's own page among them as its own, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      const refusal = yield* signalsOf(titledRefusalPage)
+      // Past thin, and leading everywhere in the site.
+      assert.isAtLeast(refusal.words, 100)
+      assert.isAtLeast(refusal.links, 10)
+      assert.strictEqual(loaded(403, refusal), "blocked")
+      assert.strictEqual(loaded(403, yield* signalsOf(membersPage)), "ok")
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a page whose body is only a frame as empty, whatever its fallback says, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(loaded(200, yield* signalsOf(frameOnlyPage)), "empty")
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a check a site sent its visitor to, which shows nothing until its script runs, as a CAPTCHA, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      const check = yield* signalsOf(emptyCheckPage)
+      assert.strictEqual(
+        pageAt("https://shop.test/risk/check?captcha_type=7", "https://shop.test/dresses", 200, check),
+        "captcha"
+      )
+      // At the address asked for, as before.
+      assert.strictEqual(pageAt("https://shop.test/dresses", "https://shop.test/dresses", 200, check), "empty")
     }).pipe(Effect.provide(Content.layer)))
 })
