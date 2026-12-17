@@ -444,3 +444,36 @@ export const storeFrontUnderHeaderNoticeThenFoldedPartners = storeFrontUnderHead
   `</section>
 <details class="content"><summary>Our partners</summary><p>${partners.join(", ")}.</p></details></header>`
 )
+
+/**
+ * A guide of six paragraphs, then a closed `<details>` whose summary opens
+ * ten questions, each a heading, in an element whose class Readability reads
+ * as a sign of content. The guide is the page's content.
+ */
+export const guideWithFoldedQuestions = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<div>${Array.from({ length: 6 }, (_, index) => paragraph(`Guide step ${index} of the shore walk.`)).join("\n")}</div>
+<details><summary>Questions</summary><aside class="content">${
+  Array.from({ length: 10 }, (_, index) => `<h3>Question ${index}: how long does the walk to the lighthouse take?</h3>`)
+    .join("")
+}</aside></details>
+</body></html>`
+
+/**
+ * The article with navigation, sidebar, footer and banner around it, holding
+ * after its last paragraph a closed `<details>` of photos, each item an
+ * image and a caption of plain text after it.
+ */
+export const articleWithFoldedGallery = article.replace(
+  "</article>",
+  `<details><summary>Photos</summary><ul>${
+    Array.from(
+      { length: 6 },
+      (_, index) => `<li><img src="/photos/${index}.jpg" alt="Photo ${index}">Caption of shore photo ${index}</li>`
+    ).join("")
+  }</ul></details>
+</article>`
+)
+
+/** The front page with its header's cookie notice, the page's header given `attributes`. */
+export const storeFrontUnderHeaderNoticeWithHeaderAttributes = (attributes: string) =>
+  storeFrontUnderHeaderNotice.replace("<header>", `<header ${attributes}>`)

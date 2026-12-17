@@ -1160,6 +1160,51 @@ describe("Content.render, a main content that is not what the page shows", () =>
         }
       }
     }))
+
+  it.effect("reads a page with folded text as Readability reads it, folded text only left out of the count", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const guide = yield* mainContentOutcomes(render(Pages.guideWithFoldedQuestions, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(guide.outcomes, ["found"], `guide ${mode}`)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Guide step 0 of the shore walk", "Guide step 5 of the shore walk"]) {
+            assert.include(guide.value[format], expected, `guide ${mode} ${format}`)
+          }
+        }
+        const gallery = yield* mainContentOutcomes(
+          render(Pages.articleWithFoldedGallery, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(gallery.outcomes, ["found"], `gallery ${mode}`)
+        for (const format of ["markdown", "text"] as const) {
+          for (const index of [0, 5]) {
+            assert.include(gallery.value[format], `Caption of shore photo ${index}`, `gallery ${mode} ${format}`)
+          }
+        }
+        assert.include(gallery.value.markdown, "/photos/0.jpg", `gallery ${mode}`)
+      }
+    }))
+
+  it.effect("reads a page header's role as a browser does, by defined names and the presentational conflict rule", () =>
+    Effect.gen(function*() {
+      const headers = [
+        `role="doc-header banner"`,
+        `role="graphics-header banner"`,
+        `role="doc-header"`,
+        `role="none" tabindex="-1"`,
+        `role="presentation" aria-label="Site header"`
+      ]
+      for (const attributes of headers) {
+        for (const mode of ["http", "headless"] as const) {
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.storeFrontUnderHeaderNoticeWithHeaderAttributes(attributes), ["markdown", "text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["headerOrFooter"], `${attributes} ${mode}`)
+          for (const format of ["markdown", "text"] as const) {
+            assert.include(rendered.value[format], "Pewter compass", `${attributes} ${mode} ${format}`)
+          }
+        }
+      }
+    }))
 })
 
 // How many times `effect` copies a whole document, through linkedom's
