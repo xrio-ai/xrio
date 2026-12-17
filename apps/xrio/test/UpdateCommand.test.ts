@@ -4,17 +4,18 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { listen } from "@xrio-ai/engine/test/Servers"
-import { Effect, FileSystem, Schema } from "effect"
+import { Effect, FileSystem, Option, Schema } from "effect"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import type { Socket } from "node:net"
 import { join } from "node:path"
 import { stoppedLine } from "../src/EngineLines.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineUnavailable, packageNotUpdated, usageError } from "../src/ExitCode.ts"
-import type { Tools } from "../src/Installation.ts"
+import { npmFor, type Tools } from "../src/Installation.ts"
+import { fileInTar } from "../src/NpmRegistry.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
 import { stamped } from "../src/SkillCommand.ts"
 import { engineAnswer, standIn } from "./HeldEngine.ts"
@@ -22,6 +23,9 @@ import { xrio } from "./Xrio.ts"
 
 /** The folders below an npm prefix that hold its packages, as npm places them on this system. */
 const packagesBelow = process.platform === "win32" ? ["node_modules"] : ["lib", "node_modules"]
+
+/** Whether this process may write where its own permissions deny it, as root may, so that a denial cannot be shown. */
+const ignoresDenials = process.getuid?.() === 0 || process.platform === "win32"
 
 /** A pin of a build of Xrio Browser of `version`, for every platform a test runs on. */
 const pinOf = (version: string): PinnedBuild.PinnedBuild => ({
@@ -35,17 +39,19 @@ const pinOf = (version: string): PinnedBuild.PinnedBuild => ({
 })
 
 /**
- * The text of a stand-in for the `xrio` command of a release: it writes
- * each command line it is given, as JSON, to the file `log`, says what it
- * ran on standard output and on standard error, and exits with the code the
- * file `codes`, beside `log`, gives for its first two words, 0 where it gives
- * none.
+ * The text of a stand-in for the `xrio` command of the release `release`:
+ * it writes each command line it is given, with its release and the folder
+ * it runs in, as a line of JSON to the file `log`, says what it ran on
+ * standard output and on standard error, and exits with the code the file
+ * `codes.json`, beside `log`, gives for its first two words, 0 where it
+ * gives none.
  */
-const xrioStandIn = (log: string) =>
+const xrioStandIn = (log: string, release: string) =>
   `const fs = require("node:fs")
 const path = require("node:path")
 const args = process.argv.slice(2)
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n")
+const event = { who: "xrio", release: ${JSON.stringify(release)}, args, cwd: process.cwd() }
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(event) + "\\n")
 const codesFile = path.join(path.dirname(${JSON.stringify(log)}), "codes.json")
 const codes = fs.existsSync(codesFile) ? JSON.parse(fs.readFileSync(codesFile, "utf8")) : {}
 process.stdout.write("stand-in ran " + args.slice(0, 2).join(" ") + "\\n")
@@ -55,20 +61,31 @@ process.exit(codes[args.slice(0, 2).join(" ")] ?? 0)
 
 /**
  * The text of a stand-in for npm's `npm-cli.js`: it writes each command
- * line it is given, as JSON, to `calls.jsonl` beside it; gives the global
- * prefix `npm.json` beside it names for `prefix --global`; and for
- * `install`, refuses as npm refuses a folder this user may not write in
- * where `npm.json` says to, or else puts a package of the version asked for
- * in the prefix it is given, or the global one, whose command is a stand-in
- * that writes to `xrio-calls.jsonl` beside it (`xrioStandIn`).
+ * line it is given as a line of JSON to `events.jsonl` beside it, a package
+ * file it is given named by its SHA-512, as npm's integrity writes it; gives
+ * the global prefix and the cache `npm.json` beside it names for `prefix
+ * --global` and `config get cache`; and for `install`, refuses as npm
+ * refuses a folder this user may not write in where `npm.json` says to, or
+ * else puts the package it is given, a file's version as its
+ * `package.json` gives it, in the prefix it is given, or the global one,
+ * with a stand-in for its command (`xrioStandIn`) of that release.
  */
 const npmStandIn = `const fs = require("node:fs")
 const path = require("node:path")
+const crypto = require("node:crypto")
+const childProcess = require("node:child_process")
 const args = process.argv.slice(2)
-fs.appendFileSync(path.join(__dirname, "calls.jsonl"), JSON.stringify(args) + "\\n")
+const named = args.map((arg) => arg.endsWith(".tgz")
+  ? "package:sha512-" + crypto.createHash("sha512").update(fs.readFileSync(arg)).digest("base64")
+  : arg)
+fs.appendFileSync(path.join(__dirname, "events.jsonl"), JSON.stringify({ who: "npm", args: named }) + "\\n")
 const config = JSON.parse(fs.readFileSync(path.join(__dirname, "npm.json"), "utf8"))
 if (args[0] === "prefix") {
   process.stdout.write(config.globalPrefix + "\\n")
+  process.exit(0)
+}
+if (args[0] === "config") {
+  process.stdout.write(config.cache + "\\n")
   process.exit(0)
 }
 if (args[0] === "install") {
@@ -78,22 +95,34 @@ if (args[0] === "install") {
   }
   const at = args.indexOf("--prefix")
   const prefix = at === -1 ? config.globalPrefix : args[at + 1]
-  const version = args[args.length - 1].split("@")[1]
+  const what = args[args.length - 1]
+  const version = what.endsWith(".tgz")
+    ? JSON.parse(childProcess.execFileSync("tar", ["-xzOf", what, "package/package.json"], { encoding: "utf8" })).version
+    : what.split("@")[1]
   const root = path.join(prefix, ...${JSON.stringify(packagesBelow)}, "xrio-ai")
   fs.rmSync(root, { recursive: true, force: true })
   fs.mkdirSync(path.join(root, "dist"), { recursive: true })
   fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "xrio-ai", version, bin: { xrio: "dist/main.js" } }))
-  fs.copyFileSync(path.join(__dirname, "xrio-stand-in.cjs"), path.join(root, "dist", "main.js"))
+  const template = fs.readFileSync(path.join(__dirname, "xrio-stand-in.cjs"), "utf8")
+  fs.writeFileSync(path.join(root, "dist", "main.js"), template.replace("RELEASE", version))
   process.exit(0)
 }
 process.exit(1)
 `
 
-/** The lines of JSON in `file`, each a command line a stand-in was given, or none where there is no file. */
-const callsIn = (file: string): ReadonlyArray<ReadonlyArray<string>> => {
+/** A line of the stand-ins' log: a command line npm or a release's `xrio` was given. */
+const Event = Schema.Struct({
+  who: Schema.Literals(["npm", "xrio"]),
+  release: Schema.optionalKey(Schema.String),
+  args: Schema.Array(Schema.String),
+  cwd: Schema.optionalKey(Schema.String)
+})
+
+/** The lines of the stand-ins' log `file`, or none where there is no file. */
+const eventsIn = (file: string): ReadonlyArray<typeof Event.Type> => {
   try {
     return readFileSync(file, "utf8").trim().split("\n").filter((line) => line !== "").map((line) =>
-      Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)))(line)
+      Schema.decodeUnknownSync(Schema.fromJsonString(Event))(line)
     )
   } catch {
     return []
@@ -118,7 +147,7 @@ const integrityOf = (bytes: Uint8Array) => `sha512-${createHash("sha512").update
  * A stand-in npm registry on 127.0.0.1, closed with the scope: it gives
  * `version` as `xrio-ai`'s latest release, whose package holds `pin`, at
  * the integrity `integrity` gives, the package's own by default. Gives its
- * address and the paths it was asked for.
+ * address, the paths it was asked for and the package's integrity.
  */
 const standInRegistry = (
   folder: string,
@@ -153,7 +182,7 @@ const standInRegistry = (
       response.end()
     })
     port = yield* listen(server, new Set<Socket>())
-    return { address: `http://127.0.0.1:${port}/`, asked }
+    return { address: `http://127.0.0.1:${port}/`, asked, integrity: integrityOf(tarball) }
   })
 
 /** How the installed release was installed, in a test's own folders. */
@@ -164,9 +193,8 @@ type Layout = "script" | "global" | "checkout"
  * `folder`, as `layout` makes it: by the install script, into `xrio-home`,
  * with its npm prefix `xrio-home/npm` and its command `xrio-home/bin/xrio`;
  * by npm's global install, into the prefix `global`; or as a checkout of the
- * source. With the stand-ins of npm and of the new release's command, and a
- * home folder of its own, where `skillFor` names the tools it holds a skill
- * file `xrio skill install` wrote for.
+ * source. With the stand-ins of npm, its cache and the releases' commands,
+ * a home folder of its own and a project's working directory.
  */
 const installed = (folder: string, layout: Layout, npm: { readonly refuse?: boolean } = {}) => {
   const tools = join(folder, "tools")
@@ -178,37 +206,46 @@ const installed = (folder: string, layout: Layout, npm: { readonly refuse?: bool
     ? join(folder, "checkout", "apps", "xrio")
     : join(prefix, ...packagesBelow, "xrio-ai")
   mkdirSync(join(packageRoot, "dist"), { recursive: true })
+  mkdirSync(join(prefix, "bin"), { recursive: true })
   mkdirSync(globalPrefix, { recursive: true })
   writeFileSync(
     join(packageRoot, "package.json"),
     JSON.stringify({ name: "xrio-ai", version: "0.2.0", bin: { xrio: "dist/main.js" } })
   )
-  const xrioLog = join(tools, "xrio-calls.jsonl")
-  writeFileSync(join(tools, "xrio-stand-in.cjs"), xrioStandIn(xrioLog))
-  writeFileSync(join(packageRoot, "dist", "main.js"), xrioStandIn(xrioLog))
+  const log = join(tools, "events.jsonl")
+  writeFileSync(join(tools, "xrio-stand-in.cjs"), xrioStandIn(log, "RELEASE"))
+  writeFileSync(join(packageRoot, "dist", "main.js"), xrioStandIn(log, "0.2.0"))
   if (layout === "script") {
     mkdirSync(join(scriptFolder, "bin"), { recursive: true })
     writeFileSync(join(scriptFolder, "bin", "xrio"), "#!/bin/sh\n")
   }
+  const cache = join(folder, "npm-cache")
+  mkdirSync(join(cache, "_cacache"), { recursive: true })
   writeFileSync(join(tools, "npm-cli.cjs"), npmStandIn)
-  writeFileSync(join(tools, "npm.json"), JSON.stringify({ globalPrefix: realpathSync(globalPrefix), ...npm }))
+  writeFileSync(join(tools, "npm.json"), JSON.stringify({ globalPrefix: realpathSync(globalPrefix), cache, ...npm }))
   const pinFile = join(folder, "pinned-build.json")
   writeFileSync(pinFile, JSON.stringify(pinOf("159.0.8154.59")))
   const home = join(folder, "home")
+  const project = join(folder, "project")
   mkdirSync(home, { recursive: true })
+  mkdirSync(project, { recursive: true })
   const updateTools: Tools = { packageRoot, node: process.execPath, npm: join(tools, "npm-cli.cjs") }
+  const events = () => eventsIn(log)
   return {
     prefix: realpathSync(prefix),
+    cache,
     home,
+    project,
     pinFile,
     updateTools,
-    npmCalls: () => callsIn(join(tools, "calls.jsonl")),
-    xrioCalls: () => callsIn(xrioLog),
+    events,
+    npmCalls: () => events().filter((event) => event.who === "npm").map((event) => event.args),
+    xrioCalls: () => events().filter((event) => event.who === "xrio").map((event) => event.args),
     exitCodes: (codes: Record<string, number>) => writeFileSync(join(tools, "codes.json"), JSON.stringify(codes))
   }
 }
 
-/** Runs `xrio update` with `args` against the registry at `registry` and the install `at`, in its own home folder. */
+/** Runs `xrio update` with `args` against the registry at `registry` and the install `at`, in its own folders. */
 const update = (
   args: ReadonlyArray<string>,
   registry: string,
@@ -219,12 +256,12 @@ const update = (
     registry,
     updateTools: at.updateTools,
     pinFile: at.pinFile,
-    place: { home: at.home, workingDirectory: at.home, platform: process.platform },
+    place: { home: at.home, workingDirectory: at.project, platform: process.platform },
     env: { CLAUDE_CONFIG_DIR: undefined, ...env }
   })
 
-/** The npm command line that installs `version` into the install script's `prefix`. */
-const scriptInstall = (prefix: string, version: string) => [
+/** npm's install of the package whose integrity is `integrity`, verified, into the install script's `prefix`. */
+const scriptInstall = (prefix: string, integrity: string) => [
   "install",
   "--global",
   "--prefix",
@@ -233,19 +270,31 @@ const scriptInstall = (prefix: string, version: string) => [
   "--no-audit",
   "--no-update-notifier",
   "--loglevel=error",
-  `xrio-ai@${version}`
+  `package:${integrity}`
 ]
 
-/** The npm command line that installs `version` globally. */
-const globalInstall = (version: string) => [
+/** npm's global install of the package whose integrity is `integrity`, verified. */
+const globalInstall = (integrity: string) => [
   "install",
   "--global",
   "--no-fund",
   "--no-audit",
   "--no-update-notifier",
   "--loglevel=error",
-  `xrio-ai@${version}`
+  `package:${integrity}`
 ]
+
+/** npm asked for its cache. */
+const cacheAsked = ["config", "get", "cache"]
+
+/** A skill file as `xrio skill install` writes it. */
+const writtenSkill = stamped("---\nname: xrio\nmetadata:\n  written-by: xrio skill install\n---\nUse xrio.\n")
+
+/** Writes `text` as the skill file in the tool's folder `folder`, `.claude` or `.agents`, below `base`. */
+const skillAt = (base: string, folder: ".claude" | ".agents", text: string) => {
+  mkdirSync(join(base, folder, "skills", "xrio"), { recursive: true })
+  writeFileSync(join(base, folder, "skills", "xrio", "SKILL.md"), text)
+}
 
 /** Each test's own folder, removed with its scope. */
 const scratch = Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped())
@@ -261,8 +310,7 @@ describe("xrio update", () => {
       assert.include(ran.stdout, "xrio 0.2.0 is up to date: the npm registry gives 0.2.0 as the newest release")
       // Its manifest alone, and no package.
       assert.deepStrictEqual(registry.asked, ["/xrio-ai/latest"])
-      assert.deepStrictEqual(at.npmCalls(), [])
-      assert.deepStrictEqual(at.xrioCalls(), [])
+      assert.deepStrictEqual(at.events(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("updates an install script's install into its prefix, then installs the browser the new release pins", () =>
@@ -273,10 +321,13 @@ describe("xrio update", () => {
       const ran = yield* update(["--state-directory", join(folder, "no-engine")], registry.address, at)
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.deepStrictEqual(registry.asked, ["/xrio-ai/latest", "/xrio-ai/-/xrio-ai-0.3.0.tgz"])
-      // The install script's prefix, on the Node xrio runs on; npm is not asked for its global prefix.
-      assert.deepStrictEqual(at.npmCalls(), [scriptInstall(at.prefix, "0.3.0")])
-      // The new release's own command installs the browser, with the settings' flags xrio update was given.
-      assert.deepStrictEqual(at.xrioCalls(), [["browser", "install", "--state-directory", join(folder, "no-engine")]])
+      // The package whose SHA-512 it checked, into the install script's prefix; then the new release's own command
+      // installs the browser, with the settings' flags xrio update was given.
+      assert.deepStrictEqual(at.events().map(({ args, release, who }) => ({ who, release, args })), [
+        { who: "npm", release: undefined, args: cacheAsked },
+        { who: "npm", release: undefined, args: scriptInstall(at.prefix, registry.integrity) },
+        { who: "xrio", release: "0.3.0", args: ["browser", "install", "--state-directory", join(folder, "no-engine")] }
+      ])
       assert.include(ran.stdout, "stand-in ran browser install")
       assert.include(ran.stderr, "stand-in said something on standard error")
       assert.include(
@@ -285,63 +336,129 @@ describe("xrio update", () => {
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.live("updates a global npm install with npm install --global, and writes again a skill file it wrote", () =>
+  it.live("updates a global npm install, and writes again the skill files it wrote, this user's and the project's", () =>
     Effect.gen(function*() {
       const folder = yield* scratch
       const at = installed(folder, "global")
-      // A skill file for Codex as xrio skill install wrote it, and one for Claude Code changed since, which is left.
-      const codex = join(at.home, ".agents", "skills", "xrio")
-      const claude = join(at.home, ".claude", "skills", "xrio")
-      mkdirSync(codex, { recursive: true })
-      mkdirSync(claude, { recursive: true })
-      const written = stamped("---\nname: xrio\nmetadata:\n  written-by: xrio skill install\n---\nUse xrio.\n")
-      writeFileSync(join(codex, "SKILL.md"), written)
-      writeFileSync(join(claude, "SKILL.md"), `${written}A line of the user's own.\n`)
+      // Codex's as xrio skill install wrote it, the project's for Claude Code too, and this user's for Claude Code
+      // changed since, which is left.
+      skillAt(at.home, ".agents", writtenSkill)
+      skillAt(at.project, ".claude", writtenSkill)
+      skillAt(at.home, ".claude", `${writtenSkill}A line of the user's own.\n`)
       const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
       const ran = yield* update([], registry.address, at)
       assert.strictEqual(ran.code, 0, ran.stderr)
       // Asked for its global prefix, which holds the package, then installed there.
-      assert.deepStrictEqual(at.npmCalls(), [["prefix", "--global"], globalInstall("0.3.0")])
-      assert.deepStrictEqual(at.xrioCalls(), [["browser", "install"], ["skill", "install", "--tool", "codex"]])
+      assert.deepStrictEqual(at.npmCalls(), [["prefix", "--global"], cacheAsked, globalInstall(registry.integrity)])
+      assert.deepStrictEqual(at.xrioCalls(), [
+        ["browser", "install"],
+        ["skill", "install", "--tool", "claude", "--project"],
+        ["skill", "install", "--tool", "codex"]
+      ])
+      // Each run in the project's folder, where xrio skill install writes the project's.
+      const project = realpathSync(at.project)
+      for (const event of at.events()) {
+        if (event.who === "xrio") assert.strictEqual(event.cwd === undefined ? "" : realpathSync(event.cwd), project)
+      }
       assert.include(
         ran.stdout,
         "Updated xrio from 0.2.0 to 0.3.0, and Xrio Browser to 160.0.8200.10, the build it pins, with the skill file "
-          + "for codex"
+          + "for claude's, for this project and codex"
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.live("changes nothing for an install it cannot tell, and says the command to run", () =>
+  it.live.skipIf(process.platform === "win32")(
+    "leaves a skill file that is a link, which xrio skill install refuses",
+    () =>
+      Effect.gen(function*() {
+        const folder = yield* scratch
+        const at = installed(folder, "script")
+        const kept = join(folder, "dotfiles", "SKILL.md")
+        mkdirSync(join(folder, "dotfiles"))
+        writeFileSync(kept, writtenSkill)
+        mkdirSync(join(at.home, ".agents", "skills", "xrio"), { recursive: true })
+        symlinkSync(kept, join(at.home, ".agents", "skills", "xrio", "SKILL.md"))
+        const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
+        const ran = yield* update([], registry.address, at)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.deepStrictEqual(at.xrioCalls(), [["browser", "install"]])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.live("changes nothing for an install it cannot tell, and says the commands to run", () =>
     Effect.gen(function*() {
       const folder = yield* scratch
       const at = installed(folder, "checkout")
       const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
-      const ran = yield* update([], registry.address, at)
+      const state = join(folder, "state")
+      const ran = yield* update(["--state-directory", state], registry.address, at)
       assert.strictEqual(ran.code, packageNotUpdated)
       assert.include(ran.stderr, "xrio cannot tell how it was installed")
       assert.include(
         ran.stderr,
-        "Nothing was changed: update it the way it was installed, as with npm install --global xrio-ai@0.3.0, then run xrio browser install"
+        "Nothing was changed: update it the way it was installed, as with npm install --global xrio-ai@0.3.0 or pnpm "
+          + `add --global xrio-ai@0.3.0, then run xrio browser install --state-directory ${state}`
       )
-      assert.deepStrictEqual(at.npmCalls(), [])
-      assert.deepStrictEqual(at.xrioCalls(), [])
+      assert.deepStrictEqual(at.events(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.live("says the command to run where npm is refused for permission, and installs no browser", () =>
+  it.live("says the commands to run where npm is refused for permission, the browser's for this user", () =>
     Effect.gen(function*() {
       const folder = yield* scratch
       const at = installed(folder, "global", { refuse: true })
       const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
       const ran = yield* update([], registry.address, at)
       assert.strictEqual(ran.code, packageNotUpdated)
-      assert.include(ran.stderr, "npm needs privileges this user lacks to install xrio-ai@0.3.0")
       assert.include(
         ran.stderr,
-        "npm install --global --no-fund --no-audit --no-update-notifier --loglevel=error xrio-ai@0.3.0 && xrio browser install"
+        "npm needs privileges this user lacks to install xrio-ai@0.3.0, so xrio was not updated: run, as a user who may "
+          + "write there, npm install --global --no-fund --no-audit --no-update-notifier --loglevel=error xrio-ai@0.3.0; "
+          + "then, as this user, xrio browser install"
       )
       assert.notInclude(ran.stderr, "sudo")
-      assert.deepStrictEqual(at.npmCalls(), [["prefix", "--global"], globalInstall("0.3.0")])
+      assert.deepStrictEqual(at.npmCalls(), [["prefix", "--global"], cacheAsked, globalInstall(registry.integrity)])
       assert.deepStrictEqual(at.xrioCalls(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live.skipIf(ignoresDenials)(
+    "changes nothing where this user may not write the prefix's packages folder",
+    () =>
+      Effect.gen(function*() {
+        const folder = yield* scratch
+        const at = installed(folder, "global")
+        const packages = join(at.prefix, ...packagesBelow)
+        chmodSync(packages, 0o555)
+        yield* Effect.addFinalizer(() => Effect.sync(() => chmodSync(packages, 0o755)))
+        const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
+        const ran = yield* update([], registry.address, at)
+        assert.strictEqual(ran.code, packageNotUpdated)
+        assert.include(ran.stderr, `as this user may not write in ${packages}, so xrio was not updated`)
+        assert.deepStrictEqual(at.npmCalls(), [["prefix", "--global"], cacheAsked])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.live.skipIf(ignoresDenials)(
+    "leaves the Engine running where npm's cache is not this user's to write in",
+    () =>
+      Effect.gen(function*() {
+        const folder = yield* scratch
+        const directory = join(folder, "state")
+        mkdirSync(directory, { mode: 0o700 })
+        const at = installed(folder, "script")
+        const { holder, received } = yield* standIn(directory, engineAnswer)
+        const cacache = join(at.cache, "_cacache")
+        chmodSync(cacache, 0o555)
+        yield* Effect.addFinalizer(() => Effect.sync(() => chmodSync(cacache, 0o755)))
+        const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
+        const ran = yield* update([], registry.address, at, { XRIO_STATE_DIRECTORY: directory })
+        assert.strictEqual(ran.code, packageNotUpdated)
+        assert.include(ran.stderr, `as this user may not write in ${cacache}, so xrio was not updated`)
+        // Not asked to stop, and still running.
+        assert.notInclude(received.map((request) => request.url), "/v1/engine/stop")
+        assert.isNull(holder.child.exitCode)
+        assert.deepStrictEqual(at.npmCalls(), [cacheAsked])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.live("stops the Engine running on the state directory before npm installs, and says so", () =>
     Effect.gen(function*() {
@@ -358,7 +475,7 @@ describe("xrio update", () => {
       // Stopped before npm installed anything.
       assert.isBelow(ran.stdout.indexOf(stopped), ran.stdout.indexOf("Installing xrio-ai@0.3.0 with npm"))
       assert.deepStrictEqual(yield* EngineRecord.look(directory), { _tag: "None" })
-      assert.deepStrictEqual(at.npmCalls(), [scriptInstall(at.prefix, "0.3.0")])
+      assert.deepStrictEqual(at.npmCalls(), [cacheAsked, scriptInstall(at.prefix, registry.integrity)])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("updates nothing where the Engine cannot be stopped, and says why", () =>
@@ -375,7 +492,7 @@ describe("xrio update", () => {
       assert.strictEqual(ran.code, engineUnavailable)
       assert.include(ran.stderr, "was sent and refused")
       assert.include(ran.stderr, "Nothing was updated")
-      assert.deepStrictEqual(at.npmCalls(), [])
+      assert.deepStrictEqual(at.npmCalls(), [cacheAsked])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("with --check, says what is newer and the browser it pins, and changes nothing", () =>
@@ -390,8 +507,7 @@ describe("xrio update", () => {
         "xrio 0.3.0 is out, newer than this 0.2.0, which pins Xrio Browser 160.0.8200.10 where this one pins "
           + "159.0.8154.59: xrio update installs it"
       )
-      assert.deepStrictEqual(at.npmCalls(), [])
-      assert.deepStrictEqual(at.xrioCalls(), [])
+      assert.deepStrictEqual(at.events(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("refuses a package whose SHA-512 is not the registry's, and changes nothing", () =>
@@ -404,15 +520,17 @@ describe("xrio update", () => {
       const ran = yield* update([], registry.address, at)
       assert.strictEqual(ran.code, packageNotUpdated)
       assert.include(ran.stderr, "its package's SHA-512 is not the one the registry gives it")
-      assert.deepStrictEqual(at.npmCalls(), [])
+      assert.deepStrictEqual(at.events(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("with --json, writes what it did in the envelope, and the new release's output on standard error", () =>
     Effect.gen(function*() {
       const folder = yield* scratch
       const at = installed(folder, "script")
+      skillAt(at.home, ".agents", writtenSkill)
       const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
-      const ran = yield* update(["--json"], registry.address, at)
+      // The flag's value given as a word of its own, which the parser takes, and is not given on.
+      const ran = yield* update(["--json", "true"], registry.address, at)
       assert.strictEqual(ran.code, 0, ran.stderr)
       const lines = ran.stdout.trim().split("\n")
       assert.lengthOf(lines, 1, ran.stdout)
@@ -425,24 +543,30 @@ describe("xrio update", () => {
         latest: "0.3.0",
         updated: true,
         browser: { version: "159.0.8154.59", latest: "160.0.8200.10" },
-        skillFiles: []
+        skillFiles: [{ tool: "codex", project: false }]
       })
       assert.include(ran.stderr, "stand-in ran browser install")
-      // `--json` is xrio update's own: the browser's install is given none of its flags.
-      assert.deepStrictEqual(at.xrioCalls(), [["browser", "install"]])
+      // `--json` and its value are xrio update's own: the browser's install is given neither.
+      assert.deepStrictEqual(at.xrioCalls(), [["browser", "install"], ["skill", "install", "--tool", "codex"]])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.live("with --json, writes an error it ends with as JSON", () =>
+  it.live("with --json, writes an error it ends with as JSON, of the type its code is", () =>
     Effect.gen(function*() {
       const folder = yield* scratch
       const at = installed(folder, "checkout")
       const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
-      const ran = yield* update(["--json"], registry.address, at)
-      assert.strictEqual(ran.code, packageNotUpdated)
-      const written = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+      const ErrorBody = Schema.fromJsonString(Schema.Struct({
         error: Schema.Struct({ type: Schema.String, message: Schema.String })
-      })))(ran.stdout.trim())
+      }))
+      const unknown = yield* update(["--json"], registry.address, at)
+      assert.strictEqual(unknown.code, packageNotUpdated)
+      const written = Schema.decodeUnknownSync(ErrorBody)(unknown.stdout.trim())
+      assert.strictEqual(written.error.type, "internal")
       assert.include(written.error.message, "xrio cannot tell how it was installed")
+      // A command line it refuses is an invalid request, as its code says.
+      const refused = yield* update(["--json", "--check", "--browser-only"], registry.address, at)
+      assert.strictEqual(refused.code, usageError)
+      assert.strictEqual(Schema.decodeUnknownSync(ErrorBody)(refused.stdout.trim()).error.type, "invalid_request")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("with --browser-only, runs this release's xrio browser install alone, reading no registry", () =>
@@ -452,22 +576,24 @@ describe("xrio update", () => {
       // No registry listens: one read would fail the command.
       const ran = yield* update(["--browser-only"], "http://127.0.0.1:1/", at)
       assert.strictEqual(ran.code, 0, ran.stderr)
-      assert.deepStrictEqual(at.xrioCalls(), [["browser", "install"]])
-      assert.deepStrictEqual(at.npmCalls(), [])
+      assert.deepStrictEqual(at.events().map(({ args, release }) => ({ release, args })), [
+        { release: "0.2.0", args: ["browser", "install"] }
+      ])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.live("ends with the code of the new release's browser install where it fails, the package updated", () =>
+  it.live("ends with the code of the new release's browser install where it fails, naming it with its settings", () =>
     Effect.gen(function*() {
       const folder = yield* scratch
       const at = installed(folder, "script")
       at.exitCodes({ "browser install": 1 })
       const registry = yield* standInRegistry(folder, "0.3.0", pinOf("160.0.8200.10"))
-      const ran = yield* update([], registry.address, at)
+      const browsers = join(folder, "browsers")
+      const ran = yield* update(["--browser-directory", browsers], registry.address, at)
       assert.strictEqual(ran.code, 1)
       assert.include(
         ran.stderr,
         "xrio was updated from 0.2.0 to 0.3.0, but xrio browser install exited with code 1, saying why above: run "
-          + "xrio browser install once that is fixed"
+          + `xrio browser install --browser-directory ${browsers} once that is fixed`
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -478,6 +604,109 @@ describe("xrio update", () => {
       const ran = yield* update(["--check", "--browser-only"], "http://127.0.0.1:1/", at)
       assert.strictEqual(ran.code, usageError)
       assert.include(ran.stderr, "--check and --browser-only cannot be given together: give one")
-      assert.deepStrictEqual(at.xrioCalls(), [])
+      assert.deepStrictEqual(at.events(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+describe("Installation.npmFor", () => {
+  it.effect.skipIf(process.platform === "win32")(
+    "takes the npm beside Node, or else the one PATH finds, as a system's own package of npm installs it",
+    () =>
+      Effect.gen(function*() {
+        const folder = yield* scratch
+        // A Node with its npm beside it, as Node's own archives have it.
+        const own = join(folder, "own")
+        mkdirSync(join(own, "bin"), { recursive: true })
+        mkdirSync(join(own, "lib", "node_modules", "npm", "bin"), { recursive: true })
+        writeFileSync(join(own, "lib", "node_modules", "npm", "bin", "npm-cli.js"), "")
+        assert.strictEqual(
+          npmFor(join(own, "bin", "node"), "linux", undefined),
+          join(own, "lib", "node_modules", "npm", "bin", "npm-cli.js")
+        )
+        // A Node alone, with npm installed apart from it and linked from a folder of PATH.
+        const alone = join(folder, "alone", "bin")
+        mkdirSync(alone, { recursive: true })
+        const shared = join(folder, "share", "nodejs", "npm", "bin")
+        mkdirSync(shared, { recursive: true })
+        writeFileSync(join(shared, "npm-cli.js"), "")
+        const onPath = join(folder, "usr-bin")
+        mkdirSync(onPath)
+        symlinkSync(join(shared, "npm-cli.js"), join(onPath, "npm"))
+        assert.strictEqual(
+          npmFor(join(alone, "node"), "linux", `${join(folder, "empty")}:${onPath}`),
+          realpathSync(join(shared, "npm-cli.js"))
+        )
+        // With neither, the one beside Node, which is then said to be missing.
+        assert.strictEqual(
+          npmFor(join(alone, "node"), "linux", join(folder, "empty")),
+          join(folder, "alone", "lib", "node_modules", "npm", "bin", "npm-cli.js")
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+})
+
+/** A ustar archive of `entries`, each a regular file, as a writer apart from the reader under test makes one. */
+const tarOf = (entries: ReadonlyArray<{ readonly name: string; readonly data: Uint8Array }>) => {
+  const blocks: Array<Uint8Array> = []
+  for (const { data, name } of entries) {
+    const header = Buffer.alloc(512)
+    header.write(name, 0, 100, "utf8")
+    header.write("0000644\0", 100, "latin1")
+    header.write("0000000\0", 108, "latin1")
+    header.write("0000000\0", 116, "latin1")
+    header.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124, "latin1")
+    header.write("00000000000\0", 136, "latin1")
+    header.write("        ", 148, "latin1")
+    header.write("0", 156, "latin1")
+    header.write("ustar\0", 257, "latin1")
+    header.write("00", 263, "latin1")
+    const sum = header.reduce((total, byte) => total + byte, 0)
+    header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, "latin1")
+    blocks.push(header, data, new Uint8Array((512 - (data.length % 512)) % 512))
+  }
+  blocks.push(new Uint8Array(1024))
+  return Buffer.concat(blocks)
+}
+
+/** A file of a generated archive: its name, its length and the byte it is filled with. */
+const Entry = Schema.Struct({
+  name: Schema.String.check(Schema.isPattern(/^[a-z]{1,40}\.txt$/u)),
+  size: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2048 })),
+  fill: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
+})
+
+describe("NpmRegistry.fileInTar", () => {
+  it.prop(
+    "reads a file's bytes wherever it is among files of any size, and none for a name the archive lacks",
+    [
+      Schema.Array(Entry).check(Schema.isMaxLength(12)),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 12 }))
+    ],
+    ([entries, at]) => {
+      const files = entries.map(({ fill, name, size }) => ({
+        name: `package/${name}`,
+        data: new Uint8Array(size).fill(fill)
+      }))
+      const pin = new TextEncoder().encode(JSON.stringify(pinOf("160.0.8200.10")))
+      const position = Math.min(at, files.length)
+      const archive = tarOf([
+        ...files.slice(0, position),
+        { name: "package/pinned-build.json", data: pin },
+        ...files.slice(position)
+      ])
+      assert.deepStrictEqual(
+        Option.map(fileInTar(archive, "package/pinned-build.json"), (found) => [...found]),
+        Option.some([...pin])
+      )
+      // Each other file by its name: the first of that name, as an archive with a name twice gives it.
+      for (const file of files) {
+        const first = files.find((each) => each.name === file.name)
+        assert.deepStrictEqual(
+          Option.map(fileInTar(archive, file.name), (found) => found.length),
+          Option.some(first?.data.length ?? -1)
+        )
+      }
+      assert.isTrue(Option.isNone(fileInTar(archive, "package/missing.json")))
+    }
+  )
 })

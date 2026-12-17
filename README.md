@@ -58,7 +58,7 @@ It prints the page's main content as Markdown. [Getting started](https://xrio.co
 
 Once a day at most, for each release list and state directory, the Engine reads Xrio Browser's public release list over this machine's own connection, to warn when a newer security build is out. It is on by default, and `--release-check false` turns it off. Each Session also learns its Exit IP, the address sites see it come from, by asking Xrio's IP echo endpoint, `https://ip.xrio.com`, over the Session's own route; `--echo-endpoint` names another. [Configuration](https://xrio.com/docs/configuration#settings-reference) covers both.
 
-`xrio update` reads the npm registry, `https://registry.npmjs.org/`, only when it runs: the manifest of `xrio-ai`'s newest release, and that release's package, for the build of Xrio Browser it pins.
+`xrio update` reads the npm registry, `https://registry.npmjs.org/`, only when it runs: the manifest of `xrio-ai`'s newest release, and, where that release is newer, its package, which npm then installs, for the build of Xrio Browser it pins. `xrio update --browser-only` reads neither.
 
 ## Contributing
 

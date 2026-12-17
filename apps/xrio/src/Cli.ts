@@ -13,6 +13,7 @@ import { checkNodeRelease } from "./NodeRelease.ts"
 import {
   ArgumentsCut,
   argumentsCut,
+  booleanWords,
   cleanedJsonLine,
   CommandLine,
   jsonLogger,
@@ -142,13 +143,6 @@ const firstAction = (args: ReadonlyArray<string>) => {
   const given = new Set(flagNames(args))
   return actions.find(({ names }) => names.some((name) => given.has(name)))?.action
 }
-
-/**
- * The words Effect 4.1.4's parser takes as a Boolean flag's value when one
- * follows the flag: its schemas `TrueLiterals` and `FalseLiterals`, which
- * it marks internal and leaves out of its type declarations.
- */
-const booleanWords: ReadonlySet<string> = new Set(["true", "yes", "on", "1", "y", "false", "no", "off", "0", "n"])
 
 /**
  * The names of Effect's own Boolean flags, help, the version and the wizard,

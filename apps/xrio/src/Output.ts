@@ -235,6 +235,24 @@ const cutEach = (
 const queryMarks = (text: string) => text.match(/[?#]/gu)?.length ?? 0
 
 /**
+ * The words Effect 4.1.4's parser takes as a Boolean flag's value when one
+ * follows the flag: its schemas `TrueLiterals` and `FalseLiterals`, which
+ * it marks internal and leaves out of its type declarations.
+ */
+export const booleanWords: ReadonlySet<string> = new Set([
+  "true",
+  "yes",
+  "on",
+  "1",
+  "y",
+  "false",
+  "no",
+  "off",
+  "0",
+  "n"
+])
+
+/**
  * The command line `xrio` was given, without the program's name, as
  * `Cli.running` reads it: so that `xrio update` can give the settings' flags
  * it was given to the commands of the release it installs.

@@ -12,9 +12,9 @@
 import { SystemErrors } from "@xrio-ai/engine"
 import { Context, Effect, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { constants } from "node:fs"
+import { constants, existsSync, realpathSync } from "node:fs"
 import { access, readFile, realpath } from "node:fs/promises"
-import { basename, dirname, join } from "node:path"
+import { basename, delimiter, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { packageName } from "./NpmRegistry.ts"
 
@@ -37,12 +37,35 @@ const npmBeside = (node: string, platform: NodeJS.Platform) =>
     ? join(dirname(node), "node_modules", "npm", "bin", "npm-cli.js")
     : join(dirname(dirname(node)), "lib", "node_modules", "npm", "bin", "npm-cli.js")
 
+/**
+ * The `npm-cli.js` that updates `xrio` run on `node`: the one that came with
+ * that Node, where it is there; or else the one the `npm` the folders of
+ * `searchPath` find first leads to, its links followed, as a system's own
+ * package of npm installs it apart from Node's, as Debian's and Ubuntu's
+ * do; or else the first, so that a missing npm is said as such. On Windows,
+ * where `npm` is a script, only the first is looked for.
+ */
+export const npmFor = (node: string, platform: NodeJS.Platform, searchPath: string | undefined): string => {
+  const beside = npmBeside(node, platform)
+  if (platform === "win32" || existsSync(beside)) return beside
+  for (const folder of (searchPath ?? "").split(delimiter)) {
+    if (folder === "") continue
+    try {
+      const found = realpathSync(join(folder, "npm"))
+      if (found.endsWith(".js")) return found
+    } catch {
+      // Not in this folder.
+    }
+  }
+  return beside
+}
+
 /** The tools `xrio update` runs with ({@link Tools}). */
 export const UpdateTools = Context.Reference<Tools>("xrio/xrio/UpdateTools", {
   defaultValue: () => ({
     packageRoot: fileURLToPath(new URL("..", import.meta.url)),
     node: process.execPath,
-    npm: npmBeside(process.execPath, process.platform)
+    npm: npmFor(process.execPath, process.platform, process.env["PATH"])
   })
 })
 
@@ -136,10 +159,14 @@ const dirnameTimes = (path: string, times: number) => {
   return folder
 }
 
-/** The npm arguments that install `version` of the package for `installation`, as its install was made. */
+/**
+ * The npm arguments that install `what`, a version of the package as npm
+ * names it, `xrio-ai@<version>`, or the path of its package, for
+ * `installation`, as its install was made.
+ */
 export const installArguments = (
   installation: Exclude<Installation, { readonly _tag: "Unknown" }>,
-  version: string
+  what: string
 ): ReadonlyArray<string> => [
   "install",
   "--global",
@@ -148,34 +175,48 @@ export const installArguments = (
   "--no-audit",
   "--no-update-notifier",
   "--loglevel=error",
-  `${packageName}@${version}`
+  what
 ]
 
 /** The system's codes for a folder this user may not write in. */
 const refusals: ReadonlySet<string> = new Set(["EACCES", "EPERM", "EROFS"])
 
+/** Whether this user may not write in `folder`, where it is there: one that is not there refuses nothing. */
+const refusesWrites = (folder: string) =>
+  Effect.promise(() =>
+    access(folder, constants.W_OK).then(
+      () => false,
+      (error: unknown) => refusals.has(SystemErrors.codeOf(error) ?? "")
+    )
+  )
+
 /**
- * Whether this user may write where npm installs the package for
- * `installation`, its prefix's packages and commands folders, where they
- * are: so that an install that would need privileges this user lacks
- * changes nothing, the Engine's stop among it.
+ * The first folder npm writes in to install the package for
+ * `installation` that this user may not write in, where they are there, or
+ * none: the prefix's packages and commands folders, and npm's cache, as the
+ * npm of `tools` gives it (`npm config get cache`), with the folders npm
+ * writes below it; so that an install that would need privileges this user
+ * lacks changes nothing, the Engine's stop among it, as a cache made by an
+ * npm run as root once would make it. A cache npm cannot be asked of is not
+ * checked.
  */
-export const writable = Effect.fn("Installation.writable")(function*(
+export const unwritable = Effect.fn("Installation.unwritable")(function*(
   installation: Exclude<Installation, { readonly _tag: "Unknown" }>,
+  tools: Tools,
   platform: NodeJS.Platform = process.platform
 ) {
+  const cache = (yield* npmOutput(tools, ["config", "get", "cache"])).stdout?.trim()
   const folders = [
     join(installation.prefix, ...packagesBelow(platform)),
-    join(installation.prefix, ...commandsBelow(platform))
+    join(installation.prefix, ...commandsBelow(platform)),
+    ...(cache === undefined || cache === ""
+      ? []
+      : [cache, ...["", "content-v2", "index-v5", "tmp"].map((below) => join(cache, "_cacache", below))])
   ]
-  const refused = yield* Effect.forEach(folders, (folder) =>
-    Effect.promise(() =>
-      access(folder, constants.W_OK).then(
-        () => false,
-        (error: unknown) => refusals.has(SystemErrors.codeOf(error) ?? "")
-      )
-    ))
-  return !refused.includes(true)
+  for (const folder of folders) {
+    if (yield* refusesWrites(folder)) return folder
+  }
+  return undefined
 })
 
 /** The package's `package.json`, as `xrio update` reads it: its version and its command's file. */

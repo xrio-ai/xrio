@@ -11,7 +11,6 @@
 import { ReleaseList } from "@xrio-ai/engine"
 import { Context, Duration, Effect, Option, Schema } from "effect"
 import { createHash } from "node:crypto"
-import type { IncomingMessage } from "node:http"
 import { gunzipSync } from "node:zlib"
 import * as PinnedBuild from "./PinnedBuild.ts"
 
@@ -54,37 +53,24 @@ export type Release = typeof Manifest.Type
 
 const decodeManifest = Schema.decodeUnknownEffect(Schema.fromJsonString(Manifest))
 
-/** The whole body of `response`, failing past `maxBytes` or once `maxWait` has passed. */
-const bodyOf = (response: IncomingMessage, maxBytes: number) =>
-  Effect.callback<Buffer, RegistryUnavailable>((resume) => {
-    const chunks: Array<Buffer> = []
-    let length = 0
-    response.on("data", (chunk: Buffer) => {
-      length += chunk.length
-      if (length > maxBytes) {
-        response.destroy()
-        resume(Effect.fail(unavailable(`its answer is longer than ${maxBytes} bytes`)))
-        return
-      }
-      chunks.push(chunk)
-    })
-    response.on("end", () => resume(Effect.succeed(Buffer.concat(chunks))))
-    response.on("error", (error) => resume(Effect.fail(unavailable(error.message))))
-    return Effect.sync(() => response.destroy())
-  }).pipe(
-    Effect.timeoutOrElse({
-      duration: maxWait,
-      orElse: () => Effect.fail(unavailable("its answer did not end in time"))
-    })
-  )
-
-/** The body of `url`'s answer, following redirects as a release's download does, up to `maxBytes`. */
-const read = (url: URL, maxBytes: number) =>
-  ReleaseList.openDownload(url, url, maxWait).pipe(
-    Effect.flatMap((response) => bodyOf(response, maxBytes)),
-    Effect.catchTag("ReleaseUnavailable", (error) => Effect.fail(unavailable(error.reason))),
-    Effect.scoped
-  )
+/**
+ * The body of `url`'s answer, following redirects as a release's download
+ * does (`ReleaseList.openDownload`), up to `maxBytes`, within `maxWait` for
+ * it to begin and again for it to end.
+ */
+const read = Effect.fn("NpmRegistry.read")(
+  function*(url: URL, maxBytes: number) {
+    const response = yield* ReleaseList.openDownload(url, url, maxWait)
+    return yield* ReleaseList.bodyOf(response, maxBytes).pipe(
+      Effect.timeoutOrElse({
+        duration: maxWait,
+        orElse: () => Effect.fail(new ReleaseList.ReleaseUnavailable({ reason: "its answer did not end in time" }))
+      })
+    )
+  },
+  Effect.scoped,
+  Effect.mapError((error) => unavailable(error.reason))
+)
 
 /**
  * The release the registry gives as `latest`: its manifest, at
@@ -112,12 +98,15 @@ const matches = (bytes: Uint8Array, integrity: string) => {
 }
 
 /** The length of the tar archive's entry whose header starts at `offset`, from its octal size field. */
-const entrySize = (archive: Buffer, offset: number) =>
-  Number.parseInt(archive.subarray(offset + 124, offset + 136).toString("latin1").replace(/\0.*$/su, "").trim(), 8)
+const entrySize = (archive: Uint8Array, offset: number) =>
+  Number.parseInt(
+    Buffer.from(archive.subarray(offset + 124, offset + 136)).toString("latin1").replace(/\0.*$/su, "").trim(),
+    8
+  )
 
 /** A NUL-ended text of the tar header at `offset`, from `start` for `length` bytes. */
-const headerText = (archive: Buffer, offset: number, start: number, length: number) =>
-  archive.subarray(offset + start, offset + start + length).toString("utf8").replace(/\0.*$/su, "")
+const headerText = (archive: Uint8Array, offset: number, start: number, length: number) =>
+  Buffer.from(archive.subarray(offset + start, offset + start + length)).toString("utf8").replace(/\0.*$/su, "")
 
 /**
  * The bytes of the regular file `name` in `archive`, a tar archive as npm
@@ -125,7 +114,7 @@ const headerText = (archive: Buffer, offset: number, start: number, length: numb
  * is read with the ustar prefix before it, and an entry of any other kind,
  * as an extended header, is passed over by its size.
  */
-const fileIn = (archive: Buffer, name: string): Option.Option<Buffer> => {
+export const fileInTar = (archive: Uint8Array, name: string): Option.Option<Uint8Array> => {
   let offset = 0
   while (offset + 512 <= archive.length) {
     // Two blocks of zeros end an archive; one is enough to tell there is no further header.
@@ -145,28 +134,36 @@ const fileIn = (archive: Buffer, name: string): Option.Option<Buffer> => {
 }
 
 /**
- * The build of Xrio Browser `release` pins: its package, downloaded from
- * the address the registry gives, used only once its SHA-512 is the one the
- * registry gives it, then unpacked in memory for its `pinned-build.json`,
- * read as `xrio browser install` reads this release's (`PinnedBuild`). None
- * where its package holds no pin, as a release built without a release list.
+ * The package of `release`, downloaded from the address the registry gives,
+ * and used only once its SHA-512 is the one the registry gives it: the bytes
+ * `xrio update` reads the pin from and npm installs, so that what is checked
+ * is what is installed, whatever registry npm itself would read.
  */
-export const pinOf = Effect.fn("NpmRegistry.pinOf")(function*(release: Release) {
+export const download = Effect.fn("NpmRegistry.download")(function*(release: Release) {
   const url = URL.parse(release.dist.tarball)
   if (url === null) return yield* unavailable("the address of its package is no URL")
   const packed = yield* read(url, maxPackageBytes)
-  if (!matches(packed, release.dist.integrity)) {
-    return yield* unavailable("its package's SHA-512 is not the one the registry gives it")
-  }
+  return matches(packed, release.dist.integrity)
+    ? packed
+    : yield* unavailable("its package's SHA-512 is not the one the registry gives it")
+}, Effect.mapError((error) => unavailable(`The package of ${packageName} cannot be read: ${error.message}`)))
+
+/**
+ * The build of Xrio Browser the package `packed` pins, a release's as
+ * `download` gives it: unpacked in memory for its `pinned-build.json`, read
+ * as `xrio browser install` reads this release's (`PinnedBuild`). None where
+ * it holds no pin, as a release built without a release list.
+ */
+export const pinIn = Effect.fn("NpmRegistry.pinIn")(function*(packed: Uint8Array) {
   const archive = yield* Effect.try({
     try: () => gunzipSync(packed, { maxOutputLength: maxPackageBytes }),
-    catch: () => unavailable("its package cannot be unpacked")
+    catch: () => unavailable("it cannot be unpacked")
   })
-  const pin = fileIn(archive, `package/${PinnedBuild.pinFileName}`)
+  const pin = fileInTar(archive, `package/${PinnedBuild.pinFileName}`)
   if (Option.isNone(pin)) return Option.none<PinnedBuild.PinnedBuild>()
   return Option.some(
-    yield* PinnedBuild.fromText(pin.value.toString("utf8")).pipe(
-      Effect.mapError((error) => unavailable(`its package's pin cannot be read: ${error.message}`))
+    yield* PinnedBuild.fromText(Buffer.from(pin.value).toString("utf8")).pipe(
+      Effect.mapError((error) => unavailable(`its pin cannot be read: ${error.message}`))
     )
   )
 }, Effect.mapError((error) => unavailable(`The package of ${packageName} cannot be read: ${error.message}`)))

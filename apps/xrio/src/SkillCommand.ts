@@ -1017,23 +1017,35 @@ const whereFor = Effect.fn("SkillCommand.whereFor")(function*(tool: SkillTool, p
   )
 })
 
+/** A skill file `xrio update` writes again: its tool's, for this user, or for the project in the working directory. */
+export interface WrittenSkill {
+  readonly tool: SkillTool
+  readonly project: boolean
+}
+
 /**
- * The tools for which this user's skill file, in the home folder, or for
- * Claude Code in the folder `CLAUDE_CONFIG_DIR` names, is one `xrio skill
- * install` wrote and no one has changed since (`writtenUnchanged`): those
- * `xrio update` writes again from the new release, as `xrio skill install`
- * would. One whose place cannot be found or read is taken for none, and so
- * is one changed since, which `xrio skill install` replaces only with
- * `--force`.
+ * The skill files `xrio skill install` wrote and no one has changed since
+ * (`writtenUnchanged`), for each tool, this user's, in the home folder or
+ * for Claude Code in the folder `CLAUDE_CONFIG_DIR` names, and the
+ * project's in the working directory: those `xrio update` writes again
+ * from the new release, as `xrio skill install` would. One whose place
+ * cannot be found or read is taken for none, and so is one that is a link,
+ * which `xrio skill install` refuses, and one changed since, which it
+ * replaces only with `--force`.
  */
-export const writtenForUser = Effect.fn("SkillCommand.writtenForUser")(function*() {
-  const found = yield* Effect.forEach(skillTools, (tool) =>
-    whereFor(tool, false).pipe(
+export const writtenSkills = Effect.fn("SkillCommand.writtenSkills")(function*() {
+  const places = skillTools.flatMap((tool) => [false, true].map((project): WrittenSkill => ({ tool, project })))
+  const found = yield* Effect.forEach(places, (place) =>
+    whereFor(place.tool, place.project).pipe(
       Effect.flatMap(({ base, parts }) =>
-        Effect.promise(() => readFile(join(base, ...parts, skillFileName), "utf8").catch(() => undefined))
+        Effect.promise(async () => {
+          const file = join(base, ...parts, skillFileName)
+          const entry = await lstat(file).catch(() => undefined)
+          return entry?.isFile() === true ? await readFile(file, "utf8").catch(() => undefined) : undefined
+        })
       ),
-      Effect.map((text) => text !== undefined && writtenUnchanged(text) ? [tool] : []),
-      Effect.orElseSucceed((): ReadonlyArray<SkillTool> => [])
+      Effect.map((text) => text !== undefined && writtenUnchanged(text) ? [place] : []),
+      Effect.orElseSucceed((): ReadonlyArray<WrittenSkill> => [])
     ))
   return found.flat()
 })

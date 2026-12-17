@@ -65,10 +65,11 @@ const decodePin = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct
 })))
 
 /** The pin `text` holds, as `pinned-build.json` holds it, or why it holds none. */
-export const fromText = (text: string) =>
-  decodePin(text).pipe(
+export const fromText = Effect.fn("PinnedBuild.fromText")(function*(text: string) {
+  return yield* decodePin(text).pipe(
     Effect.mapError((error) => new PinProblem({ message: `it is no pin of a build: ${error.message}` }))
   )
+})
 
 /**
  * This release's pin, from the file `PinFile` names: none where there is no
