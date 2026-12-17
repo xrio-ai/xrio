@@ -446,3 +446,7 @@ The webhooks' secret has no flag either, for the same reason: set `XRIO_WEBHOOK_
 - `--completions`: Write a shell completion script: `bash`, `zsh`, `fish`, `sh`, `powershell` or `pwsh`.
 
 A flag that takes no value, such as `--json`, also has a negation, its name after `no-`, as `--no-json`, which turns it off. Each is off unless given, but `xrio serve`'s `--no-authentication`, which `XRIO_NO_AUTHENTICATION` can turn on. `--no-help`, `--no-version` and `--no-wizard` act as their flags do: they show the help or the version, or start the wizard.
+
+## Startup snapshot
+
+On Linux and macOS, the first command after an install of the package, or on another Node, builds a startup snapshot in the background, and each later command but `xrio serve` starts from it, which takes about a fifth off the command's own start. Its folder is `xrio/startup-snapshot` in the user's folder for caches: `~/Library/Caches/xrio/startup-snapshot` on macOS, and `$XDG_CACHE_HOME/xrio/startup-snapshot` when that is an absolute path, or else `~/.cache/xrio/startup-snapshot`, elsewhere. It holds about 25 MB for each Node and install, with each build's log. Should every command crash as it starts, before it writes anything, delete that folder: the next command runs without a snapshot, and builds a new one.
