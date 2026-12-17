@@ -121,10 +121,11 @@ interface Judged {
  * For the build installed alone, the command named is `xrio browser update`
  * where the list names a newer security build than the browser that this
  * release runs and can install, and that is newer than the pinned build too,
- * so that following it never leaves the browser behind the pin; otherwise
- * `xrio browser install` where the browser is older than the pinned build.
- * None where the browser is the pinned build or newer, or where which is
- * newer is not known, since installing the pinned build could then go back.
+ * so that following it never leaves the browser behind the pin, whatever the
+ * browser's standing; otherwise `xrio browser install` where the browser is
+ * older than the pinned build. None where the list names no such build and
+ * the browser is the pinned build or newer, or which is newer is not known,
+ * since installing the pinned build could then go back.
  */
 const judge = (judged: Judged): Report => {
   const { browser, list, namedBy, path, pin, platform, runnable } = judged
@@ -221,8 +222,10 @@ const standingLine = (report: Report): string => {
     older: `It is older than the build this release of xrio pins, ${described(pinned)}${
       report.next === "xrio browser install" ? ": xrio browser install installs it" : ""
     }`,
-    unknown: `It is another build of the version this release of xrio pins, ${described(pinned)}, and the release `
-      + "list kept here does not say which of the two is newer"
+    unknown: report.browser?.build === undefined
+      ? `It is of the version this release of xrio pins, ${described(pinned)}, and which build it is cannot be told`
+      : `It is another build of the version this release of xrio pins, ${described(pinned)}, and the release `
+        + "list kept here does not say which of the two is newer"
   }
   return lines[standing]
 }
@@ -309,7 +312,9 @@ const runVersion = Effect.fn("xrio.browser.version")(function*(input: {
 }) {
   const requestId = randomUUID()
   const refuse = (message: string) => failWith(new InvalidRequest({ message }), requestId, input.json)
-  const { reads } = yield* readSettings(input.config, input.settings, { resolveDefault: false }).pipe(
+  // Read as `xrio browser path` reads them, the default build resolved, so that a setting that command refuses, as a
+  // browser directory given as a junction on Windows, is refused here too.
+  const { reads } = yield* readSettings(input.config, input.settings).pipe(
     Effect.catch((problem) => refuse(problem.message))
   )
   const platform = ReleaseList.thisPlatform()

@@ -83,7 +83,7 @@ const openedRows = Effect.fnUntraced(function*(
 })
 
 /** The rows `openedRows` gives, read through `sql`, the state directory's database however it was opened. */
-const openedRowsIn = Effect.fnUntraced(function*(
+const openedRowsIn = Effect.fn("VerifiedLists.openedRowsIn")(function*(
   sql: SqlClient.SqlClient,
   list: ReleaseList.ReleaseListUrl,
   keys: ReadonlyArray<ReleaseKeys.TrustedKey>,

@@ -6,7 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { SessionPool } from "@xrio-ai/engine"
 import { systemPath } from "@xrio-ai/engine/test/Paths"
 import { Effect, FileSystem, Option, Schema } from "effect"
-import { readdirSync, realpathSync, statSync } from "node:fs"
+import { mkdirSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { ErrorBody } from "xrio-contract"
 import { releaseOf } from "../src/BrowserVersion.ts"
@@ -346,8 +346,8 @@ describe.skipIf(process.platform === "win32")("xrio browser version", () => {
       assert.strictEqual(
         versionOnly.stdout,
         `Xrio Browser ${library}, at ${partial}, which --browser names: not a build xrio installed\n`
-          + `It is another build of the version this release of xrio pins, Xrio Browser ${library} (build `
-          + `${pinnedBuild}), and the release list kept here does not say which of the two is newer\n`
+          + `It is of the version this release of xrio pins, Xrio Browser ${library} (build ${pinnedBuild}), and which `
+          + "build it is cannot be told\n"
       )
 
       // A browser with no such file, as Chrome: nothing of it is read, and nothing is started.
@@ -374,6 +374,27 @@ describe.skipIf(process.platform === "win32")("xrio browser version", () => {
       const json = yield* version(undefined, "--json")
       assert.strictEqual(json.code, usageError, json.stderr)
       assert.strictEqual(readError(json.stdout.trim()).error.message, nameTheBrowser)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+describe.runIf(process.platform === "win32")("xrio browser version on Windows", () => {
+  it.effect("refuses a browser directory given as a junction, with a browser named, as xrio browser path does", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const root = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const target = join(root, "target")
+      mkdirSync(target)
+      const browser = join(root, "chrome.exe")
+      writeFileSync(browser, "")
+      const junction = join(root, "junction")
+      symlinkSync(target, junction, "junction")
+      const args = ["--browser", browser, "--browser-directory", junction]
+      const path = yield* xrio(["browser", "path", ...args], { connection })
+      const version = yield* xrio(["browser", "version", ...args], { connection })
+      assert.strictEqual(path.code, usageError, path.stderr)
+      assert.strictEqual(version.code, usageError, version.stderr)
+      assert.strictEqual(version.stdout, "")
+      assert.strictEqual(version.stderr, path.stderr)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
