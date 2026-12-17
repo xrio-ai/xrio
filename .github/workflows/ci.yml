@@ -20,21 +20,23 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# The check runs as four parts side by side, each on a runner of its own, and
-# the job named check, the required one, succeeds only when all four did. The
-# parts are balanced so that the longest, the integration suite, bounds the
-# whole. Every part runs on our own runners while the repository is private,
-# so each runs under the same condition: never for a pull request from a fork,
-# whose code must not run there, and never for a draft, which would hold a
-# runner for pushes yet to come. Each part starts from its own checkout,
-# cleans what earlier jobs left in its runner, and installs the workspace.
+# The check runs as seven parts side by side, each on a runner of its own, and
+# the job named check, the required one, succeeds only when every part did.
+# The parts are balanced so that the longest, the integration suite or the
+# parity one, bounds the whole: the static checks and the tools' tests, which
+# took 23 to 25 minutes one after another in one part, are split by where
+# that time went, so that none of their four parts takes more than about 8. Every part runs
+# on our own runners, so each runs under the same condition: never for a pull
+# request from a fork, whose code must not run there, and never for a draft,
+# which would hold a runner for pushes yet to come. Each part starts from its own checkout, cleans what earlier jobs
+# left in its runner, and installs the workspace.
 # test-ci-workflow.mjs holds the parts and check to these rules.
 jobs:
-  # Format, lint, types, unit tests and unused code; the Python SDK's and the
-  # packages' checks; and the tests of the tools under infra/ and browser/.
-  # None of them starts a browser.
+  # Format, lint, types, unit tests and unused code, with the checks of
+  # TypeScript project membership, the shell scripts, the workflows and the
+  # generated code. It starts no browser.
   static:
-    name: static checks and the tools' tests
+    name: static checks
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
@@ -61,6 +63,45 @@ jobs:
           XRIO_MEMORY_CHECK: pnpm check
           XRIO_MEMORY_CEILING: none
           XRIO_SUITE_TURNS: 2
+      - name: Check TypeScript project membership
+        run: pnpm exec python3 infra/ci-runner/check-typescript-projects.py
+      - run: pnpm exec python3 infra/ci-runner/test-typescript-projects.py
+      - name: Check the shell scripts
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR
+      # actionlint over the workflows: GitHub runs no job of a file it
+      # refuses, so a push would show such a file only as a run with no job.
+      - name: Check the workflows
+        run: bash infra/ci-runner/check-workflows.sh
+      - run: bash infra/ci-runner/test-check-workflows.sh
+      - name: Check generated native Persona artifacts
+        run: pnpm --filter @xrio-ai/driver generate:persona --check
+      - name: Check the generated protocol types
+        run: pnpm --filter @xrio-ai/driver generate:protocol --check
+      - name: Check main build retention
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: bash infra/ci-runner/check-main-inputs.sh .
+
+  # The Python SDK's checks and the packages', packed as they are published.
+  # This part and the two tools' parts below run no wrapped step, so they
+  # take none of the server's turns: their steps, timed one after another,
+  # used 1 to 1.5 CPUs on average, where a turn stands for a suite's twelve.
+  # Without a wait for turns, 30 minutes bound them.
+  packages:
+    name: the packages' checks
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: [self-hosted, linux, x64, xrio-bench]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: End browsers left by earlier jobs
+        run: bash infra/ci-runner/cleanup-browsers.sh
+      - name: Remove what earlier jobs left in /tmp
+        run: bash infra/ci-runner/cleanup-tmp.sh
+      - run: pnpm install --frozen-lockfile
       # The Python SDK's format, lint and types, on the oldest Python it
       # supports, and its package, each archive installed on that Python and
       # on the newest; its tests need the browser, and run in the integration
@@ -73,9 +114,24 @@ jobs:
       # The packed SDK in each runtime it is checked on: Node at its floor, Bun
       # and Deno, each downloaded by pnpm at an exact version.
       - run: bash infra/packages/check-runtimes.sh
-      - name: Check TypeScript project membership
-        run: pnpm exec python3 infra/ci-runner/check-typescript-projects.py
-      - run: pnpm exec python3 infra/ci-runner/test-typescript-projects.py
+
+  # The tests of the tools under infra/release/ and infra/ci-runner/.
+  release-tools:
+    name: the release and CI tools' tests
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: [self-hosted, linux, x64, xrio-bench]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: End browsers left by earlier jobs
+        run: bash infra/ci-runner/cleanup-browsers.sh
+      - name: Remove what earlier jobs left in /tmp
+        run: bash infra/ci-runner/cleanup-tmp.sh
+      - run: pnpm install --frozen-lockfile
       - run: bash infra/ci-runner/test-stage-browser.sh
       - run: bash infra/ci-runner/test-check-main-inputs.sh
       - run: bash infra/ci-runner/test-deploy.sh
@@ -128,6 +184,26 @@ jobs:
       - run: bash infra/ci-runner/test-cleanup-browsers.sh
       - run: bash infra/ci-runner/test-run-browser-tests.sh
       - run: bash infra/ci-runner/test-turn.sh
+      - run: python3 -B infra/ci-runner/test-check-memory.py
+
+  # The tests of the tools under browser/tools/, infra/image/ and
+  # packages/engine/tools/.
+  browser-tools:
+    name: the browser tools' tests
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: [self-hosted, linux, x64, xrio-bench]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: End browsers left by earlier jobs
+        run: bash infra/ci-runner/cleanup-browsers.sh
+      - name: Remove what earlier jobs left in /tmp
+        run: bash infra/ci-runner/cleanup-tmp.sh
+      - run: pnpm install --frozen-lockfile
       - run: bash browser/tools/test-build-targets.sh
       - run: bash browser/tools/test-release-build.sh
       - run: bash browser/tools/test-fetch-profiles.sh
@@ -135,7 +211,6 @@ jobs:
       - run: python3 -B browser/tools/test-browser-inputs.py
       - run: python3 -B browser/tools/test-asan-results.py
       - run: python3 -B browser/tools/test-asan-resources.py
-      - run: python3 -B infra/ci-runner/test-check-memory.py
       - run: python3 -B browser/tools/test-linux-font-set.py
       - run: python3 -B browser/tools/test-pack.py
       - run: python3 -B browser/tools/test-source-archive.py
@@ -144,28 +219,14 @@ jobs:
       - run: python3 -B infra/image/test-image-source.py
       - run: bash infra/image/test-tag-run.sh
       - run: node infra/image/test-image-workflow.mjs
-      - name: Check the shell scripts
-        run: git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR
-      # actionlint over the workflows: GitHub runs no job of a file it
-      # refuses, so a push would show such a file only as a run with no job.
-      - name: Check the workflows
-        run: bash infra/ci-runner/check-workflows.sh
-      - run: bash infra/ci-runner/test-check-workflows.sh
       - run: bash browser/tools/test-import-backups.sh
       - run: bash browser/tools/test-dependency-patches.sh
       - run: bash browser/tools/test-followed-upstream.sh
       - run: bash packages/engine/tools/test-fetch-chrome-for-testing.sh
       - run: bash packages/engine/tools/test-fetch-location-database.sh
-      - name: Check generated native Persona artifacts
-        run: pnpm --filter @xrio-ai/driver generate:persona --check
-      - name: Check the generated protocol types
-        run: pnpm --filter @xrio-ai/driver generate:protocol --check
-      - name: Check main build retention
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        run: bash infra/ci-runner/check-main-inputs.sh .
 
-  # The integration suite against the browser, the longest part, and the
-  # Python SDK's tests.
+  # The integration suite against the browser, with parity one of the two
+  # longest parts, and the Python SDK's tests.
   integration:
     name: integration and the Python SDK's tests
     if: >-
@@ -288,17 +349,17 @@ jobs:
   # GitHub shows a skipped job's name expression unevaluated, and evaluated it
   # would read "check (not run)": either way a draft's run, recorded after the
   # run for the same commit marked ready, or a fork's, can never stand for the
-  # required check. Its own limit, with the parts' 50 minutes, bounds the
-  # check's jobs' running time at 55 minutes: each part's 30 minutes of tests,
-  # and the 20 its steps may wait together for the server's turns
-  # (infra/ci-runner/run-browser-tests.sh); the time a job waits for a free
-  # runner is not bounded, as the one job's was not.
+  # required check. Its own limit, with the longest part's 50 minutes, bounds
+  # the check's jobs' running time at 55 minutes: a part's 30 minutes of
+  # tests, and the 20 the steps of a part that takes turns may wait together
+  # for the server's turns (infra/ci-runner/run-browser-tests.sh); the time a
+  # job waits for a free runner is not bounded, as the one job's was not.
   check:
     name: >-
       ${{ (github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
       && 'check' || 'check (not run)' }}
-    needs: [static, integration, parity, persona]
+    needs: [static, packages, release-tools, browser-tools, integration, parity, persona]
     if: >-
       always() && (github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))

@@ -16,7 +16,7 @@
 # Its stand-ins for strip and ln interrupt packing and source staging with
 # SIGKILL after checking that the parent is this test's own tool.
 # Since it sends a signal, the test runs only in a container of its own, as
-# CI's static part runs it, and never on a machine shared with other work,
+# CI's browser tools' part runs it, and never on a machine shared with other work,
 # a single case or a probe of it included. A case makes a folder read-only,
 # so it runs as a user other than root, as the CI runner's image does.
 set -euo pipefail

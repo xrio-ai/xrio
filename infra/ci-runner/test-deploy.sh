@@ -3,8 +3,8 @@
 # Runs deploy.sh against stand-ins for ssh, rsync, gh and docker, which record
 # what they are asked to do and keep the server's state in files. This tests
 # the deployment's steps and names, not Docker or GitHub themselves. It runs
-# after `pnpm install`, as the check's static part runs it: job-limits.mjs
-# needs Node and the workspace's yaml.
+# after `pnpm install`, as the check's release tools' part runs it:
+# job-limits.mjs needs Node and the workspace's yaml.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
