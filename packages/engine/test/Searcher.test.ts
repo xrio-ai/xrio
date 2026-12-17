@@ -2890,6 +2890,33 @@ const ok = (page: Page) => () => ({ status: 200, body: bingPage(page) })
 const exitIn = (country: CountryCode | undefined): Effect.Effect<SeenExit> =>
   Effect.map(Monotonic.now, (at) => ({ languages: exitLanguages(country), country, at }))
 
+/**
+ * One Searcher for every Search, as the Engine has, reading without a
+ * browser from a site whose page is about gardens while `offTopic` says
+ * so and about night trains otherwise, on the exit `shown` gives; with
+ * the pages its Sessions were asked for.
+ */
+const searcherTopicOn = (offTopic: () => boolean, shown: () => SeenExit) =>
+  Effect.gen(function*() {
+    const site = yield* directSite(
+      () => ({ status: 200, body: bingPage({ results: offTopic() ? aboutGardens(10) : aboutTrains(10) }) }),
+      Effect.sync(shown)
+    )
+    const requests: Array<FetchRequest> = []
+    const searcher = yield* Searcher.make(
+      (request) =>
+        Effect.sync(() => {
+          requests.push(request)
+          return answered(request, bingPage({ results: results(10) }))
+        }),
+      undefined,
+      undefined,
+      undefined,
+      site.direct
+    )
+    return { requests, searcher, site }
+  })
+
 describe("A Search's first page read without a browser", () => {
   it.live("answers from the page the Engine's own client read, on one connection kept across Searches, in no Session", () =>
     Effect.scoped(Effect.gen(function*() {
@@ -3195,6 +3222,119 @@ describe("A Search's first page read without a browser", () => {
       assert.strictEqual(site.asked.length, 2)
       assert.strictEqual(requests.length, 2)
     })))
+
+  describe("a market whose pages read without a browser are not about their queries", () => {
+    const france = Schema.decodeSync(CountryCode)("FR")
+    const germany = Schema.decodeSync(CountryCode)("DE")
+
+    it.effect("asks for its first pages in a Session for a while after two in a row", () =>
+      Effect.scoped(Effect.gen(function*() {
+        let shown = yield* exitIn(france)
+        let gardens = true
+        const { requests, searcher, site } = yield* searcherTopicOn(() => gardens, () => shown)
+        yield* searcher.search(search())
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 2)
+        assert.strictEqual(requests.length, 2)
+        // Held: no page is asked for without a browser, whatever the site would now answer.
+        gardens = false
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 2)
+        assert.strictEqual(requests.length, 3)
+        yield* TestClock.adjust(Searcher.directHeldForMs - 1)
+        shown = yield* exitIn(france)
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 2)
+        // Past the hold, the next is, and reads clean.
+        yield* TestClock.adjust(1)
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 3)
+        assert.strictEqual(requests.length, 4)
+      })))
+
+    it.effect("holds nothing after one, when a page between them reads clean", () =>
+      Effect.scoped(Effect.gen(function*() {
+        const shown = yield* exitIn(france)
+        let served = 0
+        // Gardens, then night trains, then gardens again.
+        const { requests, searcher, site } = yield* searcherTopicOn(() => served++ % 2 === 0, () => shown)
+        for (let index = 0; index < 4; index++) yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 4)
+        // The first and the third fell back to a Session; the fourth was read without one.
+        assert.strictEqual(requests.length, 2)
+      })))
+
+    it.effect("keeps a count for each language a Search's page is asked in, from one exit", () =>
+      Effect.scoped(Effect.gen(function*() {
+        const shown = yield* exitIn(france)
+        let gardens = true
+        const { requests, searcher, site } = yield* searcherTopicOn(() => gardens, () => shown)
+        const english = search({ language: Schema.decodeSync(SearchLanguage)("en-GB") })
+        // One rejected in the exit's language and one in English: neither is held.
+        yield* searcher.search(search())
+        yield* searcher.search(english)
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 3)
+        // The exit's language is now held, and English, asked of the same exit, is not.
+        gardens = false
+        yield* searcher.search(search())
+        yield* searcher.search(english)
+        assert.strictEqual(site.asked.length, 4)
+        assert.strictEqual(requests.length, 4)
+      })))
+
+    it.effect("counts Searches whose pages' URLs carry the same language and country as one market", () =>
+      Effect.scoped(Effect.gen(function*() {
+        // An exit in the United States, whose first language, en-US, the page's URL carries as `en`.
+        const shown = yield* exitIn(Schema.decodeSync(CountryCode)("US"))
+        let gardens = true
+        const { requests, searcher, site } = yield* searcherTopicOn(() => gardens, () => shown)
+        // No language, and `en`: one market, so two rejections hold it.
+        yield* searcher.search(search())
+        yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("en") }))
+        assert.strictEqual(site.asked.length, 2)
+        gardens = false
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 2)
+        // `en-US` is another language in the URL, and still read without a browser.
+        yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("en-US") }))
+        assert.strictEqual(site.asked.length, 3)
+        assert.strictEqual(requests.length, 3)
+      })))
+
+    it.effect("counts no page that comes back while its market is held toward the next hold", () =>
+      Effect.scoped(Effect.gen(function*() {
+        let shown = yield* exitIn(france)
+        const { requests, searcher, site } = yield* searcherTopicOn(() => true, () => shown)
+        // Three asked at once: the second to come back holds the market, and the third comes back while it is held.
+        yield* Effect.all([searcher.search(search()), searcher.search(search()), searcher.search(search())], {
+          concurrency: "unbounded"
+        })
+        assert.strictEqual(site.asked.length, 3)
+        yield* TestClock.adjust(Searcher.directHeldForMs)
+        shown = yield* exitIn(france)
+        // Past the hold, one rejection is not two in a row.
+        yield* searcher.search(search())
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 5)
+        assert.strictEqual(requests.length, 5)
+      })))
+
+    it.effect("leaves another market's first pages to the client", () =>
+      Effect.scoped(Effect.gen(function*() {
+        let shown = yield* exitIn(france)
+        let gardens = true
+        const { requests, searcher, site } = yield* searcherTopicOn(() => gardens, () => shown)
+        yield* searcher.search(search())
+        yield* searcher.search(search())
+        // The machine's network moved, and a Session showed an exit in another market.
+        gardens = false
+        shown = yield* exitIn(germany)
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 3)
+        assert.strictEqual(requests.length, 2)
+      })))
+  })
 
   it.live("puts the query on no log line and no span, of the page read without a browser or of its fallback", () =>
     Effect.scoped(Effect.gen(function*() {
