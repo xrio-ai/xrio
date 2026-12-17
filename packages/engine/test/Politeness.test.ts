@@ -14,8 +14,14 @@ const news = Site.make("news.test")
 // Far past any test's end, for requests that may wait as long as they need.
 const never = Monotonic.at(Number.MAX_SAFE_INTEGER)
 
-/** The politeness limits with `settings`, the defaults for the rest. */
-const limits = (settings: Politeness.SiteLimitsSettings = {}) => Politeness.make(settings)
+/**
+ * The limits that were the defaults before every limit was off by default: 2
+ * in flight, a second between starts, and a backoff of a second.
+ */
+const formerDefaults = { maxInFlight: 2, intervalMs: 1_000, backoffMs: 1_000 } as const
+
+/** The politeness limits with `settings`, the former defaults for the rest of the three. */
+const limits = (settings: Politeness.SiteLimitsSettings = {}) => Politeness.make({ ...formerDefaults, ...settings })
 
 /** The politeness limits with `settings`, honoring `Retry-After`, the defaults for the rest. */
 const honoring = (settings: Politeness.SiteLimitsSettings = {}) => limits({ honorRetryAfter: true, ...settings })
@@ -82,8 +88,74 @@ const turnAfterFails = (politeness: Politeness.Politeness["Service"], deadline: 
     return { error, prepared }
   })
 
+/**
+ * When each of a Site's `count` requests started, from the first one's, all
+ * asked for at once, each in flight for 3 seconds, under `politeness`; and
+ * the most that were in flight together.
+ */
+const atOnce = (politeness: Politeness.Politeness["Service"], count: number) =>
+  Effect.gen(function*() {
+    let inFlight = 0
+    let mostInFlight = 0
+    const page = Effect.scoped(Effect.gen(function*() {
+      yield* (yield* politeness.turn(shop, never)).start
+      const startedAt = yield* Clock.currentTimeMillis
+      inFlight++
+      mostInFlight = Math.max(mostInFlight, inFlight)
+      yield* Effect.sleep("3 seconds")
+      inFlight--
+      return startedAt
+    }))
+    const pages = yield* Effect.forkChild(Effect.all(Array.from({ length: count }, () => page), {
+      concurrency: "unbounded"
+    }))
+    yield* TestClock.adjust("1 minute")
+    return { starts: relative(yield* Fiber.join(pages)), mostInFlight }
+  })
+
 describe("Politeness", () => {
-  it.effect("by default starts a Site's requests a second apart, two at most in flight, and holds no other Site", () =>
+  it.effect("by default starts every request of a Site at once, with no limit in flight, and holds it for no error", () =>
+    Effect.gen(function*() {
+      const politeness = yield* Politeness.make({})
+      assert.deepStrictEqual(politeness.limits.maxInFlight, undefined)
+      assert.strictEqual(politeness.limits.intervalMs, 0)
+      assert.strictEqual(politeness.limits.backoffMs, 0)
+      assert.strictEqual(politeness.limits.maxBackoffMs, 60_000)
+      assert.deepStrictEqual(yield* atOnce(politeness, 5), { starts: [0, 0, 0, 0, 0], mostInFlight: 5 })
+      // Errors in a row hold nothing: each request after one starts at once.
+      const starts = yield* Effect.forEach(Array.from({ length: 20 }), () =>
+        request(politeness, shop, { answer: responded(503) }))
+      assert.deepStrictEqual(new Set(relative(starts)), new Set([0]))
+    }))
+
+  it.effect("turns each limit on by its own setting alone", () =>
+    Effect.gen(function*() {
+      // The interval alone: the starts are spaced, with no limit in flight.
+      assert.deepStrictEqual(
+        yield* atOnce(yield* Politeness.make({ intervalMs: 1_000 }), 3),
+        { starts: [0, 1_000, 2_000], mostInFlight: 3 }
+      )
+      // The places alone: each waits for one to end, with no interval.
+      assert.deepStrictEqual(
+        yield* atOnce(yield* Politeness.make({ maxInFlight: 2 }), 4),
+        { starts: [0, 0, 3_000, 3_000], mostInFlight: 2 }
+      )
+      // The backoff alone: an error holds the Site for its time, with no interval otherwise.
+      const backoff = yield* Politeness.make({ backoffMs: 1_000 })
+      const fiber = yield* Effect.forkChild(Effect.forEach(
+        [responded(500), responded(500), responded(200), responded(200)],
+        (answer) => request(backoff, shop, { answer })
+      ))
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(relative(yield* Fiber.join(fiber)), [0, 1_000, 3_000, 3_000])
+      // The longest backoff alone turns nothing on.
+      const capped = yield* Politeness.make({ maxBackoffMs: 8_000 })
+      const cappedStarts = yield* Effect.forEach(Array.from({ length: 5 }), () =>
+        request(capped, shop, { answer: responded(503) }))
+      assert.deepStrictEqual(new Set(relative(cappedStarts)), new Set([0]))
+    }))
+
+  it.effect("with the former defaults set starts a Site's requests a second apart, two at most in flight, and holds no other Site", () =>
     Effect.gen(function*() {
       const politeness = yield* limits()
       let inFlight = 0
