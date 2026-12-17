@@ -1162,8 +1162,9 @@ const flaggedSettings = {
     variable: "XRIO_SITE_HONOR_RETRY_AFTER",
     metavar: "boolean",
     schema: Schema.Boolean,
-    description: "Whether a 429's or a 503's Retry-After holds the Site for as long as it asks, with or without a "
-      + "backoff: true or false, false by default, when the Site's errors hold it by the backoff alone, if one is set"
+    description: "Whether a 429's or a 503's Retry-After holds the Site for as long as it asks, up to maxRetryAfterMs "
+      + "when that is set, with or without a backoff, or for the backoff when that is longer: true or false, false by "
+      + "default, when the Site's errors hold it by the backoff alone, if one is set"
   }, siteLimit("honorRetryAfter")),
   siteMaxRetryAfterMs: optional({
     key: ["siteLimits", "maxRetryAfterMs"],
