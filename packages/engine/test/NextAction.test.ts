@@ -13,6 +13,9 @@ const throughProxy = (
   mode: ResolvedMode = "http"
 ): NextAction.Situation => ({ pageCanWait, direct: false, attemptsLeft, modeCanEscalate, takenInMode, mode })
 
+/** An attempt in headless that has ended, after attempts in that Mode that began with `taken`. */
+const endedInHeadless = (taken: ReadonlyArray<RetryAction>) => throughProxy(3, false, false, new Set(taken), "headless")
+
 describe("NextAction.next", () => {
   it("takes each Verdict's actions in order, passing over those taken and those that cannot run", () => {
     const situation = throughProxy(3)
@@ -25,9 +28,8 @@ describe("NextAction.next", () => {
     assert.strictEqual(NextAction.next(defaults, "timeout", new Set(), situation), "new-exit")
   })
 
-  it("ends with an ok page, and with an empty one when its attempt has no Mode to escalate to", () => {
+  it("ends with an ok page", () => {
     assert.isUndefined(NextAction.next(defaults, "ok", new Set(), throughProxy(3, false, true)))
-    assert.isUndefined(NextAction.next(defaults, "empty", new Set(), throughProxy(3)))
   })
 
   it("escalates to the next Mode while the attempt has one, as each Verdict's rule orders it", () => {
@@ -42,12 +44,56 @@ describe("NextAction.next", () => {
 
   it("escalates an empty page only from http, where a browser can render what http could not", () => {
     const fromHeadless = throughProxy(3, false, true, new Set(), "headless")
-    assert.isUndefined(NextAction.next(defaults, "empty", new Set(), fromHeadless))
-    // A rule that goes on past `escalate` takes its next action instead.
-    const rules = new RetryRules({ empty: ["escalate", "new-session"] })
-    assert.strictEqual(NextAction.next(rules, "empty", new Set(), fromHeadless), "new-session")
+    // The rule goes on past `escalate` to its next action instead.
+    assert.strictEqual(NextAction.next(defaults, "empty", new Set(["wait"]), fromHeadless), "new-session")
+    const escalateAlone = new RetryRules({ empty: ["escalate"] })
+    assert.isUndefined(NextAction.next(escalateAlone, "empty", new Set(), fromHeadless))
     // A block in headless still escalates to headed.
     assert.strictEqual(NextAction.next(defaults, "challenge", new Set(), fromHeadless), "escalate")
+  })
+
+  it("waits on an empty page in a browser Mode, then takes one new Session in that Mode", () => {
+    for (const mode of ["headless", "headed"] as const) {
+      const judging = throughProxy(3, true, mode === "headless", new Set(), mode)
+      assert.strictEqual(NextAction.next(defaults, "empty", new Set(), judging), "wait", mode)
+      const ended = throughProxy(3, false, mode === "headless", new Set(), mode)
+      assert.strictEqual(NextAction.next(defaults, "empty", new Set(["wait"]), ended), "new-session", mode)
+      // The new Session's page is waited on in turn, and then given up: it stayed blank in two Sessions.
+      const afterNewSession = new Set<RetryAction>(["new-session"])
+      const judgingAgain = throughProxy(2, true, mode === "headless", afterNewSession, mode)
+      assert.strictEqual(NextAction.next(defaults, "empty", new Set(), judgingAgain), "wait", mode)
+      const endedAgain = throughProxy(2, false, mode === "headless", afterNewSession, mode)
+      assert.isUndefined(NextAction.next(defaults, "empty", new Set(["wait"]), endedAgain), mode)
+    }
+  })
+
+  it("takes escalate alone in http under the default empty rule, by policy, left out or given", () => {
+    // A request that names http cannot escalate, so it ends.
+    assert.isUndefined(NextAction.next(defaults, "empty", new Set(), throughProxy(3)))
+    const given = new RetryRules({ empty: ["escalate", "wait", "new-session"] })
+    assert.isUndefined(NextAction.next(given, "empty", new Set(), throughProxy(3)))
+    assert.strictEqual(NextAction.next(given, "empty", new Set(), throughProxy(3, false, true)), "escalate")
+  })
+
+  it("follows a request's own empty rule in http, attempt after attempt, but for a wait, which needs a browser", () => {
+    const own = new RetryRules({ empty: ["wait", "new-exit"] })
+    assert.strictEqual(NextAction.next(own, "empty", new Set(), throughProxy(3)), "new-exit")
+    const newSession = new RetryRules({ empty: ["new-session"] })
+    const tookNewSession = throughProxy(2, false, false, new Set(["new-session"]))
+    assert.strictEqual(NextAction.next(newSession, "empty", new Set(), tookNewSession), "new-session")
+  })
+
+  it("takes each action that begins a new attempt once in a Mode after an empty page, a request's own rules too", () => {
+    const rules = new RetryRules({ empty: ["new-exit", "new-session"] })
+    assert.strictEqual(NextAction.next(rules, "empty", new Set(), endedInHeadless([])), "new-exit")
+    assert.strictEqual(NextAction.next(rules, "empty", new Set(), endedInHeadless(["new-exit"])), "new-session")
+    assert.isUndefined(NextAction.next(rules, "empty", new Set(), endedInHeadless(["new-exit", "new-session"])))
+    // A block's actions still begin attempt after attempt.
+    const blocked = new RetryRules({ blocked: ["new-exit", "new-session"] })
+    assert.strictEqual(
+      NextAction.next(blocked, "blocked", new Set(), endedInHeadless(["new-exit", "new-session"])),
+      "new-exit"
+    )
   })
 
   it("passes over an action an earlier attempt in the Mode took on the way to an escalate that can run", () => {

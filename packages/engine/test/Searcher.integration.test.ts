@@ -115,6 +115,9 @@ const fewResults = "funiculars of the old towns"
 /** A query whose results page shows 25 results, its first 10 holding 8 a Search can give. */
 const repeatedResults = "ferries that call twice"
 
+/** A query whose results page on the first backend is blank, as sent and as a browser builds it. */
+const blankFirst = "lighthouses along a quiet shore"
+
 /** A query whose results page shows 25 results, its later ones 11 seconds after its button is pressed. */
 const slowResults = "tramways through the hills"
 
@@ -403,6 +406,8 @@ const searchLayer = Layer.unwrap(Effect.gen(function*() {
       )
     ),
     [duckDuckGoPathOf(manyResults)]: html(pressedForMore(70)),
+    [pathOf(0, blankFirst)]: html("<!DOCTYPE html><html><head></head><body></body></html>"),
+    [duckDuckGoPathOf(blankFirst)]: html(pressedForMore(25)),
     [duckDuckGoPathOf(fewResults)]: html(pressedForMore(25)),
     [duckDuckGoPathOf(repeatedResults)]: html(pressedForMore(25, { repeated: true })),
     [duckDuckGoPathOf(wrappedResults)]: html(pressedForMore(25, { wrapped: true })),
@@ -759,6 +764,20 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
               dropped
             )
           }
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "goes on to the next backend in a short Search's time when the first backend's results page is blank",
+      () =>
+        Effect.gen(function*() {
+          const { searcher } = yield* localSearcher
+          // A blank results page is escalated from the page as sent and taken no further, so that the next
+          // backend's page, which a browser builds, has the rest of the Search's 5 seconds.
+          const { data, meta } = yield* searcher.search(new SearchRequest({ query: blankFirst, timeoutMs: 5_000 }))
+          assert.strictEqual(meta.backend, "duckduckgo")
+          assert.isAbove(data.results.length, 0)
         }),
       { timeout: 120_000 }
     )

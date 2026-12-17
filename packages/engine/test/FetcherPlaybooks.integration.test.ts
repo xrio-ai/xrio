@@ -161,9 +161,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           return yield* Fiber.join(fetch)
         }).pipe(Effect.provide(TestClock.layer()))
         const outcomes = [
-          // ok, empty and ok after a check that passed, in a frame of another site.
+          // ok, empty and ok after a check that passed, in a frame of another site. The empty page is waited on
+          // and taken again in a new Session, so it counts twice.
           yield* ended(fetchPath("/article")),
-          yield* ended(fetchPath("/blank")),
+          yield* ended(fetchPath("/blank", { retryRules: { waitMs: 1_000 } })),
           yield* ended(fetchPath("/diagnostic-challenge")),
           // The refusal gets 10 s for the time reading the page keeps after it. Its
           // wait, 15 s by default, outlasts that time, so the refusal takes one
@@ -192,7 +193,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           "Timeout"
         ])
         const playbook = yield* playbooks.show(local)
-        assert.deepStrictEqual(playbook.modes, { headless: { attempts: 6, succeeded: 2, successRate: 2 / 6 } })
+        assert.deepStrictEqual(playbook.modes, { headless: { attempts: 7, succeeded: 2, successRate: 2 / 7 } })
         // The check's frame passes 1.5 seconds after it loads, part of which
         // went before the Verdict first read the refusal.
         assert.strictEqual(playbook.checks?.cleared, 1)
@@ -243,6 +244,51 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         const { checks } = yield* playbooks.show(local)
         assert.strictEqual(checks?.cleared, 1)
         assert.isBelow(checks?.longestMs ?? Infinity, callerWaitMs)
+      }))
+
+    it.effect("teaches the Site's Playbook how long a check took to clear, without the wait on the page it led to", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        // The check passes 3 s after it loads and leads to a page its script fills 3 s after that one loads.
+        const { value: { meta }, waits } = yield* waitsOf(() =>
+          fetchPath("/check-then-filled-late", { retryRules: { maxAttempts: 1 } })
+        )
+        assert.strictEqual(meta.verdict, "ok")
+        const [check, content] = waits.map(({ waitedMs }) => Number(waitedMs))
+        assert.isAbove(content ?? 0, 1_000)
+        const { checks } = yield* playbooks.show(local)
+        assert.strictEqual(checks?.cleared, 1)
+        // Timed to the page that replaced the check, as first judged: the check's wait and a little more, never the
+        // wait on that page's content.
+        assert.isBelow(checks?.longestMs ?? Infinity, (check ?? 0) + 1_000)
+        yield* playbooks.reset(local)
+      }))
+
+    it.effect("teaches the Playbook a block's clearance without the wait on the page it led to during its capture", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        // No rule's wait after the block, so that it clears only by moving on during its capture, to a page its script
+        // fills 3 s after it loads.
+        const { value: { data, meta }, waits } = yield* waitsOf(() =>
+          fetchPath("/screenshot-refusal-moves-to-filled-late", {
+            screenshot: { area: "page" },
+            blockedPage: true,
+            retryRules: { blocked: [], maxAttempts: 1 }
+          })
+        )
+        assert.strictEqual(meta.verdict, "ok")
+        assert.include(data.markdown ?? "", "Rivers of Europe")
+        const content = waits.find(({ verdict }) => verdict === "empty")
+        assert.isAbove(Number(content?.["waitedMs"]), 1_000)
+        const { checks } = yield* playbooks.show(local)
+        assert.strictEqual(checks?.cleared, 1)
+        // Timed to the page that replaced the block, as first judged, never the wait on that page's content.
+        assert.isBelow(checks?.longestMs ?? Infinity, Number(content?.["waitedMs"]))
+        yield* playbooks.reset(local)
       }))
 
     it.effect("teaches the Playbook a block's clearance without the caller's wait, when it cleared during its capture", () =>
@@ -346,6 +392,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const scan = yield* waitsOf(() => fetchPath("/scan.pdf", { mode }))
           assert.strictEqual(scan.value.meta.verdict, "empty", mode)
           assert.deepInclude(scan.attempts.at(-1), { attempt: 1, verdict: "empty" }, mode)
+          // Nor is it waited on, as a page its scripts may fill is: its text is in its body.
+          assert.deepStrictEqual(scan.waits, [], mode)
         }
         assert.deepStrictEqual((yield* playbooks.show(local)).modes, {})
         assert.strictEqual((yield* fetchPath("/report.pdf", { mode: "http" })).meta.verdict, "ok")
@@ -558,9 +606,16 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.deepStrictEqual([written.verdict, retried(written.notes)], ["ok", []])
         assert.include(written.html, "old stone bridges")
         assert.lengthOf(cookiesOf(received, "/written-by-script-diagnosed"), 1)
-        // An empty page, which a Fetch would escalate, ends its one attempt.
+        // An empty page, which a Fetch would escalate from http, takes one new Session in headless, as a Fetch's does.
         const empty = yield* fetcherDiagnose(`${origin}/blank`)
-        assert.deepStrictEqual([empty.verdict, retried(empty.notes)], ["empty", []])
+        assert.strictEqual(empty.verdict, "empty")
+        assert.lengthOf(retried(empty.notes), 1)
+        assert.include(retried(empty.notes)[0], "the Retry Rules took new-session")
+        // An image is no page any script fills, so it takes no new Session.
+        const sentImage = () => received.filter(({ line }) => line.startsWith("GET /held-image ")).length
+        const before = sentImage()
+        const image = yield* fetcherDiagnose(`${origin}/held-image`)
+        assert.deepStrictEqual([image.verdict, retried(image.notes), sentImage() - before], ["empty", [], 1])
       }))
   })
 
@@ -582,10 +637,17 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual((yield* playbooks.show(local)).modes, {
             headed: { attempts: 1, succeeded: 1, successRate: 1 }
           })
-          // A request that names headless or http launches no other browser.
-          for (const mode of ["headless", "http"] as const) {
-            const named = yield* fetcher.fetch(yield* request({ url: `${origin}/blank`, mode }))
-            assert.deepStrictEqual([named.meta.mode, named.meta.verdict, named.meta.attempts], [mode, "empty", 1])
+          // A request that names headless or http launches no other browser, its empty page taking a new Session in
+          // headless alone.
+          for (const [mode, attempts] of [["headless", 2], ["http", 1]] as const) {
+            const named = yield* fetcher.fetch(
+              yield* request({ url: `${origin}/blank`, mode, retryRules: { waitMs: 1_000 } })
+            )
+            assert.deepStrictEqual([named.meta.mode, named.meta.verdict, named.meta.attempts], [
+              mode,
+              "empty",
+              attempts
+            ])
           }
           assert.deepStrictEqual(yield* launched, bothBrowsers)
         })
@@ -596,21 +658,23 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       () =>
         Effect.gen(function*() {
           const { fetcher, launched, origin, playbooks, received } = yield* headedEngine()
-          // A page blank in one browser is blank in the other, so another attempt could not change it.
-          const { meta } = yield* fetcher.fetch(yield* request({ url: `${origin}/blank` }))
-          assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts], ["headless", "empty", 1])
-          assert.lengthOf(received.filter(({ line }) => line.startsWith("GET /blank ")), 1)
+          // A page blank in one browser is blank in the other, so it is waited on and taken in a new Session, both
+          // in headless, never escalated.
+          const retryRules = { waitMs: 1_000 }
+          const { meta } = yield* fetcher.fetch(yield* request({ url: `${origin}/blank`, retryRules }))
+          assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts], ["headless", "empty", 2])
+          assert.lengthOf(received.filter(({ line }) => line.startsWith("GET /blank ")), 2)
           const waited = yield* fetcher.fetch(
-            yield* request({ url: `${origin}/blank`, waitFor: { type: "time", ms: 100 } })
+            yield* request({ url: `${origin}/blank`, waitFor: { type: "time", ms: 100 }, retryRules })
           )
           assert.deepStrictEqual([waited.meta.mode, waited.meta.verdict, waited.meta.attempts], [
             "headless",
             "empty",
-            1
+            2
           ])
           assert.deepStrictEqual(yield* launched, [[true, false]])
           assert.deepStrictEqual((yield* playbooks.show(local)).modes, {
-            headless: { attempts: 2, succeeded: 0, successRate: 0 }
+            headless: { attempts: 4, succeeded: 0, successRate: 0 }
           })
         })
     )

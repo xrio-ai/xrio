@@ -438,7 +438,12 @@ export class Fetcher extends Context.Service<Fetcher, {
    * `timeoutMs` less a tenth kept for reading and rendering, and less the
    * time a Screenshot keeps for drawing it when the request asks for one.
    * Chrome's own error page for a refusal without a body runs nothing of the
-   * site's, and is not waited for. Each wait is logged as it begins and
+   * site's, and is not waited for. A page in a browser Mode the Verdict reads
+   * as `empty` may not yet be filled by its scripts, so the rules' `wait`
+   * after it reads the page again until it has words, for at most `waitMs`
+   * (`waitForContent`), before a block's wait and again after one clears,
+   * unless the request has actions or a wait condition, which then have the
+   * page at once. Each wait is logged as it begins and
    * ends, with how it went (see `waitForCheck`), and so is each attempt,
    * with its Mode, Verdict and time. `new-session` and `new-exit` close the
    * attempt's Session and try again in a new one. `escalate` tries again in
@@ -2693,6 +2698,12 @@ interface Fetched {
    */
   readonly noPage?: true
   /**
+   * A document a browser showed that is no HTML page, such as an image or
+   * plain text, which no script of the site's fills (`fillsItself`): the
+   * Retry Rules take no action on one that is `empty`.
+   */
+  readonly notHtml?: true
+  /**
    * The Mode that read the page, when it is not the attempt's: `http` for one
    * a browser Mode read as `http` Mode reads a body, its body too long to hand
    * to the browser (`Page.maxHandBackBytes`), so that none of it ran.
@@ -2809,9 +2820,11 @@ export const refusedPageOf = Effect.fn("Fetcher.refusedPageOf")(
 interface AttemptPlan {
   /**
    * When the rules' `wait` after a page read as `verdict` ends, the wait then
-   * taken; or undefined, when the rules take no `wait` next.
+   * taken; or undefined, when the rules take no `wait` next. A wait on an
+   * `empty` page ends after `waitMs` whatever follows it, or at the page's
+   * deadline, if sooner.
    */
-  readonly waitUntil: (verdict: BlockVerdict) => Effect.Effect<Monotonic.Moment | undefined>
+  readonly waitUntil: (verdict: BlockVerdict | "empty") => Effect.Effect<Monotonic.Moment | undefined>
   /** Whether an action of the rules could follow, once the page has ended as `verdict`. */
   readonly retryActionCanFollow: (verdict: VerdictName) => boolean
   /**
@@ -3043,6 +3056,28 @@ const logRecord = (message: string, annotations: Record<string, unknown>): Effec
  * its capture, before it is stopped.
  */
 const diagnosisGraceMs = 10_000
+
+/**
+ * How often the Retry Rules' wait on an `empty` page reads the page again: a
+ * page's scripts fill it with no new document, so there is no navigation to
+ * wait for, and a read this often ends the wait soon after the page has words.
+ */
+const contentCheckMs = 250
+
+/**
+ * How long the block `blockedFor` times took to clear, read now that `read`,
+ * the document that replaced it, is first judged, when that is no block, so
+ * that a later wait on the page's own content does not count: or
+ * `blockedFor` as it is, while the page is still a block.
+ */
+const clearedAt = Effect.fn("Fetcher.clearedAt")(
+  function*(blockedFor: Stopwatch.Elapsed | undefined, read: { readonly verdict: VerdictName }) {
+    if (blockedFor === undefined || isBlock(read.verdict)) return blockedFor
+    const ms = yield* blockedFor
+    const fixed: Stopwatch.Elapsed = Effect.succeed(ms)
+    return fixed
+  }
+)
 
 /**
  * The Modes the attempts of a request in `auto` run in, from `start`, the
@@ -3535,11 +3570,23 @@ const pageVerdictOf = (page: { readonly verdict: VerdictName; readonly pdf: bool
  * rules say. For a PDF with no text, another attempt in a new
  * Mode cannot change the result, and the Engine takes it that a site serves a
  * file alike to every Session, so another in a new Session would only be one
- * more request to its Site.
+ * more request to its Site. So too for an empty document a browser showed
+ * that is no HTML page, such as an image (`fillsItself`).
  */
 export const retryVerdictOf = (
-  exit: AttemptExit<{ readonly pdf: boolean }>
-): VerdictName | undefined => Exit.isSuccess(exit) ? pageVerdictOf(exit.value) : failedVerdictOf(exit.cause)
+  exit: AttemptExit<{ readonly pdf: boolean; readonly notHtml?: true | undefined }>
+): VerdictName | undefined =>
+  Exit.isSuccess(exit)
+    ? (exit.value.verdict === "empty" && exit.value.notHtml === true ? undefined : pageVerdictOf(exit.value))
+    : failedVerdictOf(exit.cause)
+
+/**
+ * Whether a document a browser showed from `response` can be filled by
+ * scripts of the site's: an HTML page can, while an image, a PDF or plain
+ * text the browser shows in a viewer of its own runs none.
+ */
+const fillsItself = (response: { readonly mimeType: string }): boolean =>
+  response.mimeType === "text/html" || response.mimeType === "application/xhtml+xml"
 
 /**
  * The Verdict a diagnostic attempt ended with, for the Retry Rules to act on:
@@ -3548,7 +3595,9 @@ export const retryVerdictOf = (
  * ({@link browserFailureOf}), a file to download and the Engine's own
  * failures have none, as in a Fetch: a target not set up that is not the
  * browser's failure, its set-up having failed rather than taken too long,
- * is the Engine's own, though it reads as `NavigationFailed`.
+ * is the Engine's own, though it reads as `NavigationFailed`. Nor, as in a
+ * Fetch (`retryVerdictOf`), has an empty document that is no HTML page,
+ * such as an image, which no script of the site's fills.
  */
 export const diagnosticRetryVerdictOf = (
   exit: Exit.Exit<
@@ -3556,13 +3605,15 @@ export const diagnosticRetryVerdictOf = (
       readonly verdict: VerdictName
       readonly error?: DiagnosticResult["error"]
       readonly browserFailure?: string | undefined
+      readonly notHtml?: true | undefined
     },
     unknown
   >
 ): VerdictName | undefined => {
   if (Exit.isFailure(exit)) return undefined
-  const { browserFailure, error, verdict } = exit.value
+  const { browserFailure, error, notHtml, verdict } = exit.value
   if (browserFailure !== undefined) return undefined
+  if (verdict === "empty" && notHtml === true) return undefined
   if (error === undefined) return verdict
   return error.type === "NavigationFailed" && error.message !== targetNotSetUp ? verdict : undefined
 }
@@ -3650,6 +3701,9 @@ const latestReadIn = (scope: Scope.Scope) => {
 
 /** How an attempt keeps its reads of its page (`latestReadIn`). */
 type KeepRead = ReturnType<typeof latestReadIn>
+
+/** Told nothing of the documents a wait of the Retry Rules judges (`Seen` in `make`). */
+const seenByNone = (): Effect.Effect<void> => Effect.void
 
 /**
  * Builds the Fetcher. Fails with `InvalidMaxBodyBytes` for a longest body it
@@ -3760,9 +3814,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
   type Read = Effect.Success<ReturnType<typeof judged>>
 
   /**
+   * Told of each document a wait of the Retry Rules judges, as soon as it is
+   * judged, so that a caller tracking the page, as a Screenshot's capture
+   * does, holds the latest Verdict should the page fail during the wait.
+   */
+  type Seen = (read: Read) => Effect.Effect<void>
+
+  /**
    * How a wait of the Retry Rules ended: `cleared`, on a document that is no
-   * block; `expired`, on a block, when its time ran out or the page stopped
-   * replacing itself; `error-page`, on Chrome's own error page, which a
+   * block, or, for a wait on an `empty` page, one that is no longer `empty`;
+   * `expired`, on a block, or a page still `empty`, when its time ran out or
+   * the page stopped replacing itself; `error-page`, on Chrome's own error page, which a
    * document it brought failed to, and which runs nothing that could clear;
    * and, so that no wait that began goes unrecorded, `failed`, when judging a
    * document it brought failed the attempt, or `interrupted`, when the Fetch
@@ -3771,31 +3833,55 @@ export const make = Effect.fn("Fetcher.make")(function*(
   type WaitOutcome = "cleared" | "expired" | "error-page" | "failed" | "interrupted"
 
   /**
+   * Runs `waitFor`, a wait of the Retry Rules on `read`, and records it in
+   * the Engine's log, beside the line for the action the rules take next, so
+   * that what `waitMs` costs and saves can be read from a Fetch as it ran:
+   * the Verdict that began it, whether that page drew a CAPTCHA a person must
+   * solve (`Verdict.drawsACaptcha`), how it ended (`WaitOutcome`): on a
+   * document `unchanged` holds for, `expired`, and on any other, `cleared`;
+   * and how long it took. Its start is logged too, with the same Verdict and
+   * CAPTCHA, so that a wait whose process ends during it, which records no
+   * end, still counts; the two are recorded as one, so that a wait stopped as
+   * it starts records both. The lines are at the `info` level, which the
+   * command line shows with `--log-level info`.
+   */
+  const recordedWait = Effect.fn("Fetcher.recordedWait")(
+    function*<E, R>(read: Read, waitFor: Effect.Effect<Read, E, R>, unchanged: (read: Read) => boolean) {
+      const took = yield* Stopwatch.start
+      const began = { verdict: read.verdict, drawn: Verdict.drawsACaptcha(read.drawnSizes) }
+      return yield* recorded(
+        logRecord("The Retry Rules' wait began", began),
+        waitFor,
+        (exit) =>
+          Effect.gen(function*() {
+            const outcome: WaitOutcome = Exit.isSuccess(exit)
+              ? (exit.value.navigation.errorPage ? "error-page" : unchanged(exit.value) ? "expired" : "cleared")
+              : Exit.hasInterrupts(exit)
+              ? "interrupted"
+              : "failed"
+            yield* logRecord("The Retry Rules' wait ended", { ...began, outcome, waitedMs: Math.round(yield* took) })
+          })
+      )
+    }
+  )
+
+  /**
    * The Retry Rules' wait on `read`, a document the Verdict read as a block:
    * each document the page replaces itself with is judged, until one is no
    * block, or is Chrome's own error page, which runs nothing of the site's,
-   * or until `waitEnds`. Gives the document it ended on.
-   *
-   * How the wait went is recorded in a line of the Engine's log, beside the line for the action the rules take next, so that what
-   * `waitMs` costs and saves can be read from a Fetch as it ran: the Verdict
-   * that began it, whether that page drew a CAPTCHA a person must solve
-   * (`Verdict.drawsACaptcha`), how it ended (`WaitOutcome`), and how long it
-   * took; and its start is logged too, with the same Verdict and CAPTCHA, so
-   * that a wait whose process ends during it, which records no end, still
-   * counts. The lines are at the `info` level, which the command line shows
-   * with `--log-level info`.
+   * or until `waitEnds`. Gives the document it ended on, recorded as
+   * `recordedWait` says.
    */
   const waitForCheck = Effect.fnUntraced(
-    function*(request: FetchRequest, opened: OpenedPage, keep: KeepRead, read: Read, waitEnds: Monotonic.Moment) {
-      const took = yield* Stopwatch.start
-      const began = { verdict: read.verdict, drawn: Verdict.drawsACaptcha(read.drawnSizes) }
-      // The wait's end, logged with how it went.
-      const record = (outcome: WaitOutcome) =>
-        Effect.gen(function*() {
-          const ended = { ...began, outcome, waitedMs: Math.round(yield* took) }
-          yield* logRecord("The Retry Rules' wait ended", ended)
-        })
-      // The wait itself: each document the page replaces itself with, judged, until the loop's end.
+    function*(
+      request: FetchRequest,
+      opened: OpenedPage,
+      keep: KeepRead,
+      read: Read,
+      waitEnds: Monotonic.Moment,
+      seen: Seen
+    ) {
+      // Each document the page replaces itself with, judged, until the loop's end.
       const waitFor = Effect.gen(function*() {
         let current = read
         while (
@@ -3810,22 +3896,52 @@ export const make = Effect.fn("Fetcher.make")(function*(
           )
           if (reached.loaderId === current.navigation.loaderId) break
           current = yield* judged(request, opened, keep)
+          yield* seen(current)
         }
         return current
       })
-      // Its start and its end recorded as one, so that a wait stopped as it starts records both.
-      return yield* recorded(
-        logRecord("The Retry Rules' wait began", began),
-        waitFor,
-        (exit) =>
-          record(
-            Exit.isSuccess(exit)
-              ? (exit.value.navigation.errorPage ? "error-page" : isBlock(exit.value.verdict) ? "expired" : "cleared")
-              : Exit.hasInterrupts(exit)
-              ? "interrupted"
-              : "failed"
+      return yield* recordedWait(read, waitFor, (current) => isBlock(current.verdict))
+    }
+  )
+
+  /**
+   * The Retry Rules' wait on `read`, a page the Verdict read as `empty`, in a
+   * browser Mode: a page's scripts can fill it after the attempt first
+   * judged it, with no navigation to wait for, so the page is read and
+   * judged again every `contentCheckMs`, until it is no longer `empty`, as
+   * soon as it has words, or is no HTML page, or Chrome's own error page,
+   * neither of which a script of the site's fills (`fillsItself`), or until
+   * `waitEnds`. Each read is bounded by what is left of the wait, so that a
+   * page whose renderer is busy, and answers none, holds the Fetch no longer
+   * than the wait: one not done by `waitEnds` is given up, and the wait ends
+   * on the last document judged. Gives the document it ended on, recorded as
+   * `recordedWait` says, with the Verdict `empty`.
+   */
+  const waitForContent = Effect.fn("Fetcher.waitForContent")(
+    function*(
+      request: FetchRequest,
+      opened: OpenedPage,
+      keep: KeepRead,
+      read: Read,
+      waitEnds: Monotonic.Moment,
+      seen: Seen
+    ) {
+      const waitFor = Effect.gen(function*() {
+        let current = read
+        while (current.verdict === "empty" && fillsItself(current.response) && !current.navigation.errorPage) {
+          const left = waitEnds - (yield* Monotonic.now)
+          if (left <= 0) break
+          yield* Effect.sleep(Duration.millis(Math.min(contentCheckMs, left)))
+          const next = yield* judged(request, opened, keep).pipe(
+            Effect.timeoutOption(Duration.millis(Math.max(0, waitEnds - (yield* Monotonic.now))))
           )
-      )
+          if (Option.isNone(next)) break
+          current = next.value
+          yield* seen(current)
+        }
+        return current
+      })
+      return yield* recordedWait(read, waitFor, (current) => current.verdict === "empty")
     }
   )
 
@@ -3897,7 +4013,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * A replacement that has not loaded by the page's deadline leaves the block
    * too. A document that is no block is drawn, and fails, as its own.
    */
-  const withScreenshot = Effect.fn("Fetcher.withScreenshot")(function*<E>(
+  const withScreenshot = Effect.fn("Fetcher.withScreenshot")(function*<E, W>(
     request: FetchRequest,
     opened: OpenedPage,
     keep: KeepRead,
@@ -3906,6 +4022,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
     deadline: Monotonic.Moment,
     blockedFor: Stopwatch.Elapsed | undefined,
     act: Act<E>,
+    retryWaits: (
+      read: Read,
+      blockedFor: Stopwatch.Elapsed | undefined,
+      seen: Seen
+    ) => Effect.Effect<{ readonly read: Read; readonly clearedBy: Stopwatch.Elapsed | undefined }, W>,
     pageFailed: PageFailed,
     refused: (refusal: Refusal | undefined) => Effect.Effect<void>,
     refusedAtLimit: AttemptPlan["refusedAtLimit"],
@@ -3990,7 +4111,19 @@ export const make = Effect.fn("Fetcher.make")(function*(
         yield* judgedNow(shown)
         if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
         if (capture === 2) break
-        const taken = yield* readyToRead(request, opened, keep, shown, ready, deadline, blockedFor, act)
+        // The document that replaced the page takes the rules' waits as the attempt's first document does, as
+        // far as the attempt has not yet taken them: a page its scripts have yet to fill, and a check it shows.
+        // Each document a wait judges is the page's at once, so that a failure during a later wait leaves the
+        // page as last judged, a refusal among them.
+        const waited = yield* retryWaits(shown, blockedFor, (judgedRead) =>
+          Effect.suspend(() => {
+            shown = judgedRead
+            return judgedNow(shown)
+          }))
+        shown = waited.read
+        yield* judgedNow(shown)
+        if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
+        const taken = yield* readyToRead(request, opened, keep, shown, ready, deadline, waited.clearedBy, act)
         shown = taken.read
         yield* judgedNow(shown)
         if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
@@ -4224,6 +4357,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // Whether this attempt's page arrived from Google's results, once its Session resolved its arrival.
         let arrivedFromResults = false
         const taken = new Set<RetryAction>()
+        // The waits the attempt took: on its page as a block, and on it as empty.
+        const waited = new Set<"block" | "empty">()
+        const waitTaken: ReadonlySet<RetryAction> = new Set(["wait"])
         let inputBegun = false
         // Whether a response of the site's came for the attempt's page, whatever the attempt then ends with.
         let responseCame = false
@@ -4239,10 +4375,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const nextAfter = (verdict: VerdictName) => NextAction.next(rules, verdict, taken, situation(false))
         const retryActionCanFollow = (verdict: VerdictName) => nextAfter(verdict) !== undefined
         const plan: AttemptPlan = {
-          waitUntil: Effect.fn("Fetcher.waitUntil")(function*(verdict: BlockVerdict) {
-            if (NextAction.next(rules, verdict, taken, situation(true)) !== "wait") return undefined
-            taken.add("wait")
-            return retryActionCanFollow(verdict)
+          waitUntil: Effect.fn("Fetcher.waitUntil")(function*(verdict: BlockVerdict | "empty") {
+            // A wait on the page as a block and one on it as empty are each the attempt's own, so that a blank
+            // page that goes on to a check, or a check that goes on to a blank page, gets the wait of each.
+            const kind = verdict === "empty" ? "empty" : "block"
+            if (NextAction.next(rules, verdict, waited.has(kind) ? waitTaken : taken, situation(true)) !== "wait") {
+              return undefined
+            }
+            waited.add(kind)
+            return verdict === "empty" || retryActionCanFollow(verdict)
               ? Monotonic.at(Math.min(Monotonic.after(yield* Monotonic.now, rules.waitMs), deadline))
               : deadline
           }),
@@ -4867,6 +5008,46 @@ export const make = Effect.fn("Fetcher.make")(function*(
         : yield* noAnswerOf(url, opened.responded())
     }
 
+    // A page read before its scripts filled it is `empty`: while the rules
+    // wait, it is read again until it has words, once an attempt. A document
+    // that is no HTML page, as a PDF, whose text is in its body, or an image,
+    // runs no script to fill it, and Chrome's own error page runs nothing of
+    // the site's. A request with actions or a wait condition says itself what
+    // the page needs before it is read, so its page goes on to them at once,
+    // with all of its time left for them.
+    const contentWait = Effect.fn("Fetcher.contentWait")(function*(read: Read, seen: Seen) {
+      if (
+        actions !== undefined || ready !== undefined || read.verdict !== "empty" || !fillsItself(read.response) ||
+        read.navigation.errorPage
+      ) return read
+      const contentBy = yield* plan.waitUntil("empty")
+      return contentBy === undefined ? read : yield* waitForContent(request, opened, keep, read, contentBy, seen)
+    })
+    // The rules' waits on a document the attempt judged, the first or one that replaced the page during its
+    // Screenshot, each as far as the attempt has not yet taken it: on it as empty; then, should it be or become
+    // a block, on that, as a check in a frame of another site can pass after the page's own network has gone
+    // quiet, where the navigation ends, and the page then replaces itself (Chrome's own error page runs nothing
+    // of the site's, so it never does); then on the page a check that passed leads to, as empty. Gives the
+    // document they end on; the stopwatch of the block, `blockedFor` when the attempt met one before, or one
+    // started on this document's; and the block's clearance, timed as the page that replaced it is first
+    // judged, before any wait on that page's own content (`clearedAt`).
+    const retryWaits = Effect.fn("Fetcher.retryWaits")(
+      function*(judgedRead: Read, blockedFor: Stopwatch.Elapsed | undefined, seen: Seen = seenByNone) {
+        // A block met before that this document cleared is timed now, as it is first judged.
+        const clearedFirst = blockedFor !== undefined && !isBlock(judgedRead.verdict)
+          ? yield* clearedAt(blockedFor, judgedRead)
+          : undefined
+        let read = yield* contentWait(judgedRead, seen)
+        const timing = blockedFor ?? (isBlock(read.verdict) ? yield* Stopwatch.start : undefined)
+        const waitEnds = isBlock(read.verdict) && !read.navigation.errorPage
+          ? yield* plan.waitUntil(read.verdict)
+          : undefined
+        if (waitEnds !== undefined) read = yield* waitForCheck(request, opened, keep, read, waitEnds, seen)
+        const clearedBy = clearedFirst ?? (yield* clearedAt(timing, read))
+        read = yield* contentWait(read, seen)
+        return { read, timing, clearedBy }
+      }
+    )
     let scripts: ReadonlyArray<ScriptResult> = []
     // The document judged right after the pause before the first action, when it was taken then (`pauseFirst`) and
     // that judgement lets the actions run (`pauseCreditedTo`): the one document whose first action takes no pause of
@@ -4911,20 +5092,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const pauseFirst = actions?.pauseFirst
         const paused = pauseFirst !== undefined &&
           (yield* pauseBeforeJudging(opened.snapshot, pauseFirst, navigation.loaderId, deadline))
-        let read = yield* judged(request, opened, keep)
-        pausedOn = pauseCreditedTo(paused, read)
-        const timing = isBlock(read.verdict) ? yield* Stopwatch.start : undefined
-        // A check in a frame of another site can pass after the page's own
-        // network has gone quiet, where the navigation ends; the page then
-        // replaces itself. While the rules wait, each document the Verdict reads
-        // as a block waits for that. Chrome's own error page runs nothing of the
-        // site's, so it never replaces itself.
-        const waitEnds = isBlock(read.verdict) && !read.navigation.errorPage
-          ? yield* plan.waitUntil(read.verdict)
-          : undefined
-        if (waitEnds !== undefined) read = yield* waitForCheck(request, opened, keep, read, waitEnds)
+        const first = yield* judged(request, opened, keep)
+        pausedOn = pauseCreditedTo(paused, first)
+        const { clearedBy, read, timing } = yield* retryWaits(first, undefined)
         return {
-          taken: yield* readyToRead(request, opened, keep, read, ready, deadline, timing, act),
+          taken: yield* readyToRead(request, opened, keep, read, ready, deadline, clearedBy, act),
           blockedFor: timing
         }
       }),
@@ -4939,6 +5111,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       deadline,
       blockedFor,
       act,
+      retryWaits,
       pageFailed,
       plan.refused,
       plan.refusedAtLimit,
@@ -5455,7 +5628,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
         inspected,
         pdf,
         screenshot,
-        scripts
+        scripts,
+        ...(fillsItself(response) ? {} : { notHtml: true as const })
       }
       return fetched
     })
@@ -6402,7 +6576,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
         capturedAfterMs,
         notes,
         ...(operationError === undefined ? {} : { error: operationError }),
-        browserFailure
+        browserFailure,
+        ...(navigation.response === undefined || fillsItself(navigation.response) ? {} : { notHtml: true as const })
       }
     })
 
@@ -6426,7 +6601,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
             limit,
             noProgress()
           )
-          const { pageStartedAfterMs, capturedAfterMs, notes, browserFailure: _noted, ...attempted } = yield* outcome
+          const { pageStartedAfterMs, capturedAfterMs, notes, browserFailure: _noted, notHtml: _shown, ...attempted } =
+            yield* outcome
           const result: DiagnosticResult = {
             ...attempted,
             notes: [

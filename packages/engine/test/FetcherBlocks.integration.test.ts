@@ -20,6 +20,7 @@ import { writeFileSync } from "node:fs"
 import { createServer, type ServerResponse } from "node:http"
 import { FetchRequest, FetchUrlsRequest } from "xrio-contract"
 import * as Fetcher from "../src/Fetcher.ts"
+import * as Stopwatch from "../src/Stopwatch.ts"
 import { blockPages, makeBlockSite, page } from "./BlockSite.ts"
 import {
   browserReadingThrough,
@@ -785,9 +786,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               )
           )
           // A refusal that replaces itself with Chrome's own page for a response without a body: neither cleared nor
-          // expired.
+          // expired. That page is empty, so a new Session follows, whose refusal does the same.
           const errorPage = yield* waitsOf(() => Effect.exit(fetchPath("/refusal-to-bodiless")))
-          assert.deepStrictEqual(errorPage.waits.map(({ outcome }) => outcome), ["error-page"])
+          assert.deepStrictEqual(errorPage.waits.map(({ outcome }) => outcome), ["error-page", "error-page"])
           // A refusal that replaces itself with a page the browser cannot load: judging it fails the attempt.
           const failed = yield* waitsOf(() => Effect.flip(fetchPath("/refusal-failed-replacement")))
           assert.strictEqual(failed.value._tag, "NavigationFailed")
@@ -810,6 +811,153 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.isString(id)
             assert.lengthOf(both.attempts.filter(({ requestId }) => requestId === id), 1)
           }
+        }))
+
+      it.effect("waits on a page its script fills after it was first judged empty, and returns what it fills it with", () =>
+        Effect.gen(function*() {
+          const { value: { data, meta }, waits } = yield* waitsOf(() => fetchPath("/filled-late"))
+          assert.deepStrictEqual([meta.verdict, meta.mode, meta.attempts], ["ok", "headless", 1])
+          assert.include(data.markdown ?? "", "Rivers of Europe")
+          // The wait ended once the page had words, well before the 15 s `waitMs` allows it.
+          assert.deepStrictEqual(waits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "cleared"]])
+          assert.isBelow(Number(waits[0]?.["waitedMs"]), 10_000 * timeScale)
+        }))
+
+      it.effect("ends a wait on an empty page at `waitMs` though its renderer is busy, with the page last judged", () =>
+        Effect.gen(function*() {
+          const took = yield* Stopwatch.start
+          const { value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/blank-busy", { timeoutMs: 40_000 * timeScale, retryRules: { empty: ["wait"], waitMs: 3_000 } })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts, data.markdown], ["empty", 1, ""])
+          assert.deepStrictEqual(waits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "expired"]])
+          // The renderer stays busy for 12 s, from 1 s or more into the wait: a read it holds ends with the wait.
+          assert.isBelow(Number(waits[0]?.["waitedMs"]), 3_000 + 1_500 * timeScale)
+          assert.isBelow(yield* took, 10_000 * timeScale)
+        }))
+
+      it.effect("runs a request's actions on an empty page at once, leaving them the page's time", () =>
+        Effect.gen(function*() {
+          const fill = `document.body.innerHTML = ${
+            JSON.stringify(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)
+          }`
+          const { value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/blank", { timeoutMs: 5_000 * timeScale, actions: [{ type: "script", code: fill }] })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+          assert.include(data.markdown ?? "", "Rivers of Europe")
+          assert.deepStrictEqual(waits, [])
+        }))
+
+      it.effect("waits on a blank page that goes on to a check, and then on the check, in one attempt", () =>
+        Effect.gen(function*() {
+          const { value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/blank-then-check", { retryRules: { maxAttempts: 1 } })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+          assert.include(data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual(waits.map(({ outcome }) => outcome), ["cleared", "cleared"])
+          assert.strictEqual(waits[0]?.["verdict"], "empty")
+        }))
+
+      it.effect("waits on a check, and then on the page it leads to until its script fills it, in one attempt", () =>
+        Effect.gen(function*() {
+          const { value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/check-then-filled-late", { retryRules: { maxAttempts: 1 } })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+          assert.include(data.markdown ?? "", "Rivers of Europe")
+          assert.deepStrictEqual(waits.map(({ outcome }) => outcome), ["cleared", "cleared"])
+          assert.notStrictEqual(waits[0]?.["verdict"], "empty")
+          assert.strictEqual(waits[1]?.["verdict"], "empty")
+        }))
+
+      it.effect("waits on a page the page went on to during its Screenshot until its script fills it", () =>
+        Effect.gen(function*() {
+          const { value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/screenshot-moves-to-filled-late", {
+              screenshot: { area: "page" },
+              retryRules: { maxAttempts: 1 }
+            })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+          assert.isTrue(data.url.endsWith("/filled-late-after-capture"))
+          assert.include(data.markdown ?? "", "Rivers of Europe")
+          assert.deepStrictEqual(waits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "cleared"]])
+        }))
+
+      it.effect("waits on a check that a page met during its Screenshot goes on to, after its wait as empty", () =>
+        Effect.gen(function*() {
+          const { value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/screenshot-moves-to-blank-then-check", {
+              screenshot: { area: "page" },
+              retryRules: { maxAttempts: 1 }
+            })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+          assert.include(data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual(waits.map(({ outcome }) => outcome), ["cleared", "cleared"])
+          assert.strictEqual(waits[0]?.["verdict"], "empty")
+          assert.notStrictEqual(waits[1]?.["verdict"], "empty")
+        }))
+
+      // The check met during the wait on the blank page it led to goes on to a page the browser cannot load, or
+      // crashes its renderer, during the check's own wait: the Fetch ends as the page was last judged, refused.
+      for (const how of ["failing", "crashing"] as const) {
+        it.effect(`ends a refused page it asked for Blocked when the check met during its Screenshot is ${how}`, () =>
+          Effect.gen(function*() {
+            const error = yield* Effect.flip(fetchPath(`/screenshot-moves-to-blank-then-${how}-check`, {
+              screenshot: { area: "page" },
+              blockedPage: true,
+              retryRules: { maxAttempts: 1 }
+            }))
+            assert.strictEqual(error._tag, "Blocked", error.message)
+            if (error._tag === "Blocked") {
+              assert.strictEqual(error.status, 403)
+              assert.include(error.page?.markdown ?? "", "Checking")
+              assert.notProperty(error.page, "screenshot")
+            }
+          }))
+      }
+
+      it.effect("follows a request's own empty rule in http, as a default rule it leaves to escalate alone", () =>
+        Effect.gen(function*() {
+          const own = yield* fetchPath("/blank", {
+            mode: "http",
+            retryRules: { maxAttempts: 2, empty: ["new-session"] }
+          })
+          assert.deepStrictEqual([own.meta.mode, own.meta.verdict, own.meta.attempts], ["http", "empty", 2])
+          const byDefault = yield* fetchPath("/blank", { mode: "http" })
+          assert.deepStrictEqual([byDefault.meta.mode, byDefault.meta.verdict, byDefault.meta.attempts], [
+            "http",
+            "empty",
+            1
+          ])
+        }))
+
+      it.effect("gives up a page that stays blank after a wait of `waitMs` in each of two Sessions", () =>
+        Effect.gen(function*() {
+          const { received } = yield* LocalSite
+          const sent = () => received.filter(({ line }) => line.startsWith("GET /blank-stays ")).length
+          const before = sent()
+          const took = yield* Stopwatch.start
+          const { attempts, value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/blank-stays", { retryRules: { waitMs: 1_000 } })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.mode, meta.attempts, data.markdown], ["empty", "headless", 2, ""])
+          assert.deepStrictEqual(attempts.map(({ action, verdict }) => [verdict, action]), [
+            ["empty", "new-session"],
+            ["empty", undefined]
+          ])
+          // Each wait lasts `waitMs`, the last one's too, which nothing follows: never the request's whole time.
+          assert.deepStrictEqual(waits.map(({ outcome, verdict }) => [verdict, outcome]), [
+            ["empty", "expired"],
+            ["empty", "expired"]
+          ])
+          // Timed from a moment after the wait's end was set, so up to a few milliseconds short of it.
+          for (const wait of waits) assert.isAtLeast(Number(wait["waitedMs"]), 950)
+          assert.isBelow(yield* took, 30_000 * timeScale)
+          assert.strictEqual(sent() - before, 2)
         }))
 
       it.effect("returns a site's own error page and an empty page as results, with their status and Verdict", () =>

@@ -6,9 +6,11 @@ import { described } from "./Field.ts"
  * What a Fetch can do after an attempt whose Verdict is not `ok`:
  *
  * - `wait`: wait for the page to replace itself, as a check in the browser
- *   does once it passes, and judge each document it brings. Only after a
- *   block (`challenge`, `blocked` or `captcha`): a Fetch waits only on a
- *   page the Verdict reads as one.
+ *   does once it passes, and judge each document it brings. After a block
+ *   (`challenge`, `blocked` or `captcha`), and after an `empty` page in a
+ *   browser Mode, where it waits for the page's scripts to fill it, judging
+ *   the page again until it has words. A Fetch waits on no other page, and
+ *   never on a page in `http` Mode, which runs no script.
  * - `escalate`: try again in the next Mode, from `http` to `headless`, or
  *   from `headless` to `headed`; an `empty` page it moves from `http` to
  *   `headless` alone (see `RetryRules.empty`). From `http`, the page goes on
@@ -32,7 +34,7 @@ import { described } from "./Field.ts"
 export const RetryAction = Schema.Literals(["wait", "escalate", "new-session", "new-exit", "switch-source"])
 export type RetryAction = typeof RetryAction.Type
 
-/** The actions open after a Verdict that is no block, which a Fetch never waits on. */
+/** The actions open after a page that failed or got no answer in time, which a Fetch never waits on. */
 const ActionWithoutWait = RetryAction.pick(["escalate", "new-session", "new-exit", "switch-source"])
 
 const eachOnce = Schema.isUnique({ message: "Expected each action once" })
@@ -129,13 +131,20 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
   ),
   /**
    * How long a `wait` lasts when an action after it in its rule can still
-   * run, so that the rest of the request's time is left for that action. A
-   * `wait` that nothing could follow lasts until the time the request gives
-   * the page runs out.
+   * run, so that the rest of the request's time is left for that action, and
+   * how long a wait on an `empty` page lasts at most whatever follows it.
+   * No wait waits past the time the request gives the page, so one may last
+   * less, and a `waitMs` as long as that time leaves no time for anything
+   * after the wait. A wait on an `empty` page ends by then, a read of the
+   * page it has begun included; any other wait begins no new read of the
+   * page after then, though a read under way, of a page whose renderer is
+   * slow to answer, can take until the request's own time runs out. Any
+   * other `wait` that nothing could follow lasts until the time the request
+   * gives the page runs out.
    */
   waitMs: described(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })),
-    "How long a wait lasts, in milliseconds, when an action after it in its rule can still run",
+    "How long a wait lasts, in milliseconds, when an action after it in its rule can still run, and a wait on an empty page at most whatever follows it. No wait waits past the time the request gives the page, but a read of the page a wait other than on an empty page has begun by then can take until the request's own time runs out",
     { default: waitMsByDefault }
   ).pipe(
     Schema.withDecodingDefault(Effect.succeed(waitMsByDefault)),
@@ -156,12 +165,29 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    */
   captcha: rule(RetryAction, ["wait", "new-session", "escalate"], "captcha, which Xrio never solves"),
   /**
-   * A page with no content: by default `escalate`, since a page that its
-   * scripts fill shows nothing in `http` Mode, which runs none. `escalate`
-   * runs after an `empty` page only from `http` to `headless`, never from
-   * `headless` to `headed`: a page blank in a browser, or a response that
-   * is no page, shows the same in the other, so another attempt would be one
-   * more request to its Site that cannot change the result. A response in
+   * A page with no content: by default `escalate`, `wait`, `new-session`.
+   * It escalates first, since a page that its scripts fill shows nothing in
+   * `http` Mode, which runs none. `escalate` runs after an `empty` page only
+   * from `http` to `headless`, never from `headless` to `headed`: a page
+   * blank in a browser, or a response that is no page, shows the same in the
+   * other, so another attempt would be one more request to its Site that
+   * cannot change the result. In a browser Mode it then waits, since a page
+   * can be read before its scripts have filled it, for at most `waitMs`,
+   * ending as soon as the page has words; a request with actions or a wait
+   * condition goes on to them instead, with their time left whole. It then
+   * takes a new Session, since a site can serve one Session a blank page.
+   * In `http`, which runs no script, this default takes `escalate` alone, as
+   * the Engine's policy, whether a request leaves it out or gives it; a
+   * request's own rule, any other, is followed there as it orders, `wait`
+   * apart, which runs only in a browser Mode. In a browser Mode, each of
+   * `new-session` and `new-exit` runs after an `empty` page only when no
+   * attempt before it in the same Mode took it. So under this default rule,
+   * a page that stays blank costs at most two waits, as the request's time
+   * and attempts allow, each of at most `waitMs` and within what is left of
+   * the page's time; a request's own rule can take more, one for each
+   * action that begins a new attempt. An empty
+   * document a browser shows that is no HTML page, such as an image, takes
+   * no action, as a PDF with no text does. A response in
    * `http` Mode that is no page, such as an image, counts as `empty`, or as
    * a block when the site refused it; a Fetch that ends in `http` with one
    * that was not refused fails with `InvalidRequest`, which names its type.
@@ -171,7 +197,7 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * Session, so loading it again would be one more request to its Site that
    * cannot change the result.
    */
-  empty: rule(ActionWithoutWait, ["escalate"], "empty, a page with no content"),
+  empty: rule(RetryAction, ["escalate", "wait", "new-session"], "empty, a page with no content"),
   /**
    * A page that could not be loaded, or one served as a success that says
    * only that it failed: by default `new-exit`, since another exit may reach

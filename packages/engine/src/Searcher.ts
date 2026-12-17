@@ -192,8 +192,13 @@ interface AnsweredPage {
  * pages on two exits, none ended `challenge` or `captcha`, and 7 ended
  * `blocked`; all 60 pages a browser built ended `ok`. No wait was taken, so
  * none could be shown to save a Search.
+ *
+ * An empty results page is escalated from `http` and taken no further: no
+ * wait for a browser's page to fill, nor a new Session after it, which the
+ * default `empty` rule takes: either could spend up to the whole of a
+ * short Search's time, which the next backend's page needs.
  */
-const resultsPageRetryRules = new RetryRules({ challenge: [], blocked: [], captcha: [] })
+const resultsPageRetryRules = new RetryRules({ challenge: [], blocked: [], captcha: [], empty: ["escalate"] })
 
 /**
  * Why a results page asked for as the server sends it is asked for again as

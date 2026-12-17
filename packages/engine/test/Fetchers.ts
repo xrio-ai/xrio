@@ -38,6 +38,13 @@ export const executablePath = process.env["XRIO_BROWSER_PATH"]
 export const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
   .repeat(6)
 
+/** A page whose script fills it with an article 3 s after it loads, asking for nothing meanwhile. */
+const filledLate = page(
+  `<script>addEventListener("load", () => setTimeout(() => { document.body.innerHTML = ${
+    JSON.stringify(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)
+  } }, 3000))</script>`
+)
+
 const challenge = page(
   `<h1>Checking</h1>${checkInAFrame("/diagnostic-check", "location.replace('/diagnostic-final')")}`
 )
@@ -181,6 +188,88 @@ export const site = makeTextSite({
     page("<h1>Checking</h1><script>setTimeout(() => location.replace('/gone-without-body'), 3000)</script>")
   ),
   "/blank": html(200, page("")),
+  // Blank pages read only by the test of the Retry Rules' wait on an empty page, which counts their requests.
+  "/blank-stays": html(200, page("")),
+  // A page whose script fills it 3 s after it loads, asking for nothing meanwhile: late enough that the attempt first
+  // judges it empty, after its network has gone quiet. The second is led to by a check that passes.
+  "/filled-late": html(200, filledLate),
+  "/filled-late-after-check": html(200, filledLate),
+  "/filled-late-after-capture": html(200, filledLate),
+  "/filled-late-after-refusal": html(200, filledLate),
+  // A refusal that goes on, at the `resize` event a whole-page capture fires, to a page its script fills 3 s after it
+  // loads.
+  "/screenshot-refusal-moves-to-filled-late": html(
+    403,
+    page(
+      "<h1>Access denied</h1><script>addEventListener('resize', () => location.replace('/filled-late-after-refusal'))</script>"
+    )
+  ),
+  // Tall pages that go on, at the `resize` event a whole-page capture fires, to a blank page that goes on 3 s after it
+  // loads to a check that fails: by going on to a page the browser cannot load, or by crashing its renderer.
+  ...Object.fromEntries(
+    ["failing", "crashing"].map((how) => [
+      `/screenshot-moves-to-blank-then-${how}-check`,
+      html(
+        200,
+        tallPage(3_000).replace(
+          "<title>Tall</title>",
+          `<title>First</title><script>addEventListener('resize', () => location.replace('/blank-then-${how}-check'))</script>`
+        )
+      )
+    ])
+  ),
+  "/blank-then-failing-check": html(
+    200,
+    page("<script>setTimeout(() => location.replace('/refusal-failed-replacement'), 3000)</script>")
+  ),
+  "/blank-then-crashing-check": html(
+    200,
+    page("<script>setTimeout(() => location.replace('/refusal-crashes'), 3000)</script>")
+  ),
+  "/refusal-crashes": html(
+    403,
+    page(`<h1>Checking</h1><script>setTimeout(() => { ${outOfMemory} }, 1500)</script>`)
+  ),
+  // A page 3,000 CSS pixels tall that goes on, at the `resize` event a whole-page capture fires, so during the
+  // capture, to a page its script fills 3 s after it loads.
+  "/screenshot-moves-to-filled-late": html(
+    200,
+    tallPage(3_000).replace(
+      "<title>Tall</title>",
+      "<title>First</title><script>addEventListener('resize', () => location.replace('/filled-late-after-capture'))</script>"
+    )
+  ),
+  // A blank page whose renderer is busy for 12 s from 2 s after it loads, so that it answers no read meanwhile.
+  "/blank-busy": html(
+    200,
+    page(
+      "<script>addEventListener(\"load\", () => setTimeout(() => { const end = Date.now() + 12000; while (Date.now() < end) {} }, 2000))</script>"
+    )
+  ),
+  // A page 3,000 CSS pixels tall that goes on, at the `resize` event a whole-page capture fires, to the blank page
+  // below, which goes on to a check.
+  "/screenshot-moves-to-blank-then-check": html(
+    200,
+    tallPage(3_000).replace(
+      "<title>Tall</title>",
+      "<title>First</title><script>addEventListener('resize', () => location.replace('/blank-then-check'))</script>"
+    )
+  ),
+  // A blank page that goes on, 3 s after it loads, to a check that passes 1 s later and leads to an article.
+  "/blank-then-check": html(
+    200,
+    page("<script>setTimeout(() => location.replace('/check-then-article'), 3000)</script>")
+  ),
+  "/check-then-article": html(
+    403,
+    page("<h1>Checking</h1><script>setTimeout(() => location.replace('/article'), 1000)</script>")
+  ),
+  // A check that passes 3 s after it loads, late enough to be judged first, and leads to a page its script fills 3 s
+  // after that one loads.
+  "/check-then-filled-late": html(
+    403,
+    page("<h1>Checking</h1><script>setTimeout(() => location.replace('/filled-late-after-check'), 3000)</script>")
+  ),
   // A page whose script builds its content, sent as a shell that shows a word.
   "/shell": html(
     200,
