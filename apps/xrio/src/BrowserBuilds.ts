@@ -14,7 +14,7 @@
  */
 import * as Browser from "@xrio-ai/driver/Browser"
 import { AccessList, PersonaBuilds, ReleaseList, Storage, WindowsEntryCalls } from "@xrio-ai/engine/Settings"
-import { DateTime, Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect"
+import { Context, DateTime, Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { open, realpath } from "node:fs/promises"
@@ -614,8 +614,24 @@ const runnableFile = Effect.fn("BrowserBuilds.runnableFile")(function*(path: str
     : Effect.void
 })
 
-/** How long a browser asked for its version may take to say it, its file's read and its start included. */
-const versionLimit = Duration.seconds(10)
+/**
+ * How long a browser asked for its version on `platform` may take to say it,
+ * its file's read and its start included: 10 s, or 30 s on Windows, where
+ * reading it starts the browser itself, which a slow machine took past 10 s
+ * to do.
+ */
+export const versionLimitOn = (platform: NodeJS.Platform): Duration.Duration =>
+  Duration.seconds(platform === "win32" ? 30 : 10)
+
+/**
+ * How long a browser asked for its version may take to say it
+ * (`versionOf`): this system's, `versionLimitOn`. Users have no setting for
+ * it; a test of what the limit does gives a shorter one, so that a browser
+ * of its own can answer on either side of it in a case's time.
+ */
+export const VersionLimit = Context.Reference<Duration.Duration>("xrio/xrio/BrowserBuilds/VersionLimit", {
+  defaultValue: () => versionLimitOn(process.platform)
+})
 
 /**
  * How `Browser.launch` starts the browser at `executablePath` as the Engine
@@ -654,7 +670,7 @@ const launchedFor = Effect.fn("BrowserBuilds.launchedFor")(function*<A, E, R>(
  * profile where none is named, as it says over its pipes once started as the
  * Engine starts it, in a fresh temporary profile (`startedVersion`).
  *
- * Said within `versionLimit`, or refused: a deadline that covers a read of
+ * Said within `VersionLimit`, or refused: a deadline that covers a read of
  * the program's file before it is started, so that a program on a share
  * that stalls is refused without being started, and its start up to its
  * answer, but not its close, which runs after, so that a browser that
@@ -667,13 +683,14 @@ const launchedFor = Effect.fn("BrowserBuilds.launchedFor")(function*<A, E, R>(
 export const versionOf = Effect.fn("BrowserBuilds.versionOf")(function*(executablePath: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const nothing: Said = { stdout: "", stderr: "" }
+  const limit = yield* VersionLimit
   const said = yield* Effect.scoped(
     Effect.gen(function*() {
       yield* fileSystem.access(executablePath)
       return process.platform === "win32"
         ? { stdout: yield* startedVersion(executablePath), stderr: "" }
         : yield* askedVersion(executablePath)
-    }).pipe(Effect.timeoutOption(versionLimit))
+    }).pipe(Effect.timeoutOption(limit))
   ).pipe(Effect.map(Option.getOrElse(() => nothing)), Effect.orElseSucceed(() => nothing))
   const version = /\b(\d+\.\d+\.\d+\.\d+)\b/u.exec(said.stdout)?.[1]
   if (version === undefined || !Schema.is(ReleaseList.BuildVersion)(version)) {
@@ -814,7 +831,11 @@ const missingLibraries = Effect.fn("BrowserBuilds.missingLibraries")(function*(e
       concurrency: 2
     })
     return lddMissing(stdout)
-  })).pipe(Effect.timeoutOption(versionLimit), Effect.map(Option.getOrElse(() => [])), Effect.orElseSucceed(() => []))
+  })).pipe(
+    Effect.timeoutOption(versionLimitOn("linux")),
+    Effect.map(Option.getOrElse(() => [])),
+    Effect.orElseSucceed(() => [])
+  )
   return [...new Set([first, ...listed])]
 })
 

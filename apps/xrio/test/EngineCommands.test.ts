@@ -300,12 +300,49 @@ const mcp = (directory: string, variables: Readonly<Record<string, string>>) =>
     )
   })
 
+/**
+ * The time each case below that runs `xrio mcp` against a stand-in has: 90 s,
+ * 5 times the slowest green time measured for one such run on a hosted Windows
+ * runner. Each case runs the command once: the two webhook secrets and the
+ * three answers took 33.8 s and 43.0 s together at their slowest green, and
+ * past 60 s on a slow runner.
+ */
+const mcpCaseLimit = 90_000
+
+/** The answer of the stand-in that gives `answer` when asked its description with its key, and as an Engine otherwise. */
+const answeringSettings = (answer: Answered) => (each: Asked): Answered =>
+  each.keyed && each.url === "/v1/engine" ? answer : engineAnswer(each)
+
+/** Why `xrio mcp` says an Engine's settings cannot be compared where its answer is not one this xrio reads. */
+const unreadable = "its answer, when asked them, is not one this xrio reads"
+
+/**
+ * An Engine that says no settings, one newer whose form of them this xrio
+ * does not read, and an answer that is no description, each with why
+ * `xrio mcp` says its settings cannot be compared.
+ */
+const unreadableSettings: ReadonlyArray<readonly [string, string, (each: Asked) => Answered]> = [
+  ["that says no settings", "its answer, when asked them, gives none", engineAnswer],
+  [
+    "that says them in a newer form",
+    unreadable,
+    answeringSettings({
+      status: 200,
+      body: JSON.stringify({
+        data: { ...description, settings: { form: 2, values: { webhookSecret: null } } },
+        meta: { requestId: "r5" }
+      })
+    })
+  ],
+  ["whose answer is no description", unreadable, answeringSettings({ status: 500, body: "" })]
+]
+
 describe("xrio mcp with an Engine running", () => {
-  it.live(
-    "refuses an Engine that signs webhooks with another secret than its own, naming the setting and neither secret",
-    () =>
-      Effect.gen(function*() {
-        for (const engineSecret of [engines, undefined]) {
+  for (const [whose, engineSecret] of [["another secret", engines], ["none", undefined]] as const) {
+    it.live(
+      `refuses an Engine that signs webhooks with ${whose} where this command has one, naming the setting and neither secret`,
+      () =>
+        Effect.gen(function*() {
           const directory = yield* stateDirectory
           const { received } = yield* standIn(directory, signingWith(engineSecret))
           const ran = yield* mcp(directory, { XRIO_WEBHOOK_SECRET: others })
@@ -315,30 +352,16 @@ describe("xrio mcp with an Engine running", () => {
           assert.include(ran.stderr, "Run xrio stop with this command's settings")
           for (const text of [engines, others]) assert.notInclude(ran.stderr, text.slice("whsec_".length))
           assert.include(askedFor(received), "GET /v1/engine")
-        }
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    60_000
-  )
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      mcpCaseLimit
+    )
+  }
 
-  it.live(
-    "refuses an Engine whose answer gives no settings this xrio reads, naming webhookSecret and why, and neither secret",
-    () =>
-      Effect.gen(function*() {
-        const asked = (answer: Answered) => (each: Asked): Answered =>
-          each.keyed && each.url === "/v1/engine" ? answer : engineAnswer(each)
-        const otherForm = JSON.stringify({
-          data: { ...description, settings: { form: 2, values: { webhookSecret: null } } },
-          meta: { requestId: "r5" }
-        })
-        // An Engine that says no settings, one newer whose form of them this xrio does not read, and an answer that is
-        // no description.
-        const unreadable = "its answer, when asked them, is not one this xrio reads"
-        const answers: ReadonlyArray<readonly [string, (each: Asked) => Answered]> = [
-          ["its answer, when asked them, gives none", engineAnswer],
-          [unreadable, asked({ status: 200, body: otherForm })],
-          [unreadable, asked({ status: 500, body: "" })]
-        ]
-        for (const [why, answer] of answers) {
+  for (const [which, why, answer] of unreadableSettings) {
+    it.live(
+      `refuses an Engine ${which}, naming webhookSecret and why, and neither secret`,
+      () =>
+        Effect.gen(function*() {
           const directory = yield* stateDirectory
           yield* standIn(directory, answer)
           const ran = yield* mcp(directory, { XRIO_WEBHOOK_SECRET: others })
@@ -349,10 +372,10 @@ describe("xrio mcp with an Engine running", () => {
               + `could not be compared with this command's: ${why}. Run xrio stop with this command's settings`
           )
           assert.notInclude(ran.stderr, others.slice("whsec_".length))
-        }
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    60_000
-  )
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      mcpCaseLimit
+    )
+  }
 
   it.live(
     "ends with engine_outdated's code and words where the Engine is older than its state directory's database",

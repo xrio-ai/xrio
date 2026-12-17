@@ -140,10 +140,12 @@ const archiveOf = Effect.fn("AutoUpdate.test.archiveOf")(function*(version: stri
 })
 
 /**
- * The time a case that installs a build has: 60 s, or 120 s on Windows, where
- * each install unpacks a build of about 100 MB.
+ * The time a case that installs a build has: 60 s, or 180 s on Windows, where
+ * each install unpacks a build of about 100 MB: about 5 times the slowest
+ * green time measured for such a case on a hosted runner, 31.0 s, as a slow
+ * runner takes up to twice a quick one's time for the whole job.
  */
-const caseLimit = onWindows ? 120_000 : 60_000
+const caseLimit = onWindows ? 180_000 : 60_000
 
 /** The list's builds served on 127.0.0.1, as `ServedBuilds.releases` serves them, each with this system's executable. */
 const releases = Effect.fn("AutoUpdate.test.releases")(

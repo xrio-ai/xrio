@@ -162,6 +162,16 @@ const integrationTest = {
 // Engine's timed integration cases, which give the browser three times as
 // long under ASan.
 /**
+ * The time a unit test's hook has: Vitest's 10 s, or 60 s on Windows. A
+ * `layer` there builds an Engine in a `beforeAll`, which on a hosted Windows
+ * runner took at most 9.1 s at its slowest green run, the whole file's time
+ * included, and past 10 s on a slow runner, which takes up to twice a quick
+ * one's time for the whole job: 60 s is about 5 times that slowest green
+ * time.
+ */
+const unitHookTimeout = process.platform === "win32" ? { hookTimeout: 60_000 } : {}
+
+/**
  * The configuration for a machine of `threads` threads and the arguments
  * Vitest was started with, `startedWith`: what this file exports for this
  * machine and this start, and what its test reads for others.
@@ -177,6 +187,7 @@ export const configFor = (threads: number, startedWith: ReadonlyArray<string>) =
           test: {
             name: "unit",
             setupFiles,
+            ...unitHookTimeout,
             include: [
               "{apps,packages}/*/test/**/*.test.ts",
               "*.unit.test.ts",
