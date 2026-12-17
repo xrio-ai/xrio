@@ -329,6 +329,28 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
       }))
   })
 
+  // The per-Site limits as they are by default: none.
+  layer(engineLayer({ concurrency: 4, siteLimits: {} }), { excludeTestServices: true, timeout: 120_000 })(
+    "and the default per-Site limits",
+    (it) => {
+      it.effect("loads a Batch's pages of one Site at once, with no interval and no limit in flight", () =>
+        Effect.gen(function*() {
+          const batcher = yield* Batcher
+          const site = yield* ArticleSite
+          const answerMs = 3_000 * timeScale
+          const urls = ["a", "b", "c", "d"].map((name) => site.url("127.0.0.1", `/article/${name}?ms=${answerMs}`))
+          const batch = yield* batcher.submit(batchOf(urls))
+          yield* eventsOf(batch)
+          assert.strictEqual((yield* batcher.get(batch)).pages.succeeded, 4)
+          // All four reached the Site before it answered any: more than two
+          // in flight at once, with no second between their starts.
+          assert.strictEqual(site.visits.length, 4)
+          const firstAnswer = Math.min(...site.visits.map((visit) => visit.answeredAt ?? Infinity))
+          for (const visit of site.visits) assert.isBelow(visit.arrivedAt, firstAnswer, visit.path)
+        }))
+    }
+  )
+
   // One page of a Site in flight at a time, with Retry-After honored in
   // full; each case in an Engine of its own, since each holds 127.0.0.1.
   const honoringRetryAfter = { maxInFlight: 1, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0, honorRetryAfter: true }

@@ -184,6 +184,41 @@ describe.skipIf(executablePath === undefined)("Mapper with a browser", () => {
     }
   )
 
+  layer(fetcherLayer(echo, { siteLimits: {} }), { excludeTestServices: true })(
+    "and the default per-Site limits",
+    (it) => {
+      it.effect("starts its Site's requests with no second between them", () =>
+        Effect.scoped(Effect.gen(function*() {
+          const site = yield* makeTimedSite(3)
+          // When each request took its start among the Site's requests.
+          const starts: Array<number> = []
+          const tracer = Tracer.make({
+            span(options) {
+              const span = Tracer.nativeTracer.span(options)
+              if (options.name !== "Politeness.start") return span
+              const end = span.end.bind(span)
+              span.end = (endTime, exit) => {
+                starts.push(performance.now())
+                end(endTime, exit)
+              }
+              return span
+            }
+          })
+          const mapper = yield* Mapper.Mapper
+          const response = yield* mapper.map(
+            new MapRequest({ url: url(`${site.origin}/`), ignoreRobotsTxt: true, sources: "links" })
+          ).pipe(Effect.provideService(Tracer.Tracer, tracer))
+          assert.strictEqual(response.data.urls.length, 4)
+          assert.strictEqual(starts.length, 4)
+          // Under the former default of a second between starts, none came
+          // closer than 990 ms; with no interval, a request starts as soon as
+          // the Map asks for it.
+          const gaps = starts.slice(1).map((start, index) => start - (starts[index] ?? 0))
+          assert.isBelow(Math.min(...gaps), 900, JSON.stringify(gaps))
+        })), { timeout: 60_000 })
+    }
+  )
+
   layer(fetcherLayer(echo, { siteLimits: { ...unlimited, maxInFlight: 1 } }), { excludeTestServices: true })(
     "and one request of a Site in flight at a time",
     (it) => {

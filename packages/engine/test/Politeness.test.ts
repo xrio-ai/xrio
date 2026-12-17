@@ -123,8 +123,10 @@ describe("Politeness", () => {
       assert.strictEqual(politeness.limits.maxBackoffMs, 60_000)
       assert.deepStrictEqual(yield* atOnce(politeness, 5), { starts: [0, 0, 0, 0, 0], mostInFlight: 5 })
       // Errors in a row hold nothing: each request after one starts at once.
-      const starts = yield* Effect.forEach(Array.from({ length: 20 }), () =>
-        request(politeness, shop, { answer: responded(503) }))
+      const starts = yield* Effect.forEach(
+        Array.from({ length: 20 }),
+        () => request(politeness, shop, { answer: responded(503) })
+      )
       assert.deepStrictEqual(new Set(relative(starts)), new Set([0]))
     }))
 

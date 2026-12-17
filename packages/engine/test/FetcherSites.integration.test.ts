@@ -124,6 +124,28 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     )
   })
 
+  // The per-Site limits as they are by default: none.
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: {} }), {
+    excludeTestServices: true
+  })("and the default per-Site limits", (it) => {
+    it.effect("loads a Fetch of a Site at once while three of its requests are in flight", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const { origin } = yield* LocalSite
+        // Three pages of the Site 127.0.0.1 that load until their own time runs out.
+        const stalled = yield* Effect.forEach(["x", "y", "z"], (start) => makeStalledSite(start))
+        const loading = yield* Effect.forEach(
+          stalled,
+          (site) => Effect.forkChild(Effect.flatMap(request({ url: site.origin, timeoutMs: 60_000 }), fetcher.fetch))
+        )
+        yield* eventually(() => stalled.every((site) => site.requests() === 1))
+        // With no limit in flight and no interval, a fourth loads beside them.
+        const page = yield* fetcher.fetch(yield* request({ url: `${origin}/article`, timeoutMs: 5_000 * timeScale }))
+        assert.strictEqual(page.meta.status, 200)
+        yield* Effect.forEach(loading, Fiber.interrupt)
+      }))
+  })
+
   // Retry-After honored in full, as the settings may ask; each case in an
   // Engine of its own, since each holds the Site 127.0.0.1.
   const honoringRetryAfter = { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0, honorRetryAfter: true }
