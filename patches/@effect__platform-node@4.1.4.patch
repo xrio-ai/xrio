@@ -1,3 +1,7 @@
+Patch of @effect/platform-node 4.1.4, by Xrio: see patchedDependencies in pnpm-workspace.yaml.
+License: MIT for the lines of Effect's that it keeps or changes; AGPL-3.0-only
+for the lines it adds, which require each module as it is first used.
+
 diff --git a/dist/internal/http.js b/dist/internal/http.js
 index 07202e2c142deca940d149b9be06bb153eedc168..516fca3843b756c3c1632789f644c6bd9f48025e 100644
 --- a/dist/internal/http.js

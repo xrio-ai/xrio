@@ -1,3 +1,7 @@
+Patch of effect 4.1.4, by Xrio: see patchedDependencies in pnpm-workspace.yaml.
+License: MIT for the lines of Effect's that it keeps or changes; AGPL-3.0-only
+for the lines it adds, which make the segmenter as it is first used.
+
 diff --git a/dist/cli/CliOutput.js b/dist/cli/CliOutput.js
 index 7b9c4be1f52efe1e86c98b887c67d986ecc67be7..d712f4f059b3edfc7efb139214f53e2d6da60d12 100644
 --- a/dist/cli/CliOutput.js

@@ -1,3 +1,7 @@
+Patch of semver 7.8.5, by Xrio: see patchedDependencies in pnpm-workspace.yaml.
+License: ISC for the lines of semver's that it keeps or changes; AGPL-3.0-only
+for the lines it adds, which read NODE_DEBUG as debug is called.
+
 diff --git a/internal/debug.js b/internal/debug.js
 index 20d1e9dceea90e730220344671d4807203f5d9d8..916249834b97e3033d2ebd675628c35727aa4647 100644
 --- a/internal/debug.js
