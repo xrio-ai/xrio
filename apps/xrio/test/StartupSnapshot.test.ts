@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { Schema } from "effect"
 import { spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -351,6 +352,40 @@ describe("the startup snapshot's launch", () => {
       const blob = placed(place, keyOf(place))
       assert.deepStrictEqual(run(place, args).execs, [[node.execPath, "--snapshot-blob", blob, place.script, ...args]])
     }
+  })
+
+  /** A word of a command line that is no flag: what may be a subcommand's name, or a flag's value. */
+  const Word = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9.:/-]{0,12}$/u))
+  /** A flag, as given before the subcommand's name: `--name`, `--name=value` or a short cluster. */
+  const FlagWord = Schema.String.check(Schema.isPattern(/^(?:--[a-z][a-z-]{0,10}(?:=[a-z0-9]{0,6})?|-[a-z]{1,3})$/u))
+  /** A flag that gives no value after `=`, so that it may take the next word as its value. */
+  const ValueFlag = Schema.String.check(Schema.isPattern(/^(?:--[a-z][a-z-]{0,10}|-[a-z]{1,3})$/u))
+  /** Words of a command line after the subcommand's name: any, `serve` among them. */
+  const Rest = Schema.Array(Schema.Union([Word, FlagWord, Schema.Literal("serve"), Schema.Literal("--")]))
+
+  it.prop("reads serve as the subcommand where it comes first", [Rest], ([rest]) => {
+    assert.isTrue(runsServe(["serve", ...rest]))
+  })
+
+  it.prop(
+    "reads another subcommand where its name comes first, whatever follows, serve among it",
+    [Word.check(Schema.makeFilter((word: string) => word !== "serve")), Rest],
+    ([name, rest]) => {
+      assert.isFalse(runsServe([name, ...rest]))
+    }
+  )
+
+  it.prop(
+    "reads serve as the subcommand after a flag that may take it as its value, as --log-level's",
+    [Schema.Array(Schema.Tuple([ValueFlag, Word])), Rest],
+    ([pairs, rest]) => {
+      assert.isTrue(runsServe([...pairs.flat(), "serve", ...rest]))
+    }
+  )
+
+  it.prop("never reads serve where the command line holds none before --", [Rest], ([rest]) => {
+    const end = rest.indexOf("--")
+    if (!(end === -1 ? rest : rest.slice(0, end)).includes("serve")) assert.isFalse(runsServe(rest))
   })
 
   it("reads serve as the subcommand only before any other subcommand's name", () => {
