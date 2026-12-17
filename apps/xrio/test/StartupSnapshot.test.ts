@@ -26,6 +26,7 @@ import {
   builderFileName,
   builtPackageFolder,
   bundleFileName,
+  closedOwnXrioFolder,
   keyFor,
   type Launch,
   madeProtectedFolder,
@@ -469,6 +470,64 @@ describe("the startup snapshot's launch", () => {
       assert.deepStrictEqual(readdirSync(cache), [])
     }
   )
+
+  it.skipIf(windowsHost)(
+    "starts from the snapshot where its own xrio folder is group-writable, as made under a umask of 002, left 0755",
+    () => {
+      const place = installed("xrio-group-writable")
+      const blob = placed(place, keyOf(place))
+      const xrio = join(place.env.XDG_CACHE_HOME, "xrio")
+      // As Node's compile cache makes it, at its default mode, under a umask of 002.
+      chmodSync(xrio, 0o775)
+      assert.deepStrictEqual(run(place, ["--version"]).execs, [[
+        node.execPath,
+        "--snapshot-blob",
+        blob,
+        place.script,
+        "--version"
+      ]])
+      assert.strictEqual(lstatSync(xrio).mode & 0o7777, 0o755)
+    }
+  )
+
+  it.skipIf(windowsHost)("refuses a group-writable folder above its xrio folder, and changes neither", () => {
+    const place = installed("cache-group-writable")
+    placed(place, keyOf(place))
+    const cache = place.env.XDG_CACHE_HOME
+    const xrio = join(cache, "xrio")
+    chmodSync(xrio, 0o775)
+    chmodSync(cache, 0o775)
+    assert.deepStrictEqual(run(place, ["--version"]), { execs: [], builds: [] })
+    assert.strictEqual(lstatSync(cache).mode & 0o7777, 0o775)
+    assert.strictEqual(lstatSync(xrio).mode & 0o7777, 0o775)
+  })
+
+  it.skipIf(windowsHost)("changes no xrio folder another account owns, nor one that is a link", () => {
+    const uid = process.getuid?.() ?? assert.fail("no user id")
+    // Looked at as another account's: every other field, and its methods, as Node gave them.
+    const owned = installed("xrio-others")
+    placed(owned, keyOf(owned))
+    const othersXrio = join(owned.env.XDG_CACHE_HOME, "xrio")
+    chmodSync(othersXrio, 0o775)
+    const others = (path: string) => {
+      const found = lstatSync(path)
+      if (path !== othersXrio) return found
+      return new Proxy(found, {
+        get: (target, key) => key === "uid" ? uid + 1 : Reflect.get(target, key, target) as unknown
+      })
+    }
+    assert.isTrue(closedOwnXrioFolder(folderOf(owned), uid, others))
+    assert.strictEqual(lstatSync(othersXrio).mode & 0o7777, 0o775)
+    // An xrio folder that is a link to a group-writable folder of the user's: the folder it leads to is left as it is.
+    const linked = installed("xrio-link")
+    const target = join(root, "xrio-link-target")
+    mkdirSync(join(target, "startup-snapshot"), { recursive: true, mode: 0o700 })
+    chmodSync(target, 0o775)
+    mkdirSync(linked.env.XDG_CACHE_HOME, { mode: 0o700 })
+    symlinkSync(target, join(linked.env.XDG_CACHE_HOME, "xrio"))
+    assert.deepStrictEqual(run(linked, ["--version"]), { execs: [], builds: [] })
+    assert.strictEqual(lstatSync(target).mode & 0o7777, 0o775)
+  })
 
   it.skipIf(windowsHost)("makes each folder it lacks on a protected path, each the user's alone", () => {
     const place = installed("make-each")

@@ -36,6 +36,8 @@ import {
   accessSync,
   closeSync,
   constants,
+  fchmodSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -275,6 +277,54 @@ export const madeProtectedFolder = (folder: string, uid: number, look: (path: st
   return protectedFolder(folder, uid, look)
 }
 
+/**
+ * Takes group and other write off the `xrio` folder the snapshots' folder
+ * `snapshots` is in, as Node's compile cache makes it at its default mode,
+ * group-writable under a umask of 002, which `protectedFolder` would refuse:
+ * only where it is the user `uid`'s own, a folder and no link, and the path
+ * to it is one `protectedFolder` takes (`reachedThroughOwnLinks`), every
+ * folder above it protected (`protectedFrom`). Its other bits stay as they
+ * are, and no other folder is changed: none above it, none another account
+ * owns, none a link leads to. It is changed through a handle opened on it
+ * without following a link, which is the folder looked at. False only where
+ * the change failed; where there is nothing to change, or it is not to be
+ * changed, true, and the checks after it decide.
+ */
+export const closedOwnXrioFolder = (
+  snapshots: string,
+  uid: number,
+  look: (path: string) => Stats = lstatSync
+): boolean => {
+  const xrio = snapshots.slice(0, snapshots.lastIndexOf("/"))
+  const name = xrio.slice(xrio.lastIndexOf("/") + 1)
+  const above = reachedThroughOwnLinks(xrio.slice(0, xrio.lastIndexOf("/")) || sep, uid, look)
+  if (above === undefined || above.missing.length > 0 || !protectedFrom(above.at, uid, look)) return true
+  const folder = join(above.at, name)
+  let found
+  try {
+    found = look(folder)
+  } catch {
+    return true
+  }
+  if (!found.isDirectory() || found.uid !== uid || (found.mode & 0o022) === 0) return true
+  let handle
+  try {
+    handle = openSync(folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  } catch {
+    return true
+  }
+  try {
+    const opened = fstatSync(handle)
+    if (opened.ino !== found.ino || opened.dev !== found.dev || opened.uid !== uid) return true
+    fchmodSync(handle, opened.mode & 0o7755)
+    return true
+  } catch {
+    return false
+  } finally {
+    closeSync(handle)
+  }
+}
+
 /** The code of a failure of the file system, as `ENOENT`, or none. */
 const codeOf = (error: unknown): unknown => isRecord(error) ? error["code"] : undefined
 
@@ -511,7 +561,9 @@ export const start = (launch: Launch = thisProcess()): void => {
     const key = keyFor(packageFolder, launch.node)
     if (key === undefined) return
     // A folder another user could change, or one above it, as under a folder for caches others share, is used for
-    // nothing, and nothing is made on its path; the rest of the start names its files through the path checked.
+    // nothing, and nothing is made on its path; the rest of the start names its files through the path checked. Its
+    // own xrio folder, as Node's compile cache makes it under a umask of 002, is first made writable by the user alone.
+    if (!closedOwnXrioFolder(snapshots, uid)) return
     const folder = madeProtectedFolder(snapshots, uid)
     if (folder === undefined) return
     const blob = readyBlob(folder, key, uid)
