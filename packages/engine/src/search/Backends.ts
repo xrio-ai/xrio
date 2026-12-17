@@ -21,6 +21,9 @@ export const backends: { readonly [Name in SearchBackendName]: SearchBackend & {
  * it, or the site's limits, as a refusal's `Retry-After`, hold that page
  * past the time left, so that it gets no attempt. Two, so that a Search the
  * second ends so as well ends there
- * rather than trying each backend in turn.
+ * rather than trying each backend in turn. While the first is held, after
+ * Searches in a row fell from it, refused or unreadable, and the second
+ * answered them with results in time (`Searcher.firstBackendHeldAfter`),
+ * they are taken the other way round.
  */
 export const backendsByDefault: readonly [SearchBackendName, SearchBackendName] = ["bing", "duckduckgo"]
