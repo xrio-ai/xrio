@@ -47,9 +47,10 @@
 //   its tools and ends with 0 once its input ends;
 // - `xrio search` is refused for a Proxy Source with no `-session-`, and,
 //   through an Engine whose Proxy Source refuses every connection, ends with
-//   an error and writes no result. No search reaches a search engine: the
-//   check has none to search, and a search through an Engine with no proxy
-//   would reach one. Each Engine is stopped at the end.
+//   9, `navigation_failed`. No search reaches a search engine: the check has
+//   none to search, and a search through an Engine with no proxy would reach
+//   one. Each Engine is stopped at the end, and a stop that cannot confirm
+//   it fails the check, but for one that finds it not running.
 // Every fetch runs in the command's own process, and starts the browser, in
 // http mode too.
 // Given `today`, every command runs as it does without a startup snapshot:
@@ -436,33 +437,54 @@ const throughTheEngine = async () => {
     )
     await failedSearch(proxied)
   } finally {
-    for (const settings of [engine, proxied]) {
-      await runCommand(["stop"], { cwd: folder, env: { ...environment, ...settings }, timeout: 120_000 }).catch(() =>
-        undefined
-      )
-    }
+    await stopped("the Engine", engine)
+    await stopped("the Engine through the proxy", proxied)
   }
 }
 
 /**
- * `xrio search` through an Engine whose Proxy Source refuses every
- * connection: it ends with an error, not 0, and writes no result.
+ * `xrio search --json` through an Engine whose Proxy Source refuses every
+ * connection: the Engine starts and takes the Search, whose page cannot be
+ * loaded through the proxy, so it ends with 9, `navigation_failed`, in the
+ * error the command writes. Any other end fails, as an Engine that did not
+ * start (3) or a setting refused (2).
  */
 const failedSearch = async (settings) => {
   try {
-    const { stdout } = await runCommand(["search", "rivers"], {
+    const { stdout } = await runCommand(["search", "--json", "rivers"], {
       cwd: folder,
       env: { ...environment, ...settings },
       timeout: 120_000
     })
-    process.stderr.write(`FAIL: xrio search through a proxy that refuses gave results:\n${stdout}\n`)
-    failed = true
+    process.stderr.write(`FAIL: xrio search through a proxy that refuses ended with 0:\n${stdout}\n`)
   } catch (error) {
-    if (typeof error.code === "number" && error.code !== 0 && !/^1\. /mu.test(error.stdout ?? "")) {
-      process.stdout.write(`ok: xrio search through a proxy that refuses ends with ${error.code}\n`)
+    const said = `${error.stdout ?? ""}${error.stderr ?? ""}`
+    if (error.code === 9 && /"type":\s*"navigation_failed"/u.test(said)) {
+      process.stdout.write("ok: xrio search through a proxy that refuses ends with 9, navigation_failed\n")
       return
     }
-    process.stderr.write(`FAIL: xrio search through a proxy that refuses: ${error.message}\n`)
+    process.stderr.write(
+      `FAIL: xrio search through a proxy that refuses ended with ${error.code}, not 9 and navigation_failed: ${said}\n`
+    )
+  }
+  failed = true
+}
+
+/**
+ * `xrio stop` with `settings`: it stops their Engine, or finds none running
+ * (14), as when its start failed; any other end, as a stop it could not
+ * confirm (3), fails, since an Engine and its browser could be left running.
+ */
+const stopped = async (name, settings) => {
+  try {
+    await runCommand(["stop"], { cwd: folder, env: { ...environment, ...settings }, timeout: 120_000 })
+    process.stdout.write(`ok: xrio stop of ${name}\n`)
+  } catch (error) {
+    if (error.code === 14) {
+      process.stdout.write(`ok: xrio stop of ${name}, which was not running\n`)
+      return
+    }
+    process.stderr.write(`FAIL: xrio stop of ${name} ended with ${error.code}: ${error.stderr ?? error.message}\n`)
     failed = true
   }
 }
