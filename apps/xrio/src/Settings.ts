@@ -1466,15 +1466,19 @@ const readReferencedSecret = <A>(
  * use, whose user name holds `-session-`; a refusal names where it came from
  * and never its URL.
  */
-const checkProxy = (found: { readonly value: Redacted.Redacted; readonly source: Source }) =>
-  // The Session Pool, loaded only for a Proxy Source, which few commands are given.
-  Effect.promise(() => import("@xrio-ai/engine")).pipe(
-    Effect.flatMap(({ SessionPool }) => SessionPool.routeFor({ url: Redacted.value(found.value) }, "check", undefined)),
-    Effect.as(found),
-    Effect.mapError((error) =>
-      new SettingProblem({ message: proxyProblem({ names: proxyNames, source: found.source }, error.reason) })
+const checkProxy = Effect.fn("Settings.checkProxy")(
+  function*(found: { readonly value: Redacted.Redacted; readonly source: Source }) {
+    // The Session Pool, loaded only for a Proxy Source, which few commands are given: in this span, so that a
+    // trace shows what its loading takes.
+    const { SessionPool } = yield* Effect.promise(() => import("@xrio-ai/engine"))
+    yield* SessionPool.routeFor({ url: Redacted.value(found.value) }, "check", undefined).pipe(
+      Effect.mapError((error) =>
+        new SettingProblem({ message: proxyProblem({ names: proxyNames, source: found.source }, error.reason) })
+      )
     )
-  )
+    return found
+  }
+)
 
 /**
  * The Proxy Source, `XRIO_PROXY`: an `http:` or `socks5:` proxy URL whose
