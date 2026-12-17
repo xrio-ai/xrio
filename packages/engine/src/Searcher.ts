@@ -54,6 +54,7 @@ import * as SearchSessions from "./SearchSessions.ts"
 import * as SessionPool from "./SessionPool.ts"
 import * as Site from "./Site.ts"
 import * as TimeLimit from "./TimeLimit.ts"
+import * as Verdict from "./Verdict.ts"
 
 /**
  * How long every Search's first page is asked for in a Session after a page
@@ -1096,11 +1097,14 @@ export const make = Effect.fn("Searcher.make")(function*(
       )
         .pipe(Effect.annotateLogs({ backend: backend.name, forMs: directHeldForMs }))
     }
+    // Only a status with which a site refuses a page, as a block's verdict
+    // reads it, is kept as the site's refusal; any other, as a redirect,
+    // leaves the page unread, and the Search ends as it would without it.
     const status = Result.isFailure(answer) ? answer.failure.status : undefined
     return {
       page: undefined,
       dispatched: Result.isSuccess(answer) || answer.failure.dispatched,
-      refusal: status === undefined ? undefined : new Blocked({
+      refusal: status === undefined || !Verdict.refusesBy(status) ? undefined : new Blocked({
         message: `The site refused the results page (HTTP ${status})`,
         verdict: "blocked",
         status,

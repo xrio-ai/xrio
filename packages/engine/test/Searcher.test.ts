@@ -3167,6 +3167,36 @@ describe("A Search's first page read without a browser", () => {
       assert.strictEqual(site.asked.length, 1)
     })))
 
+  it.live("ends with no refusal when the site redirects the page read without a browser and the interval keeps the page in a Session from starting", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const site = yield* directSite(
+        () => ({ status: 302, body: "", headers: { location: "/elsewhere" } }),
+        exitIn(undefined),
+        { intervalMs: 15_000 }
+      )
+      // Each page in a Session takes its turn with the same Site's limits, whose interval it cannot wait for in time.
+      const searcher = searcherOver(
+        (request, options) =>
+          Effect.gen(function*() {
+            const started = yield* Effect.result(Effect.scoped(Effect.flatMap(
+              site.politeness.turn(site.site, Monotonic.after(yield* Monotonic.now, request.timeoutMs)),
+              (turn) => turn.start
+            )))
+            if (Result.isFailure(started)) {
+              return yield* heldBy(options, new Timeout({ message: "No turn in time", timeoutMs: request.timeoutMs }))
+            }
+            return answered(request, bingPage({ results: results(10) }))
+          }),
+        undefined,
+        undefined,
+        undefined,
+        site.direct
+      )
+      const error = yield* Effect.flip(searcher.search(search({ timeoutMs: 10_000 })))
+      assert.strictEqual(error._tag, "Timeout")
+      assert.strictEqual(site.asked.length, 1)
+    })))
+
   it.effect("asks for first pages in a Session for a while after a page read without a browser was no results page", () =>
     Effect.scoped(Effect.gen(function*() {
       let challenged = true
