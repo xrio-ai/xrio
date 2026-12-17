@@ -62,10 +62,6 @@ const readsAsScheme = process.platform === "win32" ? "archive-2026" : "archive:2
 /** Whether this system allows a folder's name to hold a colon, a line feed or a `?`: Windows allows none. */
 const namesTakeAnyCharacter = process.platform !== "win32"
 
-/** The answers of an Engine (`engineAnswer`) that describes itself, asked with the key, as `answer`. */
-const describedAs = (answer: Answered) => (each: Asked): Answered =>
-  each.keyed && each.url === "/v1/engine" ? answer : engineAnswer(each)
-
 /** Runs `xrio <args>` as a process of its own, with `env` over a bare environment, to its end. */
 const xrioProcess = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>>) =>
   Effect.callback<{ readonly code: number; readonly stdout: string; readonly stderr: string }>((resume) => {
