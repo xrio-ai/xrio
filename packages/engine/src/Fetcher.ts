@@ -5215,11 +5215,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * and returned as one, as any block is. A refusal settles the Fetch
    * through `refused` as soon as it is judged, so that a time limit reached
    * as the Playbook learns of it, or as its Session closes, still says what
-   * the site did.
+   * the site did. It is judged as led to from `askedFor`, the address the
+   * Fetch asked for, or none once the caller's own input has begun
+   * (`Verdict.Attempt`'s `askedFor`).
    */
   const attemptHeld = Effect.fn("Fetcher.attemptHeld")(
     function*(
       request: FetchRequest,
+      askedFor: string | undefined,
       held:
         | Option.Option<Page.HeldResponse>
         | Page.NavigationError
@@ -5252,7 +5255,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ? { html, url, rawHtml: served.text }
         : { html, url }
       // `http` Mode lays nothing out, so nothing is drawn.
-      const { verdict, inspected } = yield* keep(inspect(source, request.url, { status, headers }, "http", []))
+      const { verdict, inspected } = yield* keep(inspect(source, askedFor, { status, headers }, "http", []))
       yield* Effect.annotateCurrentSpan({ "fetch.status": status, "fetch.verdict": verdict })
       if (isBlock(verdict)) yield* refused({ url, status, verdict })
       if (served._tag === "NotAPage") {
@@ -5342,7 +5345,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
         return yield* whileSetUp(
           session,
           Effect.raceFirst(
-            attemptHeld(request, Option.some(response), keep, plan.refused),
+            // Led to by the caller's input once it has begun, as `beforeInput` is set when it does.
+            attemptHeld(
+              request,
+              beforeInput === undefined ? request.url : undefined,
+              Option.some(response),
+              keep,
+              plan.refused
+            ),
             browserLost(session, loaded.snapshot)
           )
         ).pipe(
@@ -5446,9 +5456,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
   ) =>
     Effect.fn("Fetcher.heldPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const held = yield* whileSetUp(session, holdIn(request, session, turn, deadline, plan, refused))
-      const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held, keep, plan.refused)).pipe(
-        Effect.onExit((exit) => learn(request, deadline, "http", session, exit))
-      )
+      const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, request.url, held, keep, plan.refused))
+        .pipe(
+          Effect.onExit((exit) => learn(request, deadline, "http", session, exit))
+        )
       return fetched
     })
 

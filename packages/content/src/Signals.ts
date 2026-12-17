@@ -7,6 +7,7 @@ import {
   descendantsOf,
   isElement,
   isHtmlIn,
+  isHtmlInTree,
   isText,
   type Place,
   placeWithin
@@ -14,27 +15,23 @@ import {
 
 /**
  * What a page shows, measured for judging its Verdict. Each measure is general:
- * none recognizes a particular site or anti-bot vendor.
+ * none recognizes a particular site or anti-bot vendor. None reads the
+ * fallback HTML a frame, a page of frames, a plugin, a video or a sound holds
+ * for a browser without them, which a browser that has them never shows: a
+ * page whose body is only a frame shows the frame's document, which a Fetch
+ * does not read, as a page of frames does.
  */
 export const PageSignals = Schema.Struct({
-  /**
-   * The words of text the page's body shows, in any language: of the text
-   * `characters` counts, all but the title's. So not the fallback a frame
-   * holds for a browser without frames: a page whose body is only a frame
-   * shows the frame's document, which a Fetch does not read, as a page of
-   * frames does, and shows no words of its own.
-   */
+  /** The words of text the whole page shows, in any language. */
   words: Schema.Int,
   /**
    * The characters of text the page shows, as Unicode code points, each run
    * of white space as one and none at either end: its title, the first HTML
    * `<title>` in the document a browser that runs scripts builds, wherever it
    * sits, which a browser shows as the page's name; and its body's text
-   * outside scripts, styles, templates and `<noscript>`. It leaves out the
-   * fallback HTML's frames, pages of frames, plugins, videos and sounds hold
-   * for a browser without them; every other HTML `<title>`,
-   * which a browser hides; and what a drawing or a formula holds and does not
-   * draw, its `<title>`, `<desc>`, `<metadata>`, `<defs>`, `<annotation>` and
+   * outside scripts, styles, templates and `<noscript>`. Unlike `words`, it
+   * leaves out every other HTML `<title>`, which a browser hides; and what a
+   * drawing or a formula holds and does not draw, its `<title>`, `<desc>`, `<metadata>`, `<defs>`, `<annotation>` and
    * `<annotation-xml>`. The title is looked for in those too, but not in
    * templates or `<noscript>`. Each element is read as the parser placed it,
    * HTML's or a drawing's or a formula's, as the page's DOM does not tell, so
@@ -143,13 +140,16 @@ export const PageSignals = Schema.Struct({
   namesARefusal: Schema.Boolean,
   /**
    * Whether the page's title, which a browser shows as its name, says its
-   * visitor's access was refused, in the words `namesARefusal` reads, as
-   * "Access Denied" does. A site names a page so when it serves it in place
-   * of the one asked for, whatever menus it draws around it. Its limit: a
-   * site's own page whose title quotes such words, as an article about
-   * blocked sites may, is read as saying so too.
+   * visitor's access was refused: denied, blocked, restricted or forbidden,
+   * as "Access Denied", "You have been blocked", "Request blocked", "Access
+   * restricted" or "403 Forbidden" do. A site names a page so when it serves
+   * it in place of the one asked for, whatever menus it draws around it. Not
+   * unusual or automated traffic, which a site's own report names, nor "is
+   * restricted", which a page's subject may be. Its limit: a site's own page
+   * whose title quotes such words, as an article about blocked sites may, is
+   * read as saying so too.
    */
-  titleNamesARefusal: Schema.Boolean,
+  titleRefusesAccess: Schema.Boolean,
   /**
    * Whether the page states that it was refused with status 403, and names
    * no other status. One text node it shows, its title's included, outside
@@ -175,7 +175,8 @@ export const PageSignals = Schema.Struct({
    *   403" or over "The server answered with error 403.", since the count of
    *   such numbers then finds two.
    * - Text a browser does not draw but that no `hidden` attribute hides, as
-   *   a frame's fallback, is read as shown, and a field's value is not read.
+   *   a drawing's description, is read as shown, and a field's value is not
+   *   read.
    */
   statesItIsForbidden: Schema.Boolean,
   /**
@@ -190,7 +191,7 @@ export const PageSignals = Schema.Struct({
    *   the next, the title's included.
    * - A page that quotes a phrase, or mentions it, is read as saying it.
    * - Text a browser does not draw but that no `hidden` attribute hides, as a
-   *   frame's fallback or a drawing's description, is read as shown.
+   *   drawing's description, is read as shown.
    * - English only: a page that says it failed in other words, or in another
    *   language, names none.
    */
@@ -211,18 +212,30 @@ const segmenter = new Intl.Segmenter("und", { granularity: "word" })
 const unshown: ReadonlySet<string> = new Set([...notContentNames, "noscript"])
 
 /**
+ * Whether `node` is a fallback's content: what an HTML frame, page of frames,
+ * plugin, video or sound holds for a browser without them (`fallbackNames`),
+ * not a formula's element of the same name. The element itself is not, so
+ * that a frame's address is still read; nor is a `<title>` there, which may be
+ * the page's, as a browser takes it from anywhere in its document.
+ */
+const inAFallback = (node: Node): boolean => {
+  const parent = node.parentNode
+  return parent !== null && isElement(parent) && fallbackNames.has(parent.localName) &&
+    !(isElement(node) && node.localName === "title") && isHtmlInTree(parent)
+}
+
+/**
  * The nodes under `root` that a page shows, in document order: each node is
  * looked at once, and an element whose content the page never shows is
- * skipped with all under it, so that the walk grows with the page's size,
- * whatever its depth.
+ * skipped with all under it, as is a fallback's content (`inAFallback`), so
+ * that the walk grows with the page's size, whatever its depth.
  */
 const shownUnder = (root: Node): Array<Node> =>
-  descendantsOf(root, (node) => isElement(node) && unshown.has(node.localName))
+  descendantsOf(root, (node) => (isElement(node) && unshown.has(node.localName)) || inAFallback(node))
 
-/** The words of `texts`, text nodes a browser draws (`PageText.drawn`). */
-const wordsIn = (texts: ReadonlyArray<Text>): number => {
+const wordsIn = (root: Node): number => {
   let words = 0
-  for (const text of texts) {
+  for (const text of shownUnder(root).filter(isText)) {
     for (const segment of segmenter.segment(text.data)) {
       if (segment.isWordLike === true) words += 1
     }
@@ -522,16 +535,23 @@ const suspectsABotIn = (texts: ReadonlyArray<Text>): boolean =>
     })
   )
 
+// What a refusal of access says of itself: that access was denied, blocked,
+// restricted or forbidden.
+const accessRefusalPhraseList = [
+  "access (?:to (?:this|the) (?:page|site|website) )?(?:is |was |has been )?denied",
+  "(?:you have|you've|has) been blocked",
+  "request (?:was )?blocked",
+  "access (?:has been )?restricted",
+  "forbidden"
+]
+const accessRefusalPhrases = new RegExp("\\b(?:" + accessRefusalPhraseList.join("|") + ")\\b")
+// And what such a page says beside it: why it held its visitor back, or that something is restricted.
 const refusalPhrases = new RegExp(
   "\\b(?:" + [
-    "access (?:to (?:this|the) (?:page|site|website) )?(?:is |was |has been )?denied",
-    "(?:you have|you've|has) been blocked",
-    "request (?:was )?blocked",
+    ...accessRefusalPhraseList,
     "unusual (?:activity|traffic)",
     "automated (?:traffic|access|requests|queries)",
-    "access (?:has been )?restricted",
-    "is restricted",
-    "forbidden"
+    "is restricted"
   ].join("|") + ")\\b"
 )
 
@@ -576,8 +596,10 @@ const errorPhraseEnds = new RegExp(errorPhraseList.map((phrase) => phrase.slice(
  * element with all under it.
  */
 const unhiddenTextsUnder = (root: Node): Array<Text> =>
-  descendantsOf(root, (node) => isElement(node) && (unshown.has(node.localName) || node.hasAttribute("hidden")))
-    .filter(isText)
+  descendantsOf(
+    root,
+    (node) => (isElement(node) && (unshown.has(node.localName) || node.hasAttribute("hidden"))) || inAFallback(node)
+  ).filter(isText)
 
 /**
  * The text nodes a page shows its reader, from a walk with `readsShown`
@@ -660,7 +682,7 @@ export const signalsOf = (document: Document): PageSignals => {
   const pageText = pageTextOf(document, body, { readsShown: holdsBotPhrase })
   const title = pageText.title === undefined ? [] : childrenOf(pageText.title).filter(isText)
   return {
-    words: wordsIn(pageText.drawn),
+    words: wordsIn(body),
     characters: charactersOf(pageText),
     captcha: elements.some((element) => named.has(element)),
     refreshAfter: refreshAfterOf(elements),
@@ -678,7 +700,7 @@ export const signalsOf = (document: Document): PageSignals => {
     namesAProtection: protectionPhrase.test(text),
     suspectsABot: holdsBotPhrase && suspectsABotIn(shownTextsOf(pageText)),
     namesARefusal: refusalPhrases.test(text),
-    titleNamesARefusal: refusalPhrases.test(statedTextOf(title)),
+    titleRefusesAccess: accessRefusalPhrases.test(statedTextOf(title)),
     // The nodes are read only when the page's text holds 403, as every statement does.
     statesItIsForbidden: text.includes("403") && statesItIsForbiddenIn(unhiddenTextsUnder(document)),
     // Text nodes are read with a space between them, so a word in the

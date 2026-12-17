@@ -1705,7 +1705,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
      * comment, and `/near-page` the same at 71 MiB, each with a script that
      * writes its text; whose `/long-refusal` is a refusal as long, sent with
      * 429; whose `/goes-on` goes on to the PDF itself; and whose other pages
-     * link to the PDF.
+     * link to the PDF, once at an address whose query names a check for bots,
+     * as a link of the site's own may.
      */
     const longSite = Effect.gen(function*() {
       const long = padded(report, Fetcher.mebibyte * 73)
@@ -1718,13 +1719,18 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         longComment(Fetcher.mebibyte * 73),
         Buffer.from("-->")
       ])
-      const links = Buffer.from(page("<h1>Reports</h1><a id=\"long\" href=\"/long.pdf\">The long report</a>"))
+      const links = Buffer.from(
+        page(
+          "<h1>Reports</h1><a id=\"long\" href=\"/long.pdf\">The long report</a>" +
+            "<a id=\"named\" href=\"/long.pdf?bot_check=1\">The report on checks</a>"
+        )
+      )
       // A page that goes on to the PDF itself, two seconds after it loaded.
       const goesOn = Buffer.from(
         page("<p>Leaving</p><script>setTimeout(() => location.assign('/long.pdf'), 2000)</script>")
       )
       const server = createServer((incoming, response) => {
-        const [status, headers, body] = incoming.url === "/long.pdf"
+        const [status, headers, body] = incoming.url === "/long.pdf" || incoming.url === "/long.pdf?bot_check=1"
           ? [200, { "content-type": "application/pdf" }, long]
           : incoming.url === "/long-page"
           ? [200, {}, longPage]
@@ -1761,6 +1767,13 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             })
           const { data, meta } = yield* fetchClicking([{ type: "click", selector: "#long" }])
           assert.deepStrictEqual([data.url, meta.verdict, data.markdown], [`${origin}/long.pdf`, "ok", reportMarkdown])
+          // At an address whose query names a check for bots, which the click led to, not the site: the report.
+          const named = yield* fetchClicking([{ type: "click", selector: "#named" }])
+          assert.deepStrictEqual([named.data.url, named.meta.verdict, named.data.markdown], [
+            `${origin}/long.pdf?bot_check=1`,
+            "ok",
+            reportMarkdown
+          ])
           // An action after the one that led to it does not reach it.
           const error = yield* Effect.flip(
             fetchClicking([{ type: "click", selector: "#long" }, { type: "click", selector: "#next" }])

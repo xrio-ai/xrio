@@ -213,6 +213,28 @@ export const titledRefusalPage = page(
 )
 
 /**
+ * The refusal above with a newsletter's sign-up form in its footer, whose
+ * CAPTCHA the form holds. Written for these tests.
+ */
+export const titledRefusalWithNewsletterPage = page(
+  `${siteMenu}<main><h1>You may not see this page</h1><p>Reference: 7.3f9e21.1795</p></main>${siteMenu}` +
+    `${shopFooter}<form class="newsletter" action="/newsletter"><input name="email"><div class="captcha-box">` +
+    `</div><button>Sign up</button></form>`,
+  "<title>Access Denied - The Shop</title>"
+)
+
+/**
+ * A site's own report, held back with 202 while it is prepared, past thin
+ * and leading everywhere in the site, whose title names automated traffic,
+ * not a refusal. Written for these tests.
+ */
+export const trafficReportPage = page(
+  `${siteMenu}<main><h1>Automated traffic, last week</h1><p>Your export of the automated traffic the shop saw ` +
+    `last week is being prepared. This page fills in once it is ready.</p></main>${siteMenu}${shopFooter}`,
+  "<title>Automated Traffic Report - The Shop</title>"
+)
+
+/**
  * A site's own page for members, past thin and leading everywhere in the
  * site, whose title names no refusal. Written for these tests.
  */
@@ -229,6 +251,24 @@ export const membersPage = page(
  */
 export const frameOnlyPage = page(
   "<iframe src=\"/frame\" width=\"100%\" height=\"100%\">The request failed. Incident number 4412-0907</iframe>"
+)
+
+/**
+ * A page whose body is only a frame as large as the page, whose fallback
+ * says something went wrong. Written for these tests.
+ */
+export const frameOnlyErrorPage = page(
+  "<iframe src=\"/report\" width=\"100%\" height=\"100%\">Something went wrong. Open the report in a new tab." +
+    "</iframe>"
+)
+
+/**
+ * A floor plan whose only words are labels a drawing defines once and draws
+ * where its `<use>` elements place them. Written for these tests.
+ */
+export const floorPlanPage = page(
+  "<svg viewBox=\"0 0 200 100\"><defs><text id=\"kitchen\">Kitchen</text><text id=\"hall\">Hall</text></defs>" +
+    "<use href=\"#kitchen\" x=\"10\" y=\"20\"/><use href=\"#hall\" x=\"110\" y=\"20\"/></svg>"
 )
 
 /**
