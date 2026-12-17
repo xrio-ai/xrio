@@ -9,7 +9,7 @@ import { createServer } from "node:net"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
-import { CdpTargetGone } from "../src/Errors.ts"
+import { CdpProtocolError, CdpTargetGone } from "../src/Errors.ts"
 import * as Framing from "../src/Framing.ts"
 import * as IsolatedWorld from "../src/IsolatedWorld.ts"
 import * as Page from "../src/Page.ts"
@@ -70,6 +70,55 @@ const typeOf = (headers: ReadonlyArray<{ readonly name: string; readonly value: 
 const textOf = (response: Option.Option<Page.HeldResponse>): string =>
   Option.isSome(response) ? Buffer.from(response.value.body).toString("utf8") : ""
 
+/**
+ * Opens the page whose only frame fills it, and its reader of the frame,
+ * whose page sends each command through `hook` first, told the command and
+ * how many of that command came before it since the reader found the
+ * frame's owner, which may send the frame alone on to its next document
+ * (`moveFrame`), served with 404.
+ */
+const fillingFrameHooked = (
+  hook: (
+    method: string,
+    before: number,
+    moveFrame: Effect.Effect<void>
+  ) => Effect.Effect<"pass" | "passThenMove" | "fail">
+) =>
+  Effect.gen(function*() {
+    const server = yield* makeTestServer
+    const page = yield* openPage()
+    const snapshot = yield* Page.observeDocument(page)
+    yield* Page.navigate(page, `${server.origin}/filling-frame-shell`, { maxWait })
+    const { navigation } = yield* Page.readDocument(page, snapshot)
+    const moveFrame = Effect.orDie(Effect.gen(function*() {
+      const frameId = (yield* page.send("Page.getFrameTree")).frameTree.childFrames?.[0]?.frame.id ?? ""
+      yield* page.send("Page.navigate", { url: `${server.origin}/filling-frame-next`, frameId })
+      yield* page.send("Page.getFrameTree").pipe(
+        Effect.repeat({
+          until: ({ frameTree }) => frameTree.childFrames?.[0]?.frame.url === `${server.origin}/filling-frame-next`,
+          schedule: Schedule.spaced("20 millis")
+        }),
+        Effect.timeout("5 seconds")
+      )
+    }))
+    // How many of each command the reader sent since it found the frame's owner, from when it did.
+    let counts: Map<string, number> | undefined
+    const send: Page.Page["send"] = (method, ...args) =>
+      Effect.gen(function*() {
+        const before = counts?.get(method) ?? 0
+        counts?.set(method, before + 1)
+        const action = counts === undefined ? "pass" : yield* hook(method, before, moveFrame)
+        if (method === "DOM.getFrameOwner") counts ??= new Map()
+        if (action === "fail") {
+          return yield* new CdpProtocolError({ method, code: -32000, message: "No node with given id found" })
+        }
+        const answer = yield* page.send(method, ...args)
+        if (action === "passThenMove") yield* moveFrame
+        return answer
+      })
+    return yield* Page.readFillingFrame({ ...page, send }, snapshot, navigation, () => Effect.undefined)
+  })
+
 layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
   it.effect.skipIf(executablePath === undefined)(
     "reads the document of a frame that fills the page, with its own response",
@@ -94,36 +143,54 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
     "reads a filling frame that went on to another document by itself as it was read, its HTML and response of one document",
     () =>
       Effect.gen(function*() {
-        const server = yield* makeTestServer
-        const page = yield* openPage()
-        const snapshot = yield* Page.observeDocument(page)
-        yield* Page.navigate(page, `${server.origin}/filling-frame-shell`, { maxWait })
-        const { navigation } = yield* Page.readDocument(page, snapshot)
-        // The frame alone goes on to its next document once the reader has found it, before it reads its document.
+        // The frame goes on once the reader has found it, before it reads the frame's document.
         let moved = false
-        const moveFrame = Effect.gen(function*() {
-          moved = true
-          const frameId = (yield* page.send("Page.getFrameTree")).frameTree.childFrames?.[0]?.frame.id ?? ""
-          yield* page.send("Page.navigate", { url: `${server.origin}/filling-frame-next`, frameId })
-          yield* page.send("Page.getFrameTree").pipe(
-            Effect.repeat({
-              until: ({ frameTree }) => frameTree.childFrames?.[0]?.frame.url === `${server.origin}/filling-frame-next`,
-              schedule: Schedule.spaced("20 millis")
-            }),
-            Effect.timeout("5 seconds")
-          )
-        })
-        const send: Page.Page["send"] = (method, ...args) =>
-          Effect.flatMap(
-            method === "DOM.getFrameOwner" && !moved ? Effect.orDie(moveFrame) : Effect.void,
-            () => page.send(method, ...args)
-          )
-        const found = yield* Page.readFillingFrame({ ...page, send }, snapshot, navigation, () => Effect.undefined)
+        const found = yield* fillingFrameHooked((method, _before, moveFrame) =>
+          Effect.gen(function*() {
+            if (method !== "DOM.describeNode" || moved) return "pass" as const
+            moved = true
+            yield* moveFrame
+            return "pass" as const
+          })
+        )
         assert.isTrue(moved)
         assert.strictEqual(found._tag, "Read")
         if (found._tag !== "Read") return
         assert.include(found.frame.html, "The frame's next document")
         assert.strictEqual(found.frame.response?.status, 404)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads a filling frame again whose document the browser no longer names once the frame went on as it was read",
+    () =>
+      Effect.gen(function*() {
+        // The frame goes on after its loader is read, and the browser then refuses the old document's node, as it
+        // does once that document has gone.
+        const found = yield* fillingFrameHooked((method, before, moveFrame) =>
+          method === "DOM.getOuterHTML" && before === 0
+            ? Effect.as(moveFrame, "fail" as const)
+            : Effect.succeed("pass" as const)
+        )
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's next document")
+        assert.strictEqual(found.frame.response?.status, 404)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "keeps the response of the filling frame's document read, though the frame went on to another once it was read",
+    () =>
+      Effect.gen(function*() {
+        // Both reads of its loader name the first document; the frame goes on just after the second.
+        const found = yield* fillingFrameHooked((method, before) =>
+          Effect.succeed(method === "Page.getFrameTree" && before === 1 ? "passThenMove" : "pass")
+        )
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's own document")
+        assert.strictEqual(found.frame.response?.status, 403)
       })
   )
 

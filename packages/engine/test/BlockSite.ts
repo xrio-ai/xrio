@@ -397,6 +397,19 @@ export const checkInAFrame = (framePath: string, onPassed: string) =>
 // two seconds, long after the page's own requests have ended.
 const frameCheck = { path: "/check-in-a-frame", body: passingCheckPage(2000) }
 
+/** A page's start, with nothing in its head, whose body is as high as the viewport, with no margin. */
+const fullHeightStart = `<!DOCTYPE html><html style="height: 100%"><head></head><body style="margin: 0; height: 100%">`
+
+/**
+ * A page whose body holds only a frame as large as the page, which shows
+ * `framePath`'s document, with a fallback for a browser without frames that
+ * says the request failed, as a page that serves its refusal in a frame
+ * holds.
+ */
+const fillingFramePage = (framePath: string) =>
+  `${fullHeightStart}<iframe id="main-frame" src="${framePath}" frameborder="0" width="100%" height="100%">The request failed. ` +
+  `Incident number 4412-0907</iframe></body></html>`
+
 // The documents the block site serves for frames alone, by path, each with its status: a refusal that says so, and
 // one served with 403 whose words name no refusal, as a site's refusal in a frame may be, with only an incident's
 // number.
@@ -437,6 +450,20 @@ const frameDocuments: Readonly<Record<string, readonly [number, string]>> = {
       "<title>Sign in</title>"
     )
   ],
+  // A report viewer whose frame shows a preview that, as the page is laid out again, as at a whole page's capture,
+  // replaces itself with the report.
+  "/report-viewer": [200, fillingFramePage("/report-preview-frame")],
+  "/report-preview-frame": [
+    200,
+    page(
+      "<h1>Preview of the yearly report</h1><p>The report is being prepared.</p>" +
+        "<script>addEventListener(\"resize\", () => location.replace(\"/report-frame\"))</script>"
+    )
+  ],
+  "/report-frame": [
+    200,
+    page(`<h1>The yearly report</h1><p>${"Sales grew in every region, and most of all in the north. ".repeat(8)}</p>`)
+  ],
   // A site's own sign-in page for one of its tenants, served as it is asked for, which a portal shows in its frame.
   "/sign-in?tenant=robot": [
     200,
@@ -462,19 +489,6 @@ const helpViewerPage = (frameHead = "") =>
       "Put the printer on a flat table near the socket, take off the orange tape and open the paper tray. ".repeat(4)
     }</p><p><a href="guide.html">Read the whole guide</a></p>`).replaceAll("&", "&amp;").replaceAll("\"", "&quot;")
   }" style="display: block; width: 100%; height: 100%; border: 0"></iframe></body></html>`
-
-/** A page's start, with nothing in its head, whose body is as high as the viewport, with no margin. */
-const fullHeightStart = `<!DOCTYPE html><html style="height: 100%"><head></head><body style="margin: 0; height: 100%">`
-
-/**
- * A page whose body holds only a frame as large as the page, which shows
- * `framePath`'s document, with a fallback for a browser without frames that
- * says the request failed, as a page that serves its refusal in a frame
- * holds.
- */
-const fillingFramePage = (framePath: string) =>
-  `${fullHeightStart}<iframe id="main-frame" src="${framePath}" frameborder="0" width="100%" height="100%">The request failed. ` +
-  `Incident number 4412-0907</iframe></body></html>`
 
 /**
  * The same with the frame's document on another site, localhost beside the
@@ -1103,6 +1117,56 @@ export const blockPages: ReadonlyArray<BlockPage> = [
       "a portal whose body holds only a frame as large as the page, its own sign-in page, which names its tenant, Robot, in its own address",
     expected: { _tag: "Result", status: 200, verdict: "ok" },
     answer: (response) => send(response, 200, fillingFramePage("/sign-in"))
+  },
+  {
+    path: "/frame-slotted-into-a-transparent-box",
+    about:
+      "a page whose body holds only a component, whose frame as large as the page its shadow root shows through a slot in a transparent box, whose document refuses the page with 403",
+    expected: { _tag: "Result", status: 200, verdict: "empty" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        `${fullHeightStart}<page-viewer style="display: block; height: 100%"><template shadowrootmode="open">` +
+          `<div style="height: 100%; opacity: 0"><slot></slot></div></template><iframe src="/refusal-frame" ` +
+          `style="display: block; width: 100%; height: 100%; border: 0"></iframe></page-viewer></body></html>`
+      )
+  },
+  {
+    path: "/refused-in-a-frame-under-an-invisible-splash",
+    about:
+      "a page whose body holds only a frame as large as the page, whose document refuses the page with 403, under a transparent splash that takes no pointer events",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        `${fullHeightStart}<iframe src="/refusal-frame" style="display: block; width: 100%; height: 100%; ` +
+          `border: 0"></iframe><div style="position: fixed; inset: 0; background: white; opacity: 0; ` +
+          `pointer-events: none"></div></body></html>`
+      )
+  },
+  {
+    path: "/portal-srcdoc?tenant=robot",
+    about:
+      "a portal for a tenant named Robot whose body holds only a frame as large as the page, its sign-in form written with srcdoc, with a fallback src the browser does not show",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        `${fullHeightStart}<iframe src="/legacy-login" srcdoc="<h1>Sign in to Robot Works</h1><form>` +
+          `<input name=&quot;user&quot;><input name=&quot;password&quot; type=&quot;password&quot;>` +
+          `<button>Sign in</button></form>" style="display: block; width: 100%; height: 100%; border: 0">` +
+          `</iframe></body></html>`
+      )
+  },
+  {
+    path: "/help-viewer-at-a-fragment",
+    about:
+      "a help page whose body holds only a frame as large as the page, written with srcdoc, that goes to a fragment of its own",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, helpViewerPage("<script>location.hash = \"install\"</script>"))
   },
   {
     path: "/portal",

@@ -249,6 +249,24 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.notInclude(markdown, "The request failed.")
         }))
 
+      it.effect("draws again a page whose filling frame went on to another document as it was drawn, its Formats and image of that one", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeBlockSite
+          // The whole page's capture lays it out again, at which the frame's preview replaces itself with the report.
+          const { data } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/report-viewer`,
+              timeoutMs: 15_000 * timeScale,
+              screenshot: { area: "page" },
+              retryRules: { maxAttempts: 1 }
+            })
+          )
+          assert.include(data.markdown ?? "", "Sales grew in every region")
+          assert.notInclude(data.markdown ?? "", "Preview of the yearly report")
+          assert.isString(data.screenshot)
+        }))
+
       it.effect("reads a redirect to a sign-in page a site sends its visitor to as a bot as blocked in http too, and an ordinary one as the site's", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
