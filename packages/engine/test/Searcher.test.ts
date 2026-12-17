@@ -3264,6 +3264,43 @@ describe("A Search's first page read without a browser", () => {
         assert.strictEqual(requests.length, 2)
       })))
 
+    it.effect("keeps a count for each language a Search's page is asked in, from one exit", () =>
+      Effect.scoped(Effect.gen(function*() {
+        const shown = yield* exitIn(france)
+        let gardens = true
+        const { requests, searcher, site } = yield* searcherTopicOn(() => gardens, () => shown)
+        const english = search({ language: Schema.decodeSync(SearchLanguage)("en-GB") })
+        // One rejected in the exit's language and one in English: neither is held.
+        yield* searcher.search(search())
+        yield* searcher.search(english)
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 3)
+        // The exit's language is now held, and English, asked of the same exit, is not.
+        gardens = false
+        yield* searcher.search(search())
+        yield* searcher.search(english)
+        assert.strictEqual(site.asked.length, 4)
+        assert.strictEqual(requests.length, 4)
+      })))
+
+    it.effect("counts no page that comes back while its market is held toward the next hold", () =>
+      Effect.scoped(Effect.gen(function*() {
+        let shown = yield* exitIn(france)
+        const { requests, searcher, site } = yield* searcherTopicOn(() => true, () => shown)
+        // Three asked at once: the second to come back holds the market, and the third comes back while it is held.
+        yield* Effect.all([searcher.search(search()), searcher.search(search()), searcher.search(search())], {
+          concurrency: "unbounded"
+        })
+        assert.strictEqual(site.asked.length, 3)
+        yield* TestClock.adjust(Searcher.directHeldForMs)
+        shown = yield* exitIn(france)
+        // Past the hold, one rejection is not two in a row.
+        yield* searcher.search(search())
+        yield* searcher.search(search())
+        assert.strictEqual(site.asked.length, 5)
+        assert.strictEqual(requests.length, 5)
+      })))
+
     it.effect("leaves another market's first pages to the client", () =>
       Effect.scoped(Effect.gen(function*() {
         let shown = yield* exitIn(france)

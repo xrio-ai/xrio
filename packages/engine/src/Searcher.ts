@@ -66,8 +66,8 @@ import * as Verdict from "./Verdict.ts"
 export const directHeldForMs = 10 * 60_000
 
 /**
- * How many pages read without a browser for one market, the exit's language
- * and country its URL carries, the Searcher's own reading rejects in a row as
+ * How many pages read without a browser for one market, the language and
+ * country their URL carries, the Searcher's own reading rejects in a row as
  * not about the query (`offTopic`, `decoys`) before that market's first pages
  * are asked for in a Session for `directHeldForMs`: as measured, in some
  * markets the backend answers that request with results about something else
@@ -422,10 +422,13 @@ export interface DirectPages {
 }
 
 /**
- * The market of a page read without a browser for `exit`: the language and
- * country its URL carries, as `ReadsWithoutBrowser.pageUrl` writes them.
+ * The market of `query`'s page read without a browser from `exit`: the
+ * language and country its URL carries, as `ReadsWithoutBrowser.pageUrl`
+ * writes them, the Search's own where it names them and otherwise the
+ * exit's.
  */
-const marketOf = (exit: SessionPool.SeenExit) => `${exit.languages[0] ?? ""} ${exit.country ?? ""}`
+const marketOf = (query: PageQuery, exit: SessionPool.SeenExit) =>
+  `${query.language ?? exit.languages[0] ?? ""} ${query.country ?? exit.country ?? ""}`
 
 const isResultUrl = Schema.is(SearchResult.fields.url)
 
@@ -1056,16 +1059,16 @@ export const make = Effect.fn("Searcher.make")(function*(
    * nothing, or shows neither results nor that; with, for a page the site
    * refused, its refusal, which the Search ends with when the Site's limits
    * then hold the page in a Session past its time, as for a page as sent
-   * that the site refused. It is asked for at `url`, which carries the
-   * exit's language and country; a page the site never answered on the
-   * network leaves the exit to be learned again (`exitForgottenAt`), since
-   * the network that moved may have moved the exit. A page that is no
-   * results page, as a check the site asks a client to
-   * pass, keeps every Search's first page in a Session for
-   * `directHeldForMs` (`directHeld`); `marketHeldAfter` pages in a row of
-   * `market`, the exit's language and country, not about their queries keep
-   * that market's for as long (`marketHeld`), and a page read keeps its count
-   * from growing.
+   * that the site refused. It is asked for at `url`, which carries the exit's
+   * language and country; a page the site never answered on the network
+   * leaves the exit to be learned again (`exitForgottenAt`), since the
+   * network that moved may have moved the exit. A page that is no results
+   * page, as a check the site asks a client to pass, keeps every Search's
+   * first page in a Session for `directHeldForMs` (`directHeld`);
+   * `marketHeldAfter` pages in a row of `market`, the language and country
+   * its URL carries, not about their queries keep that market's for as long
+   * (`marketHeld`); a page read clean starts its count again, and one that
+   * comes back while its market is held counts toward no later hold.
    */
   const readDirect = Effect.fn("Searcher.readDirect")(function*(
     { read, rates }: DirectPages,
@@ -1130,7 +1133,11 @@ export const make = Effect.fn("Searcher.make")(function*(
       )
         .pipe(Effect.annotateLogs({ backend: backend.name, forMs: directHeldForMs }))
     }
-    if (page?._tag === "Degraded" && (page.reason === "offTopic" || page.reason === "decoys")) {
+    // One asked before its market was held, and come back since, counts toward no later hold.
+    if (
+      page?._tag === "Degraded" && (page.reason === "offTopic" || page.reason === "decoys") &&
+      !(yield* marketHeld(market))
+    ) {
       const rejected = (marketRejections.get(market) ?? 0) + 1
       // The count starts again once the market is held, so that one still rejected after its hold is held again
       // after as many pages.
@@ -1139,7 +1146,7 @@ export const make = Effect.fn("Searcher.make")(function*(
         marketRejections.delete(market)
         marketHeldUntil.set(market, Monotonic.after(yield* Monotonic.now, directHeldForMs))
         yield* Effect.logInfo(
-          "Results pages read without a browser for the exit's market were not about their queries, so its first pages go in a Session a while"
+          "Results pages read without a browser in one language and country were not about their queries, so first pages in them go in a Session a while"
         ).pipe(Effect.annotateLogs({ backend: backend.name, rejected, forMs: directHeldForMs }))
       }
     }
@@ -1273,7 +1280,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     // Direct Session cannot give it, and no language but English, which the
     // client asks in, the backend reads the page for the query so, no page
     // that was no results page holds the client back (`directHeld`), nor
-    // pages of the exit's market not about their queries (`marketHeld`), and a
+    // pages of its market not about their queries (`marketHeld`), and a
     // Session has shown the exit whose language and country its URL carries:
     // until one has, the page is asked for in a Session, so that none is
     // asked for in a language and a country guessed.
@@ -1285,7 +1292,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     const exit = reads === undefined || direct === undefined || (yield* directHeld)
       ? undefined
       : yield* knownExit(direct)
-    const market = exit === undefined ? undefined : marketOf(exit)
+    const market = exit === undefined ? undefined : marketOf(query, exit)
     const directUrl = reads === undefined || exit === undefined || market === undefined || (yield* marketHeld(market))
       ? undefined
       : yield* Schema.decodeEffect(HttpUrl)(reads.pageUrl(query, exit).href).pipe(Effect.option)

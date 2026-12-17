@@ -118,10 +118,10 @@ const SearchQuery = Schema.String.check(
  * in the same Search; one that holds fewer results than the Search wants is
  * asked for as a browser builds it. After a page it reads that is no
  * results page, as a check the site asks a client to pass, every Search's
- * first page is asked for in a Session for ten minutes; after two in a row
- * for the exit's language and country whose results are not about their
- * queries, every first page in that language and country is. A Search
- * answered so has no sitelinks, on any query, may lack the questions people
+ * first page is asked for in a Session for ten minutes; after two in a row in
+ * one language and country whose results are not about their queries, every
+ * first page in that language and country is. A Search whose first page the
+ * client read has no sitelinks, on any query, may lack the questions people
  * also ask, has, on a query the classifier doesn't recognize as an answer-box
  * kind, no answer box, as for a weather query in another language, such as
  * `météo Paris`, and its related searches may be absent or empty: the page
