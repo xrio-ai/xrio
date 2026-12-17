@@ -477,3 +477,18 @@ export const articleWithFoldedGallery = article.replace(
 /** The front page with its header's cookie notice, the page's header given `attributes`. */
 export const storeFrontUnderHeaderNoticeWithHeaderAttributes = (attributes: string) =>
   storeFrontUnderHeaderNotice.replace("<header>", `<header ${attributes}>`)
+
+/**
+ * An article of six paragraphs whose page header repeats its first four as
+ * a teaser. Readability picks the article; the header's copies of its
+ * paragraphs are no part of it.
+ */
+export const articleUnderHeaderTeaser = (() => {
+  const notes = (count: number) =>
+    Array.from({ length: count }, (_, index) => paragraph(`Shore note ${index} on the tides.`)).join("\n")
+  return `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<header><nav><a href="/">Home</a></nav><div>${notes(4)}</div></header>
+<article>${notes(6)}</article>
+<footer>Copyright Coastal Notes.</footer>
+</body></html>`
+})()

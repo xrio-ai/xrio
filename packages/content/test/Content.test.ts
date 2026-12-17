@@ -1184,6 +1184,20 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("keeps an article whose page header repeats most of its paragraphs, its own text its own", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.articleUnderHeaderTeaser, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Shore note 5 on the tides", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Copyright Coastal Notes", `${mode} ${format}`)
+        }
+      }
+    }))
+
   it.effect("reads a page header's role as a browser does, by defined names and the presentational conflict rule", () =>
     Effect.gen(function*() {
       const headers = [
