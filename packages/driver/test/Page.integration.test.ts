@@ -91,6 +91,43 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "reads a filling frame that went on to another document by itself as it was read, its HTML and response of one document",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const snapshot = yield* Page.observeDocument(page)
+        yield* Page.navigate(page, `${server.origin}/filling-frame-shell`, { maxWait })
+        const { navigation } = yield* Page.readDocument(page, snapshot)
+        // The frame alone goes on to its next document once the reader has found it, before it reads its document.
+        let moved = false
+        const moveFrame = Effect.gen(function*() {
+          moved = true
+          const frameId = (yield* page.send("Page.getFrameTree")).frameTree.childFrames?.[0]?.frame.id ?? ""
+          yield* page.send("Page.navigate", { url: `${server.origin}/filling-frame-next`, frameId })
+          yield* page.send("Page.getFrameTree").pipe(
+            Effect.repeat({
+              until: ({ frameTree }) => frameTree.childFrames?.[0]?.frame.url === `${server.origin}/filling-frame-next`,
+              schedule: Schedule.spaced("20 millis")
+            }),
+            Effect.timeout("5 seconds")
+          )
+        })
+        const send: Page.Page["send"] = (method, ...args) =>
+          Effect.flatMap(
+            method === "DOM.getFrameOwner" && !moved ? Effect.orDie(moveFrame) : Effect.void,
+            () => page.send(method, ...args)
+          )
+        const found = yield* Page.readFillingFrame({ ...page, send }, snapshot, navigation, () => Effect.undefined)
+        assert.isTrue(moved)
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's next document")
+        assert.strictEqual(found.frame.response?.status, 404)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "reads a page that went on to another document while its filling frame was read as moved on",
     () =>
       Effect.gen(function*() {

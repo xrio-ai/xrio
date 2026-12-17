@@ -3696,20 +3696,23 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * out, the sizes at which it draws the elements named for a CAPTCHA, of
    * those drawn at least as large as the Verdict reads (`captchasDrawn`), and
    * gives it as inspected, to render from the same parse while the scope
-   * stays open.
+   * stays open. The Verdict reads the page at `judgedAt` when given, the
+   * address its document was brought from, where that is not `source.url`,
+   * as for a frame's document that renamed itself.
    */
   const inspect = Effect.fn("Fetcher.inspect")(function*(
     source: Content.Source,
     askedFor: string | undefined,
     response: Pick<Protocol.Network.Response, "status" | "headers">,
     mode: ResolvedMode,
-    captchasDrawn: ReadonlyArray<Page.DrawnSize>
+    captchasDrawn: ReadonlyArray<Page.DrawnSize>,
+    judgedAt: string = source.url
   ) {
     const refreshHeader = headerOf(response.headers, "refresh")
     const inspected = yield* content.inspect(source, { mode })
     const verdict = Verdict.judge({
       _tag: "Loaded",
-      url: source.url,
+      url: judgedAt,
       askedFor,
       status: response.status,
       signals: inspected.signals,
@@ -3737,16 +3740,24 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * that fills the viewport (`Page.readFillingFrame`) shows its reader the
    * frame's document, so that document is judged and rendered in its place:
    * - at its own address, or, for a frame a script wrote or a `srcdoc`, at
-   *   its base URL, the page's, against which its links are read;
+   *   the page's base URL, against which a browser reads its links and its
+   *   own `<base>`;
    * - with its own response's status and headers when the page's network
    *   reported them, and the page's otherwise; but with the page's when the
    *   page's status refuses it (`Verdict.refusesBy`) and the frame's does
    *   not, as a refusal does that shows its notice in a frame;
-   * - as asked for at its owner element's `src`, so that only a frame the
-   *   site led on from there, by a redirect or by replacing it, is read as
-   *   one the site sent its visitor to (`Verdict.Attempt`'s `askedFor`); a
-   *   frame with no `src`, or once the caller's input has begun, as asked
-   *   for nowhere.
+   * - as asked for at its owner element's `src`, and at the address its
+   *   document was brought from, its response's, whatever address it has
+   *   given itself since, so that only a frame the site led on from there, by
+   *   a redirect or by replacing it, is read as one the site sent its visitor
+   *   to (`Verdict.Attempt`'s `askedFor`); a frame with no `src`, or once the
+   *   caller's input has begun, as asked for nowhere;
+   * - and, when the page's status refuses it and its own document is a
+   *   block, as that block, unless the frame's is one too: a page the site
+   *   refused stays refused, however long the notice its frame shows, the
+   *   frame's document then rendered for the refused page. A page served
+   *   otherwise that is a block only by what its frame's fallback says, which
+   *   no reader sees, is not kept so.
    *
    * A page that went on to another document while its frame was read is read
    * again, up to `fillingFrameReads` times, after which the document read
@@ -3803,13 +3814,25 @@ export const make = Effect.fn("Fetcher.make")(function*(
           if (found._tag === "MovedOn") return reads < fillingFrameReads ? undefined : read
           if (found._tag === "None") return read
           const { frame } = found
-          const shown = {
-            html: frame.html,
-            url: webUrlOf(frame.url) ?? webUrlOf(frame.baseUrl ?? "") ?? navigation.url
-          }
+          // Its links read as the browser reads them: against its own address, or, for one a script wrote or a
+          // `srcdoc`, against the page's base, with its own `<base>` read against that as Content reads it.
+          const shownAt = webUrlOf(frame.url)
+          const shown = { html: frame.html, url: shownAt ?? webUrlOf(frame.parentBaseUrl ?? "") ?? navigation.url }
           const own = frame.response ?? response
           const judgedBy = Verdict.refusesBy(response.status) && !Verdict.refusesBy(own.status) ? response : own
-          return yield* inspect(shown, inputHasBegun ? undefined : frame.requested, judgedBy, "headless", drawnSizes)
+          const framed = yield* inspect(
+            shown,
+            inputHasBegun ? undefined : frame.requested,
+            judgedBy,
+            "headless",
+            drawnSizes,
+            // Where its document was brought from, whatever address it has given itself since.
+            shownAt === undefined ? shown.url : webUrlOf(frame.response?.url ?? "") ?? shownAt
+          )
+          // A page the site refused with its status stays a block though its frame, which shows the refusal, is no
+          // block by itself. Not a page that is a block by what its fallback alone says, which no reader sees.
+          const refused = Verdict.refusesBy(response.status) && isBlock(read.verdict)
+          return refused && !isBlock(framed.verdict) ? { ...framed, verdict: read.verdict } : framed
         })
         const judgedNow = yield* keep(judgedRead)
         if (judgedNow !== undefined) return { navigation, response, pdf, drawnSizes, ...judgedNow }

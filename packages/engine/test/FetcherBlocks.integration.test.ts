@@ -239,6 +239,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.strictEqual(meta.verdict, "ok")
           assert.include(data.markdown ?? "", "Setting up the printer")
           assert.include(data.markdown ?? "", `(${origin}/help/guide.html)`)
+          // And with a relative base of its own, which the browser reads against the page's once.
+          const based = yield* fetched("/help-viewer-with-a-base", false)
+          assert.include(based.data.markdown ?? "", `(${origin}/help/assets/guide.html)`)
           // A refusal in a frame, whose page holds only the frame's fallback.
           const refused = yield* Effect.flip(fetched("/refused-in-a-frame", true))
           const markdown = refused._tag === "Blocked" ? refused.page?.markdown ?? "" : refused.message

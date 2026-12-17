@@ -917,6 +917,8 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
       )
     case "/filling-frame":
       return send(response, 403, "<p id=\"marker\">The frame's own document</p>")
+    case "/filling-frame-next":
+      return send(response, 404, "<p id=\"marker\">The frame's next document</p>")
     case "/filling-frame-article":
       return send(response, 200, "<h1>The article the shell held</h1>")
     case "/input-scrolling":
