@@ -132,14 +132,15 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
   /**
    * How long a `wait` lasts when an action after it in its rule can still
    * run, so that the rest of the request's time is left for that action, and
-   * how long a wait on an `empty` page lasts whatever follows it, so that a
-   * page that stays blank never takes the request's whole time. Any other
-   * `wait` that nothing could follow lasts until the time the request gives
-   * the page runs out.
+   * how long a wait on an `empty` page lasts at most whatever follows it.
+   * Every wait ends by the time the request gives the page, so one may last
+   * less, and a `waitMs` as long as that time leaves no time for anything
+   * after the wait. Any other `wait` that nothing could follow lasts until
+   * the time the request gives the page runs out.
    */
   waitMs: described(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })),
-    "How long a wait lasts, in milliseconds, when an action after it in its rule can still run, and a wait on an empty page always",
+    "How long a wait lasts, in milliseconds, when an action after it in its rule can still run, and a wait on an empty page at most whatever follows it; every wait ends by the time the request gives the page",
     { default: waitMsByDefault }
   ).pipe(
     Schema.withDecodingDefault(Effect.succeed(waitMsByDefault)),
@@ -176,9 +177,11 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * request's own rule, any other, is followed there as it orders, `wait`
    * apart, which runs only in a browser Mode. In a browser Mode, each of
    * `new-session` and `new-exit` runs after an `empty` page only when no
-   * attempt before it in the same Mode took it, so that a page that stays
-   * blank costs at most two waits, as the request's time and attempts allow,
-   * never the request's whole time. An empty
+   * attempt before it in the same Mode took it. So under this default rule,
+   * a page that stays blank costs at most two waits, as the request's time
+   * and attempts allow, each of at most `waitMs` and within what is left of
+   * the page's time; a request's own rule can take more, one for each
+   * action that begins a new attempt. An empty
    * document a browser shows that is no HTML page, such as an image, takes
    * no action, as a PDF with no text does. A response in
    * `http` Mode that is no page, such as an image, counts as `empty`, or as

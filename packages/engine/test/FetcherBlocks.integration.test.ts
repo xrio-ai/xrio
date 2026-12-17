@@ -886,6 +886,21 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual(waits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "cleared"]])
         }))
 
+      it.effect("waits on a check that a page met during its Screenshot goes on to, after its wait as empty", () =>
+        Effect.gen(function*() {
+          const { value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/screenshot-moves-to-blank-then-check", {
+              screenshot: { area: "page" },
+              retryRules: { maxAttempts: 1 }
+            })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+          assert.include(data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual(waits.map(({ outcome }) => outcome), ["cleared", "cleared"])
+          assert.strictEqual(waits[0]?.["verdict"], "empty")
+          assert.notStrictEqual(waits[1]?.["verdict"], "empty")
+        }))
+
       it.effect("follows a request's own empty rule in http, as a default rule it leaves to escalate alone", () =>
         Effect.gen(function*() {
           const own = yield* fetchPath("/blank", {

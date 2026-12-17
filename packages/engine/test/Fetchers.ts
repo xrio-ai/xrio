@@ -211,6 +211,15 @@ export const site = makeTextSite({
       "<script>addEventListener(\"load\", () => setTimeout(() => { const end = Date.now() + 12000; while (Date.now() < end) {} }, 2000))</script>"
     )
   ),
+  // A page 3,000 CSS pixels tall that goes on, at the `resize` event a whole-page capture fires, to the blank page
+  // below, which goes on to a check.
+  "/screenshot-moves-to-blank-then-check": html(
+    200,
+    tallPage(3_000).replace(
+      "<title>Tall</title>",
+      "<title>First</title><script>addEventListener('resize', () => location.replace('/blank-then-check'))</script>"
+    )
+  ),
   // A blank page that goes on, 3 s after it loads, to a check that passes 1 s later and leads to an article.
   "/blank-then-check": html(
     200,

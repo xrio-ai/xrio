@@ -558,7 +558,8 @@ describe("Searcher", () => {
       assert.strictEqual(others.length, 0)
       assert.strictEqual(request?.mode, "http")
       // No retry in `http` Mode for a block of any kind: a browser builds the page the site refused instead.
-      assert.deepInclude(request?.retryRules, { challenge: [], blocked: [], captcha: [] })
+      // And an empty page is escalated alone, with no wait nor new Session, whose time is the next backend's.
+      assert.deepInclude(request?.retryRules, { challenge: [], blocked: [], captcha: [], empty: ["escalate"] })
       assert.strictEqual(request?.maxAgeMs, 0)
       assert.strictEqual(request?.country, country)
       assert.deepStrictEqual(request?.formats, ["rawHtml"])
@@ -605,7 +606,7 @@ describe("Searcher", () => {
       const built = [...requests, ...duckDuckGo].filter((request) => request.mode !== "http")
       assert.lengthOf(built, 3)
       for (const request of built) {
-        assert.deepInclude(request.retryRules, { challenge: [], blocked: [], captcha: [] })
+        assert.deepInclude(request.retryRules, { challenge: [], blocked: [], captcha: [], empty: ["escalate"] })
       }
     }))
 
