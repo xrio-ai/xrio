@@ -177,6 +177,22 @@ export interface ReadsWithoutBrowser {
    * those parts, or `undefined` while they may still come.
    */
   readonly readEnd: (html: string) => number | undefined
+  /**
+   * The page's URL for `query` from a client that asks in US English: the
+   * exit's language and country, `exit`, written as the engine's own
+   * settings write them, but where the Search names its own, which the
+   * page's URL gives as it gives any Search's.
+   */
+  readonly pageUrl: (query: PageQuery, exit: ExitSettings) => URL
+}
+
+/**
+ * What a Session on the Engine's exit presents: its languages, the first
+ * the one it prefers, and the exit's country, when it is known.
+ */
+export interface ExitSettings {
+  readonly languages: ReadonlyArray<string>
+  readonly country: CountryCode | undefined
 }
 
 /** The parts of a {@link SearchBackend} but whether its page is read as the server sends it. */

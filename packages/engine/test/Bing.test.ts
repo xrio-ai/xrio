@@ -399,6 +399,38 @@ describe("The Bing backend's page read without a browser", () => {
     })
   })
 
+  it("writes the exit's language and country in the page's URL as the engine's settings, a Search's own in their place", () => {
+    const france = { languages: ["fr-FR", "fr", "en-US", "en"], country: Schema.decodeSync(CountryCode)("FR") }
+    const settings = (
+      url: URL
+    ) => [url.searchParams.get("setlang"), url.searchParams.get("cc"), url.searchParams.get("mkt")]
+    assert.deepStrictEqual(settings(withoutBrowser.pageUrl({ query: "night trains", page: 0 }, france)), [
+      "fr",
+      "FR",
+      null
+    ])
+    assert.deepStrictEqual(
+      settings(
+        withoutBrowser.pageUrl(
+          { query: "night trains", page: 0, language: Schema.decodeSync(SearchLanguage)("en-GB") },
+          france
+        )
+      ),
+      ["en-GB", "FR", null]
+    )
+    // An exit in no known country gives its language alone.
+    assert.deepStrictEqual(
+      settings(
+        withoutBrowser.pageUrl({ query: "night trains", page: 0 }, { languages: ["en-US", "en"], country: undefined })
+      ),
+      ["en", null, null]
+    )
+    assert.strictEqual(
+      withoutBrowser.pageUrl({ query: "night trains", page: 0 }, france).searchParams.get("q"),
+      "night trains"
+    )
+  })
+
   it("reads no end in a page whose results list has not ended", () => {
     const html = bingPage(onTopic(10))
     const end = html.indexOf("</ol>", html.indexOf("id=\"b_results\""))

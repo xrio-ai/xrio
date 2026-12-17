@@ -25,10 +25,8 @@ export class PageClientFailed extends Schema.TaggedError<PageClientFailed>()("Pa
   bytes: Schema.Int
 }) {}
 
-/** One page asked for: the languages to ask in, where its reading may stop, and when it must end. */
+/** One page asked for: where its reading may stop, and when it must end. */
 export interface PageAsk {
-  /** The `accept-language` to send, as a Session would. */
-  readonly acceptLanguage: string
   /** The offset just past the parts of `html`, the page so far, that are read, or `undefined` while they may still come. */
   readonly readEnd: (html: string) => number | undefined
   /** When the page's reading must end, on the monotonic clock. */
@@ -63,9 +61,9 @@ export interface ClientPage {
  * - connects only to addresses the Guard allows, its name resolved once and
  *   checked, as a Direct Session's connections are;
  * - sends one plain set of headers, a desktop Chrome's `user-agent` of the
- *   installed browser's version, any type accepted, gzip and the
- *   `accept-language` its caller gives, and no client hints, `sec-fetch-*` or
- *   cookie: what the server sends back of state is thrown away. Its handshake
+ *   installed browser's version, any type accepted, gzip and US English, and
+ *   no client hints, `sec-fetch-*` or cookie, so that the page's language and
+ *   market come from its URL alone, as its caller writes them: what the server sends back of state is thrown away. Its handshake
  *   and its HTTP/2 settings are Node's, not Chrome's, which a site can tell;
  * - reads a response of 200 alone, as it streams, decoded, until the page's
  *   `readEnd` says the rest is not read, and then cancels the stream, so
@@ -107,6 +105,13 @@ const userAgentOf = (browserVersion: string) =>
 
 /** The operating system the client's `user-agent` presents, as a page's `meta` names a Session's. */
 export const presents: PersonaOs = "windows"
+
+/**
+ * The languages the client asks in: US English, whatever the exit. As
+ * measured from an exit in France, a client of these headers asking in
+ * French got the engine's challenge on every page.
+ */
+const acceptLanguage = "en-US,en;q=0.9"
 
 const failed = (reason: string) => new PageClientFailed({ reason, unanswered: false, bytes: 0 })
 
@@ -243,7 +248,7 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
   )
 
   /** The response's headers to `url`'s page on `connection`, or why none came. */
-  const responseOf = (connection: Connection, url: URL, acceptLanguage: string) =>
+  const responseOf = (connection: Connection, url: URL) =>
     Effect.callback<
       { readonly stream: ClientHttp2Stream; readonly status: number; readonly headers: Record<string, unknown> },
       PageClientFailed
@@ -288,11 +293,11 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
     url: URL,
     turn: Turn,
     connection: Connection,
-    { acceptLanguage, readEnd }: PageAsk,
+    { readEnd }: PageAsk,
     sent: Sent
   ) {
     sent.dispatched = true
-    const response = yield* responseOf(connection, url, acceptLanguage).pipe(
+    const response = yield* responseOf(connection, url).pipe(
       Effect.tapError(() => turn.answered({ _tag: "NoResponse" }))
     )
     sent.headers = true

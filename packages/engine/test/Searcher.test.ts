@@ -1,20 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import type { Page as DriverPage } from "@xrio-ai/driver"
-import {
-  Arbitrary,
-  Clock,
-  Deferred,
-  Effect,
-  Fiber,
-  Layer,
-  Logger,
-  References,
-  Result,
-  Schema,
-  Scope,
-  Tracer
-} from "effect"
+import { Arbitrary, Clock, Effect, Fiber, Layer, Logger, References, Result, Schema, Scope, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { constants } from "node:http2"
 import { gzipSync } from "node:zlib"
@@ -39,7 +26,6 @@ import {
   Timeout,
   type Verdict
 } from "xrio-contract"
-import * as ExitLanguages from "../src/ExitLanguages.ts"
 import type { FetchError, FetchOptions, HeldPageOptions, RefusedPageOptions } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Monotonic from "../src/Monotonic.ts"
@@ -48,6 +34,7 @@ import * as Politeness from "../src/Politeness.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
 import { exitLanguages } from "../src/SessionLanguages.ts"
+import type { SeenExit } from "../src/SessionPool.ts"
 import type { Session } from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
@@ -2853,8 +2840,9 @@ describe("Searcher with a Session taken for its page as sent", () => {
 /**
  * A site over HTTP/2 at 127.0.0.1 that answers each request with the page
  * `answer` gives, gzipped, and the Engine's own client asking it in place of
- * the backend's origin, as `Searcher.DirectPages`, its exit's languages
- * learned by `learn` and its Site's limits `limits`; with each request the
+ * the backend's origin, as `Searcher.DirectPages`, the exit as `exit` gives
+ * it, as the Session Pool shows it, and its Site's limits `limits`; with each
+ * request the
  * site received, the client's Site limits and the site's Site.
  */
 const directSite = (
@@ -2863,7 +2851,7 @@ const directSite = (
     readonly body: string
     readonly headers?: Readonly<Record<string, string>>
   },
-  learn: Effect.Effect<ExitLanguages.Learned> = Effect.succeed({ _tag: "Learned", languages: ["en-US", "en"] }),
+  exit: Effect.Effect<SeenExit | undefined> = exitIn(undefined),
   limits: Politeness.SiteLimitsSettings = {}
 ) =>
   Effect.gen(function*() {
@@ -2888,7 +2876,7 @@ const directSite = (
         const page = new URL(url)
         return client.read(Schema.decodeSync(HttpUrl)(`${site.origin}${page.pathname}${page.search}`), ask)
       },
-      languages: yield* ExitLanguages.make(learn),
+      exit,
       rates: {}
     }
     return { asked: site.asked, direct, politeness, site: Site.of(Schema.decodeSync(HttpUrl)(site.origin)) }
@@ -2896,8 +2884,9 @@ const directSite = (
 
 const ok = (page: Page) => () => ({ status: 200, body: bingPage(page) })
 
-/** A pool's `fresh` that no test asks: no Session is made until a Search asks for the exit's languages. */
-const noSession = () => Effect.die("no Session is made")
+/** An exit as a Session made just now showed it, in `country`, or in none known. */
+const exitIn = (country: CountryCode | undefined): Effect.Effect<SeenExit> =>
+  Effect.map(Monotonic.now, (at) => ({ languages: exitLanguages(country), country, at }))
 
 describe("A Search's first page read without a browser", () => {
   it.live("answers from the page the Engine's own client read, on one connection kept across Searches, in no Session", () =>
@@ -2929,7 +2918,8 @@ describe("A Search's first page read without a browser", () => {
       assert.strictEqual(second.meta.pages[0].session.id, connection)
       assert.deepStrictEqual(site.asked.map((asked) => asked.connection), [1, 1])
       const url = backends.bing.pageUrl({ query: "night trains", page: 0 })
-      assert.strictEqual(site.asked[0]?.path, `${url.pathname}${url.search}`)
+      // The backend's own URL, with the exit's language: an exit in no known country has no country to give.
+      assert.strictEqual(site.asked[0]?.path, `${url.pathname}${url.search}&setlang=en`)
       assert.strictEqual(first.meta.cost.browserMs, 0)
       assert.isAbove(first.meta.cost.bytes, 0)
       assert.isTrue(Schema.is(SearchResponse)(first))
@@ -2989,66 +2979,92 @@ describe("A Search's first page read without a browser", () => {
       }))
   )
 
-  it.live("asks for the page in the languages a Session on the exit presents, a language asked for going in its URL", () =>
+  it.live("asks in US English, with the exit's language and country in the page's URL, the Search's own first", () =>
     Effect.scoped(Effect.gen(function*() {
-      const germany = Schema.decodeSync(CountryCode)("DE")
-      const site = yield* directSite(
-        ok({ results: results(10) }),
-        Effect.succeed({ _tag: "Learned", languages: exitLanguages(germany) })
-      )
+      const site = yield* directSite(ok({ results: results(10) }), exitIn(Schema.decodeSync(CountryCode)("FR")))
       const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
       yield* searcher.search(search())
-      yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("fr") }))
+      yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("en-GB") }))
       assert.strictEqual(requests.length, 0)
       assert.deepStrictEqual(site.asked.map((asked) => asked.headers["accept-language"]), [
-        "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
-        "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"
+        "en-US,en;q=0.9",
+        "en-US,en;q=0.9"
       ])
-      assert.strictEqual(new URLSearchParams(site.asked[1]?.path.split("?")[1]).get("setlang"), "fr")
+      const settings = site.asked.map((asked) => {
+        const query = new URLSearchParams(asked.path.split("?")[1])
+        return [query.get("setlang"), query.get("cc"), query.get("mkt")]
+      })
+      // The exit's, as the engine's own settings write them, and a language the Search names in its place.
+      assert.deepStrictEqual(settings, [["fr", "FR", null], ["en-GB", "FR", null]])
     })))
 
-  it.live("asks for the page in a Session until a check of the exit has learned its languages, which waits for none", () =>
+  it.live("asks for the page of a Search in another language than English in a Session", () =>
     Effect.scoped(Effect.gen(function*() {
-      const learned = yield* Deferred.make<void>()
-      const site = yield* directSite(
-        ok({ results: results(10) }),
-        Effect.as(Deferred.await(learned), { _tag: "Learned", languages: ["en-US", "en"] })
-      )
+      const site = yield* directSite(ok({ results: results(10) }))
       const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
-      const first = yield* searcher.search(search())
-      assert.deepStrictEqual(requests.map((request) => request.mode), ["http"])
-      assert.strictEqual(first.data.results.length, 10)
+      yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("de") }))
+      yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("pt-BR") }))
       assert.strictEqual(site.asked.length, 0)
-      yield* Deferred.succeed(learned, undefined)
-      yield* Effect.yieldNow
-      yield* searcher.search(search())
-      assert.strictEqual(requests.length, 1)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "http"])
+      // An English one goes without a browser.
+      yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("en") }))
       assert.strictEqual(site.asked.length, 1)
     })))
 
-  it.live("checks the exit again, without waiting, after the site never answered the page on the network", () =>
+  it.live("asks for the page in a Session until a Session has shown the exit, and once what it showed is old", () =>
     Effect.scoped(Effect.gen(function*() {
-      let checks = 0
-      const site = yield* directSite(
-        () => ({ status: 0, body: "" }),
-        Effect.sync(() => {
-          checks++
-          return { _tag: "Learned", languages: ["en-US", "en"] }
-        })
-      )
+      let shown: SeenExit | undefined
+      const site = yield* directSite(ok({ results: results(10) }), Effect.sync(() => shown))
       const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
-      const { data } = yield* searcher.search(search())
-      assert.strictEqual(data.results.length, 10)
-      assert.deepStrictEqual(requests.map((request) => request.mode), ["http"])
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 0)
+      shown = yield* exitIn(Schema.decodeSync(CountryCode)("FR"))
+      yield* searcher.search(search())
       assert.strictEqual(site.asked.length, 1)
-      assert.strictEqual(checks, 2)
+      shown = { ...shown, at: Monotonic.at(shown.at - Searcher.exitMaxAgeMs) }
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 1)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "http"])
+    })))
+
+  it.live("asks for the page in a Session after one went unanswered, until a Session shows the exit again", () =>
+    Effect.scoped(Effect.gen(function*() {
+      let answering = false
+      let shown = yield* exitIn(Schema.decodeSync(CountryCode)("FR"))
+      const site = yield* directSite(
+        () => answering ? { status: 200, body: bingPage({ results: results(10) }) } : { status: 0, body: "" },
+        Effect.sync(() => shown)
+      )
+      // One Searcher for every Search, as the Engine has.
+      const requests: Array<FetchRequest> = []
+      const searcher = yield* Searcher.make(
+        (request) =>
+          Effect.sync(() => {
+            requests.push(request)
+            return answered(request, bingPage({ results: results(10) }))
+          }),
+        undefined,
+        undefined,
+        undefined,
+        site.direct
+      )
+      // The site resets the first stream, as after the machine's network moved.
+      yield* searcher.search(search())
+      answering = true
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 1)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "http"])
+      shown = yield* exitIn(Schema.decodeSync(CountryCode)("FR"))
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 2)
+      assert.strictEqual(requests.length, 2)
     })))
 
   it.live("ends with the site's 429 when its Retry-After holds the page in a Session past the Search's time", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite(
         () => ({ status: 429, body: "slow down", headers: { "retry-after": "3600" } }),
-        undefined,
+        exitIn(undefined),
         { honorRetryAfter: true }
       )
       // Each page in a Session keeps to the same Site's limits as the page read without a browser.
@@ -3144,7 +3160,6 @@ describe("A Search's first page read without a browser", () => {
       assert.isTrue(lines.some((line) => line.includes("read without a browser is asked for in a Session")))
       assert.isTrue(spans.some((span) => span.name === "Searcher.readDirect"))
       assert.isTrue(spans.some((span) => span.name === "PageClient.read"))
-      assert.isTrue(spans.some((span) => span.name === "ExitLanguages.current"))
       const recorded = JSON.stringify([lines, spans.map((span) => [span.name, [...span.attributes]])])
       for (const word of query.split(" ")) assert.notInclude(recorded, word)
     })))
@@ -3153,8 +3168,9 @@ describe("A Search's first page read without a browser", () => {
     Effect.scoped(
       Effect.gen(function*() {
         const browserVersion = "159.0.8154.59"
-        assert.isUndefined(yield* Searcher.directPages({ direct: false, browserVersion, fresh: noSession }))
-        assert.isDefined(yield* Searcher.directPages({ direct: true, browserVersion, fresh: noSession }))
+        const lastExit = Effect.succeed(undefined)
+        assert.isUndefined(yield* Searcher.directPages({ direct: false, browserVersion, lastExit }))
+        assert.isDefined(yield* Searcher.directPages({ direct: true, browserVersion, lastExit }))
       }).pipe(Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({}))))
     ))
 })

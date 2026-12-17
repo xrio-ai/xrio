@@ -15,7 +15,6 @@ import {
   Layer,
   Logger,
   References,
-  Schedule,
   Schema,
   Scope,
   Tracer
@@ -1494,26 +1493,40 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     )
   })
 
-  layer(NodeServices.layer, { excludeTestServices: true })("and the languages of its Direct exit", (it) => {
+  layer(NodeServices.layer, { excludeTestServices: true })("and what its Sessions show of their exit", (it) => {
     it.effect(
-      "learns them in the background from a Session the pool makes as a Search's, its exit's country's languages",
+      "learns the exit from a Session a Fetch made, its country's languages, and makes no Session of its own for it",
       () =>
         Effect.gen(function*() {
           // The test's location database places the echo's address in Germany.
-          const site = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" } })
-          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
-          const direct = yield* Searcher.directPages(Context.get(engine, SessionPool)).pipe(
-            Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({})))
-          )
-          assert.isDefined(direct, "a Direct pool gives the Engine's own client")
-          // None before the check, which the first ask starts and waits for none of.
-          assert.isUndefined(yield* direct.languages.current())
-          const learned = yield* direct.languages.current().pipe(
-            Effect.flatMap((languages) => languages === undefined ? Effect.fail("not yet") : Effect.succeed(languages)),
-            Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 600 })
-          )
-          assert.deepStrictEqual(learned, exitLanguages(Schema.decodeSync(CountryCode)("DE")))
-          assert.isTrue(site.received.some((received) => received.line.startsWith("GET /trace ")))
+          const site = yield* makeTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
+            "/page": { status: 200, type: "text/html", body: "<!doctype html><title>A page</title><p>A page</p>" }
+          })
+          const made: Array<string> = []
+          const tracer = Tracer.make({
+            span(options) {
+              if (options.name === "SessionPool.fresh") made.push(options.name)
+              return Tracer.nativeTracer.span(options)
+            }
+          })
+          yield* Effect.gen(function*() {
+            const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace` }))
+            const pool = Context.get(engine, SessionPool)
+            const direct = yield* Searcher.directPages(pool).pipe(
+              Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({})))
+            )
+            assert.isDefined(direct, "a Direct pool gives the Engine's own client")
+            // Nothing before a Session has served a page, and no Session made to learn it.
+            assert.isUndefined(yield* direct.exit)
+            assert.strictEqual(made.length, 0)
+            yield* Context.get(engine, Fetcher).fetch(Schema.decodeSync(FetchRequest)({ url: `${site.origin}/page` }))
+            const exit = yield* direct.exit
+            assert.deepStrictEqual(exit?.languages, exitLanguages(Schema.decodeSync(CountryCode)("DE")))
+            assert.strictEqual(exit?.country, "DE")
+            // The Fetch's Session alone.
+            assert.strictEqual(made.length, 1)
+          }).pipe(Effect.provideService(Tracer.Tracer, tracer))
         }),
       { timeout: 120_000 }
     )

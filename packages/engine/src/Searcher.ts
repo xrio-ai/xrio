@@ -19,6 +19,7 @@ import {
   RetryRules,
   SearchBackendName,
   type SearchData,
+  type SearchLanguage,
   searchLimitByDefault,
   type SearchPageMeta,
   type SearchRequest,
@@ -28,7 +29,6 @@ import {
   Timeout
 } from "xrio-contract"
 import * as Cost from "./Cost.ts"
-import * as ExitLanguages from "./ExitLanguages.ts"
 import {
   browserStalled,
   Fetcher,
@@ -51,7 +51,6 @@ import type {
 } from "./search/SearchBackend.ts"
 import * as Topic from "./search/Topic.ts"
 import * as SearchSessions from "./SearchSessions.ts"
-import { acceptLanguageOf, exitLanguages } from "./SessionLanguages.ts"
 import * as SessionPool from "./SessionPool.ts"
 import * as Site from "./Site.ts"
 import * as TimeLimit from "./TimeLimit.ts"
@@ -64,6 +63,23 @@ import * as TimeLimit from "./TimeLimit.ts"
  * did not answer with results, and show the site another.
  */
 export const directHeldForMs = 10 * 60_000
+
+/**
+ * How long what a Session showed of the exit is asked with: a Direct exit
+ * moves only when the machine's network does, which a page that goes
+ * unanswered also tells, and a Search after it asks in a Session, which
+ * shows it again.
+ */
+export const exitMaxAgeMs = 5 * 60_000
+
+/**
+ * Whether a Search's language is one the Engine's own client asks a page in:
+ * none, or English, as `en` or `en-GB`. The client asks in US English, so a
+ * page for another language, whose answer the browser's page gives in that
+ * language, is asked for in a Session.
+ */
+const inEnglish = (language: SearchLanguage | undefined) =>
+  language === undefined || language === "en" || language.startsWith("en-")
 
 /** The least time a page's Fetch can be given (`FetchRequest.timeoutMs`). */
 const minPageTimeMs = 1_000
@@ -381,13 +397,14 @@ export interface PageSessions {
 
 /**
  * Where a Searcher reads a backend's first results page without a browser
- * (`PageClient`), when the Engine's Sessions go Direct; the languages a
- * Session there presents, which the page is asked for in; and the rates that
- * price what it carried, as a Fetch's are.
+ * (`PageClient`), when the Engine's Sessions go Direct; what the last Session
+ * that presents a device showed of the exit (`SessionPool.lastExit`), whose
+ * language and country the page's URL carries; and the rates that price
+ * what it carried, as a Fetch's are.
  */
 export interface DirectPages {
   readonly read: PageClient.PageClient["Service"]["read"]
-  readonly languages: ExitLanguages.ExitLanguages
+  readonly exit: Effect.Effect<SessionPool.SeenExit | undefined>
   readonly rates: Cost.Rates
 }
 
@@ -687,6 +704,22 @@ export const make = Effect.fn("Searcher.make")(function*(
   // without a browser that was no results page (`directHeldForMs`).
   let directHeldUntil: Monotonic.Moment | undefined
   const directHeld = Effect.map(Monotonic.now, (now) => directHeldUntil !== undefined && now < directHeldUntil)
+  // When a page read without a browser last went unanswered on the network:
+  // what Sessions showed of the exit before then may no longer hold.
+  let exitForgottenAt: Monotonic.Moment | undefined
+  /**
+   * What a Session showed of the exit, when a Session made within
+   * `exitMaxAgeMs`, and since the last page that went unanswered, showed it;
+   * none otherwise, so that the page is asked for in a Session, which shows
+   * it again.
+   */
+  const knownExit = Effect.fn("Searcher.knownExit")(function*(direct: DirectPages) {
+    const exit = yield* direct.exit
+    const now = yield* Monotonic.now
+    const known = exit !== undefined && now - exit.at < exitMaxAgeMs &&
+      (exitForgottenAt === undefined || exit.at > exitForgottenAt)
+    return known ? exit : undefined
+  })
 
   /** Records that a results page of `query` on `backend`, asked for as `ask` says, was degraded, and why. */
   const degraded = Effect.fn("Searcher.degraded")(
@@ -980,17 +1013,16 @@ export const make = Effect.fn("Searcher.make")(function*(
    * nothing, or shows neither results nor that; with, for a page the site
    * refused, its refusal, which the Search ends with when the Site's limits
    * then hold the page in a Session past its time, as for a page as sent
-   * that the site refused. It is asked for in `languages`, those a Session
-   * on the Direct exit presents, as a page in a Session is; a page the site
-   * never answered on the network has the exit checked again, in the
-   * background, since the network that moved may have moved the exit. A
-   * page that is no results page, as a check the site asks a client to
+   * that the site refused. It is asked for at `url`, which carries the
+   * exit's language and country; a page the site never answered on the
+   * network leaves the exit to be learned again (`exitForgottenAt`), since
+   * the network that moved may have moved the exit. A page that is no
+   * results page, as a check the site asks a client to
    * pass, keeps every Search's first page in a Session for
    * `directHeldForMs` (`directHeld`).
    */
   const readDirect = Effect.fn("Searcher.readDirect")(function*(
-    { languages: exit, read, rates }: DirectPages,
-    languages: ReadonlyArray<string>,
+    { read, rates }: DirectPages,
     backend: SearchBackend,
     reads: ReadsWithoutBrowser,
     query: PageQuery,
@@ -1000,10 +1032,8 @@ export const make = Effect.fn("Searcher.make")(function*(
   ) {
     const asked = yield* Monotonic.nowExact
     const until = Monotonic.at(Math.min(run.time.deadline, asked + Math.floor(run.time.timeoutMs * sentPageShare)))
-    const answer = yield* Effect.result(
-      read(url, { acceptLanguage: acceptLanguageOf(languages), readEnd: reads.readEnd, until })
-    )
-    if (Result.isFailure(answer) && answer.failure.unanswered) yield* exit.recheck()
+    const answer = yield* Effect.result(read(url, { readEnd: reads.readEnd, until }))
+    if (Result.isFailure(answer) && answer.failure.unanswered) exitForgottenAt = yield* Monotonic.now
     const bytes = Result.isSuccess(answer) ? answer.success.bytes : answer.failure.bytes
     run.spent.push(Cost.priced({ bytes, browserMs: 0 }, rates, { direct: true }))
     const page = Result.isFailure(answer) ? undefined : yield* readAnswered(
@@ -1175,20 +1205,26 @@ export const make = Effect.fn("Searcher.make")(function*(
     )
     // The page as the server sends it, read first without a browser when the
     // Engine's Sessions go Direct, the Search names no country, which a
-    // Direct Session cannot give it, its backend reads the page for the query
-    // so, and the languages a Session there presents are known: until a
-    // check of the exit has learned them, the page is asked for in a Session,
-    // so that no page is asked for in languages guessed.
-    const reads = sent && direct !== undefined && query.country === undefined && backend.readsSentPage &&
-        backend.readsWithoutBrowser !== undefined && !backend.readsWithoutBrowser.needsBrowser(query.query)
+    // Direct Session cannot give it, and no language but English, which the
+    // client asks in, the backend reads the page for the query so, no page
+    // that was no results page holds the client back (`directHeld`), and a
+    // Session has shown the exit whose language and country its URL carries:
+    // until one has, the page is asked for in a Session, so that none is
+    // asked for in a language and a country guessed.
+    const reads = sent && direct !== undefined && query.country === undefined && inEnglish(query.language) &&
+        backend.readsSentPage && backend.readsWithoutBrowser !== undefined &&
+        !backend.readsWithoutBrowser.needsBrowser(query.query)
       ? backend.readsWithoutBrowser
       : undefined
-    const languages = reads === undefined || direct === undefined || (yield* directHeld)
+    const exit = reads === undefined || direct === undefined || (yield* directHeld)
       ? undefined
-      : yield* direct.languages.current()
-    const read = reads === undefined || direct === undefined || languages === undefined
+      : yield* knownExit(direct)
+    const directUrl = reads === undefined || exit === undefined
       ? undefined
-      : yield* readDirect(direct, languages, backend, reads, query, url, soFar, run)
+      : yield* Schema.decodeEffect(HttpUrl)(reads.pageUrl(query, exit).href).pipe(Effect.option)
+    const read = reads === undefined || direct === undefined || directUrl === undefined || Option.isNone(directUrl)
+      ? undefined
+      : yield* readDirect(direct, backend, reads, query, directUrl.value, soFar, run)
     const asked = read?.page ?? (sent ? yield* asSent : yield* built(0))
     // A page as the server sent it that holds fewer results than the Search
     // wants is the site's clean answer, not a degraded one, and one whose
@@ -1442,45 +1478,22 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
 })
 
 /**
- * What a check of `pool`'s exit learned (`ExitLanguages`): a Session made
- * as any Search's is, then closed, whose check of its Exit IP, its place and
- * the device it presents are a Search's Session's own. Its languages are
- * the ones the pool gave it, by its exit's country, or none for a Session
- * that presents the machine, or in another browser than Xrio Browser, whose
- * languages are the browser's own. Nothing for a Session whose check did not
- * learn its Exit IP, or that could not be made.
- */
-const learnedExit = (pool: Pick<SessionPool.SessionPool["Service"], "fresh">) =>
-  Effect.scoped(pool.fresh()).pipe(
-    Effect.map((session): ExitLanguages.Learned =>
-      session.exitIp === undefined
-        ? { _tag: "Unlearned" }
-        : {
-          _tag: "Learned",
-          languages: session.xrioBrowser && session.personaId !== undefined
-            ? exitLanguages(session.exitCountry)
-            : undefined
-        }
-    ),
-    Effect.catch(() => Effect.succeed<ExitLanguages.Learned>({ _tag: "Unlearned" }))
-  )
-
-/**
  * The Engine's own client for a backend's first page read without a browser
  * (`PageClient`), presenting `pool`'s browser's version, what it carries
- * priced by `rates`, closed with the scope, with the languages of `pool`'s
- * exit, learned in the background (`learnedExit`); none unless `pool`'s
- * Sessions go Direct: through a Proxy Source, each page leaves from the exit
+ * priced by `rates`, closed with the scope, with what `pool`'s Sessions show
+ * of their exit (`SessionPool.lastExit`), learned from the Sessions that
+ * serve pages, with none of its own; none unless `pool`'s Sessions go
+ * Direct: through a Proxy Source, each page leaves from the exit
  * of the Session it is given, which the client has none of, so every page is
  * asked for in a Session there, as before.
  */
 export const directPages = Effect.fn("Searcher.directPages")(function*(
-  pool: Pick<SessionPool.SessionPool["Service"], "direct" | "browserVersion" | "fresh">,
+  pool: Pick<SessionPool.SessionPool["Service"], "direct" | "browserVersion" | "lastExit">,
   rates: Cost.Rates = {}
 ) {
   if (!pool.direct) return undefined
   const client = yield* PageClient.make({ browserVersion: pool.browserVersion })
-  const pages: DirectPages = { read: client.read, languages: yield* ExitLanguages.make(learnedExit(pool)), rates }
+  const pages: DirectPages = { read: client.read, exit: pool.lastExit, rates }
   return pages
 })
 

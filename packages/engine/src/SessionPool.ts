@@ -311,6 +311,14 @@ export interface Session extends SessionUsage {
   readonly browserIsRetired: Effect.Effect<boolean>
 }
 
+/** What a Session presents of its exit (`SessionPool.lastExit`), and when it was made. */
+export interface SeenExit {
+  readonly languages: ReadonlyArray<string>
+  readonly country: CountryCode | undefined
+  /** When the Session was made, on the monotonic clock. */
+  readonly at: Monotonic.Moment
+}
+
 /** The route cannot choose the country asked for: Sessions go Direct, or the proxy's user name has no `-country-`. */
 export class CountryUnavailable extends Schema.TaggedError<CountryUnavailable>()("CountryUnavailable", {
   country: Schema.String,
@@ -368,6 +376,16 @@ export class SessionPool extends Context.Service<SessionPool, {
    * the Proxy Source from an exit of its own.
    */
   readonly direct: boolean
+  /**
+   * What the last Session made with a Persona's device learned of its exit:
+   * the languages it presents, its exit's country's (`exitLanguages`), and
+   * that country, when its check learned its Exit IP; none before such a
+   * Session, and none where Sessions present the machine, whose languages
+   * are the browser's own, which the pool does not know. For a client of the
+   * Engine's own that asks as a Session on the same exit would, so that it
+   * learns the exit from the Sessions that serve pages, with none of its own.
+   */
+  readonly lastExit: Effect.Effect<SeenExit | undefined>
   /**
    * Whether a headed Session's windows stay out of sight: on Linux, where
    * its browser runs on an X server of its own, with Xvfb installed
@@ -1364,6 +1382,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   // The last check of any browser, as `lastBrowserCheck` gives it.
   let lastCheck: BrowserCheck | undefined
+  let lastExit: SeenExit | undefined
   const recordCheck = (browser: Running, result: BrowserCheckResult) =>
     Effect.map(Clock.currentTimeMillis, (at) => {
       lastCheck = { at, headed: browser.slot.headed, result }
@@ -1829,6 +1848,11 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         yield* warn("The Session keeps the browser's own timezone", "the location database has none for its Exit IP")
       }
       const settings = yield* sessionSettings(entered.xrioBrowser, drawn, exitCountry, location.timezone)
+      // What a Session that presents a device shows of its exit, kept for a
+      // client that asks as it would (`lastExit`).
+      if (entered.xrioBrowser && drawn !== undefined && exitIp !== undefined) {
+        lastExit = { languages: exitLanguages(exitCountry), country: exitCountry, at: yield* Monotonic.now }
+      }
       const browserContext = settings === undefined
         ? yield* BrowserContext.make(connection, { proxyServer })
         : yield* makeSessionContext(
@@ -1916,6 +1940,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   return SessionPool.of({
     lastBrowserCheck: Effect.sync(() => lastCheck),
+    lastExit: Effect.sync(() => lastExit),
     checkNetworkServiceOf,
     xrioBrowser,
     browserVersion,

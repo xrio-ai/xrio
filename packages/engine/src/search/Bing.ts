@@ -2,7 +2,7 @@
 import { Result } from "effect"
 import { Base64Url } from "effect/encoding"
 import { linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
-import type { FetchedPage, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
+import type { ExitSettings, FetchedPage, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
 import { sameQuery, usesSyntax } from "./Topic.ts"
 
 /** How many results the engine's results page holds, which its paging counts in. */
@@ -255,6 +255,23 @@ const resultsEnd = (html: string): number | undefined => {
   return undefined
 }
 
+/**
+ * The results page for `query` from a client that asks in US English, with
+ * the exit's language and country, `exit`, as the engine's own settings
+ * write them: `setlang`, the primary subtag of the exit's first language,
+ * and `cc`, its country, but where the Search names its own. As measured
+ * from an exit in France, a plain client asking in French got the engine's
+ * challenge on every page, and one asking in US English with `setlang=fr`
+ * and `cc=FR` got the French page with its results.
+ */
+const exitPageUrl = (query: PageQuery, exit: ExitSettings): URL => {
+  const url = resultsPageUrl(query)
+  const [first] = exit.languages
+  if (query.language === undefined && first !== undefined) url.searchParams.set("setlang", first.split("-")[0] ?? first)
+  if (query.country === undefined && exit.country !== undefined) url.searchParams.set("cc", exit.country)
+  return url
+}
+
 /** The backend of the search engine at `www.bing.com`. */
 export const bing: SearchBackend & { readonly name: "bing" } = {
   name: "bing",
@@ -263,7 +280,8 @@ export const bing: SearchBackend & { readonly name: "bing" } = {
   sentPageHolds: resultsPerPage,
   readsWithoutBrowser: {
     needsBrowser: (query) => answerKindOf(query) !== undefined,
-    readEnd: resultsEnd
+    readEnd: resultsEnd,
+    pageUrl: exitPageUrl
   },
   pageUrl: resultsPageUrl,
   read: readHtmlWith(readDocument),

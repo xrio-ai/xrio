@@ -148,12 +148,3 @@ export const sessionLanguages = (country: CountryCode): ReadonlyArray<string> =>
  */
 export const exitLanguages = (country: CountryCode | undefined): ReadonlyArray<string> =>
   country === undefined ? ["en-US", "en"] : sessionLanguages(country)
-
-/**
- * `languages` as Chrome writes them in `Accept-Language`: the first alone,
- * each after it with a quality a tenth lower, down to 0.1, such as
- * `de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7`.
- */
-export const acceptLanguageOf = (languages: ReadonlyArray<string>): string =>
-  languages.map((language, index) => index === 0 ? language : `${language};q=${Math.max(10 - index, 1) / 10}`)
-    .join(",")

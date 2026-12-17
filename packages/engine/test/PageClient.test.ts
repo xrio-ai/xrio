@@ -55,8 +55,8 @@ const pastList = (html: string) => {
 
 const urlAt = (origin: string, path = "/search?q=night+trains") => Schema.decodeSync(HttpUrl)(`${origin}${path}`)
 
-const askWithin = (ms: number, acceptLanguage = "en-US,en;q=0.9") =>
-  Effect.map(Monotonic.now, (now) => ({ acceptLanguage, readEnd: pastList, until: Monotonic.after(now, ms) }))
+const askWithin = (ms: number) =>
+  Effect.map(Monotonic.now, (now) => ({ readEnd: pastList, until: Monotonic.after(now, ms) }))
 
 describe("PageClient", () => {
   it.live(
@@ -78,7 +78,7 @@ describe("PageClient", () => {
         assert.strictEqual(page.html, "<html><body><ol id=\"b_results\"><li>Night trains</li></ol>")
         assert.strictEqual(page.status, 200)
         assert.isAbove(page.bytes, 0)
-        yield* client.read(urlAt(site.origin), yield* askWithin(5_000, "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"))
+        yield* client.read(urlAt(site.origin), yield* askWithin(5_000))
         const [first, second] = site.asked
         assert.strictEqual(first?.path, "/search?q=night+trains")
         assert.deepStrictEqual(
@@ -95,7 +95,7 @@ describe("PageClient", () => {
         assert.strictEqual(first?.headers["accept-language"], "en-US,en;q=0.9")
         // The cookie the site set is not sent back.
         assert.isUndefined(second?.headers.cookie)
-        assert.strictEqual(second?.headers["accept-language"], "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7")
+        assert.strictEqual(second?.headers["accept-language"], "en-US,en;q=0.9")
       }))
   )
 

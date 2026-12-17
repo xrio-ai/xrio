@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { CountryCode } from "xrio-contract"
-import { acceptLanguageOf, exitLanguages, sessionLanguages, windowsLocale } from "../src/SessionLanguages.ts"
+import { exitLanguages, sessionLanguages, windowsLocale } from "../src/SessionLanguages.ts"
 
 const country = Schema.decodeSync(CountryCode)
 
@@ -58,21 +58,10 @@ describe("windowsLocale", () => {
   })
 })
 
-describe("A Direct exit's languages as a request sends them", () => {
+describe("A Direct exit's languages", () => {
   it("are a country's Session's languages, or US English for an exit in no known country", () => {
     const france = Schema.decodeSync(CountryCode)("FR")
     assert.deepStrictEqual(exitLanguages(france), sessionLanguages(france))
     assert.deepStrictEqual(exitLanguages(undefined), ["en-US", "en"])
-  })
-
-  it("are written as Chrome writes Accept-Language, each a tenth lower, down to 0.1", () => {
-    // As a Session on an exit in France sent them, read from the request it made.
-    assert.strictEqual(
-      acceptLanguageOf(exitLanguages(Schema.decodeSync(CountryCode)("FR"))),
-      "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7"
-    )
-    assert.strictEqual(acceptLanguageOf(["en-US"]), "en-US")
-    const many = Array.from({ length: 12 }, (_, index) => `x${index}`)
-    assert.strictEqual(acceptLanguageOf(many).split(",").at(-1), "x11;q=0.1")
   })
 })
