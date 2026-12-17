@@ -1059,7 +1059,9 @@ describe("Content.render, a main content that is not what the page shows", () =>
   it.effect("keeps an article whose own header holds most of its text, as that header is the article's", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
-        const rendered = yield* mainContentOutcomes(render(Pages.articleWithLongStandfirst, ["markdown", "text"], { mode }))
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.articleWithLongStandfirst, ["markdown", "text"], { mode })
+        )
         assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
         for (const format of ["markdown", "text"] as const) {
           assert.include(rendered.value[format], "Why the dunes move", `${mode} ${format}`)

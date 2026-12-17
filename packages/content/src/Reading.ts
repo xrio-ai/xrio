@@ -77,7 +77,16 @@ export type Rendered = typeof Rendered.Type
  */
 export const MainContentOutcome = Schema.Union([
   Schema.TaggedStruct("Outcome", {
-    outcome: Schema.Literals(["fullPage", "tooLarge", "tooDeep", "found", "notFound", "tooLittle", "dialog", "headerOrFooter"])
+    outcome: Schema.Literals([
+      "fullPage",
+      "tooLarge",
+      "tooDeep",
+      "found",
+      "notFound",
+      "tooLittle",
+      "dialog",
+      "headerOrFooter"
+    ])
   }),
   Schema.TaggedStruct("Failed", { reason: Schema.String })
 ])
