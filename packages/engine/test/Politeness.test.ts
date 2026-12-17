@@ -266,6 +266,58 @@ describe("Politeness", () => {
       assert.deepStrictEqual(yield* Fiber.join(fiber), [0, 1_000, 1_500])
     }))
 
+  it.effect("gives a place to the request that waited for it before one that asks as it opens, which keeps the interval", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ maxInFlight: 1, intervalMs: 300 })
+      const deadline = Monotonic.after(yield* Monotonic.now, 900)
+      const fiber = yield* Effect.forkChild(Effect.all([
+        // A page in the Site's one place for 400 ms, and, as its place opens, another, exempt, as the kept Session's.
+        Effect.andThen(
+          request(politeness, shop, { loadMs: 400 }),
+          request(politeness, shop, { interval: "Exempt", loadMs: 800 })
+        ),
+        // Waiting for that place since 50 ms, until 900 ms at most.
+        Effect.andThen(Effect.sleep("50 millis"), request(politeness, shop, { deadline, loadMs: 100 }))
+      ], { concurrency: "unbounded" }))
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* Fiber.join(fiber), [700, 400])
+    }))
+
+  it.effect("keeps the interval for a request exempt from it that overlapped another, though it took a place at once", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ maxInFlight: 2, intervalMs: 1_000 })
+      const fiber = yield* Effect.forkChild(Effect.all([
+        // As a page read without a browser, in flight for 200 ms.
+        request(politeness, shop, { interval: "Exempt", loadMs: 200 }),
+        // As the kept Session's page of another Search, which takes the second place at 50 ms and starts at 250 ms.
+        Effect.andThen(
+          Effect.sleep("50 millis"),
+          Effect.scoped(Effect.gen(function*() {
+            const turn = yield* politeness.turn(shop, never, "InFlight", "Exempt")
+            yield* Effect.sleep("200 millis")
+            yield* turn.start
+            return yield* Clock.currentTimeMillis
+          }))
+        )
+      ], { concurrency: "unbounded" }))
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* Fiber.join(fiber), [0, 1_000])
+    }))
+
+  it.effect("starts exempt a request that asks once the overlapping requests before it have ended", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ intervalMs: 1_000 })
+      const fiber = yield* Effect.forkChild(Effect.all([
+        request(politeness, shop, { loadMs: 100 }),
+        // Overlapping the first, it keeps the interval.
+        Effect.andThen(Effect.sleep("50 millis"), request(politeness, shop, { interval: "Exempt", loadMs: 100 })),
+        // Asked once both have ended, it follows them, and is exempt.
+        Effect.andThen(Effect.sleep("1200 millis"), request(politeness, shop, { interval: "Exempt" }))
+      ], { concurrency: "unbounded" }))
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* Fiber.join(fiber), [0, 1_000, 1_200])
+    }))
+
   it.effect("keeps a request exempt from the interval to its Site's places in flight and its holds", () =>
     Effect.gen(function*() {
       const politeness = yield* limits({ maxInFlight: 1, intervalMs: 1_000, backoffMs: 5_000 })

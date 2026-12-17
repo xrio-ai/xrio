@@ -183,13 +183,14 @@ export type Place = "InFlight" | "Beside"
  * start (`SiteLimits.intervalMs`): `"Kept"`, as every request's does but
  * one, or `"Exempt"`, for a Search Backend's first results page asked for in
  * the Session that backend keeps across Searches, which asks for one such
- * page at a time, as a person searching does. It is exempt only while none
- * of its Site's other requests is in flight as it starts, as when it follows
- * the Search before it, and only when its place in flight came at once;
- * beside another request, as another Search's page in a Fresh Session, or
- * after waiting for its place behind one, as a Search that overlapped
- * another, it waits for the interval as any request does: a page in the
- * kept Session that waited for its place too. An exempt
+ * page at a time, as a person searching does. It is exempt only when no
+ * other request of its Site held a place in flight or waited for one at any
+ * time from its asking for its turn to its start, and none is in flight as
+ * it starts: as when it follows the Search before it, which ended before it
+ * asked. A request that overlapped another so, as another Search's page in
+ * a Fresh Session, a page read without a browser, or a Search's that waited
+ * for its place behind one, waits for the interval as any request does,
+ * whether it took its place at once or not, the kept Session's included. An exempt
  * start still sets the interval for the requests after it, and waits for its
  * Site's holds and its place in flight as any request does. A page in a
  * Fresh Session is never exempt, so that Searches that run side by side keep
@@ -301,8 +302,8 @@ export class Politeness extends Context.Service<Politeness, {
    * time and a hold that came meanwhile lasts that long. A turn `"Beside"`
    * the places (`Place`) takes none, and so waits for none. One whose
    * `interval` is `"Exempt"` (`Interval`) starts without waiting for the
-   * interval when no other request of the Site is in flight then, and its
-   * place came without waiting for another request's.
+   * interval when no other request of the Site held a place or waited for
+   * one from its asking to its start, and none is in flight then.
    */
   readonly turn: (
     site: Site,
@@ -442,6 +443,11 @@ interface SiteState {
   readonly places: Semaphore.Semaphore
   /** Its requests waiting for a turn or in flight. */
   requests: number
+  /**
+   * Its requests that hold a place in flight or wait for one, each marked
+   * overlapped once another of them is there with it.
+   */
+  readonly asking: Set<{ overlapped: boolean }>
   /** Its requests started whose turns have not ended: those in flight, reads beside the places among them. */
   started: number
   /** When its next request may start, `intervalMs` after the last one started, on the monotonic clock. */
@@ -491,6 +497,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     const state = known ?? {
       places: Semaphore.makeUnsafe(limits.maxInFlight),
       requests: 0,
+      asking: new Set(),
       started: 0,
       nextStart: now,
       heldUntil: neverHeld,
@@ -582,7 +589,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     state: SiteState,
     deadline: Monotonic.Moment,
     interval: () => Interval,
-    request: { started: boolean; readonly waited: boolean },
+    request: { started: boolean; readonly overlapped: boolean },
     ready: () => boolean = () => true
   ) {
     while (true) {
@@ -596,9 +603,10 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
           if (!ready()) return { now: read.now, startsAt: read.now, failure: undefined, unready: true }
           // An exempt start may come now, whatever the interval, which it still
           // sets below, but only with none of the Site's other requests in
-          // flight, and only for a request whose place came at once: beside
-          // one, or queued behind one, it is no follow-up of a Search before it.
-          const exempt = interval() === "Exempt" && state.started === 0 && !request.waited
+          // flight, and only for a request no other of the Site's overlapped
+          // from its asking on: beside one, it is no follow-up of a Search
+          // before it.
+          const exempt = interval() === "Exempt" && state.started === 0 && !request.overlapped
           const nextStart = exempt ? read.now : state.nextStart
           const step = {
             now: read.now,
@@ -655,17 +663,9 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     // fails the turn as at its start, with the hold or for no time left, and
     // goes back at once, so that another request can take it while this
     // one's scope is still open.
-    // Whether the place came at once, or the request waited for it behind another.
     const placed = yield* Effect.uninterruptibleMask((restore) =>
-      state.places.takeIfAvailable(1).pipe(
-        Effect.flatMap((atOnce) =>
-          atOnce
-            ? Effect.succeed(Option.some({ waited: false }))
-            : restore(state.places.take(1)).pipe(
-              Effect.timeoutOption(Duration.millis(Math.max(0, waitMs))),
-              Effect.map(Option.map(() => ({ waited: true })))
-            )
-        ),
+      restore(state.places.take(1)).pipe(
+        Effect.timeoutOption(Duration.millis(Math.max(0, waitMs))),
         Effect.tap((taken) =>
           Option.isSome(taken)
             ? checkHold(site, deadline).pipe(
@@ -704,14 +704,29 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
         (entered) => Effect.sync(() => leave(entered))
       )
       // Once started, the request is in flight until the turn's scope closes.
-      const request = { started: false, waited: false }
+      const request = { started: false, overlapped: false }
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           if (request.started) state.started--
         })
       )
       yield* checkHold(site, deadline)
-      if (place === "InFlight") request.waited = (yield* takePlace(site, state, deadline)).waited
+      if (place === "InFlight") {
+        // Among the Site's requests that hold a place or wait for one from
+        // its asking until its turn ends: it and every other one there
+        // overlap.
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            if (state.asking.size > 0) {
+              request.overlapped = true
+              for (const other of state.asking) other.overlapped = true
+            }
+            state.asking.add(request)
+          }),
+          () => Effect.sync(() => state.asking.delete(request))
+        )
+        yield* takePlace(site, state, deadline)
+      }
 
       return {
         start: Effect.asVoid(start(site, state, deadline, () => interval, request)),

@@ -133,9 +133,9 @@ const SearchQuery = Schema.String.check(
  *
  * A page in the kept Session waits for no interval since its Site's last
  * request began, as one person's searches, one after another, would not,
- * but only when no other request of its Site is in flight as it starts, and
- * it did not wait for its place in flight behind another; it sets that
- * interval for the requests after it, and keeps to the Site's
+ * but only when no other request of its Site was in flight or waiting for
+ * its place from the page's asking to its start, as when the Search before
+ * it had ended; it sets that interval for the requests after it, and keeps to the Site's
  * other limits. A page in a Fresh Session keeps to every limit. What that
  * Session carries from one Search to the next is its open connections and the
  * browser's record of each host's transport security (HSTS), which no
