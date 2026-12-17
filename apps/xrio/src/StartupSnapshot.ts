@@ -216,7 +216,7 @@ const privateEntry = (path: string, uid: number, kind: "folder" | "file"): boole
 /**
  * The folder `folder` names, by a path with no link in it, where no one but
  * the user `uid` and root can change it or anything above it up to the root,
- * or point a link along the way elsewhere (`resolvedThroughOwnLinks`):
+ * or point a link along the way elsewhere (`reachedThroughOwnLinks`):
  * the folder itself the user's own and writable by no one else
  * (`privateEntry`), and the folders above it protected (`protectedFrom`). A
  * file the command names through this path, as the blob it hands Node, is
@@ -230,11 +230,47 @@ export const protectedFolder = (
   uid: number,
   look: (path: string) => Stats = lstatSync
 ): string | undefined => {
-  const real = resolvedThroughOwnLinks(folder, uid, look)
-  return real !== undefined && privateEntry(real, uid, "folder") && protectedFrom(dirname(real), uid, look)
-    ? real
+  const reached = reachedThroughOwnLinks(folder, uid, look)
+  if (reached === undefined || reached.missing.length > 0) return undefined
+  return privateEntry(reached.at, uid, "folder") && protectedFrom(dirname(reached.at), uid, look)
+    ? reached.at
     : undefined
 }
+
+/**
+ * The folder `folder` names, made where it is not there yet, as
+ * `protectedFolder` gives it: its path is checked first, the folders that
+ * are there and every link along it, by `protectedFolder`'s rules, with the
+ * last folder that is there protected (`protectedFrom`); only then is each
+ * folder it lacks made, one at a time, 0700, and looked at (`look`, `lstat`)
+ * before the next is made in it: a folder of the user's own, and no link.
+ * Where the path is refused, nothing is made: no folder at a link's
+ * destination, and none in a folder for caches another user may change,
+ * which would keep that user from their own caches in it. None where any of
+ * it does not hold.
+ */
+const madeProtectedFolder = (folder: string, uid: number, look: (path: string) => Stats = lstatSync) => {
+  const reached = reachedThroughOwnLinks(folder, uid, look)
+  if (reached === undefined || !protectedFrom(reached.at, uid, look)) return undefined
+  let at = reached.at
+  for (const part of reached.missing) {
+    // A `.` or `..` among the parts not there yet names no folder to make.
+    if (part === "." || part === "..") return undefined
+    const next = join(at, part)
+    try {
+      mkdirSync(next, { mode: 0o700 })
+    } catch (error) {
+      // Made since it was looked at, as by another command of the user's starting at once: looked at below.
+      if (codeOf(error) !== "EEXIST") return undefined
+    }
+    if (!privateEntry(next, uid, "folder")) return undefined
+    at = next
+  }
+  return protectedFolder(folder, uid, look)
+}
+
+/** The code of a failure of the file system, as `ENOENT`, or none. */
+const codeOf = (error: unknown): unknown => isRecord(error) ? error["code"] : undefined
 
 /**
  * Whether the folder `real`, a path with no link in it, and each folder
@@ -263,18 +299,25 @@ const protectedFrom = (real: string, uid: number, look: (path: string) => Stats)
 const mostLinks = 40
 
 /**
- * The path `folder`, an absolute one, names, as the system reads it, its
- * links followed one part at a time, and a `..` after one going up from
- * where it leads; each link looked at itself (`look`, `lstat`), not only its
- * target, and the folder that holds it with those above it
- * (`protectedFrom`), before it is followed. None where a link along it, or
- * along a link's own target, is owned by another account than the user
- * `uid` or root, or lies in a folder another may change, either of whom
- * could point it elsewhere, as at a private folder of the user's that is no
- * cache, between its check and its reading; or where `folder` is not
- * absolute, a part cannot be looked at, or the links do not end.
+ * How far the path `folder`, an absolute one, reaches, as the system reads
+ * it: the last folder of it that is there, by a path with no link in it
+ * (`at`), and the parts after it that are not there yet (`missing`), none
+ * where it is all there. Its links are followed one part at a time, and a
+ * `..` after one goes up from where it leads; each link is looked at itself
+ * (`look`, `lstat`), not only its target, and the folder that holds it with
+ * those above it (`protectedFrom`), before it is followed. None where a link
+ * along it, or along a link's own target, is owned by another account than
+ * the user `uid` or root, or lies in a folder another may change, either of
+ * whom could point it elsewhere, as at a private folder of the user's that
+ * is no cache, between its check and its reading; or where `folder` is not
+ * absolute, a part cannot be looked at but for not being there, or the links
+ * do not end.
  */
-const resolvedThroughOwnLinks = (folder: string, uid: number, look: (path: string) => Stats): string | undefined => {
+const reachedThroughOwnLinks = (
+  folder: string,
+  uid: number,
+  look: (path: string) => Stats
+): { readonly at: string; readonly missing: ReadonlyArray<string> } | undefined => {
   if (!isAbsolute(folder)) return undefined
   const pending = folder.split(sep).filter((part) => part !== "")
   let at: string = sep
@@ -283,7 +326,13 @@ const resolvedThroughOwnLinks = (folder: string, uid: number, look: (path: strin
     for (let part = pending.shift(); part !== undefined; part = pending.shift()) {
       // `at` has no link in it, so its own `..` is its parent, as the system reads it.
       const next = join(at, part)
-      const found = look(next)
+      let found
+      try {
+        found = look(next)
+      } catch (error) {
+        if (codeOf(error) === "ENOENT") return { at, missing: [part, ...pending] }
+        throw error
+      }
       if (!found.isSymbolicLink()) {
         at = next
         continue
@@ -298,7 +347,7 @@ const resolvedThroughOwnLinks = (folder: string, uid: number, look: (path: strin
   } catch {
     return undefined
   }
-  return at
+  return { at, missing: [] }
 }
 
 /** Whether this process may read the file at `path`. */
@@ -449,9 +498,8 @@ export const start = (launch: Launch = thisProcess()): void => {
     const key = keyFor(packageFolder, launch.node)
     if (key === undefined) return
     // A folder another user could change, or one above it, as under a folder for caches others share, is used for
-    // nothing; the rest of the start names its files through the path checked.
-    mkdirSync(snapshots, { recursive: true, mode: 0o700 })
-    const folder = protectedFolder(snapshots, uid)
+    // nothing, and nothing is made on its path; the rest of the start names its files through the path checked.
+    const folder = madeProtectedFolder(snapshots, uid)
     if (folder === undefined) return
     const blob = readyBlob(folder, key, uid)
     if (blob !== undefined) {

@@ -401,6 +401,40 @@ describe("the startup snapshot's launch", () => {
     }
   )
 
+  it.skipIf(windowsHost)("makes no folder in a folder for caches another user may change, which it refuses", () => {
+    const place = installed("make-nothing-shared")
+    // The folder for caches the group may change, with no xrio folder in it yet.
+    mkdirSync(place.env.XDG_CACHE_HOME, { mode: 0o700 })
+    chmodSync(place.env.XDG_CACHE_HOME, 0o770)
+    assert.deepStrictEqual(run(place, ["--version"]), { execs: [], builds: [] })
+    assert.deepStrictEqual(readdirSync(place.env.XDG_CACHE_HOME), [])
+  })
+
+  it.skipIf(windowsHost)("makes no folder where a link it refuses leads", () => {
+    const place = installed("make-nothing-linked")
+    mkdirSync(place.env.XDG_CACHE_HOME, { mode: 0o700 })
+    // The user's own link to the user's own empty folder for caches, in a folder the group may change.
+    const shared = join(root, "make-nothing-link-folder")
+    mkdirSync(shared, { mode: 0o700 })
+    chmodSync(shared, 0o770)
+    const link = join(shared, "cache")
+    symlinkSync(place.env.XDG_CACHE_HOME, link)
+    const env = { ...place.env, XDG_CACHE_HOME: link }
+    assert.deepStrictEqual(run(place, ["--version"], { env }), { execs: [], builds: [] })
+    assert.deepStrictEqual(readdirSync(place.env.XDG_CACHE_HOME), [])
+  })
+
+  it.skipIf(windowsHost)("makes each folder it lacks on a protected path, each the user's alone", () => {
+    const place = installed("make-each")
+    mkdirSync(place.env.XDG_CACHE_HOME, { mode: 0o700 })
+    assert.lengthOf(run(place, ["--version"]).builds, 1)
+    for (const made of [join(place.env.XDG_CACHE_HOME, "xrio"), folderOf(place)]) {
+      const found = lstatSync(made)
+      assert.isTrue(found.isDirectory(), made)
+      assert.strictEqual(found.mode & 0o777, 0o700, made)
+    }
+  })
+
   it.skipIf(windowsHost)(
     "keeps its snapshots beside the compile cache where the folder for caches goes through a link and then ..",
     () => {
