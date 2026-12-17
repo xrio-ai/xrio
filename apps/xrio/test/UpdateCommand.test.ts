@@ -477,6 +477,7 @@ describe("xrio update", () => {
       const at = installed(folder, "script")
       const ran = yield* update(["--check", "--browser-only"], "http://127.0.0.1:1/", at)
       assert.strictEqual(ran.code, usageError)
+      assert.include(ran.stderr, "--check and --browser-only cannot be given together: give one")
       assert.deepStrictEqual(at.xrioCalls(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
