@@ -1,6 +1,6 @@
 {
   "name": "xrio-contract",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Operations, request and response schemas, and errors shared by every Xrio interface",
   "repository": {
     "type": "git",
