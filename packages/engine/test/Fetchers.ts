@@ -38,6 +38,13 @@ export const executablePath = process.env["XRIO_BROWSER_PATH"]
 export const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
   .repeat(6)
 
+/** A page whose script fills it with an article 3 s after it loads, asking for nothing meanwhile. */
+const filledLate = page(
+  `<script>addEventListener("load", () => setTimeout(() => { document.body.innerHTML = ${
+    JSON.stringify(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)
+  } }, 3000))</script>`
+)
+
 const challenge = page(
   `<h1>Checking</h1>${checkInAFrame("/diagnostic-check", "location.replace('/diagnostic-final')")}`
 )
@@ -184,14 +191,29 @@ export const site = makeTextSite({
   // Blank pages read only by the test of the Retry Rules' wait on an empty page, which counts their requests.
   "/blank-stays": html(200, page("")),
   // A page whose script fills it 3 s after it loads, asking for nothing meanwhile: late enough that the attempt first
-  // judges it empty, after its network has gone quiet.
-  "/filled-late": html(
+  // judges it empty, after its network has gone quiet. The second is led to by a check that passes.
+  "/filled-late": html(200, filledLate),
+  "/filled-late-after-check": html(200, filledLate),
+  // A blank page whose renderer is busy for 12 s from 2 s after it loads, so that it answers no read meanwhile.
+  "/blank-busy": html(
     200,
     page(
-      `<script>addEventListener("load", () => setTimeout(() => { document.body.innerHTML = ${
-        JSON.stringify(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)
-      } }, 3000))</script>`
+      "<script>addEventListener(\"load\", () => setTimeout(() => { const end = Date.now() + 12000; while (Date.now() < end) {} }, 2000))</script>"
     )
+  ),
+  // A blank page that goes on, 3 s after it loads, to a check that passes 1 s later and leads to an article.
+  "/blank-then-check": html(
+    200,
+    page("<script>setTimeout(() => location.replace('/check-then-article'), 3000)</script>")
+  ),
+  "/check-then-article": html(
+    403,
+    page("<h1>Checking</h1><script>setTimeout(() => location.replace('/article'), 1000)</script>")
+  ),
+  // A check that passes 1 s after it loads and leads to a page its script fills 3 s after that one loads.
+  "/check-then-filled-late": html(
+    403,
+    page("<h1>Checking</h1><script>setTimeout(() => location.replace('/filled-late-after-check'), 1000)</script>")
   ),
   // A page whose script builds its content, sent as a shell that shows a word.
   "/shell": html(

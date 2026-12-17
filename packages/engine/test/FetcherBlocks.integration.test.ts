@@ -823,6 +823,54 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isBelow(Number(waits[0]?.["waitedMs"]), 10_000 * timeScale)
         }))
 
+      it.effect("ends a wait on an empty page at `waitMs` though its renderer is busy, with the page last judged", () =>
+        Effect.gen(function*() {
+          const took = yield* Stopwatch.start
+          const { value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/blank-busy", { timeoutMs: 40_000 * timeScale, retryRules: { empty: ["wait"], waitMs: 3_000 } })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts, data.markdown], ["empty", 1, ""])
+          assert.deepStrictEqual(waits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "expired"]])
+          // The renderer stays busy for 12 s, from 1 s or more into the wait: a read it holds ends with the wait.
+          assert.isBelow(Number(waits[0]?.["waitedMs"]), 3_000 + 1_500 * timeScale)
+          assert.isBelow(yield* took, 10_000 * timeScale)
+        }))
+
+      it.effect("runs a request's actions on an empty page at once, leaving them the page's time", () =>
+        Effect.gen(function*() {
+          const fill = `document.body.innerHTML = ${
+            JSON.stringify(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)
+          }`
+          const { value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/blank", { timeoutMs: 5_000 * timeScale, actions: [{ type: "script", code: fill }] })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+          assert.include(data.markdown ?? "", "Rivers of Europe")
+          assert.deepStrictEqual(waits, [])
+        }))
+
+      it.effect("waits on a blank page that goes on to a check, and then on the check, in one attempt", () =>
+        Effect.gen(function*() {
+          const { value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/blank-then-check", { retryRules: { maxAttempts: 1 } })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+          assert.include(data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual(waits.map(({ outcome }) => outcome), ["cleared", "cleared"])
+          assert.strictEqual(waits[0]?.["verdict"], "empty")
+        }))
+
+      it.effect("waits on a check, and then on the page it leads to until its script fills it, in one attempt", () =>
+        Effect.gen(function*() {
+          const { value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/check-then-filled-late", { retryRules: { maxAttempts: 1 } })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+          assert.include(data.markdown ?? "", "Rivers of Europe")
+          assert.deepStrictEqual(waits.map(({ outcome }) => outcome), ["cleared", "cleared"])
+          assert.strictEqual(waits[1]?.["verdict"], "empty")
+        }))
+
       it.effect("gives up a page that stays blank after a wait of `waitMs` in each of two Sessions", () =>
         Effect.gen(function*() {
           const { received } = yield* LocalSite

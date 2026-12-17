@@ -42,9 +42,11 @@ export interface Situation {
  *
  * After an `empty` page, `wait`, `new-session` and `new-exit` run only in a
  * browser Mode, where the page's scripts may not yet have filled it, or a
- * site may have served that Session a blank page: `http` runs no script,
- * and gives a script's page, or a response that is no page, such as an
- * image, alike to every Session, so `escalate` alone can change it. And
+ * site may have served that Session a blank page. In `http`, which runs no
+ * script, the rules' one action after an `empty` page is `escalate`, which
+ * gives a page its scripts fill to a browser: a policy of the Engine's,
+ * which keeps a request that names `http` from asking its Site again for a
+ * page that most often stays as empty. And
  * `new-session` or `new-exit` runs only when no attempt before it in the
  * same Mode took it, so that a page that stays blank in a second Session is
  * taken to be blank, rather than waited on in Session after Session until

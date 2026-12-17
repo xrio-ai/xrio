@@ -566,6 +566,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.strictEqual(empty.verdict, "empty")
         assert.lengthOf(retried(empty.notes), 1)
         assert.include(retried(empty.notes)[0], "the Retry Rules took new-session")
+        // An image is no page any script fills, so it takes no new Session.
+        const sentImage = () => received.filter(({ line }) => line.startsWith("GET /held-image ")).length
+        const before = sentImage()
+        const image = yield* fetcherDiagnose(`${origin}/held-image`)
+        assert.deepStrictEqual([image.verdict, retried(image.notes), sentImage() - before], ["empty", [], 1])
       }))
   })
 
