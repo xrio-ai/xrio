@@ -1518,7 +1518,9 @@ export const make = Effect.fn("Searcher.make")(function*(
         firstHeldUntil = Monotonic.after(yield* Monotonic.now, firstBackendHeldForMs)
         yield* Effect.logInfo(
           "Searches that named no backend fell from the Engine's first backend to its next in a row, so such Searches start on the next a while"
-        ).pipe(Effect.annotateLogs({ backend: name, next, fallen: firstBackendHeldAfter, forMs: firstBackendHeldForMs }))
+        ).pipe(
+          Effect.annotateLogs({ backend: name, next, fallen: firstBackendHeldAfter, forMs: firstBackendHeldForMs })
+        )
       }
     }
     if (fell) {

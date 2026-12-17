@@ -2077,6 +2077,37 @@ const refusal = (message: string) =>
 const searchNamingNone = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> = {}) =>
   new SearchRequest({ query: "night trains", ...fields })
 
+/**
+ * One Searcher for every Search, as the Engine has, made as `settings`
+ * say, whose backends' sites refuse every page while `refused` holds
+ * them, and otherwise answer with 10 results; and, for each Search, the
+ * backend that answered and the backends its Fetches asked, in order.
+ */
+const searcherKept = (refused: Set<SearchBackendName>, settings?: Searcher.SearcherSettings) =>
+  Effect.gen(function*() {
+    const { fetch, fetched } = fetchOnBackends((backend) => refused.has(backend) ? refusal("Refused") : 10)
+    const searcher = yield* Searcher.make(fetch, settings)
+    const asked = (request: SearchRequest = searchNamingNone()) =>
+      Effect.gen(function*() {
+        const from = fetched.length
+        const ended = yield* Effect.result(searcher.search(request))
+        return {
+          answered: Result.isSuccess(ended) ? ended.success.meta.backend : undefined,
+          backends: fetched.slice(from).map(({ backend }) => backend)
+        }
+      })
+    return asked
+  })
+
+/**
+ * A Search that fell from the Engine's first backend, its page as sent and
+ * the page a browser built, to the next.
+ */
+const fell = () => {
+  const [first, next] = backendsByDefault
+  return { answered: next, backends: [first, first, next] }
+}
+
 describe("Searcher's second try", () => {
   const [first, next] = backendsByDefault
 
@@ -2369,31 +2400,6 @@ describe("Searcher's second try", () => {
     }))
 
   describe("after Searches that named none fell from the first backend in a row", () => {
-    /**
-     * One Searcher for every Search, as the Engine has, made as `settings`
-     * say, whose backends' sites refuse every page while `refused` holds
-     * them, and otherwise answer with 10 results; and, for each Search, the
-     * backend that answered and the backends its Fetches asked, in order.
-     */
-    const searcherKept = (refused: Set<SearchBackendName>, settings?: Searcher.SearcherSettings) =>
-      Effect.gen(function*() {
-        const { fetch, fetched } = fetchOnBackends((backend) => refused.has(backend) ? refusal("Refused") : 10)
-        const searcher = yield* Searcher.make(fetch, settings)
-        const asked = (request: SearchRequest = searchNamingNone()) =>
-          Effect.gen(function*() {
-            const from = fetched.length
-            const ended = yield* Effect.result(searcher.search(request))
-            return {
-              answered: Result.isSuccess(ended) ? ended.success.meta.backend : undefined,
-              backends: fetched.slice(from).map(({ backend }) => backend)
-            }
-          })
-        return asked
-      })
-
-    /** A Search that fell from the first backend, its page as sent and the page a browser built, to the next. */
-    const fell = () => ({ answered: next, backends: [first, first, next] })
-
     it.effect("starts Searches that name none on the next backend for a while after two in a row, then on the first again", () =>
       Effect.scoped(Effect.gen(function*() {
         const refused = new Set([first])
