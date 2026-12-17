@@ -702,6 +702,567 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isAtLeast(Number(expired.waits[0]?.["waitedMs"]), 2_900)
         }))
 
+      it.effect("judges a page once it draws a CAPTCHA though its load still waits, so that a new Session gets the page in time", () =>
+        Effect.gen(function*() {
+          // The first visit's page draws a CAPTCHA over the viewport as it is parsed, and its load waits on a
+          // picture the site never sends, as a request through a slow route can keep it waiting; every visit after
+          // it gets the site's own page.
+          let visits = 0
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/held.png") return
+            // Only the page counts as a visit, not what the browser asks for beside it, such as an icon.
+            if (incoming.url !== "/") {
+              response.writeHead(404).end()
+              return
+            }
+            visits++
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              visits === 1
+                ? page(
+                  `<h1>Rivers</h1><p>${paragraph}</p><img src="/held.png" width="10" height="10">` +
+                    "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>"
+                )
+                : page(`<h1>Rivers</h1><p>${paragraph}</p>`, "<title>Rivers</title>")
+            )
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const held = yield* request({
+            url: `${origin}/`,
+            timeoutMs: 15_000 * timeScale,
+            retryRules: { waitMs: 1_000 }
+          })
+          const fetched = yield* waitsOf(() => fetcher.fetch(held))
+          assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 2 })
+          assert.strictEqual(visits, 2)
+          // The first attempt's wait began as the CAPTCHA was drawn, and ran its `waitMs` out on the page still
+          // loading, which left the second attempt the time its page needed.
+          assert.deepStrictEqual(
+            fetched.waits.map(({ drawn, outcome, verdict }) => ({ drawn, outcome, verdict })),
+            [{ drawn: true, outcome: "expired", verdict: "captcha" }]
+          )
+          assert.isBelow(Number(fetched.waits[0]?.["waitedMs"]), 1_000 + 1_000 * timeScale)
+        }))
+
+      it.effect("takes a page whose CAPTCHA goes before it has loaded as the page it then is, in one attempt", () =>
+        Effect.gen(function*() {
+          // The page draws a CAPTCHA over the viewport as it is parsed and takes it away in place, with no
+          // navigation, before a picture it waits on comes and it loads: read once it has loaded, as before the
+          // page was judged as it drew a CAPTCHA, it is the site's own page.
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/late.png") {
+              setTimeout(() => response.writeHead(404).end(), 3_000 * timeScale)
+              return
+            }
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              page(
+                `<h1>Rivers</h1><p>${paragraph}</p><img src="/late.png" width="10" height="10">` +
+                  "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>" +
+                  `<script>setTimeout(() => document.getElementById("slider-captcha").remove(), ${
+                    1_500 * timeScale
+                  })</script>`,
+                "<title>Rivers</title>"
+              )
+            )
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const passing = yield* request({ url: `${origin}/`, timeoutMs: 20_000 * timeScale })
+          const fetched = yield* waitsOf(() => fetcher.fetch(passing))
+          assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 1 })
+          // Any wait it took cleared on the page itself, once it had loaded.
+          assert.isTrue(fetched.waits.every(({ outcome }) => outcome === "cleared"))
+        }))
+
+      it.effect("takes a page whose CAPTCHA goes during the wait, though it is still loading when the wait ends, in one attempt", () =>
+        Effect.gen(function*() {
+          // The page draws a CAPTCHA over the viewport as it is parsed and takes it away in place within the wait,
+          // while a picture it waits on comes only after the wait has ended: at the wait's end the page is read
+          // again, no longer a CAPTCHA, and given the time to load that its navigation would have given it.
+          let visits = 0
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/late.png") {
+              setTimeout(() => response.writeHead(404).end(), 6_000 * timeScale)
+              return
+            }
+            if (incoming.url !== "/") {
+              response.writeHead(404).end()
+              return
+            }
+            visits++
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              page(
+                `<h1>Rivers</h1><p>${paragraph}</p><img src="/late.png" width="10" height="10">` +
+                  "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>" +
+                  `<script>setTimeout(() => document.getElementById("slider-captcha").remove(), ${
+                    1_500 * timeScale
+                  })</script>`,
+                "<title>Rivers</title>"
+              )
+            )
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const clearing = yield* request({
+            url: `${origin}/`,
+            timeoutMs: 20_000 * timeScale,
+            retryRules: { waitMs: Math.round(2_500 * timeScale) }
+          })
+          const fetched = yield* waitsOf(() => fetcher.fetch(clearing))
+          assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 1 })
+          assert.strictEqual(visits, 1)
+          assert.isTrue(fetched.waits.every(({ outcome }) => outcome === "cleared"))
+        }))
+
+      it.effect("gives a page the wait reaches while it is still loading the time to load before it is read", () =>
+        Effect.gen(function*() {
+          // The first page draws a CAPTCHA over the viewport and, before its own load, which a picture it waits on
+          // holds, goes on to the shop's page. That page writes its details from a script, after a picture it
+          // waits on comes, and is still loading when the wait ends: read then, it would be its shell alone.
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/held.png") return
+            if (incoming.url === "/late.png") {
+              setTimeout(() => response.writeHead(404).end(), 4_500 * timeScale)
+              return
+            }
+            const html = incoming.url === "/"
+              ? page(
+                `<h1>Rivers</h1><p>${paragraph}</p><img src="/held.png" width="10" height="10">` +
+                  "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>" +
+                  `<script>setTimeout(() => location.replace("/shop"), ${1_500 * timeScale})</script>`
+              )
+              : incoming.url === "/shop"
+              ? page(
+                `<article><h1>Shop</h1><p>${paragraph}</p><p id="details">Loading</p></article>` +
+                  "<img src=\"/late.png\" width=\"10\" height=\"10\">" +
+                  `<script>setTimeout(() => { document.getElementById("details").textContent = "Late product ` +
+                  `details: the lamp is made of brass and glass, and it ships within two days." }, ${
+                    4_000 * timeScale
+                  })</script>`,
+                "<title>Shop</title>"
+              )
+              : undefined
+            if (html === undefined) {
+              response.writeHead(404).end()
+              return
+            }
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html)
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const redirected = yield* request({
+            url: `${origin}/`,
+            timeoutMs: 20_000 * timeScale,
+            retryRules: { waitMs: Math.round(3_000 * timeScale) }
+          })
+          const fetched = yield* fetcher.fetch(redirected)
+          assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 1 })
+          assert.include(fetched.data.markdown ?? "", "Late product details")
+        }))
+
+      it.effect("takes a page whose CAPTCHA goes in place during the wait, after the page has loaded, in one attempt", () =>
+        Effect.gen(function*() {
+          // The page loads at once with a CAPTCHA over the viewport and takes it away in place, with no navigation,
+          // within the wait: read again at the wait's end, it is the site's own page.
+          let visits = 0
+          const server = createServer((incoming, response) => {
+            if (incoming.url !== "/") {
+              response.writeHead(404).end()
+              return
+            }
+            visits++
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              page(
+                `<h1>Rivers</h1><p>${paragraph}</p>` +
+                  "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>" +
+                  `<script>setTimeout(() => document.getElementById("slider-captcha").remove(), ${
+                    3_000 * timeScale
+                  })</script>`,
+                "<title>Rivers</title>"
+              )
+            )
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const clearing = yield* request({
+            url: `${origin}/`,
+            timeoutMs: 30_000 * timeScale,
+            retryRules: { waitMs: Math.round(6_000 * timeScale) }
+          })
+          const fetched = yield* waitsOf(() => fetcher.fetch(clearing))
+          assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 1 })
+          assert.strictEqual(visits, 1)
+          assert.deepStrictEqual(fetched.waits.map(({ outcome }) => outcome), ["cleared"])
+        }))
+
+      it.effect("leaves a new Session its time when a page the wait reaches turns out a block while it loads", () =>
+        Effect.gen(function*() {
+          // The first visit's page draws a CAPTCHA and, before its own load, goes on to a page that shows its text
+          // and then draws a CAPTCHA of its own, while a picture it waits on never comes. Seen as a block while it
+          // loads, it ends the wait, and a new Session, which the site lets through, gets the page in time.
+          let visits = 0
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/held.png") return
+            const overlay = "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>"
+            const html = incoming.url === "/"
+              ? (++visits === 1
+                ? page(
+                  `<h1>Rivers</h1><p>${paragraph}</p><img src="/held.png" width="10" height="10">${overlay}` +
+                    `<script>setTimeout(() => location.replace("/next"), ${1_500 * timeScale})</script>`
+                )
+                : page(`<h1>Rivers</h1><p>${paragraph}</p>`, "<title>Rivers</title>"))
+              : incoming.url === "/next"
+              ? page(
+                `<h1>Rivers</h1><p>${paragraph}</p><img src="/held.png" width="10" height="10">` +
+                  `<script>setTimeout(() => document.body.insertAdjacentHTML("beforeend", ${
+                    JSON.stringify(overlay)
+                  }), ${2_000 * timeScale})</script>`
+              )
+              : undefined
+            if (html === undefined) {
+              response.writeHead(404).end()
+              return
+            }
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html)
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const blocking = yield* request({
+            url: `${origin}/`,
+            timeoutMs: 20_000 * timeScale,
+            retryRules: { waitMs: Math.round(2_000 * timeScale) }
+          })
+          const fetched = yield* fetcher.fetch(blocking)
+          assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 2 })
+          assert.strictEqual(visits, 2)
+        }))
+
+      it.effect("leaves a request's wait condition its time on a page the wait reaches while it is still loading", () =>
+        Effect.gen(function*() {
+          // The CAPTCHA page goes on, before its own load, to the product's page, which holds the element the
+          // request waits for from the start, while a picture it waits on never comes: the request's own condition
+          // says when it is ready, so it is not waited for until it loads.
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/held.png") return
+            const html = incoming.url === "/"
+              ? page(
+                `<h1>Rivers</h1><p>${paragraph}</p><img src="/held.png" width="10" height="10">` +
+                  "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>" +
+                  `<script>setTimeout(() => location.replace("/product"), ${1_500 * timeScale})</script>`
+              )
+              : incoming.url === "/product"
+              ? page(
+                `<article><h1>Lamp</h1><p>${paragraph}</p><p id="price">Price: 40 euros</p></article>` +
+                  "<img src=\"/held.png\" width=\"10\" height=\"10\">",
+                "<title>Lamp</title>"
+              )
+              : undefined
+            if (html === undefined) {
+              response.writeHead(404).end()
+              return
+            }
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html)
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const waiting = yield* request({
+            url: `${origin}/`,
+            timeoutMs: 15_000 * timeScale,
+            retryRules: { waitMs: Math.round(3_000 * timeScale) },
+            waitFor: { type: "selector", selector: "#price" }
+          })
+          const fetched = yield* fetcher.fetch(waiting)
+          assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 1 })
+          assert.include(fetched.data.markdown ?? "", "Price: 40 euros")
+        }))
+
+      it.effect("judges a page that draws a CAPTCHA before the pause for a person's first click, which a page it lets through still takes", () =>
+        Effect.gen(function*() {
+          // The first visit's page draws a CAPTCHA while a picture holds its load; the next is the site's own page,
+          // with the button the request clicks. The wait begins right after the CAPTCHA is found, with no pause
+          // for the click between them, and the click, on the page it reaches, still takes its pause.
+          let visits = 0
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/held.png") return
+            if (incoming.url !== "/") {
+              response.writeHead(404).end()
+              return
+            }
+            visits++
+            const button = "<button id=\"go\" style=\"width: 120px; height: 40px\">Go</button>"
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              visits === 1
+                ? page(
+                  `<h1>Rivers</h1><p>${paragraph}</p>${button}<img src="/held.png" width="10" height="10">` +
+                    "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>"
+                )
+                : page(`<h1>Rivers</h1><p>${paragraph}</p>${button}`, "<title>Rivers</title>")
+            )
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const clicking = yield* request({
+            url: `${origin}/`,
+            timeoutMs: 20_000 * timeScale,
+            retryRules: { waitMs: Math.round(1_000 * timeScale) },
+            actions: [{ type: "click", selector: "#go" }]
+          })
+          // When the CAPTCHA was found, and when the wait began, on the monotonic clock.
+          const seen: Array<{ readonly message: string; readonly at: number }> = []
+          const logger = Logger.make((options) => {
+            seen.push({ message: String(options.message), at: performance.now() })
+          })
+          const fetched = yield* fetcher.fetch(clicking).pipe(Effect.provide(Logger.layer([logger])))
+          assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 2 })
+          const found = seen.find(({ message }) => message.startsWith("The page drew a CAPTCHA"))
+          const waited = seen.find(({ message }) => message === "The Retry Rules' wait began")
+          assert.isDefined(found)
+          assert.isDefined(waited)
+          // A person's pause before a click is at least 500 ms; judging the page takes far less.
+          assert.isBelow((waited?.at ?? 0) - (found?.at ?? 0), 500)
+        }))
+
+      it.effect("gives a page whose CAPTCHA went during the wait the time to load that its navigation would, though its content comes late", () =>
+        Effect.gen(function*() {
+          // The page draws a CAPTCHA and takes it away in place within the wait, and writes its details once it has
+          // loaded, which a picture holds until well into the second half of the page's time: read before then, it
+          // would be its shell alone.
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/late.png") {
+              setTimeout(() => response.writeHead(404).end(), 11_000 * timeScale)
+              return
+            }
+            if (incoming.url !== "/") {
+              response.writeHead(404).end()
+              return
+            }
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              page(
+                `<article><h1>Lamp</h1><p>${paragraph}</p><p id="details">Loading</p></article>` +
+                  "<img src=\"/late.png\" width=\"10\" height=\"10\">" +
+                  "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>" +
+                  `<script>setTimeout(() => document.getElementById("slider-captcha").remove(), ${
+                    1_500 * timeScale
+                  }); addEventListener("load", () => { document.getElementById("details").textContent = "Late ` +
+                  `product details: the lamp is made of brass and glass, and it ships within two days." })</script>`,
+                "<title>Lamp</title>"
+              )
+            )
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const late = yield* request({
+            url: `${origin}/`,
+            timeoutMs: 16_000 * timeScale,
+            retryRules: { waitMs: Math.round(2_000 * timeScale) }
+          })
+          const fetched = yield* fetcher.fetch(late)
+          assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 1 })
+          assert.include(fetched.data.markdown ?? "", "Late product details")
+        }))
+
+      it.effect("lets a page the wait reaches settle before the request's click, which its wait condition then follows", () =>
+        Effect.gen(function*() {
+          // The page draws a CAPTCHA and takes it away in place within the wait, and adds the button the request
+          // clicks once it has loaded, which a picture holds past the wait's end; the click shows what the request's
+          // wait condition looks for.
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/late.png") {
+              setTimeout(() => response.writeHead(404).end(), 5_000 * timeScale)
+              return
+            }
+            if (incoming.url !== "/") {
+              response.writeHead(404).end()
+              return
+            }
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              page(
+                `<h1>Lamp</h1><p>${paragraph}</p><img src="/late.png" width="10" height="10">` +
+                  "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>" +
+                  `<script>setTimeout(() => document.getElementById("slider-captcha").remove(), ${
+                    1_500 * timeScale
+                  }); addEventListener("load", () => { const buy = document.createElement("button"); buy.id = "buy"; ` +
+                  `buy.textContent = "Buy"; buy.style.cssText = "width: 120px; height: 40px"; buy.onclick = () => ` +
+                  `document.body.insertAdjacentHTML("beforeend", "<p id='confirmation'>In the basket</p>"); ` +
+                  `document.body.append(buy) })</script>`,
+                "<title>Lamp</title>"
+              )
+            )
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const buying = yield* request({
+            url: `${origin}/`,
+            timeoutMs: 20_000 * timeScale,
+            retryRules: { waitMs: Math.round(2_500 * timeScale) },
+            actions: [{ type: "click", selector: "#buy" }],
+            waitFor: { type: "selector", selector: "#confirmation" }
+          })
+          const fetched = yield* fetcher.fetch(buying)
+          assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 1 })
+          assert.include(fetched.data.markdown ?? "", "In the basket")
+        }))
+
+      it.effect("ends the settling of a page the wait reaches by the page's time though the browser holds its reads", () =>
+        Effect.gen(function*() {
+          // The page draws a CAPTCHA and takes it away in place within the wait, then, still loading, goes on to a
+          // page of another site that never answers, during which the browser can hold the reads of the page: the
+          // attempt ends by its time with the page as it was last read.
+          // The site's port, once it listens, for the address of the other site, which is the same server.
+          let port = 0
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/held.png" || incoming.url === "/never") return
+            if (incoming.url !== "/") {
+              response.writeHead(404).end()
+              return
+            }
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              page(
+                `<h1>Lamp</h1><p>${paragraph}</p><img src="/held.png" width="10" height="10">` +
+                  "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>" +
+                  `<script>setTimeout(() => document.getElementById("slider-captcha").remove(), ${
+                    1_500 * timeScale
+                  }); setTimeout(() => { location.href = "http://localhost:${port}/never" }, ${
+                    4_000 * timeScale
+                  })</script>`,
+                "<title>Lamp</title>"
+              )
+            )
+          })
+          port = yield* listen(server, new Set())
+          const origin = `http://127.0.0.1:${port}`
+          const fetcher = yield* Fetcher.Fetcher
+          const holding = yield* request({
+            url: `${origin}/`,
+            timeoutMs: 12_000 * timeScale,
+            retryRules: { waitMs: Math.round(2_500 * timeScale) }
+          })
+          const startedAt = performance.now()
+          const fetched = yield* fetcher.fetch(holding)
+          assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 1 })
+          assert.include(fetched.data.markdown ?? "", "Lamp")
+          assert.isBelow(performance.now() - startedAt, 12_000 * timeScale + 2_000)
+        }))
+
+      it.effect("starts the rules' new Session though the browser holds the reads of the page during the wait and at its end", () =>
+        Effect.gen(function*() {
+          // The first visit's page draws a CAPTCHA, then goes on to a page of another site that never answers,
+          // during which the browser holds the reads of the page: the wait still ends on time, and the new Session
+          // the rules take next gets the site's own page.
+          let port = 0
+          let visits = 0
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/held.png" || incoming.url === "/never") return
+            if (incoming.url !== "/") {
+              response.writeHead(404).end()
+              return
+            }
+            visits++
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              visits === 1
+                ? page(
+                  `<h1>Lamp</h1><p>${paragraph}</p><img src="/held.png" width="10" height="10">` +
+                    "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>" +
+                    `<script>setTimeout(() => { location.href = "http://localhost:${port}/never" }, ${
+                      1_200 * timeScale
+                    })</script>`
+                )
+                : page(`<h1>Lamp</h1><p>${paragraph}</p>`, "<title>Lamp</title>")
+            )
+          })
+          port = yield* listen(server, new Set())
+          const fetcher = yield* Fetcher.Fetcher
+          const holding = yield* request({
+            url: `http://127.0.0.1:${port}/`,
+            timeoutMs: 20_000 * timeScale,
+            retryRules: { waitMs: Math.round(2_500 * timeScale) }
+          })
+          const fetched = yield* fetcher.fetch(holding)
+          assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 2 })
+          assert.strictEqual(visits, 2)
+        }))
+
+      it.effect("leaves a request's actions their time on a page the wait reaches while a picture they do not need holds its load", () =>
+        Effect.gen(function*() {
+          // The page draws a CAPTCHA and takes it away in place within the wait; the button the request clicks is
+          // there from the start, and a picture it does not need never comes, so the page never loads. The click
+          // shows what the request's wait condition looks for.
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/held.png") return
+            if (incoming.url !== "/") {
+              response.writeHead(404).end()
+              return
+            }
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              page(
+                `<h1>Lamp</h1><p>${paragraph}</p><img src="/held.png" width="10" height="10">` +
+                  "<button id=\"buy\" style=\"width: 120px; height: 40px\" onclick=\"document.body.insertAdjacentHTML(" +
+                  "'beforeend', '<p id=confirmation>In the basket</p>')\">Buy</button>" +
+                  "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>" +
+                  `<script>setTimeout(() => document.getElementById("slider-captcha").remove(), ${
+                    1_500 * timeScale
+                  })</script>`,
+                "<title>Lamp</title>"
+              )
+            )
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const buying = yield* request({
+            url: `${origin}/`,
+            timeoutMs: 20_000 * timeScale,
+            retryRules: { waitMs: Math.round(2_500 * timeScale) },
+            actions: [{ type: "click", selector: "#buy" }],
+            waitFor: { type: "selector", selector: "#confirmation" }
+          })
+          const fetched = yield* fetcher.fetch(buying)
+          assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 1 })
+          assert.include(fetched.data.markdown ?? "", "In the basket")
+        }))
+
+      it.effect("reads a page that is still loading when its time runs out once more then, as its navigation would", () =>
+        Effect.gen(function*() {
+          // The page draws a CAPTCHA and takes it away in place within the wait, and writes its details just before
+          // the page's time runs out, while a picture it waits on never comes. Three Fetches, so that none passes by
+          // a read that happened to fall after the details came.
+          const timeoutMs = 10_000 * timeScale
+          let fetchStartedAt = 0
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/held.png") return
+            if (new URL(incoming.url ?? "/", "http://127.0.0.1").pathname !== "/") {
+              response.writeHead(404).end()
+              return
+            }
+            // Just before the page's time, nine tenths of the Fetch's, runs out, from when the Fetch began.
+            const due = Math.max(0, Math.round(fetchStartedAt + timeoutMs * 0.9 - 150 - performance.now()))
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              page(
+                `<article><h1>Lamp</h1><p>${paragraph}</p><p id="details">Loading</p></article>` +
+                  "<img src=\"/held.png\" width=\"10\" height=\"10\">" +
+                  "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>" +
+                  `<script>setTimeout(() => document.getElementById("slider-captcha").remove(), ${
+                    1_500 * timeScale
+                  }); setTimeout(() => { document.getElementById("details").textContent = "Late product ` +
+                  `details: the lamp is made of brass and glass, and it ships within two days." }, ${due})</script>`,
+                "<title>Lamp</title>"
+              )
+            )
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          for (const round of [1, 2, 3]) {
+            const late = yield* request({
+              url: `${origin}/?round=${round}`,
+              timeoutMs,
+              retryRules: { waitMs: Math.round(2_000 * timeScale) }
+            })
+            fetchStartedAt = performance.now()
+            const fetched = yield* fetcher.fetch(late)
+            assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 1 }, `round ${round}`)
+            assert.include(fetched.data.markdown ?? "", "Late product details", `round ${round}`)
+          }
+        }))
+
       it.effect("records each wait of the Retry Rules: the Verdict that began it, a drawn CAPTCHA, cleared or expired, and its time", () =>
         Effect.gen(function*() {
           // A refusal whose check passes, and the page replaces itself: one wait, cleared well within `waitMs`.

@@ -2825,6 +2825,13 @@ interface AttemptPlan {
    * deadline, if sooner.
    */
   readonly waitUntil: (verdict: BlockVerdict | "empty") => Effect.Effect<Monotonic.Moment | undefined>
+  /**
+   * Whether the rules' next action after a page read now as `verdict` would
+   * be their `wait`, as `waitUntil` would take it, without taking it. None,
+   * as for a diagnosis, reads as never: such an attempt judges its page only
+   * once it has loaded (`drawnCaptchaFirst`).
+   */
+  readonly waitsAfter?: ((verdict: BlockVerdict) => boolean) | undefined
   /** Whether an action of the rules could follow, once the page has ended as `verdict`. */
   readonly retryActionCanFollow: (verdict: VerdictName) => boolean
   /**
@@ -3247,6 +3254,87 @@ export const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(functi
     const left = deadline - (yield* Monotonic.now)
     if (left <= 0) return current
     yield* Effect.sleep(Duration.millis(Math.min(100, left)))
+  }
+})
+
+/** How often an attempt looks, while its page loads, for a CAPTCHA the page draws over its viewport. */
+const captchaLookMs = 500
+
+/**
+ * How often a page that is no block, waited for until it has loaded and its
+ * network gone quiet, is judged again, so that one that turns out a block is
+ * given as that block within about this long (`settledUnlessBlock`).
+ */
+const settleLookMs = 1_000
+
+/**
+ * The share of the page's time left that a page that is no block, still
+ * loading, is waited for when the request has actions (`settledUnlessBlock`):
+ * the rest is theirs, and their wait condition's, as when a slow picture they
+ * do not need holds the page's load.
+ */
+const actionsSettleShare = 0.5
+
+/** How long `settledUnlessBlock` waits for a page to settle, and by when its read once that time has run out ends. */
+interface SettleBounds {
+  readonly settleBy: Monotonic.Moment
+  readonly readBy: Monotonic.Moment
+}
+
+/** Whether a document was read once it had loaded and its network had gone quiet, as a navigation waits for. */
+const isSettledRead = (read: { readonly navigation: { readonly loaded: boolean; readonly networkQuiet: boolean } }) =>
+  read.navigation.loaded && read.navigation.networkQuiet
+
+/**
+ * The page's document, as a navigation gives it, once the page draws a
+ * CAPTCHA over its viewport as the Verdict reads one (`Verdict.drawsACaptcha`)
+ * before it has loaded and its network gone quiet, as when its load waits
+ * on slow requests or its network stays busy after it: looked for every
+ * `captchaLookMs` on a document
+ * of the site's that answered, that is not the browser's error page and
+ * that the page is not leaving, and given only if the page is still on it
+ * after the look. It never ends otherwise, nor once the document has loaded
+ * and its network gone quiet, when the navigation it races ends by itself;
+ * a look that fails counts as none, since that navigation reports the
+ * page's failures.
+ *
+ * Through a slow route, a page's load can wait half a minute and more on
+ * requests the page does not need, while the CAPTCHA it drew is there from
+ * its first seconds. Judged then, the Retry Rules' wait, and the attempts
+ * after it, get the time that the page would otherwise spend loading behind
+ * it.
+ */
+const drawnCaptchaFirst = Effect.fn("Fetcher.drawnCaptchaFirst")(function*(
+  page: Page.Page,
+  snapshot: Page.CurrentDocument
+) {
+  const look = Effect.gen(function*() {
+    const current = yield* snapshot()
+    if (
+      current.response === undefined || current.networkError !== undefined || current.errorPage ||
+      current.navigating || (current.loaded && current.networkQuiet)
+    ) return Option.none<Page.Navigation>()
+    const drawn = yield* Page.drawnSizes(page, Content.drawnCaptchaSelector, Content.drawnCaptchaAtLeast)
+    if (!Verdict.drawsACaptcha(drawn)) return Option.none<Page.Navigation>()
+    // Still the same document, so that what the attempt then judges is the one that drew it.
+    const after = yield* snapshot()
+    if (after.loaderId !== current.loaderId || after.revision !== current.revision) {
+      return Option.none<Page.Navigation>()
+    }
+    const { errorPage, loaded, loaderId, networkQuiet, response, url } = after
+    return Option.some<Page.Navigation>({
+      url,
+      loaded,
+      networkQuiet,
+      errorPage,
+      ...(loaderId === undefined ? {} : { loaderId }),
+      ...(response === undefined ? {} : { response })
+    })
+  })
+  while (true) {
+    yield* Effect.sleep(Duration.millis(captchaLookMs))
+    const seen = yield* look.pipe(Effect.orElseSucceed(() => Option.none<Page.Navigation>()))
+    if (Option.isSome(seen)) return seen.value
   }
 })
 
@@ -3952,11 +4040,73 @@ export const make = Effect.fn("Fetcher.make")(function*(
   )
 
   /**
+   * `read` as the attempt goes on with it: a document that is no block, read
+   * before it had loaded and its network gone quiet, as one whose CAPTCHA went
+   * while it went on loading, or one a wait reached at its end, is waited for
+   * until it has, as a navigation waits for its page, and judged again, so
+   * that no page is taken as it is before then. While it is waited for, it is
+   * judged every `settleLookMs`, so that a page that turns out a block, as one
+   * that draws its own CAPTCHA as it loads, is given as that block at once;
+   * and it is waited for until `bounds`' `settleBy` at most, each step of it,
+   * the browser's reads included, ending by then; ended so, the page is read
+   * once more, by `readBy`, and is otherwise the last judgement that ended.
+   * Any other reading is given as it is.
+   */
+  const settledUnlessBlock = Effect.fn("Fetcher.settledUnlessBlock")(
+    function*(request: FetchRequest, opened: OpenedPage, keep: KeepRead, read: Read, bounds: SettleBounds) {
+      const { readBy, settleBy } = bounds
+      let current = read
+      // Whether the settling ended by its time, the page still loading.
+      let cut = false
+      while (!isBlock(current.verdict) && !current.navigation.errorPage && !isSettledRead(current)) {
+        const now = yield* Monotonic.now
+        if (now >= settleBy) {
+          cut = true
+          break
+        }
+        // Each step, the browser's reads included, which it can hold while the page goes on to another document,
+        // ends by `settleBy`; one cut off leaves the page as the last judgement that ended read it.
+        const step = Effect.gen(function*() {
+          yield* awaitOwnNavigation(
+            opened.snapshot,
+            undefined,
+            "networkQuiet",
+            Monotonic.at(Math.min(Monotonic.after(now, settleLookMs), settleBy)),
+            true
+          )
+          return yield* judged(request, opened, keep)
+        })
+        const stepped = yield* step.pipe(Effect.timeoutOption(Duration.millis(settleBy - now)))
+        if (Option.isNone(stepped)) {
+          cut = true
+          break
+        }
+        current = stepped.value
+      }
+      // Ended by its time, the page is read once more, by `readBy`, as a navigation reads its page once its time
+      // has run out, so that what the page showed by then is read, though the last step was cut off before its read.
+      const now = yield* Monotonic.now
+      if (cut && readBy > now) {
+        const last = yield* judged(request, opened, keep).pipe(Effect.timeoutOption(Duration.millis(readBy - now)))
+        if (Option.isSome(last)) current = last.value
+      }
+      return current
+    }
+  )
+
+  /**
    * The Retry Rules' wait on `read`, a document the Verdict read as a block:
    * each document the page replaces itself with is judged, until one is no
    * block, or is Chrome's own error page, which runs nothing of the site's,
-   * or until `waitEnds`. Gives the document it ended on, recorded as
-   * `recordedWait` says.
+   * or until `waitEnds`, when the page is judged as it is then, so that a
+   * check that passed in place, with no document of its own, is seen. A
+   * reading that is no block of a document still loading is given its time to
+   * settle (`settledUnlessBlock`), within what `settleBounds` gives when it
+   * begins. Each read of the page, which the browser can hold, as while the
+   * page goes on to a document that answers late or never, ends by `holdBy`,
+   * the wait otherwise ending with the last judgement that ended. `seen` is
+   * told of each document the wait judges. Gives the document it ended on,
+   * recorded as `recordedWait` says.
    */
   const waitForCheck = Effect.fnUntraced(
     function*(
@@ -3965,24 +4115,52 @@ export const make = Effect.fn("Fetcher.make")(function*(
       keep: KeepRead,
       read: Read,
       waitEnds: Monotonic.Moment,
+      settleBounds: Effect.Effect<SettleBounds>,
+      holdBy: Monotonic.Moment,
       seen: Seen
     ) {
+      // A document judged now, its read ending by `by`, and given its time to settle should it be no block and still
+      // loading, told to `seen`; none when the read did not end by then, as one the browser held.
+      const judgedBy = (by: Monotonic.Moment) =>
+        Effect.gen(function*() {
+          const judgedRead = yield* judged(request, opened, keep).pipe(
+            Effect.timeoutOption(Duration.millis(Math.max(0, by - (yield* Monotonic.now))))
+          )
+          if (Option.isNone(judgedRead)) return Option.none<Read>()
+          const settledRead = yield* settledUnlessBlock(request, opened, keep, judgedRead.value, yield* settleBounds)
+          yield* seen(settledRead)
+          return Option.some(settledRead)
+        })
       // Each document the page replaces itself with, judged, until the loop's end.
       const waitFor = Effect.gen(function*() {
         let current = read
         while (
           isBlock(current.verdict) && !current.navigation.errorPage && (yield* Monotonic.now) < waitEnds
         ) {
+          // A block judged before its document had loaded and its network gone quiet, as one that drew a CAPTCHA
+          // as it loaded, is judged again once it has: its check may have passed in place meanwhile, as the page
+          // went on loading.
+          const settled = isSettledRead(current)
+          // Each read of the page ends by `holdBy`, though the browser holds it, as while the page goes on to a
+          // document that never answers; the wait then ends with the last judgement that ended.
           const reached = yield* awaitOwnNavigation(
             opened.snapshot,
-            current.navigation.loaderId,
+            settled ? current.navigation.loaderId : undefined,
             "networkQuiet",
             waitEnds,
             true
-          )
-          if (reached.loaderId === current.navigation.loaderId) break
-          current = yield* judged(request, opened, keep)
-          yield* seen(current)
+          ).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, holdBy - (yield* Monotonic.now)))))
+          if (Option.isNone(reached)) return current
+          if (settled && reached.value.loaderId === current.navigation.loaderId) break
+          const next = yield* judgedBy(holdBy)
+          if (Option.isNone(next)) break
+          current = next.value
+        }
+        // At the wait's end, the page as it is then, whether or not it has settled: a check that passed in place,
+        // with no document of its own, shows only here. Its read, too, ends by `holdBy`.
+        if (isBlock(current.verdict) && !current.navigation.errorPage) {
+          const last = yield* judgedBy(holdBy)
+          if (Option.isSome(last)) current = last.value
         }
         return current
       })
@@ -4474,6 +4652,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
               ? Monotonic.at(Math.min(Monotonic.after(yield* Monotonic.now, rules.waitMs), deadline))
               : deadline
           }),
+          // As `waitUntil` would read it for a block, without taking the wait.
+          waitsAfter: (verdict) =>
+            NextAction.next(rules, verdict, waited.has("block") ? waitTaken : taken, situation(true)) === "wait",
           retryActionCanFollow,
           answerShare: retryActionCanFollow("timeout") ? answerShare : 1,
           inputBegins: Effect.sync(() => {
@@ -5003,6 +5184,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
             plan.responseCame
           )
           const answerBy = yield* answerByOf(plan, deadline)
+          // The document given as the page drew a CAPTCHA, before it had loaded and its network gone quiet, looked
+          // for only while the rules would wait on a `captcha` now (`drawnCaptchaFirst`); the navigation is that one
+          // when it won the race.
+          let drawn: Page.Navigation | undefined
+          const captchaFirst = plan.waitsAfter?.("captcha") === true
+            ? Effect.tap(drawnCaptchaFirst(page, snapshot), (seen) =>
+              Effect.sync(() => {
+                drawn = seen
+              }))
+            : Effect.never
           const navigation = yield* answeredBy(page, watched, request.url, answerBy, judging).pipe(
             Effect.catchTags({
               NavigationError: (error) => Effect.succeed(error),
@@ -5020,13 +5211,23 @@ export const make = Effect.fn("Fetcher.make")(function*(
                 const ended = end.get()
                 return Option.isSome(ended) ? stoppedWith(ended.value) : yield* Effect.never
               })
-            )
+            ),
+            Effect.raceFirst(captchaFirst)
           )
           const frameTarget = (frameId: string) =>
             Effect.map(
               session.targets,
               (targets) => targets.find((target) => target.type === "iframe" && target.targetId === frameId)
             )
+          const drawnFirst = drawn !== undefined && navigation === drawn
+          if (drawnFirst) {
+            yield* logRecord(
+              "The page drew a CAPTCHA while it was still loading or its network busy, so the attempt judges it now",
+              {
+                attempt: plan.attempt
+              }
+            )
+          }
           return {
             page,
             snapshot,
@@ -5036,7 +5237,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
             navigation,
             ready,
             actions,
-            responded: watched.responded
+            responded: watched.responded,
+            drawnFirst
           }
         }),
         browserLost(session, snapshot)
@@ -5078,6 +5280,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
       readonly ready: WaitCondition.Watched | undefined
       readonly actions: Action.Prepared | undefined
       readonly responded: () => boolean
+      /**
+       * Whether the navigation was given as the page drew a CAPTCHA, before it had loaded and its network
+       * gone quiet (`drawnCaptchaFirst`).
+       */
+      readonly drawnFirst?: boolean
     },
     plan: AttemptPlan,
     deadline: Monotonic.Moment,
@@ -5133,6 +5340,37 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // document they end on; the stopwatch of the block, `blockedFor` when the attempt met one before, or one
     // started on this document's; and the block's clearance, timed as the page that replaced it is first
     // judged, before any wait on that page's own content (`clearedAt`).
+    // A block the rules wait on, which the wait judges as it goes (`waitForCheck`).
+    const waitedOn = (judgedRead: Read) =>
+      isBlock(judgedRead.verdict) && !judgedRead.navigation.errorPage && plan.waitsAfter?.(judgedRead.verdict) === true
+    // When a page that is no block, still loading, stops being waited for (`settledUnlessBlock`): at once with a
+    // wait condition of the request's and no actions, since the condition tells itself when the page is ready; with
+    // actions, after `actionsSettleShare` of the time left, so that the rest is left to them and to any condition
+    // after them, as when a slow picture the actions do not need holds the page's load; and otherwise at the page's
+    // deadline, as its navigation would have waited, its last read within half the time kept for reading and
+    // rendering, so that a read the browser holds leaves the other half to the rendering. Judged every
+    // `settleLookMs` as it goes, a page that turns out a block ends it at once, leaving what time is left to the
+    // rules' next action.
+    const settleBounds = Effect.map(Monotonic.now, (now): SettleBounds =>
+      actions !== undefined
+        ? { settleBy: Monotonic.after(now, (deadline - now) * actionsSettleShare), readBy: deadline }
+        : request.waitFor !== undefined
+        ? { settleBy: now, readBy: now }
+        : { settleBy: deadline, readBy: Monotonic.after(deadline, request.timeoutMs * renderShare / 2) })
+    // When a read of the page that a wait on a block of `verdict` began, and the browser holds, is given up
+    // (`waitForCheck`): while an action of the rules could follow, after `answerShare` of the time left after the
+    // wait, as a page's first answer is, so that the rest is left to that action, and `settleLookMs` past the
+    // wait's end at least, so that the read the wait ends on can end; never past the page's deadline and half the
+    // time kept for reading and rendering after it, which is the bound when no action could follow.
+    const holdByOf = (verdict: VerdictName, waitEnds: Monotonic.Moment) => {
+      const latest = Monotonic.after(deadline, request.timeoutMs * renderShare / 2)
+      return plan.retryActionCanFollow(verdict)
+        ? Monotonic.at(Math.min(
+          latest,
+          Math.max(waitEnds + Math.max(0, deadline - waitEnds) * answerShare, waitEnds + settleLookMs)
+        ))
+        : latest
+    }
     const retryWaits = Effect.fn("Fetcher.retryWaits")(
       function*(judgedRead: Read, blockedFor: Stopwatch.Elapsed | undefined, seen: Seen = seenByNone) {
         // A block met before that this document cleared is timed now, as it is first judged.
@@ -5144,7 +5382,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const waitEnds = isBlock(read.verdict) && !read.navigation.errorPage
           ? yield* plan.waitUntil(read.verdict)
           : undefined
-        if (waitEnds !== undefined) read = yield* waitForCheck(request, opened, keep, read, waitEnds, seen)
+        if (waitEnds !== undefined) {
+          const holdBy = holdByOf(read.verdict, waitEnds)
+          read = yield* waitForCheck(request, opened, keep, read, waitEnds, settleBounds, holdBy, seen)
+        }
         const clearedBy = clearedFirst ?? (yield* clearedAt(timing, read))
         read = yield* contentWait(read, seen)
         return { read, timing, clearedBy }
@@ -5192,9 +5433,25 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // reaches. A document other than the one the navigation ended on, which the page went to after it or during
         // the pause, is waited for as a page's own navigation is, until its network goes quiet.
         const pauseFirst = actions?.pauseFirst
-        const paused = pauseFirst !== undefined &&
+        // A page judged as it drew a CAPTCHA, before it had settled, is judged at once, before any pause for the
+        // request's input: as a block the rules wait on, which no input reaches, it goes on to the wait from there,
+        // which judges it again once it has settled (`waitForCheck`).
+        const drawnRead = openedPage.drawnFirst === true ? yield* judged(request, opened, keep) : undefined
+        const judgedFirst = drawnRead !== undefined && waitedOn(drawnRead)
+        const paused = !judgedFirst && pauseFirst !== undefined &&
           (yield* pauseBeforeJudging(opened.snapshot, pauseFirst, navigation.loaderId, deadline))
-        const first = yield* judged(request, opened, keep)
+        let first = judgedFirst ? drawnRead : yield* judged(request, opened, keep)
+        // Read as anything else, as when its CAPTCHA went before the read, it is judged again once it has loaded
+        // and its network gone quiet, as its navigation would have waited for, so that no page is taken as it is
+        // before then: a page that is no block within `settleBounds`, and any other until the page's deadline.
+        if (openedPage.drawnFirst === true && !waitedOn(first)) {
+          if (isBlock(first.verdict)) {
+            yield* awaitOwnNavigation(opened.snapshot, undefined, "networkQuiet", deadline, true)
+            first = yield* judged(request, opened, keep)
+          } else {
+            first = yield* settledUnlessBlock(request, opened, keep, first, yield* settleBounds)
+          }
+        }
         pausedOn = pauseCreditedTo(paused, first)
         const { clearedBy, read, timing } = yield* retryWaits(first, undefined)
         return {
