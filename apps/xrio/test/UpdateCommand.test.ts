@@ -322,10 +322,10 @@ const scratch = Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem
 /**
  * A folder below the test's own whose path holds a space, so that a command
  * that names it must quote it, and a backslash before a `u`, which `xrio`
- * writes doubled, as `printableLine` writes every line of its own: on
- * Windows the folder `u folder` in `a`, elsewhere one folder whose name holds
- * the backslash. So each run's path holds one, as a Windows temporary folder
- * whose random name starts with a `u` does.
+ * writes doubled in the error messages these cases read, as `printableLine`
+ * writes them: on Windows the folder `u folder` in `a`, elsewhere one folder
+ * whose name holds the backslash. So each run's path holds one, as a Windows
+ * temporary folder whose random name starts with a `u` does.
  */
 const spaced = Effect.map(scratch, (folder) => join(folder, "a\\u folder"))
 

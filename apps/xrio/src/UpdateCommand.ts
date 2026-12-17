@@ -426,8 +426,8 @@ export const updateCommand = Command.make("update", {
   Command.withDescription(
     "Update xrio and the Engine it bundles to the newest release on the npm registry, by the way it was installed, "
       + "with npm, once the Engine on the state directory has stopped; then install the build of Xrio Browser that "
-      + "release pins, and write again each skill file xrio skill install wrote that no one has changed since, this "
-      + "user's and the working directory's project's. It reads the npm registry only as it runs, and never runs "
+      + "release pins, and write again each skill file xrio skill install wrote that no one has changed since, for this "
+      + "user and for the project in the working directory. It reads the npm registry only as it runs, and never runs "
       + "sudo. Where it cannot tell how xrio was installed, or npm would need privileges this user lacks, it changes "
       + "nothing and says the commands to run; where npm fails once the Engine has stopped, it says the commands to "
       + "run too"
