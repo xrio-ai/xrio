@@ -68,9 +68,27 @@ const isDialog = (element: Element): boolean =>
   (element.getAttribute("role") ?? "").toLowerCase().split(/\s+/).some((role) => dialogRoles.has(role)) ||
   element.getAttribute("aria-modal")?.trim().toLowerCase() === "true"
 
-/** The text of each dialog in `document`, its white space collapsed. */
+/**
+ * Whether a reader sees `element`'s dialog: it is no `<dialog>` left closed,
+ * without `open`, as a browser keeps one until a script shows it, and
+ * neither it nor an element around it is one a reader does not see
+ * (`isUnseen`). A page can keep closed dialogs that repeat its own text, as
+ * a store's "more" box repeats a product's description, and those are no
+ * dialog over the page.
+ */
+const isShownDialog = (element: Element): boolean => {
+  if (element.localName === "dialog" && !element.hasAttribute("open")) return false
+  for (let node: Element | null = element; node !== null; node = node.parentElement) {
+    if (isUnseen(node)) return false
+  }
+  return true
+}
+
+/** The text of each dialog in `document` that a reader sees, its white space collapsed. */
 const dialogTextsOf = (document: Document): ReadonlyArray<string> =>
-  [...document.querySelectorAll("*")].filter(isDialog).map((dialog) => collapseWhiteSpace(dialog.textContent ?? ""))
+  [...document.querySelectorAll("*")]
+    .filter((element) => isDialog(element) && isShownDialog(element))
+    .map((dialog) => collapseWhiteSpace(dialog.textContent ?? ""))
 
 /**
  * Whether more than half of the text of `content` is the text of the page's

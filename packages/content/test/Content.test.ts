@@ -891,6 +891,16 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("keeps an article whose text a closed dialog repeats, as a hidden box of more", () =>
+    Effect.gen(function*() {
+      const repeated = `<dialog aria-hidden="true">${Pages.articleWith("", "").split("<article>")[1]}</dialog>`
+      const page = Pages.articleWith("Field notes", "").replace("</body>", `${repeated}</body>`)
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(page, ["text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+      }
+    }))
+
   it.effect("gives the whole page when Readability's pick is a dialog's text with no paragraph of its own", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
