@@ -220,5 +220,5 @@ export const shortArticleBesideMenu = (hidden: boolean) =>
  */
 export const articleHoldingDialog = articleWith(
   "Field notes",
-  `<dialog open><h3>Privacy</h3><span>${privacyNotice.slice(0, 2).join(" ")}</span><h4>Settings</h4></dialog>`
+  `<div role="dialog"><h3>Privacy</h3><span>${privacyNotice.slice(0, 2).join(" ")}</span><h4>Settings</h4></div>`
 )
