@@ -261,10 +261,12 @@ const playsMedia = (element: Element): boolean =>
  * nothing until the script runs.
  */
 const hasASource = (player: Element): boolean => {
-  const named = (element: Element) => (element.getAttribute("src") ?? "").trim() !== ""
-  if (player.hasAttribute("src")) return named(player)
-  return childrenOf(player).some((child) => isElement(child) && child.localName === "source" && named(child))
+  if (player.hasAttribute("src")) return namesASource(player)
+  return childrenOf(player).some((child) => isElement(child) && child.localName === "source" && namesASource(child))
 }
+
+/** Whether `element`'s `src` is not blank. */
+const namesASource = (element: Element): boolean => (element.getAttribute("src") ?? "").trim() !== ""
 
 /**
  * The nodes under `root` that a page shows, in document order: each node is
