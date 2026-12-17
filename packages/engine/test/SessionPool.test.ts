@@ -1157,6 +1157,48 @@ layer(NodeServices.layer, { excludeTestServices: true })(
         yield* hold.release
         yield* anotherDisposed(browser, before)
       }).pipe(Effect.scoped))
+
+    it.effect(
+      "hands out the Exit IP its check learned by the check's time though the wall clock steps an hour back while the browser's languages are read",
+      () =>
+        Effect.gen(function*() {
+          const wall = steppedBy(yield* Clock.Clock, -hour)
+          // The read of the languages in the world, answered only once
+          // released. Its time left is read on the wall clock after the step,
+          // so that it waits the hour too, as would a wait for it timed so.
+          const hold = yield* holding((command) =>
+            command.method === "Runtime.callFunctionOn" && command.params["awaitPromise"] === true
+          )
+          // The check's page read only once the world has been asked for, so
+          // that the step falls while the check runs, not after it answered.
+          const worldAskedFor = yield* Deferred.make<void>()
+          // The world the languages are read in, the wall clock stepped an
+          // hour back as it is asked for.
+          const world: Answer = (command) => {
+            switch (command.method) {
+              case "Page.createIsolatedWorld":
+                wall.step()
+                return Effect.as(Deferred.succeed(worldAskedFor, undefined), { executionContextId: 1 })
+              case "Runtime.evaluate":
+                return Effect.succeed(
+                  command.params["contextId"] === 1 ? { result: { type: "object", objectId: "G1" } } : undefined
+                )
+              // Its console's routing, and its runner, made as it is created.
+              case "Runtime.callFunctionOn":
+                return Effect.succeed({ result: { type: "function", objectId: "W1" } })
+              case "DOM.getOuterHTML":
+                return Effect.as(Deferred.await(worldAskedFor), undefined)
+              default:
+                return Effect.succeed(undefined)
+            }
+          }
+          const { pool } = yield* poolOn(firstOf(hold.answer, world, echoing("ip=1.1.1.1")))
+          // A defect if the Session waits past its check's time.
+          const session = yield* freshClosed(pool).pipe(Effect.provideService(Clock.Clock, wall.clock))
+          assert.deepStrictEqual(session.exitIp, { address: "1.1.1.1", country: undefined })
+          yield* hold.release
+        }).pipe(Effect.scoped)
+    )
   }
 )
 
