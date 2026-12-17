@@ -22,6 +22,8 @@ import {
   pressAndHoldPage,
   protectedCheckPage,
   refusalStatusPage,
+  refusalTitled,
+  reportTitled,
   restrictedRefusalPage,
   robotHelpPage,
   statusReferencePage,
@@ -432,9 +434,12 @@ describe("judge", () => {
     ) {
       assert.strictEqual(pageAt(address, from, 200, noResults), "ok", address)
     }
-    // A parameter the address asked for had already, its value only written anew, as a filter's.
+    // A parameter the address asked for had already, its value only written anew, as a filter's: one whose name
+    // names a check, which only a name the address asked for did not have would make a reason, and others.
     for (
       const [address, from] of [
+        ["https://shop.test/report?bot_check=1", "https://shop.test/report?bot_check=true"],
+        ["https://shop.test/report/?captcha_type=7", "https://shop.test/report?captcha_type=07"],
         ["https://shop.test/traffic/?bot=1", "https://shop.test/traffic?bot=true"],
         ["https://shop.test/report?bot_id=7", "https://shop.test/report?bot_id=007"]
       ] as const
@@ -720,6 +725,15 @@ describe("judge", () => {
       // Nor a report whose subject is forbidden requests, or 403 Forbidden responses.
       assert.strictEqual(loaded(202, yield* signalsOf(forbiddenReportPage)), "ok")
       assert.strictEqual(loaded(202, yield* signalsOf(forbiddenResponsesReportPage)), "ok")
+      // Nor such words inside a report's longer name, or before a colon that leads on to its subject.
+      for (const title of ["Access Denied Events Report - The Shop", "403 Forbidden: Responses Report - The Shop"]) {
+        assert.strictEqual(loaded(202, yield* signalsOf(reportTitled(title))), "ok", title)
+      }
+      // The status after a pipe with no space around it: a refusal, as with spaces.
+      const piped = yield* signalsOf(refusalTitled("The Shop|403 Forbidden"))
+      assert.isAtLeast(piped.words, 100)
+      assert.isAtLeast(piped.links, 10)
+      assert.strictEqual(loaded(403, piped), "blocked")
       // The refusal titled "Access is restricted", past thin and leading everywhere: a block, as "Access Denied" is.
       const restricted = yield* signalsOf(restrictedRefusalPage)
       assert.isAtLeast(restricted.words, 100)

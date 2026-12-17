@@ -326,13 +326,14 @@ describe("Content.inspect", () => {
       assert.isTrue((yield* inspect(`<body><iframe src="/captcha/frame">Loading</iframe></body>`)).captcha)
     }))
 
-  it.effect("notices a page that plays a video or a sound, but not a frame, a plugin or a player with nothing to play", () =>
+  it.effect("notices a page that plays a video, or a sound a reader can play or that plays itself, but not a frame, a plugin, a hidden player or one with nothing to play", () =>
     Effect.gen(function*() {
       for (
         const player of [
           `<video controls src="/clip.mp4">Download the clip</video>`,
           `<video><source src="/clip.webm" type="video/webm"></video>`,
-          `<audio controls src="/talk.mp3"></audio>`
+          `<audio controls src="/talk.mp3"></audio>`,
+          `<audio autoplay src="/talk.mp3"></audio>`
         ]
       ) {
         const signals = yield* inspect(`<body>${player}</body>`)
@@ -347,7 +348,14 @@ describe("Content.inspect", () => {
           // A blank source, which a script fills in, plays nothing until it runs.
           `<video controls src=""></video>`,
           `<video controls src=" "></video>`,
-          `<audio><source src="" type="audio/mpeg"></audio>`,
+          `<audio controls><source src="" type="audio/mpeg"></audio>`,
+          // A blank `src` of its own leaves a player nothing to play, whatever its sources say, as a browser reads it.
+          `<video controls src=""><source src="/clip.mp4"></video>`,
+          // A sound a reader cannot play and that does not play itself, as a notification's, or a hidden player.
+          `<audio src="/ding.mp3"></audio>`,
+          `<audio><source src="/ding.mp3"></audio>`,
+          `<div hidden><video controls src="/clip.mp4"></video></div>`,
+          `<audio controls hidden src="/talk.mp3"></audio>`,
           `<math><video src="/clip.mp4"></video></math>`
         ]
       ) {
@@ -523,7 +531,10 @@ describe("Content.inspect", () => {
           "Forbidden!",
           "403 Forbidden - The Shop",
           "Error 403 Forbidden",
-          "The Shop | 403 Forbidden"
+          "The Shop | 403 Forbidden",
+          "The Shop|403 Forbidden",
+          "Sorry, you have been blocked",
+          "Error: Access Denied"
         ]
       ) {
         assert.isTrue(
@@ -546,6 +557,10 @@ describe("Content.inspect", () => {
           `<head><title>Forbidden URLs Report</title></head><body><p>Hello.</p></body>`,
           `<head><title>403 Forbidden Responses Report</title></head><body><p>Hello.</p></body>`,
           `<head><title>Counting 403 Forbidden answers</title></head><body><p>Hello.</p></body>`,
+          // The words inside a longer name, or before a colon that leads on to what the page is about.
+          `<head><title>Access Denied Events Report</title></head><body><p>Hello.</p></body>`,
+          `<head><title>403 Forbidden: Responses Report</title></head><body><p>Hello.</p></body>`,
+          `<head><title>Request blocked: how our filters work</title></head><body><p>Hello.</p></body>`,
           `<head><title>The forbidden city</title></head><body><p>Hello.</p></body>`
         ]
       ) {

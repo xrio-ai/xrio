@@ -140,31 +140,37 @@ export const PageSignals = Schema.Struct({
   namesARefusal: Schema.Boolean,
   /**
    * Whether the page's title, which a browser shows as its name, refuses the
-   * request for it: access to it denied, restricted or forbidden, as "Access
-   * Denied", "Access is restricted" or "Access forbidden" say; its visitor or
-   * the request blocked, as "You have been blocked" or "Request blocked"; or
-   * its status on its own, "Forbidden" or "403 Forbidden", "Error" before it
-   * or not, at the title's start or after a separator, with no word after it
-   * but past a separator, as "403 Forbidden" or "The Shop | Forbidden" are. A
-   * site names a page so when it serves it in place of the one asked for,
-   * whatever menus it draws around it. Not the word or the status beside a
-   * word, as "Forbidden Requests Report" or "403 Forbidden Responses Report",
-   * nor unusual or automated traffic, which a site's own report names, nor
-   * what else is restricted, as "Why parking is restricted downtown". Its
-   * limit: a site's own page whose title quotes such words, as an article
-   * about blocked sites may, is read as saying so too.
+   * request for it: a whole part of it, between separators (a dash or a dot
+   * with a space on each side, or a pipe however spaced) or the title's ends,
+   * says access to it was denied, restricted or forbidden, as "Access Denied"
+   * or "Access is restricted"; that its visitor or the request was blocked, as
+   * "You have been blocked" or "Request blocked"; or gives the status,
+   * "Forbidden" or "403 Forbidden", "Error" before it or not. A clause before
+   * it that ends in a comma or a colon, as "Sorry," or "Error:", is let be.
+   * So "Access Denied - The Shop" and "The Shop|403 Forbidden" refuse. A site
+   * names a page so when it serves it in place of the one asked for, whatever
+   * menus it draws around it. Not such words inside a longer name, as "Access
+   * Denied Events Report", "403 Forbidden Responses Report" or "403
+   * Forbidden: Responses Report", since a colon leads on to what the page is
+   * about; nor unusual or automated traffic, which a site's own report names,
+   * nor what else is restricted, as "Why parking is restricted downtown". Its
+   * limit: a site's own page whose title is such words alone, as an article
+   * titled "Access Denied" may be, is read as refusing too.
    */
   titleRefusesAccess: Schema.Boolean,
   /**
-   * Whether the page plays a video or a sound: an HTML `<video>` or
-   * `<audio>` with a `src` that is not blank, or with a `<source>` in it that
-   * has one. A player shipped with a blank one, which its script fills in,
-   * plays nothing until the script runs. Such a
-   * player is the page's content however few words it shows, while what it
-   * holds for a browser without it is left out, as any fallback is. Not an
-   * `<embed>`, an `<object>` or a frame, which may hold another document that
-   * a Fetch does not read. Read from the HTML alone, so a player a style
-   * hides counts too.
+   * Whether the page plays a video or a sound that a reader can play, or that
+   * plays itself: an HTML `<video>`, or an `<audio>` with `controls` or
+   * `autoplay`, that is in no element with the `hidden` attribute and has a
+   * source, as a browser chooses it: its own `src` when it has one, not blank,
+   * and otherwise a `<source>` in it with one. A player whose `src` is blank,
+   * which its script fills in, plays nothing until the script runs, whatever
+   * its `<source>` elements say; and a sound with neither, as a notification's,
+   * plays only when a script plays it. Such a player is the page's content
+   * however few words it shows, while what it holds for a browser without it
+   * is left out, as any fallback is. Not an `<embed>`, an `<object>` or a
+   * frame, which may hold another document that a Fetch does not read. Read
+   * from the HTML alone, so a player a style hides counts too.
    */
   playsMedia: Schema.Boolean,
   /**
@@ -243,16 +249,22 @@ const inAFallback = (node: Node): boolean => {
 
 /** Whether `element` plays a video or a sound, as `PageSignals.playsMedia` reads it. */
 const playsMedia = (element: Element): boolean =>
-  (element.localName === "video" || element.localName === "audio") &&
-  (hasASource(element) ||
-    childrenOf(element).some((child) => isElement(child) && child.localName === "source" && hasASource(child))) &&
-  isHtmlInTree(element)
+  (element.localName === "video" ||
+    (element.localName === "audio" && (element.hasAttribute("controls") || element.hasAttribute("autoplay")))) &&
+  hasASource(element) && element.closest("[hidden]") === null && isHtmlInTree(element)
 
 /**
- * Whether `element`'s `src` names something to play: a player shipped with
- * a blank one, which its script fills in, plays nothing until it runs.
+ * Whether `player` has something to play, as a browser chooses it: its own
+ * `src` when it has one, which a blank one leaves with nothing, whatever its
+ * `<source>` elements say; otherwise a `<source>` whose `src` is not blank. A
+ * player shipped with a blank source, which its script fills in, plays
+ * nothing until the script runs.
  */
-const hasASource = (element: Element): boolean => (element.getAttribute("src") ?? "").trim() !== ""
+const hasASource = (player: Element): boolean => {
+  const named = (element: Element) => (element.getAttribute("src") ?? "").trim() !== ""
+  if (player.hasAttribute("src")) return named(player)
+  return childrenOf(player).some((child) => isElement(child) && child.localName === "source" && named(child))
+}
 
 /**
  * The nodes under `root` that a page shows, in document order: each node is
@@ -578,21 +590,32 @@ const refusalPhrases = new RegExp(
   ].join("|") + ")\\b"
 )
 
-// A title that refuses the request for the page it names: access denied,
-// restricted or forbidden, the visitor or the request blocked, or the status
-// on its own, "Forbidden" or "403 Forbidden", "Error" before it or not, at the
-// title's start or after a separator, with no word after it but past a
-// separator, as the site's name. Not the word or the status beside a word, as
-// a report on forbidden requests or on 403 Forbidden responses is titled,
-// nor traffic or what else is restricted, which a site's own pages name.
-const titleRefusalPhrases = new RegExp(
-  "\\b(?:" + [
+// What separates a title's parts, as a page's name from its site's: a dash
+// or a dot with a space on each side, or a pipe, however it is spaced. Not a
+// colon, after which a title goes on to say what the page is about.
+const titleSeparator = /\s+[-\u2013\u2014\u00b7\u2022]\s+|\s*\|\s*/u
+
+// A part of a title that refuses the request for the page it names, the
+// whole part: access denied, restricted or forbidden, the visitor or the
+// request blocked, or the status, "Forbidden" or "403 Forbidden", "Error"
+// before it or not; a clause before it that ends in a comma or a colon, as
+// "Sorry," or "Error:", and an exclamation mark or a full stop after it, or
+// not. Not such words inside a longer name, as a report on denied access, on
+// forbidden requests or on 403 Forbidden responses is titled, nor traffic or
+// what else is restricted, which a site's own pages name.
+const titleRefusal = new RegExp(
+  "^(?:[^,:]*[,:] )?(?:" + [
     "access (?:to (?:this|the) (?:page|site|website) )?(?:is |was |has been )?(?:denied|restricted|forbidden)",
     "(?:you have|you've|has) been blocked",
-    "request (?:was )?blocked"
-  ].join("|") + ")\\b|(?:^|[^\\p{L}\\p{N}\\s] )(?:error )?(?:403 )?forbidden(?! ?[\\p{L}\\p{N}])",
+    "(?:the |your )?request (?:was |has been )?blocked",
+    "(?:error )?(?:403 )?forbidden"
+  ].join("|") + ")[.!]*$",
   "u"
 )
+
+/** Whether a part of `title`, read as `statedTextOf` reads text, is a refusal of the request (`titleRefusal`). */
+const refusesAccess = (title: string): boolean =>
+  title.split(titleSeparator).some((part) => titleRefusal.test(part.trim()))
 
 // The elements a page marks as headings: HTML's, and any other whose `role`
 // attribute holds the word "heading", in any case. That is wider than what
@@ -740,7 +763,7 @@ export const signalsOf = (document: Document): PageSignals => {
     namesAProtection: protectionPhrase.test(text),
     suspectsABot: holdsBotPhrase && suspectsABotIn(shownTextsOf(pageText)),
     namesARefusal: refusalPhrases.test(text),
-    titleRefusesAccess: titleRefusalPhrases.test(statedTextOf(title).trim()),
+    titleRefusesAccess: refusesAccess(statedTextOf(title)),
     // The nodes are read only when the page's text holds 403, as every statement does.
     statesItIsForbidden: text.includes("403") && statesItIsForbiddenIn(unhiddenTextsUnder(document)),
     // Text nodes are read with a space between them, so a word in the

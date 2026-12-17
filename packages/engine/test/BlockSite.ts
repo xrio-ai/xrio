@@ -267,6 +267,28 @@ export const forbiddenResponsesReportPage = page(
 )
 
 /**
+ * A report held back with 202 while it is prepared, among the site's menus,
+ * past thin, titled `title`. Written for these tests.
+ */
+export const reportTitled = (title: string) =>
+  page(
+    `${siteMenu}<main><h1>Last week's export</h1><p>Your export of last week's events is being prepared. This ` +
+      `page fills in once it is ready.</p></main>${siteMenu}${shopFooter}`,
+    `<title>${title}</title>`
+  )
+
+/**
+ * The refusal drawn among the site's menus, past thin, titled `title`.
+ * Written for these tests.
+ */
+export const refusalTitled = (title: string) =>
+  page(
+    `${siteMenu}<main><h1>You may not see this page</h1><p>If you think this is a mistake, update your browser ` +
+      `and load the page again. Reference: 7.3f9e21.1795</p></main>${siteMenu}${shopFooter}`,
+    `<title>${title}</title>`
+  )
+
+/**
  * A page whose body is only a video's player, whose fallback offers the
  * file to download. Written for these tests.
  */
