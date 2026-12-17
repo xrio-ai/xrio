@@ -951,9 +951,12 @@ export const make = Effect.fn("Searcher.make")(function*(
     if (pageUrl === null) return yield* noResultsPage("its URL is not one a URL parser reads")
     // A page read as the server sent it is parsed as a browser with
     // scripting off shows it, and one a browser built, as that browser did.
-    const read = answer.html === undefined
-      ? undefined
-      : backend.read({ html: answer.html, url: pageUrl, scripting: mode !== "http", scripts: answer.scripts }, query)
+    const html = answer.html
+    const read = html === undefined ?
+      undefined :
+      yield* Effect.sync(() =>
+        backend.read({ html, url: pageUrl, scripting: mode !== "http", scripts: answer.scripts }, query)
+      ).pipe(Effect.withSpan("Searcher.parse"))
     const reading = read !== undefined && Result.isSuccess(read) ? read.success : undefined
     if (reading?._tag === "Degraded") return yield* escalated(reading.reason)
     // A Fetch ends a block with `Blocked`, but answers with a page that is

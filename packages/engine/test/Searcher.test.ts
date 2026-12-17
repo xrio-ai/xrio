@@ -1448,7 +1448,7 @@ describe("Searcher", () => {
         Effect.provideService(Tracer.Tracer, tracer)
       )
       // The Search's own lines and spans were seen: a page read logs one, and each page's read, Fetch, the
-      // time limit it is held to and its reading have a span, after the span of the Searcher's making.
+      // time limit it is held to, its reading and its parse have a span, after the span of the Searcher's making.
       assert.strictEqual(lines.length, 2)
       assert.deepStrictEqual(spans.map((span) => span.name), [
         "Searcher.make",
@@ -1458,10 +1458,12 @@ describe("Searcher", () => {
         "Searcher.fetchPage",
         "TimeLimit.until",
         "Searcher.readAnswered",
+        "Searcher.parse",
         "Searcher.readPage",
         "Searcher.fetchPage",
         "TimeLimit.until",
-        "Searcher.readAnswered"
+        "Searcher.readAnswered",
+        "Searcher.parse"
       ])
       const recorded = JSON.stringify([lines, spans.map((span) => [span.name, [...span.attributes]])])
       for (const word of query.split(" ")) assert.notInclude(recorded, word)

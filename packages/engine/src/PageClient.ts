@@ -299,7 +299,10 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
     sent: Sent
   ) {
     sent.dispatched = true
+    // Spans of their own, with no attribute, so that a trace shows when the
+    // response's headers came and when the read end did.
     const response = yield* responseOf(connection, url).pipe(
+      Effect.withSpan("PageClient.response"),
       Effect.tapError(() => turn.answered({ _tag: "NoResponse" }))
     )
     sent.headers = true
@@ -319,7 +322,9 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
         bytes: 0
       })
     }
-    const html = yield* bodyOf(response.stream, response.headers["content-encoding"], readEnd, sent)
+    const html = yield* bodyOf(response.stream, response.headers["content-encoding"], readEnd, sent).pipe(
+      Effect.withSpan("PageClient.body")
+    )
     return { html, status: response.status, connection: connection.id, bytes: sent.bytes } satisfies ClientPage
   })
 
