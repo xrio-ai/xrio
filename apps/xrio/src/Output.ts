@@ -235,6 +235,15 @@ const cutEach = (
 const queryMarks = (text: string) => text.match(/[?#]/gu)?.length ?? 0
 
 /**
+ * The command line `xrio` was given, without the program's name, as
+ * `Cli.running` reads it: so that `xrio update` can give the settings' flags
+ * it was given to the commands of the release it installs.
+ */
+export const CommandLine = Context.Reference<ReadonlyArray<string>>("xrio/xrio/CommandLine", {
+  defaultValue: () => []
+})
+
+/**
  * The cut of the command line's arguments that `xrio`'s own text goes
  * through ({@link argumentsCut}), which `Cli.running` builds once for the
  * command line it runs; none by default.
@@ -513,6 +522,9 @@ export const writeJobPart = Effect.fn("Output.writeJobPart")(function*(response:
 
 /** Writes `text` as a line to standard output, as `writeLine` does. */
 export const writeOutput = (text: string) => writeLine("stdout", text)
+
+/** Writes `text` as a line to standard error, as `writeLine` does. */
+export const writeError = (text: string) => writeLine("stderr", text)
 
 /**
  * Writes `answer`, the Engine's answer as a client reads it, to standard

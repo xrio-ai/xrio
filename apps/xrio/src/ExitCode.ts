@@ -74,6 +74,16 @@ export const notInstalled = 1
 export const databaseNotFetched = 1
 
 /**
+ * `xrio update` did not update `xrio`: the npm registry, or the package of
+ * its newest release, could not be read; it cannot tell how `xrio` was
+ * installed; npm would need privileges this user lacks; or npm failed. It
+ * changed nothing but where npm failed, after the Engine was stopped, and
+ * says the command to run. It is 1, as for any command that fails for a
+ * reason of its own rather than the request's.
+ */
+export const packageNotUpdated = 1
+
+/**
  * `xrio browser widevine download` or `copy` put no module in place: this
  * is not Linux x64, the browser's version cannot be told, the Widevine
  * folder cannot be made or used, the update server offers no module that

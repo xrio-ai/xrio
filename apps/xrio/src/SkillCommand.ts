@@ -16,7 +16,7 @@ import {
   rename,
   unlink
 } from "node:fs/promises"
-import { win32 } from "node:path"
+import { join, win32 } from "node:path"
 import { fileURLToPath } from "node:url"
 import { isFullyQualifiedOn } from "xrio-contract"
 import { parse } from "yaml"
@@ -1015,6 +1015,27 @@ const whereFor = Effect.fn("SkillCommand.whereFor")(function*(tool: SkillTool, p
     ),
     Effect.map((base): Where => ({ base, parts }))
   )
+})
+
+/**
+ * The tools for which this user's skill file, in the home folder, or for
+ * Claude Code in the folder `CLAUDE_CONFIG_DIR` names, is one `xrio skill
+ * install` wrote and no one has changed since (`writtenUnchanged`): those
+ * `xrio update` writes again from the new release, as `xrio skill install`
+ * would. One whose place cannot be found or read is taken for none, and so
+ * is one changed since, which `xrio skill install` replaces only with
+ * `--force`.
+ */
+export const writtenForUser = Effect.fn("SkillCommand.writtenForUser")(function*() {
+  const found = yield* Effect.forEach(skillTools, (tool) =>
+    whereFor(tool, false).pipe(
+      Effect.flatMap(({ base, parts }) =>
+        Effect.promise(() => readFile(join(base, ...parts, skillFileName), "utf8").catch(() => undefined))
+      ),
+      Effect.map((text) => text !== undefined && writtenUnchanged(text) ? [tool] : []),
+      Effect.orElseSucceed((): ReadonlyArray<SkillTool> => [])
+    ))
+  return found.flat()
 })
 
 const skillFlags = {

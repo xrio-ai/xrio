@@ -29,7 +29,9 @@ import { XrioClient } from "xrio-sdk/effect"
 import { runWith, StdoutIsTerminal } from "../src/Cli.ts"
 import { Place, type Whereabouts } from "../src/ConfigFile.ts"
 import { EngineConnection, EngineNotReached } from "../src/EngineConnection.ts"
+import { type Tools, UpdateTools } from "../src/Installation.ts"
 import { FfiHost, NodeVersion } from "../src/NodeRelease.ts"
+import { Registry } from "../src/NpmRegistry.ts"
 import { PinFile } from "../src/PinnedBuild.ts"
 import { onEntryCalls, onFileSystem } from "./FileSystemChange.ts"
 
@@ -72,6 +74,18 @@ interface XrioOptions {
    * pin a developer's package build wrote.
    */
   readonly pinFile?: string
+  /**
+   * The npm registry `xrio update` reads; an address on this machine's
+   * loopback, on port 1, which no test listens on, if left out, so that no
+   * test reads the real registry.
+   */
+  readonly registry?: string
+  /**
+   * The package, Node and npm `xrio update` runs with; if left out, a
+   * package root and an npm that do not exist, so that no test runs a real
+   * npm, which would reach the real registry.
+   */
+  readonly updateTools?: Tools
   /** The Node version `xrio` checks as it starts, such as `24.22.0`; the running Node's if left out. */
   readonly nodeVersion?: string
   /** Whether `xrio` takes itself to run on Windows, and how it loads `node:ffi` there; the running Node's if left out. */
@@ -243,7 +257,7 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
         return Reflect.get(target, key, receiver)
       }
     })
-    const { stateDirectory, configFile, browserDirectory, noPin } = yield* Effect.gen(function*() {
+    const { stateDirectory, configFile, browserDirectory, noPin, noPackage } = yield* Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const folder = yield* fileSystem.makeTempDirectoryScoped()
       const file = `${folder}/xrio.yaml`
@@ -252,6 +266,7 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
         stateDirectory: yield* newStateDirectory,
         configFile: file,
         noPin: `${folder}/pinned-build.json`,
+        noPackage: `${folder}/no-package`,
         // Missing, so that no run starts a build a developer installed, and on Windows none is refused as a folder
         // that was there and is not private.
         browserDirectory: `${folder}/browsers`
@@ -292,6 +307,11 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
           : Effect.provideService(Terminal.Terminal, options.terminal),
         Effect.provideService(StdoutIsTerminal, options.stdoutIsTerminal ?? true),
         Effect.provideService(PinFile, options.pinFile ?? noPin),
+        Effect.provideService(Registry, options.registry ?? "http://127.0.0.1:1/"),
+        Effect.provideService(
+          UpdateTools,
+          options.updateTools ?? { packageRoot: noPackage, node: process.execPath, npm: `${noPackage}/npm-cli.js` }
+        ),
         options.nodeVersion === undefined
           ? (effect) => effect
           : Effect.provideService(NodeVersion, options.nodeVersion),
