@@ -1980,7 +1980,7 @@ const fetchOnBackends = (
     backend: SearchBackendName,
     asked: number,
     page: number
-  ) => number | "unreadable" | "unanswered" | "held" | FetchError,
+  ) => number | "unreadable" | "unanswered" | "held" | "nothing" | FetchError,
   tookMs: (backend: SearchBackendName, asked: number) => number = () => 0
 ) => {
   const fetched: Array<{ readonly backend: SearchBackendName; readonly request: FetchRequest }> = []
@@ -1994,6 +1994,12 @@ const fetchOnBackends = (
       if (typeof page === "object") return yield* Effect.fail(page)
       if (page === "held") return yield* heldBy(options, heldPage)
       if (page === "unreadable") return answered(request, "<html><body><p>Something else</p></body></html>")
+      if (page === "nothing") {
+        return answered(
+          request,
+          backend === "bing" ? bingPage({ nothingFound: true }) : duckDuckGoPage({ nothingFound: true })
+        )
+      }
       if (page === "unanswered") {
         const landed = unansweredUrls[backend] ?? assert.fail(`${backend}'s pages are never read as unanswered`)
         return answered(request, pageWriters[backend](resultsOn(backend, 10)), landed(request.url))
@@ -2087,13 +2093,14 @@ const searchNamingNone = (fields: Partial<ConstructorParameters<typeof SearchReq
  */
 const searcherKept = (
   answer: (backend: SearchBackendName) => ReturnType<Parameters<typeof fetchOnBackends>[0]>,
-  { interleaved = () => false, settings }: {
+  { interleaved = () => false, settings, tookMs }: {
     readonly interleaved?: () => boolean
     readonly settings?: Searcher.SearcherSettings
+    readonly tookMs?: (backend: SearchBackendName, asked: number) => number
   } = {}
 ) =>
   Effect.gen(function*() {
-    const { fetch, fetched } = fetchOnBackends(answer)
+    const { fetch, fetched } = fetchOnBackends(answer, tookMs)
     const searcher = yield* Searcher.make(
       (request, options) => Effect.andThen(interleaved() ? Effect.yieldNow : Effect.void, fetch(request, options)),
       settings
@@ -2110,14 +2117,14 @@ const searcherKept = (
     return asked
   })
 
-/**
- * A Search that fell from the Engine's first backend, its page as sent and
- * the page a browser built, to the next.
- */
 /** An answer for `searcherKept`: a refusal from the sites of the backends `refused` holds, and 10 results from others. */
 const refusedOn = (refused: ReadonlySet<SearchBackendName>) => (backend: SearchBackendName) =>
   refused.has(backend) ? refusal("Refused") : 10
 
+/**
+ * A Search that fell from the Engine's first backend, its page as sent and
+ * the page a browser built, to the next.
+ */
 const fell = () => {
   const [first, next] = backendsByDefault
   return { answered: next, backends: [first, first, next] }
@@ -2517,6 +2524,41 @@ describe("Searcher's second try", () => {
         // The Engine's own error ends the Search where it is: the first backend's would end the same.
         nextAnswer = new Internal({ message: "The Engine failed" })
         assert.deepStrictEqual(yield* asked(), { answered: undefined, backends: [next] })
+      })))
+
+    it.effect("tries the first backend once more while it is held for a Search the next answers with no results, whose answer stands when the first fails", () =>
+      Effect.scoped(Effect.gen(function*() {
+        let firstAnswer: ReturnType<ReturnType<typeof refusedOn>> = refusal("Refused")
+        let nextAnswer: ReturnType<ReturnType<typeof refusedOn>> | "nothing" = 10
+        const asked = yield* searcherKept((backend) => backend === first ? firstAnswer : nextAnswer)
+        yield* asked()
+        yield* asked()
+        nextAnswer = "nothing"
+        firstAnswer = 10
+        // The query the stand-in's page that found nothing names, as the backend's reading checks. The first
+        // backend's results are not about it, so its page as sent is set aside for the one a browser builds.
+        const nothingFor = searchNamingNone({ query: "the query" })
+        assert.deepStrictEqual(yield* asked(nothingFor), { answered: first, backends: [next, first, first] })
+        // The first's site refusing it as well, the next backend's answer with no results stands, rather than the refusal.
+        firstAnswer = refusal("Refused")
+        assert.deepStrictEqual(yield* asked(nothingFor), { answered: next, backends: [next, first, first] })
+      })))
+
+    it.effect("counts no Search that fell from the first backend and then ended with Timeout", () =>
+      Effect.scoped(Effect.gen(function*() {
+        const timeoutMs = 20_000
+        let late = true
+        // The first backend's site refuses each page; the next backend's page answers only at the deadline.
+        const asked = yield* searcherKept(refusedOn(new Set([first])), {
+          tookMs: (backend) => late && backend === next ? timeoutMs : 0
+        })
+        const request = searchNamingNone({ timeoutMs })
+        for (let index = 0; index < 2; index++) {
+          assert.deepStrictEqual(yield* asked(request), { answered: undefined, backends: [first, first, next] })
+        }
+        // Not held: the first backend is asked first again.
+        late = false
+        assert.deepStrictEqual(yield* asked(request), fell())
       })))
 
     it.effect("tries the first backend once more for a Search the next backend's site refuses while the first is held", () =>
