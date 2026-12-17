@@ -215,7 +215,8 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
    * more on another backend; the result's `meta.backend` says which answered.
    * Once two Searches in a row whose site refused them or whose results
    * page could not be read went from the Engine's first backend to the
-   * other, Searches that name none start on the other for ten minutes,
+   * other, and the other answered them with results, Searches that name
+   * none start on the other for ten minutes,
    * and one that ends there without results, but for an error of the
    * Engine's own, is tried once more on the first while it has time left.
    */

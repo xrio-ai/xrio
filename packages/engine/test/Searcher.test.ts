@@ -2544,6 +2544,34 @@ describe("Searcher's second try", () => {
         assert.deepStrictEqual(yield* asked(nothingFor), { answered: next, backends: [next, first, first] })
       })))
 
+    it.effect("counts no Search that fell from the first backend and then ended with Timeout before its deadline, the next backend's page held by its Site's limits", () =>
+      Effect.scoped(Effect.gen(function*() {
+        let nextHeld = true
+        const asked = yield* searcherKept((backend) => backend === first ? refusal("Refused") : nextHeld ? "held" : 10)
+        for (let index = 0; index < 2; index++) {
+          assert.deepStrictEqual(yield* asked(), { answered: undefined, backends: [first, first, next] })
+        }
+        // Not held: the first backend is asked first again.
+        nextHeld = false
+        assert.deepStrictEqual(yield* asked(), fell())
+      })))
+
+    it.effect("ends a held Search the next backend answers with no results with the Engine's own error from the first", () =>
+      Effect.scoped(Effect.gen(function*() {
+        let firstAnswer: ReturnType<ReturnType<typeof refusedOn>> | Internal = refusal("Refused")
+        let nextAnswer: ReturnType<ReturnType<typeof refusedOn>> | "nothing" = 10
+        const asked = yield* searcherKept((backend) => backend === first ? firstAnswer : nextAnswer)
+        yield* asked()
+        yield* asked()
+        nextAnswer = "nothing"
+        firstAnswer = new Internal({ message: "The Engine failed" })
+        // The query the stand-in's page that found nothing names, as the backend's reading checks.
+        assert.deepStrictEqual(yield* asked(searchNamingNone({ query: "the query" })), {
+          answered: undefined,
+          backends: [next, first]
+        })
+      })))
+
     it.effect("counts no Search that fell from the first backend and then ended with Timeout", () =>
       Effect.scoped(Effect.gen(function*() {
         const timeoutMs = 20_000
