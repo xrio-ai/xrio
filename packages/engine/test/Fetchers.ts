@@ -210,10 +210,11 @@ export const site = makeTextSite({
     403,
     page("<h1>Checking</h1><script>setTimeout(() => location.replace('/article'), 1000)</script>")
   ),
-  // A check that passes 1 s after it loads and leads to a page its script fills 3 s after that one loads.
+  // A check that passes 3 s after it loads, late enough to be judged first, and leads to a page its script fills 3 s
+  // after that one loads.
   "/check-then-filled-late": html(
     403,
-    page("<h1>Checking</h1><script>setTimeout(() => location.replace('/filled-late-after-check'), 1000)</script>")
+    page("<h1>Checking</h1><script>setTimeout(() => location.replace('/filled-late-after-check'), 3000)</script>")
   ),
   // A page whose script builds its content, sent as a shell that shows a word.
   "/shell": html(

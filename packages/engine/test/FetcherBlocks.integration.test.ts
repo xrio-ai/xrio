@@ -868,6 +868,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
           assert.include(data.markdown ?? "", "Rivers of Europe")
           assert.deepStrictEqual(waits.map(({ outcome }) => outcome), ["cleared", "cleared"])
+          assert.notStrictEqual(waits[0]?.["verdict"], "empty")
           assert.strictEqual(waits[1]?.["verdict"], "empty")
         }))
 
@@ -890,7 +891,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             ["empty", "expired"],
             ["empty", "expired"]
           ])
-          for (const wait of waits) assert.isAtLeast(Number(wait["waitedMs"]), 1_000)
+          // Timed from a moment after the wait's end was set, so up to a few milliseconds short of it.
+          for (const wait of waits) assert.isAtLeast(Number(wait["waitedMs"]), 950)
           assert.isBelow(yield* took, 30_000 * timeScale)
           assert.strictEqual(sent() - before, 2)
         }))
