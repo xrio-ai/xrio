@@ -39,14 +39,22 @@ export interface Situation {
  * response that is no page, such as an image, shows the same in another, so
  * escalating it further would be one more request to its Site that cannot
  * change the result.
+ *
+ * A `wait` after an `empty` page runs only in a browser Mode, where the
+ * page's scripts may still fill it: `http` runs none. A `new-session` or
+ * `new-exit` after an `empty` page runs only when no attempt before it in
+ * the same Mode took it, so that a page that stays blank in a second
+ * Session is taken to be blank, rather than waited on in Session after
+ * Session until the request's time runs out.
  */
 const canRun = (action: RetryAction, verdict: Verdict, situation: Situation): boolean => {
-  if (action === "wait") return situation.pageCanWait
+  const once = verdict !== "empty" || !situation.takenInMode.has(action)
+  if (action === "wait") return situation.pageCanWait && (verdict !== "empty" || situation.mode !== "http")
   if (action === "escalate") {
     return situation.modeCanEscalate && situation.attemptsLeft > 0 && (verdict !== "empty" || situation.mode === "http")
   }
-  if (action === "new-session") return situation.attemptsLeft > 0
-  if (action === "new-exit") return !situation.direct && situation.attemptsLeft > 0
+  if (action === "new-session") return situation.attemptsLeft > 0 && once
+  if (action === "new-exit") return !situation.direct && situation.attemptsLeft > 0 && once
   return false
 }
 

@@ -11,7 +11,7 @@ const defaults: Readonly<Record<string, unknown>> = {
   challenge: ["wait", "escalate", "new-session"],
   blocked: ["wait", "new-session", "escalate", "switch-source"],
   captcha: ["wait", "new-session", "escalate"],
-  empty: ["escalate"],
+  empty: ["escalate", "wait", "new-session"],
   error: ["new-exit"],
   timeout: ["new-exit"]
 }
@@ -37,12 +37,13 @@ describe("RetryRules", () => {
     Effect.gen(function*() {
       const request = yield* decode({
         url: "https://example.com/",
-        retryRules: { maxAttempts: 2, blocked: ["new-session"], error: [] }
+        retryRules: { maxAttempts: 2, blocked: ["new-session"], empty: ["wait"], error: [] }
       })
       assert.deepStrictEqual(valuesOf(request.retryRules), {
         ...defaults,
         maxAttempts: 2,
         blocked: ["new-session"],
+        empty: ["wait"],
         error: []
       })
     }))
@@ -55,7 +56,6 @@ describe("RetryRules", () => {
     ["a wait above five minutes", { waitMs: 300_001 }],
     ["an unknown action", { blocked: ["solve"] }],
     ["an action given twice", { challenge: ["wait", "wait"] }],
-    ["a wait after an empty page", { empty: ["wait"] }],
     ["a wait after a page that failed", { error: ["wait"] }],
     ["a wait after a page that did not answer", { timeout: ["wait", "new-exit"] }],
     ["a Verdict with no rule", { ok: ["new-session"] }]

@@ -58,10 +58,10 @@ ScreenshotArea = Literal["viewport", "page"]
 """What a Screenshot shows: the part of the page in the window, or the whole page."""
 
 RetryAction = Literal["wait", "escalate", "new-session", "new-exit", "switch-source"]
-"""One step the Retry Rules can take after an attempt whose Verdict is a block."""
+"""One step the Retry Rules can take after an attempt whose Verdict is a block, or ``empty``."""
 
 RetryActionWithoutWait = Literal["escalate", "new-session", "new-exit", "switch-source"]
-"""One step the Retry Rules can take after an attempt whose Verdict is no block, which a Fetch never waits on."""
+"""One step the Retry Rules can take after an attempt that failed or got no answer, which a Fetch never waits on."""
 
 ErrorType = Literal[
     "invalid_request",
@@ -346,15 +346,16 @@ class RetryRules(_Request):
     max_attempts: int | None = None
     """The most attempts a Fetch makes, the first included, up to 10: 4 by default."""
     wait_ms: int | None = None
-    """How long a ``wait`` lasts when a step after it can still run, in milliseconds: 15,000 by default."""
+    """How long a ``wait`` lasts when a step after it can still run, and a wait on an empty page always, in
+    milliseconds: 15,000 by default."""
     challenge: list[RetryAction] | None = None
     """The steps after a check page still running: ``wait``, ``escalate``, ``new-session`` by default."""
     blocked: list[RetryAction] | None = None
     """The steps after a refusal: ``wait``, ``new-session``, ``escalate``, ``switch-source`` by default."""
     captcha: list[RetryAction] | None = None
     """The steps after a CAPTCHA, which Xrio never solves: ``wait``, ``new-session``, ``escalate`` by default."""
-    empty: list[RetryActionWithoutWait] | None = None
-    """The steps after a page with no content: ``escalate`` by default."""
+    empty: list[RetryAction] | None = None
+    """The steps after a page with no content: ``escalate``, ``wait``, ``new-session`` by default."""
     error: list[RetryActionWithoutWait] | None = None
     """The steps after a page that could not be loaded: ``new-exit`` by default."""
     timeout: list[RetryActionWithoutWait] | None = None

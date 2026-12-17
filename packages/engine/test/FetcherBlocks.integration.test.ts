@@ -20,6 +20,7 @@ import { writeFileSync } from "node:fs"
 import { createServer, type ServerResponse } from "node:http"
 import { FetchRequest, FetchUrlsRequest } from "xrio-contract"
 import * as Fetcher from "../src/Fetcher.ts"
+import * as Stopwatch from "../src/Stopwatch.ts"
 import { blockPages, makeBlockSite, page } from "./BlockSite.ts"
 import {
   browserReadingThrough,
@@ -810,6 +811,40 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.isString(id)
             assert.lengthOf(both.attempts.filter(({ requestId }) => requestId === id), 1)
           }
+        }))
+
+      it.effect("waits on a page its script fills after it was first judged empty, and returns what it fills it with", () =>
+        Effect.gen(function*() {
+          const { value: { data, meta }, waits } = yield* waitsOf(() => fetchPath("/filled-late"))
+          assert.deepStrictEqual([meta.verdict, meta.mode, meta.attempts], ["ok", "headless", 1])
+          assert.include(data.markdown ?? "", "Rivers of Europe")
+          // The wait ended once the page had words, well before the 15 s `waitMs` allows it.
+          assert.deepStrictEqual(waits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "cleared"]])
+          assert.isBelow(Number(waits[0]?.["waitedMs"]), 10_000 * timeScale)
+        }))
+
+      it.effect("gives up a page that stays blank after a wait of `waitMs` in each of two Sessions", () =>
+        Effect.gen(function*() {
+          const { received } = yield* LocalSite
+          const sent = () => received.filter(({ line }) => line.startsWith("GET /blank-stays ")).length
+          const before = sent()
+          const took = yield* Stopwatch.start
+          const { attempts, value: { data, meta }, waits } = yield* waitsOf(() =>
+            fetchPath("/blank-stays", { retryRules: { waitMs: 1_000 } })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.mode, meta.attempts, data.markdown], ["empty", "headless", 2, ""])
+          assert.deepStrictEqual(attempts.map(({ action, verdict }) => [verdict, action]), [
+            ["empty", "new-session"],
+            ["empty", undefined]
+          ])
+          // Each wait lasts `waitMs`, the last one's too, which nothing follows: never the request's whole time.
+          assert.deepStrictEqual(waits.map(({ outcome, verdict }) => [verdict, outcome]), [
+            ["empty", "expired"],
+            ["empty", "expired"]
+          ])
+          for (const wait of waits) assert.isAtLeast(Number(wait["waitedMs"]), 1_000)
+          assert.isBelow(yield* took, 30_000 * timeScale)
+          assert.strictEqual(sent() - before, 2)
         }))
 
       it.effect("returns a site's own error page and an empty page as results, with their status and Verdict", () =>

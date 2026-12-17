@@ -181,6 +181,18 @@ export const site = makeTextSite({
     page("<h1>Checking</h1><script>setTimeout(() => location.replace('/gone-without-body'), 3000)</script>")
   ),
   "/blank": html(200, page("")),
+  // Blank pages read only by the test of the Retry Rules' wait on an empty page, which counts their requests.
+  "/blank-stays": html(200, page("")),
+  // A page whose script fills it 3 s after it loads, asking for nothing meanwhile: late enough that the attempt first
+  // judges it empty, after its network has gone quiet.
+  "/filled-late": html(
+    200,
+    page(
+      `<script>addEventListener("load", () => setTimeout(() => { document.body.innerHTML = ${
+        JSON.stringify(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)
+      } }, 3000))</script>`
+    )
+  ),
   // A page whose script builds its content, sent as a shell that shows a word.
   "/shell": html(
     200,
