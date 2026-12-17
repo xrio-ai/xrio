@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
-import { appendAll, childrenOf, collapseWhiteSpace, isElement, isHtmlElement, titlesOf } from "./Parsing.ts"
+import {
+  appendAll,
+  childrenOf,
+  collapseWhiteSpace,
+  descendantsOf,
+  isElement,
+  isHtmlElement,
+  isText,
+  titlesOf
+} from "./Parsing.ts"
 
 /** A page's main content, and the title Readability found for it. */
 export interface MainContent {
@@ -20,38 +29,69 @@ export interface MainContent {
 // Readability.js), so the mark finds them again exactly.
 const topHeadingMark = "data-xrio-top-heading"
 
-// Marks every element of a dialog, as the page marks one: a `<dialog>`, or
-// an element whose role is a dialog's or that says it is modal. Readability
-// keeps attributes it does not know on the elements it moves into the main
-// content, so the mark shows which of its text came from a dialog, however
-// much of the dialog it took.
-const dialogMark = "data-xrio-dialog"
-const dialogs = `dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]`
-
-/** Marks every element of every dialog in `document`, the dialogs included. */
-const markDialogs = (document: Document): void => {
-  for (const dialog of document.querySelectorAll(dialogs)) {
-    dialog.setAttribute(dialogMark, "")
-    for (const element of dialog.querySelectorAll("*")) element.setAttribute(dialogMark, "")
-  }
-}
-
-/** The length of an element's text, its white space collapsed. */
-const textLengthOf = (element: Element): number => collapseWhiteSpace(element.textContent ?? "").length
+// An inline style that hides its element, as Readability reads one.
+const hidingStyle = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/i
 
 /**
- * Whether more than half of the text of `content` came from dialogs, by the
- * marks `markDialogs` left, which it then takes off.
+ * Whether a node is an element a reader does not see, as Readability tells
+ * one (`_isProbablyVisible` in Readability.js), which leaves it out of the
+ * main content: it has the `hidden` attribute, `aria-hidden="true"`, or an
+ * inline style of `display: none` or `visibility: hidden`.
  */
-const isMostlyDialog = (content: Element): boolean => {
-  const marked = [content, ...content.querySelectorAll(`[${dialogMark}]`)].filter((element) =>
-    element.hasAttribute(dialogMark)
+const isUnseen = (node: Node): boolean =>
+  isElement(node) && (
+    node.hasAttribute("hidden") ||
+    node.getAttribute("aria-hidden")?.trim().toLowerCase() === "true" ||
+    hidingStyle.test(node.getAttribute("style") ?? "")
   )
-  const fromDialogs = marked
-    .filter((element) => element === content || element.parentElement?.hasAttribute(dialogMark) !== true)
-    .reduce((sum, element) => sum + textLengthOf(element), 0)
-  for (const element of marked) element.removeAttribute(dialogMark)
-  return fromDialogs * 2 > textLengthOf(content)
+
+/**
+ * How long the text under `root` that a reader sees is: each text node's,
+ * its white space collapsed, outside elements a reader does not see
+ * (`isUnseen`), such as a menu a page keeps hidden until it is opened.
+ */
+export const shownTextLengthOf = (root: Node): number =>
+  descendantsOf(root, isUnseen).reduce(
+    (sum, node) => isText(node) ? sum + collapseWhiteSpace(node.data).length : sum,
+    0
+  )
+
+const dialogRoles: ReadonlySet<string> = new Set(["dialog", "alertdialog"])
+
+/**
+ * Whether an element is a dialog, as a page marks one: a `<dialog>`, an
+ * element whose roles, a list of words, name a dialog's, or one that says it
+ * is modal.
+ */
+const isDialog = (element: Element): boolean =>
+  element.localName === "dialog" ||
+  (element.getAttribute("role") ?? "").toLowerCase().split(/\s+/).some((role) => dialogRoles.has(role)) ||
+  element.getAttribute("aria-modal")?.trim().toLowerCase() === "true"
+
+/** The text of each dialog in `document`, its white space collapsed. */
+const dialogTextsOf = (document: Document): ReadonlyArray<string> =>
+  [...document.querySelectorAll("*")].filter(isDialog).map((dialog) => collapseWhiteSpace(dialog.textContent ?? ""))
+
+/**
+ * Whether more than half of the text of `content` is the text of the page's
+ * dialogs, `dialogTexts`, read before Readability changed the page. It is read
+ * by text rather than by element, since Readability wraps text it moves in new
+ * paragraphs and puts a paragraph in place of a block that holds only it, so
+ * that no element of the content need be one of the dialog's. Each text node
+ * counts once, by its own length, as part of a dialog when a dialog's text
+ * holds it.
+ */
+const isMostlyDialog = (content: Element, dialogTexts: ReadonlyArray<string>): boolean => {
+  if (dialogTexts.length === 0) return false
+  let total = 0
+  let fromDialogs = 0
+  for (const node of descendantsOf(content)) {
+    if (!isText(node)) continue
+    const text = collapseWhiteSpace(node.data)
+    total += text.length
+    if (text !== "" && dialogTexts.some((dialogText) => dialogText.includes(text))) fromDialogs += text.length
+  }
+  return fromDialogs * 2 > total
 }
 
 /** Gives an element another tag, keeping its attributes, except the mark, and its children. */
@@ -164,9 +204,9 @@ const removeTextareas = (document: Document): void => {
  * main content unless an image comes just before it.
  *
  * First, the page's title goes alone into the `<head>`, and its textareas
- * go, as `putTitleAloneInHead` and `removeTextareas` say. Its dialogs are
- * marked, so that the result says whether its text is mostly a dialog's
- * (`fromDialog`); the marks are gone from the content returned.
+ * go, as `putTitleAloneInHead` and `removeTextareas` say. Its dialogs' text
+ * is read before Readability changes the page, so that the result says
+ * whether its text is mostly a dialog's (`fromDialog`).
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
@@ -184,11 +224,11 @@ export const mainContentOf = (
   putTitleAloneInHead(document)
   removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
-  markDialogs(document)
+  const dialogTexts = dialogTextsOf(document)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
   if (content === null || content === undefined || !isElement(content)) return undefined
-  const fromDialog = isMostlyDialog(content)
+  const fromDialog = isMostlyDialog(content, dialogTexts)
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)

@@ -193,3 +193,32 @@ export const storeFrontUnderDialog = storeFront.replace(
 ${privacyNotice.map((sentence) => `<p>${sentence}</p>`).join("\n")}
 <button>Accept all</button> <button>Refuse</button></div></body>`
 )
+
+/**
+ * The same front page under a dialog whose text sits right in it, with no
+ * paragraph of its own, beside its buttons, its roles written as `role`
+ * allows, in another case and with spaces around them.
+ */
+export const storeFrontUnderBareDialog = storeFront.replace(
+  "</body>",
+  `<div role=" Dialog " aria-label="Cookie settings">${privacyNotice.join(" ")}
+<button>Accept all</button> <button>Refuse</button></div></body>`
+)
+
+const guide = Array.from({ length: 120 }, (_, index) => `<a href="/guide/${index}">Coastal guide number ${index}</a>`)
+
+/**
+ * A short article on a page whose long menu of links is hidden until opened,
+ * by its `hidden` attribute when `hidden` is true.
+ */
+export const shortArticleBesideMenu = (hidden: boolean) =>
+  articleWith("Field notes", "").replace("<nav>", `<nav${hidden ? " hidden" : ""}>${guide.join(" ")}</nav>\n<nav>`)
+
+/**
+ * A short article holding a small dialog whose text is a third of the
+ * article's, its parts in headings and a `<span>` straight inside it.
+ */
+export const articleHoldingDialog = articleWith(
+  "Field notes",
+  `<dialog open><h3>Privacy</h3><span>${privacyNotice.slice(0, 2).join(" ")}</span><h4>Settings</h4></dialog>`
+)

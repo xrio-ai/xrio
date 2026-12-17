@@ -6,7 +6,7 @@ import { clean, removeNoscript, removeTitles, unwrapNoscript } from "./Cleaning.
 import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { linksOf } from "./Links.ts"
-import { type MainContent, mainContentOf, removedHeadingOf } from "./MainContent.ts"
+import { type MainContent, mainContentOf, removedHeadingOf, shownTextLengthOf } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
 import {
   baseOf,
@@ -120,12 +120,16 @@ const deepestPageForMainContent = 128
 // store's front page, a profile or a listing, it can pick a sliver: a
 // promotion, the links that skip to the content, one video's caption, from a
 // page of hundreds of products or posts. A pick shorter than this, in
-// characters of its text, that is also less than this share of the whole
-// page's text gives the whole page instead, as a reader who asked for the
-// page would rather have all of it than a sliver. Measured on real pages of
-// every kind, articles, documentation, forums, products and listings: no
-// article, documentation page or forum thread had a pick so small, while the
-// listings and store pages that did had most of their own content outside it.
+// characters of the text it shows, that is also less than this share of the
+// text the whole page shows (`shownTextLengthOf`, so that a menu the page
+// keeps hidden does not count) gives the whole page instead, as a reader who
+// asked for the page would rather have all of it than a sliver. Measured on
+// real pages of every kind, articles, documentation, forums, products and
+// listings: no article, documentation page or forum thread measured had a
+// pick so small, while the listings and store pages that did had most of
+// their own content outside it. An article shorter than this on a page that
+// shows four times as much, such as a news brief under long link lists, is
+// read whole too.
 const leastMainContentCharacters = 1_000
 const leastMainContentShare = 0.25
 
@@ -250,8 +254,8 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
 const coverOf = (main: MainContent | undefined, page: Document) => {
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
   if (main.fromDialog) return wholePage("dialog")
-  const length = textOf(main.element).length
-  if (length < leastMainContentCharacters && length < leastMainContentShare * textOf(bodyOf(page)).length) {
+  const length = shownTextLengthOf(main.element)
+  if (length < leastMainContentCharacters && length < leastMainContentShare * shownTextLengthOf(bodyOf(page))) {
     return wholePage("tooLittle")
   }
   return { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
