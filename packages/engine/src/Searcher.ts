@@ -634,6 +634,17 @@ const afterEarlierPages = (refusal: Blocked, earlier: number) =>
     ...(refusal.meta === undefined ? {} : { meta: refusal.meta })
   })
 
+/** `refusal`, counting `attempts` in all; every other field as it was. */
+const withAttempts = (refusal: Blocked, attempts: number) =>
+  new Blocked({
+    message: refusal.message,
+    verdict: refusal.verdict,
+    status: refusal.status,
+    attempts,
+    ...(refusal.page === undefined ? {} : { page: refusal.page }),
+    ...(refusal.meta === undefined ? {} : { meta: refusal.meta })
+  })
+
 /**
  * Whether a Search's try on a backend, ended at `now`, ended so that the
  * next backend may answer: with `Blocked`, the site having refused it or its
@@ -1063,7 +1074,7 @@ export const make = Effect.fn("Searcher.make")(function*(
       "search.page.tookMs": tookMs
     })
     if (page !== undefined && (page._tag === "Read" || page.reason === "unfilled")) {
-      return { page, refusal: undefined }
+      return { page, refusal: undefined, dispatched: true }
     }
     // Told with what it cost, so that what a page read again in a Session
     // spent first without one can be weighed.
@@ -1085,6 +1096,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     const status = Result.isFailure(answer) ? answer.failure.status : undefined
     return {
       page: undefined,
+      dispatched: Result.isSuccess(answer) || answer.failure.dispatched,
       refusal: status === undefined ? undefined : new Blocked({
         message: `The site refused the results page (HTTP ${status})`,
         verdict: "blocked",
@@ -1162,6 +1174,8 @@ export const make = Effect.fn("Searcher.make")(function*(
     // country, sent the country and language of its Session's exit, came back
     // with results in that country's language, off topic for queries in
     // another.
+    // Whether this Search's request of the page without a browser went out, set once it has.
+    let directSent = false
     const sentPage = sessions === undefined
       ? fetchPage(backend, query, url, actions, soFar, run, "sent")
       : Effect.scoped(Effect.gen(function*() {
@@ -1176,7 +1190,13 @@ export const make = Effect.fn("Searcher.make")(function*(
         if (session === undefined) {
           return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs })
         }
-        return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs, session })
+        // After this Search's request of the page without a browser went out,
+        // the kept Session's is no follow-up of the Search before: it keeps
+        // the interval.
+        const lent = directSent && session.options.session !== undefined
+          ? { ...session, options: { session: { ...session.options.session, exempt: false } } }
+          : session
+        return yield* fetchPage(backend, query, url, actions, soFar, run, "sent", { until, timeoutMs, session: lent })
       }))
     // A page read as the server sent it that the site refused, that its
     // Fetch refused to read, that its Fetch could not load, as when the
@@ -1225,6 +1245,10 @@ export const make = Effect.fn("Searcher.make")(function*(
     const read = reads === undefined || direct === undefined || directUrl === undefined || Option.isNone(directUrl)
       ? undefined
       : yield* readDirect(direct, backend, reads, query, directUrl.value, soFar, run)
+    directSent = read?.dispatched === true
+    // The request without a browser counts among the page's attempts when it
+    // went out and did not answer the page itself, whose own count holds it.
+    const directAttempts = read !== undefined && read.page === undefined && read.dispatched ? 1 : 0
     const asked = read?.page ?? (sent ? yield* asSent : yield* built(0))
     // A page as the server sent it that holds fewer results than the Search
     // wants is the site's clean answer, not a degraded one, and one whose
@@ -1252,16 +1276,22 @@ export const make = Effect.fn("Searcher.make")(function*(
             )
         )
       )
-    // The site's refusal of the page as sent without a browser, which holds
-    // the page in a Session as much as the one a browser builds after it.
+    // The site's refusal of the page as sent without a browser stands while
+    // no later page got an answer: as when its Site's limits held the page in
+    // a Session, so that no attempt began. It holds the page a browser builds
+    // after it as much, and counts every attempt that went out.
+    const setAsideAttempts = directAttempts + (setAside?.attempts ?? 0)
+    const standing = setAside !== undefined && setAside.attempts === 0 && read?.refusal !== undefined
+      ? withAttempts(read.refusal, setAsideAttempts)
+      : undefined
     const first = setAside === undefined
       ? asked
-      : yield* endingOnRefusal(built(setAside.attempts), read?.refusal)
+      : yield* endingOnRefusal(built(setAsideAttempts), standing)
     if (first._tag === "Read") return first
-    // The site's refusal of the page as sent, in a Session or without one.
-    const refusal = ("refusal" in first ? first.refusal : undefined) ?? read?.refusal
     // Every page's attempts, the page as the server sent it among them.
-    const earlier = (setAside?.attempts ?? 0) + first.attempts
+    const earlier = setAsideAttempts + first.attempts
+    // The site's refusal of the page as sent in a Session, counting every attempt.
+    const refusal = "refusal" in first && first.refusal !== undefined ? withAttempts(first.refusal, earlier) : undefined
     const second = yield* endingOnRefusal(built(earlier), refusal)
     if (second._tag === "Read") return second
     return yield* new Blocked({

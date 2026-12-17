@@ -208,6 +208,13 @@ export interface LentSession {
    */
   readonly countUsage?: (usage: SessionUsage) => Effect.Effect<void>
   /**
+   * Whether the held Session's page may be exempt from the interval, as it is
+   * unless this is false: for a page asked for after its caller sent another
+   * request for it, as a Search's page read without a browser first, which
+   * is no follow-up of the Search before it and so keeps the interval.
+   */
+  readonly exempt?: boolean
+  /**
    * Given the Fresh Session the attempt prepared, once ready, as the
    * attempt's close closes its page and turn, with the scope that closes it,
    * which the Fetch then never closes: what the lender keeps or closes. A
@@ -4401,7 +4408,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               deadline,
               prepare,
               "InFlight",
-              () => inHeld ? "Exempt" : "Kept"
+              () => inHeld && borrowed?.exempt !== false ? "Exempt" : "Kept"
             ).pipe(Scope.provide(turnScope))
             attemptSession = session
             const pageScope = yield* Scope.fork(sessionScope)

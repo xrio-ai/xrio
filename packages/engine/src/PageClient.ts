@@ -19,6 +19,8 @@ export class PageClientFailed extends Schema.TaggedError<PageClientFailed>()("Pa
    * network changed, which may have moved its exit too.
    */
   unanswered: Schema.Boolean,
+  /** Whether the request was sent: false for one that never got so far, as one its turn kept back. */
+  dispatched: Schema.Boolean,
   /** The status the site answered with, for a page it refused by answering with another than 200. */
   status: Schema.optionalKey(Schema.Int),
   /** The body's bytes received before it failed, as they came over the connection. */
@@ -113,10 +115,10 @@ export const presents: PersonaOs = "windows"
  */
 const acceptLanguage = "en-US,en;q=0.9"
 
-const failed = (reason: string) => new PageClientFailed({ reason, unanswered: false, bytes: 0 })
+const failed = (reason: string) => new PageClientFailed({ reason, unanswered: false, dispatched: false, bytes: 0 })
 
 /** A page the site never answered on the network (`PageClientFailed.unanswered`). */
-const unanswered = (reason: string) => new PageClientFailed({ reason, unanswered: true, bytes: 0 })
+const unanswered = (reason: string) => new PageClientFailed({ reason, unanswered: true, dispatched: false, bytes: 0 })
 
 /**
  * The body of `stream`, decoded, until `readEnd` says its rest is not read,
@@ -312,6 +314,7 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
       return yield* new PageClientFailed({
         reason: `the site answered ${response.status}`,
         unanswered: false,
+        dispatched: true,
         status: response.status,
         bytes: 0
       })
@@ -323,42 +326,57 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
   const read = Effect.fn("PageClient.read")(function*(url: HttpUrl, page: PageAsk) {
     const target = new URL(url)
     const sent: Sent = { bytes: 0, dispatched: false, headers: false }
-    const left = page.until - (yield* Monotonic.now)
+    const timeLeft = Effect.map(Monotonic.now, (now) => Duration.millis(Math.max(0, page.until - now)))
     return yield* Effect.scoped(Effect.gen(function*() {
-      const turn = yield* politeness.turn(Site.of(url), page.until)
-      // The connection once the request has its place: the kept one if still
-      // open, or a new one, set up before the start, so that its setup takes
-      // nothing of the interval.
-      const kept = connections.get(target.origin)
-      const connection = isOpen(kept) ? kept : yield* open(target)
-      // Exempt only on the connection kept from a page before, as a person's
-      // next search goes on the connection their last one opened.
-      yield* turn.startExemptWhen(() => connection === kept && isOpen(connection))
-      // One that closed while the request waited for its start takes nothing
-      // from the site: the page is asked for in a Session, as any this client
-      // could not read is, on a request that keeps the interval.
-      if (!isOpen(connection)) return yield* failed("its connection closed before the page was asked for")
-      return yield* ask(target, turn, connection, page, sent)
+      const ready = yield* Effect.gen(function*() {
+        const turn = yield* politeness.turn(Site.of(url), page.until)
+        // The connection once the request has its place: the kept one if still
+        // open, or a new one, set up before the start, so that its setup takes
+        // nothing of the interval.
+        const kept = connections.get(target.origin)
+        const connection = isOpen(kept) ? kept : yield* open(target)
+        // Exempt only on the connection kept from a page before, as a person's
+        // next search goes on the connection their last one opened. One that
+        // closed while the request waited for its start takes no start, and
+        // nothing from the site: the page is asked for in a Session, as any
+        // this client could not read is, on a request that keeps the interval.
+        const started = yield* turn.startExemptWhen(
+          () => connection === kept && isOpen(connection),
+          () => isOpen(connection)
+        )
+        if (!started) return yield* failed("its connection closed before the page was asked for")
+        return { turn, connection }
+      }).pipe(
+        Effect.timeoutOrElse({ duration: yield* timeLeft, orElse: () => Effect.fail(failed("it ran out of time")) })
+      )
+      return yield* ask(target, ready.turn, ready.connection, page, sent).pipe(
+        Effect.timeoutOrElse({
+          duration: yield* timeLeft,
+          // Sent, with no headers by its time: the site did not answer it,
+          // which the turn is told, as any request the site did not answer,
+          // so that the Site's next request waits after it.
+          orElse: () =>
+            sent.headers
+              ? Effect.fail(failed("it ran out of time"))
+              : Effect.andThen(
+                ready.turn.answered({ _tag: "NoResponse" }),
+                Effect.fail(unanswered("it got no answer in time"))
+              )
+        })
+      )
     })).pipe(
-      Effect.timeoutOrElse({
-        duration: Duration.millis(Math.max(0, left)),
-        // Sent, but with no headers by its time, the request went unanswered;
-        // one that never got so far, as one its turn kept back, did not.
-        orElse: () =>
-          Effect.fail(
-            sent.dispatched && !sent.headers ? unanswered("it got no answer in time") : failed("it ran out of time")
-          )
-      }),
       Effect.mapError((error: PageClientFailed | NoTurnInTime) =>
         error._tag === "NoTurnInTime"
           ? new PageClientFailed({
             reason: `its Site's limits gave it no turn: ${error.reason}`,
             unanswered: false,
+            dispatched: false,
             bytes: sent.bytes
           })
           : new PageClientFailed({
             reason: error.reason,
             unanswered: error.unanswered,
+            dispatched: sent.dispatched,
             ...(error.status === undefined ? {} : { status: error.status }),
             bytes: sent.bytes
           })

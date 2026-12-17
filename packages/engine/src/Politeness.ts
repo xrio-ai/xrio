@@ -147,9 +147,14 @@ export interface Turn {
    * in the step that takes the start: for a request that is exempt only on a
    * connection kept from the request before, which may close while it
    * waits, so that a request that would go on a new one keeps the interval.
-   * Once per turn, `start` included.
+   * Takes no start, and changes nothing of the Site's, when `ready()` does
+   * not hold in that step, as when that connection closed while it waited:
+   * false then, true once started. Once per turn, `start` included.
    */
-  readonly startExemptWhen: (exempt: () => boolean) => Effect.Effect<void, NoTurnInTime>
+  readonly startExemptWhen: (
+    exempt: () => boolean,
+    ready: () => boolean
+  ) => Effect.Effect<boolean, NoTurnInTime>
   /**
    * Tells the Site's limits how the Site answered the request, once for each
    * response it gave, as when a page replaces itself. An answer of 429 or
@@ -573,15 +578,18 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     state: SiteState,
     deadline: Monotonic.Moment,
     interval: () => Interval,
-    request: { started: boolean }
+    request: { started: boolean },
+    ready: () => boolean = () => true
   ) {
     while (true) {
       // One synchronous step from reading the clocks and the Site to taking
       // the start, so that no other request can start, and no hold come,
       // between them.
-      const { now, startsAt, failure } = yield* Clock.clockWith((clock) =>
+      const { now, startsAt, failure, unready } = yield* Clock.clockWith((clock) =>
         Effect.sync(() => {
           const read = Monotonic.bothOf(clock)
+          // A request no longer ready to go takes no start, which would set the interval for the requests after it.
+          if (!ready()) return { now: read.now, startsAt: read.now, failure: undefined, unready: true }
           // An exempt start may come now, whatever the interval, which it still
           // sets below, but only with none of the Site's other requests in
           // flight: beside one, it is no follow-up of a Search before it.
@@ -597,11 +605,12 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
             state.started++
             request.started = true
           }
-          return step
+          return { ...step, unready: false }
         })
       )
       if (failure !== undefined) return yield* failure
-      if (startsAt === now) return undefined
+      if (unready) return false
+      if (startsAt === now) return true
       // No reason to fail means the clock, the interval and the hold all fall
       // before the deadline, so this wait ends before it.
       yield* Effect.sleep(Duration.millis(startsAt - now))
@@ -692,8 +701,9 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
       if (place === "InFlight") yield* takePlace(site, state, deadline)
 
       return {
-        start: start(site, state, deadline, () => interval, request),
-        startExemptWhen: (exempt) => start(site, state, deadline, () => exempt() ? "Exempt" : interval, request),
+        start: Effect.asVoid(start(site, state, deadline, () => interval, request)),
+        startExemptWhen: (exempt, ready) =>
+          start(site, state, deadline, () => exempt() ? "Exempt" : interval, request, ready),
         checkHold: checkHold(site, deadline),
         // One step, so that an interruption cannot count an error without its hold.
         answered: (answer) => Effect.uninterruptible(answered(site, state, answer))

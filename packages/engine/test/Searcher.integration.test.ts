@@ -1253,6 +1253,44 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     )
 
     it.effect(
+      "asks a first page in its backend's kept Session with the interval when it is lent with no exemption",
+      () =>
+        Effect.gen(function*() {
+          const intervalMs = 3_000
+          const [one, two] = ["lent trains one", "lent trains two"] as const
+          const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" } })
+          const site = yield* makeTlsTextSite(
+            { [pathOf(0, one)]: pageAbout(one), [pathOf(0, two)]: pageAbout(two) },
+            { http2: true }
+          )
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${site.pin}`]),
+            echoEndpoint: `${echo.origin}/trace`,
+            siteLimits: { intervalMs }
+          }))
+          const fetcher = Context.get(engine, Fetcher)
+          const pages = yield* Searcher.poolSessions(Context.get(engine, SessionPool), yield* Politeness.make({}))
+          assert.isDefined(pages, "Xrio Browser's pool keeps its backends' Sessions")
+          const searcher = yield* searcherOn(fetcher, site.origin, pages)
+          yield* searcher.search(new SearchRequest({ query: one, backend: "bing", timeoutMs: 30_000 }))
+          // The Session the first Search kept, lent as after the page went out without a browser.
+          yield* Effect.scoped(Effect.gen(function*() {
+            const taken = yield* pages.take("bing", undefined)
+            const lent = taken?.options.session
+            assert.isDefined(lent?.held, "the first Search's Session is kept")
+            yield* fetcher.fetch(
+              Schema.decodeSync(FetchRequest)({ url: `${site.origin}${pathOf(0, two)}`, mode: "http" }),
+              { session: { ...lent, exempt: false } }
+            )
+          }))
+          const arrivalOf = (searched: string) =>
+            site.received.find((received) => received.line.startsWith(`GET ${pathOf(0, searched)} `))?.at ?? Number.NaN
+          assert.isAtLeast(arrivalOf(two) - arrivalOf(one), intervalMs - 100)
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
       "asks a first page as sent in its backend's kept Session without waiting for the interval after the Search before, and keeps every page to it while another of its Site's pages is in flight",
       () =>
         Effect.gen(function*() {

@@ -198,13 +198,18 @@ describe("PageClient", () => {
     Effect.scoped(Effect.gen(function*() {
       // Takes the request and never answers it.
       const site = yield* makeHttp2Site(() => undefined)
-      const { client } = yield* clientOf(site.certificates)
+      const { client, politeness } = yield* clientOf(site.certificates, { limits: { backoffMs: 5_000 } })
       const started = performance.now()
       const error = yield* Effect.flip(client.read(urlAt(site.origin), yield* askWithin(300)))
       assert.isBelow(performance.now() - started, 3_000)
       assert.strictEqual(error.reason, "it got no answer in time")
       assert.isTrue(error.unanswered)
       assert.strictEqual(site.asked.length, 1)
+      // An answer none came of holds the Site, as any request its site did not answer does.
+      const held = yield* Effect.flip(
+        politeness.checkHold(Site.of(urlAt(site.origin)), Monotonic.after(yield* Monotonic.now, 100))
+      )
+      assert.isTrue(held.bySiteLimits)
     })))
 
   it.live("fails a page its Site's limits gave no turn by its time, sending nothing, as one the site did answer", () =>
@@ -265,7 +270,7 @@ describe("PageClient", () => {
       assert.isAtLeast(Math.abs((other?.at ?? 0) - (one?.at ?? 0)), intervalMs - 50)
     })))
 
-  it.live("sends nothing on a kept connection that closed while its page waited for its start, nor holds the Site", () =>
+  it.live("sends nothing on a kept connection that closed while its page waited for its start, nor holds or spaces the Site", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* makeHttp2Site((stream) => {
         stream.respond({ ":status": 200 })
@@ -286,5 +291,10 @@ describe("PageClient", () => {
       assert.strictEqual(error.reason, "its connection closed before the page was asked for")
       assert.strictEqual(site.asked.length, 1)
       yield* politeness.checkHold(Site.of(urlAt(site.origin)), Monotonic.after(yield* Monotonic.now, 100))
+      // It took no start, so the Site's next request waits only for the interval after the request before it.
+      const next = yield* politeness.turn(Site.of(urlAt(site.origin)), Monotonic.after(yield* Monotonic.now, 5_000))
+      const asked = performance.now()
+      yield* next.start
+      assert.isBelow(performance.now() - asked, intervalMs / 2)
     })))
 })
