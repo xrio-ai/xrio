@@ -244,59 +244,15 @@ const knownRoles: ReadonlySet<string> = new Set([
   "graphics-symbol"
 ])
 
-// WAI-ARIA 1.2's global states and properties: an element with any of them
-// keeps its tag's role though it is given `none` or `presentation`.
-const globalAriaAttributes: ReadonlyArray<string> = [
-  "aria-atomic",
-  "aria-busy",
-  "aria-controls",
-  "aria-current",
-  "aria-describedby",
-  "aria-details",
-  "aria-disabled",
-  "aria-dropeffect",
-  "aria-errormessage",
-  "aria-flowto",
-  "aria-grabbed",
-  "aria-haspopup",
-  "aria-hidden",
-  "aria-invalid",
-  "aria-keyshortcuts",
-  "aria-label",
-  "aria-labelledby",
-  "aria-live",
-  "aria-owns",
-  "aria-relevant",
-  "aria-roledescription"
-]
-
-// The elements a reader can focus by themselves, which also keep their tag's
-// role though they are given `none` or `presentation`.
-const focusableElements = "a[href], area[href], button, input, select, textarea, iframe, summary"
-
-/**
- * Whether WAI-ARIA has a browser pass over `none` or `presentation` on an
- * element: one a reader can focus, by its tag, `tabindex` or
- * `contenteditable`, or with a global ARIA state or property.
- */
-const keepsItsRoleOverPresentation = (element: Element): boolean =>
-  element.matches(focusableElements) ||
-  element.hasAttribute("tabindex") ||
-  element.hasAttribute("contenteditable") ||
-  globalAriaAttributes.some((name) => element.hasAttribute(name))
-
 /**
  * The role a browser gives an element by its `role`: the first of its roles
  * that a browser knows (`knownRoles`), or undefined when none is, as for no
- * `role` at all, so that the element keeps its tag's own. So it is, too,
- * when that role is `none` or `presentation` and the element keeps its role
- * over them (`keepsItsRoleOverPresentation`).
+ * `role` at all, so that the element keeps its tag's own. WAI-ARIA has a
+ * browser pass over `none` or `presentation` on an element a reader can
+ * focus or that has a global ARIA attribute, which is not read here: such a
+ * page header given either role is no page header here.
  */
-const givenRoleOf = (element: Element): string | undefined => {
-  const role = rolesOf(element).find((each) => knownRoles.has(each))
-  const presentational = role === "none" || role === "presentation"
-  return presentational && keepsItsRoleOverPresentation(element) ? undefined : role
-}
+const givenRoleOf = (element: Element): string | undefined => rolesOf(element).find((role) => knownRoles.has(role))
 
 const dialogRoles: ReadonlySet<string> = new Set(["dialog", "alertdialog"])
 

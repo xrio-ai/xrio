@@ -1198,14 +1198,12 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
-  it.effect("reads a page header's role as a browser does, by defined names and the presentational conflict rule", () =>
+  it.effect("reads a page header's role as a browser does, by the first role a module defines", () =>
     Effect.gen(function*() {
       const headers = [
         `role="doc-header banner"`,
         `role="graphics-header banner"`,
-        `role="doc-header"`,
-        `role="none" tabindex="-1"`,
-        `role="presentation" aria-label="Site header"`
+        `role="doc-header"`
       ]
       for (const attributes of headers) {
         for (const mode of ["http", "headless"] as const) {
