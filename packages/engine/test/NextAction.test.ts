@@ -67,14 +67,11 @@ describe("NextAction.next", () => {
     }
   })
 
-  it("never waits on an empty page in http, which runs no script to fill it", () => {
-    // A request that names http cannot escalate: its page takes one new Session, without a wait.
-    assert.strictEqual(NextAction.next(defaults, "empty", new Set(), throughProxy(3)), "new-session")
-    const own = new RetryRules({ empty: ["wait"] })
+  it("takes nothing but escalate after an empty page in http, which runs no script and reads it alike in every Session", () => {
+    // A request that names http cannot escalate, so it ends.
+    assert.isUndefined(NextAction.next(defaults, "empty", new Set(), throughProxy(3)))
+    const own = new RetryRules({ empty: ["wait", "new-session", "new-exit"] })
     assert.isUndefined(NextAction.next(own, "empty", new Set(), throughProxy(3)))
-    assert.isUndefined(
-      NextAction.next(defaults, "empty", new Set(), throughProxy(2, true, false, new Set(["new-session"])))
-    )
   })
 
   it("takes each action that begins a new attempt once in a Mode after an empty page, a request's own rules too", () => {

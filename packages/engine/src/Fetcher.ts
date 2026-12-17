@@ -3534,11 +3534,25 @@ const pageVerdictOf = (page: { readonly verdict: VerdictName; readonly pdf: bool
  * rules say. For a PDF with no text, another attempt in a new
  * Mode cannot change the result, and the Engine takes it that a site serves a
  * file alike to every Session, so another in a new Session would only be one
- * more request to its Site.
+ * more request to its Site. So too for an empty document a browser showed
+ * that is no HTML page, such as an image (`fillsItself`).
  */
 export const retryVerdictOf = (
-  exit: AttemptExit<{ readonly pdf: boolean }>
-): VerdictName | undefined => Exit.isSuccess(exit) ? pageVerdictOf(exit.value) : failedVerdictOf(exit.cause)
+  exit: AttemptExit<{ readonly pdf: boolean; readonly response?: { readonly mimeType: string } }>
+): VerdictName | undefined =>
+  Exit.isSuccess(exit)
+    ? (exit.value.verdict === "empty" && exit.value.response !== undefined && !fillsItself(exit.value.response)
+      ? undefined
+      : pageVerdictOf(exit.value))
+    : failedVerdictOf(exit.cause)
+
+/**
+ * Whether a document a browser showed from `response` can be filled by
+ * scripts of the site's: an HTML page can, while an image, a PDF or plain
+ * text the browser shows in a viewer of its own runs none.
+ */
+const fillsItself = (response: { readonly mimeType: string }): boolean =>
+  response.mimeType === "text/html" || response.mimeType === "application/xhtml+xml"
 
 /**
  * The Verdict a diagnostic attempt ended with, for the Retry Rules to act on:
@@ -3835,8 +3849,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * browser Mode: a page's scripts can fill it after the attempt first
    * judged it, with no navigation to wait for, so the page is read and
    * judged again every `contentCheckMs`, until it is no longer `empty`, as
-   * soon as it has words, or is a PDF or Chrome's own error page, which no
-   * script fills, or until `waitEnds`. Gives the document it ended on. Its
+   * soon as it has words, or is no HTML page, or Chrome's own error page,
+   * neither of which a script of the site's fills (`fillsItself`), or until
+   * `waitEnds`. Gives the document it ended on. Its
    * start and end are logged as `waitForCheck`'s are, with the Verdict
    * `empty`.
    */
@@ -3846,7 +3861,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const began = { verdict: read.verdict, drawn: Verdict.drawsACaptcha(read.drawnSizes) }
       const waitFor = Effect.gen(function*() {
         let current = read
-        while (current.verdict === "empty" && !current.pdf && !current.navigation.errorPage) {
+        while (current.verdict === "empty" && fillsItself(current.response) && !current.navigation.errorPage) {
           const left = waitEnds - (yield* Monotonic.now)
           if (left <= 0) break
           yield* Effect.sleep(Duration.millis(Math.min(contentCheckMs, left)))
@@ -4959,10 +4974,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
         let read = yield* judged(request, opened, keep)
         pausedOn = pauseCreditedTo(paused, read)
         // A page read before its scripts filled it is `empty`: while the
-        // rules wait, it is read again until it has words. A PDF's text is in
-        // its body, which no script fills, and Chrome's own error page runs
-        // nothing of the site's.
-        if (read.verdict === "empty" && !read.pdf && !read.navigation.errorPage) {
+        // rules wait, it is read again until it has words. A document that
+        // is no HTML page, as a PDF, whose text is in its body, or an image,
+        // runs no script to fill it, and Chrome's own error page runs nothing
+        // of the site's.
+        if (read.verdict === "empty" && fillsItself(read.response) && !read.navigation.errorPage) {
           const contentBy = yield* plan.waitUntil("empty")
           if (contentBy !== undefined) read = yield* waitForContent(request, opened, keep, read, contentBy)
         }

@@ -169,10 +169,14 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * cannot change the result. In a browser Mode it then waits, since a page
    * can be read before its scripts have filled it, for at most `waitMs`,
    * ending as soon as the page has words; and then takes a new Session,
-   * since a site can serve one Session a blank page. A `new-session` or
-   * `new-exit` runs after an `empty` page only when no attempt before it in
-   * the same Mode took it, so that a page that stays blank costs two waits,
-   * not the request's whole time. A response in
+   * since a site can serve one Session a blank page. After an `empty` page,
+   * `wait`, `new-session` and `new-exit` run only in a browser Mode, never
+   * in `http`, which runs no script and reads a page alike in every Session,
+   * and each of `new-session` and `new-exit` only when no attempt before it
+   * in the same Mode took it, so that a page that stays blank costs two
+   * waits, not the request's whole time. An empty document a browser shows
+   * that is no HTML page, such as an image, takes no action, as a PDF with
+   * no text does. A response in
    * `http` Mode that is no page, such as an image, counts as `empty`, or as
    * a block when the site refused it; a Fetch that ends in `http` with one
    * that was not refused fails with `InvalidRequest`, which names its type.

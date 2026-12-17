@@ -334,8 +334,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     it.effect("never escalates a request that names its Mode", () =>
       Effect.gen(function*() {
         const { meta } = yield* fetchPath("/written-by-script", { mode: "http" })
-        // Its empty page takes one new Session in http instead, as the default rule orders, and no wait.
-        assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts], ["http", "empty", 2])
+        assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts], ["http", "empty", 1])
       }))
 
     it.effect("teaches the Site's Playbook nothing of a PDF with no text, which every Mode reads alike, and a PDF with text as a page", () =>
@@ -562,9 +561,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.deepStrictEqual([written.verdict, retried(written.notes)], ["ok", []])
         assert.include(written.html, "old stone bridges")
         assert.lengthOf(cookiesOf(received, "/written-by-script-diagnosed"), 1)
-        // An empty page, which a Fetch would escalate, ends its one attempt.
+        // An empty page, which a Fetch would escalate from http, takes one new Session in headless, as a Fetch's does.
         const empty = yield* fetcherDiagnose(`${origin}/blank`)
-        assert.deepStrictEqual([empty.verdict, retried(empty.notes)], ["empty", []])
+        assert.strictEqual(empty.verdict, "empty")
+        assert.lengthOf(retried(empty.notes), 1)
+        assert.include(retried(empty.notes)[0], "the Retry Rules took new-session")
       }))
   })
 
@@ -587,12 +588,16 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             headed: { attempts: 1, succeeded: 1, successRate: 1 }
           })
           // A request that names headless or http launches no other browser, its empty page taking a new Session in
-          // the same Mode.
-          for (const mode of ["headless", "http"] as const) {
+          // headless alone.
+          for (const [mode, attempts] of [["headless", 2], ["http", 1]] as const) {
             const named = yield* fetcher.fetch(
               yield* request({ url: `${origin}/blank`, mode, retryRules: { waitMs: 1_000 } })
             )
-            assert.deepStrictEqual([named.meta.mode, named.meta.verdict, named.meta.attempts], [mode, "empty", 2])
+            assert.deepStrictEqual([named.meta.mode, named.meta.verdict, named.meta.attempts], [
+              mode,
+              "empty",
+              attempts
+            ])
           }
           assert.deepStrictEqual(yield* launched, bothBrowsers)
         })

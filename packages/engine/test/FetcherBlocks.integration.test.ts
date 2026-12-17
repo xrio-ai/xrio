@@ -786,9 +786,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               )
           )
           // A refusal that replaces itself with Chrome's own page for a response without a body: neither cleared nor
-          // expired.
+          // expired. That page is empty, so a new Session follows, whose refusal does the same.
           const errorPage = yield* waitsOf(() => Effect.exit(fetchPath("/refusal-to-bodiless")))
-          assert.deepStrictEqual(errorPage.waits.map(({ outcome }) => outcome), ["error-page"])
+          assert.deepStrictEqual(errorPage.waits.map(({ outcome }) => outcome), ["error-page", "error-page"])
           // A refusal that replaces itself with a page the browser cannot load: judging it fails the attempt.
           const failed = yield* waitsOf(() => Effect.flip(fetchPath("/refusal-failed-replacement")))
           assert.strictEqual(failed.value._tag, "NavigationFailed")
