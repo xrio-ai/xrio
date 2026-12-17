@@ -279,9 +279,10 @@ export const madeProtectedFolder = (folder: string, uid: number, look: (path: st
 
 /**
  * Takes group and other write off the `xrio` folder the snapshots' folder
- * `snapshots` is in, as Node's compile cache makes it at its default mode,
- * group-writable under a umask of 002, which `protectedFolder` would refuse:
- * only where it is the user `uid`'s own, a folder and no link, and the path
+ * `snapshots` is in, which Node's compile cache makes at its default mode,
+ * group-writable under a umask of 002, and `protectedFolder` refuses so.
+ * `start` calls it only where the checks refused the path, and not on macOS.
+ * It changes the folder only where it is the user `uid`'s own, a folder and no link, and the path
  * to it is one `protectedFolder` takes (`reachedThroughOwnLinks`), every
  * folder above it protected (`protectedFrom`). Its other bits stay as they
  * are, and no other folder is changed: none above it, none another account
@@ -484,6 +485,8 @@ export interface Launch {
   readonly now: () => number
   /** This process's user, as `process.getuid` gives it; none where the system has none, as Windows. */
   readonly uid: number | undefined
+  /** Takes group and other write off the snapshots' own `xrio` folder (`closedOwnXrioFolder`); false where it failed. */
+  readonly closeOwnXrio: (snapshots: string, uid: number) => boolean
 }
 
 /** `process.execve`, as Node gives it from 23.11 on, which the `@types/node` in use may not declare. */
@@ -534,7 +537,8 @@ export const thisProcess = (): Launch => ({
   execve: execveOf(),
   startBuild: startDetached,
   now: Date.now,
-  uid: process.getuid?.()
+  uid: process.getuid?.(),
+  closeOwnXrio: closedOwnXrioFolder
 })
 
 /**
@@ -561,10 +565,14 @@ export const start = (launch: Launch = thisProcess()): void => {
     const key = keyFor(packageFolder, launch.node)
     if (key === undefined) return
     // A folder another user could change, or one above it, as under a folder for caches others share, is used for
-    // nothing, and nothing is made on its path; the rest of the start names its files through the path checked. Its
-    // own xrio folder, as Node's compile cache makes it under a umask of 002, is first made writable by the user alone.
-    if (!closedOwnXrioFolder(snapshots, uid)) return
-    const folder = madeProtectedFolder(snapshots, uid)
+    // nothing, and nothing is made on its path; the rest of the start names its files through the path checked.
+    let folder = madeProtectedFolder(snapshots, uid)
+    // Where the checks refuse it, its own xrio folder, as Node's compile cache makes it under a umask of 002, is made
+    // writable by the user alone, and the path checked again: not on macOS, where a folder's access control list may
+    // still let another write it, which the checks do not read.
+    if (folder === undefined && launch.platform !== "darwin" && launch.closeOwnXrio(snapshots, uid)) {
+      folder = madeProtectedFolder(snapshots, uid)
+    }
     if (folder === undefined) return
     const blob = readyBlob(folder, key, uid)
     if (blob !== undefined) {

@@ -93,6 +93,7 @@ const run = (place: Installed, args: ReadonlyArray<string>, over: Partial<Launch
     },
     now: Date.now,
     uid: process.getuid?.(),
+    closeOwnXrio: closedOwnXrioFolder,
     ...over
   })
   return done
@@ -487,6 +488,33 @@ describe("the startup snapshot's launch", () => {
         "--version"
       ]])
       assert.strictEqual(lstatSync(xrio).mode & 0o7777, 0o755)
+    }
+  )
+
+  it.skipIf(windowsHost)("changes no xrio folder on macOS, whose access control lists the checks do not read", () => {
+    const place = installed("xrio-darwin")
+    const xrio = join(place.env.HOME, "Library", "Caches", "xrio")
+    mkdirSync(join(xrio, "startup-snapshot"), { recursive: true, mode: 0o700 })
+    chmodSync(xrio, 0o775)
+    assert.deepStrictEqual(run(place, ["--version"], { platform: "darwin" }), { execs: [], builds: [] })
+    assert.strictEqual(lstatSync(xrio).mode & 0o7777, 0o775)
+  })
+
+  it.skipIf(windowsHost)(
+    "changes nothing, and looks no further, where the checks take its xrio folder as it is",
+    () => {
+      const place = installed("xrio-protected")
+      const blob = placed(place, keyOf(place))
+      chmodSync(join(place.env.XDG_CACHE_HOME, "xrio"), 0o755)
+      const closes: Array<string> = []
+      const done = run(place, ["--version"], {
+        closeOwnXrio: (snapshots, uid) => {
+          closes.push(snapshots)
+          return closedOwnXrioFolder(snapshots, uid)
+        }
+      })
+      assert.deepStrictEqual(done.execs, [[node.execPath, "--snapshot-blob", blob, place.script, "--version"]])
+      assert.deepStrictEqual(closes, [])
     }
   )
 
