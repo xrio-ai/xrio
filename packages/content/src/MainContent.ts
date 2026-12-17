@@ -7,12 +7,50 @@ import { appendAll, childrenOf, collapseWhiteSpace, isElement, isHtmlElement, ti
 export interface MainContent {
   readonly element: Element
   readonly title: string | undefined
+  /**
+   * Whether most of its text is a dialog's, shown over the page, such as the
+   * page's cookie settings, which Readability can take for the page's
+   * content when they are its longest paragraphs.
+   */
+  readonly fromDialog: boolean
 }
 
 // Marks the page's own `<h1>`s, which Readability turns into `<h2>`s. It
 // carries attributes over when it changes a tag (`_setNodeTag` in
 // Readability.js), so the mark finds them again exactly.
 const topHeadingMark = "data-xrio-top-heading"
+
+// Marks every element of a dialog, as the page marks one: a `<dialog>`, or
+// an element whose role is a dialog's or that says it is modal. Readability
+// keeps attributes it does not know on the elements it moves into the main
+// content, so the mark shows which of its text came from a dialog, however
+// much of the dialog it took.
+const dialogMark = "data-xrio-dialog"
+const dialogs = `dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]`
+
+/** Marks every element of every dialog in `document`, the dialogs included. */
+const markDialogs = (document: Document): void => {
+  for (const dialog of document.querySelectorAll(dialogs)) {
+    dialog.setAttribute(dialogMark, "")
+    for (const element of dialog.querySelectorAll("*")) element.setAttribute(dialogMark, "")
+  }
+}
+
+/**
+ * Whether more than half of the text of `content` came from dialogs, by the
+ * marks `markDialogs` left, which it then takes off.
+ */
+const isMostlyDialog = (content: Element): boolean => {
+  const lengthOf = (element: Element) => collapseWhiteSpace(element.textContent ?? "").length
+  const marked = [content, ...content.querySelectorAll(`[${dialogMark}]`)].filter((element) =>
+    element.hasAttribute(dialogMark)
+  )
+  const fromDialogs = marked
+    .filter((element) => element === content || element.parentElement?.hasAttribute(dialogMark) !== true)
+    .reduce((sum, element) => sum + lengthOf(element), 0)
+  for (const element of marked) element.removeAttribute(dialogMark)
+  return fromDialogs * 2 > lengthOf(content)
+}
 
 /** Gives an element another tag, keeping its attributes, except the mark, and its children. */
 const retag = (element: Element, tag: string): void => {
@@ -124,7 +162,9 @@ const removeTextareas = (document: Document): void => {
  * main content unless an image comes just before it.
  *
  * First, the page's title goes alone into the `<head>`, and its textareas
- * go, as `putTitleAloneInHead` and `removeTextareas` say.
+ * go, as `putTitleAloneInHead` and `removeTextareas` say. Its dialogs are
+ * marked, so that the result says whether its text is mostly a dialog's
+ * (`fromDialog`); the marks are gone from the content returned.
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
@@ -142,14 +182,16 @@ export const mainContentOf = (
   putTitleAloneInHead(document)
   removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
+  markDialogs(document)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
   if (content === null || content === undefined || !isElement(content)) return undefined
+  const fromDialog = isMostlyDialog(content)
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
   const title = collapseWhiteSpace(article?.title ?? "")
-  return { element: content, title: title === "" ? undefined : title }
+  return { element: content, title: title === "" ? undefined : title, fromDialog }
 }
 
 const tokensOf = (text: string): Array<string> => text.toLowerCase().split(/\W+/).filter((token) => token !== "")

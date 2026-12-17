@@ -851,6 +851,34 @@ describe("Content.render, how deep a page is searched for its main content", () 
     }))
 })
 
+describe("Content.render, a main content that is not what the page shows", () => {
+  it.effect("gives the whole page when Readability's pick is a sliver of it, as tooLittle", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.storeFront, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Free shipping on every order", "Canvas tote bag", "Pewter compass", "$29.00"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("gives the whole page when Readability's pick is a dialog over it, as dialog", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.storeFrontUnderDialog, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["dialog"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Canvas tote bag", "Pewter compass", "Analytical cookies tell us"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+        }
+      }
+    }))
+})
+
 // How many times `effect` copies a whole document, through linkedom's
 // `Document.prototype.cloneNode`, which a document's copy for the search for
 // its main content calls.

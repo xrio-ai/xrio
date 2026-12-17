@@ -138,3 +138,58 @@ ${listingItem(3, "Harbor dredging starts in spring")}
 </table></td></tr>
 <tr><td>Guidelines | FAQ</td></tr>
 </table></body></html>`
+
+const products = [
+  "Canvas tote bag",
+  "Enamel camp mug",
+  "Wool watch cap",
+  "Brass deck lantern",
+  "Linen beach towel",
+  "Cedar tide clock",
+  "Rope door stop",
+  "Copper rain gauge",
+  "Sailcloth duffel",
+  "Driftwood photo frame",
+  "Cotton rope hammock",
+  "Pewter compass"
+]
+
+const productTile = (name: string, index: number) =>
+  `<li><a href="/product/${index}"><img src="/images/${index}.jpg" alt=""><span>${name}</span></a>
+<span>$${18 + index}.00</span> <span>Ships tomorrow</span></li>`
+
+/**
+ * A store's front page: a menu, a promotion, two grids of products and a
+ * footer. Its only paragraphs are the promotion's, which Readability takes
+ * for the main content, a sliver of what the page shows.
+ */
+export const storeFront = `<!DOCTYPE html><html><head><title>Harbor Goods</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/new">New arrivals</a> <a href="/sale">Sale</a></nav></header>
+<div class="promo"><p>Gift cards, in any amount, are sent the same day, by email, with a note of your own.</p>
+<p>Free shipping on every order over $25, this week only, from any of our stores.</p></div>
+<section><h2>Picked for you</h2><ul>
+${products.map(productTile).join("\n")}
+</ul></section>
+<section><h2>Back in stock</h2><ul>
+${products.toReversed().map((name, index) => productTile(name, index + 20)).join("\n")}
+</ul></section>
+<footer><a href="/help">Help</a> <a href="/stores">Find a store</a> Harbor Goods</footer>
+</body></html>`
+
+const privacyNotice = [
+  "We and our partners use cookies, and similar technologies, to measure how you use the site and to improve it.",
+  "Analytical cookies tell us which pages are read, how long a visit lasts, and where readers leave the site.",
+  "Marketing cookies, set by our partners, show you offers on other sites, based on what you looked at here.",
+  "You can accept them all, refuse those that are not needed, or choose them one by one, and change it later."
+]
+
+/**
+ * The same front page with its cookie settings open over it, in an element
+ * marked as a dialog, whose paragraphs Readability takes for the main content.
+ */
+export const storeFrontUnderDialog = storeFront.replace(
+  "</body>",
+  `<div role="dialog" aria-label="Cookie settings"><h2>Your privacy</h2>
+${privacyNotice.map((sentence) => `<p>${sentence}</p>`).join("\n")}
+<button>Accept all</button> <button>Refuse</button></div></body>`
+)
