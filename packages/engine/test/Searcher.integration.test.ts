@@ -40,7 +40,7 @@ import { folderForWrapper } from "./BuildFolder.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
-import { closestOf, recordStarts } from "./PolitenessStarts.ts"
+import { closestOf } from "./PolitenessStarts.ts"
 import { makeFakeProxy, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -1339,14 +1339,12 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             Object.fromEntries(queries.map((each) => [pathOf(0, each), { ...pageAbout(each), delayMs }])),
             { http2: true }
           )
-          // The Engine's fibers record their requests' starts, a page read on a kept connection's among them.
-          const { starts, layer: recording } = recordStarts()
           const engine = yield* Layer.build(
             engineLayer({
               browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${site.pin}`]),
               echoEndpoint: `${echo.origin}/trace`,
               siteLimits: {}
-            }).pipe(Layer.provide(recording))
+            })
           )
           const searcher = yield* searcherOn(
             Context.get(engine, Fetcher),
@@ -1366,9 +1364,9 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           // under the former defaults, two in flight at most, the third would
           // have waited for the first's answer, `delayMs` after it arrived.
           assert.isBelow(Math.max(...arrivals) - Math.min(...arrivals), delayMs - 1_000, JSON.stringify(arrivals))
-          // And with no second between their starts: under the former interval, none came closer than 990 ms.
-          assert.isAtLeast(starts.length, queries.length)
-          assert.isBelow(closestOf(starts), 900, JSON.stringify(starts))
+          // And with no second between them: under the former interval, which the browser's own time to send a page
+          // narrows by up to 250 ms, as the case above allows, no two came closer than 750 ms.
+          assert.isBelow(closestOf(arrivals.toSorted((a, b) => a - b)), 600, JSON.stringify(arrivals))
         }),
       { timeout: 120_000 }
     )
