@@ -34,14 +34,20 @@
 //    if, which could skip it for some runs, and no other variable. Its run
 //    is compared with its line breaks kept, since bash ends a command at
 //    one, and every step that runs pnpm check or pnpm run check counts as
-//    one of the static part's checks.
+//    one of the static part's checks;
+// 7. every test of a tool in this repository, a file named test-<name> with
+//    the extension .sh, .py, .mjs or .ps1, is run by exactly one step of the
+//    parts, but for those listed in runElsewhere, each with where it runs, so
+//    that splitting the parts or moving a step between them drops no test and
+//    runs none twice, and a new test no part runs fails here.
 // Each edit below must fail with the problem it is written to cause.
 import { execFileSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { globSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
 
-const path = fileURLToPath(new URL("../../.github/workflows/ci.yml", import.meta.url))
+const root = fileURLToPath(new URL("../..", import.meta.url))
+const path = `${root}/.github/workflows/ci.yml`
 // The condition every part runs under, and check with always(): not for a
 // pull request from a fork, whose code must not run on our runners, and not
 // for a draft.
@@ -80,6 +86,31 @@ const memoryCeiling = "XRIO_MEMORY_CEILING"
 const recordedStepKeys = new Set(["name", "run", "env"])
 const suiteTurns = "XRIO_SUITE_TURNS"
 const recordedEnvKeys = new Set([memoryCheck, memoryCeiling, suiteTurns])
+
+// The tools' tests, found on disk rather than in git's index, so that the
+// test also runs in a copy of the repository without .git. What git ignores
+// holds none: dependencies and builds.
+const toolTests = globSync("**/test-*.{sh,py,mjs,ps1}", {
+  cwd: root,
+  exclude: (name) => name === "node_modules" || name.startsWith(".")
+}).toSorted()
+// The tools' tests no part of this workflow runs, and where each runs.
+const runElsewhere = new Map([
+  ["browser/tools/test-asan-executable.sh", "browser/tools/test.sh, against a Chromium checkout"],
+  ["infra/ci-runner/test-run-as-account.ps1", "windows.yml"],
+  ["infra/ci-runner/test-watch-listeners.ps1", "windows.yml"],
+  ["infra/image/test-in-image.sh", "the image's checks; tests/TestInImage.unit.test.ts tests it"],
+  ["infra/packages/test-packed.sh", "sourced by test-check-packed.sh and test-check-command.sh"],
+  ["infra/release/test-package-notes.mjs", "infra/release/test-version-release.sh"],
+  ["infra/release/test-read-browser-archive.py", "infra/release/test-release-files.sh"],
+  ["infra/release/test-sign-mac-app.sh", "on a Mac, with a Chromium checkout"],
+  ["infra/release/test-source-part-names.py", "infra/release/test-release-files.sh"]
+])
+// A path named as a word of a step's script: not the end of a longer path,
+// nor the start of a longer name.
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+const names = (script, file) =>
+  (script.match(new RegExp(`(?<![\\w./-])${escapeRegExp(file)}(?![\\w./-])`, "g")) ?? []).length
 
 // The keys the workflow, check, its step and each part may hold. A key not
 // listed, such as continue-on-error, a step's if, or defaults and env, which
@@ -232,6 +263,21 @@ const problems = (text) => {
   for (const key of unlisted(recorded?.env, recordedEnvKeys)) {
     found.push(`memory record: the static part's pnpm check step sets ${key} in env, which the test does not list`)
   }
+
+  // 7. Every tool's test, in exactly one step of the parts.
+  const partSteps = parts.flatMap((id) => (Array.isArray(jobs[id]?.steps) ? jobs[id].steps : []))
+    .map((each) => (typeof each?.run === "string" ? each.run : ""))
+  for (const file of toolTests) {
+    const runs = partSteps.reduce((count, run) => count + names(run, file), 0)
+    if (runElsewhere.has(file)) {
+      if (runs > 0) found.push(`tool tests: ${file} runs in ${runElsewhere.get(file)}, and in a part as well`)
+    } else if (runs !== 1) {
+      found.push(`tool tests: ${file} is named ${runs} times in the parts' steps, not once`)
+    }
+  }
+  for (const file of runElsewhere.keys()) {
+    if (!toolTests.includes(file)) found.push(`tool tests: ${file}, listed as run elsewhere, is not in the repository`)
+  }
   return found
 }
 
@@ -322,7 +368,7 @@ const edits = [
   },
   {
     name: "a part named as the required check",
-    from: "    name: static checks and the tools' tests\n",
+    from: "    name: static checks\n",
     to: "    name: check\n",
     problem: "part name"
   },
@@ -412,6 +458,31 @@ const edits = [
     problem: "memory record"
   },
   {
+    name: "a tool's test left out of every part",
+    from: "      - run: python3 -B browser/tools/test-pack.py\n",
+    to: "",
+    problem: "tool tests"
+  },
+  {
+    name: "a tool's test run in two parts",
+    from: "      - run: bash infra/packages/check-runtimes.sh\n",
+    to: "      - run: bash infra/packages/check-runtimes.sh\n      - run: python3 -B browser/tools/test-pack.py\n",
+    problem: "tool tests"
+  },
+  {
+    name: "a tool's test run twice in one step",
+    from: "      - run: bash infra/release/test-check-draft.sh\n",
+    to: "      - run: bash infra/release/test-check-draft.sh && bash infra/release/test-check-draft.sh\n",
+    problem: "tool tests"
+  },
+  {
+    name: "a test run by another test run in a part as well",
+    from: "      - run: bash infra/release/test-release-files.sh\n",
+    to:
+      "      - run: bash infra/release/test-release-files.sh\n      - run: python3 -B infra/release/test-source-part-names.py\n",
+    problem: "tool tests"
+  },
+  {
     name: "cancel-in-progress set for main's runs too",
     from: "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
     to: "  cancel-in-progress: true\n",
@@ -440,5 +511,6 @@ process.stdout.write(
     + `was skipped; the parts run under its condition, their running time within ${longestCheckMinutes} minutes with it; `
     + "each push to main is a concurrency group of its own commit; "
     + "the static part's pnpm check runs under the memory record with no ceiling; "
+    + `each of the ${toolTests.length - runElsewhere.size} tools' tests run here is run by one step of the parts; `
     + `and each of the ${edits.length} edits fails with the problem it causes\n`
 )
