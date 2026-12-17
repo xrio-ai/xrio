@@ -939,6 +939,19 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("reads no dialog an inline style hides as the page's content, its display none important", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontUnderBareDialogHiddenImportantly, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Pewter compass", `${mode} ${format}`)
+        }
+      }
+    }))
+
   it.effect("reads no closed dialog as the page's content, however long its paragraphs", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {

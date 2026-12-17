@@ -225,6 +225,16 @@ export const shortArticleBesideMenuDialog = (open: boolean) =>
   )
 
 /**
+ * The front page under the dialog whose text sits right in it, which an
+ * inline style hides with `!important`, as a page hides its cookie dialog
+ * once it is answered.
+ */
+export const storeFrontUnderBareDialogHiddenImportantly = storeFrontUnderBareDialog.replace(
+  `<div role=" Dialog "`,
+  `<div style="display: none !important" role=" Dialog "`
+)
+
+/**
  * A short article on a page whose long menu of links is folded in a
  * `<details>`, open or closed, under a summary.
  */

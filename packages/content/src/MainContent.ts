@@ -68,8 +68,7 @@ const isUnseen = (node: Node): boolean =>
   isElement(node) && (
     node.hasAttribute("hidden") ||
     node.getAttribute("aria-hidden")?.trim().toLowerCase() === "true" ||
-    inlineValueOf(node, "display") === "none" ||
-    inlineValueOf(node, "visibility") === "hidden" ||
+    isHiddenByStyle(node) ||
     (node.localName === "dialog" && !node.hasAttribute("open"))
   )
 
@@ -135,14 +134,29 @@ const isShownDialog = (element: Element): boolean => {
 const dialogTextMark = "data-xrio-dialog-text"
 
 /**
- * Removes every `<dialog>` left closed, without `open`, from the copy
- * Readability reads. A browser shows none of it, yet Readability, which
- * reads no such state, can take a closed dialog's paragraphs, such as a
- * store's shipping help kept for later, for the page's content.
+ * Whether an inline style hides an element, read as the style finally gives
+ * it (`inlineValueOf`): its `display` is `none` or its `visibility` is
+ * `hidden`.
  */
-const removeClosedDialogs = (document: Document): void => {
-  for (const dialog of document.querySelectorAll("dialog")) {
-    if (!dialog.hasAttribute("open")) dialog.remove()
+const isHiddenByStyle = (element: Element): boolean =>
+  inlineValueOf(element, "display") === "none" || inlineValueOf(element, "visibility") === "hidden"
+
+/**
+ * Removes from the copy Readability reads what a browser shows none of but
+ * Readability can still take for the page's content: a `<dialog>` left
+ * closed, without `open`, whose state Readability reads not at all, as a
+ * store's shipping help kept for later; and an element an inline style
+ * hides as the style finally gives it, which Readability can misread, as a
+ * cookie dialog hidden with `display: none !important` once answered. So the
+ * pick and the measure of what the page shows (`shownTextLengthOf`) agree on
+ * what is seen. An element hidden by its `hidden` or `aria-hidden`
+ * attribute is left to Readability, which reads those itself.
+ */
+const removeUnseenToReadability = (document: Document): void => {
+  for (const element of document.querySelectorAll("*")) {
+    if ((element.localName === "dialog" && !element.hasAttribute("open")) || isHiddenByStyle(element)) {
+      element.remove()
+    }
   }
 }
 
@@ -290,7 +304,8 @@ const removeTextareas = (document: Document): void => {
  *
  * First, the page's title goes alone into the `<head>`, and its textareas
  * go, as `putTitleAloneInHead` and `removeTextareas` say. Its closed
- * dialogs go, as `removeClosedDialogs` says, and the text of its shown
+ * dialogs and what an inline style hides go, as `removeUnseenToReadability`
+ * says, and the text of its shown
  * dialogs is marked, as `markDialogText` says, so that the result says
  * whether its text is mostly a dialog's (`fromDialog`); the marks are gone
  * from the content returned.
@@ -311,7 +326,7 @@ export const mainContentOf = (
   putTitleAloneInHead(document)
   removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
-  removeClosedDialogs(document)
+  removeUnseenToReadability(document)
   markDialogText(document)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
