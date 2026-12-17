@@ -238,7 +238,8 @@ export const trafficReportPage = page(
  * The same refusal titled "Access is restricted". Written for these tests.
  */
 export const restrictedRefusalPage = page(
-  `${siteMenu}<main><h1>You may not see this page</h1><p>Reference: 7.3f9e21.1795</p></main>${siteMenu}${shopFooter}`,
+  `${siteMenu}<main><h1>You may not see this page</h1><p>If you think this is a mistake, update your browser ` +
+    `and load the page again. Reference: 7.3f9e21.1795</p></main>${siteMenu}${shopFooter}`,
   "<title>Access is restricted - The Shop</title>"
 )
 

@@ -699,8 +699,11 @@ describe("judge", () => {
       assert.strictEqual(loaded(202, report), "ok")
       // Nor a report whose subject is forbidden requests.
       assert.strictEqual(loaded(202, yield* signalsOf(forbiddenReportPage)), "ok")
-      // The refusal titled "Access is restricted": a block, as "Access Denied" is.
-      assert.strictEqual(loaded(403, yield* signalsOf(restrictedRefusalPage)), "blocked")
+      // The refusal titled "Access is restricted", past thin and leading everywhere: a block, as "Access Denied" is.
+      const restricted = yield* signalsOf(restrictedRefusalPage)
+      assert.isAtLeast(restricted.words, 100)
+      assert.isAtLeast(restricted.links, 10)
+      assert.strictEqual(loaded(403, restricted), "blocked")
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("reads a page whose body is only a frame as empty, whatever its fallback says, from the HTML a server sends", () =>
