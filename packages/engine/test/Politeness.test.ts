@@ -113,6 +113,17 @@ const atOnce = (politeness: Politeness.Politeness["Service"], count: number) =>
     return { starts: relative(yield* Fiber.join(pages)), mostInFlight }
   })
 
+/** What `politeness` logs of a wait after one of `shop`'s requests is answered with a 503. */
+const said = (politeness: Politeness.Politeness["Service"]) =>
+  Effect.gen(function*() {
+    const messages: Array<string> = []
+    const logger = Logger.make((options) => {
+      messages.push(String(options.message))
+    })
+    yield* request(politeness, shop, { answer: responded(503) }).pipe(Effect.provide(Logger.layer([logger])))
+    return messages.filter((message) => message.includes("waits after its error"))
+  })
+
 describe("Politeness", () => {
   it.effect("by default starts every request of a Site at once, with no limit in flight, and holds it for no error", () =>
     Effect.gen(function*() {
@@ -159,15 +170,6 @@ describe("Politeness", () => {
 
   it.effect("says a Site's next request waits after its error only when the error holds the Site", () =>
     Effect.gen(function*() {
-      const said = (politeness: Politeness.Politeness["Service"]) =>
-        Effect.gen(function*() {
-          const messages: Array<string> = []
-          const logger = Logger.make((options) => {
-            messages.push(String(options.message))
-          })
-          yield* request(politeness, shop, { answer: responded(503) }).pipe(Effect.provide(Logger.layer([logger])))
-          return messages.filter((message) => message.includes("waits after its error"))
-        })
       // By default an error holds nothing, so nothing is said to wait.
       assert.deepStrictEqual(yield* said(yield* Politeness.make({})), [])
       assert.deepStrictEqual(yield* said(yield* Politeness.make({ backoffMs: 1_000 })), [
