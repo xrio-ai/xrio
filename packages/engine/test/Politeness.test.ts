@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, Deferred, Duration, Effect, Exit, Fiber, Scheduler, Schema, Scope } from "effect"
+import { Clock, Deferred, Duration, Effect, Exit, Fiber, Logger, Scheduler, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import * as Monotonic from "../src/Monotonic.ts"
 import * as Politeness from "../src/Politeness.ts"
@@ -155,6 +155,24 @@ describe("Politeness", () => {
       const cappedStarts = yield* Effect.forEach(Array.from({ length: 5 }), () =>
         request(capped, shop, { answer: responded(503) }))
       assert.deepStrictEqual(new Set(relative(cappedStarts)), new Set([0]))
+    }))
+
+  it.effect("says a Site's next request waits after its error only when the error holds the Site", () =>
+    Effect.gen(function*() {
+      const said = (politeness: Politeness.Politeness["Service"]) =>
+        Effect.gen(function*() {
+          const messages: Array<string> = []
+          const logger = Logger.make((options) => {
+            messages.push(String(options.message))
+          })
+          yield* request(politeness, shop, { answer: responded(503) }).pipe(Effect.provide(Logger.layer([logger])))
+          return messages.filter((message) => message.includes("waits after its error"))
+        })
+      // By default an error holds nothing, so nothing is said to wait.
+      assert.deepStrictEqual(yield* said(yield* Politeness.make({})), [])
+      assert.deepStrictEqual(yield* said(yield* Politeness.make({ backoffMs: 1_000 })), [
+        "The Site's next request waits after its error"
+      ])
     }))
 
   it.effect("with the former defaults set starts a Site's requests a second apart, two at most in flight, and holds no other Site", () =>

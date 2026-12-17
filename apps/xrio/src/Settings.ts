@@ -1163,7 +1163,7 @@ const flaggedSettings = {
     metavar: "boolean",
     schema: Schema.Boolean,
     description: "Whether a 429's or a 503's Retry-After holds the Site for as long as it asks: true or false, false "
-      + "by default, when the Site's errors hold it by the backoff alone"
+      + "by default, when the Site's errors hold it by the backoff alone, and only once a backoff is set"
   }, siteLimit("honorRetryAfter")),
   siteMaxRetryAfterMs: optional({
     key: ["siteLimits", "maxRetryAfterMs"],

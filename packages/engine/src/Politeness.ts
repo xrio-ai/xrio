@@ -499,6 +499,8 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     // No longer than to the latest time a date holds, as the wall clock now reads, so that the end reads as a date.
     const holdMs = Math.min(Math.max(backoff, retryAfter), latestTime - wallNow)
     state.heldUntil = Monotonic.at(Math.max(state.heldUntil, Monotonic.after(now, holdMs)))
+    // With no backoff and no Retry-After honored, as by default, this error holds nothing, and nothing is said.
+    if (holdMs <= 0) return
     yield* Effect.logInfo("The Site's next request waits after its error").pipe(
       Effect.annotateLogs({
         site,
