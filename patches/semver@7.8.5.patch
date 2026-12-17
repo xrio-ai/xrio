@@ -1,0 +1,28 @@
+diff --git a/internal/debug.js b/internal/debug.js
+index 20d1e9dceea90e730220344671d4807203f5d9d8..916249834b97e3033d2ebd675628c35727aa4647 100644
+--- a/internal/debug.js
++++ b/internal/debug.js
+@@ -1,11 +1,16 @@
+ 'use strict'
+ 
+-const debug = (
+-  typeof process === 'object' &&
+-  process.env &&
+-  process.env.NODE_DEBUG &&
+-  /\bsemver\b/i.test(process.env.NODE_DEBUG)
+-) ? (...args) => console.error('SEMVER', ...args)
+-  : () => {}
++// NODE_DEBUG is read as debug is called, not as this module loads, so that a startup snapshot that holds this
++// module loaded reads it from the process that runs, not the one that built the snapshot.
++const debug = (...args) => {
++  if (
++    typeof process === 'object' &&
++    process.env &&
++    process.env.NODE_DEBUG &&
++    /\bsemver\b/i.test(process.env.NODE_DEBUG)
++  ) {
++    console.error('SEMVER', ...args)
++  }
++}
+ 
+ module.exports = debug

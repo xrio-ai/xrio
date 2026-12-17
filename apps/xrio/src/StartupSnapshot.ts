@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * `xrio`'s startup snapshot: the command line and the commands that load
+ * none of the Engine's runtime, loaded and evaluated once, kept by Node in a
+ * file, so that a later command starts from them instead of loading them
+ * again. Most of a short command's start is spent evaluating its modules,
+ * which Node's compile cache cannot save.
+ *
+ * A snapshot runs only on the Node it was built with, and keeps the paths
+ * its modules make from their own files' place, so it is built on the
+ * user's machine, from the package as installed: the first command for a
+ * `SnapshotKey` runs as before and starts the build in the background
+ * (`SnapshotBuild.ts`); each later one with that key replaces its own
+ * process with Node started from the snapshot (`process.execve`), with the
+ * same arguments, environment and standard streams. Where anything is
+ * missing or wrong, the command runs as before, and says nothing of it:
+ * no snapshot yet, one for another key, a blob that is not the one its
+ * build placed, a build that failed. Not on Windows, which has no
+ * `execve`; not for a command line that holds the word `serve`, as
+ * `xrio serve`, the Engine, whose start a snapshot hardly shortens, does;
+ * and not when Node was started with options of its own, which the command
+ * would otherwise run without.
+ *
+ * Nothing here may load more than Node's own modules and the compile
+ * cache's rules for its folder: it runs before the rest of `xrio` loads,
+ * and before the compile cache is on.
+ *
+ * @module
+ */
+import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs"
+import { basename, dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { compileCacheFolder } from "./CompileCache.ts"
+
+/** The bundle the snapshot is built from, in the package's `dist/` beside the command (`scripts/SnapshotBundle.ts`). */
+export const bundleFileName = "snapshot.cjs"
+
+/** The script that builds a snapshot, in the package's `dist/` beside the command (`SnapshotBuild.ts`). */
+export const builderFileName = "SnapshotBuild.js"
+
+/** What a snapshot was built for: one from another runs as nothing, and a new one is built for it. */
+export interface SnapshotKey {
+  /** The Node release, as `process.version` gives it. */
+  readonly node: string
+  /** The processor's architecture, as `process.arch` gives it. */
+  readonly arch: string
+  /** The Node program itself: one Node release can be installed in several places, each its own build. */
+  readonly execPath: string
+  /** The package's version, from its manifest. */
+  readonly version: string
+  /** The bundle the snapshot is built from, by its path, size and time of change, as a reinstall changes them. */
+  readonly bundle: { readonly path: string; readonly size: number; readonly mtimeMs: number }
+}
+
+/** What a build writes, as `<name>.json`, once the snapshot it built ran: its key, and the blob it placed. */
+export interface Manifest {
+  readonly key: SnapshotKey
+  readonly blob: { readonly size: number; readonly mtimeMs: number; readonly ino: number }
+}
+
+/**
+ * The name the files of `key`'s snapshot take in the snapshots' folder: a
+ * hash of the key, FNV-1a in two 32-bit halves, since `node:crypto` costs
+ * every command its load. Two keys with one name can only replace each
+ * other's snapshot: the manifest holds the key whole, and is compared whole.
+ */
+export const nameOf = (key: SnapshotKey): string => {
+  const text = JSON.stringify(key)
+  let low = 0x811c9dc5
+  let high = 0x050c5d1f
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index)
+    low = Math.imul(low ^ unit, 0x01000193) >>> 0
+    high = Math.imul(high ^ unit, 0x01000193) >>> 0
+  }
+  return `${high.toString(16).padStart(8, "0")}${low.toString(16).padStart(8, "0")}`
+}
+
+/**
+ * The folder xrio keeps its snapshots in: `startup-snapshot` beside the
+ * compile cache's folder (`compileCacheFolder`), in the user's own folder
+ * for caches. None where there is no such folder, or on Windows, where none
+ * is used.
+ */
+export const snapshotFolder = (
+  platform: NodeJS.Platform,
+  env: Readonly<Record<string, string | undefined>>,
+  home: () => string | undefined
+): string | undefined => {
+  if (platform === "win32") return undefined
+  const compileCache = compileCacheFolder(platform, env, home)
+  return compileCache === undefined ? undefined : join(dirname(compileCache), "startup-snapshot")
+}
+
+/** Whether `value` is an object, whose fields can be read by name. */
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+/** Whether `value`, as a manifest or a command line gives it, is a key: `SnapshotKey`'s fields, of their types. */
+export const isSnapshotKey = (value: unknown): value is SnapshotKey => {
+  if (!isRecord(value) || !isRecord(value["bundle"])) return false
+  const bundle = value["bundle"]
+  return ["node", "arch", "execPath", "version"].every((field) => typeof value[field] === "string")
+    && typeof bundle["path"] === "string" && typeof bundle["size"] === "number"
+    && typeof bundle["mtimeMs"] === "number"
+}
+
+/** Whether `found`, a manifest's key, is `key`, field by field, in its order. */
+const sameKey = (found: unknown, key: SnapshotKey): boolean => JSON.stringify(found) === JSON.stringify(key)
+
+/** The text of the file at `path`, or none where it cannot be read. */
+const textOf = (path: string): string | undefined => {
+  try {
+    return readFileSync(path, "utf8")
+  } catch {
+    return undefined
+  }
+}
+
+/** The JSON value of `text`, or none where it is none. */
+const jsonOf = (text: string | undefined): unknown => {
+  if (text === undefined) return undefined
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+/** The size, time of change and inode of the file at `path`, or none where it is not there or no file. */
+const fileStat = (path: string) => {
+  try {
+    const found = statSync(path)
+    return found.isFile() ? { size: found.size, mtimeMs: found.mtimeMs, ino: found.ino } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The key of a snapshot for the package in `packageFolder` on this Node, or
+ * none where its bundle or its version cannot be read, as when `xrio` runs
+ * from its source, which has no bundle.
+ */
+export const keyFor = (
+  packageFolder: string,
+  node: { readonly version: string; readonly arch: string; readonly execPath: string }
+): SnapshotKey | undefined => {
+  const path = join(packageFolder, "dist", bundleFileName)
+  const bundle = fileStat(path)
+  if (bundle === undefined) return undefined
+  const manifest = jsonOf(textOf(join(packageFolder, "package.json")))
+  const version = isRecord(manifest) && typeof manifest["version"] === "string" ? manifest["version"] : undefined
+  if (version === undefined) return undefined
+  return {
+    node: node.version,
+    arch: node.arch,
+    execPath: node.execPath,
+    version,
+    bundle: { path, size: bundle.size, mtimeMs: bundle.mtimeMs }
+  }
+}
+
+/**
+ * The blob of `key`'s snapshot in `folder`, where its build placed it and it
+ * is still that file: its manifest names `key` whole, and the blob's size,
+ * time of change and inode are those the build recorded once the snapshot
+ * ran, so that one left half written, replaced or changed since is none.
+ */
+const readyBlob = (folder: string, key: SnapshotKey): string | undefined => {
+  const name = nameOf(key)
+  const manifest = jsonOf(textOf(join(folder, `${name}.json`)))
+  if (!isRecord(manifest) || !isRecord(manifest["key"]) || !isRecord(manifest["blob"])) return undefined
+  if (!sameKey(manifest["key"], key)) return undefined
+  const blob = join(folder, `${name}.blob`)
+  const found = fileStat(blob)
+  const recorded = manifest["blob"]
+  return found !== undefined && found.size === recorded["size"] && found.mtimeMs === recorded["mtimeMs"]
+      && found.ino === recorded["ino"]
+    ? blob
+    : undefined
+}
+
+/** How long a build may hold its lock before another takes it for one that was stopped. */
+export const staleLockMs = 10 * 60 * 1000
+
+/**
+ * Whether a build of `name` in `folder` is to start: none has failed for
+ * its key, which a later key tries again, and none holds the lock, or the
+ * one that holds it has held it past `staleLockMs`.
+ */
+const buildWanted = (folder: string, name: string, now: number): boolean => {
+  if (fileStat(join(folder, `${name}.failed`)) !== undefined) return false
+  const lock = fileStat(join(folder, `${name}.lock`))
+  return lock === undefined || now - lock.mtimeMs > staleLockMs
+}
+
+/** What `start` needs of the process it runs in; `thisProcess` gives the process's own. */
+export interface Launch {
+  readonly platform: NodeJS.Platform
+  readonly env: Readonly<Record<string, string | undefined>>
+  readonly home: () => string | undefined
+  readonly node: { readonly version: string; readonly arch: string; readonly execPath: string }
+  /** The options Node was started with, before the script. */
+  readonly execArgv: ReadonlyArray<string>
+  /** Node's program, the script and the command's arguments, as `process.argv` gives them. */
+  readonly argv: ReadonlyArray<string>
+  /** The package's folder, which holds `dist/`; none where `xrio` runs from its source. */
+  readonly packageFolder: string | undefined
+  /** `process.execve`, which replaces the process and does not return; none where Node has none. */
+  readonly execve:
+    | ((file: string, args: ReadonlyArray<string>, env: Record<string, string | undefined>) => void)
+    | undefined
+  /** Starts the build of a snapshot: Node with `args`, apart from this process, its output to the file `log`. */
+  readonly startBuild: (args: ReadonlyArray<string>, log: number) => void
+  /** The time now, in milliseconds since the epoch. */
+  readonly now: () => number
+}
+
+/** `process.execve`, as Node gives it from 23.11 on, which the `@types/node` in use may not declare. */
+const execveOf = (): Launch["execve"] => {
+  const execve: unknown = Reflect.get(process, "execve")
+  return typeof execve === "function"
+    ? (file, args, env) => Reflect.apply(execve, process, [file, [...args], env])
+    : undefined
+}
+
+/**
+ * Starts Node with `args` apart from this process, in a session of its
+ * own, with no standard input and its output to `log`, and not waited for.
+ * `node:child_process` is loaded only here, on a command that starts a
+ * build.
+ */
+const startDetached = (args: ReadonlyArray<string>, log: number): void => {
+  const { spawn } = process.getBuiltinModule("node:child_process")
+  const child = spawn(process.execPath, [...args], { detached: true, stdio: ["ignore", log, log] })
+  // A start Node refuses is no command's concern; the next command tries again.
+  child.on("error", () => {})
+  child.unref()
+}
+
+/**
+ * The package's folder, where `module` is the folder this module runs from
+ * and is its `dist/`, as in the package; none where it runs from the source,
+ * whose bundle, if one was built, is not the code it runs.
+ */
+export const builtPackageFolder = (module: string): string | undefined =>
+  basename(module) === "dist" ? dirname(module) : undefined
+
+/** This process, for `start`. */
+export const thisProcess = (): Launch => ({
+  platform: process.platform,
+  env: process.env,
+  home: () => {
+    try {
+      return process.getBuiltinModule("node:os").homedir()
+    } catch {
+      return undefined
+    }
+  },
+  node: { version: process.version, arch: process.arch, execPath: process.execPath },
+  execArgv: process.execArgv,
+  argv: process.argv,
+  packageFolder: builtPackageFolder(dirname(fileURLToPath(import.meta.url))),
+  execve: execveOf(),
+  startBuild: startDetached,
+  now: Date.now
+})
+
+/**
+ * Starts this command from its snapshot where one is ready for it, by
+ * replacing the process, and so does not return; otherwise returns, the
+ * command to run as before, having started a build where one is wanted
+ * (`buildWanted`). The snapshot's process gets the script `launch.argv`
+ * names as its own, so that an Engine it starts runs that script, as one
+ * started without a snapshot does. Any failure here, of the file system or
+ * of the start, leaves the command to run as before.
+ */
+export const start = (launch: Launch = thisProcess()): void => {
+  try {
+    const script = launch.argv[1]
+    const args = launch.argv.slice(2)
+    if (launch.execve === undefined || script === undefined) return
+    if (launch.execArgv.length > 0 || args.includes("serve")) return
+    const packageFolder = launch.packageFolder
+    const folder = snapshotFolder(launch.platform, launch.env, launch.home)
+    if (packageFolder === undefined || folder === undefined) return
+    const key = keyFor(packageFolder, launch.node)
+    if (key === undefined) return
+    const blob = readyBlob(folder, key)
+    if (blob !== undefined) {
+      launch.execve(launch.node.execPath, [launch.node.execPath, "--snapshot-blob", blob, script, ...args], {
+        ...launch.env
+      })
+      return
+    }
+    const name = nameOf(key)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    if (!buildWanted(folder, name, launch.now())) return
+    const log = openSync(join(folder, `${name}.log`), "w", 0o600)
+    try {
+      launch.startBuild([
+        join(packageFolder, "dist", builderFileName),
+        folder,
+        JSON.stringify(key),
+        script
+      ], log)
+    } finally {
+      closeSync(log)
+    }
+  } catch {
+    // The command runs as it would without a snapshot.
+  }
+}

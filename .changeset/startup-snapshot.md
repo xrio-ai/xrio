@@ -1,0 +1,10 @@
+---
+"xrio-ai": patch
+---
+
+`xrio` starts sooner from its second command on, on Linux and macOS. The first command after an install, or on another Node, runs as before and builds a startup snapshot in the background: the command line and the commands that load none of the Engine's runtime, `search` among them, loaded and evaluated once and kept by Node in a file. Each later command replaces its own process with Node started from that snapshot, with the same arguments, environment and standard streams, and so does not load or evaluate those modules again. On a Linux server, from the command's start to its first request to a running Engine, `xrio search` took a median of 96.7 ms, against 124.6 ms before, and bare `node -e 0` 14.9 ms; `xrio --version` 132.4 ms, against 157.5 ms. The snapshot is built in about 0.6 s, and is about 25 MB.
+
+- **Where it is kept:** `xrio/startup-snapshot` beside the compile cache's folder, in the user's folder for caches (`~/Library/Caches` on macOS, `XDG_CACHE_HOME` or `~/.cache` elsewhere), readable by the user alone, with each build's log. A snapshot is built for one Node release, architecture and Node program, and one install of the package; another of any of them builds its own, and a build removes the files of any other that has not changed in 30 days.
+- **When it is not used:** on Windows, which has no `execve`; for a command line that holds the word `serve` anywhere, as `xrio serve` does; when Node was started with options of its own; and while none is ready for the command's key, as when its build failed, which is not tried again for that key, or when the snapshot was changed since its build placed it. The command then runs as before, and says nothing of it.
+- **An Engine a command starts** runs the command's script, as before, not the snapshot.
+- **`NODE_DEBUG=semver`,** in a command started from the snapshot, no longer shows the lines semver writes as it loads, of its own patterns: those were written as the snapshot was built. Its lines of the command's own comparisons are shown as before.

@@ -30,7 +30,8 @@
 # fails where it cannot be unpacked to be read. Then the package installs and
 # runs, on Node at its floor, as `xrio-ai`, given by a relative path: its
 # command is `xrio`, and `xrio --version` and `xrio browser path` pass, while
-# the fetches fail, given a browser that is not there. And the whole check
+# the fetches fail, given a browser that is not there; as it runs without a
+# startup snapshot, and once its first command has built one. And the whole check
 # refuses to run without a browser to run the command with.
 set -euo pipefail
 # So that a command substitution stops at its first failing step too, as `set -e` alone does not.
@@ -250,11 +251,12 @@ if (cd "$fixture" && XRIO_BROWSER_PATH="$fixture/no-browser" bash "$here/check-c
   cat "$fixture/installed.log"
   fail "the command's package passes the check with no browser"
 fi
-for expected in "== xrio-ai on node@runtime:$floor" "ok: xrio --version" "ok: xrio browser path" \
-  "FAIL: xrio fetch of an article, in http mode"; do
+for expected in "== xrio-ai on node@runtime:$floor, today" "ok: xrio --version" "ok: xrio browser path" \
+  "FAIL: xrio fetch of an article, in http mode" "== xrio-ai on node@runtime:$floor, snapshot" \
+  "ok: the startup snapshot was built"; do
   says installed "$fixture/installed.log" "$expected" "the command's package installed as xrio-ai"
 done
-echo "ok: the command's package installed as xrio-ai runs xrio --version and xrio browser path, and tries each fetch"
+echo "ok: the command's package installed as xrio-ai runs xrio --version and xrio browser path, and tries each fetch, with and without a startup snapshot"
 
 # Without a browser, the whole check stops before it packs anything.
 if env -u XRIO_BROWSER_PATH bash "$here/check-command.sh" > "$fixture/no-browser.log" 2>&1; then

@@ -8,9 +8,21 @@
  */
 import { BlockList, isIP } from "node:net"
 
-const loopback = new BlockList()
-loopback.addSubnet("127.0.0.0", 8, "ipv4")
-loopback.addAddress("::1", "ipv6")
+let made: BlockList | undefined
+
+/**
+ * The loopback ranges, made as they are first read rather than as the module
+ * loads: a `BlockList` holds a handle of Node's own, which `xrio`'s startup
+ * snapshot, holding this module loaded, could not keep.
+ */
+const loopback = (): BlockList => {
+  if (made === undefined) {
+    made = new BlockList()
+    made.addSubnet("127.0.0.0", 8, "ipv4")
+    made.addAddress("::1", "ipv6")
+  }
+  return made
+}
 
 /**
  * Whether `host` is an IP address of this machine's loopback interface, in
@@ -19,5 +31,5 @@ loopback.addAddress("::1", "ipv6")
  */
 export const isLoopback = (host: string): boolean => {
   const family = isIP(host)
-  return family === 4 ? loopback.check(host, "ipv4") : family === 6 && loopback.check(host, "ipv6")
+  return family === 4 ? loopback().check(host, "ipv4") : family === 6 && loopback().check(host, "ipv6")
 }

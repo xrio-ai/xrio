@@ -40,6 +40,12 @@
 //   from and exits, finds none in its user data directory.
 // Every fetch runs in the command's own process, so that the check leaves
 // no Engine running, and starts the browser, in http mode too.
+// Given `today`, every command runs as it does without a startup snapshot:
+// the folder the command would keep its snapshots in is a file, so none is
+// built or used. Given `snapshot`, the first `xrio --version` starts the
+// snapshot's build, which the check waits for; then every command but
+// `xrio serve` starts from the snapshot, which the check sees of each fetch
+// as it runs, by the arguments the system lists for its process (`ps`).
 // The command runs with this folder as its home and every folder it reads
 // settings from or writes to, so that no settings of the machine's reach it,
 // and with nothing else of this process's environment but PATH, by which its
@@ -48,9 +54,9 @@
 // leaves the machine, and the location database every fetch reads is an empty
 // one written for the check.
 //
-// usage: node command-check.mjs <folder of the install> <package name> <browser>
-import { execFile } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+// usage: node command-check.mjs <folder of the install> <package name> <browser> today|snapshot
+import { execFile, execFileSync } from "node:child_process"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -58,9 +64,13 @@ import { writeRecordedModule } from "../../apps/xrio/test/RecordedModule.ts"
 import { layOut, pdfOf } from "../../packages/content/test/Pdfs.ts"
 import { maxMindDb } from "../../packages/engine/test/MaxMindDb.ts"
 
-const [folder, packageName, browser] = process.argv.slice(2)
-if (folder === undefined || packageName === undefined || browser === undefined) {
-  process.stderr.write("usage: node command-check.mjs <folder of the install> <package name> <browser>\n")
+const [folder, packageName, browser, start] = process.argv.slice(2)
+if (
+  folder === undefined || packageName === undefined || browser === undefined || !["today", "snapshot"].includes(start)
+) {
+  process.stderr.write(
+    "usage: node command-check.mjs <folder of the install> <package name> <browser> today|snapshot\n"
+  )
   process.exit(2)
 }
 const executable = join(folder, "node_modules", ".bin", "xrio")
@@ -148,6 +158,9 @@ writeRecordedModule(join(environment.XDG_CACHE_HOME, "xrio", "widevine"), "4.10.
 // The folders above the Widevine folder closed to others, as its bound asks, so that only the switch keeps the module
 // from being loaded: the home folder was made at the umask's mode.
 for (const at of [home, environment.XDG_CACHE_HOME]) chmodSync(at, 0o700)
+// Where the command keeps its startup snapshots, as it makes the folder from XDG_CACHE_HOME.
+const snapshots = join(environment.XDG_CACHE_HOME, "xrio", "startup-snapshot")
+if (start === "today") writeFileSync(snapshots, "a file, so that no startup snapshot is built or used\n")
 /** `text` as one word of a POSIX shell's, in single quotes, each of its own written as `'\''`. */
 const shellWord = (text) => `'${text.replaceAll("'", "'\\''")}'`
 // A browser that keeps the hint file of the user data directory it is started in, or `none`, and exits.
@@ -167,6 +180,48 @@ writeFileSync(
 )
 
 let failed = false
+
+/**
+ * Whether the process `pid` was started from a startup snapshot, by the
+ * arguments `ps` lists for it, read every 20 ms while it runs: `xrio`
+ * replaces its process with Node started with `--snapshot-blob` as it
+ * starts. False once it has ended without being seen so.
+ */
+const fromSnapshot = async (pid, ended) => {
+  while (!ended()) {
+    try {
+      if (execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" }).includes("--snapshot-blob")) {
+        return true
+      }
+    } catch {
+      // Ended between the check and `ps`.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  return false
+}
+
+/**
+ * Runs the command with `args` and `options`, as `execFile` does, and gives
+ * its standard output as text; with `snapshot`, and `seen` true, it also
+ * fails where the command was not seen to start from the snapshot
+ * (`fromSnapshot`).
+ */
+const runCommand = async (args, options, seen = false) => {
+  let ended = false
+  const running = promisify(execFile)(executable, args, options)
+  running.child.on("exit", () => (ended = true))
+  const looked = start === "snapshot" && seen ? fromSnapshot(running.child.pid, () => ended) : Promise.resolve(true)
+  try {
+    const { stdout } = await running
+    return { stdout: String(stdout) }
+  } finally {
+    if (!(await looked)) {
+      process.stderr.write(`FAIL: xrio ${args[0]} did not start from the startup snapshot\n`)
+      failed = true
+    }
+  }
+}
 /**
  * The first of `expected` that `stdout` does not hold, each after the one
  * before it, in their order; nothing when it holds them all so.
@@ -189,12 +244,12 @@ const missingOf = (stdout, expected) => {
  */
 const check = async (name, args, expected, extra = {}) => {
   try {
-    const { stdout } = await promisify(execFile)(executable, args, {
+    const { stdout } = await runCommand(args, {
       cwd: folder,
       env: { ...environment, ...extra },
       maxBuffer: 16 * 1024 * 1024,
       timeout: 120_000
-    })
+    }, args[0] === "fetch")
     const missing = typeof expected === "function" ? undefined : missingOf(stdout, [expected].flat())
     const wrong = typeof expected === "function"
       ? expected(stdout)
@@ -221,7 +276,7 @@ const check = async (name, args, expected, extra = {}) => {
  */
 const refused = async (name, args, expected, { extra = {}, code = 2, unsaid } = {}) => {
   try {
-    const { stdout } = await promisify(execFile)(executable, args, {
+    const { stdout } = await runCommand(args, {
       cwd: folder,
       env: { ...environment, ...extra },
       timeout: 120_000
@@ -260,8 +315,34 @@ const fetchIn = (mode, path, flags = [], withBrowser = browser) => [
   `${origin}${path}`
 ]
 
+/**
+ * Waits up to two minutes for the startup snapshot's build that the first
+ * command started to place it; fails, with its log, where it failed or did
+ * not end in time.
+ */
+const snapshotBuilt = async () => {
+  const deadline = Date.now() + 120_000
+  while (Date.now() < deadline) {
+    const files = existsSync(snapshots) ? readdirSync(snapshots) : []
+    if (files.some((file) => file.endsWith(".json"))) {
+      process.stdout.write("ok: the startup snapshot was built\n")
+      return
+    }
+    if (files.some((file) => file.endsWith(".failed"))) break
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+  const logs = existsSync(snapshots) ? readdirSync(snapshots).filter((file) => file.endsWith(".log")) : []
+  process.stderr.write(
+    `FAIL: no startup snapshot was built:\n${
+      logs.map((file) => readFileSync(join(snapshots, file), "utf8")).join("\n")
+    }\n`
+  )
+  failed = true
+}
+
 try {
   await check("xrio --version", ["--version"], `xrio v${version}`)
+  if (start === "snapshot") await snapshotBuilt()
   await check("xrio browser path", ["browser", "path"], browser, { XRIO_BROWSER_PATH: browser })
   await refused(
     "xrio browser widevine, which no package carries",
@@ -279,11 +360,11 @@ try {
     }
   )
   // The browser exits as it starts, so the fetch fails: what it found is what is checked.
-  await promisify(execFile)(executable, fetchIn("headless", "/article", [], hintBrowser), {
+  await runCommand(fetchIn("headless", "/article", [], hintBrowser), {
     cwd: folder,
     env: environment,
     timeout: 120_000
-  }).catch(() => undefined)
+  }, true).catch(() => undefined)
   const hint = existsSync(hintKept) ? readFileSync(hintKept, "utf8").trim() : undefined
   if (hint === "none") {
     process.stdout.write("ok: xrio fetch's browser found no Widevine hint file\n")

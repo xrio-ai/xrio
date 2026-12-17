@@ -8,9 +8,12 @@
  *   node scripts/build.ts [--release-list LIST]
  *
  * - `dist/main.js`, the command, the content package's two worker scripts,
- *   the Engine's and the driver's, which it starts by path, as entry points
- *   of their own,
- *   with the modules they share beside them: all in one folder, so that
+ *   the Engine's and the driver's, which it starts by path, and the script
+ *   that builds its startup snapshot (`SnapshotBuild.ts`), as entry points
+ *   of their own, with the modules they share beside them, and
+ *   `dist/snapshot.cjs`, the bundle that snapshot is built from
+ *   (`SnapshotBundle.ts`), which holds no package the command's bundle does
+ *   not: all in one folder, so that
  *   every lookup a module makes from its own file, as `../package.json`,
  *   `../skill/SKILL.md` and `../personas` are, reaches the package's root
  *   from any of them. Not minified, and with no source maps: the names
@@ -47,16 +50,19 @@ import * as WorkspaceScripts from "@xrio-ai/engine/Scripts"
 import { Console, Effect, FileSystem, Option, Path, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
 import { fileURLToPath } from "node:url"
-import { type Plugin, rolldown } from "rolldown"
+import { rolldown } from "rolldown"
 import * as WorkspaceOutputScripts from "../src/OutputScripts.ts"
 import { pinFileName } from "../src/PinnedBuild.ts"
+import { builderFileName } from "../src/StartupSnapshot.ts"
 import { widevineShips } from "../src/WidevineRelease.ts"
 import * as BundledDriverScripts from "./BundledDriverScripts.ts"
 import * as BundledFiles from "./BundledFiles.ts"
+import { bundledInPlace, bundledModulesInPlace } from "./BundledInPlace.ts"
 import * as BundledOutputScripts from "./BundledOutputScripts.ts"
 import * as BundledScripts from "./BundledScripts.ts"
 import { pinOfListFile, writePin } from "./PinnedBuildWriter.ts"
-import { noticesFileName, writeThirdPartyNotices } from "./ThirdPartyNotices.ts"
+import { bundleSnapshot, snapshotBundleName } from "./SnapshotBundle.ts"
+import { noticesFileName, packageFolderOf, writeThirdPartyNotices } from "./ThirdPartyNotices.ts"
 
 /** The bundler failed, or its output is not the bundle this build makes. */
 class BuildFailed extends Schema.TaggedError<BuildFailed>()("BuildFailed", { reason: Schema.String }) {}
@@ -67,59 +73,6 @@ const packageFolder = fileURLToPath(new URL("..", import.meta.url))
 
 /** What this build writes in the package's folder, each removed before it writes. */
 const outputs = ["dist", "personas", "cmaps", noticesFileName, pinFileName] as const
-
-/**
- * Each module the bundle takes another in the place of, with that other: the
- * workspace modules of where scripts the bundle starts are, the content
- * package's (`Files.ts`, and `BundledFiles.ts` in its place), the
- * Engine's (`Scripts.ts`, and `BundledScripts.ts`), the driver's
- * (`Scripts.ts`, and `BundledDriverScripts.ts`) and the CLI's own
- * (`OutputScripts.ts`, and `BundledOutputScripts.ts`); and, while
- * `widevineShips` is off, the Widevine commands (`WidevineCommand.ts`, and
- * `NoWidevineCommand.ts`).
- */
-const bundledInPlace: ReadonlyMap<string, string> = new Map([
-  [
-    fileURLToPath(import.meta.resolve("@xrio-ai/content/Files")),
-    fileURLToPath(new URL("./BundledFiles.ts", import.meta.url))
-  ],
-  [
-    fileURLToPath(import.meta.resolve("@xrio-ai/engine/Scripts")),
-    fileURLToPath(new URL("./BundledScripts.ts", import.meta.url))
-  ],
-  [
-    fileURLToPath(import.meta.resolve("@xrio-ai/driver/Scripts")),
-    fileURLToPath(new URL("./BundledDriverScripts.ts", import.meta.url))
-  ],
-  [
-    fileURLToPath(new URL("../src/OutputScripts.ts", import.meta.url)),
-    fileURLToPath(new URL("./BundledOutputScripts.ts", import.meta.url))
-  ],
-  ...(widevineShips ? [] : [
-    [
-      fileURLToPath(new URL("../src/WidevineCommand.ts", import.meta.url)),
-      fileURLToPath(new URL("./NoWidevineCommand.ts", import.meta.url))
-    ] as const
-  ])
-])
-
-/**
- * Resolves every import of a module `bundledInPlace` names to the bundle's
- * module in its place. Their imports are written `./Files.ts`,
- * `./Scripts.ts`, `./OutputScripts.ts` and `./WidevineCommand.ts`, which the
- * filter matches before the resolution says which module each is.
- */
-const bundledModulesInPlace: Plugin = {
-  name: "xrio-bundled-modules",
-  resolveId: {
-    filter: { id: /(^|\/)(Files|Scripts|OutputScripts|WidevineCommand)\.ts$/ },
-    handler: async function(source, importer, options) {
-      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true })
-      const inPlace = resolved === null ? undefined : bundledInPlace.get(resolved.id)
-      return inPlace ?? resolved
-    }
-  }
-}
 
 const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
   // An entry point is written as `<name>.js`, by the name `BundledFiles.ts`, `BundledScripts.ts`,
@@ -138,6 +91,8 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
             [entryName(BundledDriverScripts.directoryCallsWorkerScript)]: fileURLToPath(
               WorkspaceDriverScripts.directoryCallsWorkerScript
             ),
+            // Started by path apart from the command, to build its startup snapshot.
+            [path.basename(builderFileName, ".js")]: path.join(packageFolder, "src", "SnapshotBuild.ts"),
             [entryName(BundledOutputScripts.outputWriterScript)]: fileURLToPath(
               WorkspaceOutputScripts.outputWriterScript
             )
@@ -186,6 +141,21 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
   return modules
 })
 
+/**
+ * Fails where the startup snapshot's bundle, of `snapshotModules`, holds a
+ * third-party package the command's bundle, of `modules`, does not: the
+ * notices, written from the command's modules, cover the snapshot's only so.
+ */
+const snapshotPackagesCovered = (modules: ReadonlyArray<string>, snapshotModules: ReadonlyArray<string>) => {
+  const packages = new Set(modules.map(packageFolderOf))
+  const outside = [...new Set(snapshotModules.map(packageFolderOf))].filter((folder) => !packages.has(folder))
+  return outside.length === 0
+    ? Effect.void
+    : Effect.fail(
+      new BuildFailed({ reason: `the snapshot's bundle holds packages the command's does not: ${outside.join(", ")}` })
+    )
+}
+
 const build = Effect.fn("build")(function*(input: { readonly releaseList: Option.Option<string> }) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -196,6 +166,10 @@ const build = Effect.fn("build")(function*(input: { readonly releaseList: Option
     yield* fileSystem.remove(path.join(packageFolder, output), { recursive: true, force: true })
   }
   const modules = yield* bundle(path)
+  yield* snapshotPackagesCovered(
+    modules,
+    yield* bundleSnapshot(packageFolder, path.join(packageFolder, "dist", snapshotBundleName))
+  )
   yield* writeThirdPartyNotices({ packageFolder, modules })
   yield* fileSystem.copy(personaLibraryFolder, path.join(packageFolder, "personas"))
   yield* fileSystem.copy(WorkspaceFiles.characterMapFolder, path.join(packageFolder, "cmaps"))

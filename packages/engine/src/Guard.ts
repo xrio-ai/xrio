@@ -114,11 +114,19 @@ const rule = (base: string, prefix: number, family: "ipv4" | "ipv6", reason: str
   return { range, reason }
 }
 
-const rules: ReadonlyArray<Rule> = [
-  ...reservedIpv4.map(([base, prefix, reason]) => rule(base, prefix, "ipv4", reason)),
-  ...reservedIpv4.map(([base, prefix, reason]) => rule(nat64(base), 96 + prefix, "ipv6", `${reason}, through NAT64`)),
-  ...reservedIpv6.map(([base, prefix, reason]) => rule(base, prefix, "ipv6", reason))
-]
+let madeRules: ReadonlyArray<Rule> | undefined
+
+/**
+ * The reserved ranges' rules, made as they are first read rather than as the
+ * module loads: a `BlockList` holds a handle of Node's own, which `xrio`'s
+ * startup snapshot, holding this module loaded, could not keep.
+ */
+const rules = (): ReadonlyArray<Rule> =>
+  madeRules ??= [
+    ...reservedIpv4.map(([base, prefix, reason]) => rule(base, prefix, "ipv4", reason)),
+    ...reservedIpv4.map(([base, prefix, reason]) => rule(nat64(base), 96 + prefix, "ipv6", `${reason}, through NAT64`)),
+    ...reservedIpv6.map(([base, prefix, reason]) => rule(base, prefix, "ipv6", reason))
+  ]
 
 // Domains reserved for names that only a private network resolves. A system
 // resolver sends any query under `local` or the reverse-mapping domains of
@@ -216,7 +224,7 @@ export const make = Effect.fn("Guard.make")(function*(options: GuardOptions) {
     const family = familyOf(bare)
     if (family === undefined) return "not an IP address"
     if (allowedAddresses.check(bare, family)) return undefined
-    return rules.find((candidate) => candidate.range.check(bare, family))?.reason
+    return rules().find((candidate) => candidate.range.check(bare, family))?.reason
   }
 
   const isAllowedName = (host: string): boolean => {

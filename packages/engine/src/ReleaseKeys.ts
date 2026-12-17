@@ -64,19 +64,31 @@ export const trustedKey = (raw: string): Result.Result<TrustedKey, string> => {
  * with it. A half that is no key is left out, and the test of this set then
  * fails.
  */
-const releaseKeys: ReadonlyArray<TrustedKey> = [
+const releaseKeyHalves: ReadonlyArray<string> = [
   // Signs the list.
   "Sx/czZ5APbBQEFfdMhh7+zaZR4lgYrqo7P4KaAdJUCs=",
   // Held apart to replace it.
   "Dhm8N1wtDclfYaAOVFaheeKHcqIXSYkyDLi/RnfhgA0="
-].flatMap((raw) => Result.match(trustedKey(raw), { onSuccess: (key) => [key], onFailure: () => [] }))
+]
+
+let madeReleaseKeys: ReadonlyArray<TrustedKey> | undefined
+
+/**
+ * `releaseKeyHalves` as keys, made as they are first read rather than as the
+ * module loads: a key object holds a handle of Node's own, which `xrio`'s
+ * startup snapshot, holding this module loaded, could not keep.
+ */
+const releaseKeys = (): ReadonlyArray<TrustedKey> =>
+  madeReleaseKeys ??= releaseKeyHalves.flatMap((raw) =>
+    Result.match(trustedKey(raw), { onSuccess: (key) => [key], onFailure: () => [] })
+  )
 
 /**
  * The keys a list must be signed by, one of them at least: this release's
  * own (`releaseKeys`), unless a test gives its own.
  */
 export const Trusted = Context.Reference<ReadonlyArray<TrustedKey>>("xrio/engine/ReleaseKeys", {
-  defaultValue: () => releaseKeys
+  defaultValue: () => releaseKeys()
 })
 
 /**

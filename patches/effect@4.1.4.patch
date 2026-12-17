@@ -1,0 +1,25 @@
+diff --git a/dist/cli/CliOutput.js b/dist/cli/CliOutput.js
+index 7b9c4be1f52efe1e86c98b887c67d986ecc67be7..d712f4f059b3edfc7efb139214f53e2d6da60d12 100644
+--- a/dist/cli/CliOutput.js
++++ b/dist/cli/CliOutput.js
+@@ -298,7 +298,10 @@ const stripAnsi = text => {
+  * Segments text into grapheme clusters.
+  * @internal
+  */
+-const graphemeSegmenter = /*#__PURE__*/new Intl.Segmenter(undefined, {
++let graphemeSegmenter;
++// Made as it is first used: one made as the module loads takes the default locale of the process that loaded it,
++// which a startup snapshot keeps.
++const segmenter = () => graphemeSegmenter ??= new Intl.Segmenter(undefined, {
+   granularity: "grapheme"
+ });
+ const zeroWidthCodePoints = /[\p{Mark}\p{Control}\p{Default_Ignorable_Code_Point}]/gu;
+@@ -343,7 +346,7 @@ export const displayWidth = text => {
+   let length = 0;
+   for (const {
+     segment
+-  } of graphemeSegmenter.segment(stripAnsi(text))) {
++  } of segmenter().segment(stripAnsi(text))) {
+     length += graphemeWidth(segment);
+   }
+   return length;
