@@ -41,6 +41,7 @@ import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
 import { closestOf } from "./PolitenessStarts.ts"
+import { headerOf } from "./RequestIdentity.ts"
 import { makeFakeProxy, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -1536,7 +1537,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
 
   layer(NodeServices.layer, { excludeTestServices: true })("and what its Sessions show of their exit", (it) => {
     it.effect(
-      "learns the exit from a Session a Fetch made, its country's languages, and makes no Session of its own for it",
+      "learns the exit from a Session a Fetch made, the languages it presents, and makes no Session of its own for it",
       () =>
         Effect.gen(function*() {
           // The test's location database places the echo's address in Germany.
@@ -1563,7 +1564,16 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             assert.strictEqual(made.length, 0)
             yield* Context.get(engine, Fetcher).fetch(Schema.decodeSync(FetchRequest)({ url: `${site.origin}/page` }))
             const exit = yield* direct.exit
-            assert.deepStrictEqual(exit?.languages, exitLanguages(Schema.decodeSync(CountryCode)("DE")))
+            // With a Persona's device, its exit's country's; presenting the machine, as on macOS and Windows,
+            // the browser's own, which its page asked in.
+            const asked = site.received.find((request) => request.line.startsWith("GET /page "))
+            const firstAsked = asked === undefined ? undefined : headerOf(asked, "accept-language").split(/[,;]/)[0]
+            assert.isDefined(firstAsked)
+            if (pool.presentsPersonas) {
+              assert.deepStrictEqual(exit?.languages, exitLanguages(Schema.decodeSync(CountryCode)("DE")))
+            } else {
+              assert.strictEqual(exit?.languages[0], firstAsked)
+            }
             assert.strictEqual(exit?.country, "DE")
             // The Fetch's Session alone.
             assert.strictEqual(made.length, 1)

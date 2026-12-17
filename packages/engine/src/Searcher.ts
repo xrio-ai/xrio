@@ -413,9 +413,9 @@ export interface PageSessions {
 /**
  * Where a Searcher reads a backend's first results page without a browser
  * (`PageClient`), when the Engine's Sessions go Direct; what the last Session
- * that presents a device showed of the exit (`SessionPool.lastExit`), whose
- * language and country the page's URL carries; and the rates that price
- * what it carried, as a Fetch's are.
+ * showed of the exit (`SessionPool.lastExit`), whose language and country
+ * the page's URL carries; and the rates that price what it carried, as a
+ * Fetch's are.
  */
 export interface DirectPages {
   readonly read: PageClient.PageClient["Service"]["read"]

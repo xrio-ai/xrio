@@ -99,23 +99,25 @@ const SearchQuery = Schema.String.check(
  * (`bing`), and for a query its classifier does not take for one asking for
  * a currency's conversion, the weather or a fact, whose answer boxes only
  * the page a browser gets holds: the client keeps one connection to the
- * backend's site across Searches, sends a desktop Chrome's `user-agent` of
- * the installed browser's version, by the choice of Xrio's maintainer, asks
+ * backend's site across Searches, sends a Windows desktop Chrome's
+ * `user-agent` of the installed browser's version, whatever system the
+ * Engine runs on, by the choice of Xrio's maintainer, asks
  * in US English, sends no cookie and keeps none, keeps to the Site's limits
  * as a page in the kept Session does, its interval counted from the moment
  * the request is sent, and reads the page only up to the end of its results
  * list. Its handshake and its HTTP/2 settings are Node's, not a browser's,
  * which a site can tell. The page's URL carries the exit's language and
  * country as the backend's own settings write them, where the Search names
- * none of its own: those that the last Session made with a Persona's device
- * showed, within five minutes and since the last page that went unanswered
- * on the network, learned from the Sessions that serve pages, with none of
- * the client's own. Until such a Session has shown them, and where Sessions
- * present the machine, whose languages are the browser's own, as on macOS
- * and Windows, the page is asked for in a Session. A page it reads that the
- * site refuses, that cannot be read, that says the search found nothing or
- * that does not answer the query asked is asked for in a Session, as above,
- * in the same Search; one that holds fewer results than the Search wants is
+ * none of its own: those that the last Session showed, within five minutes
+ * and since the last page that went unanswered on the network, learned from
+ * the Sessions that serve pages, with none of the client's own. A Session
+ * with a Persona's device, as on Linux, shows its exit's country's
+ * languages; one that presents the machine, as on macOS and Windows, the
+ * browser's own. Until a Session has shown them, the page is asked for in a
+ * Session. A page it reads that the site refuses, that cannot be read, that
+ * says the search found nothing or that does not answer the query asked is
+ * asked for in a Session, as above, in the same Search; one that holds
+ * fewer results than the Search wants is
  * asked for as a browser builds it. After a page it reads that is no
  * results page, as a check the site asks a client to pass, every Search's
  * first page on that backend is asked for in a Session for ten minutes; after two in a row in
