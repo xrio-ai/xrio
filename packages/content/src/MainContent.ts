@@ -111,6 +111,104 @@ export const shownTextLengthOf = (root: Node): number =>
 const rolesOf = (element: Element): ReadonlyArray<string> =>
   (element.getAttribute("role") ?? "").toLowerCase().split(/\s+/).filter((role) => role !== "")
 
+// The roles a browser knows, WAI-ARIA 1.2's concrete roles with those its
+// graphics and digital publishing modules add (named `graphics-` and `doc-`),
+// so that a role it does not know is passed over, as a browser does.
+const knownRoles: ReadonlySet<string> = new Set([
+  "alert",
+  "alertdialog",
+  "application",
+  "article",
+  "banner",
+  "blockquote",
+  "button",
+  "caption",
+  "cell",
+  "checkbox",
+  "code",
+  "columnheader",
+  "combobox",
+  "complementary",
+  "contentinfo",
+  "definition",
+  "deletion",
+  "dialog",
+  "directory",
+  "document",
+  "emphasis",
+  "feed",
+  "figure",
+  "form",
+  "generic",
+  "grid",
+  "gridcell",
+  "group",
+  "heading",
+  "img",
+  "image",
+  "insertion",
+  "link",
+  "list",
+  "listbox",
+  "listitem",
+  "log",
+  "main",
+  "mark",
+  "marquee",
+  "math",
+  "menu",
+  "menubar",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "meter",
+  "navigation",
+  "none",
+  "note",
+  "option",
+  "paragraph",
+  "presentation",
+  "progressbar",
+  "radio",
+  "radiogroup",
+  "region",
+  "row",
+  "rowgroup",
+  "rowheader",
+  "scrollbar",
+  "search",
+  "searchbox",
+  "separator",
+  "slider",
+  "spinbutton",
+  "status",
+  "strong",
+  "subscript",
+  "superscript",
+  "switch",
+  "tab",
+  "table",
+  "tablist",
+  "tabpanel",
+  "term",
+  "textbox",
+  "time",
+  "timer",
+  "toolbar",
+  "tooltip",
+  "tree",
+  "treegrid",
+  "treeitem"
+])
+
+/**
+ * The role a browser gives an element by its `role`: the first of its roles
+ * that a browser knows, or undefined when none is, as for no `role` at all,
+ * so that the element keeps its tag's own.
+ */
+const givenRoleOf = (element: Element): string | undefined =>
+  rolesOf(element).find((role) => knownRoles.has(role) || role.startsWith("graphics-") || role.startsWith("doc-"))
+
 const dialogRoles: ReadonlySet<string> = new Set(["dialog", "alertdialog"])
 
 /**
@@ -124,41 +222,32 @@ const isDialog = (element: Element): boolean =>
 
 // The elements, and the roles, that make a `<header>` or `<footer>` inside
 // them theirs rather than the page's, as a browser tells the page's own
-// header and footer (the `banner` and `contentinfo` roles) from an article's.
+// header and footer (the `banner` and `contentinfo` roles) from an
+// article's: such an element scopes it whatever role it is given, and so
+// does any element given one of those roles.
 const sectioningElements: ReadonlySet<string> = new Set(["article", "aside", "main", "nav", "section"])
 const sectioningRoles: ReadonlySet<string> = new Set(["article", "complementary", "main", "navigation", "region"])
 const headerAndFooterRoles: ReadonlySet<string> = new Set(["banner", "contentinfo"])
-
-/**
- * Whether an element is, by its own role, one of `roles`, or else, having
- * no role given, one of `elements`: a role a page gives an element wins over
- * its tag's, as a `<header role="presentation">` is no header, so its tag
- * counts only when it has none.
- */
-const isByRoleOrElement = (
-  element: Element,
-  roles: ReadonlySet<string>,
-  elements: ReadonlySet<string>
-): boolean => {
-  const given = rolesOf(element)
-  return given.length > 0 ? given.some((role) => roles.has(role)) : elements.has(element.localName)
-}
-
 const headerAndFooterElements: ReadonlySet<string> = new Set(["header", "footer"])
+
+/** Whether an element keeps a `<header>` or `<footer>` inside it its own, as `sectioningElements` says. */
+const isSectioning = (element: Element): boolean =>
+  sectioningElements.has(element.localName) || sectioningRoles.has(givenRoleOf(element) ?? "")
 
 /**
  * Whether an element is the page's own header or footer, as a browser tells
- * one: an element whose role names a page's header or footer (`banner`,
- * `contentinfo`), or a `<header>` or `<footer>` given no role and inside no
- * article, aside, main content, navigation or section, by role or by tag as
- * `isByRoleOrElement` reads them, which would make it theirs.
+ * one. An element given a role it knows (`givenRoleOf`) is one when that
+ * role is `banner` or `contentinfo`, and not otherwise, as a
+ * `<header role="presentation">` is not. One given none is one when it is a
+ * `<header>` or `<footer>` inside nothing that keeps it its own
+ * (`isSectioning`).
  */
 const isPageHeaderOrFooter = (element: Element): boolean => {
-  const roles = rolesOf(element)
-  if (roles.length > 0) return roles.some((role) => headerAndFooterRoles.has(role))
+  const role = givenRoleOf(element)
+  if (role !== undefined) return headerAndFooterRoles.has(role)
   if (!headerAndFooterElements.has(element.localName)) return false
   for (let node = element.parentElement; node !== null; node = node.parentElement) {
-    if (isByRoleOrElement(node, sectioningRoles, sectioningElements)) return false
+    if (isSectioning(node)) return false
   }
   return true
 }
@@ -191,6 +280,11 @@ const dialogTextMark = "data-xrio-dialog-text"
 // reasons.
 const headerOrFooterTextMark = "data-xrio-header-or-footer-text"
 
+// Marks each piece of text a closed `<details>` folds, for the same reasons:
+// Readability turns a `<details>` it keeps into a `<div>`, which folds
+// nothing, so its folded text would count in the pick as if a reader saw it.
+const foldedTextMark = "data-xrio-folded-text"
+
 /**
  * Whether an inline style hides an element, read as the style finally gives
  * it (`inlineValueOf`): its `display` is `none` or its `visibility` is
@@ -218,15 +312,23 @@ const removeUnseenToReadability = (document: Document): void => {
   }
 }
 
-/** Whether a text node is already in a marked `<span>`. */
-const isMarked = (text: Text): boolean =>
-  text.parentElement?.hasAttribute(dialogTextMark) === true ||
-  text.parentElement?.hasAttribute(headerOrFooterTextMark) === true
+const textMarks = [dialogTextMark, headerOrFooterTextMark, foldedTextMark]
 
-/** Wraps every text node a reader sees under `roots`, and no mark holds yet, in a `<span>` marked `mark`. */
-const markTextUnder = (document: Document, roots: ReadonlyArray<Element>, mark: string): void => {
+/** Whether a text node is already in a marked `<span>`. */
+const isMarked = (text: Text): boolean => textMarks.some((mark) => text.parentElement?.hasAttribute(mark) === true)
+
+/**
+ * Wraps every text node of `roots` and under them, but those under what
+ * `skip` says, and no mark holds yet, in a `<span>` marked `mark`.
+ */
+const markTextUnder = (
+  document: Document,
+  roots: ReadonlyArray<Node>,
+  mark: string,
+  skip: (node: Node) => boolean = isHidden
+): void => {
   const texts = roots
-    .flatMap((root) => descendantsOf(root, isHidden))
+    .flatMap((root) => [root, ...descendantsOf(root, skip)])
     .filter((node): node is Text => isText(node) && node.data.trim() !== "" && isHtmlElement(node.parentElement))
   for (const text of new Set(texts)) {
     if (isMarked(text)) continue
@@ -238,12 +340,14 @@ const markTextUnder = (document: Document, roots: ReadonlyArray<Element>, mark: 
 }
 
 /**
- * Wraps every text node of every dialog a reader sees in `document` in a
- * `<span>` marked as a dialog's, then every other text node of the page's
- * own header and footer, as a reader sees them, in one marked as theirs.
+ * Wraps every text node a closed `<details>` folds in a `<span>` marked as
+ * folded; then every text node of every dialog a reader sees in a `<span>`
+ * marked as a dialog's; then every other text node of the page's own header
+ * and footer, as a reader sees them, in one marked as theirs.
  */
 const markFramingText = (document: Document): void => {
   const elements = [...document.querySelectorAll("*")]
+  markTextUnder(document, elements.flatMap((element) => childrenOf(element).filter(isFolded)), foldedTextMark, isUnseen)
   markTextUnder(document, elements.filter((element) => isDialog(element) && isShown(element)), dialogTextMark)
   markTextUnder(
     document,
@@ -266,13 +370,13 @@ const framingOf = (content: Element) => {
   let fromDialogs = 0
   let fromHeadersAndFooters = 0
   for (const node of descendantsOf(content, isHidden)) {
-    if (!isText(node)) continue
+    if (!isText(node) || node.parentElement?.hasAttribute(foldedTextMark) === true) continue
     const length = collapseWhiteSpace(node.data).length
     total += length
     if (node.parentElement?.hasAttribute(dialogTextMark) === true) fromDialogs += length
     if (node.parentElement?.hasAttribute(headerOrFooterTextMark) === true) fromHeadersAndFooters += length
   }
-  for (const span of content.querySelectorAll(`[${dialogTextMark}], [${headerOrFooterTextMark}]`)) {
+  for (const span of content.querySelectorAll(textMarks.map((mark) => `[${mark}]`).join(", "))) {
     span.replaceWith(...childrenOf(span))
   }
   const fromDialog = fromDialogs * 2 > total

@@ -1110,6 +1110,56 @@ describe("Content.render, a main content that is not what the page shows", () =>
         }
       }
     }))
+
+  it.effect("leaves folded text out of the header-or-footer count however Readability retags its details", () =>
+    Effect.gen(function*() {
+      const pages = {
+        "bare": Pages.storeFrontUnderBareHeaderNoticeWithFoldedPartners(),
+        "bare, content class": Pages.storeFrontUnderBareHeaderNoticeWithFoldedPartners("content"),
+        "after the region, content class": Pages.storeFrontUnderHeaderNoticeThenFoldedPartners
+      }
+      for (const [layout, page] of Object.entries(pages)) {
+        for (const mode of ["http", "headless"] as const) {
+          const rendered = yield* mainContentOutcomes(render(page, ["markdown", "text"], { mode }))
+          assert.deepStrictEqual(rendered.outcomes, ["headerOrFooter"], `${layout} ${mode}`)
+          for (const format of ["markdown", "text"] as const) {
+            for (const expected of ["Canvas tote bag", "Pewter compass", "We use cookies and other"]) {
+              assert.include(rendered.value[format], expected, `${layout} ${mode} ${format}`)
+            }
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps an article whose own header a sectioning element holds, whatever role that element has", () =>
+    Effect.gen(function*() {
+      const cases = [["article", "document"], ["section", "group"], ["section", "tabpanel"]] as const
+      for (const [element, role] of cases) {
+        for (const mode of ["http", "headless"] as const) {
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.articleWithStandfirstInRoledSection(element, role), ["markdown", "text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], `${element} ${role} ${mode}`)
+          for (const format of ["markdown", "text"] as const) {
+            assert.include(rendered.value[format], "Why the dunes move", `${element} ${role} ${mode} ${format}`)
+            assert.notInclude(rendered.value[format], "Copyright Coastal Notes", `${element} ${role} ${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("reads a page header whose role no browser knows as the page's header", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontUnderHeaderNoticeWithUnknownRole, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["headerOrFooter"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Pewter compass", `${mode} ${format}`)
+        }
+      }
+    }))
 })
 
 // How many times `effect` copies a whole document, through linkedom's

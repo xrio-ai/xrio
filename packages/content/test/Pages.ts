@@ -396,3 +396,51 @@ export const articleWithStandfirstInRoledHeader = (role: string) =>
   articleWithLongStandfirst
     .replace("<article><header>", `<div><header role="${role}">`)
     .replace("</article>", "</div>")
+
+/**
+ * The front page with its cookie notice straight inside the page's header,
+ * no region around it, and beside it a closed `<details>` folding a list of
+ * partners longer than the notice; with `className`, the details carry that
+ * class, which Readability reads as a sign of content.
+ */
+export const storeFrontUnderBareHeaderNoticeWithFoldedPartners = (className?: string) =>
+  storeFront.replace(
+    "</nav></header>",
+    `</nav>
+<p>${consentNotice.join(" ")}</p>
+<details${className === undefined ? "" : ` class="${className}"`}><summary>Our partners</summary><p>${
+      partners.join(", ")
+    }.</p></details>
+<button>Accept all</button> <button>Decline all</button></header>`
+  )
+
+/**
+ * The article with the long standfirst in its own header, its `<article>`
+ * given `role`, or replaced by a `<section>` with that role when `element`
+ * is `section`: a sectioning element keeps its header its own, whatever role
+ * it is given.
+ */
+export const articleWithStandfirstInRoledSection = (element: "article" | "section", role: string) =>
+  articleWithLongStandfirst
+    .replace("<article><header>", `<${element} role="${role}"><header>`)
+    .replace("</article>", `</${element}>`)
+
+/**
+ * The front page with its header's cookie notice, the page's header given a
+ * role no browser knows, which leaves it the page's header.
+ */
+export const storeFrontUnderHeaderNoticeWithUnknownRole = storeFrontUnderHeaderNotice.replace(
+  "<header>",
+  `<header role="header">`
+)
+
+/**
+ * The front page with its header's cookie notice in its region, and right
+ * after the region, still in the header, a closed `<details class="content">`
+ * folding the list of partners.
+ */
+export const storeFrontUnderHeaderNoticeThenFoldedPartners = storeFrontUnderHeaderNotice.replace(
+  "</section></header>",
+  `</section>
+<details class="content"><summary>Our partners</summary><p>${partners.join(", ")}.</p></details></header>`
+)
