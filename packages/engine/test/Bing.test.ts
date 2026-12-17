@@ -357,13 +357,27 @@ describe("The Bing backend's page read without a browser", () => {
       ["convert 30 celsius to fahrenheit", "facts"],
       ["time in tokyo", "facts"],
       ["what time is it in new york", "facts"],
+      ["convert miles to km", "facts"],
+      ["convert kg to lbs", "facts"],
+      ["weather in tokyo tomorrow", "weather"],
+      ["rome weather", "weather"],
       ["sleeper trains of the north", undefined],
       ["best pizza in new york", undefined],
       ["how to bake bread", undefined],
       ["night trains to vienna", undefined],
       ["iphone 16 review", undefined],
       ["10 best hikes in colorado", undefined],
-      ["python list comprehension", undefined]
+      ["python list comprehension", undefined],
+      // Converting something that is no unit, as a file, asks for no fact card.
+      ["how to convert a jpg to png", undefined],
+      ["convert word document to pdf", undefined],
+      // The weather as a subject, compared, explained or over a span longer
+      // than a forecast's days, asks for no reading of it.
+      ["why does the weather change so fast", undefined],
+      ["climate vs weather explained", undefined],
+      ["monsoon season forecast for india", undefined],
+      ["long range forecast for the summer", undefined],
+      ["average temperature by year", undefined]
     ]
     assert.deepStrictEqual(
       kinds.map(([query]) => ({ query, kind: answerKindOf(query) })),

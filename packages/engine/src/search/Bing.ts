@@ -194,10 +194,20 @@ const into = word("to|in")
 
 const exchangeRate = word("exchange rate")
 const weatherWords = word("weather|forecast|temperature")
+/**
+ * Words that make the weather a query's subject rather than a reading it
+ * asks for: a comparison or an explanation of it, or a span longer than a
+ * forecast's days.
+ */
+const weatherAsSubject = word(
+  String
+    .raw`differences?|vs|versus|compared?|comparison|meaning|definition|define|why|explain(?:ed)?|seasons?|seasonal|annual|yearly|years?|decades?|outlook|long[- ]range`
+)
 const factWords = word(
   String
-    .raw`how (?:tall|old|far|big|long|high|deep)|height|population|capital|distance|elevation|age of|convert|time in|what time is it|time zone|timezone`
+    .raw`how (?:tall|old|far|big|long|high|deep)|height|population|capital|distance|elevation|age of|time in|what time is it|time zone|timezone`
 )
+const convert = word("convert")
 
 /** An answer box Bing's page shows above its results, by the part of its page it is in. */
 export type AnswerKind = "currency" | "weather" | "facts"
@@ -205,9 +215,10 @@ export type AnswerKind = "currency" | "weather" | "facts"
 /**
  * The kinds of answer box Bing's reader reads (`answerBoxOf`), each with the
  * queries that ask for it: a currency's conversion, for an amount or a second
- * currency, and "to" or "in"; a weather reading; and a fact card, for a
- * measure, an age, a capital or a population, a conversion of units, or the
- * time in a place.
+ * currency, and "to" or "in"; a weather reading, but not where the weather is
+ * the query's subject (`weatherAsSubject`); and a fact card, for a measure,
+ * an age, a capital or a population, a conversion of units, by an amount or
+ * by "convert" with a unit, or the time in a place.
  */
 const answerKinds: ReadonlyArray<readonly [AnswerKind, (query: string) => boolean]> = [
   [
@@ -216,10 +227,12 @@ const answerKinds: ReadonlyArray<readonly [AnswerKind, (query: string) => boolea
       exchangeRate.test(query) ||
       (into.test(query) && (query.match(currency)?.length ?? 0) >= (/\d/.test(query) ? 1 : 2))
   ],
-  ["weather", (query) => weatherWords.test(query)],
+  ["weather", (query) => weatherWords.test(query) && !weatherAsSubject.test(query)],
   [
     "facts",
-    (query) => factWords.test(query) || (/\d/.test(query) && into.test(query) && unit.test(query.replace(into, " ")))
+    (query) =>
+      factWords.test(query) ||
+      ((/\d/.test(query) || convert.test(query)) && into.test(query) && unit.test(query.replace(into, " ")))
   ]
 ]
 
