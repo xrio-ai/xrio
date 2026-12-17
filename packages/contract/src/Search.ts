@@ -94,36 +94,40 @@ const SearchQuery = Schema.String.check(
  * its own, which the proxy may answer with an earlier Session's Exit IP.
  *
  * Without a proxy, that first page is read first without a browser, by the
- * Engine's own client, for a Search that names no country, on a backend
- * whose page Xrio reads so (`bing`), and for a query its classifier does not
- * take for one asking for a currency's conversion, the weather or a fact,
- * whose answer boxes only the page a browser gets holds: the client keeps
- * one connection to the backend's site across Searches, sends a desktop
- * Chrome's `user-agent` of the installed browser's version, its handshake
- * and its HTTP/2 settings Node's, not a browser's, which a site can tell,
- * sends no cookie and keeps none, keeps to the Site's limits as a page in
- * the kept Session does, its interval counted from the moment the request is
- * sent, and reads the page only up to the end of its results list. It asks
- * in the languages a Session on this machine's exit presents, which a check
- * of the exit, made in the background as a Session is made, learns and
- * keeps for five minutes, and makes again after the site did not answer on
- * the network; until the first check has learned them, the page is asked
- * for in a Session. A language the Search asks for goes in the page's URL,
- * as in a Session. A page it reads that the site refuses, that cannot be
- * read, that says the search found nothing or that does not answer the
- * query asked is asked for in a Session, as above, in the same Search; one
- * that holds fewer results than the Search wants is asked for as a browser
- * builds it. After a page it reads that is no results page, as a check the
- * site asks a client to pass, every Search's first page is asked for in a
- * Session for ten minutes. A Search answered so may lack the sitelinks of
- * a navigational query and the questions people also ask, has, on a query
- * the classifier doesn't recognize as an answer-box kind, no answer box,
- * and its related searches may be absent or empty: the page the site sends
- * such a client holds fewer of these than the page it sends a browser. That
- * page's `meta` names the client's connection as its Session, with
- * `windows`, the operating system its `user-agent` presents, and no
- * `exitCountry`, in `http` Mode, with one attempt, and `meta.cost` counts no
- * browser time for it, and its bytes up to where reading stopped.
+ * Engine's own client, for a Search that names no country and no language
+ * but English (`en`, `en-*`), on a backend whose page Xrio reads so
+ * (`bing`), and for a query its classifier does not take for one asking for
+ * a currency's conversion, the weather or a fact, whose answer boxes only
+ * the page a browser gets holds: the client keeps one connection to the
+ * backend's site across Searches, sends a desktop Chrome's `user-agent` of
+ * the installed browser's version, by the choice of Xrio's maintainer, asks
+ * in US English, sends no cookie and keeps none, keeps to the Site's limits
+ * as a page in the kept Session does, its interval counted from the moment
+ * the request is sent, and reads the page only up to the end of its results
+ * list. Its handshake and its HTTP/2 settings are Node's, not a browser's,
+ * which a site can tell. The page's URL carries the exit's language and
+ * country as the backend's own settings write them, where the Search names
+ * none of its own: those that the last Session made with a Persona's device
+ * showed, within five minutes and since the last page that went unanswered
+ * on the network, learned from the Sessions that serve pages, with none of
+ * the client's own. Until such a Session has shown them, and where Sessions
+ * present the machine, whose languages are the browser's own, as on macOS
+ * and Windows, the page is asked for in a Session. A page it reads that the
+ * site refuses, that cannot be read, that says the search found nothing or
+ * that does not answer the query asked is asked for in a Session, as above,
+ * in the same Search; one that holds fewer results than the Search wants is
+ * asked for as a browser builds it. After a page it reads that is no
+ * results page, as a check the site asks a client to pass, every Search's
+ * first page is asked for in a Session for ten minutes. A Search answered so
+ * may lack the sitelinks of a navigational query and the questions people
+ * also ask, has, on a query the classifier doesn't recognize as an
+ * answer-box kind, no answer box, and its related searches may be absent or
+ * empty: the page the site sends such a client holds fewer of these than
+ * the page it sends a browser. That page's `meta` names the client's
+ * connection as its Session, with `windows`, the operating system its
+ * `user-agent` presents, and no `exitCountry`, in `http` Mode, with one
+ * attempt, and `meta.cost` counts no browser time for it, and its bytes up
+ * to where reading stopped.
  *
  * A page in the kept Session waits for no interval since its Site's last
  * request began, as one person's searches, one after another, would not,
