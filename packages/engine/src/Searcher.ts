@@ -713,8 +713,8 @@ export const make = Effect.fn("Searcher.make")(function*(
    * none otherwise, so that the page is asked for in a Session, which shows
    * it again.
    */
-  const knownExit = Effect.fn("Searcher.knownExit")(function*(direct: DirectPages) {
-    const exit = yield* direct.exit
+  const knownExit = Effect.fn("Searcher.knownExit")(function*(pages: DirectPages) {
+    const exit = yield* pages.exit
     const now = yield* Monotonic.now
     const known = exit !== undefined && now - exit.at < exitMaxAgeMs &&
       (exitForgottenAt === undefined || exit.at > exitForgottenAt)

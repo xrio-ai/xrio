@@ -327,6 +327,11 @@ const pageOf = ({ results, ...rest }: typeof ShownPage.Type): Page => ({
   }))
 })
 
+/** A page URL's language, country and market settings, as the engine reads them. */
+const settings = (
+  url: URL
+) => [url.searchParams.get("setlang"), url.searchParams.get("cc"), url.searchParams.get("mkt")]
+
 describe("The Bing backend's page read without a browser", () => {
   it("asks for the page a browser gets for each query whose page shows an answer box it reads, and for no other", () => {
     const kinds: ReadonlyArray<readonly [string, AnswerKind | undefined]> = [
@@ -401,9 +406,6 @@ describe("The Bing backend's page read without a browser", () => {
 
   it("writes the exit's language and country in the page's URL as the engine's settings, a Search's own in their place", () => {
     const france = { languages: ["fr-FR", "fr", "en-US", "en"], country: Schema.decodeSync(CountryCode)("FR") }
-    const settings = (
-      url: URL
-    ) => [url.searchParams.get("setlang"), url.searchParams.get("cc"), url.searchParams.get("mkt")]
     assert.deepStrictEqual(settings(withoutBrowser.pageUrl({ query: "night trains", page: 0 }, france)), [
       "fr",
       "FR",
