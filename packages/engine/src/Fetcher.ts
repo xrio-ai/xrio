@@ -1480,6 +1480,16 @@ export const maxHtmlAnswerBytes: Page.BodyBytes = Page.BodyBytes.make(6 * maxFor
 const htmlTypes: ReadonlySet<string> = new Set(["text/html", "application/xhtml+xml"])
 
 /**
+ * `askedFor`, the address a document of `mediaType` is judged as led to
+ * from, when the document is an HTML page, and none otherwise: only an HTML
+ * page says, by its address, why the site led the page to it
+ * (`Verdict.Attempt`'s `askedFor`); a PDF, an image, a drawing, XML or text
+ * does not.
+ */
+const askedForAPage = (mediaType: string, askedFor: string | undefined): string | undefined =>
+  htmlTypes.has(mediaType) ? askedFor : undefined
+
+/**
  * The message of the `InvalidRequest` for a page whose HTML, as the browser
  * built it, is longer than its answer may be (`maxHtmlAnswerBytes`), which
  * `html` names: longer than Content parses, as Content refuses a page.
@@ -3735,15 +3745,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       const pdf = Page.showsPdf(navigation)
       const source = { html: pdf ? yield* pdfHtmlOf(navigation, bodies) : html, url: navigation.url }
-      // Only an HTML page the site led the page to says, by its address, why it did (`Verdict.Attempt`'s
-      // `askedFor`); a PDF, an image or text shown as such, which Chrome shows in a document of its own, does not.
-      const ledToBySite = inputBegan?.() !== true && htmlTypes.has(response.mimeType)
+      const askedFor = askedForAPage(response.mimeType, inputBegan?.() === true ? undefined : request.url)
       return {
         navigation,
         response,
         pdf,
         drawnSizes,
-        ...yield* keep(inspect(source, ledToBySite ? request.url : undefined, response, "headless", drawnSizes))
+        ...yield* keep(inspect(source, askedFor, response, "headless", drawnSizes))
       }
     }
   )
@@ -5259,8 +5267,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ? { html, url, rawHtml: served.text }
         : { html, url }
       // `http` Mode lays nothing out, so nothing is drawn.
-      // Only an HTML page says, by its address, why the site led the page to it (`Verdict.Attempt`'s `askedFor`).
-      const ledFrom = served._tag === "Page" && !served.shownAsText ? askedFor : undefined
+      const ledFrom = served._tag === "Page" ? askedForAPage(served.mediaType, askedFor) : undefined
       const { verdict, inspected } = yield* keep(inspect(source, ledFrom, { status, headers }, "http", []))
       yield* Effect.annotateCurrentSpan({ "fetch.status": status, "fetch.verdict": verdict })
       if (isBlock(verdict)) yield* refused({ url, status, verdict })
@@ -6231,7 +6238,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const retainedBlock = Effect.fn("Fetcher.retainedBlock")(function*() {
         const { drawnSizes, html, navigation } = retained
         if (navigation.response === undefined) return undefined
-        return yield* judge({ html, url: navigation.url }, request.url, navigation.response, "headless", drawnSizes)
+        const askedFor = askedForAPage(navigation.response.mimeType, request.url)
+        return yield* judge({ html, url: navigation.url }, askedFor, navigation.response, "headless", drawnSizes)
           .pipe(
             Effect.map((verdict) => isBlock(verdict) ? verdict : undefined),
             Effect.orElseSucceed(() => undefined)
@@ -6353,7 +6361,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       const verdict = operationError !== undefined ? "error" : navigation.response === undefined
         ? "timeout"
-        : yield* judge({ html, url }, request.url, navigation.response, "headless", drawnSizes).pipe(
+        : yield* judge(
+          { html, url },
+          askedForAPage(navigation.response.mimeType, request.url),
+          navigation.response,
+          "headless",
+          drawnSizes
+        ).pipe(
           Effect.catch((error) => {
             operationError = recordFailure(error)
             return Effect.succeed("error" as const)

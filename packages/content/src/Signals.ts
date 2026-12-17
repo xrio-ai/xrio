@@ -143,19 +143,23 @@ export const PageSignals = Schema.Struct({
    * request for it: access to it denied, restricted or forbidden, as "Access
    * Denied", "Access is restricted" or "Access forbidden" say; its visitor or
    * the request blocked, as "You have been blocked" or "Request blocked"; or
-   * its status alone, "403 Forbidden", or "Forbidden" with no word after it
-   * but past a separator, as "Forbidden - The Shop". A site names a page so
-   * when it serves it in place of the one asked for, whatever menus it draws
-   * around it. Not the word "forbidden" elsewhere, as "Forbidden Requests
-   * Report", nor unusual or automated traffic, which a site's own report
-   * names, nor what else is restricted, as "Why parking is restricted
-   * downtown". Its limit: a site's own page whose title quotes such words,
-   * as an article about blocked sites may, is read as saying so too.
+   * its status on its own, "Forbidden" or "403 Forbidden", "Error" before it
+   * or not, at the title's start or after a separator, with no word after it
+   * but past a separator, as "403 Forbidden" or "The Shop | Forbidden" are. A
+   * site names a page so when it serves it in place of the one asked for,
+   * whatever menus it draws around it. Not the word or the status beside a
+   * word, as "Forbidden Requests Report" or "403 Forbidden Responses Report",
+   * nor unusual or automated traffic, which a site's own report names, nor
+   * what else is restricted, as "Why parking is restricted downtown". Its
+   * limit: a site's own page whose title quotes such words, as an article
+   * about blocked sites may, is read as saying so too.
    */
   titleRefusesAccess: Schema.Boolean,
   /**
    * Whether the page plays a video or a sound: an HTML `<video>` or
-   * `<audio>` with a `src`, or with a `<source>` in it that has one. Such a
+   * `<audio>` with a `src` that is not blank, or with a `<source>` in it that
+   * has one. A player shipped with a blank one, which its script fills in,
+   * plays nothing until the script runs. Such a
    * player is the page's content however few words it shows, while what it
    * holds for a browser without it is left out, as any fallback is. Not an
    * `<embed>`, an `<object>` or a frame, which may hold another document that
@@ -240,11 +244,15 @@ const inAFallback = (node: Node): boolean => {
 /** Whether `element` plays a video or a sound, as `PageSignals.playsMedia` reads it. */
 const playsMedia = (element: Element): boolean =>
   (element.localName === "video" || element.localName === "audio") &&
-  (element.hasAttribute("src") ||
-    childrenOf(element).some((child) =>
-      isElement(child) && child.localName === "source" && child.hasAttribute("src")
-    )) &&
+  (hasASource(element) ||
+    childrenOf(element).some((child) => isElement(child) && child.localName === "source" && hasASource(child))) &&
   isHtmlInTree(element)
+
+/**
+ * Whether `element`'s `src` names something to play: a player shipped with
+ * a blank one, which its script fills in, plays nothing until it runs.
+ */
+const hasASource = (element: Element): boolean => (element.getAttribute("src") ?? "").trim() !== ""
 
 /**
  * The nodes under `root` that a page shows, in document order: each node is
@@ -572,17 +580,17 @@ const refusalPhrases = new RegExp(
 
 // A title that refuses the request for the page it names: access denied,
 // restricted or forbidden, the visitor or the request blocked, or the status
-// alone, "403 Forbidden", or "Forbidden" with no word after it but past a
-// separator, as the site's name. Not the bare word anywhere, which a report
-// on forbidden requests is titled with, nor traffic or what else is
-// restricted, which a site's own pages name.
+// on its own, "Forbidden" or "403 Forbidden", "Error" before it or not, at the
+// title's start or after a separator, with no word after it but past a
+// separator, as the site's name. Not the word or the status beside a word, as
+// a report on forbidden requests or on 403 Forbidden responses is titled,
+// nor traffic or what else is restricted, which a site's own pages name.
 const titleRefusalPhrases = new RegExp(
   "\\b(?:" + [
     "access (?:to (?:this|the) (?:page|site|website) )?(?:is |was |has been )?(?:denied|restricted|forbidden)",
     "(?:you have|you've|has) been blocked",
-    "request (?:was )?blocked",
-    "403 forbidden"
-  ].join("|") + ")\\b|^forbidden(?! ?[\\p{L}\\p{N}])",
+    "request (?:was )?blocked"
+  ].join("|") + ")\\b|(?:^|[^\\p{L}\\p{N}\\s] )(?:error )?(?:403 )?forbidden(?! ?[\\p{L}\\p{N}])",
   "u"
 )
 

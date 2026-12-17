@@ -13,6 +13,7 @@ import {
   floorPlanPage,
   forbiddenArticlePage,
   forbiddenReportPage,
+  forbiddenResponsesReportPage,
   frameOnlyErrorPage,
   frameOnlyPage,
   keyboardHelpPage,
@@ -378,9 +379,17 @@ describe("judge", () => {
       assert.strictEqual(pageAt(check, listing, status, emptyCheck), "captcha", String(status))
     }
     assert.strictEqual(pageAt(check, listing, 200, { words: thin, links: few }), "captcha")
-    // A name that names no CAPTCHA is a challenge, unless the page itself is named for one; in any case, run on in a
-    // name by a capital.
-    for (const botCheck of ["https://shop.test/verify?bot_check=1", "https://shop.test/verify?isBot=1"]) {
+    // A name that pairs a word for bots with one for a check, apart, run on by a capital or run together, names no
+    // CAPTCHA: a challenge, unless the page itself is named for one.
+    for (
+      const botCheck of [
+        "https://shop.test/verify?bot_check=1",
+        "https://shop.test/verify?botDetection=1",
+        "https://shop.test/verify?robot_verify=1",
+        "https://shop.test/verify?botcheck=1",
+        "https://shop.test/verify?antibot_challenge=1"
+      ]
+    ) {
       assert.strictEqual(pageAt(botCheck, listing, 200, emptyCheck), "challenge", botCheck)
       assert.strictEqual(pageAt(botCheck, listing, 200, { ...emptyCheck, captcha: true }), "captcha", botCheck)
     }
@@ -408,6 +417,17 @@ describe("judge", () => {
         ["https://shop.test/search?q=robot", "https://shop.test/search/robot"],
         ["https://shop.test/search?q=robot", "https://shop.test/robots"],
         ["https://shop.test/search?category=bots&q=captcha", "https://shop.test/bots/captcha"]
+      ] as const
+    ) {
+      assert.strictEqual(pageAt(address, from, 200, noResults), "ok", address)
+    }
+    // A name with a word for bots and none for a check: the bot a page is about, or what a site concluded of its
+    // visitor.
+    for (
+      const [address, from] of [
+        ["https://shop.test/status?bot_id=42", "https://shop.test/bots/42/status"],
+        ["https://shop.test/verify?isBot=1", listing],
+        ["https://shop.test/verify?robots=all", listing]
       ] as const
     ) {
       assert.strictEqual(pageAt(address, from, 200, noResults), "ok", address)
@@ -697,8 +717,9 @@ describe("judge", () => {
       const report = yield* signalsOf(trafficReportPage)
       assert.isTrue(report.namesARefusal)
       assert.strictEqual(loaded(202, report), "ok")
-      // Nor a report whose subject is forbidden requests.
+      // Nor a report whose subject is forbidden requests, or 403 Forbidden responses.
       assert.strictEqual(loaded(202, yield* signalsOf(forbiddenReportPage)), "ok")
+      assert.strictEqual(loaded(202, yield* signalsOf(forbiddenResponsesReportPage)), "ok")
       // The refusal titled "Access is restricted", past thin and leading everywhere: a block, as "Access Denied" is.
       const restricted = yield* signalsOf(restrictedRefusalPage)
       assert.isAtLeast(restricted.words, 100)

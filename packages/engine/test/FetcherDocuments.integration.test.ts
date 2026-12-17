@@ -313,14 +313,14 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }
         }))
 
-      it.effect("reads a PDF or an image a redirect led to as the document it is, whatever its address's query names", () =>
+      it.effect("reads a PDF, an image, a drawing or a text a redirect led to as the document it is, whatever its address's query names", () =>
         Effect.gen(function*() {
           const { origin } = yield* LocalSite
           // A short PDF that leads nowhere, at an address whose parameter's name names a check for bots.
           for (const mode of ["http", "headless"] as const) {
             const { data, meta } = yield* fetchPath("/to-report-named", { mode, formats: ["markdown"] })
             assert.deepStrictEqual([data.url, meta.verdict, data.markdown], [
-              `${origin}/report.pdf?bot_id=7`,
+              `${origin}/report.pdf?bot_check=1`,
               "ok",
               reportMarkdown
             ], mode)
@@ -329,6 +329,15 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const error = yield* Effect.flip(fetchPath("/to-image-named", { mode: "http" }))
           assert.strictEqual(error._tag, "InvalidRequest")
           assert.include(error.message, "is image/png, not a page")
+          // A badge drawn as SVG, held in http Mode, and a short text, read in both Modes and by a diagnostic attempt.
+          const badge = yield* fetchPath("/to-badge-named", { mode: "http", formats: ["text"] })
+          assert.deepStrictEqual([badge.data.url, badge.meta.verdict], [`${origin}/badge.svg?bot_check=1`, "ok"])
+          for (const mode of ["http", "headless"] as const) {
+            const text = yield* fetchPath("/to-text-named", { mode, formats: ["text"] })
+            assert.deepStrictEqual([text.data.url, text.meta.verdict], [`${origin}/report.txt?bot_check=1`, "ok"], mode)
+          }
+          const diagnosed = yield* fetcherDiagnose(`${origin}/to-text-named`)
+          assert.strictEqual(diagnosed.verdict, "ok")
         }))
 
       it.effect("returns a PDF's text in both Modes, from the Session's own navigation to it, typed or not, attached, or under a type Chrome saves as a file", () =>

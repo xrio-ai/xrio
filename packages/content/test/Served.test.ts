@@ -525,7 +525,13 @@ describe("readServed", () => {
       const html = last === "text/plain"
         ? "<html><head></head><body><pre>&lt;p&gt;Page&lt;/p&gt;</pre></body></html>"
         : "<p>Page</p>"
-      assert.deepStrictEqual(read, { _tag: "Page", text: "<p>Page</p>", html, shownAsText: last === "text/plain" })
+      assert.deepStrictEqual(read, {
+        _tag: "Page",
+        mediaType: last ?? "text/html",
+        text: "<p>Page</p>",
+        html,
+        shownAsText: last === "text/plain"
+      })
     }
   )
 

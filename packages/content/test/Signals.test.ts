@@ -344,6 +344,10 @@ describe("Content.inspect", () => {
           `<embed src="/clip.swf">`,
           `<object data="/clip.html"></object>`,
           `<video controls></video>`,
+          // A blank source, which a script fills in, plays nothing until it runs.
+          `<video controls src=""></video>`,
+          `<video controls src=" "></video>`,
+          `<audio><source src="" type="audio/mpeg"></audio>`,
           `<math><video src="/clip.mp4"></video></math>`
         ]
       ) {
@@ -516,7 +520,10 @@ describe("Content.inspect", () => {
           "Access forbidden",
           "Forbidden",
           "Forbidden - The Shop",
-          "Forbidden!"
+          "Forbidden!",
+          "403 Forbidden - The Shop",
+          "Error 403 Forbidden",
+          "The Shop | 403 Forbidden"
         ]
       ) {
         assert.isTrue(
@@ -537,6 +544,8 @@ describe("Content.inspect", () => {
           // The word "forbidden" as a page's subject.
           `<head><title>Forbidden Requests Report</title></head><body><p>Hello.</p></body>`,
           `<head><title>Forbidden URLs Report</title></head><body><p>Hello.</p></body>`,
+          `<head><title>403 Forbidden Responses Report</title></head><body><p>Hello.</p></body>`,
+          `<head><title>Counting 403 Forbidden answers</title></head><body><p>Hello.</p></body>`,
           `<head><title>The forbidden city</title></head><body><p>Hello.</p></body>`
         ]
       ) {

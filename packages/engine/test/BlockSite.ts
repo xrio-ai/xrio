@@ -256,6 +256,17 @@ export const forbiddenReportPage = page(
 )
 
 /**
+ * The same report, on the responses the shop refused with 403 Forbidden.
+ * Written for these tests.
+ */
+export const forbiddenResponsesReportPage = page(
+  `${siteMenu}<main><h1>Refused responses, last week</h1><p>Your export of the responses the shop's rules ` +
+    `refused last week is being prepared. This page fills in once it is ready.</p></main>${siteMenu}` +
+    shopFooter,
+  "<title>403 Forbidden Responses Report - The Shop</title>"
+)
+
+/**
  * A page whose body is only a video's player, whose fallback offers the
  * file to download. Written for these tests.
  */
