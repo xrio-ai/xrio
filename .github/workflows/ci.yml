@@ -225,8 +225,8 @@ jobs:
       - run: bash packages/engine/tools/test-fetch-chrome-for-testing.sh
       - run: bash packages/engine/tools/test-fetch-location-database.sh
 
-  # The integration suite against the browser, the longest part, and the
-  # Python SDK's tests.
+  # The integration suite against the browser, with parity one of the two
+  # longest parts, and the Python SDK's tests.
   integration:
     name: integration and the Python SDK's tests
     if: >-
