@@ -19,9 +19,11 @@ import {
   Scope,
   Tracer
 } from "effect"
+import { gzipSync } from "node:zlib"
 import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
+import * as PageClient from "../src/PageClient.ts"
 import * as Politeness from "../src/Politeness.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import { bing } from "../src/search/Bing.ts"
@@ -35,15 +37,14 @@ import { withoutUrlSecrets } from "../src/TelemetryExport.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
 import { bingPage, type ShownResult } from "./BingPages.ts"
 import { failedPage, page } from "./BlockSite.ts"
-import { browserWith } from "./Browsers.ts"
-import { browsersToCompare } from "./Browsers.ts"
+import { browsersToCompare, browserWith } from "./Browsers.ts"
 import { folderForWrapper } from "./BuildFolder.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
 import { closestOf } from "./PolitenessStarts.ts"
 import { headerOf } from "./RequestIdentity.ts"
-import { makeFakeProxy, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
+import { makeFakeProxy, makeHttp2Site, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // A Search through the Engine's own Fetcher, in a browser, of results pages
@@ -1541,7 +1542,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     // present the machine, as every Session on macOS and Windows does.
     for (const browser of browsersToCompare) {
       it.effect(
-        `learns the exit from a Session a Fetch made, the languages it presents, and makes no Session of its own for it${
+        `learns the exit from a Session a Fetch made, the languages it presents, makes no Session of its own for it, and reads a Search's first page without a browser in them${
           browser === executablePath ? "" : ", with the reference browser"
         }`,
         () =>
@@ -1582,6 +1583,40 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
                 assert.strictEqual(exit?.languages[0], firstAsked)
               }
               assert.strictEqual(exit?.country, "DE")
+              // A Search then reads its first page without a browser, in what the Session showed: the Engine's own
+              // client, asking a site on this machine in place of the backend's.
+              const backend = yield* makeHttp2Site((stream) => {
+                stream.respond({ ":status": 200, "content-encoding": "gzip", "content-type": "text/html" })
+                stream.end(gzipSync(bingPage({ results: resultsAbout(query, 10) })))
+              })
+              const client = yield* PageClient.make({
+                browserVersion: pool.browserVersion,
+                certificates: backend.certificates
+              }).pipe(
+                Effect.provide(Layer.merge(Guard.layer({ allow: ["127.0.0.1"] }), Politeness.layer({})))
+              )
+              const searcher = yield* Searcher.make(
+                Context.get(engine, Fetcher).fetch,
+                {},
+                pool.checkNetworkServiceOf,
+                undefined,
+                {
+                  ...direct,
+                  read: (url, ask) => {
+                    const { pathname, search } = new URL(url)
+                    return client.read(
+                      Schema.decodeSync(HttpUrl)(`${backend.origin}${pathname}${search}`),
+                      ask
+                    )
+                  }
+                }
+              )
+              const answer = yield* searcher.search(new SearchRequest({ query, backend: "bing" }))
+              assert.strictEqual(answer.data.results.length, 10)
+              assert.deepStrictEqual(answer.meta.pages.map((each) => each.mode), ["http"])
+              assert.strictEqual(answer.meta.cost.browserMs, 0)
+              const sent = new URLSearchParams(backend.asked[0]?.path.split("?")[1])
+              assert.deepStrictEqual([sent.get("setlang"), sent.get("cc")], [exit?.languages[0]?.split("-")[0], "DE"])
               // The Fetch's Session alone.
               assert.strictEqual(made.length, 1)
             }).pipe(Effect.provideService(Tracer.Tracer, tracer))

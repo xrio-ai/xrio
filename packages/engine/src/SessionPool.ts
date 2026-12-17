@@ -1172,9 +1172,11 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   // The last check of any browser, as `lastBrowserCheck` gives it.
   let lastCheck: BrowserCheck | undefined
   let lastExit: SeenExit | undefined
-  // The languages the browser presents of its own (`browserLanguages`), read
-  // once, by the first Direct Session that presents the machine: they are
-  // the machine's for as long as the Engine runs.
+  // The languages the browser presents of its own (`browserLanguages`), kept
+  // from the first Direct Session that presents the machine to read them
+  // within its check's time, of a check that learned its Exit IP: they are
+  // the machine's for as long as the Engine runs. Sessions whose checks run
+  // before any has kept them each read them.
   let ownLanguages: ReadonlyArray<string> | undefined
   const recordCheck = (browser: Running, result: BrowserCheckResult) =>
     Effect.map(Clock.currentTimeMillis, (at) => {
@@ -1528,29 +1530,35 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         // has: what the pool keeps of its exit (`lastExit`).
         const readsLanguages = direct && drawn === undefined && ownLanguages === undefined
         const check = timely
-          ? Effect.scoped(
-            Effect.flatMap(
-              BrowserContext.make(connection, {
+          ? Effect.scoped(Effect.gen(function*() {
+            const startedAt = yield* Clock.currentTimeMillis
+            const answer = yield* Effect.gen(function*() {
+              const context = yield* BrowserContext.make(connection, {
                 proxyServer: relayPort.proxyServer,
                 ...(checkSettings === undefined ? {} : { session: checkSettings })
-              }),
-              (context) =>
-                Effect.map(
-                  Effect.all([
-                    ExitIp.check(context, { endpoint, maxWait }),
-                    readsLanguages ? browserLanguages(context, maxWait) : Effect.succeed(undefined)
-                  ], { concurrency: 2 }),
-                  ([exitIp, languages]) => {
-                    ownLanguages ??= languages
-                    return exitIp
-                  }
-                )
+              })
+              const languages = readsLanguages
+                ? yield* Effect.forkScoped(browserLanguages(context, maxWait))
+                : undefined
+              return { exitIp: yield* ExitIp.check(context, { endpoint, maxWait }), languages }
+            }).pipe(
+              // The check's time covers the whole check, its BrowserContext
+              // and page opened and its answer read, not the navigation alone.
+              Effect.timeoutOption(maxWait)
             )
-          ).pipe(
+            // The languages get what is left of the check's time, so that a
+            // slow read never costs the Session the Exit IP its check learned;
+            // one not read by then is read by a later Session.
+            if (Option.isSome(answer) && answer.value.languages !== undefined) {
+              const spent = (yield* Clock.currentTimeMillis) - startedAt
+              const read = yield* Fiber.join(answer.value.languages).pipe(
+                Effect.timeoutOption(Duration.millis(Math.max(0, left - spent)))
+              )
+              ownLanguages ??= Option.getOrUndefined(read)
+            }
+            return Option.map(answer, ({ exitIp }) => exitIp)
+          })).pipe(
             Effect.provideService(Content.Content, content),
-            // The check's time covers the whole check, its BrowserContext and
-            // page opened and its answer read, not the navigation alone.
-            Effect.timeoutOption(maxWait),
             Effect.map((answer): Checked =>
               Option.isSome(answer)
                 ? { exitIp: answer.value, failure: undefined }
