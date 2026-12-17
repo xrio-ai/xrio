@@ -22,10 +22,10 @@ concurrency:
 
 # The check runs as seven parts side by side, each on a runner of its own, and
 # the job named check, the required one, succeeds only when every part did.
-# The parts are balanced so that the longest, the integration suite, bounds
-# the whole: the static checks and the tools' tests, which took 23 to 25
-# minutes one after another in one part, are split by where that time went,
-# so that none of their four parts takes more than about 8. Every part runs
+# The parts are balanced so that the longest, the integration suite or the
+# parity one, bounds the whole: the static checks and the tools' tests, which
+# took 23 to 25 minutes one after another in one part, are split by where
+# that time went, so that none of their four parts takes more than about 8. Every part runs
 # on our own runners, so each runs under the same condition: never for a pull
 # request from a fork, whose code must not run there, and never for a draft,
 # which would hold a runner for pushes yet to come. Each part starts from its own checkout, cleans what earlier jobs

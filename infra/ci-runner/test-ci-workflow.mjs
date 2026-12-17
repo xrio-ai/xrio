@@ -38,10 +38,13 @@
 // 7. every test of a tool that Git tracks, a file named test.<extension> or
 //    test-<name>.<extension>, the extension .sh, .py, .mjs or .ps1, is run by
 //    exactly one step of the parts, a step with no if, which could skip it,
-//    that names it once outside a shell comment; but for those listed in
-//    runElsewhere, each with where it runs, which no part names. So splitting
-//    the parts or moving a step between them drops no test, skips none and
-//    runs none twice, and a new test no part runs fails here.
+//    whose whole script runs it directly, as `bash <path>` or the like
+//    (directRun); and no other step of the parts names it, with ./ before it
+//    or not, since a step that names a test otherwise, in a shell condition,
+//    a comment or a command that only reads it, may not run it. Those listed
+//    in runElsewhere, each with where it runs, no part names at all. So
+//    splitting the parts or moving a step between them drops no test, skips
+//    none and runs none twice, and a new test no part runs fails here.
 // Each edit below must fail with the problem it is written to cause.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -108,13 +111,13 @@ const runElsewhere = new Map([
   ["infra/release/test-sign-mac-app.sh", "on a Mac, with a Chromium checkout"],
   ["infra/release/test-source-part-names.py", "infra/release/test-release-files.sh"]
 ])
-// How many times a step's script names a path, as a word: not the end of a
-// longer path, nor the start of a longer name; and not in a shell comment,
-// from a # that starts a word to the end of its line.
+// A step that runs a tool's test directly: its whole script is one command,
+// the test's interpreter and its path, as the workflow writes every such step.
+const directRun = /^(?:bash|node|python3 -B|pnpm exec python3) (\S+)$/
+// Whether a step's script names a path as a word, with ./ before it or not:
+// not the end of a longer path, nor the start of a longer name.
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-const names = (script, file) =>
-  (script.replace(/(^|\s)#.*$/gm, "$1")
-    .match(new RegExp(`(?<![\\w./-])${escapeRegExp(file)}(?![\\w./-])`, "g")) ?? []).length
+const namesPath = (script, file) => new RegExp(`(?<![\\w./-])(?:\\./)?${escapeRegExp(file)}(?![\\w./-])`).test(script)
 
 // The keys the workflow, check, its step and each part may hold. A key not
 // listed, such as continue-on-error, a step's if, or defaults and env, which
@@ -269,20 +272,24 @@ const problems = (text) => {
   }
 
   // 7. Every tool's test, in exactly one step of the parts, which runs it
-  // whenever its part runs.
+  // directly whenever its part runs, and named by no other.
   const partSteps = parts.flatMap((id) => (Array.isArray(jobs[id]?.steps) ? jobs[id].steps : []))
+    .map((each) => ({
+      run: typeof each?.run === "string" ? each.run : "",
+      direct: each?.if === undefined && typeof each?.run === "string"
+        ? each.run.replace(/\n$/, "").match(directRun)?.[1]
+        : undefined
+    }))
   for (const file of toolTests) {
-    const naming = partSteps.map((each) => ({
-      count: typeof each?.run === "string" ? names(each.run, file) : 0,
-      conditional: each?.if !== undefined
-    })).filter(({ count }) => count > 0)
-    const runs = naming.reduce((sum, { count }) => sum + count, 0)
+    const naming = partSteps.filter(({ run }) => namesPath(run, file))
+    const direct = naming.filter((each) => each.direct === file).length
     if (runElsewhere.has(file)) {
-      if (runs > 0) found.push(`tool tests: ${file} runs in ${runElsewhere.get(file)}, and in a part as well`)
-    } else if (runs !== 1) {
-      found.push(`tool tests: ${file} is named ${runs} times in the parts' steps, not once`)
-    } else if (naming[0].conditional) {
-      found.push(`tool tests: ${file} is run by a step with an if, which can skip it`)
+      if (naming.length > 0) found.push(`tool tests: ${file} runs in ${runElsewhere.get(file)}, and in a part as well`)
+    } else if (direct !== 1 || naming.length !== 1) {
+      found.push(
+        `tool tests: ${file} is run directly by ${direct} steps of the parts, and named by `
+          + `${naming.length - direct} others, not run by one step alone`
+      )
     }
   }
   for (const file of runElsewhere.keys()) {
@@ -495,6 +502,26 @@ const edits = [
     name: "a tool's test in a shell comment",
     from: "      - run: bash infra/ci-runner/test-find-browsers.sh\n",
     to: "      - run: |\n          true\n          # bash infra/ci-runner/test-find-browsers.sh\n",
+    problem: "tool tests"
+  },
+  {
+    name: "a tool's test skipped by a shell condition",
+    from: "      - run: bash infra/ci-runner/test-check-main-inputs.sh\n",
+    to:
+      "      - run: |\n          if [[ $GITHUB_EVENT_NAME == push ]]; then bash infra/ci-runner/test-check-main-inputs.sh; fi\n",
+    problem: "tool tests"
+  },
+  {
+    name: "a tool's test only read, not run",
+    from: "      - run: bash infra/ci-runner/test-find-browsers.sh\n",
+    to: "      - run: bash -n infra/ci-runner/test-find-browsers.sh\n",
+    problem: "tool tests"
+  },
+  {
+    name: "a tool's test run twice, once by its path from ./",
+    from: "      - run: bash infra/packages/check-runtimes.sh\n",
+    to:
+      "      - run: bash infra/packages/check-runtimes.sh\n      - run: bash ./infra/ci-runner/test-find-browsers.sh\n",
     problem: "tool tests"
   },
   {
