@@ -35,14 +35,16 @@
 //    is compared with its line breaks kept, since bash ends a command at
 //    one, and every step that runs pnpm check or pnpm run check counts as
 //    one of the static part's checks;
-// 7. every test of a tool in this repository, a file named test-<name> with
-//    the extension .sh, .py, .mjs or .ps1, is run by exactly one step of the
-//    parts, but for those listed in runElsewhere, each with where it runs, so
-//    that splitting the parts or moving a step between them drops no test and
+// 7. every test of a tool that Git tracks, a file named test.<extension> or
+//    test-<name>.<extension>, the extension .sh, .py, .mjs or .ps1, is run by
+//    exactly one step of the parts, a step with no if, which could skip it,
+//    that names it once outside a shell comment; but for those listed in
+//    runElsewhere, each with where it runs, which no part names. So splitting
+//    the parts or moving a step between them drops no test, skips none and
 //    runs none twice, and a new test no part runs fails here.
 // Each edit below must fail with the problem it is written to cause.
 import { execFileSync } from "node:child_process"
-import { globSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
 
@@ -87,15 +89,15 @@ const recordedStepKeys = new Set(["name", "run", "env"])
 const suiteTurns = "XRIO_SUITE_TURNS"
 const recordedEnvKeys = new Set([memoryCheck, memoryCeiling, suiteTurns])
 
-// The tools' tests, found on disk rather than in git's index, so that the
-// test also runs in a copy of the repository without .git. What git ignores
-// holds none: dependencies and builds.
-const toolTests = globSync("**/test-*.{sh,py,mjs,ps1}", {
-  cwd: root,
-  exclude: (name) => name === "node_modules" || name.startsWith(".")
-}).toSorted()
+// The tools' tests, from Git's list of the files it tracks, so that one in a
+// folder of any name counts, and nothing Git ignores does.
+const toolTests = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
+  .split("\0")
+  .filter((file) => /(?:^|\/)test(?:-[^/]+)?\.(?:sh|py|mjs|ps1)$/.test(file))
+  .toSorted()
 // The tools' tests no part of this workflow runs, and where each runs.
 const runElsewhere = new Map([
+  ["browser/tools/test.sh", "by hand, against a Chromium checkout"],
   ["browser/tools/test-asan-executable.sh", "browser/tools/test.sh, against a Chromium checkout"],
   ["infra/ci-runner/test-run-as-account.ps1", "windows.yml"],
   ["infra/ci-runner/test-watch-listeners.ps1", "windows.yml"],
@@ -106,11 +108,13 @@ const runElsewhere = new Map([
   ["infra/release/test-sign-mac-app.sh", "on a Mac, with a Chromium checkout"],
   ["infra/release/test-source-part-names.py", "infra/release/test-release-files.sh"]
 ])
-// A path named as a word of a step's script: not the end of a longer path,
-// nor the start of a longer name.
+// How many times a step's script names a path, as a word: not the end of a
+// longer path, nor the start of a longer name; and not in a shell comment,
+// from a # that starts a word to the end of its line.
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 const names = (script, file) =>
-  (script.match(new RegExp(`(?<![\\w./-])${escapeRegExp(file)}(?![\\w./-])`, "g")) ?? []).length
+  (script.replace(/(^|\s)#.*$/gm, "$1")
+    .match(new RegExp(`(?<![\\w./-])${escapeRegExp(file)}(?![\\w./-])`, "g")) ?? []).length
 
 // The keys the workflow, check, its step and each part may hold. A key not
 // listed, such as continue-on-error, a step's if, or defaults and env, which
@@ -264,15 +268,21 @@ const problems = (text) => {
     found.push(`memory record: the static part's pnpm check step sets ${key} in env, which the test does not list`)
   }
 
-  // 7. Every tool's test, in exactly one step of the parts.
+  // 7. Every tool's test, in exactly one step of the parts, which runs it
+  // whenever its part runs.
   const partSteps = parts.flatMap((id) => (Array.isArray(jobs[id]?.steps) ? jobs[id].steps : []))
-    .map((each) => (typeof each?.run === "string" ? each.run : ""))
   for (const file of toolTests) {
-    const runs = partSteps.reduce((count, run) => count + names(run, file), 0)
+    const naming = partSteps.map((each) => ({
+      count: typeof each?.run === "string" ? names(each.run, file) : 0,
+      conditional: each?.if !== undefined
+    })).filter(({ count }) => count > 0)
+    const runs = naming.reduce((sum, { count }) => sum + count, 0)
     if (runElsewhere.has(file)) {
       if (runs > 0) found.push(`tool tests: ${file} runs in ${runElsewhere.get(file)}, and in a part as well`)
     } else if (runs !== 1) {
       found.push(`tool tests: ${file} is named ${runs} times in the parts' steps, not once`)
+    } else if (naming[0].conditional) {
+      found.push(`tool tests: ${file} is run by a step with an if, which can skip it`)
     }
   }
   for (const file of runElsewhere.keys()) {
@@ -473,6 +483,18 @@ const edits = [
     name: "a tool's test run twice in one step",
     from: "      - run: bash infra/release/test-check-draft.sh\n",
     to: "      - run: bash infra/release/test-check-draft.sh && bash infra/release/test-check-draft.sh\n",
+    problem: "tool tests"
+  },
+  {
+    name: "a tool's test skipped by a condition",
+    from: "      - run: python3 -B browser/tools/test-browser-inputs.py\n",
+    to: "      - if: github.event_name == 'push'\n        run: python3 -B browser/tools/test-browser-inputs.py\n",
+    problem: "tool tests"
+  },
+  {
+    name: "a tool's test in a shell comment",
+    from: "      - run: bash infra/ci-runner/test-find-browsers.sh\n",
+    to: "      - run: |\n          true\n          # bash infra/ci-runner/test-find-browsers.sh\n",
     problem: "tool tests"
   },
   {

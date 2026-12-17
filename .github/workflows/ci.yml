@@ -26,10 +26,9 @@ concurrency:
 # the whole: the static checks and the tools' tests, which took 23 to 25
 # minutes one after another in one part, are split by where that time went,
 # so that none of their four parts takes more than about 8. Every part runs
-# on our own runners while the repository is private, so each runs under the
-# same condition: never for a pull request from a fork, whose code must not
-# run there, and never for a draft, which would hold a runner for pushes yet
-# to come. Each part starts from its own checkout, cleans what earlier jobs
+# on our own runners, so each runs under the same condition: never for a pull
+# request from a fork, whose code must not run there, and never for a draft,
+# which would hold a runner for pushes yet to come. Each part starts from its own checkout, cleans what earlier jobs
 # left in its runner, and installs the workspace.
 # test-ci-workflow.mjs holds the parts and check to these rules.
 jobs:
@@ -84,9 +83,9 @@ jobs:
 
   # The Python SDK's checks and the packages', packed as they are published.
   # This part and the two tools' parts below run no wrapped step, so they
-  # take none of the server's turns: each step is one process at a time, a
-  # CPU or so, where a turn stands for a suite's twelve. Without a wait for
-  # turns, 30 minutes bound them.
+  # take none of the server's turns: their steps, timed one after another,
+  # used 1 to 1.5 CPUs on average, where a turn stands for a suite's twelve.
+  # Without a wait for turns, 30 minutes bound them.
   packages:
     name: the packages' checks
     if: >-
