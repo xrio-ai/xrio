@@ -800,6 +800,74 @@ export const productsUnderBareNotice = `<!DOCTYPE html><html><head><title>Harbor
 ${[...privacyNotice, ...cookieDetails].join(" ")} <button>Accept all</button></div>
 </body></html>`
 
+/** A control of a carousel, a button whose only label is its icon's title. */
+const carouselControl = (label: string) =>
+  `<div><button><span><svg aria-label="${label}" role="img"><title>${label}</title></svg></span></button></div>`
+
+/** The names of the deals a store's front page shows, each only as its image's `alt` text. */
+export const storeDeals = [
+  "Linen duvet cover and sham set in oat",
+  "Glass air fryer with a six quart basket",
+  "Slat wall panels in natural oak, eight pack",
+  "Tumbler and rocks glass set of twenty-four"
+] as const
+
+/**
+ * A store's front page, as `content` below its header: inside the page's
+ * wrapper, a block whose id names a header, which Readability's first pass
+ * drops as unlikely to be content, around the `<header>`, which holds a
+ * `<nav>` whose one menu button opens a menu, and a sale link.
+ */
+const underStoreHeader = (content: string) =>
+  `<!DOCTYPE html><html><head><title>Fernhouse - Furniture and Decor</title></head><body>` +
+  `<div class="theme"><div class="theme inner"><div id="header-experience"><header id="store-nav"><div><nav>` +
+  `<div><div><ul aria-label="Departments"><li><div><button aria-expanded="false">` +
+  `<span>Open Holiday Menu Dropdown</span></button></div></li></ul></div></div></nav><div><div><div><div>` +
+  `<a href="/gift-cards"><span><span>LAST-MINUTE GIFTING: FERNHOUSE GIFT CARDS</span></span></a>` +
+  `</div></div></div></div></div></header></div><div><div><div>${content}</div></div></div></div></div></body></html>`
+
+/**
+ * A store's front page that has drawn little more than its top: below its
+ * header (`underStoreHeader`), a carousel whose shown slide is an image link
+ * with its controls, and four deal tiles whose names are only in their
+ * images' `alt` text (`storeDeals`). No block below the header holds a
+ * paragraph, so Readability's last try, which no longer drops the block
+ * named for the header, keeps the header's sale link and the images, and
+ * every character the pick shows is the header's.
+ */
+export const storeFrontUnderItsHeader = underStoreHeader(
+  `<section aria-label="Image Carousel" aria-roledescription="carousel">${carouselControl("Previous Slide")}${
+    carouselControl("Next Slide")
+  }<div><ul><li role="group" aria-roledescription="slide" aria-hidden="false"><div><a href="/deals">` +
+    `<img src="/hero.jpg" alt="Holiday deal week, up to 70% off"></a>${carouselControl("Pause")}</div></li>` +
+    `<li role="group" aria-roledescription="slide" aria-hidden="true"><a href="/trees">Shop the tree market</a></li>` +
+    `</ul></div></section><div>${
+      storeDeals.map((name, index) => `<div><a href="/p/${index}"><img src="/p/${index}.jpg" alt="${name}"></a></div>`)
+        .join("")
+    }</div>`
+)
+
+/**
+ * The same store's page with a short note below its header
+ * (`underStoreHeader`): Readability's pick keeps the header's sale link
+ * beside the note, which shows more text than the link.
+ */
+export const shortNoteUnderStoreHeader = underStoreHeader(
+  `<div><h2>Holiday hours</h2><p>Our showrooms open at nine and close at six through the holidays.</p></div>`
+)
+
+/**
+ * A guide inside `open` and `close`, a layout that also holds the site's
+ * menu, as a page can wrap its whole layout in a `<nav>` or a `<header>`;
+ * its main heading inside `main` and `mainEnd`.
+ */
+export const guideInsideLayout = (open: string, close: string, main: string, mainEnd: string) =>
+  `<!DOCTYPE html><html><head><title>Linen care</title></head><body>
+${open}<div><a href="/">Home</a> <a href="/shop">Shop</a> <a href="/care">Care</a></div>
+${main}<h1>Caring for linen</h1><p>Wash linen cool and dry it flat, and it softens with every wash.</p>
+<p>Iron it damp, on the reverse, or hang it to let the creases fall out on their own.</p>${mainEnd}${close}
+</body></html>`
+
 // A shop's frame around every page: its skip link, its search box with a long list of departments, its account
 // links, its menu of categories, and a footer of many links.
 const shopHeader = `<header id="masthead">
