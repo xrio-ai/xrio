@@ -1483,6 +1483,78 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isBelow(captchaAttemptTookMs(result.notes[1], 2), drawnCaptchaWaitMs)
         }))
 
+      it.effect("still waits on a later drawn CAPTCHA in a diagnosis when the earlier one went in place during its wait", () =>
+        Effect.gen(function*() {
+          // The first visit draws a CAPTCHA that goes by itself during the wait, in place, onto a page with no
+          // words, which the rules leave for a new Session; the second draws one that never goes; the third gets
+          // the site's own page.
+          const drawnCaptchaWaitMs = 3_000
+          const { origin, visits } = yield* blockedFirst(
+            passingCaptchaOverNothing(Math.round(1_000 * timeScale)),
+            drawnCaptchaPage
+          )
+          const result = yield* fetcherDiagnose(`${origin}/`, {}, {
+            timeoutMs: 40_000 * timeScale,
+            retryRules: { waitMs: 20_000, drawnCaptchaWaitMs }
+          })
+          assert.deepStrictEqual([result.status, result.verdict, visits()], [200, "ok", 3])
+          assert.match(result.notes[0] ?? "", /^attempt 1 ended empty after \d+ ms; the Retry Rules took new-session$/)
+          // The second attempt's CAPTCHA is the first whose wait could expire, so it is waited on in full.
+          assert.isAtLeast(captchaAttemptTookMs(result.notes[1], 2), drawnCaptchaWaitMs)
+        }))
+
+      it.effect("gives a diagnosis's last attempt no more time on a drawn CAPTCHA once a wait on one has expired", () =>
+        Effect.gen(function*() {
+          // Both visits draw a CAPTCHA that never goes, and the diagnosis looks for a selector neither page has,
+          // for longer than the request's whole wait.
+          const { origin, visits } = yield* blockedFirst(drawnCaptchaPage, drawnCaptchaPage)
+          const drawnCaptchaWaitMs = 2_000
+          const assertionTimeoutMs = 30_000
+          const took = yield* Stopwatch.start
+          const result = yield* fetcherDiagnose(`${origin}/`, { selector: "#never-drawn", assertionTimeoutMs }, {
+            timeoutMs: 60_000 * timeScale,
+            retryRules: { maxAttempts: 2, waitMs: 20_000, drawnCaptchaWaitMs }
+          })
+          assert.deepStrictEqual([result.verdict, visits()], ["captcha", 2])
+          // The first attempt's wait, and the second attempt judged at once, well short of the assertion's time.
+          assert.isBelow(yield* took, drawnCaptchaWaitMs + 10_000 * timeScale)
+        }))
+
+      it.effect("logs no negative time for a wait on a drawn CAPTCHA skipped past the page's time", () =>
+        Effect.gen(function*() {
+          // Both visits draw a CAPTCHA that never goes; the second's load waits on a picture the site never sends,
+          // so a diagnosis reads that page only once the request's time has run out.
+          let visited = 0
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/held.png") return
+            if (incoming.url !== "/") {
+              response.writeHead(404).end()
+              return
+            }
+            visited++
+            const held = visited === 2 ? "<img src=\"/held.png\" width=\"10\" height=\"10\">" : ""
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              page(
+                `<h1>Rivers</h1><p>${paragraph}</p>${held}` +
+                  "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>"
+              )
+            )
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const diagnosed = yield* waitsOf(() =>
+            Effect.exit(fetcherDiagnose(`${origin}/`, { loadTimeoutMs: 60_000 }, {
+              timeoutMs: 10_000 * timeScale,
+              retryRules: { waitMs: 20_000, drawnCaptchaWaitMs: 2_000 }
+            }))
+          )
+          assert.strictEqual(visited, 2)
+          assert.deepStrictEqual(
+            diagnosed.skipped.map(({ attempt, drawn, verdict }) => ({ attempt, drawn, verdict })),
+            [{ attempt: 2, drawn: true, verdict: "captcha" }]
+          )
+          assert.strictEqual(diagnosed.skipped[0]?.["skippedMs"], 0)
+        }))
+
       it.effect("waits `waitMs` on a block that draws no CAPTCHA, not `drawnCaptchaWaitMs`", () =>
         Effect.gen(function*() {
           // On the first visit to a site, a refusal that names a CAPTCHA it does not draw, or a refusal that
