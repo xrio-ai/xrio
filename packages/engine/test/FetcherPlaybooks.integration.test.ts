@@ -481,6 +481,25 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         })
       }))
 
+    it.effect("escalates a page http reads as a failure to headless under the default rules, where Sessions go Direct", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const { received } = yield* LocalSite
+        const local = Site.Site.make("127.0.0.1")
+        const sent = () => received.filter(({ line }) => line.startsWith("GET /question-written-by-script ")).length
+        yield* playbooks.reset(local)
+        const before = sent()
+        // Sessions go Direct here, so the rule's new exit cannot run, and the page escalates at once.
+        const { data, meta } = yield* fetchPath("/question-written-by-script", { httpInAuto: true })
+        assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts, sent() - before], ["headless", "ok", 2, 2])
+        assert.include(data.markdown ?? "", "flow into the Black Sea")
+        assert.deepStrictEqual((yield* playbooks.show(local)).modes, {
+          http: { attempts: 1, succeeded: 0, successRate: 0 },
+          headless: { attempts: 1, succeeded: 1, successRate: 1 }
+        })
+        yield* playbooks.reset(local)
+      }))
+
     it.effect("escalates a refused page to headless in a new Session, after a new Session in http by default", () =>
       Effect.gen(function*() {
         // A rule that escalates at once: a new Session, which never had the refusal's cookie.

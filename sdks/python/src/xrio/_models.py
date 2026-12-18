@@ -372,7 +372,9 @@ class RetryRules(_Request):
     empty: list[RetryAction] | None = None
     """The steps after a page with no content: ``escalate``, ``wait``, ``new-session`` by default."""
     error: list[RetryActionWithoutWait] | None = None
-    """The steps after a page that could not be loaded: ``new-exit`` by default."""
+    """The steps after a page that could not be loaded: ``new-exit``, ``escalate`` by default. Under this default, a
+    page in ``http`` escalates once it fails again on a new exit, or at once where Sessions go Direct; in a browser
+    mode it takes new exits alone."""
     timeout: list[RetryActionWithoutWait] | None = None
     """The steps after a page that did not answer in time: ``new-exit`` by default."""
 

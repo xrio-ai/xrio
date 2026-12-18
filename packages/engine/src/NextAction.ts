@@ -30,15 +30,30 @@ export interface Situation {
   readonly takenInMode: ReadonlySet<RetryAction>
 }
 
-/** The default `empty` rule, as the contract gives it. */
-const defaultEmptyRule = new RetryRules({}).empty
+/** The default rules, as the contract gives them. */
+const defaultRules = new RetryRules({})
 
 /** The rule the default `empty` rule is in `http` (see `next`). */
 const escalateAlone: ReadonlyArray<RetryAction> = ["escalate"]
 
-/** Whether `rule` is the default `empty` rule, the same actions in the same order. */
-const isDefaultEmptyRule = (rule: ReadonlyArray<RetryAction>) =>
-  rule.length === defaultEmptyRule.length && rule.every((action, index) => action === defaultEmptyRule[index])
+/** The rule the default `error` rule is in a browser Mode (see `next`): its actions but `escalate`. */
+const errorRuleInBrowser: ReadonlyArray<RetryAction> = defaultRules.error.filter((action) => action !== "escalate")
+
+/** Whether `rule` is `other`, the same actions in the same order. */
+const isSameRule = (rule: ReadonlyArray<RetryAction>, other: ReadonlyArray<RetryAction>) =>
+  rule.length === other.length && rule.every((action, index) => action === other[index])
+
+/**
+ * The rule `next` follows for a page whose Verdict is `verdict`, in `mode`:
+ * the request's own, but for two defaults the Engine reads by Mode, whether
+ * a request leaves them out or gives them (see `next`).
+ */
+const ruleFor = (rules: RetryRules, verdict: Exclude<Verdict, "ok">, mode: ResolvedMode): ReadonlyArray<RetryAction> =>
+  verdict === "empty" && mode === "http" && isSameRule(rules.empty, defaultRules.empty)
+    ? escalateAlone
+    : verdict === "error" && mode !== "http" && isSameRule(rules.error, defaultRules.error)
+    ? errorRuleInBrowser
+    : rules[verdict]
 
 /**
  * Whether `action` can run after a page whose Verdict is `verdict`, in
@@ -91,6 +106,20 @@ const canRun = (action: RetryAction, verdict: Verdict, situation: Situation): bo
  * Engine's policy is to give such a page to a browser rather than ask its
  * Site again for it in `http`. A request's own `empty` rule, any other, is
  * followed in `http` as it orders.
+ *
+ * The default `error` rule, `new-exit` then `escalate`, escalates only from
+ * `http`: in a browser Mode, whether a request leaves it out or gives it, it
+ * takes `new-exit` alone. A page that a browser loads and that says it
+ * failed has run its scripts, as it would in the other browser Mode, so the
+ * Engine takes it that another browser would show it the same, while a page
+ * read in `http`, which runs none, may say it failed where a browser shows
+ * the page. In `http`, the rule takes one new exit first, since a page that
+ * could not be loaded, or a site that failed for one exit, is most often
+ * cured by another, at the cost of one more request in `http`, and then
+ * escalates, since an earlier attempt in the Mode took `new-exit`. Where
+ * Sessions go Direct, which have no other exit, it escalates at once. A
+ * request's own `error` rule, any other, is followed in every Mode as it
+ * orders.
  */
 export const next = (
   rules: RetryRules,
@@ -99,9 +128,7 @@ export const next = (
   situation: Situation
 ): RetryAction | undefined => {
   if (verdict === "ok") return undefined
-  const rule = verdict === "empty" && situation.mode === "http" && isDefaultEmptyRule(rules.empty)
-    ? escalateAlone
-    : rules[verdict]
+  const rule = ruleFor(rules, verdict, situation.mode)
   const escalation = canRun("escalate", verdict, situation) ? rule.indexOf("escalate") : -1
   return rule.find((action, index) =>
     !taken.has(action) && canRun(action, verdict, situation)

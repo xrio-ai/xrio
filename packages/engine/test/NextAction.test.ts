@@ -124,8 +124,40 @@ describe("NextAction.next", () => {
       "new-session"
     )
     assert.strictEqual(
-      NextAction.next(defaults, "error", new Set(), throughProxy(2, false, true, new Set(["new-exit"]))),
+      NextAction.next(defaults, "error", new Set(), throughProxy(2, false, true, new Set(["new-exit"]), "headless")),
       "new-exit"
+    )
+  })
+
+  it("escalates an error page from http after one new exit under the default rule, and at once where Sessions go Direct", () => {
+    // The first attempt in http takes a new exit, as the rule orders.
+    assert.strictEqual(NextAction.next(defaults, "error", new Set(), throughProxy(3, false, true)), "new-exit")
+    // Its page failed again on the new exit: the rule passes over `new-exit` to `escalate`.
+    const afterNewExit = throughProxy(2, false, true, new Set(["new-exit"]))
+    assert.strictEqual(NextAction.next(defaults, "error", new Set(), afterNewExit), "escalate")
+    // Sessions that go Direct have no other exit, so the page escalates at once.
+    const direct = { ...throughProxy(3, false, true), direct: true }
+    assert.strictEqual(NextAction.next(defaults, "error", new Set(), direct), "escalate")
+    // A request that names http cannot escalate, so it takes new exits there as long as it has attempts.
+    assert.strictEqual(
+      NextAction.next(defaults, "error", new Set(), throughProxy(2, false, false, new Set(["new-exit"]))),
+      "new-exit"
+    )
+  })
+
+  it("takes new exits alone after an error page in a browser Mode under the default rule, left out or given", () => {
+    const given = new RetryRules({ error: ["new-exit", "escalate"] })
+    for (const rules of [defaults, given]) {
+      const afterNewExit = throughProxy(2, false, true, new Set(["new-exit"]), "headless")
+      assert.strictEqual(NextAction.next(rules, "error", new Set(), afterNewExit), "new-exit")
+      const direct = { ...throughProxy(3, false, true, new Set(), "headless"), direct: true }
+      assert.isUndefined(NextAction.next(rules, "error", new Set(), direct))
+    }
+    // A request's own rule escalates as it orders, from headless to headed too.
+    const own = new RetryRules({ error: ["escalate", "new-exit"] })
+    assert.strictEqual(
+      NextAction.next(own, "error", new Set(), throughProxy(3, false, true, new Set(), "headless")),
+      "escalate"
     )
   })
 

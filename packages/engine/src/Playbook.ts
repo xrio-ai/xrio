@@ -168,7 +168,8 @@ const defaultForgetAfterMs = 30 * 24 * 60 * 60 * 1_000
 // comes to serve `http` is learned within a few hundred requests, rarely
 // enough that a Site that does not costs one or two more requests in 20, as
 // a probe that falls short escalates to `headless` at once, or after one
-// new Session in `http` for a refusal, as the default rules order.
+// new Session in `http` for a refusal, or one new exit there for an
+// `error`, as the default rules order.
 const defaultProbeShare = 1 / 20
 
 /** How the Playbooks learn and forget. */

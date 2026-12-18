@@ -13,7 +13,8 @@ import { described } from "./Field.ts"
  *   never on a page in `http` Mode, which runs no script.
  * - `escalate`: try again in the next Mode, from `http` to `headless`, or
  *   from `headless` to `headed`; an `empty` page it moves from `http` to
- *   `headless` alone (see `RetryRules.empty`). From `http`, the page goes on
+ *   `headless` alone (see `RetryRules.empty`), and so does the default
+ *   `error` rule (see `RetryRules.error`). From `http`, the page goes on
  *   in the same Session, whose cookies it keeps, unless the page was a
  *   block, when the attempt takes a new Session, as `new-session` does. A
  *   headed browser is one of its own, so `headed` always takes a new
@@ -259,13 +260,23 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
   empty: rule(RetryAction, ["escalate", "wait", "new-session"], "empty, a page with no content"),
   /**
    * A page that could not be loaded, or one served as a success that says
-   * only that it failed: by default `new-exit`, since another exit may reach
-   * a site that failed for this one. A page the browser failed, as when its
-   * renderer crashed, is no `error` of the page's: it is loaded again in a
-   * new Session whatever the rules say, but for a refused page asked for
+   * only that it failed: by default `new-exit`, `escalate`. It takes a new
+   * exit first, since another exit may reach a site that failed for this
+   * one, at the cost of one more request in the same Mode. It then
+   * escalates from `http`, which runs no script, where a page may say it
+   * failed that a browser shows: under this default, a page in `http` that
+   * fails again on its new exit, or at once where Sessions go Direct and
+   * have no other exit, moves to `headless`. `escalate` runs after an
+   * `error` page under this default only from `http`: in a browser Mode,
+   * where the page has run its scripts as it would in the other, this
+   * default takes `new-exit` alone, as the Engine's policy, whether a
+   * request leaves it out or gives it; a request's own rule, any other, is
+   * followed in every Mode as it orders. A page the browser failed, as when
+   * its renderer crashed, is no `error` of the page's: it is loaded again in
+   * a new Session whatever the rules say, but for a refused page asked for
    * whose drawing it failed, which stays refused (see `RetryRules`).
    */
-  error: rule(ActionWithoutWait, ["new-exit"], "error, a page that could not be loaded"),
+  error: rule(ActionWithoutWait, ["new-exit", "escalate"], "error, a page that could not be loaded"),
   /** A page that did not answer in time: by default `new-exit`. */
   timeout: rule(ActionWithoutWait, ["new-exit"], "timeout, a page that did not answer in time")
 }) {}

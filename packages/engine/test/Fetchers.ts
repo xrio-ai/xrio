@@ -529,6 +529,15 @@ export const site = makeTextSite({
       )
     ])
   ),
+  // A question page whose HTML as sent says only that something went wrong,
+  // which its script replaces with the question and its answer: http Mode,
+  // running no script, reads it as `error`, and a browser shows the page.
+  "/question-written-by-script": html(
+    200,
+    page(
+      `<div id="root"><h1>Something went wrong</h1><p>Please reload the page.</p></div><script>document.getElementById("root").innerHTML = "<article><h1>Which rivers of Europe flow into the Black Sea?</h1><p>${paragraph}</p></article>"</script>`
+    )
+  ),
   // Read only by the test of the cache, which counts its requests.
   "/cached": html(200, page(`<article><h1>Kept</h1><p>${paragraph}</p></article>`)),
   // A refusal without a body, which the Fetch does not wait on.

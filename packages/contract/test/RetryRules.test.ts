@@ -12,7 +12,7 @@ const defaults: Readonly<Record<string, unknown>> = {
   blocked: ["wait", "new-session", "escalate", "switch-source"],
   captcha: ["wait", "new-session", "escalate"],
   empty: ["escalate", "wait", "new-session"],
-  error: ["new-exit"],
+  error: ["new-exit", "escalate"],
   timeout: ["new-exit"]
 }
 
