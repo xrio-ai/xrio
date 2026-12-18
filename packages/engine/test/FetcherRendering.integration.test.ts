@@ -96,6 +96,25 @@ const pictureMs = 1_500
 const shellDataMs = 1_000
 
 /**
+ * How long after its load `/limited-then-blank-shell` goes on to
+ * `/blank-shell`: about when its navigation settles, its network quiet half
+ * a second after its load, so that the attempt's first read can land on the
+ * app before it has loaded.
+ */
+const limitedLeavesMs = 500
+
+/** How long after it begins `/blank-shell` draws its frame: past the attempt's first read of it, blank. */
+const blankShellFrameMs = 500 * timeScale
+
+/**
+ * How long the site takes to answer the picture that holds `/blank-shell`'s
+ * load: past the Retry Rules' wait for content's read of its frame, read
+ * every quarter of a second, and, with `shellDataMs`, within the 5 seconds
+ * the attempt waits at most from that read for its network to go idle.
+ */
+const blankShellPictureMs = blankShellFrameMs + 1_500
+
+/**
  * How long the site takes to begin the answer of `/silent-body`'s request,
  * whose body it then holds open with no more data: past that page's network
  * going quiet, so that the attempt waits on it.
@@ -231,6 +250,11 @@ const frameLater = (then: string) =>
  * load, and then goes on to `/shell-app`, which shows its frame in its own
  * document, holds its load on a picture the site answers `pictureMs` later,
  * and asks for its data, answered `shellDataMs` later, once it has loaded;
+ * `/limited-then-blank-shell` is a refusal that goes on `limitedLeavesMs`
+ * after its load to `/blank-shell`, which is blank as it begins, holds its
+ * load on a picture the site answers `blankShellPictureMs` later, draws its
+ * frame `blankShellFrameMs` after it begins, and asks for its data, answered
+ * `shellDataMs` later, once it has loaded;
  * and `/fills-then-refused` is blank until it draws its
  * frame `goMs` after its load, holding a request the site never answers, and
  * goes on `refuseMs` later to `/refused-then-clears`, a refusal that goes on
@@ -342,6 +366,22 @@ const makeAppSite = Effect.gen(function*() {
       )
     } else if (pathname === "/slow-picture") {
       setTimeout(() => response.writeHead(404).end(), pictureMs)
+    } else if (pathname === "/limited-then-blank-shell") {
+      answer(
+        `<h1>Too many requests</h1><script>addEventListener("load", () => setTimeout(() => location.replace("/blank-shell"), ${limitedLeavesMs}))</script>`,
+        "",
+        429
+      )
+    } else if (pathname === "/blank-shell") {
+      answer(
+        `<img src="/later-picture" alt=""><script>setTimeout(() => { document.body.insertAdjacentHTML("afterbegin", ${
+          JSON.stringify(`${sideBox}<main id="main"></main>`)
+        }); document.title = "Loading" }, ${blankShellFrameMs}); addEventListener("load", () => { ${
+          appScript("/shell-data")
+        } })</script>`
+      )
+    } else if (pathname === "/later-picture") {
+      setTimeout(() => response.writeHead(404).end(), blankShellPictureMs)
     } else if (pathname === "/fills-then-refused") {
       answer(
         `<script>${
@@ -735,6 +775,33 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.strictEqual(data.metadata?.title, "Rivers of Europe")
             assert.include(data.markdown ?? "", "old stone bridges. The river runs")
             assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true])
+          }),
+        { timeout: 120_000 * timeScale }
+      )
+
+      it.effect(
+        "settles and waits on the network of an app a refusal goes on to once quiet, though the Retry Rules' wait for its content read its frame before it loaded",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta }, ruleWaits } = yield* fetchTimed(
+              `${origin}/limited-then-blank-shell`,
+              { timeoutMs: 60_000 * timeScale }
+            )
+            // The attempt's first read lands on the app, blank, only when the app begins after the navigation has
+            // settled on the refusal and before that read, which no run can choose. Then the wait for its content
+            // reads its frame before it has loaded, in the same document, the case this one is for. Otherwise the
+            // read finds the refusal, and the Retry Rules' wait on it gives the app its time to settle, which reads
+            // it whole as well. The unit test of `settlesFirst` holds the case every run.
+            const waits = ruleWaits.map(({ outcome, verdict }) => [verdict, outcome])
+            assert.oneOf(JSON.stringify(waits), [
+              JSON.stringify([["empty", "cleared"]]),
+              JSON.stringify([["blocked", "cleared"]])
+            ])
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe", JSON.stringify(waits))
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(waits))
           }),
         { timeout: 120_000 * timeScale }
       )
