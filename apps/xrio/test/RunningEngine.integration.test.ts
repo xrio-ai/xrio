@@ -323,11 +323,12 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
     () =>
       Effect.gen(function*() {
         const { stateDirectory, note, run } = yield* placesWithEngine
+        // Each at the level that writes no warning: the line is the command's own, written whatever the level. And
+        // at another level than the older Engine's, so that the replacement's level is the one passed on to it.
         const commands: ReadonlyArray<readonly [ReadonlyArray<string>, number]> = [
-          // At the level that writes no warning: the line is the command's own, written whatever the level.
           [["job", "show", noBatch, "--log-level", "error"], exitCodes.not_found],
           // Its standard input ended at once, after which it exits 0, once it has found its Engine.
-          [["mcp", "--log-level", "debug"], 0]
+          [["mcp", "--log-level", "error"], 0]
         ]
         for (const [command, code] of commands) {
           // An Engine of the older release, which a command of that release starts in the background.
