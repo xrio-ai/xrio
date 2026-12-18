@@ -38,7 +38,10 @@ export interface MainContent {
    * header, menus and side panels, with its footer, as on a store's front
    * page that has drawn little more than its top, where Readability can take
    * the header for the page's content when nothing below it holds a
-   * paragraph.
+   * paragraph; while the page shows text it leaves out. A page that shows
+   * nothing but its menu, as one that marks the rest `aria-hidden="true"`,
+   * has its menu for content, and the whole page would add only what it
+   * hides.
    */
   readonly fromFrame: boolean
   /**
@@ -561,11 +564,11 @@ const markElements = (
  * `frameMark`, every element outside its main regions (`mainRegionsOf`) and
  * around none of them with `outsideMainMark`, and the text each such `<div>`
  * holds itself with `frameTextMark` or `outsideMainTextMark`
- * (`markElements`), each read as the page is now. Returns whether the page
- * has a main region.
+ * (`markElements`), each read as the page is now, which shows `pageLength`
+ * characters of text (`partLengthOf`). Returns whether the page has a main
+ * region.
  */
-const markParts = (document: Document): boolean => {
-  const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
+const markParts = (document: Document, pageLength: number): boolean => {
   const elements = [...document.querySelectorAll("*")]
   const mains = mainRegionsOf(elements)
   markText(document, elements.filter((element) => isDialog(element) && isShownDialog(element)), dialogTextMark)
@@ -787,7 +790,8 @@ export const mainContentOf = (
   const shownBehind = showBehindModal(document)
   const modalLength = removeModals(document)
   removeUnseenToReadability(document)
-  const hasMain = markParts(document)
+  const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
+  const hasMain = markParts(document, pageLength)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
   if (content === null || content === undefined || !isElement(content)) return undefined
@@ -802,7 +806,7 @@ export const mainContentOf = (
     title: title === "" ? undefined : title,
     fromDialog,
     fromFooter: mostlyFooter,
-    fromFrame: mostlyFrame,
+    fromFrame: mostlyFrame && partLengthOf(content) < pageLength,
     outsideMain: hasMain && mostlyOutsideMain
   }
 }
