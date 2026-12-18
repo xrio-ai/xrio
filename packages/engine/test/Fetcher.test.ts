@@ -98,6 +98,7 @@ import {
   screenshotRefusal,
   screenshotRefused,
   screenshotTooLong,
+  settlesFirst,
   TextTooLong,
   unreadRefusal,
   verdictOf,
@@ -1830,6 +1831,25 @@ describe("waitsForIdle", () => {
     assert.isFalse(waitsForIdle(idle, new Set(["L1"]), true))
     // Still loading, it is first given its time to settle, as any page the wait for content goes on to is.
     assert.isFalse(waitsForIdle({ ...idle, navigation: { ...idle.navigation, networkQuiet: false } }, new Set(), true))
+  })
+})
+
+describe("settlesFirst", () => {
+  /** A page judged `ok` that has not loaded yet, as a picture holds its load. */
+  const loading = { verdict: "ok" as const, navigation: { loaded: false, networkQuiet: false } }
+
+  it("settles a page the Retry Rules' wait for content read blank and then drew in place before its load", () => {
+    // The same document, read `empty` and then `ok`, before it had loaded: its data may come only after its load.
+    assert.isTrue(settlesFirst(loading, false, true))
+    // One the wait went on to.
+    assert.isTrue(settlesFirst(loading, true, false))
+  })
+
+  it("leaves a page read once it had settled, one of another Verdict, and one that wait did not end on drawn", () => {
+    assert.isFalse(settlesFirst({ ...loading, navigation: { loaded: true, networkQuiet: true } }, false, true))
+    assert.isFalse(settlesFirst({ ...loading, verdict: "empty" }, false, true))
+    assert.isFalse(settlesFirst({ ...loading, verdict: "blocked" }, true, true))
+    assert.isFalse(settlesFirst(loading, false, false))
   })
 })
 
