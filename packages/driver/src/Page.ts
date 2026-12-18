@@ -24,6 +24,7 @@ import { checkedFrom } from "./Framing.ts"
 import type { DOM, Fetch, IO, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
 import { nowMs, sleepUntil } from "./HandClock.ts"
 import * as Png from "./Png.ts"
+import * as RequestCount from "./RequestCount.ts"
 import { releaseOnFailure } from "./Scopes.ts"
 import { setUpCommand, type Targets } from "./Targets.ts"
 import * as WholePage from "./WholePage.ts"
@@ -533,10 +534,18 @@ type NavigationEvent = EventMessage<(typeof navigationEvents)[number]>
  */
 const frameLoaders = 8
 
+/**
+ * How many of the main frame's latest documents the document snapshot counts
+ * the requests of: the current one, and those a navigation under way or just
+ * committed names, whose requests start before a read of the frame names them.
+ */
+const countedDocuments = 4
+
 /** The events the document snapshot takes. */
 const observedEvents = [
   ...navigationEvents,
   "Network.requestWillBeSent",
+  "Network.dataReceived",
   "Network.loadingFinished",
   "Network.loadingFailed",
   "Page.frameRequestedNavigation",
@@ -2198,21 +2207,29 @@ const watchDocument = (page: Page) =>
     }
     const documentRequests = new Map<Network.RequestId, Network.LoaderId>()
     const failures = new Map<Network.LoaderId, string>()
-    // Chrome says once a document that its network has gone idle (`networkIdle`), and never again, though the page
-    // asks for more after it, as a check that clears in place and starts its app does. So, from when it says so,
-    // the main frame's requests of that document are tracked here as the page's network reports them: those in
-    // flight, and when the last of them ended, none ending since it said so. Times on the connection's monotonic
-    // clock, read as each event is taken.
+    // The main frame's http(s) requests of each of its latest `countedDocuments` documents, by the document, counted
+    // as the page's network reports them (`RequestCount`), so that a document's network reads as idle by the count's
+    // rules rather than Chrome's `networkIdle`, which counts a body never read, or a ping never answered, in flight
+    // for good, and is said once a document, though the page asks for more after it. Times on the connection's
+    // monotonic clock, read as each event is taken.
     const clock = yield* Clock.Clock
-    let sinceIdle: {
-      readonly loaderId: Network.LoaderId
-      readonly inFlight: Set<Network.RequestId>
-      quietSince: bigint | undefined
-    } | undefined
-    const ended = (requestId: Network.RequestId) => {
-      if (sinceIdle?.inFlight.delete(requestId) === true && sinceIdle.inFlight.size === 0) {
-        sinceIdle.quietSince = clock.monotonicTimeNanosUnsafe()
+    const monotonicMs = () => Number(clock.monotonicTimeNanosUnsafe()) / 1_000_000
+    const counts = new Map<Network.LoaderId, RequestCount.RequestCount>()
+    const counted = (loaderId: Network.LoaderId) => {
+      const known = counts.get(loaderId)
+      if (known !== undefined) return known
+      const count = RequestCount.make()
+      counts.set(loaderId, count)
+      for (const oldest of counts.keys()) {
+        if (counts.size <= countedDocuments) break
+        counts.delete(oldest)
       }
+      return count
+    }
+    // A request's events after it was sent name only the request, which is one document's at most.
+    const ended = (requestId: Network.RequestId) => {
+      const at = monotonicMs()
+      for (const count of counts.values()) count.ended(requestId, at)
     }
     // The document responses of each of the page's frames below the main one
     // that the page's network reports, by the frame, until it goes, and by
@@ -2244,16 +2261,26 @@ const watchDocument = (page: Page) =>
         commits++
       }
       if (item.method === "Network.requestWillBeSent") {
-        if (item.params.type === "Document" && item.params.frameId === frame.id) {
-          documentRequests.set(item.params.requestId, item.params.loaderId)
-        } else if (item.params.frameId === frame.id && item.params.loaderId === sinceIdle?.loaderId) {
-          sinceIdle.inFlight.add(item.params.requestId)
+        const { frameId, loaderId, request, requestId, type } = item.params
+        if (type === "Document" && frameId === frame.id) documentRequests.set(requestId, loaderId)
+        // A WebSocket's handshake is no request the page waits on, and a data or blob URL none of the network's.
+        if (frameId === frame.id && type !== "WebSocket" && /^https?:/i.test(request.url)) {
+          counted(loaderId).sent(requestId, request.method, monotonicMs())
         }
+        return
+      }
+      if (item.method === "Network.dataReceived") {
+        const at = monotonicMs()
+        for (const count of counts.values()) count.heard(item.params.requestId, at)
         return
       }
       if (item.method === "Network.loadingFinished") {
         ended(item.params.requestId)
         return
+      }
+      if (item.method === "Network.responseReceived") {
+        const at = monotonicMs()
+        for (const count of counts.values()) count.heard(item.params.requestId, at)
       }
       // A frame swapped into another process, as one that goes to another site is, stays the page's.
       if (item.method === "Page.frameDetached") {
@@ -2282,9 +2309,6 @@ const watchDocument = (page: Page) =>
         return
       }
       progress = advance(progress, item)
-      if (progress.lifecycle.has("networkIdle") && sinceIdle?.loaderId !== progress.loaderId) {
-        sinceIdle = { loaderId: progress.loaderId, inFlight: new Set(), quietSince: undefined }
-      }
       if (item.method === "Inspector.targetCrashed") Deferred.doneUnsafe(crash, Exit.void)
     }
     // The early events are taken, and every later one as the connection reads
@@ -2306,15 +2330,6 @@ const watchDocument = (page: Page) =>
     const crashed = Deferred.await(crash).pipe(
       Effect.andThen(Effect.suspend(() => Effect.fail(new PageCrashed({ url: progress.url }))))
     )
-    // Whether the requests `loaderId`'s document has made since Chrome said its network had gone idle have ended, the
-    // last at least `quietFor` ago.
-    const idleSinceChromeSaidSo = (loaderId: Network.LoaderId) => {
-      if (sinceIdle?.loaderId !== loaderId) return true
-      const { inFlight, quietSince } = sinceIdle
-      return inFlight.size === 0 &&
-        (quietSince === undefined ||
-          Duration.isGreaterThanOrEqualTo(Duration.nanos(clock.monotonicTimeNanosUnsafe() - quietSince), quietFor))
-    }
     const snapshot = Effect.fn("Page.documentSnapshot")(function*() {
       // A document's response can come a moment after the frame's answer, as
       // the network reports it apart from the page: give it that moment;
@@ -2363,6 +2378,10 @@ const watchDocument = (page: Page) =>
         currentFrame.unreachableUrl ?? currentFrame.url,
         currentFrame.unreachableUrl !== undefined
       )
+      // A document whose requests the page's network never reported, as one the back-forward cache brings back, has
+      // none in flight.
+      const count = counts.get(reached.loaderId)
+      const now = monotonicMs()
       return {
         ...toNavigation(reached),
         loaderId: reached.loaderId,
@@ -2374,15 +2393,25 @@ const watchDocument = (page: Page) =>
          */
         revision: before,
         /**
-         * Whether the document's network is idle now: none of its requests
-         * in flight for half a second, where `networkQuiet` allows two. A
-         * page an app draws from data it asks for after its load can hold two
-         * such requests open long after it is quiet. Chrome measures it, and
-         * says it once a document; from then on, the document is idle while
-         * none of the requests it has made since is in flight and none has
-         * ended in the last half second, as the page's network reports them.
+         * Whether the document has loaded and its network is idle now: none
+         * of the main frame's http(s) requests it made counted in flight for
+         * half a second, where `networkQuiet` allows two. A page an app draws
+         * from data it asks for after its load can hold two such requests
+         * open long after it is quiet. The driver counts them from the page's
+         * network, as `RequestCount` says: a request stops counting once it
+         * ends, once its response has come and no data has for a second, or,
+         * other than a GET or a HEAD, once it has been open two seconds; so a
+         * body the page never reads, or a ping the site never answers, holds
+         * it no longer, where Chrome counts either in flight for good.
          */
-        networkIdle: reached.lifecycle.has("networkIdle") && idleSinceChromeSaidSo(reached.loaderId),
+        networkIdle: reached.lifecycle.has("load") && (count?.idle(now) ?? true),
+        /**
+         * Whether no GET or HEAD of the document's has counted in flight for
+         * half a second, as `networkIdle` counts them: none of the requests
+         * an app draws its data from is under way, nor about to be followed
+         * by the next of a chain of them.
+         */
+        getsIdle: count?.getsIdle(now) ?? true,
         networkError: failures.get(reached.loaderId),
         /**
          * Whether the page has asked to take the main frame to another

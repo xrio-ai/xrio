@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+/**
+ * The count of a document's requests in flight that tells whether its
+ * network is idle, kept by the driver from the page's Network events rather
+ * than taken from Chrome's `networkIdle`.
+ *
+ * Chrome counts a request in flight until it finishes or fails. A `fetch()`
+ * whose response and first bytes have come, and whose body the page never
+ * reads or the site never ends, never finishes, and neither does a POST the
+ * site never answers, as a ping can be: a page that holds one is never idle
+ * by Chrome's measure, though it has long since drawn what it shows. So a
+ * request also stops counting here once its response has come and no data
+ * for it has come for `silentMs`, or, for a request other than a GET or a
+ * HEAD, once it has been open `sendMs`. A GET or a HEAD still waiting for
+ * its response counts until it has one, however long that takes: an app's
+ * data can come from a chain of such requests, each sent once the one before
+ * it has ended, and the first can take seconds.
+ *
+ * Times are milliseconds on a monotonic clock, given by the caller with each
+ * event and each question, so that the count itself reads no clock.
+ */
+
+/**
+ * How long none of the counted requests must have been in flight for the
+ * network to be idle: Chrome's own measure for `networkIdle`, so that the gap
+ * between one request's end and the next one's start, as when one script
+ * loads another, is not taken for the end.
+ */
+export const quietMs = 500
+
+/**
+ * How long a request whose response has come may go with no data before it
+ * stops counting. A body that is still being sent keeps coming in chunks
+ * well within it; one the page does not read, or the site holds open, goes
+ * silent, and was seen to stay so for 8 to 22 seconds, never ending.
+ */
+export const silentMs = 1_000
+
+/**
+ * How long a request other than a GET or a HEAD counts at most. Pages send
+ * such requests to report what they did, as pings and logging calls, and
+ * draw nothing from their answer, which some sites hold back for good; the
+ * data a page draws comes by GET, which this never cuts.
+ */
+export const sendMs = 2_000
+
+/** A request the count holds, from its being sent until it ends. */
+interface Counted {
+  /** Whether it is a GET or a HEAD, which counts until its response, however late. */
+  readonly gets: boolean
+  readonly sentAt: number
+  /** When its response, or its latest data, came. */
+  heardAt: number | undefined
+}
+
+/**
+ * A document's requests in flight, counted as `RequestCount`'s
+ * documentation says. Every request id it is told of is one of the
+ * document's; an event for an id it does not hold is ignored, so that a
+ * caller can give it every event of the page's network.
+ */
+export interface RequestCount {
+  /** Counts `requestId` as sent with `method` at `at`; a redirect, sent again under the same id, starts it over. */
+  readonly sent: (requestId: string, method: string, at: number) => void
+  /** Notes that `requestId`'s response, or data for it, came at `at`. */
+  readonly heard: (requestId: string, at: number) => void
+  /** Ends `requestId` at `at`, as it finished or failed. */
+  readonly ended: (requestId: string, at: number) => void
+  /** Whether, at `now`, no request has counted for `quietMs`. */
+  readonly idle: (now: number) => boolean
+  /**
+   * Whether, at `now`, no GET or HEAD has counted for `quietMs`: none of the
+   * requests an app draws its data from is under way, nor has one just
+   * ended, after which the next of a chain of them is about to be sent.
+   */
+  readonly getsIdle: (now: number) => boolean
+}
+
+/** When `request` stops counting, though it has not ended: never, for a GET or a HEAD with no response yet. */
+const stopsAt = (request: Counted): number =>
+  Math.min(
+    request.heardAt === undefined ? Infinity : request.heardAt + silentMs,
+    request.gets ? Infinity : request.sentAt + sendMs
+  )
+
+/** Makes the count of a document with no request yet. */
+export const make = (): RequestCount => {
+  const requests = new Map<string, Counted>()
+  // When the last of the requests that ended stopped counting, of all and of the GETs and HEADs.
+  let lastEnded = -Infinity
+  let lastGetEnded = -Infinity
+  // Whether, at `now`, none of the requests `of` takes has counted for `quietMs`.
+  const quiet = (now: number, of: (request: Counted) => boolean, ended: number) => {
+    let lastStop = ended
+    for (const request of requests.values()) {
+      if (!of(request)) continue
+      const stop = stopsAt(request)
+      if (stop > now) return false
+      lastStop = Math.max(lastStop, stop)
+    }
+    return now - lastStop >= quietMs
+  }
+  return {
+    sent: (requestId, method, at) => {
+      requests.set(requestId, { gets: method === "GET" || method === "HEAD", sentAt: at, heardAt: undefined })
+    },
+    heard: (requestId, at) => {
+      const request = requests.get(requestId)
+      if (request !== undefined) request.heardAt = at
+    },
+    ended: (requestId, at) => {
+      const request = requests.get(requestId)
+      if (request === undefined) return
+      requests.delete(requestId)
+      // One that had stopped counting before it ended stopped then.
+      const stop = Math.min(at, stopsAt(request))
+      lastEnded = Math.max(lastEnded, stop)
+      if (request.gets) lastGetEnded = Math.max(lastGetEnded, stop)
+    },
+    idle: (now) => quiet(now, () => true, lastEnded),
+    getsIdle: (now) => quiet(now, (request) => request.gets, lastGetEnded)
+  }
+}

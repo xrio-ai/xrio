@@ -3263,32 +3263,45 @@ export const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(functi
 })
 
 /**
- * Whether a document reads as idle as `idleRead` waits for it: none of its
- * requests in flight for half a second (`networkIdle`), with no navigation
- * to another document under way (`navigating`), since a page that reads as
- * idle while it navigates is the page it is leaving.
+ * Whether a document reads as idle as `idleRead` waits for it: none of the
+ * requests the driver counts in flight for half a second (`networkIdle`),
+ * with no navigation to another document under way (`navigating`), since a
+ * page that reads as idle while it navigates is the page it is leaving.
  */
 const isIdle = (document: { readonly networkIdle: boolean; readonly navigating: boolean }) =>
   document.networkIdle && !document.navigating
 
 /**
+ * When `awaitNetworkIdle` stops waiting on a document that is not idle:
+ * `idleBy` once none of its GET or HEAD requests has been in flight for half
+ * a second (`getsIdle`), and `getsBy`, no earlier, however they stand.
+ */
+export interface IdleBounds {
+  readonly idleBy: Monotonic.Moment
+  readonly getsBy: Monotonic.Moment
+}
+
+/**
  * Waits until the page's document `loaderId`, at `revision`, is idle, none
- * of its requests in flight for half a second (`networkIdle`), with no
- * navigation to another document under way (`navigating`), or until the
- * page has gone on to another document, or until `by`; checked at least
- * once. Should a page read as idle while a navigation it started waits for
- * its answer, as a script's redirect once its data has come does, it is
- * waited on until that navigation commits, so that the page it is leaving
- * is not read. The
- * page's document when the wait ends. A check the browser holds past a
- * command's limit is made again (`HeldRead.untilAnswered`), so a caller
- * bounds the wait by `by` itself.
+ * of the requests the driver counts in flight for half a second
+ * (`networkIdle`), with no navigation to another document under way
+ * (`navigating`), or until the page has gone on to another document, or
+ * until `bounds` end the wait: `idleBy` while none of its GET or HEAD
+ * requests is under way (`getsIdle`), and `getsBy` otherwise, so that the
+ * data an app draws its page from, which comes by GET, is waited for past
+ * `idleBy`. Checked at least once. Should a page read as idle while a
+ * navigation it started waits for its answer, as a script's redirect once
+ * its data has come does, it is waited on until that navigation commits, so
+ * that the page it is leaving is not read. The page's document when the
+ * wait ends. A check the browser holds past a command's limit is made again
+ * (`HeldRead.untilAnswered`), so a caller bounds the wait by `getsBy` itself.
  */
 export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
   S extends {
     readonly loaderId: string
     readonly revision: number
     readonly networkIdle: boolean
+    readonly getsIdle: boolean
     readonly navigating: boolean
   },
   E extends { readonly _tag: string },
@@ -3297,12 +3310,12 @@ export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
   snapshot: () => Effect.Effect<S, E, R>,
   loaderId: string,
   revision: number,
-  by: Monotonic.Moment
+  bounds: IdleBounds
 ) {
   while (true) {
     const current = yield* HeldRead.untilAnswered(snapshot())
     if (isIdle(current) || current.loaderId !== loaderId || current.revision !== revision) return current
-    const left = by - (yield* Monotonic.now)
+    const left = (current.getsIdle ? bounds.idleBy : bounds.getsBy) - (yield* Monotonic.now)
     if (left <= 0) return current
     yield* Effect.sleep(Duration.millis(Math.min(100, left)))
   }
@@ -3312,20 +3325,33 @@ export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
  * How long at most a page with no wait condition and no actions, judged
  * `ok` once it has loaded and its network has gone quiet, at most two of the
  * requests its document makes in flight for half a second, is waited on until its
- * network goes idle, none in flight for half a second (`idleRead`): an app
- * that draws its page from data it asks for after its load can hold two
- * such requests open, and is read before it has drawn the page. A page
- * drawn in its own document that asks for nothing more is idle as soon as
- * it is quiet, and is not waited on; one that keeps a request open, as a
- * stream of updates, is waited on this long.
+ * network goes idle, none of the requests the driver counts in flight for
+ * half a second (`idleRead`): an app that draws its page from data it asks
+ * for after its load can hold two such requests open, and is read before it
+ * has drawn the page. A page drawn in its own document that asks for nothing
+ * more is idle as soon as it is quiet, and is not waited on; one that keeps
+ * a GET open with no answer is waited on this long. A body gone silent, or a
+ * request other than a GET open a while, as a ping, stops counting, so it
+ * holds the wait no longer.
  */
 export const idleWaitMs = 5_000
 
 /**
- * The share of the page's time left that `idleRead` waits at most, so that
- * the rest is left to the Retry Rules' actions and to reading the page.
+ * The share of the page's time left that `idleRead` waits at most while
+ * none of the page's GET or HEAD requests is under way, so that the rest is
+ * left to the Retry Rules' actions and to reading the page.
  */
 const idleShare = 0.25
+
+/**
+ * The share of the page's time left that `idleRead` waits at most while a
+ * GET or HEAD of the page's is under way, past `idleShare`: such a request
+ * can bring the data an app draws its page from, which comes late on a slow
+ * route, and is otherwise cut seconds before it lands. Half, as an attempt
+ * gives a page's first answer (`answerShare`), leaves the other half to
+ * reading the page and to the Retry Rules' actions.
+ */
+const getsShare = 0.5
 
 /** The Verdicts other than `ok`, after which an action of the Retry Rules can follow. */
 const retriedVerdicts = Verdicts.literals.filter((verdict) => verdict !== "ok")
@@ -5492,13 +5518,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // themselves when the page is ready.
     const waitsOnNetwork = (read: Read) => actions === undefined && ready === undefined && waitsForIdle(read, idledOn)
     // A page `waitsOnNetwork` takes is waited on until its network is idle, with no navigation under way, or until
-    // `idleWaitMs`, or `idleShare` of the page's time left, has passed (`idleBy`), and judged again: an app that
-    // draws its page from data it asks for after its load can hold two such requests open, and is read before it
-    // has drawn the page. A document the page went on to meanwhile is given its time to settle
-    // (`settledUnlessBlock`) until the same end, `idleBy`, and waited on in turn, should it be judged `ok` too and
-    // not idle; one of another Verdict is left to the Retry Rules' waits, as any page judged so is. The reads after
-    // the waits end by `readBy`: while an action of the Retry Rules could follow a Verdict other than `ok`, which a
-    // read after the wait may give, after half the time left after `idleBy`, so that the rest is left to the rules'
+    // its wait's bounds (`awaitNetworkIdle`), and judged again: an app that draws its page from data it asks for
+    // after its load can hold two such requests open, and is read before it has drawn the page. The wait ends at
+    // `idleBy`, `idleWaitMs` or `idleShare` of the page's time left, whichever comes first, unless one of the page's
+    // GET or HEAD requests is under way then, which can bring the data the app draws; then at `getsBy`, `idleWaitMs`
+    // or `getsShare` of that time, so that the share cuts no such request while the page's time allows it. A
+    // document the page went on to meanwhile is given its time to settle (`settledUnlessBlock`) until `idleBy`, and
+    // waited on in turn, should it be judged `ok` too and not idle; one of another Verdict is left to the Retry
+    // Rules' waits, as any page judged so is. The reads after the waits end by `readBy`: while an action of the
+    // Retry Rules could follow a Verdict other than `ok`, which a read after the wait may give, after half the time
+    // left after `idleBy`, or after the wait should it have gone past it, so that the rest is left to the rules'
     // waits and actions; otherwise by the page's deadline. A read that does not end by then leaves the page as the
     // last judgement that ended. A page the Retry Rules' wait for content went on to (`replaced`), judged `ok`
     // before it had loaded and its network gone quiet, as an app that shows its frame in its own document at once
@@ -5509,30 +5538,53 @@ export const make = Effect.fn("Fetcher.make")(function*(
         !isSettledRead(read)
       if (!settles && !waitsOnNetwork(read)) return read
       const now = yield* Monotonic.now
-      const idleBy = Monotonic.at(Math.min(now + idleWaitMs, now + Math.max(0, deadline - now) * idleShare))
-      const readBy = retriedVerdicts.some(plan.retryActionCanFollow)
-        ? Monotonic.at(Math.min(deadline, idleBy + Math.max(0, deadline - idleBy) * answerShare))
-        : deadline
+      const left = Math.max(0, deadline - now)
+      const capBy = now + idleWaitMs
+      const bounds: IdleBounds = {
+        idleBy: Monotonic.at(Math.min(capBy, now + left * idleShare)),
+        getsBy: Monotonic.at(Math.min(capBy, now + left * getsShare))
+      }
+      const { idleBy } = bounds
+      const readByAfter = (waitEnded: number) => {
+        const from = Math.max(idleBy, waitEnded)
+        return retriedVerdicts.some(plan.retryActionCanFollow)
+          ? Monotonic.at(Math.min(deadline, from + Math.max(0, deadline - from) * answerShare))
+          : deadline
+      }
       let current = read
       if (settles) {
-        current = yield* settledUnlessBlock(request, opened, keep, read, { settleBy: idleBy, readBy })
+        current = yield* settledUnlessBlock(request, opened, keep, read, { settleBy: idleBy, readBy: readByAfter(now) })
         yield* seen(current)
       }
       while (waitsOnNetwork(current)) {
         const shown = current.navigation
         idledOn.add(shown.loaderId)
         const took = yield* Stopwatch.start
-        const reached = yield* awaitNetworkIdle(opened.snapshot, shown.loaderId, shown.revision, idleBy).pipe(
-          Effect.timeoutOption(Duration.millis(Math.max(0, idleBy - (yield* Monotonic.now))))
+        const reached = yield* awaitNetworkIdle(opened.snapshot, shown.loaderId, shown.revision, bounds).pipe(
+          Effect.timeoutOption(Duration.millis(Math.max(0, bounds.getsBy - (yield* Monotonic.now))))
         )
         const waitedMs = Math.round(yield* took)
+        const waitEnded = yield* Monotonic.now
         const idle = Option.isSome(reached) && reached.value.loaderId === shown.loaderId && isIdle(reached.value)
+        const readBy = readByAfter(waitEnded)
         const again = yield* judged(request, opened, keep).pipe(
           Effect.timeoutOption(Duration.millis(Math.max(0, readBy - (yield* Monotonic.now))))
         )
+        // What ended the wait: its network going idle, its page going on to another document, or the bound it
+        // reached, `idleWaitMs` (`cap`) or the share of the page's time left (`deadline`).
+        const bound = Option.isSome(reached) && reached.value.getsIdle ? bounds.idleBy : bounds.getsBy
+        const endedBy = idle
+          ? "idle"
+          : Option.isSome(reached) &&
+              (reached.value.loaderId !== shown.loaderId || reached.value.revision !== shown.revision)
+          ? "navigation"
+          : bound >= capBy
+          ? "cap"
+          : "deadline"
         yield* logRecord("The page's network went idle, or its wait ended, so the attempt judges it again", {
           idle,
-          waitedMs
+          waitedMs,
+          endedBy
         })
         if (Option.isNone(again)) return current
         yield* seen(again.value)
