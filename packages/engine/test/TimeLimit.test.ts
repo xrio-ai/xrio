@@ -1054,8 +1054,9 @@ describe("within", () => {
       }
     }))
 
-  // This case and the next run on the hand-set clock: on the machine's, a hosted Windows runner once held the thread
-  // so long that a 40 ms sleep ended past a 300 ms limit, which counts it as the limit's, as it should.
+  // This case and the next run on the hand-set clock. On the machine's, in a run on a hosted Windows runner, the
+  // limit's own line put the end of this case's 40 ms sleep, or its timer, at 322 ms of its 300 ms limit, and the
+  // case at 476 ms: a thread held that long, whose exit `within` rightly counts as the limit's.
   it.effect("keeps the exit of an operation that ended before its limit, a failure included", () =>
     Effect.gen(function*() {
       const { clock, advance, waiting } = handSetClock()
